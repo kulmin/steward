@@ -22,7 +22,21 @@ from helpers import ORCA_FAKES, write_script
 from lanefixtures import COORDINATOR, WAIT, build, git, stop
 from test_lease import OTHER, commit, host
 
-from steward import blobs, cli, dispatch, events, handoff, inbox, lanes, lease, orca, process, secret, watch
+from steward import (
+    blobs,
+    cli,
+    dispatch,
+    events,
+    handoff,
+    inbox,
+    lanecmd,
+    lanes,
+    lease,
+    orca,
+    process,
+    secret,
+    watch,
+)
 from steward.syncthing import Unreachable, excluded, rest, synced
 
 ME, PEER = "MEMEMEM-AAAAAAA", "PEERPEE-BBBBBBB"
@@ -969,7 +983,7 @@ TOLD = {
 }
 
 
-@pytest.mark.parametrize("state", ["unbriefed", *TOLD])
+@pytest.mark.parametrize("state", TOLD)
 def test_a_handoff_parks_each_live_lane_or_refuses_by_name_handing_nothing_off(
     lab, syncthing, monkeypatch, capsys, state
 ):
@@ -977,7 +991,7 @@ def test_a_handoff_parks_each_live_lane_or_refuses_by_name_handing_nothing_off(
     lab.set_behaviour(
         "until steward lane check | grep -q 'parks this lane'; do sleep 0.05; done\n"
         "git commit --quiet --allow-empty -m wip\n"
-        f"{TOLD.get(state, 'exit 0').format(go=go)}\n"
+        f"{TOLD[state].format(go=go)}\n"
         "steward lane done --outcome succeeded --body parked\n"
     )
     lane = lab.started("--kind", "author")
@@ -985,21 +999,9 @@ def test_a_handoff_parks_each_live_lane_or_refuses_by_name_handing_nothing_off(
     worktree = Path(lanes.record(lab.root, lane)["worktree"])
     monkeypatch.setattr(handoff, "PARK_WAIT", 1 if state == "late" else WAIT)
     try:
-        if state == "unbriefed":  # started by a steward that kept no brief on its launch record
-            record = lanes.record_path(lab.root, lane)
-            record.write_text(
-                json.dumps({k: v for k, v in json.loads(record.read_text()).items() if k != "spec"})
-            )
         said = refused(capsys, "--park")
-        assert unchanged(lab) and not syncthing.requests
+        assert unchanged(lab)
         assert "parked" not in lab.kinds(lane) and worktree.is_dir()
-        if state == "unbriefed":
-            assert said.startswith(
-                f"steward handoff: lane {lane}'s launch record holds no brief, which steward keeps there "
-                "since B12, so no redispatch could start it again; let it finish and retire it, then hand off"
-            )
-            assert "lane.message" not in lab.kinds(lane)
-            return
         if state != "late":  # stopped, its tree kept, as its HEAD is not on its branch
             must = f"lane {lane} is stopped, not parked: origin's branch of lane {lane} must hold its HEAD"
             must = f"steward handoff: {must} for a park: "
@@ -1030,6 +1032,124 @@ def test_a_handoff_parks_each_live_lane_or_refuses_by_name_handing_nothing_off(
         assert lab.kinds(lane)[-2:] == ["lane.retired", "lane.parked"] and not worktree.exists()
         (parked,) = logged(lab, "lane.parked")
         assert parked["data"]["head"] == git("rev-parse", branch, cwd=lab.origin)
+    finally:
+        stop(lab)
+
+
+# What each case leaves that parking cannot change, which `--park` refuses before it tells any lane: a dirty
+# tool checkout (step 2), a conflict copy of the vault (5), a `--to` device that shares nothing (6), and a
+# second live lane whose brief is not in the store
+BEFORE = {
+    "code": "has changes git has not committed",
+    "vault": "a Syncthing conflict copy of the vault is there",
+    "device": "no device of that name or ID shares the Syncthing folder that holds",
+    "unbriefed": "'s brief cannot be read here: no blob ",
+}
+
+
+@pytest.mark.parametrize("state", BEFORE)
+def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
+    lab, syncthing, monkeypatch, capsys, state
+):
+    lab.set_behaviour("until steward lane check | grep -q 'parks this lane'; do sleep 0.05; done\n")
+    told = [lab.started("--kind", "author")]
+    monkeypatch.setattr(handoff, "PARK_WAIT", 1)
+    try:
+        if state == "unbriefed":
+            told.append(lab.started("--kind", "author", spec="Do the other thing."))
+            sha = blobs.ref(b"Do the other thing.").removeprefix(blobs.PREFIX)
+            (lab.root / "state" / "blobs" / sha[:2] / sha).unlink()
+        elif state == "code":
+            (lab.tool / "README").write_text("changed\n")
+        elif state == "vault":
+            (lab.root / "vault").mkdir(exist_ok=True)
+            (lab.root / "vault" / "agents.sync-conflict-20261106-120000-PEERPEE.kdbx").write_bytes(b"kdbx")
+        said = refused(capsys, "--park", *(["--to", "no-such-device"] if state == "device" else []))
+        assert BEFORE[state] in said
+        if state == "unbriefed":
+            assert said.startswith(f"steward handoff: lane {told[1]}'s brief cannot be read here: ")
+            assert said.endswith(
+                "; no redispatch could start it again, so let it finish and retire it, then hand off; "
+                "`steward handoff` again is safe\n"
+            )
+        assert unchanged(lab)
+        for lane in told:  # each still live, untold, its tree there
+            assert "lane.message" not in lab.kinds(lane) and not lanes.record(lab.root, lane).get("parking")
+            assert Path(lanes.record(lab.root, lane)["worktree"]).is_dir()
+    finally:
+        stop(lab)
+
+
+def test_a_park_stops_a_live_gate_and_parks_it_as_it_is_never_telling_it(lab, syncthing, monkeypatch, capsys):
+    head = git("rev-parse", "refs/pull/7/head", cwd=lab.origin)
+    lab.set_behaviour("until steward lane check | grep -q 'parks this lane'; do sleep 0.05; done\n")
+    gate = lab.started("--kind", "gate", "--pr", "7", "--head", head)
+    monkeypatch.setattr(handoff, "PARK_WAIT", 1)
+    try:
+        assert cli.main(["handoff", "--park"]) == 0
+        out = capsys.readouterr().out
+        assert f"lanes: parked {gate} at {head}\n" in out and "told" not in out
+        assert "lane.message" not in lab.kinds(gate)
+        assert lab.kinds(gate)[-2:] == ["lane.retired", "lane.parked"]
+        (parked,) = logged(lab, "lane.parked")
+        assert parked["data"] == {"head": head, "report": None}
+    finally:
+        stop(lab)
+
+
+def test_a_park_cut_off_after_its_retire_is_recorded_parked_once_by_a_run_again(lab, syncthing, capsys):
+    # As a park left it that was cut off after its `lane.retired`: retired, with the tip it checked
+    tip = git("rev-parse", "main", cwd=lab.origin)
+    record = {"backend": "plain", "kind": "author", "repo": "app", "branch": "main", "retired": True}
+    lanes.write_record(lab.root, "lane_1", record | {"parking": True, "parked": tip})
+    environ = dict(os.environ)
+    lanes.append(
+        lab.root, "lane_1", "lane.started", {"lane": "lane_1", "backend": "plain"}, environ, by="root"
+    )
+    lanes.append(lab.root, "lane_1", "lane.retired", {}, environ, by="root")
+    for _ in range(2):
+        assert cli.main(["handoff", "--park"]) == 0
+        (parked,) = logged(lab, "lane.parked")
+        assert parked["data"] == {"head": tip, "report": None}
+    assert f"lanes: parked lane_1 at {tip}\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("state", ["untellable", "unread"])
+def test_a_park_refuses_a_lane_it_cannot_tell_or_whose_head_it_cannot_read(
+    lab, syncthing, monkeypatch, capsys, state
+):
+    lab.set_behaviour(
+        "until steward lane check | grep -q 'parks this lane'; do sleep 0.05; done\n"
+        if state == "untellable"
+        else "steward lane done --outcome succeeded --body done\n"
+    )
+    lane = lab.started("--kind", "author")
+    launch = lanes.record(lab.root, lane)
+    try:
+        if state == "untellable":
+
+            def unsent(backend, lane, body):
+                raise dispatch.Refused("tmux cannot reach it")
+
+            monkeypatch.setattr(lanecmd.BACKENDS["plain"], "send", unsent)
+        else:  # told by an earlier run, it reported done; then its tree and git directory went
+            lab.wait_kind(lane, "lane.exited")
+            lanes.update_record(lab.root, lane, parking=True)
+            shutil.rmtree(launch["worktree"])
+            shutil.rmtree(launch["gitdir"])
+        said = refused(capsys, "--park")
+        assert unchanged(lab) and "lane.parked" not in lab.kinds(lane)
+        if state == "untellable":
+            assert said.startswith(
+                f"steward handoff: lane {lane} cannot be told to park: tmux cannot reach it; retire it with "
+                f"`steward lane retire {lane}` instead, then hand off"
+            )
+            assert "lane.message" not in lab.kinds(lane) and not lanes.record(lab.root, lane).get("parking")
+        else:
+            assert said.startswith(
+                f"steward handoff: lane {lane} is stopped, not parked: steward cannot read lane {lane}'s "
+                "HEAD, so it cannot tell whether origin holds it; "
+            )
     finally:
         stop(lab)
 

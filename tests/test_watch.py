@@ -717,12 +717,17 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
     report(project, "lane_kept", "lane.stopped", {"reason": "2 commits are not pushed"})
     report(project, "lane_done", "lane.started", {"lane": "lane_done", **started})
     report(project, "lane_done", "lane.done", {"outcome": "succeeded", "body": "ok"})
-    # A lane `handoff --park` parked, with the command that starts it again, and one started again already
+    # A lane `handoff --park` parked, with the command that starts it again, and one started again already:
+    # root's park and redispatch, as a lane's own counts as none
+    root = {**os.environ, "STEWARD_CLOCK": T0}
     for lane in ("lane_parked", "lane_redone"):
         report(project, lane, "lane.started", {"lane": lane, **started})
         report(project, lane, "lane.retired", {})
-        report(project, lane, "lane.parked", {"branch": "steward/x", "head": "ab" * 20})
-    report(project, "lane_redone", "lane.redispatched", {"as": "lane_live"})
+        lanes.append(project, lane, "lane.parked", {"head": "ab" * 20}, root, by="root")
+    lanes.append(project, "lane_redone", "lane.redispatched", {"as": "lane_live"}, root, by="root")
+    report(project, "lane_forged", "lane.started", {"lane": "lane_forged", **started})
+    report(project, "lane_forged", "lane.done", {"outcome": "succeeded", "body": "ok"})
+    report(project, "lane_forged", "lane.parked", {"head": "ab" * 20})  # its own: still done
     # A start refused before its lane.started, which retired itself, is no unfinished start (#47 F11, M19).
     lanes.write_record(project, "lane_gone", {"backend": "plain", "kind": "author", "retired": True})
     # A synced line's time is foreign input: a naive one shows no age rather than ending `now`.
@@ -756,6 +761,7 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         " not relaunched: no session to resume\n"
         "Settled, not retired\n"
         "  lane_done  author  done  steward/x\n"
+        "  lane_forged  author  done  steward/x\n"
         "Stopped, worktree kept\n"
         "  lane_kept  author  steward/x: 2 commits are not pushed\n"
         "Parked, to re-dispatch\n"

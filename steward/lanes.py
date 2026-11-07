@@ -29,6 +29,9 @@ TERMINAL = ("done", "failed", "stopped", "retired", "parked")
 # Kinds only the agent itself writes: one of them after a relaunch shows it read what the relaunch delivered.
 AGENT_KINDS = ("lane.heartbeat", "lane.ask", "lane.read", "lane.done", "lane.escalation")
 MESSAGE_KINDS = ("lane.reply", "lane.message")
+# Kinds that count only from root, which `handoff --park` and `lane redispatch` write: one of a lane's
+# actor is no event, so a lane never makes itself parked, nor another lane started in its place (DESIGN §2)
+ROOT_KINDS = ("lane.parked", "lane.redispatched")
 # A relaunch delivers an unacknowledged message again (at least once), but never more than this many times.
 MAX_DELIVERIES = 3
 BATCH = 50  # message ids per lane.resumed or lane.read, so each event stays under 4 KB
@@ -142,6 +145,8 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
     lane, pending, ran = None, [], None  # ran: the last agent's exit, while the lane is exited
     for row in rows:
         kind, data = row["kind"], event_data(row)
+        if kind in ROOT_KINDS and row["actor"] != "root":
+            continue
         if kind == "lane.started":
             lane = Lane(id=str(row["subject"]).removeprefix("lane:"), started=data)
             continue
@@ -370,11 +375,9 @@ LEGACY = (
 RECORD = {
     **dict.fromkeys(("backend", "agent", "kind", "repo", "slug", "branch", "checked_out"), str),
     "pr": int,  # the PR a gate gates, which `gate record` trusts from here alone, never from the log
-    "issue": int,
     "worktree": {str, Path},
-    # `spec`: the brief's blob, which a park records for a redispatch; `parked`: origin's tip of the lane's
-    # branch, which its park checked holds its HEAD (`lanecmd._retire`)
-    **dict.fromkeys(("session", "brief", "spec", "resumed_by", "removing", "parked"), str),
+    # `parked`: origin's tip of the lane's branch, which its park checked holds its HEAD (`lanecmd._retire`)
+    **dict.fromkeys(("session", "brief", "resumed_by", "removing", "parked"), str),
     **dict.fromkeys(("task", "dispatch", "run", "terminal"), str),
     **dict.fromkeys(("model", "effort", "resolved", "gitdir", "source"), Path),
     "tmp": [Path],
@@ -474,6 +477,8 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
     lane = str(event.get("subject", "")).removeprefix("lane:")
     kind = event["kind"]
+    if kind in ROOT_KINDS and event.get("actor") != "root":
+        return
     if kind == "lane.started":
         connection.execute(
             "INSERT OR REPLACE INTO lanes(id, host, kind, repo_id, pr, issue, spec_blob, rules, base_ref,"

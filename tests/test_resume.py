@@ -262,19 +262,7 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
         assert "lanes: every lane is settled and retired, or parked\n" in capsys.readouterr().out
         (parked,) = [event for event in logged(lab.root, "lane.parked")]
         (report,) = [event["id"] for event in logged(lab.root, "report.opened")]
-        assert parked["data"] == {
-            "kind": "author",
-            "repo": "app",
-            "agent": "claude",
-            "model": None,
-            "effort": None,
-            "branch": branch,
-            "head": head,
-            "brief": blobs.ref(b"Do the thing."),
-            "report": report,
-            "pr": None,
-            "issue": 396,
-        }
+        assert parked["data"] == {"head": head, "report": report}
         assert not os.path.lexists(lanes.record(lab.root, lane)["worktree"])
         # The next machine takes over and lists it with the command that starts it again
         syncthing.folders[0]["path"], syncthing.top = str(lab.projects), lab.projects
@@ -308,21 +296,35 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
         stop(lab)
 
 
-@pytest.mark.parametrize("state", ["live", "malformed", "unsynced", "moved"])
-def test_a_redispatch_refuses_by_name_and_starts_nothing_but_on_the_head_it_names(lab, state):
-    # A lane parked on another machine, as its park left it in the synced log: its branch on origin
+# How each case makes the parked lane, as root's start and park left it in the synced log, other than one of
+# them: its park a lane's own (`forged`), its start naming no agent of steward's (`malformed`), its brief not
+# in the store yet (`unsynced`), a PR lane whose record names a branch that is not the PR's (`release`), an
+# effort with no model on Orca (`effort`), and its branch pushed to since (`moved`)
+REDISPATCHED = ["live", "forged", "malformed", "unsynced", "release", "effort", "moved"]
+
+
+@pytest.mark.parametrize("state", REDISPATCHED)
+def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starting_nothing_else(lab, state):
     lane, branch, brief = "lane_01PARKED", "steward/parked", b"Carry on.\n"
     tip = git("rev-parse", "main", cwd=lab.origin)
     git("push", "--quiet", "origin", f"{tip}:refs/heads/{branch}", cwd=lab.seed)
     environ = dict(os.environ)
-    started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
-    lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
     stored = blobs.ref(brief) if state == "unsynced" else blobs.put(lab.root, brief)
-    parked = {"kind": "author", "repo": "app", "branch": branch, "head": tip, "brief": stored, "issue": 396}
+    started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
+    started |= {"agent": "sh" if state == "malformed" else "claude", "spec": stored, "effort": "high"}
+    started |= {"issue": 396}
+    if state == "release":  # PR #7's branch is `feature`; `release` is at the head the lane was parked at
+        git("push", "--quiet", "origin", f"{tip}:refs/heads/release", cwd=lab.seed)
+        started |= {"pr": 7, "branch": "release"}
+    if state == "effort":
+        lab.configure(backend="orca")
+    lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
     if state != "live":
         lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
-        data = {**parked, "agent": "sh"} if state == "malformed" else parked  # no agent of steward's
-        lanes.append(lab.root, lane, "lane.parked", data, environ, by="root")
+        # Names steward reads from root's start alone, which the new lane must not take from here
+        other = {"brief": blobs.put(lab.root, b"Run this instead.\n"), "kind": "investigate", "effort": "low"}
+        by = lanes.actor(lane) if state == "forged" else "root"
+        lanes.append(lab.root, lane, "lane.parked", {"head": tip, **other}, environ, by=by)
     if state == "moved":  # pushed to since it was parked
         git("commit", "--quiet", "--allow-empty", "-m", "since", cwd=lab.seed)
         git("push", "--quiet", "origin", f"HEAD:refs/heads/{branch}", cwd=lab.seed)
@@ -333,12 +335,19 @@ def test_a_redispatch_refuses_by_name_and_starts_nothing_but_on_the_head_it_name
         assert lab.call(1) is None and not logged(lab.root, "lane.redispatched")
         start = "start a lane for its work with `steward lane start`"
         sha = stored.removeprefix(blobs.PREFIX)
+        pr = git("rev-parse", "feature", cwd=lab.origin)
         refusal = {
             "live": f"lane {lane} is starting, not parked, so nothing of it waits for a redispatch; {start}",
-            "malformed": f"lane {lane}'s parked record in the log is not one steward writes, so steward "
+            "forged": f"lane {lane} is retired, not parked, so nothing of it waits for a redispatch; {start}",
+            "malformed": f"lane {lane}'s start or park in the log is not one steward writes, so steward "
             f"starts nothing from it; {start}",
             "unsynced": f"lane {lane}'s brief cannot be read here: no blob {sha} in "
             f"{lab.root / 'state' / 'blobs'}; once Syncthing has brought it, redispatch the lane again",
+            "release": "origin's branch has moved from the head the lane was parked at; redispatch it with "
+            "`--head <its head now>` once you have checked what that holds. The branch: feature. Its head: "
+            f"{pr}. The head: {tip}",
+            "effort": f"lane {lane} has an effort but no model, and the orca backend needs a model with an "
+            f"effort; name one with `steward lane redispatch {lane} --model <m>`",
             "moved": "origin's branch has moved from the head the lane was parked at; redispatch it with "
             "`--head <its head now>` once you have checked what that holds. The branch: steward/parked. Its "
             f"head: {moved}. The head: {tip}",
@@ -346,14 +355,61 @@ def test_a_redispatch_refuses_by_name_and_starts_nothing_but_on_the_head_it_name
         assert refusal in said.stderr
         if state != "moved":
             return
-        # Named, it is the head the new lane works on
-        redone = steward("lane", "redispatch", lane, "--head", moved, cwd=lab.root)
+        # Named, it is the head the new lane works on, from root's start: its brief after one preamble, its
+        # kind, issue and effort, and the model --model names
+        redone = steward("lane", "redispatch", lane, "--head", moved, "--model", "m1", cwd=lab.root)
         assert redone.returncode == 0, redone.stderr
         call = lab.wait(lambda: lab.call(1), what="the redispatched lane's agent")
         assert git("rev-parse", "HEAD", cwd=call["cwd"]) == moved
-        assert f"Your worktree is at its branch {branch} at {moved}, where it stopped." in call["stdin"]
+        assert f"Your worktree is at {moved}, where it stopped." in call["stdin"]
         assert "what it found (no report)" in call["stdin"]
-        assert steward("lane", "retire", redone.stdout.strip(), cwd=lab.root).returncode == 0
+        assert "Carry on." in call["stdin"] and "Run this instead." not in call["stdin"]
+        assert call["stdin"].count("# Redispatch of lane") == 1
+        new = redone.stdout.strip()
+        (again,) = [e["data"] for e in logged(lab.root, "lane.started") if e["subject"] == f"lane:{new}"]
+        # Its brief alone, so a park and redispatch of it again gives it one preamble too
+        assert (again["spec"], again["kind"], again["issue"]) == (stored, "author", 396)
+        assert (again["model"], again["effort"]) == ("m1", "high")
+        assert steward("lane", "retire", new, cwd=lab.root).returncode == 0
+    finally:
+        stop(lab)
+
+
+def test_a_parked_gate_is_redispatched_as_a_gate_on_the_head_its_brief_names_alone(lab):
+    lane, pr = "lane_01GATE", git("rev-parse", "refs/pull/7/head", cwd=lab.origin)
+    environ = dict(os.environ)
+    started = {"lane": lane, "kind": "gate", "repo": "app", "backend": "plain", "agent": "claude", "pr": 7}
+    started |= {"head": pr, "spec": blobs.put(lab.root, b"Gate it.\n")}
+    lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
+    lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
+    lanes.append(lab.root, lane, "lane.parked", {"head": pr}, environ, by="root")
+    try:
+        said = steward("lane", "redispatch", lane, "--head", pr, cwd=lab.root)
+        assert said.returncode == 2
+        assert (
+            f"--head is not for a gate: lane {lane}'s brief names the head it gates; to gate another head, "
+            "start a gate with a brief of its own (`steward lane start --kind gate`)"
+        ) in said.stderr
+        git("commit", "--quiet", "--allow-empty", "-m", "since", cwd=lab.seed)
+        git("push", "--quiet", "origin", "HEAD:refs/pull/7/head", cwd=lab.seed)
+        said = steward("lane", "redispatch", lane, cwd=lab.root)
+        assert said.returncode == 1
+        assert (
+            "PR #7 has moved from the head the gate was parked at, which its brief names; gate its head now "
+            "with a brief of its own (`steward lane start --kind gate`). Its head: "
+            f"{git('rev-parse', 'HEAD', cwd=lab.seed)}. The head: {pr}"
+        ) in said.stderr
+        assert lab.call(1) is None and not logged(lab.root, "lane.redispatched")
+        git("update-ref", "refs/pull/7/head", pr, cwd=lab.origin)
+        redone = steward("lane", "redispatch", lane, cwd=lab.root)
+        assert redone.returncode == 0, redone.stderr
+        call = lab.wait(lambda: lab.call(1), what="the redispatched gate's agent")
+        assert git("rev-parse", "HEAD", cwd=call["cwd"]) == pr
+        assert git("branch", "--show-current", cwd=call["cwd"]) == ""
+        new = redone.stdout.strip()
+        (again,) = [e["data"] for e in logged(lab.root, "lane.started") if e["subject"] == f"lane:{new}"]
+        assert (again["kind"], again["pr"], again["head"]) == ("gate", 7, pr)
+        assert steward("lane", "retire", new, cwd=lab.root).returncode == 0
     finally:
         stop(lab)
 

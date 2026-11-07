@@ -1071,6 +1071,20 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   message that says so; `lane retire --by-hand` records it retired once the owner stopped it and removed
   its tree. A blob whose content is not its hash's is refused, and a lane id that is not a plain name never
   names a file.
+- **What steward trusts in the log, and from whom.** An event's actor is `root` for what the coordinator's
+  commands write, `lane:<id>` for what a lane's own commands write (`steward lane done`, say), and
+  `monitor:<name>` for a watcher's. A lane's events are its own word, about itself: its status and what
+  `steward now` shows of it, never an owner action's target, which comes from the launch record (above). The
+  one owner action that runs where no launch record of the lane is, `lane redispatch` on the next machine
+  (§6.6), starts an agent only from events of root's: the lane's first `lane.started` of root's gives the
+  kind, repo, PR, issue, branch, agent, model, effort and the brief, by its blob, whose content the store
+  checks against its hash; its `lane.parked` gives the head and the report; a PR lane's branch is the PR's,
+  read from origin (`pr_branch`), and every head is checked against origin's before it is checked out.
+  `lane.parked` and `lane.redispatched` count only from root, everywhere (`lanes.ROOT_KINDS`): one of a lane's
+  actor is no event, so no lane makes itself parked, or another lane started in its place. The limit, as the
+  coordinator ruled for B12 (#435): a lane that writes the synced log or the blobs past steward's commands can
+  write a line whose actor is `root`, which steward does not tell from root's own, so a redispatch trusts it
+  as root's; the head and the PR's branch are still origin's.
 - **The agent's environment** drops every `ORCA_*` variable and the agent markers
   `CLAUDECODE`, `CODEX_THREAD_ID` and `CODEX_SESSION_ID`, so a lane started from an Orca terminal or from
   inside an agent detects itself, not the coordinator; it gains `STEWARD_PROJECT`, `STEWARD_LANE`, and this
@@ -1293,7 +1307,7 @@ scripts move to the project skill and plugins.
 | Today | Becomes |
 | --- | --- |
 | worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout (above), whose `setup` the preamble has the lane run first, starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. |
-| re-dispatching after a reboot or move | `steward lane redispatch <old lane> [--head <sha>]`: the stored brief + resume preamble, on the lane's pushed branch at exactly the head its park recorded, or the one `--head` names, in a fresh worktree; it refuses a lane that is not parked, a branch whose head moved, and a lane redispatched already (`lane.redispatched` on it, as `lane start --resume` records `resumed_by`) |
+| re-dispatching after a reboot or move | `steward lane redispatch <old lane> [--head <sha>] [--model <m>] [--effort <e>]`: the brief its root `lane.started` names + one resume preamble, with that event's kind, repo, PR, agent, model and effort (§2), on the lane's pushed branch, a PR's read from origin, at exactly the head its park recorded, or the one `--head` names, in a fresh worktree; a gate on the head its brief names, which `--head` cannot change; it refuses a lane that is not parked, a branch or a gate's PR whose head moved, an effort with no model on Orca, naming `--model`, and a lane redispatched already (`lane.redispatched` on it, as `lane start --resume` records `resumed_by`) |
 | `resolve_lane.py`, `live_lanes.py`, `lane_sample.py`, `worker_status.py`, `worktree-free.sh` | `steward lane list\|show\|resolve\|free\|cpu`: one worker-list parser (the inventory found six that disagree) |
 | `retire-worker.sh`, `sweep-retired.sh` | `steward lane retire <lane>` and `steward lane sweep [--no-release]`, using the union of both scripts' safety tests |
 | `orca_inbox_monitor.py` | `steward watch inbox` (either backend) |
@@ -2573,18 +2587,20 @@ from before), and refuses at the first that fails, naming what fails and the rem
 anything. A check that cannot reach its truth refuses too, with a remedy:
 1. **Lanes.** Every lane must be finished: worker_done processed and retired, in the log and on this host's
    launch records. A live, stopped or unretired lane refuses, named with its status; a parked one passes.
-   Alternatively, with `--park`, step 1 first parks each live lane of this host's, the one step before the
-   checks that changes anything, safe to make again: each is told once (`steward lane send`, recorded on its
-   launch record) to push its WIP to its branch, write its report and finish; handoff waits, at most 600 s,
-   until each lane told has settled, then parks each as `lane retire` retires it: its agent stopped, its tree
-   clean and pushed, and its HEAD held by origin's branch, read then by its exact ref, it is recorded `parked`
-   (`lane.parked`), with its branch, that branch's tip, its brief and its report, for `steward lane
-   redispatch` on the next machine, and its tree is removed. A lane whose launch record holds no brief (an
-   older steward's), one that cannot be told, one that has not settled in time and one whose park keeps its
-   tree (its HEAD not on its branch, or work a retire keeps) refuse, named, and no step after this one
-   runs; a run again tells only the lanes not told yet and parks each settled one, one cut off between its
-   retire and its `lane.parked` too. The lanes' done reports are the inbox's then, which step 3 refuses
-   until they are drained.
+   Alternatively, with `--park`, step 1 first parks each live lane of this host's, the one step that changes
+   anything, safe to make again, once every check that parking cannot change has passed: each live lane's
+   brief can be read (§2), and steps 2, 5 and 6, `--to`'s device too; then every check runs, in order. Each
+   live lane but a gate is told once (`steward lane send`, recorded on its launch record) to push its WIP to
+   its branch, write its report and finish; handoff waits, at most 600 s, until each lane told has settled,
+   then parks each as `lane retire` retires it: its agent stopped, its tree clean and pushed, and its HEAD
+   held by origin's branch, read then by its exact ref, it is recorded `parked` (`lane.parked`), with that
+   branch's tip and its report, for `steward lane redispatch` on the next machine, and its tree is removed.
+   A gate has nothing to push: it is never told, but stopped and parked as it is, for a fresh gate at the
+   head its brief names. A lane whose brief cannot be read, one that cannot be told, one that has not
+   settled in time and one whose park keeps its tree (its HEAD not on its branch, or work a retire keeps)
+   refuse, named, and no step after this one runs; a run again tells only the lanes not told yet and parks
+   each settled one, one cut off between its retire and its `lane.parked` too. The lanes' done reports are
+   the inbox's then, which step 3 refuses until they are drained.
 2. **Code.** Every checkout listed in `project.toml` that is cloned here, plus the tool repo, is clean (no
    change git has not committed, untracked files too) and origin holds its HEAD, a branch's or a detached
    one: HEAD is in the history of a branch that `git ls-remote` reads on origin then, never of a

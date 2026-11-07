@@ -24,8 +24,8 @@ never forced. Code moves by git and state by the synced logs; the lease decides 
   and have the owner merge any conflict copy of the vault. Then it stops this machine's watchers, locks the
   vault's agent, releases the lease and waits for Syncthing to sync. A handoff that fails says what is left;
   run it again, which is safe. With `--park`, live lanes need not finish first: each is told to push its
-  work and report done, then parked, and the next machine starts each again with `steward lane redispatch
-  <lane>`, which `steward resume` lists. Bare `steward lease release` gives the lease up without any of this.
+  work and report done, then parked (a gate is stopped and parked as it is), and the next machine starts
+  each again with `steward lane redispatch <lane>`, which `steward resume` lists. Bare `steward lease release` gives the lease up without any of this.
 - **Another machine holds it:** this machine coordinates nothing. Tell the owner which machine holds it and
   since when, and stop.
 

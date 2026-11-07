@@ -846,13 +846,21 @@ def resolve_target(
     holds or that holds commits the remote branch lacks. Any other lane with `pr` works on `branch`, the PR's
     (`pr_branch`). `adopt`: the branch and tip a stopped lane left (`lane start --resume`), which a fix round
     takes over as they are, once the PR's branch is that branch and the tip holds all of `origin`'s. `at`: the
-    commit a parked lane's `branch` is at on origin (`lane redispatch`), with or without `pr`, refused unless
-    the fetched tip, the one checked out, is exactly it. Nothing in the source checkout's branches changes
-    here."""
+    commit a parked lane's `branch`, or a parked gate's PR, is at on origin (`lane redispatch`), with or
+    without `pr`, refused unless the fetched tip, the one checked out, is exactly it. Nothing in the source
+    checkout's branches changes here."""
     if kind == "gate":
         ref = f"refs/remotes/origin/pr/{pr}"
         _fetch(source, url, (f"refs/pull/{pr}/head",), (ref,))
         sha = source_git(source, "rev-parse", f"{ref}^{{commit}}")
+        if at is not None and sha != at:
+            moved = Marked(
+                (
+                    f"PR #{pr} has moved from the head the gate was parked at, which its brief names; gate "
+                    "its head now with a brief of its own (`steward lane start --kind gate`)",
+                )
+            )
+            raise Refusal(*moved.marked("Its head", Written(sha)).marked("The head", Written(at)))
         if sha != head:
             raise Refusal(f"PR #{pr}'s head is ", Written(sha), ", not --head ", Written(head))
         return Target(sha, None, None, "detached", url)

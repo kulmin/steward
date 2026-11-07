@@ -491,6 +491,9 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         raise Refused(f"lane {lane}'s agent cannot start: an argument in its argv holds a NUL")
     worktree = Path(record["worktree"])
     command = tmux(environ)
+    env = agent_env(root, lane, environ)
+    if record.get("tmp"):  # its own temporary directory, inside the root, which a retire deletes (#427)
+        env |= {"CLAUDE_CODE_TMPDIR": record["tmp"], "TMPDIR": record["tmp"]}
     try:
         # Opened here on both backends, so a log the supervisor could not open is a refusal while nothing
         # started (#234): a supervisor in tmux opens it again itself, where its failure would record nothing.
@@ -499,7 +502,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
                 child = subprocess.Popen(
                     supervise,
                     cwd=worktree,
-                    env=agent_env(root, lane, environ),
+                    env=env,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=stderr,
@@ -513,7 +516,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         # XDG_* or agent auth, and may hold ORCA_* from the terminal that started the server. So it gets the
         # background path's environment with -e (the supervisor scrubs the agent's environment again).
         argv = ["new-session", "-d", "-P", "-F", "#{pane_pid}", "-s", session, "-c", str(worktree)]
-        for name, value in agent_env(root, lane, environ).items():
+        for name, value in env.items():
             argv += [] if name in TMUX_OWN else ["-e", f"{name}={value}"]
         argv += ["--", *supervise]
         # Written ahead (#231): cut off by its bound or however steward ends, the new-session may still start

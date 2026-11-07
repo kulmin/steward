@@ -431,7 +431,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             data |= {"dispatch": record["dispatch"]} if record.get("dispatch") else {}
             left = [(f"the worktree {record['worktree']}, where its agent may still write",)]
         else:
-            left = _remove(root, lane, backend, record, record["checked_out"], environ)
+            left = _remove(root, lane, backend, record, record["checked_out"])
         if left:  # not retired: `lane retire` retires it once what is left is gone
             step = (f"; left for `steward lane retire {lane}`: ", *_joined(left))
             return refuse(*_denied(source, error, step), **data)
@@ -457,7 +457,14 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                     "rev-parse", "--absolute-git-dir", cwd=worktree, env=own, errors="surrogateescape"
                 )
             )
-            lanes.update_record(root, lane, gitdir=str(gitdir))
+            # The agent's temporary directory, which a retire deletes (DESIGN §2): a plain lane's, inside the
+            # root; an Orca lane's, as `worker-start` passes no environment, Claude Code's own (`agent_tmp`).
+            if chosen == "plain":
+                tmp = lanes.state_dir(root) / f"{lane}.tmp"
+                os.close(events.beneath(events.local_dir(root), tmp, make=True))
+            else:
+                tmp = dispatch.agent_tmp(lanes.owned(root, lane), environ)
+            lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp and os.path.realpath(tmp))
             session = argv = None
             if chosen == "plain":  # Orca lanes keep Orca's own launch and MCP set until phase 1b (DESIGN §2)
                 session = str(uuid.uuid4()) if agent == "claude" else None
@@ -1441,9 +1448,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                 except Refused as error:
                     reasons.append(dispatch.parts(error))
         if not reasons:
-            reasons = [
-                ("could not remove ", *what) for what in _remove(root, lane, backend, launch, head, environ)
-            ]
+            reasons = [("could not remove ", *what) for what in _remove(root, lane, backend, launch, head)]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
             reason = _joined(reasons)
             lanes.append(root, lane, "lane.stopped", {"reason": plain.fitted(*reason)}, environ, by="root")
@@ -1508,17 +1513,12 @@ def _stop(
 
 
 def _remove(
-    root: Path,
-    lane: str,
-    backend: dispatch.DispatchBackend,
-    launch: dict,
-    head: str | None,
-    environ: Mapping[str, str],
+    root: Path, lane: str, backend: dispatch.DispatchBackend, launch: dict, head: str | None
 ) -> list[tuple[str, ...]]:
     """Remove the lane's worktree, as this host's launch record names it, never its branch, and once it is
-    gone, its agent's own directory for it (`_agent_tmp`). Returns what is
-    still there, for the refusal or the retire to name, and a later `lane retire` to remove. The one cleanup
-    of every refused start and every retire. A tree git keeps locked (`git worktree lock`) stays, all of it,
+    gone, its agent's temporary directory (`_agent_tmp`). Returns what is still there, for the refusal or
+    the retire to name, and a later `lane retire` to remove. The one cleanup of every refused start and
+    every retire. A tree git keeps locked (`git worktree lock`) stays, all of it,
     and so does one a lane made a link on the way to, which a removal by name would follow (`followed`). The
     record holds the tree's `head` as `removing` while the removal runs, and after it only once the removal
     took the tree's git link, so a retire trusts a lost link only when a removal took it. `launch` and
@@ -1536,27 +1536,26 @@ def _remove(
     left = backend.remove(root / "src" / launch["repo"], launch)
     if left and dispatch.whole(Path(worktree), gitdir):
         lanes.update_record(root, lane, removing=None)
-    return left or _agent_tmp(launch, environ)
+    return left or _agent_tmp(launch, backend.environ)
 
 
 def _agent_tmp(launch: dict, environ: Mapping[str, str]) -> list[tuple[str, ...]]:
-    """Delete the directory the lane's agent keeps for its worktree outside the root (`dispatch.agent_tmp`),
-    giving the owner's bits back on each directory in it, and nothing else (#427). Returns what is left, by
-    its cause, as `_remove` does: the first entry it could not delete, a name the lane chose, behind its
+    """Delete the lane's agent's temporary directory (`dispatch.agent_tmp`), giving the owner's bits back on
+    each directory in it, and nothing else (#427). Returns what is left, by its cause, as `_remove` does: a
+    link there or above it, or the first entry it could not delete, a name the lane chose, behind its
     marker."""
     tmp = dispatch.agent_tmp(launch, environ)
     if tmp is None or not os.path.lexists(tmp):
         return []
+    if at := dispatch.linked([tmp]):
+        link = f"{at} is a link{dispatch.FOUND}"
+        return [(f"its agent's temporary directory {tmp}: ", link, "; clear that, then retire the lane")]
     failed = dispatch.delete(tmp, restore=True)
     if not os.path.lexists(tmp):
         return []
     why = f" ({failed[1].strerror or failed[1]})" if failed else ""
-    found = Marked(
-        (
-            f"its agent's own directory {tmp}: steward could not delete all of it{why}; ",
-            "make what is left deletable, then retire the lane",
-        )
-    )
+    said = f"its agent's temporary directory {tmp}: steward could not delete all of it{why}; "
+    found = Marked((said, "make what is left deletable, then retire the lane"))
     return [found.marked("The first entry left", Written(failed[0])) if failed else found]
 
 

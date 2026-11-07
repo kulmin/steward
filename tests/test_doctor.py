@@ -598,37 +598,35 @@ def test_doctor_shows_a_remote_name_git_read_withheld_or_inert_with_its_own_word
         assert not {"\x1b", "\u202e"} & set(result.stdout), result.stdout
 
 
-def test_doctor_warns_of_each_retired_lanes_agent_directory_left_outside_the_root(project, tmp_path):
-    # What a retire before #427 left of Claude Code's own directory for a lane's worktree: doctor names each
-    # retired lane's, with the retire that removes it, and never a live lane's, nor a Codex lane's, whose
-    # agent keeps none.
+def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_lost_work(project, tmp_path):
+    # Doctor names, with the retire that removes it, the agent's temporary directory a retire left: Claude
+    # Code's own for a lane retired before #427, whose record names none, and that of a lane stopped once a
+    # retire removed its worktree (`removing`), where no work was lost (#427). Never a live lane's, nor a
+    # Codex lane's, whose agent keeps none.
     top = Path(os.environ["CLAUDE_CODE_TMPDIR"], f"claude-{os.getuid()}")
-    for lane, agent, retired in (
-        ("lane_01R", "claude", True),
-        ("lane_01L", "claude", False),
-        ("lane_01C", "codex", True),
+    tmp = project / "local" / "lanes" / "lane_01S.tmp"
+    for lane, agent, more in (
+        ("lane_01R", "claude", {"retired": True}),
+        ("lane_01L", "claude", {}),
+        ("lane_01C", "codex", {"retired": True}),
+        ("lane_01S", "claude", {"tmp": str(tmp), "removing": "0" * 40}),
     ):
         tree = tmp_path / "worktrees" / lane
-        record = {
-            "backend": "plain",
-            "kind": "author",
-            "agent": agent,
-            "worktree": str(tree),
-            "retired": retired,
-        }
+        record = {"backend": "plain", "kind": "author", "agent": agent, "worktree": str(tree), **more}
         lanes.write_record(project, lane, record)
         (top / re.sub("[^a-zA-Z0-9]", "-", os.path.realpath(tree))).mkdir(parents=True)
+    tmp.mkdir()
     report = doctor.diagnose(str(project), dict(os.environ), project)
     left = top / re.sub("[^a-zA-Z0-9]", "-", os.path.realpath(tmp_path / "worktrees" / "lane_01R"))
-    assert [
-        (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "lane.tmp"
-    ] == [
-        (
-            "WARN",
-            f"lane_01R is retired, but its agent's own directory {left} is still there, outside the root: "
-            "run `steward lane retire lane_01R`, which removes it",
-        )
+    warned = [check["detail"] for check in report["checks"] if check["name"] == "lane.tmp"]
+    then = "is still there: make it deletable, then run `steward lane retire {}`, which removes it"
+    assert warned == [
+        f"lane_01R is retired, but its agent's temporary directory {left} {then.format('lane_01R')}",
+        f"lane_01S is stopped, its worktree removed, but its agent's temporary directory {tmp} "
+        + then.format("lane_01S"),
     ]
+    missing = [check["detail"] for check in report["checks"] if check["name"] == "lane.worktree"]
+    assert [detail.split("'")[0] for detail in missing] == ["lane_01L"], missing
 
 
 def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(project, tmp_path):

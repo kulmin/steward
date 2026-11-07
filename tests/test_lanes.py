@@ -3144,117 +3144,94 @@ def test_retire_stops_the_agent_first_then_keeps_a_dirty_worktree(lab):
     assert lab.status(lane) == "retired" and not os.path.exists(worktree)
 
 
-def agent_dir(tree, top=None):
-    """Claude Code 2.1.316's own directory for the worktree `tree` (DESIGN §2, `lane retire`): under `top`,
-    by default the test's CLAUDE_CODE_TMPDIR, `claude-<uid>/`, then the tree's real path with each character
-    but an ASCII letter or digit a `-`, as for any path under 200 characters."""
-    name = re.sub("[^a-zA-Z0-9]", "-", os.path.realpath(tree))
-    assert len(name) <= 200, name
-    return Path(top or os.environ["CLAUDE_CODE_TMPDIR"], f"claude-{os.getuid()}", name)
-
-
-def test_a_retire_removes_its_agents_own_directory_for_its_worktree_and_nothing_else(lab):
-    # Claude Code keeps a directory per worktree outside the root (/tmp/claude-<uid>/<slug>/): a retire
-    # deletes the retired lane's, a subtree a test left at mode 000 or 500 too, and nothing else: neither a
-    # live lane's, another project's, one whose name only looks like it, nor what else the agent keeps
-    # there (#427).
-    lab.set_behaviour("exec sleep 60")
+def test_a_plain_lanes_agent_gets_its_temporary_directory_inside_the_root_and_its_retire_deletes_it_all(lab):
+    # Nothing of steward's lives outside the root (#427): a plain lane's agent is given a temporary directory
+    # in the lane's machine-local state, which its retire deletes, a subtree a test left at mode 000 or 500
+    # too, and never a live lane's.
+    lab.set_behaviour(
+        'mkdir -p "$TMPDIR/sealed/deeper" "$TMPDIR/read-only" && echo x > "$TMPDIR/sealed/deeper/file" && '
+        'echo x > "$TMPDIR/read-only/file" && chmod 500 "$TMPDIR/read-only" && '
+        'chmod 0 "$TMPDIR/sealed/deeper" "$TMPDIR/sealed" && touch "$TMPDIR/made"; exec sleep 60'
+    )
     live, retiring = lab.started("--kind", "author"), lab.started("--kind", "author")
-    mine, theirs = agent_dir(worktree_of(lab, retiring)), agent_dir(worktree_of(lab, live))
-    top = mine.parent
-    elsewhere = top / re.sub("[^a-zA-Z0-9]", "-", f"/elsewhere/project/local/worktrees/{retiring}")
-    lookalikes = [top / f"{mine.name}-1", top / mine.name[:-1], top / mine.name.replace("-lane-", "-lane_")]
-    kept = [theirs, elsewhere, *lookalikes]
-    for each in [mine, *kept]:
-        (each / "session" / "scratchpad").mkdir(parents=True)
-        (each / "session" / "tasks.output").write_text("output")
-    (top / "cache-break-state.json").write_text("{}")
-    sealed, read_only = mine / "session" / "scratchpad" / "sealed", mine / "session" / "read-only"
-    (sealed / "deeper").mkdir(parents=True)
-    read_only.mkdir()
-    for each in (sealed / "deeper" / "file", read_only / "file"):
-        each.write_text("left by a test")
-    os.chmod(read_only, 0o500)
-    os.chmod(sealed / "deeper", 0)
-    os.chmod(sealed, 0)
+    tmp = {lane: Path(lanes.owned(lab.root, lane)["tmp"]) for lane in (live, retiring)}
+    lab.wait(lambda: all((each / "made").exists() for each in tmp.values()), what="the agents' files")
+    assert tmp == {lane: Path(os.path.realpath(lab.root / "local" / "lanes" / f"{lane}.tmp")) for lane in tmp}
+    given = {(call["env"]["CLAUDE_CODE_TMPDIR"], call["env"]["TMPDIR"]) for call in map(lab.call, (1, 2))}
+    assert given == {(str(each), str(each)) for each in tmp.values()}
     try:
         retired = steward("lane", "retire", retiring, cwd=lab.root)
         assert retired.returncode == 0, retired.stderr
-        assert not os.path.lexists(mine) and lab.status(retiring) == "retired"
-        assert lab.status(live) not in lanes.TERMINAL
-        assert all((each / "session" / "tasks.output").read_text() == "output" for each in kept)
-        assert (top / "cache-break-state.json").read_text() == "{}"
+        assert not os.path.lexists(tmp[retiring]) and lab.status(retiring) == "retired"
+        assert lab.status(live) not in lanes.TERMINAL and (tmp[live] / "made").exists()
     finally:
-        for each in (sealed, sealed / "deeper", read_only):  # what a failed retire left, deletable again
-            with contextlib.suppress(OSError):
-                os.chmod(each, 0o700)
+        for each in tmp.values():  # what a failed retire left, deletable again
+            for path in (each / "sealed", each / "sealed" / "deeper", each / "read-only"):
+                with contextlib.suppress(OSError):
+                    os.chmod(path, 0o700)
     assert steward("lane", "retire", live, cwd=lab.root).returncode == 0
-    assert not os.path.lexists(theirs)
-    assert all((each / "session" / "tasks.output").read_text() == "output" for each in kept[1:])
+    assert not os.path.lexists(tmp[live])
 
 
-def test_a_retire_that_cannot_delete_its_agents_directory_keeps_the_lane_stopped_by_its_cause(lab):
-    # As for a dirty worktree, the lane stays stopped, its refusal naming why, and the next retire, once that
-    # is cleared, removes what is left and retires it (#427). Claude Code's root is not steward's to change.
-    lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "author")
-    worktree = worktree_of(lab, lane)
-    mine = agent_dir(worktree)
-    (mine / "session").mkdir(parents=True)
-    os.chmod(mine.parent, 0o500)
-    try:
-        kept = steward("lane", "retire", lane, cwd=lab.root)
-    finally:
-        os.chmod(mine.parent, 0o700)
-    refused = (
-        f"steward lane retire: stopped {lane}, not retired: could not remove its agent's own directory "
-        f"{mine}: steward could not delete all of it (Permission denied); make what is left deletable, "
-        "then retire the lane. The first entry left: "
-    )
-    assert kept.returncode == 1 and kept.stderr.startswith(refused) and kept.stderr.count("\n") == 1
-    assert lab.status(lane) == "stopped" and not os.path.exists(worktree) and mine.is_dir()
-
-    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
-    assert lab.status(lane) == "retired" and not os.path.lexists(mine)
-
-
-def test_a_retire_of_a_retired_lane_removes_what_an_older_retire_left_of_its_agents_as_doctor_says(lab):
-    # A retire before #427 left the agent's directory: `doctor` names it with the one line that removes it,
-    # the lane's retire again, after which it is gone and doctor quiet.
+def test_a_link_at_a_lanes_temporary_directory_is_refused_as_a_link_and_keeps_the_lane_stopped(lab):
+    # As for a dirty worktree, the lane stays stopped, its refusal naming the link, through which nothing is
+    # deleted, and the next retire, once that is cleared, retires it (#427). What is there after, as a retire
+    # before #427 left Claude Code's, the lane's retire again deletes, as `doctor` says (`lane.tmp`).
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
+    tmp, outside = Path(lanes.owned(lab.root, lane)["tmp"]), lab.tmp / "outside"
+    (outside / "kept").mkdir(parents=True)
+    tmp.rmdir()
+    tmp.symlink_to(outside)
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    assert kept.returncode == 1 and kept.stderr == (
+        f"steward lane retire: stopped {lane}, not retired: could not remove its agent's temporary directory "
+        f"{tmp}: {tmp} is a link, and steward deletes nothing through it; clear that, then retire the lane\n"
+    )
+    assert lab.status(lane) == "stopped" and (outside / "kept").is_dir()
+    tmp.unlink()
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
-    mine = agent_dir(worktree_of(lab, lane))
-    (mine / "session" / "scratchpad").mkdir(parents=True)
-    os.chmod(mine / "session", 0)
-    try:
-        warned = steward("doctor", cwd=lab.root).stdout
-        line = f"its agent's own directory {mine} is still there, outside the root: run `steward lane retire "
-        line += f"{lane}`"
-        assert line in warned, warned
-        assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
-    finally:
-        with contextlib.suppress(OSError):
-            os.chmod(mine / "session", 0o700)
-    assert not os.path.lexists(mine) and "lane.tmp" not in steward("doctor", cwd=lab.root).stdout
+    assert lab.status(lane) == "retired" and (outside / "kept").is_dir()
+    (tmp / "session").mkdir(parents=True)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not os.path.lexists(tmp)
 
 
-def test_on_macos_the_agents_directory_is_found_under_tmpdir_by_its_real_path_and_removed(
+def test_claude_codes_own_directory_for_a_tree_is_found_by_its_rule_and_removed_on_macos_too(
     tmp_path, monkeypatch
 ):
+    # As Claude Code 2.1.316's JS names it (`b0`), for an Orca lane or a record from before #427: an astral
+    # character is two UTF-16 units, so two `-`; past 200 units, the first 200, a `-` and the absolute value
+    # of the path's signed 32-bit hash in base 36; a TMPDIR Claude Code's sandbox set is not the agent's.
     # macOS gives each user a TMPDIR under /var/folders, ending in a `/`, which /var's link leads to under
     # /private/var; Claude Code resolves its root there, and steward, without O_PATH, deletes by that path.
+    scratch = Path(os.path.realpath(tmp_path))
+
+    def named(tree, environ):
+        return dispatch.agent_tmp({"agent": "claude", "worktree": tree, "resolved": tree}, environ)
+
+    top, long = scratch / f"claude-{os.getuid()}", "/home/a/" + "x" * 250
+    assert named("/home/\U0001f600/proj", {"CLAUDE_CODE_TMPDIR": str(scratch)}) == top / "-home----proj"
+    assert named(long, {"TMPDIR": str(scratch)}) == top / f"{re.sub('[^a-zA-Z0-9]', '-', long)[:200]}-u8w88h"
+    assert named("/w", {"SANDBOX_RUNTIME": "1", "TMPDIR": "/tmp/claude", "TMP": str(scratch)}) == top / "-w"
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delattr(os, "O_PATH", raising=False)
     monkeypatch.setattr(os, "O_NOFOLLOW_ANY", 0, raising=False)  # Linux has none; the path is real
-    scratch = Path(os.path.realpath(tmp_path))
     (scratch / "private" / "var" / "folders" / "zz" / "T").mkdir(parents=True)
     (scratch / "var").symlink_to(scratch / "private" / "var")
     tree = scratch / "Users" / "owner" / "Projects" / "app" / "local" / "worktrees" / "lane_01MAC"
     tree.mkdir(parents=True)
     launch = {"agent": "claude", "worktree": str(tree), "resolved": str(tree)}
     environ = {"TMPDIR": f"{scratch}/var/folders/zz/T/"}
-    mine = agent_dir(tree, scratch / "private" / "var" / "folders" / "zz" / "T")
+    mine = (
+        scratch
+        / "private"
+        / "var"
+        / "folders"
+        / "zz"
+        / "T"
+        / top.name
+        / re.sub("[^a-zA-Z0-9]", "-", str(tree))
+    )
     other = mine.with_name(f"{mine.name}-2")
     for each in (mine, other):
         (each / "session").mkdir(parents=True)
@@ -7860,13 +7837,16 @@ def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):
     tree = tmp_path / "tree"
     (tree / "sub").mkdir(parents=True)
     (tree / "sub" / "out").symlink_to(outside)
-    dispatch.delete(tree)
-    assert not os.path.lexists(tree)
-    for target in (outside, outside / "file"):
+    assert dispatch.delete(tree) is None and not os.path.lexists(tree)
+    for target in (outside, outside / "file"):  # a link at the top is named as one, for every caller
         tree.unlink(missing_ok=True)
         tree.symlink_to(target)
-        dispatch.delete(tree)
+        path, error = dispatch.delete(tree)
+        assert (path, error.errno) == (str(tree), errno.ELOOP)
         assert tree.is_symlink() and (outside / "file").read_text() == "kept\n"
+    tree.unlink()
+    tree.write_text("a file a lane left in its place\n")
+    assert dispatch.delete(tree) is None and not os.path.lexists(tree)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
@@ -8029,7 +8009,7 @@ def test_a_link_at_the_tree_is_refused_in_words_true_whatever_would_run_there(tm
     if gitdir_is in ("gone", "removing"):
         gitdir.rmdir()
     lanes.write_record(root, "lane_01L", record)
-    left = lanecmd._remove(root, "lane_01L", lanecmd.BACKENDS[backend](root, {}), record, None, {})
+    left = lanecmd._remove(root, "lane_01L", lanecmd.BACKENDS[backend](root, {}), record, None)
     assert ["".join(each) for each in left] == [
         f"the worktree {tree}: {tree} is a link{FOUND}; clear that, then retire the lane"
     ]

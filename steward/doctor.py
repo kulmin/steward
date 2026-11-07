@@ -547,7 +547,7 @@ def _missing_worktrees(launches: dict[str, dict]) -> list[str]:
     """Each lane this host launched and has not retired whose worktree is gone, so a loss surfaces before the
     lane escalates. The launch record names the worktree, as for every owner-side action. A start that has
     launched no agent yet (`launched`, absent from an older steward's record) records its worktree before
-    making it, and has no work there to lose."""
+    making it, and has no work there to lose, nor has one a removal of steward's took (`removing`)."""
     return [
         f"{lane}'s worktree {launch['worktree']} is missing, and with it any work no remote has; "
         f"once that is accounted for, run `steward lane retire {lane}`"
@@ -555,18 +555,23 @@ def _missing_worktrees(launches: dict[str, dict]) -> list[str]:
         if launch.get("worktree")
         and launch.get("launched", True)
         and not launch.get("retired")
+        and not launch.get("removing")
         and not Path(launch["worktree"]).exists()
     ]
 
 
 def _agent_leftovers(launches: dict[str, dict], environ: dict[str, str]) -> list[str]:
-    """Each lane this host retired whose agent's own directory for its worktree, outside the root, is still
-    there (`dispatch.agent_tmp`), as a retire before #427 left it, with the retire that removes it."""
+    """Each lane this host retired, or stopped once a removal of steward's took its worktree (`removing`),
+    whose agent's temporary directory (`dispatch.agent_tmp`) is still there, as a retire before #427 or one
+    that could not delete all of it left it, with the retire that removes it."""
     return [
-        f"{lane} is retired, but its agent's own directory {tmp} is still there, outside the root: "
-        f"run `steward lane retire {lane}`, which removes it"
+        f"{lane} is {'retired' if launch.get('retired') else 'stopped, its worktree removed'}, but its "
+        f"agent's temporary directory {tmp} is still there: make it deletable, then run "
+        f"`steward lane retire {lane}`, which removes it"
         for lane, launch in launches.items()
-        if launch.get("retired") and (tmp := dispatch.agent_tmp(launch, environ)) and os.path.lexists(tmp)
+        if (launch.get("retired") or (launch.get("removing") and not os.path.lexists(launch["worktree"])))
+        and (tmp := dispatch.agent_tmp(launch, environ))
+        and os.path.lexists(tmp)
     ]
 
 

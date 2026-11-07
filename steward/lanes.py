@@ -365,7 +365,7 @@ RECORD = {
     "worktree": {str, Path},
     **dict.fromkeys(("session", "brief", "resumed_by", "removing"), str),
     **dict.fromkeys(("task", "dispatch", "run", "terminal"), str),
-    **dict.fromkeys(("model", "effort", "resolved", "gitdir", "source"), Path),
+    **dict.fromkeys(("model", "effort", "resolved", "gitdir", "source", "tmp"), Path),
     **dict.fromkeys(("launched", "retired", "exited"), bool),
     "argv": [events.ARGUMENT],
     # A pid, as a C int, and whether ps could not tell its start time (`plain._identified`); `sent`, the epoch

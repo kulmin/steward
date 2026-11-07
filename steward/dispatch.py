@@ -224,6 +224,7 @@ class DispatchBackend(abc.ABC):
     them)."""
 
     name: str
+    environ: Mapping[str, str]
 
     @abc.abstractmethod
     def prepare(self, lane: str, source: Path, target: Target) -> Path:
@@ -1077,7 +1078,7 @@ def delete(path: Path, *, restore: bool = False) -> tuple[str, OSError] | None:
     on macOS, which has no `O_PATH` and opens `path`'s parent to read, by a path no link may lead along
     (`O_NOFOLLOW_ANY`, macOS 11 or later). With `restore`, each directory in it gets the owner's bits back
     first (`directories`). Never raises; whatever is left, the caller names: it returns the first thing it
-    could not delete, by its path, and why, else None."""
+    could not delete, by its path, and why, a link at `path` as ELOOP, else None."""
     parent, failed = None, None
     try:
         if hasattr(os, "O_PATH"):
@@ -1093,9 +1094,11 @@ def delete(path: Path, *, restore: bool = False) -> tuple[str, OSError] | None:
             os.close(parent)
         return None if isinstance(error, FileNotFoundError) else (str(path.parent), error)
 
-    try:  # the first error that leaves something there, never one of a name gone meanwhile
+    # The first error that leaves something there, never one of a name gone meanwhile, nor a directory's
+    # open that found none: the top's is the stat's below to judge, any other's the unlink's of its name
+    try:
         for named, fd, entries, error, _ in directories(path.name, dir_fd=parent, restore=restore):
-            if failed is None and error is not None and not isinstance(error, FileNotFoundError):
+            if failed is None and error and not isinstance(error, (FileNotFoundError, NotADirectoryError)):
                 failed = str(path.parent / named()), error
             for entry in entries if fd is not None else ():  # never by name from where steward runs
                 try:
@@ -1107,7 +1110,9 @@ def delete(path: Path, *, restore: bool = False) -> tuple[str, OSError] | None:
         mode = os.stat(path.name, dir_fd=parent, follow_symlinks=False).st_mode
         if stat.S_ISDIR(mode):
             os.rmdir(path.name, dir_fd=parent)
-        elif not stat.S_ISLNK(mode):
+        elif stat.S_ISLNK(mode):
+            failed = failed or (str(path), OSError(errno.ELOOP, os.strerror(errno.ELOOP)))
+        else:
             os.unlink(path.name, dir_fd=parent)
     except FileNotFoundError:
         pass
@@ -1542,16 +1547,16 @@ def resolved(launch: dict) -> list[Path]:
 
 
 def agent_tmp(launch: Mapping, environ: Mapping[str, str]) -> Path | None:
-    """The directory the lane's agent keeps for the lane's worktree outside the root, at the path the agent
-    gives it (DESIGN §2, `lane retire`): Claude Code's `<its temp root>/claude-<uid>/<slug>`, the root
-    resolved, the slug the tree's real path, its cwd, each UTF-16 unit of it but an ASCII letter or digit a
-    `-`, and past 200 units its first 200, a `-` and the path's hash in base 36. The temp root is
-    `CLAUDE_CODE_TMPDIR`, else `os.tmpdir()`'s `TMPDIR`, `TMP`, `TEMP` or /tmp, as `environ` names them,
-    relative to the tree. None for Codex, which keeps none, and a record with no tree."""
+    """The lane's agent's temporary directory, which a retire deletes: the one its launch record names (`tmp`,
+    None for none); else, for an Orca lane's start, whose `worker-start` passes no environment, and as legacy
+    for a record from before #427, Claude Code's own for the tree, by 2.1.316's rule (DESIGN §2, `lane
+    retire`), from the temp root `environ` names, relative to the tree. None for Codex, which keeps none."""
+    if "tmp" in launch:
+        return Path(launch["tmp"]) if launch["tmp"] else None
     if launch.get("agent") != "claude" or not launch.get("worktree"):
         return None
     tree = str(resolved(launch)[0])
-    names = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")
+    names = ("CLAUDE_CODE_TMPDIR", *(() if environ.get("SANDBOX_RUNTIME") else ("TMPDIR",)), "TMP", "TEMP")
     base = next((environ[name] for name in names if environ.get(name)), "/tmp")
     top = os.path.realpath(os.path.join(tree, base, f"claude-{os.getuid()}"))
     units = memoryview(os.fsencode(tree).decode("utf-8", "replace").encode("utf-16-le")).cast("H")

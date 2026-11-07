@@ -86,7 +86,6 @@ class Lane:
     relaunching: bool = False
     phase: str | None = None  # the last heartbeat's
     parked: dict | None = None  # its `lane.parked` data: what `steward lane redispatch` starts again
-    redispatched_as: str | None = None  # the lane `steward lane redispatch` started in its place
     # Ids are the event's own, or under Orca the Orca message id the event names in `message`.
     asks: dict[str, dict] = field(default_factory=dict)  # ask id → its lane.ask data
     messages: dict[str, dict] = field(default_factory=dict)  # lane.reply / lane.message id → event
@@ -176,9 +175,6 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.phase = as_text(data.get("phase"))
         elif kind == "lane.parked":
             lane.parked = data
-        elif kind == "lane.redispatched":
-            # A lane id alone, which steward prints in a command (`lanecmd.redispatch`)
-            lane.redispatched_as = found if NAME.fullmatch(found := as_text(data.get("as")) or "") else None
         elif kind == "lane.dispatched":
             lane.task, lane.dispatch = data.get("task"), data.get("dispatch")
             lane.run, lane.terminal = data.get("run"), data.get("terminal")

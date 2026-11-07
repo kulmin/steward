@@ -1025,11 +1025,17 @@ def test_a_handoff_parks_each_live_lane_or_refuses_by_name_handing_nothing_off(
             "handoff --park` again, which waits for them again; `steward handoff` again is safe. The lanes: "
             f"{lane} ("
         )
-        # A run again waits for it again, told once, then parks it, at its branch's tip on origin
+        # Its done report, once it sent it, is in the inbox: a run again refuses there before it parks; once
+        # it is drained, a run again parks it, told once, at its branch's tip on origin
         go.touch()
+        lab.wait_kind(lane, "lane.done")
         monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
-        said = refused(capsys, "--park")
-        assert "the inbox: 1 entries are not delivered yet" in said  # its done report, for the coordinator
+        assert "the inbox: 1 entries are not delivered yet" in refused(capsys, "--park")
+        assert "parked" not in lab.kinds(lane) and worktree.is_dir()
+        assert cli.main(["inbox", "drain"]) == 0
+        delivery = capsys.readouterr().out.split()[1]
+        assert cli.main(["inbox", "drain", "--ack", delivery]) == 0
+        assert cli.main(["handoff", "--park"]) == 0
         assert lab.kinds(lane).count("lane.message") == 1
         assert lab.kinds(lane)[-2:] == ["lane.retired", "lane.parked"] and not worktree.exists()
         (parked,) = logged(lab, "lane.parked")
@@ -1038,12 +1044,20 @@ def test_a_handoff_parks_each_live_lane_or_refuses_by_name_handing_nothing_off(
         stop(lab)
 
 
-# What each case leaves that parking cannot change, which `--park` refuses before it tells any lane: a dirty
-# tool checkout (step 2), a conflict copy of the vault (5), a `--to` device that shares nothing (6), and a
-# second live lane, by its record and the log: its brief not in the store, its record an older steward's,
-# with no digest of its start and no repo (`unrecorded`, before #125), its agent exited before it had a
-# session, its tmux new-session unanswered, or, on Orca, never dispatched
+# What each case leaves that parking cannot change, which `--park` refuses before it tells, stops or parks any
+# lane: a lane it does not park, in the log, settled and not retired (`settled`, probe P2), or on this host's
+# record alone, not retired (`unretired`) (step 1); an undelivered inbox entry (3); a retired lane's
+# supervisor still running, and a parked lane's worktree there again (4); a dirty tool checkout (2), a
+# conflict copy of the vault (5), a `--to` device that shares nothing (6); and a second live lane, by its
+# record and the log: its brief not in the store, its record an older steward's, with no digest of its start
+# and no repo (`unrecorded`, before #125), its agent exited before it had a session, its tmux new-session
+# unanswered, or, on Orca, never dispatched
 BEFORE = {
+    "settled": "lanes are not retired; ",
+    "unretired": "lanes are not retired; ",
+    "inbox": "the inbox: 1 entries are not delivered yet",
+    "supervisor": "lane lane_2's supervisor (pid ",
+    "reappeared": "lane lane_2 is parked, but its worktree ",
     "code": "has changes git has not committed",
     "vault": "a Syncthing conflict copy of the vault is there",
     "device": "no device of that name or ID shares the Syncthing folder that holds",
@@ -1059,6 +1073,7 @@ BEFORE = {
 }
 UNTOLD = "; retire it with `steward lane retire {lane}` instead, then hand off"
 UNPARKED = "; no redispatch could start it again, so let it finish and retire it, then hand off"
+SECOND = ("unbriefed", "unrecorded", "exited", "unresolved", "undispatched")  # a second live lane's cases
 
 
 @pytest.mark.parametrize("state", BEFORE)
@@ -1068,8 +1083,9 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
     lab.set_behaviour("until steward lane check | grep -q 'parks this lane'; do sleep 0.05; done\n")
     told = [lab.started("--kind", "author")]
     monkeypatch.setattr(handoff, "PARK_WAIT", 1)
+    environ, sleeper = dict(os.environ), None
     try:
-        if state not in ("code", "vault", "device"):
+        if state in SECOND:
             told.append(second := lab.started("--kind", "author", spec="Do the other thing."))
             # Its supervisor on record, so no write of the start's comes after a case's
             lab.wait(lambda: (lanes.record(lab.root, second).get("supervisor") or {}).get("pid"))
@@ -1093,6 +1109,25 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
         elif state == "vault":
             (lab.root / "vault").mkdir(exist_ok=True)
             (lab.root / "vault" / "agents.sync-conflict-20261106-120000-PEERPEE.kdbx").write_bytes(b"kdbx")
+        elif state in ("settled", "inbox"):  # it reported done; retired too, its report not delivered
+            started = {"lane": "lane_2", "backend": "plain"}
+            lanes.append(lab.root, "lane_2", "lane.started", started, environ, by="root")
+            done = {"outcome": "succeeded", "body": "ok"}
+            lanes.append(lab.root, "lane_2", "lane.done", done, environ, by="lane:lane_2")
+            if state == "inbox":
+                lanes.append(lab.root, "lane_2", "lane.retired", {}, environ, by="root")
+        elif state == "unretired":
+            lanes.write_record(lab.root, "lane_2", {"backend": "plain", "kind": "author"})
+        elif state == "supervisor":
+            sleeper = subprocess.Popen(["sleep", "60"])
+            supervisor = {"pid": sleeper.pid, "pid_start": process.start_time(sleeper.pid)}
+            record = {"backend": "plain", "retired": True, "supervisor": supervisor}
+            lanes.write_record(lab.root, "lane_2", record)
+        elif state == "reappeared":
+            tree = lab.root / "local" / "worktrees" / "lane_2"
+            tree.mkdir(parents=True)
+            record = {"backend": "plain", "retired": True, "parked": "ab" * 20, "worktree": str(tree)}
+            lanes.write_record(lab.root, "lane_2", record)
         said = refused(capsys, "--park", *(["--to", "no-such-device"] if state == "device" else []))
         if len(told) == 2:  # named, with its remedy
             assert said.startswith(f"steward handoff: lane {told[1]}{BEFORE[state].format(lane=told[1])}")
@@ -1100,11 +1135,17 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
             assert said.endswith(f"{remedy}; `steward handoff` again is safe\n")
         else:
             assert BEFORE[state] in said
+            status = {"settled": "done", "unretired": "not retired on this host"}.get(state)
+            assert status is None or said.endswith(f". The lanes: lane_2 ({status})\n")
         assert unchanged(lab)
-        for lane in told:  # each still live, untold, its tree there
+        for lane in told:  # each still live, untold, unstopped, its tree there
             assert "lane.message" not in lab.kinds(lane) and not lanes.record(lab.root, lane).get("parking")
+            assert not {"lane.stopped", "lane.retired"} & set(lab.kinds(lane))
             assert Path(lanes.record(lab.root, lane)["worktree"]).is_dir()
     finally:
+        if sleeper:
+            sleeper.kill()
+            sleeper.wait()
         stop(lab)
 
 
@@ -1163,23 +1204,29 @@ def test_a_park_of_a_lane_whose_record_names_no_repo_asks_the_origin_project_tom
         stop(lab)
 
 
-def test_a_handoffs_release_vouches_for_each_lane_still_parked_its_own_and_those_it_took_over(lab, syncthing):
-    # Parked: lane_1 by this host, lane_2 and lane_3 on the machine before, whose release vouched for them;
-    # lane_3 redispatched since, here
+def test_a_handoffs_release_vouches_for_each_lane_its_vouch_record_holds_unused_whatever_the_log_says(
+    lab, syncthing
+):
+    # Parked on the machine before, whose release vouched for each; lane_3 redispatched since, here, which
+    # used its vouch up, and parked again in the log by a lane's own lines, a start and a park in root's form
     environ, digests = dict(os.environ), {}
-    for lane in ("lane_1", "lane_2", "lane_3"):
+    for lane in ("lane_2", "lane_3"):
         started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "agent": "claude"}
         lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
         lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
         lanes.append(lab.root, lane, "lane.parked", {"head": "ab" * 20}, environ, by="root")
         digests[lane] = lanecmd.digested(started)
-    record = {"backend": "plain", "kind": "author", "repo": "app", "retired": True, "parked": "ab" * 20}
-    lanes.write_record(lab.root, "lane_1", record | {"started": digests["lane_1"]})
     took = lease.Lease("", OTHER, 1, "", "2026-11-08T00:00:00Z", "2026-11-08T00:00:00Z")
-    resume._vouch(lab.root, dataclasses.replace(took, parked=tuple(digests.items())[1:]))
+    resume._vouch(lab.root, dataclasses.replace(took, parked=tuple(digests.items())))
+    with lease.vouching(lab.root) as found:  # as the redispatch's start records it
+        found["lane_3"] = (digests["lane_3"], "lane_4")
     lanes.append(lab.root, "lane_3", "lane.redispatched", {"as": "lane_4"}, environ, by="root")
+    started = {"lane": "lane_3", "kind": "author", "repo": "app", "backend": "plain", "agent": "claude"}
+    lanes.append(lab.root, "lane_3", "lane.started", started, environ, by="lane:lane_4")
+    lanes.append(lab.root, "lane_3", "lane.parked", {"head": "ab" * 20}, environ, by="root")
+    assert lanes.read(lab.root, "lane_3").status == "parked"
     assert cli.main(["handoff"]) == 0
-    assert f"parked: lane_1:{digests['lane_1']} lane_2:{digests['lane_2']}" in commit(lab.origin)[1]
+    assert f"parked: lane_2:{digests['lane_2']}" in commit(lab.origin)[1]  # a line of its own, lane_2 alone
 
 
 @pytest.mark.parametrize("state", ["untellable", "unread"])
@@ -1200,8 +1247,12 @@ def test_a_park_refuses_a_lane_it_cannot_tell_or_whose_head_it_cannot_read(
                 raise dispatch.Refused("tmux cannot reach it")
 
             monkeypatch.setattr(lanecmd.BACKENDS["plain"], "send", unsent)
-        else:  # told by an earlier run, it reported done; then its tree and git directory went
+        else:  # told by an earlier run, it reported done, which the coordinator drained; then its tree and
+            # git directory went
             lab.wait_kind(lane, "lane.exited")
+            assert cli.main(["inbox", "drain"]) == 0
+            delivery = capsys.readouterr().out.split()[1]
+            assert cli.main(["inbox", "drain", "--ack", delivery]) == 0
             lanes.update_record(lab.root, lane, parking=True)
             shutil.rmtree(launch["worktree"])
             shutil.rmtree(launch["gitdir"])

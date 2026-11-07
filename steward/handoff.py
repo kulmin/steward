@@ -4,16 +4,17 @@ that the next machine needs (DESIGN §6.6).
 Every check runs first, in DESIGN's order, against the truth at that moment (origin, Orca, Syncthing, each
 asked then), and refuses at the first that fails, with its reason and remedy, before anything is changed: the
 lanes, the code, the inbox, what is left of each lane on this host, the vault and Syncthing; but `--park`,
-once every check that parking cannot change has passed, first parks each live lane (`_park`), for the next
-machine to redispatch, safe to make again. Only then does handoff act: it stops this host's watchers, locks
-the vault's agent, records the coordinator's run as ended, writes its `handoff` event, fsyncs the log, checks
-that Syncthing's index holds it, releases the lease at that event's epoch (`lease.release`), and last waits,
-bounded, for Syncthing to report the project's folder in sync. Each step is safe to run again: every run, a
-run again too, makes every check against the state then, and then every step; only the events and the release
-check their own state: `run.ended` and `handoff` are each written once for the work this host did at the epoch
-before them, so a run again writes them again only once this host logged something else there since, as a
-watcher it stops again does, with a lease or none (`_done`); and a lease this host's own handoff released is
-not released again. Any other host refuses with the LEASE line, so nothing runs on a non-holder.
+once every check has passed over every lane but those it parks, first parks each live lane (`_park`), for the
+next machine to redispatch, safe to make again, and then makes every check again. Only then does handoff act:
+it stops this host's watchers, locks the vault's agent, records the coordinator's run as ended, writes its
+`handoff` event, fsyncs the log, checks that Syncthing's index holds it, releases the lease at that event's
+epoch (`lease.release`), and last waits, bounded, for Syncthing to report the project's folder in sync. Each
+step is safe to run again: every run, a run again too, makes every check against the state then, and then
+every step; only the events and the release check their own state: `run.ended` and `handoff` are each written
+once for the work this host did at the epoch before them, so a run again writes them again only once this host
+logged something else there since, as a watcher it stops again does, with a lease or none (`_done`); and a
+lease this host's own handoff released is not released again. Any other host refuses with the LEASE line, so
+nothing runs on a non-holder.
 """
 
 from __future__ import annotations
@@ -155,36 +156,39 @@ def _checked(
     root: Path, project: config.Config, to: str | None, park: bool, environ: dict[str, str]
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Every check, in DESIGN §6.6's order, before anything changes: each refuses at once, naming what fails
-    and the remedy. To `park`, step 1 first parks the live lanes (`_park`), the one step that changes
-    anything, once every check that parking cannot change has passed: each live lane's brief (`_live`), and
-    steps 2, 5 and 6; then every check runs, in order. Returns what `_syncing` does."""
-    if park:
-        live = _live(root, environ)
-        _code(root, project)
-        _vault(root)
-        _syncing(root, project, to, environ)
-        _park(root, live, environ)
-    _lanes(root)
+    and the remedy; returns what `_syncing` does. To `park`, every check passes first, over every lane but
+    those to park, each live lane of this host's, whose own checks `_live` makes, and each an earlier run told
+    to park; only then does the park act (`_park`), the one step that changes anything before handoff's own,
+    and every check runs again, over every lane, on what it changed: the parked lanes' own states, and the
+    done reports they sent."""
+    if not park:
+        return _checks(root, project, to, environ, set())
+    live = _live(root, environ)
+    records = lanes.records(root).items()
+    told = {lane for lane, launch in records if launch.get("parking") and not launch.get("retired")}
+    _checks(root, project, to, environ, {*live, *told})
+    _park(root, live, environ)
+    return _checks(root, project, to, environ, set())
+
+
+def _checks(
+    root: Path, project: config.Config, to: str | None, environ: dict[str, str], parking: set[str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Every check, in DESIGN §6.6's order, of every lane but those `parking`."""
+    _lanes(root, parking)
     _code(root, project)
     _inbox(root)
-    _resources(root, environ)
+    _resources(root, environ, parking)
     _vault(root)
     return _syncing(root, project, to, environ)
 
 
 def _vouching(root: Path) -> tuple[tuple[str, str], ...]:
-    """What the release vouches for (DESIGN §6.6): each lane still parked, with the digest of its start
-    (`lanecmd.digested`), of this host's parks, from its launch record, and of the parked lanes the lease's
-    last release vouched for (`lanecmd.vouched`), which each later release carries on until a redispatch."""
-    records = lanes.records(root).items()
-    found = lanecmd.vouched(root) | {
-        lane: launch["started"] for lane, launch in records if launch.get("parked") and launch.get("started")
-    }
-    return tuple(
-        (lane, digest)
-        for lane, digest in sorted(found.items())
-        if (state := lanes.read(root, lane)) and state.status == "parked"
-    )
+    """What the release vouches for (DESIGN §6.6): each lane of the vouch record (`lease.vouched`) no
+    redispatch used up, with the digest of its start: this host's parks, and the lanes the lease's last
+    release vouched for, which each later release carries on until a redispatch uses it up; never by the
+    log, which a lane may write."""
+    return tuple((lane, digest) for lane, (digest, used) in sorted(lease.vouched(root).items()) if not used)
 
 
 def _say(line: str) -> None:
@@ -237,16 +241,17 @@ def _unlooked(error: OSError) -> None:
         )
 
 
-def _lanes(root: Path) -> None:
-    """Every lane is settled and retired, or parked: in the log, and on this host's launch records."""
+def _lanes(root: Path, parking: set[str]) -> None:
+    """Every lane but those `parking` is settled and retired, or parked: in the log, and on this host's launch
+    records."""
     connection = cache.refresh(root)
     try:
         rows = connection.execute("SELECT id, status FROM lanes WHERE status NOT IN ('retired', 'parked')")
-        unretired = {row["id"]: row["status"] for row in rows}
+        unretired = {row["id"]: row["status"] for row in rows if row["id"] not in parking}
     finally:
         connection.close()
     for lane, launch in lanes.records(root).items():
-        if not launch.get("retired"):
+        if not launch.get("retired") and lane not in parking:
             unretired.setdefault(lane, "not retired on this host")
     if unretired:
         named = ", ".join(f"{lane} ({status})" for lane, status in sorted(unretired.items()))
@@ -434,11 +439,11 @@ def _inbox(root: Path) -> None:
         raise Refused(f"the inbox: deliveries not acknowledged: {', '.join(pending)}; {drain}")
 
 
-def _resources(root: Path, environ: dict[str, str]) -> None:
-    """Nothing steward records of a lane still runs on this host: a plain lane's supervisor, an Orca lane's
-    terminal, which one `terminal list` shows, however many lanes are on record, a parked one's too; and no
-    parked lane's worktree is there (DESIGN §6.6 names what `heavy` adds)."""
-    records = lanes.records(root)
+def _resources(root: Path, environ: dict[str, str], parking: set[str]) -> None:
+    """Nothing steward records of a lane but those `parking` still runs on this host: a plain lane's
+    supervisor, an Orca lane's terminal, which one `terminal list` shows, however many lanes are on record, a
+    parked one's too; and no parked lane's worktree is there (DESIGN §6.6 names what `heavy` adds)."""
+    records = {lane: launch for lane, launch in lanes.records(root).items() if lane not in parking}
     for lane, launch in records.items():
         if launch["backend"] == "plain" and plain.running(launch):
             pid = (launch.get("supervisor") or {}).get("pid")

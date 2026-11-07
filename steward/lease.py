@@ -34,6 +34,7 @@ REF = "refs/steward/lease"
 EPOCH = re.compile(r"[1-9][0-9]{0,17}")  # below `events.MAX_EPOCH`
 DIGEST = re.compile(r"[0-9a-f]{64}")  # a parked lane's start's (`lanecmd.digested`)
 TAKE = "take it with `steward lease take`"
+VOUCHED = "parked"  # in `local/`: the vouch record (`vouched`)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -48,7 +49,7 @@ class Lease:
     released_at: str | None = None
     hlc: str | None = None  # its event's clock: none on a commit not steward's own push made
     # Of a release by `handoff --park`: each lane parked, with its start's digest, which a redispatch on the
-    # next machine starts only from (`lanecmd.vouched`), as no lane writes the lease
+    # next machine starts only from (`vouched`), as no lane writes the lease
     parked: tuple[tuple[str, str], ...] = ()
 
     def line(self, zone: zoneinfo.ZoneInfo) -> str:
@@ -381,7 +382,11 @@ def take(
         return f"{lease.line(zone)}, here already", lease.epoch
     if held and not steal:
         raise refusal(lease, zone)
-    # Each take is a new lease; a steal takes one held elsewhere
+    # Each take is a new lease, which vouches for no lane an earlier one did (`resume` records what the
+    # release it took over from vouched for), emptied before the push, so a take cut off after it keeps none
+    # either; a steal takes one held elsewhere
+    with vouching(root) as found:
+        found.clear()
     reason = " ".join(reason.split()) or "take"
     # Above origin's epoch and every one the logs hold, so a ref deleted on origin, or an arbiter moved to an
     # ops repo added later, never starts the epochs again under the ones already logged
@@ -389,6 +394,35 @@ def take(
     new = Lease("", here, epoch, reason, clock.iso(clock.now(environ)))
     kind = "lease.stolen" if held else "lease.taken"
     return _change(root, source, url, kind, new, lease, environ, zone), epoch
+
+
+def vouched(root: Path) -> dict[str, tuple[str, str | None]]:
+    """The vouch record, in `local/`, which no lane writes (DESIGN §6.6): lane id → the digest of the start
+    (`lanecmd.digested`) of each parked lane a release of `handoff --park` vouched for, as `steward resume`
+    took it over, or this host's park vouched for it, and the lane `lane redispatch` started in its place once
+    one did, which uses the vouch up: never vouched for again, nor carried on. None before any."""
+    top = events.local_dir(root)
+    try:
+        text = events.contents(top / VOUCHED, whose="steward", top=top).decode()
+    except FileNotFoundError:
+        return {}
+    lines = (line.split(" ") for line in text.splitlines())
+    return {lane: (digest, (used or [None])[0]) for lane, digest, *used in lines}
+
+
+@contextlib.contextmanager
+def vouching(root: Path) -> Iterator[dict[str, tuple[str, str | None]]]:
+    """The vouch record (`vouched`) to change, under its lock: what the caller leaves in it is written back
+    whole, by rename, so a crash leaves it as it was before or after, never between."""
+    from steward import watch  # which imports this module
+
+    top = events.local_dir(root)
+    cause = "steward cannot take the lock of the record of the lanes it vouches for, so it leaves it as it is"
+    with watch.locked(top / f"{VOUCHED}.lock", top=top, cause=cause):
+        found = vouched(root)
+        yield found
+        lines = (f"{lane} {digest}{f' {used}' if used else ''}\n" for lane, (digest, used) in found.items())
+        events.replace(top / VOUCHED, "".join(sorted(lines)), top=top)
 
 
 def release(

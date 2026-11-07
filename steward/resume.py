@@ -348,14 +348,19 @@ def _lease(
 
 
 def _vouch(root: Path, previous: lease.Lease | None) -> None:
-    """Step 3's last part: record in `local/`, which no lane writes, the lanes that `previous`, the lease
-    change step 3 took over from, by exact ref and compare-and-swap, vouched for as parked, each with its
-    start's digest, the only lanes and starts `lane redispatch` starts again (`lanecmd.vouched`); none after
-    any change but a release of `handoff --park`'s. Anew on each run, from the same change."""
+    """Step 3's last part: record in the vouch record, which no lane writes (`lease.vouching`), which a
+    take empties, the lanes that `previous`, the lease change step 3 took over from, by exact ref and
+    compare-and-swap, vouched for as parked, each with its start's digest, the only lanes and starts `lane
+    redispatch` starts again; none after any change but a release of `handoff --park`'s. A run again, from
+    the same change, adds each one it lacks, never one a redispatch used up since."""
     parked = previous.parked if previous else ()
-    path, top = events.local_dir(root) / lanecmd.VOUCHED, events.local_dir(root)
-    text = "".join(f"{lane} {digest}\n" for lane, digest in parked)
-    _written(path, stat.S_IFREG, lambda: events.replace(path, text, top=top))
+
+    def vouch() -> None:
+        with lease.vouching(root) as found:
+            for lane, digest in parked:
+                found.setdefault(lane, (digest, None))
+
+    _written(events.local_dir(root) / lease.VOUCHED, stat.S_IFREG, vouch)
     _say(f"parked: the lease's release vouches for {', '.join(lane for lane, _ in parked) or 'no lane'}")
 
 

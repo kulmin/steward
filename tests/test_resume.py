@@ -414,6 +414,63 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
         stop(lab)
 
 
+# How each case uses the vouch for a parked lane, which starts one redispatch at most, whatever the log says
+# after: a redispatch, its new lane retired, then a lane's own lines that make the old lane parked again, a
+# start under its own actor and a park in root's form (`again`, probe R1), and a resume run again from the
+# same release too (`resumed`); a redispatch cut off after it used the vouch, before its agent started
+# (`cut`); a `lease take` after the resume that vouched for it (`taken`)
+USES = ["again", "resumed", "cut", "taken"]
+
+
+@pytest.mark.parametrize("case", USES)
+def test_a_vouch_starts_one_redispatch_at_most_whatever_the_log_says_after(lab, monkeypatch, capsys, case):
+    lane, branch = "lane_01PARKED", "steward/parked"
+    tip = git("rev-parse", "main", cwd=lab.origin)
+    git("push", "--quiet", "origin", f"{tip}:refs/heads/{branch}", cwd=lab.seed)
+    environ = dict(os.environ)
+    started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
+    started |= {"agent": "claude", "spec": blobs.put(lab.root, b"Carry on.\n")}
+    lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
+    vouched(lab.root, started)
+    lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
+    lanes.append(lab.root, lane, "lane.parked", {"head": tip}, environ, by="root")
+    try:
+        if case == "cut":
+
+            def cut(backend, lane):
+                raise dispatch.Refused("cut off")
+
+            monkeypatch.setattr(lanecmd.BACKENDS["plain"], "start", cut)
+            monkeypatch.setattr(dispatch, "CHECKOUT", CHECKOUT)  # whose lane contract the brief holds
+            monkeypatch.chdir(lab.root)
+            assert cli.main(["lane", "redispatch", lane]) == 1
+            assert ": cut off" in capsys.readouterr().err
+        elif case == "taken":
+            for action in ("release", "take"):
+                assert steward("lease", action, cwd=lab.root).returncode == 0
+        else:
+            redone = steward("lane", "redispatch", lane, cwd=lab.root)
+            assert redone.returncode == 0, redone.stderr
+            new = redone.stdout.strip()
+            lab.wait(lambda: lab.call(1), what="the redispatched lane's agent")
+            assert steward("lane", "retire", new, cwd=lab.root).returncode == 0
+            lanes.append(lab.root, lane, "lane.started", started, environ, by=lanes.actor(new))
+            lanes.append(lab.root, lane, "lane.parked", {"head": tip}, environ, by="root")
+            assert lanes.read(lab.root, lane).status == "parked"
+            if case == "resumed":
+                vouched(lab.root, started)
+        said = steward("lane", "redispatch", lane, cwd=lab.root)
+        assert said.returncode == 1 and said.stdout == ""
+        if case == "taken":
+            assert f"lane {lane} is no lane the lease's last release vouched for as parked" in said.stderr
+        else:
+            used = lease.vouched(lab.root)[lane][1]
+            assert f"lane {lane} is redispatched already, as lane {used}; " in said.stderr
+        assert lab.call(1 if case in ("cut", "taken") else 2) is None
+    finally:
+        stop(lab)
+
+
 def test_a_parked_gate_is_redispatched_as_a_gate_on_the_head_its_brief_names_alone(lab):
     lane, pr = "lane_01GATE", git("rev-parse", "refs/pull/7/head", cwd=lab.origin)
     environ = dict(os.environ)

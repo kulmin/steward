@@ -583,10 +583,13 @@ def start(
                 inline=STARTED_INLINE,  # too long even with fields in blobs: refused, nothing runs without it
                 contents=contents,
             )
+            if redispatched:  # its vouch used up first: a start cut off after this leaves it used, so none
+                with lease.vouching(root) as found:
+                    found[redispatched.lane] = (redispatched.digest, lane)
             backend.start(lane)
             if resumed:  # its commits are on this lane's branch now, so `lane retire` may remove its worktree
                 lanes.update_record(root, resumed, resumed_by=lane)
-            if redispatched:  # as `resumed_by`, on the parked lane, in the log, which every machine reads
+            if redispatched:  # for every machine's view of the log alone, which a lane may write
                 lanes.append(root, redispatched.lane, "lane.redispatched", {"as": lane}, environ, by="root")
         except ERRORS as error:
             raise abandon(error) from None
@@ -1615,7 +1618,6 @@ STARTED = {
     "pr": int,
     "issue": int,
 }
-VOUCHED = "parked"  # in `local/`: each lane the lease's last release vouched for, with its digest (`resume`)
 
 
 def digested(started: Mapping) -> str:
@@ -1627,22 +1629,11 @@ def digested(started: Mapping) -> str:
     return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def vouched(root: Path) -> dict[str, str]:
-    """Lane id → digest (`digested`) of each parked lane the lease's last release vouched for, as `steward
-    resume` read it from the lease commit it checked and wrote it in `local/`, which no lane writes: none
-    before a resume."""
-    top = events.local_dir(root)
-    try:
-        text = events.contents(top / VOUCHED, whose="steward", top=top).decode()
-    except FileNotFoundError:
-        return {}
-    return dict(line.split(" ") for line in text.splitlines())
-
-
 def _parked(root: Path, lane: str, environ: Mapping[str, str]) -> None:
     """Record the lane parked (`lane.parked`), once, when a park (`_retire`) recorded on this host's launch
     record the tip it checked (`parked`): with that tip and its latest report, which a redispatch starts it
-    again from, on any machine. The caller holds the lane's lock."""
+    again from, on any machine; vouched for first, by its start's digest, in the vouch record
+    (`lease.vouching`), which the release of `handoff --park` carries. The caller holds the lane's lock."""
     from steward import report  # which imports this module
 
     launch = lanes.owned(root, lane)
@@ -1651,6 +1642,9 @@ def _parked(root: Path, lane: str, environ: Mapping[str, str]) -> None:
         row["kind"] == "lane.parked" and row["actor"] == "root" for row in history
     ):
         return
+    if launch.get("started"):  # an older steward's record holds none, so nothing vouches for it
+        with lease.vouching(root) as found:
+            found.setdefault(lane, (launch["started"], None))
     connection = cache.refresh(root)
     try:
         found = report.listed(connection, lane)
@@ -1663,7 +1657,8 @@ def _parked(root: Path, lane: str, environ: Mapping[str, str]) -> None:
 class Redispatch(NamedTuple):
     """What `redispatch` gives `start` of the parked lane it starts a lane in place of."""
 
-    lane: str  # the parked lane, on which the start records `lane.redispatched`
+    lane: str  # the parked lane, whose vouch the start uses up (`lease.vouching`)
+    digest: str  # the digest of its start the vouch carries
     spec: str  # its brief, as its root `lane.started` names it, which the new lane's records as its own
     preamble: str  # the redispatch preamble, which the new lane's brief holds before `spec`
     head: str  # the commit its branch, or a gate's PR, must be at on origin (`resolve_target`'s `at`)
@@ -1698,10 +1693,10 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
     and effort unless `--model` and `--effort` name others; after the redispatch preamble, which names the
     report its `lane.parked` records; on its branch, from its base, a PR's read from origin (`pr_branch`), at
     exactly the head that event records, or the one `--head` names; a gate on the head its brief names, which
-    `--head` cannot change; in a fresh worktree (`start`), recorded on the parked lane (`lane.redispatched`).
-    Only a lane the lease's last release vouched for (`vouched`), from the start whose digest it carries, as
-    a lane may write the log. Under its lock, so one redispatch of it runs at a time here; the lease lets one
-    machine at a time start lanes."""
+    `--head` cannot change; in a fresh worktree (`start`). Only a lane the vouch record vouches for
+    (`lease.vouched`), from the start whose digest it carries, as a lane may write the log, and only once:
+    the start uses the vouch up before it starts the agent, recording the new lane on it. Under its lock, so
+    one redispatch of it runs at a time here; the lease lets one machine at a time start lanes."""
     if args.head is not None and not dispatch.SHA.fullmatch(args.head):
         raise UsageError(f"--head must be a full commit SHA, not {args.head!r}")
     old = lanes.resolve(root, args.lane, owner=False)
@@ -1709,18 +1704,19 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
         named = Marked(("steward redispatches only a lane id it writes, which this is not",))
         raise Refusal(*named.marked("The id", Written(shlex.quote(old))))
     with lanes.locked(root, old):
-        state = _lane(root, old)
-        if state.redispatched_as:
+        state, (digest, used) = _lane(root, old), lease.vouched(root).get(old, (None, None))
+        if used:
             raise Refused(
-                f"lane {old} is redispatched already, as lane {state.redispatched_as}; follow that one with "
-                f"`steward lane show {state.redispatched_as}`"
+                f"lane {old} is redispatched already, as lane {used}; follow that one with `steward lane "
+                f"show {used}`, or, where it never started, start a lane for its work with `steward lane "
+                "start`"
             )
         if state.status != "parked":
             raise Refused(
                 f"lane {old} is {state.status}, not parked, so nothing of it waits for a redispatch; start a "
                 "lane for its work with `steward lane start`"
             )
-        if (digest := vouched(root).get(old)) is None:
+        if digest is None:
             raise Refused(
                 f"lane {old} is no lane the lease's last release vouched for as parked, so steward starts "
                 "nothing from it; start a lane for its work with `steward lane start`"
@@ -1771,7 +1767,9 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
             "due": None,
             "spec": None,
         }
-        return start(root, argparse.Namespace(**options), environ, Redispatch(old, spec, resumed, head))
+        return start(
+            root, argparse.Namespace(**options), environ, Redispatch(old, digest, spec, resumed, head)
+        )
 
 
 def _stop(

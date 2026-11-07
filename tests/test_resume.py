@@ -268,7 +268,10 @@ def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
 
 @pytest.mark.parametrize(
     "state",
-    ["vault", "copy", "needed", "stolen", "unneeded", "release", "steal", "offline", "unlooked", "paused"],
+    [
+        *("vault", "copy", "needed", "stolen", "unneeded", "release", "steal", "offline", "unlooked"),
+        *("paused", "own"),
+    ],
 )
 def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
     lab, syncthing, taker, capsys, monkeypatch, state
@@ -295,6 +298,8 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
     elif state == "unlooked":
         (taker / "memory" / "deep").mkdir()
         (taker / "memory" / "deep").chmod(0)
+    elif state == "own":  # the root a Syncthing folder of its own, which reads no ~/Projects/.stignore
+        syncthing.folders[0]["path"] = str(taker)
     else:
         syncthing.folders[0]["paused"] = True
     try:
@@ -337,9 +342,14 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
         f"cannot tell what is there; make it readable by you{again}\n",
         "paused": f"steward resume: the Syncthing folder that holds {taker} is paused, so it syncs nothing; "
         f"resume it in Syncthing{again}\n",
+        "own": f"steward resume: the Syncthing folder that holds {taker} is not {lab.projects}, whose "
+        f".stignore steward writes, so what resume makes there would sync; share {lab.projects} as the "
+        f"folder instead{again}. The folder: {taker}\n",
     }[state]
     assert said.err == expected
     assert untaken(lab) or state == "release"
+    if state == "own":  # before anything is made
+        assert not (lab.projects / ".stignore").exists() and not (taker / "local" / "installed").exists()
 
 
 @pytest.mark.parametrize("state", ["held", "steal", "bare"])
@@ -378,17 +388,21 @@ def test_a_resume_takes_the_lease_by_cas_and_steals_it_only_by_the_owners_words(
 
 
 def test_a_takeover_after_a_takeover_records_the_end_of_the_run_it_took_over_from(
-    lab, syncthing, taker, capsys, monkeypatch
+    lab, taker, capsys, monkeypatch
 ):
-    # The taker resumes after the lab's machine, ending its run; then the lab's machine takes the lease back
-    # by the owner's steal, with the taker's log synced to it: the taker's run is ended, as no event ends it
+    # The taker resumes after the lab's machine, ending its run; then a third machine takes the lease by the
+    # owner's steal, from the root Syncthing brought it: the taker's run is ended, as no event of its ends it
     resume(capsys)
-    shutil.copytree(taker / "state" / "log", lab.root / "state" / "log", dirs_exist_ok=True)
-    syncthing.folders[0]["path"], syncthing.top = str(lab.tmp), lab.tmp
-    monkeypatch.chdir(lab.root)
+    third = lab.projects / "third"
+    left = shutil.ignore_patterns("local", "app", ".git")
+    shutil.copytree(taker, third, symlinks=True, ignore=left)
+    (third / "local").mkdir()
+    (third / "local" / "host-id").write_text("third\n")
+    monkeypatch.chdir(third)
     resume(capsys, "--steal", "--reason", "the owner: the taker died")
-    ended = [event["data"] for event in logged(lab.root, "run.ended")]
-    assert ended[-1] == {"run": None, "host": TAKER, "epoch": 2} and ended[0]["host"] == host(lab.root)
+    ended = [event["data"] for event in logged(third, "run.ended")]
+    held = ((host(lab.root), 1), (TAKER, 2))  # the lab's run, ended by the taker, then the taker's
+    assert ended == [{"run": None, "host": holder, "epoch": epoch} for holder, epoch in held]
 
 
 def test_a_resume_registers_each_project_under_projects_by_a_bounded_scan_and_writes_its_stignore(
@@ -573,7 +587,7 @@ def test_a_resume_refuses_a_line_break_in_any_name_of_a_projects_path(lab, taker
     assert not (lab.projects / ".stignore").exists()
 
 
-@pytest.mark.parametrize("state", ["owners", "broken", "twice", "reversed"])
+@pytest.mark.parametrize("state", ["owners", "broken", "twice", "reversed", "included"])
 def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line_of_the_owners(
     lab, taker, capsys, state
 ):
@@ -591,6 +605,19 @@ def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line
         assert path.read_bytes() == b"/mine\n" + first + b"\n/last\n"
         return
     pair = begin + b"/old\n" + end
+    if state == "included":  # an owner's include above the block, which Syncthing's first match lets decide
+        written = b"// mine\n(?i)!/PROJECT/local\n" + pair
+        path.write_bytes(written)
+        said = resume(capsys, code=1).err
+        assert said == (
+            f"steward resume: {path} line 2, above steward's block, may let {lab.projects}/project/local "
+            "back into the sync, as Syncthing's first matching line decides; move that line below the block"
+            f"{AGAIN}. The line: (?i)!/PROJECT/local\n"
+        )
+        assert path.read_bytes() == written and not (taker / "local" / "installed").exists()
+        path.write_bytes(pair + b"(?i)!/PROJECT/local\n")  # below it: the block's exclusion comes first
+        resume(capsys)
+        return
     written = {
         "broken": begin + owners,
         "twice": pair + owners + b"\n" + pair,

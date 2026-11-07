@@ -2625,7 +2625,11 @@ git directory has not grown for 120 s refuses, naming the step and the repo, any
 packs, a pack in progress too, starts that span again, and a slow one that progresses runs to its end. Each
 repository and submodule it makes is whole, with no filter, so the owner's git works in it as in any clone.
 Nothing resume makes sits in the synced folder before its exclusion is in effect: step 4's registration and
-`.stignore` block come first, before step 1, which writes `local/`, and the arbiter's clone in step 2. A
+`.stignore` block come first, before step 1, which writes `local/`, and the arbiter's clone in step 2. Before
+anything is written, resume refuses unless the Syncthing folder that holds the root (handoff's lookup) is
+`~/Projects` itself (§6.1), as no other folder reads that `.stignore`, and refuses an owner's line above
+steward's block that, by Syncthing's first matching line, decides a path the block excludes other than as
+ignored (an include that could reach it, or an `#include`), naming the file, the line and the fix. A
 refusal once this host holds the lease says so, with its epoch, and that the owner corrects the cause on this
 machine.
 1. **Tool.** `git pull` the tool repo and re-run `install` if it changed. The tool's checkout, where

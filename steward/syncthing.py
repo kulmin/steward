@@ -89,13 +89,20 @@ def ignores(blocks: Mapping[PurePosixPath, Collection[str]], others: Collection[
         *(f"**/*{suffix}" for suffix in SUFFIXES),
         "// 2. each project's block",
     ]
-    for path, repos in sorted(blocks.items()):
-        top = _literal(path)
-        # A repo's name is config.NAME's, no character of a pattern's among them
-        clones = (f"{top}/src/{name}" for name in _clones(sorted(repos)))
-        lines += [f"{top}/.git", f"{top}/{ROOT_STAGING}", *clones, f"{top}/local"]
+    lines += map(_literal, blocked(blocks))
     lines += ["// 3. each other git checkout under ~/Projects, whole", *map(_literal, sorted(others))]
     return "\n".join(lines) + "\n"
+
+
+def blocked(blocks: Mapping[PurePosixPath, Collection[str]]) -> list[PurePosixPath]:
+    """What each project's block excludes (`blocks`: its path under ~/Projects and the names of its repos),
+    project by project: its root's `.git` and the name it is made in, its listed clones under `src/`, each
+    beside the name it is made in, and its `local`. A repo's name is config.NAME's, so no `/` among them."""
+    return [
+        path / name
+        for path, repos in sorted(blocks.items())
+        for name in (".git", ROOT_STAGING, *(f"src/{clone}" for clone in _clones(sorted(repos))), "local")
+    ]
 
 
 def _clones(repos: Collection[str]) -> list[str]:
@@ -257,6 +264,28 @@ def _ignored(folder: Path, parts: tuple[str, ...]) -> bool:
         elif _excludes(pattern, parts, fold):
             excluded = True
     return excluded
+
+
+def decides(lines: list[str], parts: tuple[str, ...]) -> tuple[int, bool] | None:
+    """The line of `lines`, a `.stignore`'s, that decides `parts`, a path relative to its folder, by its
+    index, as Syncthing's first matching pattern decides a path, and whether it provably ignores it: a literal
+    exclusion of it or an ancestor does; an include that could reach it, or an `#include`, which this reader
+    does not follow, makes it unprovable, so it counts as synced. None where no line decides it: synced. The
+    same patterns `synced` reads, by the rule Syncthing applies, where `synced` asks for more: no include at
+    all that could reach the path."""
+    for at, line in enumerate(lines):
+        line = line.strip()
+        if not line or line.startswith("//"):
+            continue
+        if line.startswith("#include"):
+            return at, False
+        pattern, include, fold = _strip_prefixes(line)
+        if include:
+            if _may_reach(pattern, parts, fold):
+                return at, False
+        elif _excludes(pattern, parts, fold):
+            return at, True
+    return None
 
 
 def _strip_prefixes(pattern: str) -> tuple[str, bool, bool]:

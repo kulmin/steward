@@ -318,8 +318,17 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
     ~/Projects registered and steward's block of `~/Projects/.stignore` written anew from them (`_scan`,
     `_ignored`), so what resume makes after it, `local/` and each clone, its staging name too, is excluded
     from the synced folder before it is there: Syncthing reads `.stignore` again before each scan, on Linux
-    and macOS alike. Each `[[repos]]` checkout is then cloned or fetched in step 4 (`_repo`)."""
+    and macOS alike. Refused first unless the Syncthing folder that holds the root is ~/Projects itself
+    (`handoff._folder`, DESIGN §6.1), as no other folder reads that `.stignore`. Each `[[repos]]` checkout is
+    then cloned or fetched in step 4 (`_repo`)."""
     projects = Path(environ.get("HOME") or Path.home()) / "Projects"
+    shared = Path(handoff._folder(root, environ)[1]["path"]).expanduser()
+    if not events.same(shared, projects):
+        elsewhere = (
+            f"the Syncthing folder that holds {root} is not {projects}, whose .stignore steward writes, so "
+            f"what resume makes there would sync; share {projects} as the folder instead"
+        )
+        raise Refusal(*Marked((elsewhere,)).marked("The folder", Written(str(shared))))
     roots, others = _scan(projects)
     blocks: dict[PurePosixPath, set[str]] = {PurePosixPath("steward"): {"steward"}}  # steward's always
     for found in [*roots, root]:
@@ -341,12 +350,9 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
         blocks.setdefault(relative, set()).update(
             n for n in names if isinstance(n, str) and config.NAME.fullmatch(n)
         )
-    if handoff._is(stat.S_ISDIR, projects):
-        others = [PurePosixPath(*other.relative_to(projects).parts) for other in others]
-        _ignored(projects / ".stignore", syncthing.ignores(blocks, others))
-        _say(f"projects: {len(roots)} under {projects} registered, and steward's block of .stignore written")
-    else:
-        _say(f"projects: {projects} is not here, so no project is registered from it, nor .stignore written")
+    others = [PurePosixPath(*other.relative_to(projects).parts) for other in others]
+    _ignored(projects / ".stignore", blocks, others)
+    _say(f"projects: {len(roots)} under {projects} registered, and steward's block of .stignore written")
 
 
 def _scan(projects: Path) -> tuple[list[Path], list[Path]]:
@@ -377,12 +383,14 @@ def _scan(projects: Path) -> tuple[list[Path], list[Path]]:
     return roots, others
 
 
-def _ignored(path: Path, block: str) -> None:
-    """`~/Projects/.stignore` with steward's `block` (`syncthing.ignores`) between its marker lines (`BEGIN`,
-    `END`) written anew, by a rename, never through a link, and every other line the owner's, kept byte for
-    byte (DESIGN §6.3): a file without the markers keeps all it holds, after the block, so the block's
-    exclusions come before any `!` line of the owner's. Markers out of their one pair refuse, naming the fix;
-    so does anything there but a file."""
+def _ignored(path: Path, blocks: dict[PurePosixPath, set[str]], others: list[PurePosixPath]) -> None:
+    """`~/Projects/.stignore` with steward's block (`syncthing.ignores` of `blocks` and `others`) between its
+    marker lines (`BEGIN`, `END`) written anew, by a rename, never through a link, and every other line the
+    owner's, kept byte for byte (DESIGN §6.3): a file without the markers keeps all it holds, after the block,
+    so the block's exclusions come before any `!` line of the owner's. Markers out of their one pair refuse,
+    naming the fix; so does anything there but a file, and, before anything is written, an owner's line
+    above the block that Syncthing's first match lets decide a path the block excludes (`syncthing.decides`,
+    `blocked`) other than as ignored."""
     if (other := _other(path, stat.S_IFREG)) is not None:
         raise other
     try:
@@ -394,7 +402,8 @@ def _ignored(path: Path, block: str) -> None:
     begins, ends = (
         [n for n, line in enumerate(lines) if line.rstrip(b"\r\n") == marker] for marker in (BEGIN, END)
     )
-    ours = b"".join((BEGIN, b"\n", block.encode(errors="surrogateescape"), END, b"\n"))
+    block = syncthing.ignores(blocks, others).encode(errors="surrogateescape")
+    ours = b"".join((BEGIN, b"\n", block, END, b"\n"))
     if not begins and not ends:
         text = ours + kept
     elif len(begins) == len(ends) == 1 and begins[0] < ends[0]:
@@ -405,6 +414,14 @@ def _ignored(path: Path, block: str) -> None:
             "one of each, in that order; remove the stray marker lines, or the block whole with its markers, "
             "and steward writes it anew"
         )
+    read = text.decode(errors="surrogateescape").splitlines()
+    for excluded in syncthing.blocked(blocks):
+        if (decided := syncthing.decides(read, excluded.parts)) is not None and not decided[1]:
+            before = (
+                f"{path} line {decided[0] + 1}, above steward's block, may let {path.parent / excluded} back "
+                "into the sync, as Syncthing's first matching line decides; move that line below the block"
+            )
+            raise Refusal(*Marked((before,)).marked("The line", Written(read[decided[0]].strip())))
     _written(path, stat.S_IFREG, lambda: events.replace(path, text, top=path.parent))
 
 

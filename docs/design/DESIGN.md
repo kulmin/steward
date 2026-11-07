@@ -2424,7 +2424,9 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    checkout, a head no branch on origin holds or an origin that cannot be asked refuses, named, and so does
    one git cannot see all of (`git status` only warns of a directory it cannot open; the warning refuses,
    with what git said) or whose HEAD names no commit git can read (git reads a branch it cannot open as one
-   with no commit yet), with the remedy to make and push its first commit or remove the checkout. Each, the
+   with no commit yet): its cause, that HEAD's ref cannot be read, which may be a mode or permission problem,
+   with the remedy to make the ref readable, or, if the repository has no commit yet, to make one and push it,
+   never to remove it, which would lose the commits an unreadable branch hides. Each, the
    tool repo too, is read through steward's own git directory for it and asked of GitHub at its slug, never
    by what its own config, which a lane may write, names: the tool repo at the slug of the project that
    lists it, at `<project>/src/<name>` as that project's `[[repos]]` entry `<name>`. A tool checkout
@@ -2466,10 +2468,11 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
 **What steward cannot look at is never absent.** Every probe of the filesystem handoff makes decides from a
 definite answer: nothing there is absent, and any other error refuses, naming the path and its cause, with
 the remedy to make it readable, so no run skips what it could not see. The probes: whether a checkout is
-cloned here (past its link), whether the tool's project lists it (its `project.toml`), whether a path
-Syncthing names for a folder is a directory, the vault's conflict copies and `local/monitors/`'s watcher
-locks (each a listing), the walk of the root for what the next machine needs, in each directory it enters,
-and each file it finds there; git's own, as step 2 says. The helpers whose reads the checks rely on that
+cloned here (past its link), whether the tool's project lists it (its `project.toml`), Syncthing's own
+`config.xml` in each place `syncthing.rest` looks for it, so an older one beyond is never asked in its
+place, whether a path Syncthing names for a folder is a directory, the vault's conflict copies and
+`local/monitors/`'s watcher locks (each a listing), the walk of the root for what the next machine needs, in
+each directory it enters, and each file it finds there; git's own, as step 2 says. The helpers whose reads the checks rely on that
 still read what steward cannot look at as absent (the launch records, the Runs kept, the log's host
 directories) are checked first: `local/`, the log's directory and `local/lanes/` can be listed, and each
 launch record and `local/monitors/inbox.kept` opened, else handoff refuses so; step 7 lists

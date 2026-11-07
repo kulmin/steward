@@ -75,7 +75,8 @@ class Unreachable(Refusal):
 def _config_file(environ: Mapping[str, str]) -> Path | None:
     """Syncthing's own config.xml, where Syncthing keeps it by default: on macOS in Application Support, on
     Linux in `$XDG_CONFIG_HOME/syncthing` (where an install before 1.27 keeps it), else in
-    `$XDG_STATE_HOME`'s."""
+    `$XDG_STATE_HOME`'s. Only one not there is passed by: one steward cannot look at refuses, naming its path
+    and cause, so an older config.xml beyond it is never asked in its place (DESIGN §6.6)."""
     home = Path(environ.get("HOME") or Path.home())
     if sys.platform == "darwin":
         found = [home / "Library" / "Application Support" / "Syncthing"]
@@ -84,7 +85,18 @@ def _config_file(environ: Mapping[str, str]) -> Path | None:
             Path(environ.get("XDG_CONFIG_HOME") or home / ".config") / "syncthing",
             Path(environ.get("XDG_STATE_HOME") or home / ".local" / "state") / "syncthing",
         ]
-    return next((folder / "config.xml" for folder in found if (folder / "config.xml").is_file()), None)
+    for file in (folder / "config.xml" for folder in found):
+        try:
+            file.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise Unreachable(
+                f"steward cannot look at {error.filename} ({error.strerror}), so it cannot tell which "
+                "config.xml Syncthing keeps; make it readable by you"
+            ) from None
+        return file
+    return None
 
 
 def rest(

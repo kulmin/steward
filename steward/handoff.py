@@ -251,8 +251,9 @@ def _code(root: Path, project: config.Config) -> None:
         # Git reads a branch it cannot open as one with no commit yet, so a HEAD with none refuses too
         if not git("rev-parse", "--verify", "--quiet", "HEAD", check=False):
             raise Refused(
-                f"the HEAD of {path} names no commit git can read; make its first commit and push it, or "
-                "remove the checkout, then hand off"
+                f"the HEAD of {path} names no commit git can read: HEAD's ref cannot be read, which may be a "
+                "mode or permission problem; make the ref readable by you, or, if the repository has no "
+                "commit yet, make one and push it, then hand off"
             )
         try:
             url = dispatch.origin_url(common, slug)

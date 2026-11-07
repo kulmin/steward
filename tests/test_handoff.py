@@ -376,6 +376,7 @@ def test_a_handoff_refuses_a_checkout_with_no_repository_naming_it(lab, syncthin
         "toml",
         "folder",
         "log",
+        "config",
         "local",
         "lanes",
         "record",
@@ -421,6 +422,12 @@ def test_a_handoff_refuses_what_steward_cannot_look_at_naming_it_and_its_cause(l
         closed = [(hidden, 0o000)]
     elif probe == "log":  # the log's directory of host directories, in a directory steward cannot search
         looked, closed = lab.root / "state" / "log", [(lab.root / "state", 0o600)]
+    elif probe == "config":  # Syncthing's config.xml, with an older one where Syncthing 1.27 on keeps it
+        looked = Path(os.environ["XDG_CONFIG_HOME"]) / "syncthing" / "config.xml"
+        older = Path(os.environ["XDG_STATE_HOME"]) / "syncthing"
+        older.mkdir(parents=True)
+        shutil.copy(looked, older)
+        closed = [(looked.parent, 0o000)]
     elif probe in ("local", "lanes", "record"):  # with a lane not retired on this host
         lanes.write_record(lab.root, "lane_3", {"backend": "plain"})
         looked = {"local": local, "lanes": lanes.state_dir(lab.root)}.get(
@@ -458,11 +465,19 @@ def test_a_handoff_refuses_what_steward_cannot_look_at_naming_it_and_its_cause(l
             "readable by you, then hand off; `steward handoff` again is safe. Git said: "
         )
         assert "'unread/': Permission denied" in said
-    elif probe == "unborn":
+    elif probe == "config":
         assert said == (
-            f"steward handoff: the HEAD of {lab.tool} names no commit git can read; make its first commit "
-            "and push it, or remove the checkout, then hand off; `steward handoff` again is safe\n"
+            f"steward handoff: steward cannot look at {looked} (Permission denied), so it cannot tell which "
+            "config.xml Syncthing keeps; make it readable by you; `steward handoff` again is safe\n"
         )
+    elif probe == "unborn":  # never a remedy that loses the unpushed commit
+        assert said == (
+            f"steward handoff: the HEAD of {lab.tool} names no commit git can read: HEAD's ref cannot be "
+            "read, which may be a mode or permission problem; make the ref readable by you, or, if the "
+            "repository has no commit yet, make one and push it, then hand off; `steward handoff` again is "
+            "safe\n"
+        )
+        assert "remove" not in said
     else:
         assert said == (
             f"steward handoff: steward cannot look at {looked} (Permission denied), so it cannot tell what "

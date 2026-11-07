@@ -164,11 +164,13 @@ def test_an_orca_lane_round_trip(lab):
 def test_messages_sent_with_orca_directly_are_logged_once_and_the_inbox_acks(lab, monkeypatch):
     # Orca's own preamble tells a worker (and a coordinator) to use `orca-ide` directly, which steward does
     # not see: the side that reads such a message writes its event, once. The worker also starts before
-    # worker-start returns, so its first lane command waits for lane.dispatched.
+    # worker-start returns, so its first lane command waits for lane.dispatched. Nothing the fake sees
+    # orders that wait, so a row whose first command started after worker-start answered skips (#431).
     monkeypatch.setenv("FAKE_ORCA_START_DELAY", "1.5")
-    checked = lab.tmp / "checked"
+    checked, first = lab.tmp / "checked", lab.tmp / "first"
     lab.set_behaviour(
         f"""
+        touch {first}
         steward lane heartbeat --phase reading
         steward lane ask --question "Which way?" --wait 30 > {lab.tmp}/answer
         steward lane check > {checked}.tmp && mv {checked}.tmp {checked}
@@ -224,6 +226,13 @@ def test_messages_sent_with_orca_directly_are_logged_once_and_the_inbox_acks(lab
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
     acked = steward("inbox", "drain", "--ack", delivery.split()[1], cwd=lab.root)
     assert (acked.returncode, acked.stdout) == (0, "")
+    if first.stat().st_mtime >= answered(lab, dispatched["dispatch"]):
+        pytest.skip("under this load the worker's first lane command started after worker-start answered")
+
+
+def answered(lab, dispatch):
+    """When the fake's `worker-start` of `dispatch` answered (`time.time()`)."""
+    return json.loads((lab.orca / "state.json").read_text())["dispatches"][dispatch]["answered"]
 
 
 def test_messages_reach_orca_and_the_lane_as_written_under_an_ascii_locale(lab):
@@ -1085,7 +1094,7 @@ def test_a_removal_orca_could_not_finish_is_finished_once_orca_is_done(lab, monk
     # The tree's `.git` is gone, its directory there: git refuses to remove the tree, so Orca's removal fails,
     # in the background and late, and its git directory stays. Once Orca is done, steward removes what is
     # left, rather than wait for that git directory to go (#118).
-    monkeypatch.setenv("FAKE_ORCA_RM_DELAY", "1")
+    monkeypatch.setenv("FAKE_ORCA_AWAIT", "rm")  # late: only once steward saw it removing (#431)
     lab.set_behaviour("exec sleep 60")
     launch = lanes.owned(lab.root, lab.started("--kind", "author"))
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
@@ -1102,7 +1111,7 @@ def test_orcas_late_removal_is_awaited_in_a_repo_orca_holds_by_another_name(lab,
     # removal rather than fail on a repo Orca does not find (#228).
     (lab.tmp / "linked").symlink_to(lab.root)
     monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(lab.tmp / "linked" / "src" / "app")]))
-    monkeypatch.setenv("FAKE_ORCA_RM_DELAY", "1")
+    monkeypatch.setenv("FAKE_ORCA_AWAIT", "rm")  # late: only once steward saw it removing (#431)
     lab.set_behaviour("exec sleep 60")
     launch = lanes.owned(lab.root, lab.started("--kind", "author"))
     assert OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch) == []
@@ -1160,38 +1169,61 @@ def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_dra
 def test_the_watchers_holder_keeps_its_run_until_a_pull_reads_what_it_took(lab, monkeypatch):
     # The watcher's pull leaves a holder on its Run past its wait's timeout (#30): the Run stays kept until a
     # pull reads what it took, and a batch ends every CLI of the wait it woke, as the watcher's stop between
-    # two ticks ends its holder, with nothing raised (gate review 5757090493).
+    # two ticks ends its holder, with nothing raised (gate review 5757090493). Each wait a holder joins ends
+    # only by a batch or once the row saw the holder wait (FAKE_ORCA_AWAIT), never by a tick (#431).
     raw("orchestration", "run-create", "--objective", "steward")
-    environ, sent = dict(os.environ), []
+    environ = dict(os.environ)
+    held = {**environ, "FAKE_ORCA_AWAIT": "wait"}
     status = ["orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject"]
+    holders, hold = [], orca.Spare.hold
 
-    def late():  # past the wait's halfway, as its holder waits too
-        if not sent and time.monotonic() > begun + 0.7:
-            sent.append(raw(*status, "late"))
-        return False
+    def waiting(pid):
+        state = json.loads((lab.orca / "state.json").read_text())
+        return pid in [waiter["pid"] for waiter in state["waiters"].get("run:run_test", [])]
+
+    def holding(self, argv, environ):  # at its pull's halfway
+        (pull,) = process._running
+        hold(self, argv, environ)
+        (holder,) = process._running - {pull}
+        lab.wait(lambda: waiting(holder.pid), what="the holder's wait")
+        holders.append(holder)
+        if holders[1:]:  # a tick's: its pull's wait times out, and its holder waits on
+            (lab.orca / f"await.wait.{pull.pid}").touch()
+        else:  # a batch comes as both wait
+            raw(*status, "late")
+
+    def took():  # a batch holds it, which only the holder's wait made
+        state = json.loads((lab.orca / "state.json").read_text())
+        subjects = [
+            state["messages"][key]["subject"]
+            for batch in state["deliveries"].values()
+            for key in batch["messages"]
+        ]
+        return "taken" in subjects
 
     def live_tick():  # a pull that starts while the lane is live, and waits 0.6 s
         with monkeypatch.context() as live:
             live.setattr(lanes, "orca_runs", lambda *_: {"run_test": ["lane_x"]})
-            inbox._tick(lab.root, environ, 0.05, spare)
+            inbox._tick(lab.root, held, 0.05, spare)
 
+    monkeypatch.setattr(orca.Spare, "hold", holding)
     monkeypatch.setattr(process, "cancelled", False)  # which the stop below sets
     with watch.WATCHERS["inbox"].owns() as spare:
-        begun = time.monotonic()
-        delivery, _ = orca.check(environ, run="run_test", wait=1.0, until=late, every=0.05, spare=spare)
+        delivery, _ = orca.check(held, run="run_test", wait=1.0, until=lambda: False, every=0.05, spare=spare)
         assert delivery and process._running == set()
         orca.check(environ, run="run_test", ack=delivery)
         lanes.write_record(lab.root, "lane_x", {"backend": "orca", "run": "run_test", "retired": True})
         inbox.keep(lab.root, "run_test", True)  # as its retire wrote both while the pull below waited
         live_tick()
         raw(*status, "taken")  # by the holder that outlived it
+        lab.wait(took, what="the holder's take")
         for _ in range(2):  # the next pull reads it; the one after finds the Run empty, and starts no holder
             inbox._tick(lab.root, environ, 0.05, spare)
         logged = [event["data"]["subject"] for event in lab.events() if event["kind"] == "inbox.message"]
         assert logged == ["taken"] and not inbox.kept(lab.root) and process._running == set()
         live_tick()
         process.cancel()  # as `steward watch` stops
-    assert process._running == set()
+    assert len(holders) == 3 and process._running == set()
 
 
 def test_a_pull_cut_off_before_its_ack_keeps_the_run_its_last_lane_retired_from_and_logs_nothing_twice(
@@ -2345,7 +2377,7 @@ def test_a_lane_start_registers_a_clone_orca_lacks_once_shown_and_waits_until_or
     # hides a repo's worktrees it did not make until the repo shows them, and finds a new one only when it
     # rescans, refusing `worker-start` on it until then. A clone Orca has keeps the owner's setting, even
     # `hide`.
-    monkeypatch.setenv("FAKE_ORCA_SCAN_DELAY", "1.5")
+    monkeypatch.setenv("FAKE_ORCA_AWAIT", "scan")  # found only once steward was refused it (#431)
     lab.started("--kind", "investigate")
     raw("repo", "set", "--repo", f"path:{lab.source}", "--external-worktree-visibility", "hide")
     lab.started("--kind", "investigate")
@@ -2513,7 +2545,8 @@ def test_a_dispatch_a_lane_forged_is_never_messaged_stopped_or_mapped(lab):
 
 def test_a_retire_during_the_start_waits_for_the_dispatch_and_stops_it(lab, monkeypatch):
     # worker-start has started the worker but not answered yet: a retire in between must not find no dispatch
-    # and remove the tree the worker already writes.
+    # and remove the tree the worker already writes. Nothing the fake sees orders the retire's wait for the
+    # start's lock, so a row whose retire started after worker-start answered skips (#431).
     lab.set_behaviour("exec sleep 60")
     monkeypatch.setenv("FAKE_ORCA_START_DELAY", "3")
     start = subprocess.Popen(
@@ -2531,6 +2564,7 @@ def test_a_retire_during_the_start_waits_for_the_dispatch_and_stops_it(lab, monk
         event["subject"].removeprefix("lane:") for event in lab.events() if event["kind"] == "lane.started"
     }
 
+    began = time.time()
     retire = steward("lane", "retire", lane, cwd=lab.root)
     assert start.wait(timeout=30) == 0 and start.stdout.read().strip() == lane
     assert retire.returncode == 0, retire.stderr
@@ -2538,6 +2572,8 @@ def test_a_retire_during_the_start_waits_for_the_dispatch_and_stops_it(lab, monk
     stops = [flag(call["argv"], "--dispatch") for call in orca_calls(lab) if "worker-stop" in call["argv"]]
     assert stops == [dispatch_id] and not worker_running(lab)
     assert lab.status(lane) == "retired"
+    if began >= answered(lab, dispatch_id):
+        pytest.skip("under this load the retire started after worker-start answered")
 
 
 def test_a_lane_launched_on_another_host_still_shows_by_its_dispatch(lab):

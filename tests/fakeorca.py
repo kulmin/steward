@@ -20,6 +20,15 @@ ask, and get a nudge. Several waits may wait on one mailbox, and a batch wakes e
 orca-ide 1.4.245's do. FAKE_ORCA_CHECK_DELAY is the seconds a `check` takes to start, as the CLI's start-up,
 before it acknowledges, reads or waits.
 
+FAKE_ORCA_AWAIT names, comma-separated, steps the fake holds until the other side's step reached it, so a row
+orders them by events rather than by a delay: each step waits for the file `await.<step>.<key>` in the state
+directory. `wait`: a `check --wait` past its timeout answers only once that file, keyed by the check's pid,
+exists, which the row writes. `rm`: `worktree rm`'s background removal starts only once a `worktree list` left
+the tree out as one it removes; `scan`: Orca finds a new tree only once a `worktree show` refused it. The fake
+writes those two itself, keyed by the tree's directory name. `worker-start` records when it answered, as its
+dispatch's `answered` (`time.time()`), so a row ordered by FAKE_ORCA_START_DELAY can tell that load lost
+that order.
+
 Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
 
 Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: the paths Orca already has),
@@ -84,6 +93,15 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "orca"
 STATE = Path(os.environ["FAKE_ORCA_STATE"])
 RUN = "run_test"
 BATCH = 50  # messages in one batch, at most
+
+
+def awaited(step, key):
+    """Whether `step` of `key` goes on: at once, unless FAKE_ORCA_AWAIT names the step (`mark`)."""
+    return step not in os.environ.get("FAKE_ORCA_AWAIT", "").split(",") or mark(step, key).exists()
+
+
+def mark(step, key):
+    return STATE / f"await.{step}.{key}"
 
 
 def fixture(name):
@@ -281,15 +299,17 @@ def discovered(path):
                 and time.time() - link.stat().st_mtime >= delay
             ):
                 with state() as data:
-                    if str(path) not in data["worktrees"]:
+                    found = str(path) in data["worktrees"] or awaited("scan", Path(path).name)
+                    if found and str(path) not in data["worktrees"]:
                         data["worktrees"].append(str(path))
-                return link.parent
+                return link.parent if found else None
     return None
 
 
 def worktree_show(args):
     path = args["worktree"].removeprefix("path:")
     if not discovered(path):
+        mark("scan", Path(path).name).touch()
         emit(fixture("worktree-not-found"), 1)
     result = fixture("worktree-show")["result"]
     result["worktree"] |= {"path": path}
@@ -324,7 +344,7 @@ def worktree_rm(args):
         try:
             time.sleep(float(os.environ.get("FAKE_ORCA_RM_DELAY", 0)))
             gate = os.environ.get("FAKE_ORCA_RM_GATE")
-            while gate and not os.path.exists(gate):
+            while (gate and not os.path.exists(gate)) or not awaited("rm", path.name):
                 time.sleep(0.02)
             removal = subprocess.run(
                 ["git", "worktree", "remove", "--force", str(path)], cwd=common, capture_output=True
@@ -356,6 +376,9 @@ def worktree_list(args):
         for path in paths
         if path not in removing and discovered(path)
     ]
+    for path in paths:
+        if path in removing:
+            mark("rm", Path(path).name).touch()
     ok({"worktrees": rows, "totalCount": len(rows), "truncated": False})
 
 
@@ -450,6 +473,8 @@ def worker_start(argv, args):
         }
     # Orca returns only once the worker took its input, so the worker may already run lane commands.
     time.sleep(float(os.environ.get("FAKE_ORCA_START_DELAY", 0)))
+    with state() as data:
+        data["dispatches"][dispatch]["answered"] = time.time()
     result = fixture("worker-start")["result"] | {
         "runId": run,
         "taskId": args["task"],
@@ -714,7 +739,8 @@ def check(args):
                     delivery = new_id(data, "delivery_")
                     data["deliveries"][delivery] = {"mailbox": mailbox, "messages": pending}
             waiters = data["waiters"].setdefault(mailbox, [])
-            if delivery is not None or "wait" not in args or time.monotonic() >= deadline:
+            due = time.monotonic() >= deadline and awaited("wait", os.getpid())
+            if delivery is not None or "wait" not in args or due:
                 waiters[:] = [waiter for waiter in waiters if waiter["pid"] != os.getpid()]
                 if delivery is None:
                     timed_out = "wait" in args

@@ -24,6 +24,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from steward import events, process
 from steward.config import Config, Repo
@@ -88,6 +89,9 @@ GIT_WAIT = 60  # seconds a git of steward's may take (`git`)
 # threads (`git`). A host may refuse it (`heap`).
 GIT_MEMORY = 2 << 30
 CHECKOUT_WAIT = 3600  # and the one that writes a lane's whole tree (`add_worktree`)
+# And the span a git that moves a whole repository, a clone, a fetch or a submodule update, may go while its
+# git directory does not change at all (`git`'s `grows`): however long it takes while it progresses
+GIT_STALL = 120
 CHECKOUT = Path(__file__).resolve().parent.parent
 OWN_LIMITS = (errno.EMFILE, errno.ENFILE, errno.ENOMEM)  # steward's, which stop its reading, never a lane's
 # The link check's bound on the entries it reads of a lane's git directory (`followed`), before every git of
@@ -328,10 +332,11 @@ def git(
     env: Mapping[str, str] | None = None,
     errors: str = "replace",
     stdin: str = "",
-    remote: str | None = None,
+    remote: str | Literal[True] | None = None,
     ok: tuple[int, ...] = (0,),
     wait: int | None = None,
     quiet: bool = False,
+    grows: Path | None = None,
 ) -> str:
     """git in the repository at `cwd`, and no other: git never looks above `cwd` for one, so a directory that
     is no repository (a lane's tree a removal left without its `.git`) refuses, never reaching the project
@@ -346,7 +351,9 @@ def git(
     does. Its input is `stdin`, which holds any count of revisions an argv cannot. A `remote` call, the one
     kind that may reach a host, is given origin's URL, as `origin_url` gives it, in `remote`, which it sets as
     `remote.origin.url`, with origin as the promisor, so a partial clone's lazy fetch asks that URL by these
-    settings, never a promisor a lane's config names, and writes nothing to steward's config (#144); it
+    settings, never a promisor a lane's config names, and writes nothing to steward's config (#144); or,
+    `True`, by the remotes the repository's own config names, the owner's, whatever name they give origin,
+    for the owner's own git in their checkout (resume's submodule update). It
     allows https, ssh and file, and runs against steward's own common directory (`source_git`, `lane_git`,
     `add_worktree`'s checkout), and its fetch's index-pack takes 3 threads, whatever the host's CPUs and the
     owner's `pack.threads`, so it stays within `heap` (#230). The owner's global and system config applies,
@@ -354,18 +361,23 @@ def git(
     before 2.36 never matches, and
     git 2.36 or newer matches on the remote URLs that config sets and, on a call that may reach origin, the
     URL steward asks origin by (`origin_url`), never one the repository's config sets. No config a lane wrote
-    picks its URL or transport. It asks no one: no terminal for ssh to ask on, with git's prompt and every
+    picks its URL or transport, but on a `True` call, which goes by the repository's config as the owner's own
+    git there does. It asks no one: no terminal for ssh to ask on, with git's prompt and every
     askpass off. It goes by https or ssh, or to a local repository, whatever transport the owner's config
     names. No call waits on anything for long, a file a lane made neither (a FIFO a lane-written
     `include.path`, its index, a `.gitattributes` or a tree's registration names, #141): each runs in a
     process group of its own and refuses once `wait` seconds pass (`GIT_WAIT`, or `CHECKOUT_WAIT` for the
-    checkout that writes a lane's whole tree, `add_worktree`), nor does it outlive its call, however it is
-    left (`process.group`). Nor does any read a file a lane made endless to its end: each, and what it runs,
-    takes at most `heap`, past which it fails at once (#216), or, on a host that refuses that bound, runs
-    without it (#229). One that exits with a code not `ok` refuses as `Failed`, git's words behind a marker.
-    A git that cannot be set up refuses in one line too. A `quiet` call refuses as `Warned` on whatever git
-    says on stderr, even when it succeeds, in git's own untranslated words (`LC_ALL=C`), so its caller can
-    quote them."""
+    checkout that writes a lane's whole tree, `add_worktree`), or, for a git that moves a whole repository,
+    once `GIT_STALL` seconds pass in which `grows`, its git directory or a clone's whole destination, did not
+    change at all (`_changed`: the bytes of its objects and packs, a pack in progress too, which git writes as
+    they come, whatever it says, up or down, as the owner's gc may delete there meanwhile, and its newest
+    mtime), so one that progresses runs to its end, however long, and one that stalls refuses; nor does it
+    outlive its call, however it is left (`process.group`). Nor does any read a file a lane made endless to
+    its end: each, and what it runs, takes at most `heap`, past which it fails at once
+    (#216), or, on a host that refuses that bound, runs without it (#229). One that exits with a code not `ok`
+    refuses as `Failed`, git's words behind a marker. A git that cannot be set up refuses in one line too. A
+    `quiet` call refuses as `Warned` on whatever git says on stderr, even when it succeeds, in git's own
+    untranslated words (`LC_ALL=C`), so its caller can quote them."""
     wait = GIT_WAIT if wait is None else wait
     fixed = {
         "GIT_ALLOW_PROTOCOL": "",
@@ -387,9 +399,18 @@ def git(
     # each on GitHub, and git's own count is half the CPUs, up to 20: a fetch of 3 million objects and 30
     # files of 64 MiB took 3.6 GiB of heap at 20 threads, and 0.7 GiB, as fast, at 3 (#230).
     # As the promisor, which a lazy fetch the call starts asks with these settings (#144), with the filter
-    # that fetch asks by, so it never writes one into steward's own config.
-    promisor = ("remote.origin.promisor=true", "remote.origin.partialclonefilter=blob:none")
-    settings = (*OFF, f"remote.origin.url={remote}", *promisor, "pack.threads=3") if remote else OFF
+    # that fetch asks by, so it never writes one into steward's own config. Not for a git that moves a whole
+    # repository (`grows`), which asks origin for all it needs and whose settings reach each git it runs, a
+    # submodule's fetch too, which would then take the filter: what it makes is whole, as the owner's git
+    # needs it. Each pack it gets stays a pack, which index-pack writes as it comes, where unpack-objects
+    # writes an object only once the whole of it is here (`_changed`). A fetch reads `fetch.unpackLimit`,
+    # which the command line sets over any config the owner has, and `transfer.unpackLimit` only without it.
+    if grows is None:
+        whole = ("remote.origin.promisor=true", "remote.origin.partialclonefilter=blob:none")
+    else:
+        whole = ("fetch.unpackLimit=1",)
+    asked = (f"remote.origin.url={remote}",) if isinstance(remote, str) else ()
+    settings = (*OFF, *asked, *whole, "pack.threads=3") if remote else OFF
     environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     # Commit text and names git cannot give as UTF-8 come back with replacement characters, never a crash,
     # unless the caller reads paths (`errors="surrogateescape"`), which then name the files they are. A
@@ -419,10 +440,21 @@ def git(
             stderr=subprocess.PIPE,
             env={**environment, **(env or {}), **fixed},
         ) as child:
-            try:
-                stdout, stderr = child.communicate(stdin.encode(errors="surrogateescape"), timeout=wait)
-            except subprocess.TimeoutExpired:
-                raise Refusal(*named, f" in {cwd} gave no answer in {wait} s", *quoted) from None
+            # Retried while that changes: `communicate` loses no output
+            last = _changed(grows) if grows else None
+            while True:
+                try:
+                    stdout, stderr = child.communicate(
+                        stdin.encode(errors="surrogateescape"), timeout=wait if grows is None else GIT_STALL
+                    )
+                    break
+                except subprocess.TimeoutExpired:
+                    if grows is None:
+                        raise Refusal(*named, f" in {cwd} gave no answer in {wait} s", *quoted) from None
+                    if (now := _changed(grows)) == last:
+                        stalled = f" in {cwd} made no progress in {GIT_STALL} s: {grows} did not change"
+                        raise Refusal(*named, stalled, *quoted) from None
+                    last = now
     except OSError as error:
         raise Refusal(*named, f" could not run in {cwd}: {error.strerror}", *quoted) from None
     except subprocess.SubprocessError as error:  # its start failed (`bounded`)
@@ -434,6 +466,24 @@ def git(
         raise Warned(*Marked((*named, " warned", *quoted)).marked("Git said", Written(warned)))
     # Only the trailing newline: a name may start or end with other whitespace, such as U+00A0.
     return stdout.decode(errors=errors).removesuffix("\n")
+
+
+def _changed(top: Path) -> tuple[int, int]:
+    """The bytes of the files under `top`, a git directory or a clone's, and the newest mtime of it and all in
+    it, by one walk that follows no link and recurses at no depth (`directories`): what changes as a git that
+    moves a whole repository progresses (`git`'s `grows`), its loose objects, its packs, the one it receives
+    (`objects/pack/tmp_pack_*`) and its submodules' (`modules/`). A file gone, or one steward cannot look at,
+    as the walk reaches it counts nothing: a pack renamed whole counts under its new name."""
+    total, newest = 0, 0
+    with contextlib.suppress(OSError):  # each directory below it counts by its entry in the one above it
+        newest = os.lstat(top).st_mtime_ns
+    for _, fd, entries, *_ in directories(str(top)):
+        for entry in entries if fd is not None else ():
+            with contextlib.suppress(OSError):
+                found = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
+                total += 0 if entry.is_dir(follow_symlinks=False) else found.st_size
+                newest = max(newest, found.st_mtime_ns)
+    return total, newest
 
 
 _STARTING = threading.Lock()  # holds `bounded`, from its set to its restore
@@ -725,15 +775,24 @@ def source_git(
     registrations: bool = False,
     stdin: str = "",
     quiet: bool = False,
+    grows: Path | None = None,
 ) -> str:
     """git in the source checkout `source`, against steward's own common directory for it (`own_common`),
     never through a link a lane made there, nor on the way to a ref of `writes` or its reflog, nor, for a git
-    that reads every tree's registration, in one (`planted`)."""
+    that reads every tree's registration, in one (`planted`); bounded by the growth of `grows` (`git`)."""
     own = {"GIT_COMMON_DIR": str(own_common(source))}
     if cause := planted(source, *writes, registrations=registrations):
         raise Refusal(*cause)
     return git(
-        *args, cwd=source, check=check, env=own, errors=errors, remote=remote, stdin=stdin, quiet=quiet
+        *args,
+        cwd=source,
+        check=check,
+        env=own,
+        errors=errors,
+        remote=remote,
+        stdin=stdin,
+        quiet=quiet,
+        grows=grows,
     )
 
 
@@ -753,13 +812,19 @@ def origin_url(common: Path, slug: str) -> str:
     """GitHub's URL of the repo `slug`, by the transport of origin's first URL in the config of the repository
     whose git directory is `common`, https or ssh: the one thing of that config, which a lane may write
     (#122, #128), that picks what steward asks. Nothing else of it reaches git or a refusal. Of several URLs,
-    the first, which git fetches from."""
+    the first, which git fetches from; none refuses, naming the command that sets one."""
+    config = common / "config"
     urls = git(
-        "config", "--file", str(common / "config"), "-z", "--get-all", "remote.origin.url", cwd=Path("/")
+        "config", "--file", str(config), "-z", "--get-all", "remote.origin.url", cwd=Path("/"), ok=(0, 1)
     )
+    if not urls:  # git exits 1, saying nothing, where the key is not there
+        raise Refused(
+            f"{config} names no URL for origin, which steward asks GitHub by; set GitHub's, `git config "
+            f"--file {config} remote.origin.url https://github.com/{slug}.git`"
+        )
     url = urls.partition("\0")[0]
     if GITHUB_REMOTE.fullmatch(url) is None:
-        raise Refusal(f"origin's URL in {common / 'config'} is no https or ssh URL of GitHub's")
+        raise Refusal(f"origin's URL in {config} is no https or ssh URL of GitHub's")
     return f"https://github.com/{slug}.git" if url.startswith("https:") else f"git@github.com:{slug}.git"
 
 
@@ -810,15 +875,30 @@ def resolve_target(
     return Target(sha, branch, base, "new-branch", url, _local(source, branch, base))
 
 
-def _fetch(source: Path, url: str, remote: tuple[str, ...], ref: tuple[str, ...]) -> None:
-    """Origin's ref `remote`, at `url`, as the ref `ref`, each given as its parts, forced: the one ref this
-    writes, never through a link a lane made on its way or its reflog's (`planted`), no tag it would
-    follow, no FETCH_HEAD and no submodule's ref, so a fetch never moves a ref steward does not name and walk
-    (`unfolded`). As every git of steward's in the source, against steward's own common directory
+def _fetch(
+    source: Path, url: str, remote: tuple[str, ...], ref: tuple[str, ...], grows: Path | None = None
+) -> None:
+    """Origin's ref of exactly the name `remote`, at `url`, as the ref `ref`, each given as its parts,
+    forced, refused when origin has none: fetched by the SHA of its line in `ls-remote`, as a refspec's
+    source is taken by git's rev-parse rules, so where origin lacks `refs/heads/<b>` it takes
+    `refs/tags/refs/heads/<b>`, and ls-remote lists each ref whose tail its pattern matches. The one ref
+    this writes, never through a link a lane made on its way or its reflog's (`planted`), no tag it would
+    follow, no FETCH_HEAD and no submodule's ref, so a fetch never moves a ref steward does not name and
+    walk (`unfolded`). As every git of steward's in the source, against steward's own common directory
     (`source_git`), so it reads none of the source repository's config, which a lane may write (#128, #132),
     and with the source's objects, refs and shallow file: origin sends only what is new, and a shallow source
-    gets what its boundary needs."""
-    source_git(source, *FETCH, url, ("+", *remote, ":", *ref), remote=url, writes=[ref], registrations=True)
+    gets what its boundary needs. With `grows`, bounded by its growth (`git`), not by `GIT_WAIT`."""
+    # Lines split on \n alone, which no ref name holds; names keep their bytes, as `pr_branch` reads them
+    listed = source_git(source, "ls-remote", url, remote, errors="surrogateescape", remote=url).split("\n")
+    name = "".join(remote)
+    tip = next((sha for sha, _, each in (line.partition("\t") for line in listed) if each == name), "")
+    if not tip:
+        missing = Marked(
+            ("origin has no ref of the exact name steward fetches; push it, or name one origin has",)
+        )
+        raise Refusal(*missing.marked("The ref", *remote))
+    refspec = ("+", tip, ":", *ref)
+    source_git(source, *FETCH, url, refspec, remote=url, writes=[ref], registrations=True, grows=grows)
 
 
 def pr_branch(source: Path, url: str, pr: int) -> str:
@@ -1400,6 +1480,35 @@ class Deep(Bounded):
 class Unclimbed(OSError):
     """The walk's own ESTALE (`directories`), naming the directory it could not climb back out of, so no
     filesystem's ESTALE, which names what the call was given (a bare name, a descriptor), passes for it."""
+
+
+def walk(
+    top: str | Path, onerror: Callable[[OSError], object] | None = None
+) -> Iterator[tuple[str, list[str], list[str]]]:
+    """`os.walk(top, onerror=onerror)`, top down, entering no link, but by a stack, as `os.walk` recurses per
+    level on Python 3.11 (`directories`): so a chain of directories as deep as any is walked whole, and its
+    caller prunes what it enters by the list of directories it is given, as with `os.walk`."""
+    stack = [os.fspath(top)]
+    while stack:
+        at = stack.pop()
+        try:
+            with os.scandir(at) as listing:
+                entries = list(listing)
+        except OSError as error:
+            if onerror is not None:
+                onerror(error)
+            continue
+        names, files, entered = [], [], set()
+        for entry in entries:
+            try:
+                is_dir, link = entry.is_dir(), entry.is_symlink()
+            except OSError:  # as `os.walk`: one that cannot be looked at is no directory
+                is_dir, link = False, False
+            (names if is_dir else files).append(entry.name)
+            if is_dir and not link:
+                entered.add(entry.name)
+        yield at, names, files
+        stack.extend(os.path.join(at, name) for name in reversed(names) if name in entered)
 
 
 def directories(

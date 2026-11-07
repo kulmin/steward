@@ -39,11 +39,13 @@ class FakeSyncthing:
     (`ignored`), a directory with all below it, or what it holds only another device's copy of, as for a file
     a peer announced and this host ignores: an hour older (`older`), or of another size (`resized`). PEER
     shares the folder back as `remote` says (`remoteState`). `completion` is what each look at the completion
-    after a scan answers in turn, its percentage and the items left, the last one again."""
+    after a scan answers in turn, its percentage and the items left, the last one again. `need` names, by path
+    in the folder, what this device has yet to get from its peers, as `/rest/db/need` lists it, by pages.
+    `browsed`, when set, is what each `/rest/db/browse` answers, as it is."""
 
     def __init__(self, home, folder):
         self.top, self.requests, self.completion, self.files = folder, [], [(100.0, 0)], {}
-        self.connected, self.remote = True, "valid"
+        self.connected, self.remote, self.need, self.browsed = True, "valid", [], None
         self.folders = [
             {
                 "id": "projects",
@@ -74,7 +76,13 @@ class FakeSyncthing:
                 if path == "/rest/db/browse":
                     asked = dict(urllib.parse.parse_qsl(query))
                     tree = fake.tree(asked.get("prefix", ""), int(asked.get("levels", -1)))
-                    return self.send(200, json.dumps(tree).encode())
+                    return self.send(200, fake.browsed or json.dumps(tree).encode())
+                if path == "/rest/db/need":  # Syncthing's pages: progress, queued, rest, in that order
+                    asked = dict(urllib.parse.parse_qsl(query))
+                    page, per = int(asked.get("page", 1)), int(asked.get("perpage", 65536))
+                    shown = [{"name": name} for name in fake.need[(page - 1) * per : page * per]]
+                    body = {"progress": shown[:1], "queued": shown[1:2], "rest": shown[2:], "page": page}
+                    return self.send(200, json.dumps(body | {"perpage": per}).encode())
                 body = {
                     "/rest/system/status": {"myID": ME},
                     "/rest/config/folders": fake.folders,
@@ -186,6 +194,14 @@ def refused(capsys, *args):
     return capsys.readouterr().err
 
 
+def linked(at):
+    """Handoff's and resume's refusal of a link at a path steward's block of `.stignore` excludes."""
+    return (
+        f"{at} is a link, and steward's block of .stignore excludes it by that path alone, so what it leads "
+        "to would sync by its own; replace the link with a directory, what it leads to moved there"
+    )
+
+
 def test_a_handoff_logs_its_event_releases_the_lease_at_its_epoch_and_waits_for_the_sync(
     lab, syncthing, capsys
 ):
@@ -252,13 +268,15 @@ def test_a_handoff_refuses_on_a_lane_not_retired_naming_it(lab, syncthing, capsy
 def test_a_handoff_refuses_on_a_checkout_that_is_dirty_or_whose_head_origin_does_not_hold_now(
     lab, syncthing, capsys, left
 ):
-    if left == "unpushed":
+    if left == "unpushed":  # on origin only in a tag whose name ends in a branch's: no branch holds it
         git("commit", "--quiet", "--allow-empty", "-m", "local", cwd=lab.source)
+        git("push", "--quiet", "origin", "HEAD:refs/tags/refs/heads/held", cwd=lab.source)
     elif left == "deleted":  # pushed, then deleted on origin: its remote-tracking ref still holds the head
         git("checkout", "--quiet", "-b", "topic", cwd=lab.source)
         git("commit", "--quiet", "--allow-empty", "-m", "topic", cwd=lab.source)
         git("push", "--quiet", "origin", "topic", cwd=lab.source)
         git("branch", "--quiet", "-D", "topic", cwd=lab.origin)
+        git("tag", "topic", cwd=lab.source)  # of its name: the branch is still `topic`, never `heads/topic`
     elif left == "unasked":  # the tool's origin cannot be asked
         git(
             "config",
@@ -330,7 +348,7 @@ def test_a_handoff_refuses_a_tool_checkout_no_project_lists(lab, syncthing, caps
     assert refused(capsys) == (
         f"steward handoff: {tool}, the tool's own checkout, is no `[[repos]]` entry of a project, so only "
         "its own config, which a lane may write, names its origin; keep it at <project>/src/<name>, listed "
-        "as that project's `[[repos]]` entry <name>, then hand off; `steward handoff` again is safe\n"
+        "as that project's `[[repos]]` entry <name>; `steward handoff` again is safe\n"
     )
     assert unchanged(lab)
 
@@ -481,7 +499,7 @@ def test_a_handoff_refuses_what_steward_cannot_look_at_naming_it_and_its_cause(l
     else:
         assert said == (
             f"steward handoff: steward cannot look at {looked} (Permission denied), so it cannot tell what "
-            "is there; make it readable by you, then hand off; `steward handoff` again is safe\n"
+            "is there; make it readable by you; `steward handoff` again is safe\n"
         )
     assert unchanged(lab)
 
@@ -625,7 +643,7 @@ def test_a_handoff_refuses_before_the_release_when_syncthing_does_not_index_what
         f"the Syncthing folder that holds {lab.root} does not sync {day}, which the next machine needs"
         in said
     )
-    assert said.endswith("then hand off; `steward handoff` again is safe\n")
+    assert said.endswith("keep it out of the folder's .stignore; `steward handoff` again is safe\n")
     assert not any(line.startswith("released_at: ") for line in commit(lab.origin)[1])
 
 
@@ -639,6 +657,16 @@ def test_a_handoff_refuses_before_any_change_when_syncthing_cannot_be_asked(
     assert said.endswith(". The device: nobody\n")
     shutil.rmtree(isolated_env / ".config" / "syncthing")
     assert "Syncthing's config.xml is not found" in refused(capsys)
+    assert unchanged(lab)
+
+
+def test_a_handoff_refuses_before_any_change_on_a_linked_local_which_the_stignore_excludes_by_its_path(
+    lab, syncthing, capsys
+):
+    local, elsewhere = lab.root / "local", lab.tmp / "elsewhere"
+    local.rename(elsewhere)
+    local.symlink_to(elsewhere)
+    assert refused(capsys) == f"steward handoff: {linked(local)}; `steward handoff` again is safe\n"
     assert unchanged(lab)
 
 
@@ -688,8 +716,8 @@ def test_a_handoff_refuses_before_any_change_on_a_folder_that_would_not_carry_th
     said = refused(capsys, "--to", "peer")
     unsynced = "which the next machine needs: Syncthing's index has no copy of it as it is here"
     assert {
-        "receiveonly": f"{holds} sends none of this host's changes; make it send and receive, then hand off",
-        "paused": f"{holds} is paused, so it syncs nothing; resume it, then hand off",
+        "receiveonly": f"{holds} sends none of this host's changes; make it send and receive",
+        "paused": f"{holds} is paused, so it syncs nothing; resume it in Syncthing",
         **{
             each: f"{holds} does not sync {path}, {unsynced}"
             for each, path in {**ignored, "rules": rule}.items()
@@ -762,6 +790,23 @@ def test_syncthing_is_asked_where_it_keeps_its_config_and_at_the_loopback_addres
     else:
         found.write_text(text)
         assert rest(dict(os.environ), "/rest/system/status") == {"myID": ME}
+
+
+def test_a_syncthing_index_of_any_depth_is_read_whole_or_refused_by_its_cause(lab, syncthing):
+    # Python recurses per level, its JSON reader too: an index deeper than its recursion limit is read whole,
+    # and an answer nested deeper than any reader takes refuses, naming why, never with a traceback
+    stamp = "2026-01-01T00:00:00.5+01:00"
+    tree = [{"name": "d", "modTime": stamp, "size": 4}]
+    for _ in range(1499):
+        tree = [{"name": "d", "modTime": stamp, "size": 0, "children": tree}]
+    assert handoff._indexed(tree)["/".join(["d"] * 1500)] == (4, 1767222000)
+    syncthing.browsed = b"[" * 100_000 + b"]" * 100_000
+    with pytest.raises(Unreachable) as raised:
+        rest(dict(os.environ), "/rest/db/browse", folder="projects")
+    assert (
+        str(raised.value)
+        == "Syncthing answered GET /rest/db/browse with JSON nested deeper than steward reads"
+    )
 
 
 def test_syncthing_is_sent_its_api_key_only_on_a_loopback_address(lab, syncthing, isolated_env, capsys):

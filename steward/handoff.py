@@ -27,7 +27,7 @@ import stat
 import sys
 import time
 import zoneinfo
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path, PurePosixPath
 
 from steward import (
@@ -199,7 +199,7 @@ def _unlooked(error: OSError) -> None:
     if not isinstance(error, FileNotFoundError):
         raise Refused(
             f"steward cannot look at {error.filename} ({error.strerror}), so it cannot tell what is there; "
-            "make it readable by you, then hand off"
+            "make it readable by you"
         )
 
 
@@ -261,7 +261,10 @@ def _code(root: Path, project: config.Config) -> None:
             # Of HEAD's history, the commits no branch origin has holds: none when one holds HEAD. A tip this
             # checkout lacks holds none of it until it is fetched, with no ref written, as a checkout only
             # behind origin lacks the tip of a branch that holds HEAD now
-            tips = [line.split("\t")[0] for line in listed.split("\n") if line]
+            # Of the refs whose tail the pattern matches, a glob, the branches alone (`refs/heads/<name>`),
+            # never another ref whose name ends in one (`refs/tags/refs/heads/<name>`)
+            refs = (line.partition("\t") for line in listed.split("\n"))
+            tips = [sha for sha, _, ref in refs if ref.startswith("refs/heads/")]
             unheld = "\n".join(["HEAD", *(f"^{tip}" for tip in tips)])
             held = git("rev-list", "--count", "--ignore-missing", "--stdin", stdin=unheld) == "0"
             if not held and tips:
@@ -271,10 +274,18 @@ def _code(root: Path, project: config.Config) -> None:
             cannot = Marked((f"steward cannot ask origin whether it holds the head of {path}: ",))
             raise Refusal(*cannot.then(*parts(error)).then("; reach origin, then hand off")) from None
         if not held:
-            branch = git("symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+            branch = _branch(path)
             unpushed = Marked((f"no branch on origin holds the head of {path}; push it, then hand off",))
             raise Refusal(*unpushed.marked("Its branch", *([Written(branch)] if branch else [])))
     _say("code: every checkout is clean and origin holds its head")
+
+
+def _branch(checkout: Path) -> str:
+    """The branch the checkout is on, through steward's own git directory for it, by HEAD's full ref less
+    `refs/heads/`, never `--short`'s, which reads `heads/<name>` when a tag has the branch's name; empty when
+    HEAD names no branch."""
+    head = dispatch.source_git(checkout, "symbolic-ref", "--quiet", "HEAD", check=False)
+    return head.removeprefix("refs/heads/") if head.startswith("refs/heads/") else ""
 
 
 def _tool() -> tuple[Path, str]:
@@ -289,7 +300,7 @@ def _tool() -> tuple[Path, str]:
     raise Refused(
         f"{tool}, the tool's own checkout, is no `[[repos]]` entry of a project, so only its own config, "
         "which a lane may write, names its origin; keep it at <project>/src/<name>, listed as that project's "
-        "`[[repos]]` entry <name>, then hand off"
+        "`[[repos]]` entry <name>"
     )
 
 
@@ -344,7 +355,7 @@ def _vault(root: Path) -> None:
     if copies := sorted(name for name in _listed(vault.parent) if name.startswith("agents.sync-conflict-")):
         step = (
             "a Syncthing conflict copy of the vault is there; merge it at your own terminal with "
-            f"`keepassxc-cli merge -s {vault} <the copy>`, archive the copy, then hand off"
+            f"`keepassxc-cli merge -s {vault} <the copy>`, and archive the copy"
         )
         raise Refusal(*Marked((step,)).marked("The copy", Written(str(vault.parent / copies[0]))))
 
@@ -352,50 +363,24 @@ def _vault(root: Path) -> None:
 def _syncing(
     root: Path, project: config.Config, to: str | None, environ: dict[str, str]
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """The scan of the root (the ID of the Syncthing folder that holds it, the deepest of them, matched by
-    identity (`events.same`), as a case-insensitive filesystem or a bind mount names it otherwise, and the
-    root's path in it), and the devices the sync waits for, ID → name: `to`, by its name or ID, or every
-    connected one. Refused, before anything of the project changes, unless Syncthing can carry what handoff
-    writes: a folder that sends this host's changes and is not paused, that Syncthing says syncs each file
-    the next machine needs (`_carried`), shared with a connected device that shares it back."""
-    at = Path(events.real(root))
+    """The scan of the root (`_folder`'s), and the devices the sync waits for, ID → name: `to`, by its name
+    or ID, or every connected one. Refused, before anything of the project changes, unless Syncthing can carry
+    what handoff writes: a folder that sends this host's changes and is not paused (`_folder`), that Syncthing
+    says syncs each file the next machine needs (`_carried`), shared with a connected device that shares it
+    back; and unless steward's block of `.stignore` leaves out what it means to (`unlinked`)."""
     holds = f"the Syncthing folder that holds {root}"
+    unlinked(root, {repo.name for repo in project.repos})
+    scan, folder = _folder(root, environ)
+    folder_id = scan["folder"]
     try:
-        holding = []
-        for each in syncthing.rest(environ, "/rest/config/folders"):
-            top = Path(each["path"]).expanduser() if each.get("path") else None
-            if top is None or not _is(stat.S_ISDIR, top):  # one steward cannot look at refuses
-                continue
-            if (up := next((up for up in (at, *at.parents) if events.same(up, top)), None)) is not None:
-                holding.append((len(up.parts), up, each))
-        if not holding:
-            raise Refused(f"no Syncthing folder holds {root}; share it with the next machine, then hand off")
-        _, up, folder = max(holding, key=lambda held: held[0])
-        folder_id = str(folder["id"])
-        if folder.get("type") not in SENDS:
-            only = Marked(
-                (f"{holds} sends none of this host's changes; make it send and receive, then hand off",)
-            )
-            raise Refusal(*only.marked("Its type", Written(str(folder.get("type")))))
-        if folder.get("paused"):
-            raise Refused(f"{holds} is paused, so it syncs nothing; resume it, then hand off")
-        sub = at.relative_to(up)
-        scan = {"folder": folder_id, **({"sub": sub.as_posix()} if sub != Path() else {})}
         _held(root, scan, environ, _carried(root, project))
-        me = syncthing.rest(environ, "/rest/system/status")["myID"]
-        names = {
-            device["deviceID"]: str(device.get("name") or device["deviceID"])
-            for device in syncthing.rest(environ, "/rest/config/devices")
-        }
-        listed = syncthing.rest(environ, "/rest/system/connections")["connections"]
-        connected = {device for device, state in listed.items() if state.get("connected")}
-        shared = [device["deviceID"] for device in folder["devices"] if device["deviceID"] != me]
+        peers = _peers(environ, folder)
         if to is not None:
-            shared = [device for device in shared if to in (device, names.get(device))]
-            if not shared:
+            peers = {device: peer for device, peer in peers.items() if to in (device, peer[0])}
+            if not peers:
                 unknown = Marked((f"no device of that name or ID shares {holds}",))
                 raise Refusal(*unknown.marked("The device", Written(to)))
-        devices = {device: names.get(device, device) for device in shared if device in connected}
+        devices = {device: name for device, (name, connected) in peers.items() if connected}
         if not devices:
             whom = "the device" if to else "no device that shares it"
             unconnected = f"{whom} is not connected, so nothing would receive the log; connect it"
@@ -409,6 +394,65 @@ def _syncing(
     except SHAPE:
         raise syncthing.Unreachable(UNREAD) from None
     return scan, devices
+
+
+def unlinked(project: Path, repos: set[str]) -> None:
+    """Refused where the project's `src`, its `local` or a `src/<repo>` of `repos` is a link, by lstat:
+    steward's block of `.stignore` excludes each by its path (DESIGN §6.3), and Syncthing follows no link, so
+    what the link leads to syncs by its own path, where it is in the folder, which no line excludes."""
+    for path in (project / "src", project / "local", *(project / "src" / name for name in sorted(repos))):
+        if _is(stat.S_ISLNK, path, follow=False):
+            raise Refused(
+                f"{path} is a link, and steward's block of .stignore excludes it by that path alone, so what "
+                "it leads to would sync by its own; replace the link with a directory, what it leads to "
+                "moved there"
+            )
+
+
+def _folder(root: Path, environ: dict[str, str]) -> tuple[dict[str, str], dict]:
+    """The scan of the root: the ID of the Syncthing folder that holds it, the deepest of them, matched by
+    identity (`events.same`), as a case-insensitive filesystem or a bind mount names it otherwise, and the
+    root's path in it (`sub`); and that folder as Syncthing's config has it. Refused unless the folder sends
+    this host's changes and is not paused: handoff's and resume's one lookup of it (DESIGN §6.6)."""
+    at = Path(events.real(root))
+    holds = f"the Syncthing folder that holds {root}"
+    try:
+        holding = []
+        for each in syncthing.rest(environ, "/rest/config/folders"):
+            top = Path(each["path"]).expanduser() if each.get("path") else None
+            if top is None or not _is(stat.S_ISDIR, top):  # one steward cannot look at refuses
+                continue
+            if (up := next((up for up in (at, *at.parents) if events.same(up, top)), None)) is not None:
+                holding.append((len(up.parts), up, each))
+        if not holding:
+            raise Refused(f"no Syncthing folder holds {root}; share it between the machines")
+        _, up, folder = max(holding, key=lambda held: held[0])
+        if folder.get("type") not in SENDS:
+            only = Marked((f"{holds} sends none of this host's changes; make it send and receive",))
+            raise Refusal(*only.marked("Its type", Written(str(folder.get("type")))))
+        if folder.get("paused"):
+            raise Refused(f"{holds} is paused, so it syncs nothing; resume it in Syncthing")
+        sub = at.relative_to(up)
+        return {"folder": str(folder["id"]), **({"sub": sub.as_posix()} if sub != Path() else {})}, folder
+    except SHAPE:
+        raise syncthing.Unreachable(UNREAD) from None
+
+
+def _peers(environ: dict[str, str], folder: dict) -> dict[str, tuple[str, bool]]:
+    """Each device but this one that shares `folder` (`_folder`'s), by its ID: its name, or its ID where it
+    has none, and whether Syncthing is connected to it now. Raises one of SHAPE on an answer in another shape,
+    which each caller refuses as Unreachable."""
+    me = syncthing.rest(environ, "/rest/system/status")["myID"]
+    names = {
+        device["deviceID"]: str(device.get("name") or device["deviceID"])
+        for device in syncthing.rest(environ, "/rest/config/devices")
+    }
+    listed = syncthing.rest(environ, "/rest/system/connections")["connections"]
+    return {
+        device: (names.get(device, device), bool(listed.get(device, {}).get("connected")))
+        for device in (shared["deviceID"] for shared in folder["devices"])
+        if device != me
+    }
 
 
 def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict[Path, list[Path]]) -> None:
@@ -433,7 +477,7 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
                         f"the Syncthing folder that holds {root} does not sync {path}, which the next "
                         "machine needs: Syncthing's index has no copy of it as it is here, as an ignore "
                         "pattern matches it or a scan has not caught up; keep it out of the folder's "
-                        ".stignore, then hand off"
+                        ".stignore"
                     )
     except SHAPE:
         raise syncthing.Unreachable(UNREAD) from None
@@ -441,24 +485,24 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
 
 def _carried(root: Path, project: config.Config) -> dict[Path, list[Path]]:
     """What of the root the next machine needs, by top-level area (the root itself for its own files): each
-    regular file that steward's own sync rules leave to Syncthing (`syncthing.excluded`), so a file steward
-    starts to sync is needed with no change here, but what steward never reads: a name that starts with a dot
-    (a .DS_Store, steward's staging files, Syncthing's own; `init` writes the root's .gitignore anew) and a
-    Syncthing conflict copy (`<name>.sync-conflict-…`, which doctor asks the owner to merge)."""
+    regular file `syncthing.needed` names, so a file steward starts to sync is needed with no change here."""
     repos, areas = {repo.name for repo in project.repos}, {}
-    for top, directories, files in os.walk(root, onerror=_unlooked):
+    for path, relative in walk(root, repos):
+        if syncthing.needed(relative, repos) and _is(stat.S_ISREG, path, follow=False):
+            areas.setdefault(root / relative.parts[0] if len(relative.parts) > 1 else root, []).append(path)
+    return areas
+
+
+def walk(root: Path, repos: set[str]) -> Iterator[tuple[Path, PurePosixPath]]:
+    """Each file of the root that its sync may carry, by its path and its path relative to the root, in one
+    walk: it enters no directory `syncthing.needed` leaves out, refuses one it cannot list (`_unlooked`) and
+    passes by a name that starts with a dot. Its callers pick what they read of it by `syncthing`'s rules
+    (handoff's `_carried`, resume's conflict copies), then look at each they picked (`_is`)."""
+    for top, directories, files in dispatch.walk(root, onerror=_unlooked):
         at = Path(top)
         relative = PurePosixPath(*at.relative_to(root).parts)
-        directories[:] = sorted(
-            name for name in directories if name[0] != "." and not syncthing.excluded(relative / name, repos)
-        )
-        areas.setdefault(root / relative.parts[0] if relative.parts else root, []).extend(
-            at / name
-            for name in files
-            if not (name[0] == "." or ".sync-conflict-" in name or syncthing.excluded(relative / name, repos))
-            and _is(stat.S_ISREG, at / name, follow=False)
-        )
-    return areas
+        directories[:] = sorted(name for name in directories if syncthing.needed(relative / name, repos))
+        yield from ((at / name, relative / name) for name in files if name[0] != ".")
 
 
 def _days(log: Path) -> list[Path]:
@@ -468,13 +512,14 @@ def _days(log: Path) -> list[Path]:
 
 def _indexed(tree: list[dict]) -> dict[str, tuple[int, int]]:
     """Each entry of a `/rest/db/browse` tree by its path in it, with its size and its modification time in
-    whole seconds, as Syncthing's index holds it."""
-    found = {}
-    for entry in tree:
+    whole seconds, as Syncthing's index holds it: by a stack, so a tree of any depth is read whole."""
+    found, stack = {}, [("", entry) for entry in tree]
+    while stack:
+        above, entry = stack.pop()
+        name = f"{above}{entry['name']}"
         stamp = datetime.datetime.fromisoformat(re.sub(r"\.\d+", "", entry["modTime"]))
-        found[entry["name"]] = (int(entry["size"]), int(stamp.timestamp()))
-        below = _indexed(entry.get("children", []))
-        found |= {f"{entry['name']}/{name}": held for name, held in below.items()}
+        found[name] = (int(entry["size"]), int(stamp.timestamp()))
+        stack.extend((f"{name}/", child) for child in entry.get("children", []))
     return found
 
 

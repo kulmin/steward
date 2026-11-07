@@ -460,7 +460,6 @@ read-only cases, rendering against fixtures.
 
 Gate-4 notes outside this plan's delta, recorded here and not yet scheduled:
 - Codex writable roots lack `~/.local/state/steward` (heavy slots); add it when `heavy` lands. Grant only the heavy slots, never a parent of `<root>/local/` or `local/` itself: `local/monitors/checks/`, the cursors and `local/lanes/` (the lane locks, which only the coordinator side and the supervisor take, and the launch records) must stay outside every lane-writable root, or a lane could rewrite a real expectation's check copy and run it on the host, or its own launch record, which every owner-side action reads.
-- The scans of `~/Projects` for `project.toml` are unbounded; stop at `.git`, `node_modules` and `src/`, and scan once.
 - S6: `watch lanes` counts any event but a monitor's or a message as a lane's sign of life, root's included; count only events the lane or its supervisor wrote.
 - S6: the log does not authenticate `lane.message` and `lane.reply`, so a Codex lane can prompt any lane, including a Claude one (DESIGN Known limits); decide on authenticated delivery.
 - S6: `watch expectations` runs every check on every tick, one after another; throttle each (for example to once a minute) so a slow one does not delay the others.

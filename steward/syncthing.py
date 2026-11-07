@@ -37,23 +37,102 @@ TREE = (
     "__pycache__",
 )
 SUFFIXES = (".db-wal", ".db-shm")
+# The dot-name beside `src/<name>` that a repo's clone is made in, then renamed to it (`resume._cloned`), and
+# the one at the root that its local repository is made in, then renamed to `.git` (`init._repository`)
+STAGING, ROOT_STAGING = ".{}.clone", ".git.partial"
 GO_LOWER = {0x130: "i"}  # where Go's `unicode.ToLower` lowers a character other than `str.lower` does alone
+CONFLICT = (
+    ".sync-conflict-"  # in each conflict copy's name: `<name>.sync-conflict-<date>-<time>-<device><ext>`
+)
 
 
 def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
     """Whether steward's own sync rules (DESIGN §6.3) keep `path`, relative to a project's root whose
     `[[repos]]` are named `repos`, out of Syncthing: a whole-tree exclusion (`TREE`, `SUFFIXES`), or the
-    project's block, its `local`, each repo's clone under `src/` and every `.git`, the root's own included.
-    The one definition of what steward syncs: `.stignore`'s generation writes it as lines, and handoff needs
-    each file it leaves (§6.6 step 6). Each name is compared as Syncthing's matcher compares it (`folded`):
-    steward's own are lowercase, so the path's and the repos' alone are folded."""
+    project's block, its `local`, each repo's clone under `src/` and the name it is made in (`STAGING`), the
+    name the root's repository is made in (`ROOT_STAGING`), and every `.git`, the root's own included. The one
+    definition of what steward syncs: `.stignore`'s generation writes it as lines, and handoff needs each file
+    it leaves (§6.6 step 6). Each name is compared as Syncthing's matcher compares it (`folded`): steward's
+    own are lowercase, so the path's and the repos' alone are folded."""
     parts = [folded(part) for part in path.parts]
     return (
         not {".git", *TREE}.isdisjoint(parts)
         or folded(path.name).endswith(SUFFIXES)
-        or parts[:1] == ["local"]
-        or (len(parts) > 1 and parts[0] == "src" and parts[1] in {folded(repo) for repo in repos})
+        or parts[:1] in (["local"], [ROOT_STAGING])
+        or (len(parts) > 1 and parts[0] == "src" and parts[1] in {folded(name) for name in _clones(repos)})
     )
+
+
+def needed(path: PurePosixPath, repos: Collection[str]) -> bool:
+    """Whether the next machine needs `path`, relative to a project's root whose `[[repos]]` are named
+    `repos`: what steward's own sync rules leave to Syncthing (`excluded`, at each level of it, as a pattern
+    that matches a directory ignores all below it), but what steward never reads: a name that starts with a
+    dot (a .DS_Store, steward's staging files; `init` writes the root's .gitignore anew) and Syncthing's own
+    (`own`). The one definition of the needed set: handoff needs each such file of the root (§6.6 step 6),
+    and resume each that Syncthing has yet to bring (step 2). `excluded` at each level is `excluded` of the
+    whole path and each name's suffix, so a check costs the path's depth, not its square."""
+    return not excluded(path, repos) and not any(
+        part[0] == "." or own(part) or folded(part).endswith(SUFFIXES) for part in path.parts
+    )
+
+
+def own(name: str) -> bool:
+    """Whether `name` is one of Syncthing's own, which steward never takes for a project or a file the next
+    machine needs: the folder's marker (`.stfolder`), its versions (`.stversions`, which keeps each old copy
+    under its own names, a project.toml too), a conflict copy (`CONFLICT`, which doctor asks the owner to
+    merge) and a file a pull writes before its rename (`.syncthing.<name>.tmp`). The one definition of
+    Syncthing's names, which the needed set (`needed`) and resume's scan of ~/Projects read."""
+    return (
+        name in (".stfolder", ".stversions")
+        or CONFLICT in name
+        or (name.startswith(".syncthing.") and name.endswith(".tmp"))
+    )
+
+
+def ignores(blocks: Mapping[PurePosixPath, Collection[str]], others: Collection[PurePosixPath]) -> str:
+    """Steward's block of `~/Projects/.stignore`, as §6.3 generates it from `excluded`'s rules, which resume
+    writes between its marker lines (`resume._ignored`): the whole-tree exclusions first,
+    every `.git` among them, then each project's block (`blocks`: its path under ~/Projects and the names of
+    its repos), its root's `.git` and the name it is made in, its listed clones under `src/`, each beside the
+    name it is made in, and its `local`, then each other checkout under ~/Projects whole (`others`). It has no
+    `!` include, so nothing comes back into what an exclusion drops. Each name is written literally, each
+    character Syncthing reads as a pattern's escaped."""
+    lines = [
+        "// 1. whole-tree exclusions, all before any `!` line",
+        *(f"(?d)**/{name}" for name in TREE),
+        "**/.git",
+        *(f"**/*{suffix}" for suffix in SUFFIXES),
+        "// 2. each project's block",
+    ]
+    lines += map(_literal, blocked(blocks))
+    lines += ["// 3. each other git checkout under ~/Projects, whole", *map(_literal, sorted(others))]
+    return "\n".join(lines) + "\n"
+
+
+def blocked(blocks: Mapping[PurePosixPath, Collection[str]]) -> list[PurePosixPath]:
+    """What each project's block excludes (`blocks`: its path under ~/Projects and the names of its repos),
+    project by project: its root's `.git` and the name it is made in, its listed clones under `src/`, each
+    beside the name it is made in, and its `local`. A repo's name is config.NAME's, so no `/` among them."""
+    return [
+        path / name
+        for path, repos in sorted(blocks.items())
+        for name in (".git", ROOT_STAGING, *(f"src/{clone}" for clone in _clones(sorted(repos))), "local")
+    ]
+
+
+def _clones(repos: Collection[str]) -> list[str]:
+    """The names under `src/` that `repos`' clones take: each repo's, then the one it is made in."""
+    return [name for repo in repos for name in (repo, STAGING.format(repo))]
+
+
+def _literal(path: PurePosixPath) -> str:
+    """`path` as an anchored `.stignore` pattern that matches it alone: `/` before each of its names, each
+    character Syncthing reads as a pattern's (`WILDCARDS`) escaped by a backslash, as it reads one on every
+    platform but Windows; the folder's own top, with no name, as nothing, so a project there has `/local`,
+    never `/./local`, which matches nothing. A name with a line break the caller refuses first
+    (`resume._scan`)."""
+    anchored = "".join(f"/{name}" for name in path.parts)
+    return "".join(f"\\{char}" if char in WILDCARDS else char for char in anchored)
 
 
 def folded(name: str, fold: bool = False) -> str:
@@ -164,6 +243,8 @@ def rest(
         return json.loads(body) if body.strip() else None
     except ValueError:
         raise Unreachable(f"Syncthing answered {called} with no JSON") from None
+    except RecursionError:  # Python's reader recurses per level, the C one too on Python 3.11
+        raise Unreachable(f"Syncthing answered {called} with JSON nested deeper than steward reads") from None
 
 
 def synced(path: Path) -> bool:
@@ -202,6 +283,32 @@ def _ignored(folder: Path, parts: tuple[str, ...]) -> bool:
     return excluded
 
 
+def decides(
+    lines: list[str], parts: tuple[str, ...], anywhere: bool = False, suffix: bool = False
+) -> tuple[int, bool] | None:
+    """The line of `lines`, a `.stignore`'s, that decides `parts`, a path relative to its folder, and all
+    below it (with `anywhere`, each path that holds `parts` at any depth; with `suffix` too, each that holds
+    a name ending in its one name, a class no one name of it stands for), by its index, as Syncthing's first
+    matching pattern decides a path, and whether it provably ignores it: an exclusion that matches it or an
+    ancestor whatever the path (`_excludes`) does; an include that could reach it, or an `#include`, which
+    this reader does not follow, makes it unprovable, so it counts as synced. None where no line decides it:
+    synced. The same patterns `synced` reads, by the rule Syncthing applies, where `synced` asks for more: no
+    include at all that could reach the path."""
+    for at, line in enumerate(lines):
+        line = line.strip()
+        if not line or line.startswith("//"):
+            continue
+        if line.startswith("#include"):
+            return at, False
+        pattern, include, fold = _strip_prefixes(line)
+        if include:
+            if anywhere or _may_reach(pattern, parts, fold):
+                return at, False
+        elif _excludes(pattern, parts, fold, anywhere, suffix):
+            return at, True
+    return None
+
+
 def _strip_prefixes(pattern: str) -> tuple[str, bool, bool]:
     """The pattern bare of its `!`, `(?i)` and `(?d)` prefixes, which Syncthing takes once each, any order."""
     seen: set[str] = set()
@@ -211,14 +318,38 @@ def _strip_prefixes(pattern: str) -> tuple[str, bool, bool]:
     return pattern, "!" in seen, "(?i)" in seen
 
 
-def _excludes(pattern: str, parts: tuple[str, ...], fold: bool) -> bool:
-    if WILDCARDS & set(pattern):
-        return False
-    pattern, parts = folded(pattern, fold), tuple(folded(part, fold) for part in parts)
+def _excludes(
+    pattern: str, parts: tuple[str, ...], fold: bool, anywhere: bool = False, suffix: bool = False
+) -> bool:
+    """Whether the exclusion `pattern` matches `parts` or an ancestor of it (with `anywhere`, wherever
+    `parts` are): as a literal anchored by `/` (never `anywhere`), else, as Syncthing matches an unanchored
+    pattern at every depth, with or without its `**/`, as one literal name among them (never for a `suffix`
+    class, of which it names one member), or `*` and a literal suffix of one, as steward's whole-tree lines
+    are. A literal's escaped characters are themselves (`_unescaped`); any other wildcard is never proven."""
+    names = tuple(folded(part, fold) for part in parts)
+    pattern = folded(pattern, fold)
     if pattern.startswith("/"):
-        names = tuple(pattern.strip("/").split("/"))
-        return parts[: len(names)] == names
-    return "/" not in pattern and pattern in parts
+        literal = tuple(map(_unescaped, pattern.strip("/").split("/")))
+        return not anywhere and None not in literal and names[: len(literal)] == literal
+    name = pattern.removeprefix("**/")
+    if (whole := _unescaped(name)) is not None:
+        return not suffix and whole in names
+    tail = _unescaped(name.removeprefix("*")) if name.startswith("*") else None
+    return tail is not None and any(part.endswith(tail) for part in names)
+
+
+def _unescaped(name: str) -> str | None:
+    """`name`, one name of a pattern, each character a backslash escapes as itself, as Syncthing reads it on
+    every platform but Windows; None for a name that holds a wildcard (`WILDCARDS`) or a `/`."""
+    chars, literal = iter(name), []
+    for char in chars:
+        if char == "\\":
+            if (char := next(chars, None)) is None:  # one at the end escapes nothing
+                return None
+        elif char in WILDCARDS or char == "/":
+            return None
+        literal.append(char)
+    return "".join(literal)
 
 
 def _may_reach(pattern: str, parts: tuple[str, ...], fold: bool) -> bool:
@@ -227,9 +358,9 @@ def _may_reach(pattern: str, parts: tuple[str, ...], fold: bool) -> bool:
         return True
     literal = []
     for name in pattern.strip("/").split("/"):
-        if WILDCARDS & set(name):
+        if (name := _unescaped(folded(name, fold))) is None:
             break
-        literal.append(folded(name, fold))
+        literal.append(name)
     names = [folded(part, fold) for part in parts]
     shorter = min(len(literal), len(names))
     return literal[:shorter] == names[:shorter]

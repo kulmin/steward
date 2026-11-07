@@ -162,6 +162,13 @@ COMMANDS: list[Command] = [
         "handoff",
         WRITE,
     ),
+    Command(
+        "resume",
+        "take the project over on this machine from the synced state: the tool, the sync, the lease, the"
+        " code, memory and secrets, the cache and a run of its own",
+        "resume",
+        WRITE,
+    ),
 ]
 # The hint of every refusal of a lane: a scratch project runs apart from the lane's own.
 SCRATCH = (

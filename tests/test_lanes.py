@@ -1003,11 +1003,11 @@ def test_a_refused_start_leaves_only_its_branch_which_the_next_start_reuses(lab,
             "the lane's branch is checked out in a worktree. The branch: withheld. The worktree: withheld",
             id="path",
         ),
+        # A base origin lacks, refused before any fetch, as a fetch's refspec would take another ref
         pytest.param(
             "git",
-            "git fetch failed. The command: git fetch --quiet --no-tags --no-write-fetch-head "
-            "--no-recurse-submodules {url} +refs/heads/withheld:refs/remotes/origin/withheld. "
-            "Git said: withheld",
+            "origin has no ref of the exact name steward fetches; push it, or name one origin has. The ref: "
+            "refs/heads/withheld",
             id="git",
         ),
         # A lane's ref below the PR's branch, which git names when it refuses to make the branch.

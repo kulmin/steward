@@ -554,11 +554,11 @@ def stored(path: Path, shape: object, *, top: Path) -> object:
     return found if fits(found, shape) else None
 
 
-def replace(path: Path, text: str, *, top: Path) -> None:
-    """Make `text` the whole of the file at `path`, by a staging file beside it and a rename, both in its
-    directory as reached from `top` (`beneath`), made first. The staging file is new, at a name no lane can
-    predict (O_EXCL, O_NOFOLLOW), so no FIFO or link a lane plants beside `path` hangs the write or sends it
-    elsewhere (#208)."""
+def replace(path: Path, text: str | bytes, *, top: Path) -> None:
+    """Make `text`, as UTF-8 or its bytes, the whole of the file at `path`, by a staging file beside it and a
+    rename, both in its directory as reached from `top` (`beneath`), made first. The staging file is new, at a
+    name no lane can predict (O_EXCL, O_NOFOLLOW), so no FIFO or link a lane plants beside `path` hangs the
+    write or sends it elsewhere (#208)."""
     directory = beneath(top, path.parent, make=True)
     staging = f".{path.name}.{secrets.token_hex(8)}"
     try:
@@ -567,8 +567,8 @@ def replace(path: Path, text: str, *, top: Path) -> None:
                 staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory
             )
             try:
-                with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-                    file.write(text)
+                with os.fdopen(descriptor, "wb") as file:
+                    file.write(text.encode() if isinstance(text, str) else text)
                 os.replace(staging, path.name, src_dir_fd=directory, dst_dir_fd=directory)
             except BaseException:
                 os.unlink(staging, dir_fd=directory)

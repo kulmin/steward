@@ -43,11 +43,18 @@ def run(args: argparse.Namespace) -> int:
     except (*lanecmd.ERRORS, ValueError) as error:
         print(log.inert(f"steward now: {lanecmd.recordable(*parts(error))}"), file=sys.stderr)
         return 1
+    show(found)
+    return 0
+
+
+def show(found: dict[str, list[str]]) -> None:
+    """Print `sections`' content, each title, then its lines indented, `none` for a section without one:
+    `steward now`'s output, and the report `steward resume` ends with."""
     for title, lines in found.items():
         print(title)
         for line in lines or ["none"]:
             print(f"  {line}")
-    return 0
+    sys.stdout.flush()
 
 
 def sections(

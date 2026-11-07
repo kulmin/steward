@@ -1,0 +1,1265 @@
+"""`steward resume` on a second root under the test's `~/Projects`, which a lab's root syncs to: local bare
+origins for the project's repo and the tool's, the fake Syncthing REST API on loopback (`test_handoff`), the
+fake Orca and stand-ins for the secret tools, never GitHub, a real device, the owner's Syncthing, keyring or
+Orca. Every run makes every step, and each refusal names what fails and its remedy, before what follows."""
+
+import errno
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+from pathlib import PurePosixPath
+
+import pytest
+from helpers import ORCA_FAKES, write_script
+from lanefixtures import COORDINATOR, build, git
+from test_handoff import FakeSyncthing, linked
+from test_lease import OTHER, SINCE, commit, host
+
+from steward import cache, cli, dispatch, events, handoff, init, lease, project
+from steward import resume as resume_module
+from steward.syncthing import TREE, ignores
+
+TAKER = "taker"  # the second machine's host id
+AGAIN = "; `steward resume` again is safe"
+HELD = "; this host holds the lease now (epoch 2): correct that on this machine"  # once it is taken
+# `dispatch.GIT_STALL`, scaled. Each row it bounds runs gits that change nothing on disk (a submodule update
+# with nothing to move), which it bounds too: 0.03-0.05 s here, unloaded, but more than 0.5 s once on CI's
+# slow runner model (AMD EPYC 7763, run 42388537801), where the CPU part of a row takes 2.3x as long. 2 s is
+# four times that and twenty times their cost there; each row's timeline is scaled to it
+STALL = 2
+
+
+@pytest.fixture
+def lab(project, tmp_path, fake_bin, monkeypatch, made, isolated_env):
+    """The lab's root, holding the lease at epoch 1, and the tool's checkout at
+    `~/Projects/steward/src/steward`, listed by that project, a clean clone of its own origin whose `install`
+    records each run in `installs`. `taker` is the second machine's root, `~/Projects/project`: what syncs of
+    the lab's root, without its `local/` and its clones, with a host id of its own (`sync`). The fake
+    Syncthing's folder is `~/Projects`."""
+    lab = build(project, tmp_path, fake_bin, monkeypatch, made / "lab")
+    lab.projects = isolated_env / "Projects"
+    lab.tool = lab.projects / "steward" / "src" / "steward"
+    lab.tool.parent.mkdir(parents=True)
+    (lab.tool.parent.parent / "project.toml").write_text(
+        '[[repos]]\nname = "steward"\nslug = "kulmin/steward"\n'
+    )
+    lab.tool_origin, lab.installs = tmp_path / "tool.git", tmp_path / "installs"
+    seed = tmp_path / "tool-seed"
+    git("init", "--quiet", "--bare", "--initial-branch=main", str(lab.tool_origin), cwd=tmp_path)
+    git("clone", "--quiet", str(lab.tool_origin), str(seed), cwd=tmp_path)
+    write_script(seed / "install", f'git rev-parse HEAD >> "{lab.installs}"')
+    git("add", "install", cwd=seed)
+    git("commit", "--quiet", "-m", "tool", cwd=seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
+    lab.tool_seed = seed
+    rewrite = f"url.{lab.tool_origin.with_suffix('')}.insteadOf"
+    git("config", "--global", rewrite, "https://github.com/kulmin/steward", cwd=tmp_path)
+    git("clone", "--quiet", "https://github.com/kulmin/steward.git", str(lab.tool), cwd=tmp_path)
+    monkeypatch.setattr(dispatch, "CHECKOUT", lab.tool)
+    lab.taker = lab.projects / "project"
+    return lab
+
+
+def sync(lab):
+    """What Syncthing brings of the lab's root to the taker's: all but the root's `.git`, `src/app` (a clone)
+    and `local/`, which steward's block excludes."""
+    left = shutil.ignore_patterns("local", "app", ".git")
+    shutil.copytree(lab.root, lab.taker, symlinks=True, dirs_exist_ok=True, ignore=left)
+    (lab.taker / "local").mkdir(exist_ok=True)
+    (lab.taker / "local" / "host-id").write_text(f"{TAKER}\n")
+
+
+@pytest.fixture
+def syncthing(lab, isolated_env):
+    """The fake Syncthing: its folder `~/Projects`, holding the taker's root, shared with a connected PEER."""
+    fake = FakeSyncthing(isolated_env, lab.projects)
+    yield fake
+    fake.server.shutdown()
+    fake.server.server_close()
+
+
+def change(lab, holder, epoch, released=False, hlc=None):
+    """A lease change on origin after the one there, put there by hand: `holder`'s lease at `epoch`, or its
+    release, recording `hlc` as the clock of its event, as each push of steward's does."""
+    left = "2026-01-01T00:01:00.000Z" if released else None
+    message = lease.Lease("", holder, epoch, "lab", "2026-01-01T00:00:00.000Z", left, hlc).message()
+
+    def run(*args, stdin=""):
+        done = subprocess.run(args, cwd=lab.origin, input=stdin, check=True, capture_output=True, text=True)
+        return done.stdout.strip()
+
+    sha = run(
+        "git", "commit-tree", "-p", run("git", "rev-parse", lease.REF), run("git", "mktree"), stdin=message
+    )
+    run("git", "update-ref", lease.REF, sha)
+
+
+@pytest.fixture
+def taker(lab, syncthing, monkeypatch):
+    """The taker's root, synced from the lab's once the lab's machine released the lease, by a release no push
+    of steward's made, run from there (`cli.main` in this process)."""
+    change(lab, host(lab.root), 1, released=True)
+    sync(lab)
+    monkeypatch.chdir(lab.taker)
+    return lab.taker
+
+
+def resume(capsys, *args, code=0):
+    assert cli.main(["resume", *args]) == code, capsys.readouterr()
+    return capsys.readouterr()
+
+
+def logged(root, kind=None):
+    connection = cache.refresh(root)
+    try:
+        return [json.loads(row["line"]) for row in cache.query(connection) if kind in (None, row["kind"])]
+    finally:
+        connection.close()
+
+
+def installs(lab):
+    return lab.installs.read_text().split() if lab.installs.exists() else []
+
+
+def test_a_resume_takes_over_a_root_handed_off_on_another_and_runs_again_safely(
+    lab, syncthing, isolated_env, monkeypatch, capsys, fake_bin
+):
+    # The lab's machine hands off, its Syncthing folder holding its root, then Syncthing brings the root here
+    syncthing.folders[0]["path"], syncthing.top = str(lab.tmp), lab.tmp
+    monkeypatch.chdir(lab.root)
+    monkeypatch.setattr(handoff, "POLL", 0.05)
+    assert cli.main(["note", "the last word of the machine handing off"]) == 0
+    assert cli.main(["handoff", "--to", "peer"]) == 0
+    syncthing.folders[0]["path"], syncthing.top = str(lab.projects), lab.projects
+    sync(lab)
+    monkeypatch.chdir(lab.taker)
+    # The taker's clock runs behind the logs it gets, and it runs in its Orca coordinator terminal
+    monkeypatch.setenv("STEWARD_CLOCK", "2026-01-01T00:00:00Z")
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+    for name, value in {
+        "FAKE_ORCA_STATE": lab.tmp / "orca",
+        "FAKE_ORCA_CALLS": lab.calls,
+        "FAKE_ORCA_BEHAVIOUR": lab.behaviour,
+        **COORDINATOR,
+        "ORCA_WORKTREE_ID": f"repo_root::{lab.taker}",
+    }.items():
+        monkeypatch.setenv(name, str(value))
+    synced = max(event["hlc"] for event in logged(lab.taker))
+    # A cache of this host's from before, holding a lane no log has: the rebuild drops it (6)
+    with sqlite3.connect(cache.path(lab.taker)) as connection:
+        connection.execute("INSERT INTO lanes (id, status, started_at) VALUES ('lane_ghost', 'running', '')")
+    out = resume(capsys).out
+    assert installs(lab) == [git("rev-parse", "HEAD", cwd=lab.tool)]  # 1: a tool this host never installed
+    parents, body = commit(lab.origin)  # 3: taken after the release, the epoch above it
+    assert body[2:4] == [f"host: {TAKER}", "epoch: 2"]
+    assert any(
+        line.startswith("released_at: ")
+        for line in git("log", "-1", "--format=%B", parents, cwd=lab.origin).splitlines()
+    )
+    # 4: cloned, and both projects under ~/Projects registered and in its .stignore
+    app = lab.taker / "src" / "app"
+    assert git("rev-parse", "HEAD", cwd=app) == git("rev-parse", "main", cwd=lab.origin)
+    ignores = (lab.projects / ".stignore").read_text()
+    assert (
+        "/project/.git\n/project/.git.partial\n/project/src/app\n/project/src/.app.clone\n/project/local\n"
+        "/steward/.git\n/steward/.git.partial\n/steward/src/steward\n/steward/src/.steward.clone\n"
+        "/steward/local\n"
+    ) in ignores
+    assert {lab.taker, lab.projects / "steward"} <= set(project.registered(os.environ))
+    assert git("ls-files", cwd=lab.taker) == ".gitignore\nproject.toml\nrules/touch-it-move-it.md"  # its own
+    link = init.claude_memory(lab.taker, os.environ)  # 5
+    assert link.is_symlink() and link.resolve() == (lab.taker / "memory").resolve()
+    # 7: a run of its own, in a new Orca Run, above every clock it got whatever its own says; the old run's
+    # end is the handoff's, the one `run.ended`
+    (started,) = logged(lab.taker, "run.started")
+    assert (started["data"], started["epoch"], started["host"]) == (
+        {"run": "run_test", "backend": "orca"},
+        2,
+        TAKER,
+    )
+    assert started["hlc"] > synced
+    assert [event["host"] for event in logged(lab.taker, "run.ended")] == [host(lab.root)]
+    assert "\nRe-dispatch\n  none\n" in out and "lane_ghost" not in out  # 8, after `steward now`'s sections
+    assert out.endswith("resumed: this machine coordinates the project now\n")
+    # A run again makes every step anew and changes nothing: no install, no take, no run
+    again = resume(capsys).out
+    assert "(epoch 2), here already" in again and "coordinator run goes on" in again
+    assert len(installs(lab)) == 1 and len(logged(lab.taker, "run.started")) == 1
+    assert commit(lab.origin)[0] == parents
+
+
+def untaken(lab):
+    """Nothing after the refusing step happened: origin's lease is still the lab's, and nothing is cloned."""
+    return commit(lab.origin)[1][2] == f"host: {host(lab.root)}" and not (lab.taker / "src" / "app").exists()
+
+
+def toml(lab, old, new):
+    path = lab.taker / "project.toml"
+    path.write_text(path.read_text().replace(old, new))
+
+
+class Execed(Exception):
+    """`os.execv`'s stand-in: the argv a resume ran itself again with, in place of this test's process."""
+
+
+@pytest.mark.parametrize("state", ["detached", "unknown", "diverged", "install", "pulled", "tagged", "tail"])
+def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
+    lab, taker, capsys, monkeypatch, state
+):
+    def pushed(script):
+        write_script(lab.tool_seed / "install", script)
+        git("commit", "--quiet", "-am", "tool", cwd=lab.tool_seed)
+        git("push", "--quiet", "origin", "HEAD:main", cwd=lab.tool_seed)
+        return git("rev-parse", "HEAD", cwd=lab.tool_seed)
+
+    broken = lab.tmp / "broken"
+    if state == "detached":
+        git("checkout", "--quiet", "--detach", cwd=lab.tool)
+    elif state == "unknown":
+        git("checkout", "--quiet", "-b", "mine", cwd=lab.tool)
+    elif state == "diverged":
+        pushed("exit 0")
+        git("commit", "--quiet", "--allow-empty", "-m", "mine", cwd=lab.tool)
+    elif state == "install":  # it fails until the cause outside the tool is gone, at the same commit
+        broken.touch()
+        pushed(f'[ -e "{broken}" ] && exit 3\ngit rev-parse HEAD >> "{lab.installs}"')
+    elif state == "tagged":  # a tag of its branch's name: the branch is still `main`, never `heads/main`
+        git("tag", "main", cwd=lab.tool)
+        resume(capsys)
+        assert installs(lab) == [git("rev-parse", "HEAD", cwd=lab.tool)]
+        return
+    elif state == "tail":  # a branch whose name ends in its branch's, ahead of it: never pulled, never run
+        head = git("rev-parse", "HEAD", cwd=lab.tool)
+        write_script(lab.tool_seed / "install", "exit 5")
+        git("commit", "--quiet", "-am", "a lane's", cwd=lab.tool_seed)
+        git("push", "--quiet", "origin", "HEAD:refs/heads/a/refs/heads/main", cwd=lab.tool_seed)
+        monkeypatch.setattr(os, "execv", lambda *args: pytest.fail(f"ran again: {args}"))
+        resume(capsys)
+        assert git("rev-parse", "HEAD", cwd=lab.tool) == head and installs(lab) == [head]
+        return
+    if state == "pulled":
+        resume(capsys)
+
+        def execv(path, argv):
+            raise Execed(path, argv)
+
+        # Changed: installed, then run again from the start on the new code, before any other step, with the
+        # same arguments, the owner's `--steal` and words too
+        monkeypatch.setattr(os, "execv", execv)
+        launcher = [sys.executable, str(lab.tool / "bin" / "steward"), "resume", "--project", str(taker)]
+        for given in ([], ["--steal", "--reason", "the owner: it died"]):
+            head = pushed(f'# a change {len(given)}\ngit rev-parse HEAD >> "{lab.installs}"')
+            with pytest.raises(Execed) as execed:
+                cli.main(["resume", *given])
+            assert execed.value.args == (sys.executable, [*launcher, *given])
+            assert git("rev-parse", "HEAD", cwd=lab.tool) == head and installs(lab)[-1] == head
+            assert capsys.readouterr().out.endswith("tool: changed, so resume runs again on the new code\n")
+        resume(capsys)  # the run on the new code: unchanged, no install and no run again
+        assert len(installs(lab)) == 3
+        return
+    said = resume(capsys, code=1).err
+    tool = f"steward resume: {lab.tool}, the tool's own checkout,"
+    again = "; `steward resume` again is safe"
+    assert said == {
+        "detached": f"{tool} is on no branch, so steward cannot tell what to pull; put its commits on a "
+        f"branch (`git switch -c <name>`), or switch to the branch that holds them{again}\n",
+        "unknown": f"steward resume: origin has no branch of the name {lab.tool}'s is, so steward cannot "
+        f"tell what to pull; push it{again}. Its branch: mine\n",
+        "install": f"steward resume: the tool's `install` exited 3; correct what it said above{again}\n",
+    }.get(state, said)
+    assert untaken(lab) and not installs(lab)
+    if state == "diverged":
+        assert said.startswith(f"{tool} cannot fast-forward to its branch on origin: they have diverged")
+        assert "rebase it onto origin's (`git pull --rebase`)" in said and ". Git said: " in said
+    if state == "install":
+        broken.unlink()
+        resume(capsys)
+        assert installs(lab) == [git("rev-parse", "HEAD", cwd=lab.tool)]
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        *("vault", "copy", "needed", "stolen", "unneeded", "release", "steal", "offline", "unlooked"),
+        *("paused", "own"),
+    ],
+)
+def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
+    lab, syncthing, taker, capsys, monkeypatch, state
+):
+    copy = "sync-conflict-20261106-120000-PEERPEE"
+    if state == "vault":
+        (taker / "vault").mkdir(exist_ok=True)
+        (taker / "vault" / f"agents.{copy}.kdbx").write_bytes(b"kdbx")
+    elif state == "copy":
+        (taker / "memory" / f"notes.{copy}.md").write_text("theirs\n")
+    elif state in ("needed", "stolen"):  # by pages: what this machine needs is on the second
+        monkeypatch.setattr(resume_module, "PAGE", 2)
+        syncthing.need = ["project/local/x", "project/src/app/y", "project/rules/new.md", "project/m.md"]
+        if state == "stolen":  # held by a machine gone for good, whose files never came
+            change(lab, OTHER, 2)
+            syncthing.connected = False
+    elif state == "unneeded":  # what this machine never needs of the root, and another project's
+        syncthing.need = ["project/src/app/x", "project/local/y", "project/.DS_Store", "other/rules/z"]
+        syncthing.need += [f"project/memory/n.{copy}.md", "project/node_modules/m", "project/state/a.db-wal"]
+    elif state in ("release", "steal"):  # released by a push of steward's, whose event has not synced here
+        change(lab, host(lab.root), 1, released=True, hlc="1777000000000-0000")
+    elif state == "offline":
+        syncthing.connected = False
+    elif state == "unlooked":
+        (taker / "memory" / "deep").mkdir()
+        (taker / "memory" / "deep").chmod(0)
+    elif state == "own":  # the root a Syncthing folder of its own, which reads no ~/Projects/.stignore
+        syncthing.folders[0]["path"] = str(taker)
+    else:
+        syncthing.folders[0]["paused"] = True
+    try:
+        said = resume(
+            capsys,
+            *(["--steal", "--reason", "the owner: it died"] if state in ("steal", "stolen") else []),
+            code=0 if state in ("unneeded", "steal", "stolen", "offline") else 1,
+        )
+    finally:
+        if state == "unlooked":
+            (taker / "memory" / "deep").chmod(0o755)
+    holder, again = host(lab.root), "; `steward resume` again is safe"
+    unbrought = f"Syncthing has not brought {holder}'s release of the lease (epoch 1) here yet, so what it"
+    if state in ("unneeded", "steal", "stolen", "offline"):
+        lost = "here, which this machine needs; taken over without it, by --steal\n"
+        warned = {
+            "stolen": f"WARN: sync: Syncthing has not brought {taker}/rules/new.md {lost}WARN: sync: "
+            f"Syncthing has not brought {taker}/m.md {lost}",
+            "unneeded": None,
+            "steal": f"WARN: sync: {unbrought} wrote last may be missing; taken over without it, by "
+            "--steal\n",
+            "offline": "WARN: sync: peer shares the folder and is offline, so what it wrote since may not be "
+            "here\n",
+        }[state]
+        assert warned is None or warned in said.out
+        return
+    steal = "only with the owner's explicit OK, `steward resume --steal --reason \"<the owner's words>\"`"
+    expected = {
+        "vault": "steward resume: a Syncthing conflict copy of the vault is there; merge it at your own "
+        f"terminal with `keepassxc-cli merge -s {taker}/vault/agents.kdbx <the copy>`, and archive the copy"
+        f"{again}. The copy: {taker}/vault/agents.{copy}.kdbx\n",
+        "copy": "steward resume: a Syncthing conflict copy is there, as two machines wrote one file; merge "
+        f"it into that file, then remove the copy{again}. The copy: {taker}/memory/notes.{copy}.md\n",
+        "needed": f"steward resume: Syncthing has not brought {taker}/rules/new.md here yet, which this "
+        "machine needs; wait until Syncthing has synced the folder, or, if the machine that holds it is gone "
+        f"for good, {steal}{again}\n",
+        "release": f"steward resume: {unbrought} wrote last may be missing; wait until it has synced, or, if "
+        f"{holder} is gone for good, {steal}{again}\n",
+        "unlooked": f"steward resume: steward cannot look at {taker}/memory/deep (Permission denied), so it "
+        f"cannot tell what is there; make it readable by you{again}\n",
+        "paused": f"steward resume: the Syncthing folder that holds {taker} is paused, so it syncs nothing; "
+        f"resume it in Syncthing{again}\n",
+        "own": f"steward resume: the Syncthing folder that holds {taker} is not {lab.projects}, whose "
+        f".stignore steward writes, so what resume makes there would sync; share {lab.projects} as the "
+        f"folder instead{again}. The folder: {taker}\n",
+    }[state]
+    assert said.err == expected
+    assert untaken(lab) or state == "release"
+    if state == "own":  # before anything is made
+        assert not (lab.projects / ".stignore").exists() and not (taker / "local" / "installed").exists()
+
+
+@pytest.mark.parametrize("state", ["held", "steal", "bare"])
+def test_a_resume_takes_the_lease_by_cas_and_steals_it_only_by_the_owners_words(lab, taker, capsys, state):
+    change(lab, OTHER, 2)  # a machine that never handed off holds it
+    if state == "bare":
+        assert cli.main(["resume", "--steal"]) == 2
+        assert (
+            capsys.readouterr().err
+            == "steward resume: usage error: --steal needs --reason <the owner's words>\n"
+        )
+        return
+    if state == "held":
+        said = resume(capsys, code=1).err
+        assert re.fullmatch(
+            f"steward resume: LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\); hand it off there with "
+            "`steward handoff`, or, if that machine is gone for good, only with the owner's explicit OK, "
+            '`steward resume --steal --reason "<the owner\'s words>"`; `steward resume` again is safe\n',
+            said,
+        )
+        assert commit(lab.origin)[1][2:4] == [f"host: {OTHER}", "epoch: 2"] and not logged(
+            taker, "run.started"
+        )
+        return
+    resume(capsys, "--steal", "--reason", "the owner: the desktop died")
+    assert commit(lab.origin)[1][2:5] == [f"host: {TAKER}", "epoch: 3", "reason: the owner: the desktop died"]
+    assert len(logged(taker, "lease.stolen")) == 1
+    # The old run, which no handoff ended, is recorded ended once; the new one is this host's, which a run
+    # again keeps
+    ended = [{"run": None, "host": OTHER, "epoch": 2}]
+    assert [event["data"] for event in logged(taker, "run.ended")] == ended
+    resume(capsys)
+    assert [event["data"] for event in logged(taker, "run.ended")] == ended
+    (started,) = logged(taker, "run.started")
+    assert started["data"] == {"run": None, "backend": "plain"} and started["epoch"] == 3
+
+
+def test_a_resume_takes_only_the_lease_its_sync_check_read(lab, taker, capsys, monkeypatch):
+    # Between step 2's check, of the lab's release whose event synced, and step 3's take, another machine's
+    # release lands whose event has not: the take, after the lease checked, refuses, and takes nothing
+    checked = resume_module._released
+
+    def released(*args):
+        found = checked(*args)
+        change(lab, OTHER, 2, released=True, hlc="1777000000000-0000")
+        return found
+
+    monkeypatch.setattr(resume_module, "_released", released)
+    said = resume(capsys, code=1).err
+    assert re.fullmatch(
+        f"steward resume: LEASE: it changed on origin after resume checked it, so resume took nothing: it is "
+        f"released by {OTHER} at {SINCE} \\(epoch 2\\) now; run resume again, which checks it again; "
+        "`steward resume` again is safe\n",
+        said,
+    )
+    assert commit(lab.origin)[1][2:4] == [f"host: {OTHER}", "epoch: 2"] and not logged(taker, "lease.taken")
+    assert not logged(taker, "run.started")
+
+
+@pytest.mark.parametrize("state", ["read", "logged"])
+def test_a_resume_names_the_lease_in_each_refusal_once_its_take_landed(
+    lab, taker, capsys, monkeypatch, state
+):
+    take, current, once = lease.take, lease.current, lease._once
+    if state == "read":  # the read of the lease after the take fails, as origin stops answering
+        taken = []
+        monkeypatch.setattr(lease, "take", lambda *args, **kwargs: taken.append(1) or take(*args, **kwargs))
+
+        def read(*args, **kwargs):
+            if taken:
+                raise dispatch.Refused("origin does not answer")
+            return current(*args, **kwargs)
+
+        monkeypatch.setattr(lease, "current", read)
+        cause = "origin does not answer"
+    else:  # the write of its event here fails once the push landed
+
+        def unwritten(*args):
+            raise OSError(errno.EIO, "Input/output error")
+
+        monkeypatch.setattr(lease, "_once", unwritten)
+        cause = "[Errno 5] Input/output error"
+    assert resume(capsys, code=1).err == f"steward resume: {cause}{HELD}{AGAIN}\n"
+    assert commit(lab.origin)[1][2:4] == [f"host: {TAKER}", "epoch: 2"]
+    for name, original in (("take", take), ("current", current), ("_once", once)):
+        monkeypatch.setattr(lease, name, original)
+    resume(capsys)  # here already: its change logged once
+    assert len(logged(taker, "lease.taken")) == 1
+
+
+def test_a_takeover_after_a_takeover_records_the_end_of_the_run_it_took_over_from(
+    lab, taker, capsys, monkeypatch
+):
+    # The taker resumes after the lab's machine, ending its run; then a third machine takes the lease by the
+    # owner's steal, from the root Syncthing brought it: the taker's run is ended, as no event of its ends it
+    resume(capsys)
+    third = lab.projects / "third"
+    left = shutil.ignore_patterns("local", "app", ".git")
+    shutil.copytree(taker, third, symlinks=True, ignore=left)
+    (third / "local").mkdir()
+    (third / "local" / "host-id").write_text("third\n")
+    monkeypatch.chdir(third)
+    resume(capsys, "--steal", "--reason", "the owner: the taker died")
+    ended = [event["data"] for event in logged(third, "run.ended")]
+    held = ((host(lab.root), 1), (TAKER, 2))  # the lab's run, ended by the taker, then the taker's
+    assert ended == [{"run": None, "host": holder, "epoch": epoch} for holder, epoch in held]
+
+
+def test_a_resume_registers_each_project_under_projects_by_a_bounded_scan_and_writes_its_stignore(
+    lab, taker, capsys
+):
+    def made(path, toml=None):
+        path.mkdir(parents=True, exist_ok=True)
+        if toml is not None:
+            (path / "project.toml").write_text(toml)
+        return path
+
+    projects = lab.projects
+    made(projects / "group" / "nested", '[[repos]]\nname = "web"\nslug = "kulmin/web"\n')
+    made(projects / "keep" / "repo" / ".git")  # a checkout that is no project: excluded whole, never entered
+    made(projects / "keep" / "repo" / "inner", "")
+    made(projects / "odd[1]" / ".git")
+    for unscanned in ("group/node_modules/x", "group/src/y"):
+        made(projects / unscanned, "")
+    made(projects / ".stversions" / "project", "[[repos]\n")  # Syncthing's old copy of a project.toml
+    # A link to a directory outside, a project's: never entered, as nothing outside ~/Projects syncs there
+    outside = made(lab.tmp / "outside", '[[repos]]\nname = "out"\nslug = "kulmin/out"\n')
+    (projects / "linked").symlink_to(outside)
+    resume(capsys)
+    lines = [line for line in (projects / ".stignore").read_text().splitlines() if not line.startswith("//")]
+    assert lines == [
+        *(f"(?d)**/{name}" for name in TREE),
+        "**/.git",
+        "**/*.db-wal",
+        "**/*.db-shm",
+        "/group/nested/.git",
+        "/group/nested/.git.partial",
+        "/group/nested/src/web",
+        "/group/nested/src/.web.clone",
+        "/group/nested/local",
+        "/project/.git",
+        "/project/.git.partial",
+        "/project/src/app",
+        "/project/src/.app.clone",
+        "/project/local",
+        "/steward/.git",
+        "/steward/.git.partial",
+        "/steward/src/steward",
+        "/steward/src/.steward.clone",
+        "/steward/local",
+        "/keep/repo",
+        "/odd\\[1\\]",
+    ]
+    found = {projects / name for name in ("group/nested", "project", "steward")}
+    assert set(project.registered(os.environ)) == {lab.root, *found}
+
+
+@pytest.mark.parametrize("state", ["sibling", "event"])
+def test_a_resume_reads_each_value_of_a_synced_or_owners_file_by_its_type(lab, taker, capsys, state):
+    if state == "sibling":  # another project's, whose repo name is a list: refused before anything is written
+        toml_path = lab.projects / "other" / "project.toml"
+        toml_path.parent.mkdir()
+        toml_path.write_text('[[repos]]\nname = ["app"]\nslug = "kulmin/app"\n')
+        assert resume(capsys, code=1).err == (
+            f"steward resume: steward cannot read the repos of {toml_path}: {toml_path}: repos[0].name must "
+            f"be a str, not list{AGAIN}\n"
+        )
+        assert not (lab.projects / ".stignore").exists()
+        return
+    # The last holder's run.started at the epoch it held, synced here, whose run is a list: no run event,
+    # named, so the run.ended resume writes of that run holds nothing of it
+    data = {"run": ["x"], "backend": "plain"}
+    started = events.append(lab.root, "run.started", actor="root", data=data, environ=os.environ, epoch=1)
+    sync(lab)
+    log = events.log_dir(taker) / host(lab.root)
+    assert (
+        f"WARN: run: the run.started event {started['id']} in {log} holds a run that is a list, which "
+        "steward never writes, so it counts as no run event\n"
+    ) in resume(capsys).out
+    assert [event["data"] for event in logged(taker, "run.ended")] == [
+        {"run": None, "host": host(lab.root), "epoch": 1}
+    ]
+
+
+def submodule(lab):
+    """A submodule `sub` on origin's main, from a bare repo of its own by a relative URL, which holds one of
+    its own, `inner`, the same way: each resolves against the remote of the checkout that holds it, GitHub's,
+    which the test HOME's git config sends to the bare repo."""
+    for name in ("inner", "sub"):
+        bare, seed = lab.tmp / f"{name}.git", lab.tmp / f"{name}-seed"
+        rewrite = f"url.{bare.with_suffix('')}.insteadOf"
+        git("config", "--global", rewrite, f"https://github.com/kulmin/{name}", cwd=lab.tmp)
+        git("init", "--quiet", "--bare", "--initial-branch=main", str(bare), cwd=lab.tmp)
+        git("config", "uploadpack.allowFilter", "true", cwd=bare)  # as GitHub's origin does
+        git("clone", "--quiet", str(bare), str(seed), cwd=lab.tmp)
+        (seed / "inside").write_text(f"{name}\n")
+        git("add", "inside", cwd=seed)
+        if name == "sub":
+            add = ("-c", "protocol.file.allow=always", "submodule", "add", "--quiet")
+            git(*add, "../inner.git", "inner", cwd=seed)
+        git("commit", "--quiet", "-m", name, cwd=seed)
+        git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
+    git("fetch", "--quiet", "origin", "main", cwd=lab.seed)
+    git("checkout", "--quiet", "--detach", "FETCH_HEAD", cwd=lab.seed)
+    git(
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--quiet",
+        "../sub.git",
+        "sub",
+        cwd=lab.seed,
+    )
+    git("commit", "--quiet", "-m", "with sub", cwd=lab.seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+
+
+def moved(lab, *names):
+    """The submodule's origin, then the app's main moved to it: a commit of its own of each of `names` (a
+    file and its content), then one that removes them, as a fetch by a filter then lacks their blobs."""
+    seed = lab.tmp / "sub-seed"
+    for name, content in names:
+        (seed / name).write_bytes(content)
+    git("add", ".", cwd=seed)
+    git("commit", "--quiet", "-m", "added", cwd=seed)
+    git("rm", "--quiet", *(name for name, _ in names), cwd=seed)
+    git("commit", "--quiet", "-m", "removed", cwd=seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
+    git("fetch", "--quiet", "origin", "main", cwd=lab.seed / "sub")
+    git("checkout", "--quiet", "--detach", "FETCH_HEAD", cwd=lab.seed / "sub")
+    git("commit", "--quiet", "-am", "sub moved", cwd=lab.seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "cloned",
+        "fetched",
+        "decoy",
+        "included",
+        "moved",
+        "owners",
+        "setup",
+        "unlooked",
+        "file",
+        "renamed",
+        "unnamed",
+        "mirrored",
+    ],
+)
+def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_runs_its_setup(
+    lab, taker, capsys, state
+):
+    app = taker / "src" / "app"
+    submodule(lab)
+    fork = f"file://{lab.tmp / 'fork.git'}"
+    if state in ("fetched", "decoy", "unnamed", "mirrored"):  # here already, its submodule not initialised
+        git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
+        git("commit", "--quiet", "--allow-empty", "-m", "later", cwd=lab.seed)  # behind origin
+    if state == "unnamed":  # the owner named origin otherwise: refused by the command that names it again
+        git("remote", "rename", "origin", "upstream", cwd=app)
+        config = app / ".git" / "config"
+        set_url = f"git config --file {config} remote.origin.url https://github.com/kulmin/app.git"
+        assert resume(capsys, code=1).err == (
+            f"steward resume: {config} names no URL for origin, which steward asks GitHub by; set GitHub's, "
+            f"`{set_url}`{AGAIN}\n"
+        )
+        git(*set_url.split()[1:], cwd=app)  # which then passes
+    elif state == "mirrored":  # a second URL, against which git would resolve a submodule's relative URL
+        git("remote", "set-url", "--add", "origin", f"file://{lab.tmp / 'mirror'}", cwd=app)
+        assert resume(capsys, code=1).err == (
+            f"steward resume: origin has 2 URLs in the config git reads in {app}, so which one a submodule's "
+            f"relative URL resolves against is ambiguous; keep one, `git -C {app} config --show-origin "
+            f"--get-all remote.origin.url` naming the file of each{HELD}{AGAIN}\n"
+        )
+        assert not (app / "sub" / "inside").exists()
+        return
+    elif state == "renamed":  # the owner's git names a clone's remote otherwise
+        git("config", "--global", "clone.defaultRemoteName", "upstream", cwd=lab.tmp)
+    elif state == "fetched":  # which the owner points at their fork in a file their config includes
+        git("clone", "--quiet", "--bare", str(lab.tmp / "sub.git"), str(lab.tmp / "fork.git"), cwd=lab.tmp)
+        (lab.tmp / "owner.inc").write_text(f'[submodule "sub"]\n\turl = {fork}\n')
+        git("config", "include.path", str(lab.tmp / "owner.inc"), cwd=app)
+        git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+    elif state == "decoy":  # origin's branch gone, and a tag whose name ends in the branch's full name
+        before = git("rev-parse", "refs/remotes/origin/main", cwd=app)
+        git("push", "--quiet", "origin", "HEAD:refs/tags/refs/heads/main", cwd=lab.seed)
+        git("update-ref", "-d", "refs/heads/main", cwd=lab.origin)
+        assert resume(capsys, code=1).err == (
+            "steward resume: origin has no ref of the exact name steward fetches; push it, or name one "
+            f"origin has{HELD}{AGAIN}. The ref: refs/heads/main\n"
+        )
+        assert git("rev-parse", "refs/remotes/origin/main", cwd=app) == before
+        return
+    elif state == "included":  # resumed, then the owner's submodule config takes its origin from an include
+        # of theirs, and the submodule's own is gone, as never initialised: its git asks that origin
+        resume(capsys)
+        git("submodule", "deinit", "--quiet", "--force", "inner", cwd=app / "sub")
+        shutil.rmtree(app / ".git" / "modules" / "sub" / "modules" / "inner")
+        url = git("config", "remote.origin.url", cwd=app / "sub")
+        git("config", "--unset", "remote.origin.url", cwd=app / "sub")
+        (lab.tmp / "sub.inc").write_text(f'[remote "origin"]\n\turl = {url}\n')
+        git("config", "include.path", str(lab.tmp / "sub.inc"), cwd=app / "sub")
+    elif state == "moved":  # resumed, then the submodule moves on origin, which the owner merges
+        resume(capsys)
+        moved(lab, ("gone", b"gone\n"))
+        resume(capsys)
+        git("merge", "--quiet", "--ff-only", "origin/main", cwd=app)
+    elif state == "owners":  # resumed, then the owner points the submodule at their fork and turns it off
+        resume(capsys)
+        owners = {"submodule.sub.url": fork, "submodule.sub.active": "false"}
+        for key, value in owners.items():
+            git("config", key, value, cwd=app)
+    setup = "echo it failed >&2; exit 4" if state == "setup" else 'touch "$PWD/ran"'
+    toml(lab, 'setup = ""', f"setup = {json.dumps(setup)}")
+    locked = lab.projects / "locked"
+    if state == "unlooked":
+        locked.mkdir(mode=0)
+    elif state == "file":  # the arbiter's place, a link, which the block excludes by its path alone
+        app.parent.mkdir(exist_ok=True)
+        app.symlink_to(lab.tmp / "nowhere")
+    try:
+        said = resume(capsys, code=1 if state in ("setup", "unlooked", "file") else 0)
+    finally:
+        if state == "unlooked":
+            locked.chmod(0o755)
+    again = "; `steward resume` again is safe"
+    if state == "setup":
+        assert said.err == (
+            f"steward resume: repo app's setup exited 4 in {app}; correct what it said above{HELD}{again}. "
+            f"Its setup: {setup}\n"
+        )
+        return
+    if state == "file":
+        assert said.err == f"steward resume: {linked(app)}{again}\n"
+        assert app.is_symlink() and not (lab.tmp / "nowhere").exists()
+        return
+    if state == "unlooked":
+        assert said.err == (
+            f"steward resume: steward cannot look at {locked} (Permission denied), so it cannot tell what is "
+            f"there; make it readable by you{again}\n"
+        )
+        assert taker not in project.registered(os.environ)
+        return
+    if state == "owners":  # each as the owner set it
+        assert {key: git("config", key, cwd=app) for key in owners} == owners
+        return
+    main = git("rev-parse", "main", cwd=lab.origin)
+    assert git("rev-parse", "refs/remotes/origin/main", cwd=app) == main
+    assert (app / "sub" / "inside").read_text() == "sub\n" and (app / "ran").exists()
+    assert (app / "sub" / "inner" / "inside").read_text() == "inner\n"  # each of its own too
+    assert not git("submodule", "status", cwd=app).startswith("-")  # initialised, as the owner's git sees it
+    assert not (app.parent / ".app.clone").exists()
+    for each in (app, app / "sub"):  # whole, with no filter: the owner's git reads every object
+        git("status", cwd=each)
+        git("log", "--patch", "--all", cwd=each)
+    assert git("rev-parse", "HEAD", cwd=app / "sub") == git("rev-parse", "main", cwd=lab.tmp / "sub.git")
+    if (
+        state == "renamed"
+    ):  # origin, as each read of steward's names it, and the submodule's as the owner's git
+        assert (git("remote", cwd=app), git("remote", cwd=app / "sub")) == ("origin", "upstream")
+    if state == "fetched":  # cloned from the owner's fork, as their git reads it, which stays theirs
+        assert git("config", "remote.origin.url", cwd=app / "sub") == fork
+        assert git("config", "submodule.sub.url", cwd=app) == fork
+    else:  # each relative URL resolved against the remote of the checkout that holds it, by the owner's git
+        assert git("config", "submodule.sub.url", cwd=app) == "https://github.com/kulmin/sub.git"
+        assert git("config", "submodule.inner.url", cwd=app / "sub") == "https://github.com/kulmin/inner.git"
+
+
+@pytest.mark.parametrize("state", ["off", "unmatched", "none", "branch", "local", "nested"])
+def test_a_resume_leaves_each_submodule_the_owner_keeps_as_it_is_and_says_why(lab, taker, capsys, state):
+    app = taker / "src" / "app"
+    sub = app / "sub"
+    submodule(lab)
+    # Each setting as the owner's git reads it, from a file their config includes too
+    included = lab.tmp / "owner.inc"
+    if state in ("unmatched", "branch", "local"):  # beside another, which this run updates: that one alone
+        add = ("-c", "protocol.file.allow=always", "submodule", "add", "--quiet")
+        git(*add, f"file://{lab.tmp / 'inner.git'}", "two", cwd=lab.seed)
+        git("commit", "--quiet", "-m", "with two", cwd=lab.seed)
+        git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+    if state in ("off", "unmatched"):  # here already, never initialised, which the owner turned off
+        git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
+        if state == "off":  # by a conditional include of theirs
+            included.write_text('[submodule "sub"]\n\tactive = false\n')
+            git("config", f"includeIf.gitdir:{app}/.git.path", str(included), cwd=app)
+        else:
+            git("config", "submodule.active", "two", cwd=app)
+        why = {
+            "off": "the owner turned it off (submodule.sub.active is false)",
+            "unmatched": "the owner's submodule.active does not match it",
+        }[state]
+        assert f"submodules: {sub} is left as it is: {why}\n" in resume(capsys).out
+        assert not (sub / "inside").exists()
+        if state == "off":  # and the owner's setting still decides, with no key of steward's after it
+            assert git("config", "--type=bool", "submodule.sub.active", cwd=app) == "false"
+        else:  # by the owner's pathspec alone: no key of its own outranks it
+            assert (app / "two" / "inside").read_text() == "inner\n"
+            assert "submodule.two.active" not in git("config", "--list", cwd=app)
+        return
+    resume(capsys)  # checked out at the commit the app records
+    if state == "nested":  # the owner's setting in the submodule's own config, for its own submodule
+        git("config", "submodule.inner.update", "none", cwd=sub)
+        own = git("rev-parse", "--path-format=absolute", "--git-path", "config", cwd=sub)
+        why = f"submodule.inner.update is none in {own}"
+        assert f"submodules: {sub / 'inner'} is left as it is: {why}\n" in resume(capsys).out
+        return
+    if state == "none":  # by an include of theirs, the value the .gitmodules one is too
+        included.write_text('[submodule "sub"]\n\tupdate = none\n')
+        git("config", "include.path", str(included), cwd=app)
+        git("config", "--file", ".gitmodules", "submodule.sub.update", "none", cwd=app)
+    elif state == "branch":  # with a tag of its name: the branch is `mine`, never `heads/mine`
+        git("switch", "--quiet", "--create", "mine", cwd=sub)
+        git("tag", "mine", cwd=sub)
+    else:  # a commit of the owner's own, on no branch
+        git("commit", "--quiet", "--allow-empty", "-m", "mine", cwd=sub)
+    held = git("rev-parse", "HEAD", cwd=sub)
+    moved(
+        lab, ("gone", b"gone\n")
+    )  # the app's main records the submodule's next commit, which the owner merges
+    git("fetch", "--quiet", "--no-recurse-submodules", "origin", cwd=app)
+    git("merge", "--quiet", "--ff-only", "origin/main", cwd=app)
+    why = {
+        "none": f"submodule.sub.update is none in {included}",
+        "branch": "its HEAD is on the owner's branch mine",
+        "local": f"its HEAD, {held[:12]}, holds commits no remote-tracking branch there has",
+    }[state]
+    assert f"submodules: {sub} is left as it is: {why}\n" in resume(capsys).out
+    head = (git("rev-parse", "HEAD", cwd=sub), git("rev-parse", "--symbolic-full-name", "HEAD", cwd=sub))
+    assert head == (held, "refs/heads/mine" if state == "branch" else "HEAD")
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "merge",
+        "rebase",
+        "overridden",
+        "command",
+        "nested",
+        "fresh merge",
+        "fresh rebase",
+        "fresh owned rebase",
+        "fresh none",
+    ],
+)
+def test_a_resume_moves_a_submodule_only_by_the_update_mode_git_takes(lab, taker, capsys, state):
+    # Git's update takes the owner's submodule.<name>.update, else the .gitmodules one, and checks out one it
+    # clones for merge or rebase, never for none: resume runs no merge, rebase or command of theirs in one
+    # that is checked out, and names the key, its value and the file git reads it from, never who wrote it
+    app = taker / "src" / "app"
+    level, name = (app / "sub", "inner") if state == "nested" else (app, "sub")
+    mode = {"command": "!false", "fresh none": "none"}.get(state, "rebase" if "rebase" in state else "merge")
+    gitmodules, sub = level / ".gitmodules", level / name  # the .gitmodules of the checkout that holds it
+    submodule(lab)
+    if state.startswith("fresh"):  # here already, its submodule not yet checked out
+        git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
+        git("config", "--file", ".gitmodules", "submodule.sub.update", mode, cwd=app)
+        if state == "fresh owned rebase":  # the owner's own key, which git's --init leaves as it is
+            git("config", "submodule.sub.update", mode, cwd=app)
+        said = resume(capsys).out
+        if mode == "none":
+            assert (
+                f"submodules: {sub} is left as it is: submodule.sub.update is none in {gitmodules}\n" in said
+            )
+            assert not (sub / "inside").exists()
+            return
+        assert (sub / "inside").read_text() == "sub\n"  # git's --init copied the mode, unless one was there
+        if state == "fresh merge":  # which stays there as upstream's .gitmodules moves on
+            git("config", "--file", ".gitmodules", "submodule.sub.update", "rebase", cwd=app)
+    else:
+        resume(capsys)
+        git("config", "--file", ".gitmodules", f"submodule.{name}.update", mode, cwd=level)
+    if state in ("overridden", "command"):  # by the owner's key, which git takes before the .gitmodules one
+        git("config", f"submodule.{name}.update", "checkout" if state == "overridden" else mode, cwd=level)
+    # The level records a commit the submodule's HEAD has diverged from, which a remote-tracking branch holds
+    base, made = git("rev-parse", "HEAD", cwd=sub), {}
+    for each in ("recorded", "held"):
+        git("checkout", "--quiet", "--detach", base, cwd=sub)
+        (sub / each).write_text(f"{each}\n")
+        git("add", each, cwd=sub)
+        git("commit", "--quiet", "-m", each, cwd=sub)
+        made[each] = git("rev-parse", "HEAD", cwd=sub)
+    git("update-ref", "refs/remotes/origin/held", made["held"], cwd=sub)
+    git("update-index", "--cacheinfo", f"160000,{made['recorded']},{name}", cwd=level)
+    said = resume(capsys).out
+    if state == "overridden":
+        assert git("rev-parse", "HEAD", cwd=sub) == made["recorded"]
+        return
+    where = app / ".git" / "config" if state == "command" or state.startswith("fresh") else gitmodules
+    assert f"submodules: {sub} is left as it is: submodule.{name}.update is {mode} in {where}\n" in said
+    assert git("rev-parse", "HEAD", cwd=sub) == made["held"]  # no merge or rebased commit, none begun
+
+
+def test_a_resume_walks_a_chain_of_directories_deeper_than_pythons_recursion_limit(lab, taker, capsys):
+    # Python 3.11's os.walk, which CI runs, recurses once per level: each walk of resume's goes by a stack, of
+    # the root's synced files and its rules/ (init's), of ~/Projects and of the tool's git directory, which a
+    # lane writes, so none raises
+    chains = [taker / "rules" / "deep", lab.projects / "elsewhere", lab.tool / ".git" / "deep"]
+    try:
+        for at in chains:
+            os.mkdir(at)
+            for _ in range(1500):  # one level at a time: pathlib's and os's mkdir recurse on 3.11 too
+                os.mkdir(at := at / "d")
+        resume(capsys)
+    finally:
+        for at in chains:
+            dispatch.delete(at)
+
+
+def test_a_resume_excludes_from_the_sync_what_it_makes_before_it_makes_it(lab, taker, capsys, fake_bin):
+    # What .stignore excludes as the tool's fetch, the first git that writes `local/`, and the arbiter's
+    # clone, in step 2, start: each name a clone takes, and `local/`
+    seen, ignores = lab.tmp / "seen", lab.projects / ".stignore"
+    names = ("/project/src/app", "/project/src/.app.clone", "/project/local", "/steward/local")
+    look = f'grep -cxF {" ".join(f"-e {name}" for name in names)} "{ignores}" 2>/dev/null'
+    write_script(
+        fake_bin / "git",
+        f'case " $* " in *" fetch "*kulmin/steward*|*" clone "*kulmin/app*) echo "$({look})" >> "{seen}" ;; '
+        f'esac\nexec {shutil.which("git")} "$@"',
+    )
+    resume(capsys)
+    assert seen.read_text().split() == ["4", "4"] and (taker / "src" / "app" / ".git").is_dir()
+
+
+def test_a_projects_block_at_the_top_of_projects_is_anchored_there():
+    # A project.toml in ~/Projects itself, which the scan takes as a project: its lines name `/local`, as
+    # Syncthing matches no `/./local`
+    block = ignores({PurePosixPath(): {"app"}}, [])
+    assert "\n/.git\n/.git.partial\n/src/app\n/src/.app.clone\n/local\n" in block and "/./" not in block
+
+
+def test_a_resume_refuses_a_root_its_scan_of_projects_does_not_reach(lab, taker, capsys, monkeypatch):
+    # Under a `src/`, which the bounded scan never enters: no block would exclude what resume makes there
+    hidden = lab.projects / "src" / "project"
+    shutil.copytree(taker, hidden, symlinks=True)
+    monkeypatch.chdir(hidden)
+    said = resume(capsys, code=1).err
+    assert said == (
+        f"steward resume: steward's scan of {lab.projects} does not reach {hidden}, as it enters no project, "
+        "checkout, .git, node_modules or src/ on its way, so no block of .stignore would exclude what resume "
+        f"makes there; move the project where the scan reaches it{AGAIN}\n"
+    )
+    assert not (lab.projects / ".stignore").exists() and not (hidden / "local" / "installed").exists()
+
+
+def test_a_resume_refuses_a_line_break_in_any_name_of_a_projects_path(lab, taker, capsys):
+    group = lab.projects / "group\nbreak"  # in an ancestor of the project: its every line would split
+    (group / "app").mkdir(parents=True)
+    (group / "app" / "project.toml").write_text("")
+    said = resume(capsys, code=1).err
+    assert said == (
+        f"steward resume: {lab.projects}/group\\nbreak holds a line break in its name, which no .stignore "
+        f"line can hold; rename it{AGAIN}\n"
+    )
+    assert not (lab.projects / ".stignore").exists()
+
+
+@pytest.mark.parametrize(
+    "state",
+    ["owners", "broken", "twice", "reversed", "included", "nested", "suffix", "checkout", "spaced", "below"],
+)
+def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line_of_the_owners(
+    lab, taker, capsys, state
+):
+    path = lab.projects / ".stignore"
+    owners = b"// the owner's\r\n#include more.stignore\n!/project/keep\n\xff/odd"  # no line break at its end
+    begin, end = (marker + b"\n" for marker in (resume_module.BEGIN, resume_module.END))
+    if state == "owners":  # no markers: the block comes first, before any `!` line of the owner's
+        path.write_bytes(owners)
+        resume(capsys)
+        first = path.read_bytes()
+        assert first.startswith(begin) and first.endswith(end + owners) and b"\n/project/local\n" in first
+        # A run again writes the block anew where it is, and the owner's lines around it as they are
+        path.write_bytes(b"/mine\n" + first.replace(b"/project/local\n", b"") + b"\n/last\n")
+        resume(capsys)
+        assert path.read_bytes() == b"/mine\n" + first + b"\n/last\n"
+        return
+    pair = begin + b"/old\n" + end
+    if state == "below":  # the owner's lines below the block are Syncthing's after it: none is checked
+        (lab.projects / "odd[1]").mkdir()
+        (lab.projects / "odd[1]" / "project.toml").write_text("")
+        path.write_bytes(pair + b"#include more.stignore\n!/project/**\n")
+        resume(capsys)
+        assert b"\n/odd\\[1\\]/local\n" in path.read_bytes()
+        return
+    if state == "included":  # an owner's include above the block, which Syncthing's first match lets decide
+        written = b"// mine\n(?i)!/PROJECT/local\n" + pair
+        path.write_bytes(written)
+        said = resume(capsys, code=1).err
+        assert said == (
+            f"steward resume: {path} line 2, above steward's block, may let {lab.projects}/project/local "
+            "back into the sync, as Syncthing's first matching line decides; move that line below the block"
+            f"{AGAIN}. The line: (?i)!/PROJECT/local\n"
+        )
+        assert path.read_bytes() == written and not (taker / "local" / "installed").exists()
+        path.write_bytes(pair + b"(?i)!/PROJECT/local\n")  # below it: the block's exclusion comes first
+        resume(capsys)
+        return
+    if state in ("nested", "suffix", "checkout"):  # what only a whole-tree line or section 3 excludes
+        (lab.projects / "keep" / "repo" / ".git").mkdir(parents=True)
+        lines = {
+            "nested": ["!/project/src/legacy/**"],
+            # a name of the class above it, the suffix's own too, proves no class: each other such file is
+            # the `!` line's
+            "suffix": [
+                ".git",
+                *TREE,
+                "x.db-wal",
+                "*x.db-wal",
+                ".db-wal",
+                "*.db-shm",
+                "!/project/other.db-wal",
+            ],
+            "checkout": ["!/keep/repo/**"],
+        }[state]
+        written = "".join(f"{line}\n" for line in lines).encode() + pair
+        path.write_bytes(written)
+        what = {
+            "nested": f"each .git under {lab.projects}",
+            "suffix": f"each *.db-wal file under {lab.projects}",
+            "checkout": f"{lab.projects}/keep/repo",
+        }[state]
+        assert resume(capsys, code=1).err == (
+            f"steward resume: {path} line {len(lines)}, above steward's block, may let {what} back into the "
+            f"sync, as Syncthing's first matching line decides; move that line below the block{AGAIN}. The "
+            f"line: {lines[-1]}\n"
+        )
+        assert path.read_bytes() == written and not (taker / "local" / "installed").exists()
+        return
+    if state == "spaced":  # a checkout whose name ends in a space, which Syncthing drops from every line
+        (lab.projects / "repo " / ".git").mkdir(parents=True)
+        assert resume(capsys, code=1).err == (
+            f"steward resume: no line of {path} can exclude {lab.projects}/repo , as Syncthing reads each "
+            f"line without the spaces at its ends; rename it so no space ends its name{AGAIN}\n"
+        )
+        assert not path.exists()
+        return
+    written = {
+        "broken": begin + owners,
+        "twice": pair + owners + b"\n" + pair,
+        "reversed": end + owners + b"\n" + begin,
+    }[state]
+    path.write_bytes(written)
+    said = resume(capsys, code=1).err
+    counts = {"broken": "1 begin and 0", "twice": "2 begin and 2", "reversed": "1 begin and 1"}[state]
+    assert said == (
+        f"steward resume: {path} holds {counts} end lines of steward's block, where it keeps one of each, in "
+        "that order; remove the stray marker lines, or the block whole with its markers, and steward writes "
+        f"it anew{AGAIN}\n"
+    )
+    assert path.read_bytes() == written
+
+
+@pytest.mark.parametrize("state", ["staging", "src", "local", "stignore", "left"])
+def test_a_resume_writes_nothing_over_or_through_what_it_did_not_make_and_names_the_fix(
+    lab, taker, capsys, state
+):
+    # What a link at `src` or steward's own `local` leads to is in ~/Projects, where Syncthing would carry it
+    src, kept = taker / "src", (lab.projects if state in ("src", "local") else lab.tmp) / "kept"
+    at = {"staging": src / ".app.clone", "src": src, "local": lab.projects / "steward" / "local"}.get(state)
+    if state in ("src", "local") and at.exists():
+        at.rename(kept)
+    kept.mkdir(exist_ok=True)
+    (kept / "x").write_text("x\n")
+    if state == "left":  # a clone cut off left a directory it cannot delete from
+        locked = src / ".app.clone" / "objects"
+        locked.mkdir(parents=True)
+        (locked / "pack").write_text("")
+        locked.chmod(0o555)
+        try:
+            said = resume(capsys, code=1).err
+        finally:
+            locked.chmod(0o755)
+        staging = src / ".app.clone"
+        assert said == (
+            f"steward resume: {staging} holds what a clone cut off left, which steward could not delete; "
+            f"make {staging}{dispatch.RESTORE}, or move it away{AGAIN}\n"
+        )
+        resume(capsys)  # its bits back: deleted, then cloned
+        assert (src / "app" / ".git").is_dir() and not staging.exists()
+        return
+    if state == "stignore":
+        at = lab.projects / ".stignore"
+        at.mkdir()
+    else:  # at a clone's dot-name, as Syncthing may carry a link there, or at what the block excludes
+        at.symlink_to(kept)
+    said = {
+        "staging": f"{at} is a link, which steward never makes there, so it neither deletes it nor clones "
+        "there; move it away",
+        "src": linked(at),
+        "local": linked(at),
+        "stignore": f"{at} is a directory, not a file, so steward writes nothing over it; move it away",
+    }[state]
+    assert resume(capsys, code=1).err == f"steward resume: {said}{AGAIN}\n"
+    assert os.listdir(kept) == ["x"]  # nothing cloned or written through it
+    if state in ("src", "local"):  # the link replaced by what it leads to: a run again goes on
+        at.unlink()
+        kept = kept.rename(at)
+    else:  # moved away
+        (at.rmdir if state == "stignore" else at.unlink)()
+    resume(capsys)
+    assert (kept / "x").read_text() == "x\n" and (src / "app" / ".git").is_dir()
+
+
+@pytest.mark.parametrize("state", ["checkout", "project"])
+def test_a_resume_refuses_a_checkout_or_a_project_it_cannot_look_at(lab, taker, capsys, state):
+    unsearched = taker / "src" if state == "checkout" else lab.projects / "other"
+    unsearched.mkdir(exist_ok=True)
+    looked = unsearched / ("app" if state == "checkout" else "project.toml")
+    if state == "project":
+        looked.write_text("")
+    unsearched.chmod(0o600)  # listed, never searched: what is in it cannot be looked at
+    try:
+        said = resume(capsys, code=1).err
+    finally:
+        unsearched.chmod(0o755)
+    assert said == (
+        f"steward resume: steward cannot look at {looked} (Permission denied), so it cannot tell what is "
+        f"there; make it readable by you{AGAIN}\n"
+    )
+    # Before the clone, or before .stignore is written
+    assert not (taker / "src" / "app" if state == "checkout" else lab.projects / ".stignore").exists()
+
+
+@pytest.mark.parametrize("limit", [None, "1000"])
+def test_a_resume_runs_each_git_that_progresses_to_its_end_however_little_git_says(
+    lab, taker, capsys, monkeypatch, limit
+):
+    # Every pack origin sends comes at about 600 KB/s (`uploadpack.packObjectsHook`), which upload-pack passes
+    # on in bursts of about 45 KB, one each 0.075 s, so each transfer below takes about 6 s, three bounds,
+    # with git silent through the fetches but for the remote's first lines (`STALL`); and with the owner's
+    # `fetch.unpackLimit` past each pack's count, which would send it to unpack-objects
+    submodule(lab)
+    if limit:
+        git("config", "--global", "fetch.unpackLimit", limit, cwd=lab.tmp)
+    big = [(f"big{n}", os.urandom(3_600_000)) for n in range(2)]
+    (lab.seed / "big").write_bytes(big[0][1])
+    git("add", "big", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "big", cwd=lab.seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+    throttle = lab.tmp / "throttle.py"
+    throttle.write_text(
+        "import os, time\nwhile chunk := os.read(0, 4096):\n    os.write(1, chunk)\n    time.sleep(0.0068)\n"
+    )
+    hook = write_script(lab.tmp / "throttled", f'"$@" | {sys.executable} {throttle}')
+    git("config", "--global", "uploadpack.packObjectsHook", str(hook), cwd=lab.tmp)
+    monkeypatch.setattr(dispatch, "GIT_STALL", STALL)
+    app = taker / "src" / "app"
+    resume(capsys)  # the app's clone
+    (lab.seed / "big").write_bytes(big[1][1])
+    git("commit", "--quiet", "-am", "bigger", cwd=lab.seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+    moved(lab, big[0])
+    resume(capsys)  # the app's fetch
+    git("merge", "--quiet", "--ff-only", "origin/main", cwd=app)
+    resume(capsys)  # the submodule's
+    assert (app / "big").read_bytes() == big[1][1]
+    assert git("rev-parse", "HEAD", cwd=app / "sub") == git("rev-parse", "main", cwd=lab.tmp / "sub.git")
+
+
+@pytest.mark.parametrize("state", ["clone", "fetch", "tool", "submodule"])
+def test_a_resume_bounds_each_git_that_moves_a_whole_repository_by_its_progress(
+    lab, taker, capsys, monkeypatch, fake_bin, state
+):
+    # A git whose git directory does not grow for a bound stalls, after it grew once in the first too
+    # (`STALL`): its fake outlives two
+    monkeypatch.setattr(dispatch, "GIT_STALL", STALL)
+    if state == "submodule":  # one to update, as resume updates none where there is none
+        submodule(lab)
+    on = {
+        "clone": '*" clone "*kulmin/app*',
+        "fetch": '*" fetch "*kulmin/app*',
+        "tool": '*" fetch "*kulmin/steward*',
+        "submodule": '*" submodule update "*',
+    }[state]
+    grown = (
+        'for at; do :; done; [ "$at" = "${at%.clone}" ] && at=$PWD; mkdir -p "$at/.git/objects"; sleep 0.2; '
+        f'head -c 4096 /dev/zero > "$at/.git/objects/once"; exec sleep {4 * STALL}'
+    )
+    write_script(fake_bin / "git", f'case " $* " in {on}) {grown} ;; esac\nexec {shutil.which("git")} "$@"')
+    said = resume(capsys, code=1).err
+    cwd = {"clone": taker / "src", "tool": lab.tool}.get(state, taker / "src" / "app")
+    grows = {"clone": taker / "src" / ".app.clone", "tool": lab.tool / ".git"}.get(state, cwd / ".git")
+    held = HELD if state in ("fetch", "submodule") else ""
+    assert f" in {cwd} made no progress in {STALL} s: {grows} did not change{held}{AGAIN}" in said
+    assert {"tool": "kulmin/steward", "submodule": "git submodule update"}.get(state, "kulmin/app") in said
+
+
+def test_a_resume_counts_any_change_of_a_git_directory_as_progress(lab, taker, capsys, monkeypatch, fake_bin):
+    # In fifths of a bound (`STALL`): before git's own fetch, one file of a size that stays is written anew
+    # each fifth for 24, and 2 MB come at 2, which the owner's gc deletes at 8: the directory grows, shrinks,
+    # then only its mtime moves; then for 13 each only a rename moves a directory's mtime, as git's rename of
+    # a whole pack does: in the git directory itself, then in one in it
+    monkeypatch.setattr(dispatch, "GIT_STALL", STALL)
+    changes = (
+        'g="$PWD/.git"; o="$g/objects"; n=0; while [ $n -lt 52 ]; do '
+        '[ $n = 2 ] && head -c 2000000 /dev/zero > "$o/old"; [ $n = 8 ] && rm "$o/old"; '
+        'if [ $n -lt 24 ]; then head -c 4096 /dev/zero > "$o/same"; '
+        'elif [ $n = 24 ]; then mv "$o/same" "$g/same"; '
+        'elif [ $n -lt 38 ]; then mv "$g/same" "$g/moved"; mv "$g/moved" "$g/same"; '
+        'elif [ $n = 38 ]; then mv "$g/same" "$o/same"; '
+        f'else mv "$o/same" "$o/moved"; mv "$o/moved" "$o/same"; fi; sleep {STALL / 5}; n=$((n + 1)); done'
+    )
+    on = '*" fetch "*kulmin/app*'
+    write_script(fake_bin / "git", f'case " $* " in {on}) {changes} ;; esac\nexec {shutil.which("git")} "$@"')
+    resume(capsys)
+    main = git("rev-parse", "main", cwd=lab.origin)
+    assert git("rev-parse", "refs/remotes/origin/main", cwd=taker / "src" / "app") == main
+
+
+@pytest.mark.parametrize("state", ["nokey", "unreached", "noagent", "answers", "unanswered"])
+def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsys, state):
+    toml(lab, 'agent_prefix = ""', 'agent_prefix = "agents/project/"')
+    key, sockets = taker / "local" / "keys" / "agents.keyx", taker / "local" / "secret"
+    if state != "nokey":
+        key.parent.mkdir(parents=True)
+        key.write_bytes(b"key")
+    if state == "unreached":  # listed, never searched: steward cannot tell whether an agent is there
+        sockets.mkdir(mode=0o600)
+    if state in ("answers", "unanswered"):  # secret-tool where project.toml names it, never the real one
+        said = "echo 'Cannot autolaunch D-Bus' >&2; " if state == "unanswered" else ""
+        tool = write_script(lab.tmp / "secret-tool", f'{said}echo "$@" >> "{lab.tmp}/looked"; exit 1')
+        toml(lab, 'backend = "keepassxc"', f'backend = "secret-service"\nsecret_tool = "{tool}"')
+    try:
+        said = resume(capsys, code=1 if state == "nokey" else 0)
+    finally:
+        if state == "unreached":
+            sockets.chmod(0o700)
+    if state == "nokey":
+        assert said.err == (
+            f"steward resume: the vault's key file {key} is not here, as it never syncs; copy it from a "
+            f"machine that has it, out of band, mode 600{HELD}{AGAIN}\n"
+        )
+        return
+    if state == "unreached":  # by its cause and fix, never read as no agent
+        assert (
+            f"WARN: secrets: the agent does not answer for agents/project/: refused: steward cannot reach "
+            f"{sockets}, the agent's folder; make {sockets.parent}{dispatch.RESTORE}; the owner unlocks the "
+            f"vault with `steward secret unlock` at their own terminal. The system said: [Errno 13] "
+            f"Permission denied: '{sockets}'\n"
+        ) in said.out
+        return
+    assert {
+        "noagent": "WARN: secrets: no agent holds the vault unlocked, so no lane reads a secret; the owner "
+        "unlocks the vault with `steward secret unlock` at their own terminal\n",
+        "answers": f"secrets: secret-service: the desktop keyring answers, through {lab.tmp}/secret-tool\n",
+        "unanswered": "WARN: secrets: the desktop keyring gave secret-tool no answer. It said: Cannot "
+        "autolaunch "
+        "D-Bus\n",
+    }[state] in said.out
+    if state != "noagent":  # a lookup that matches no entry: no value is read
+        assert (lab.tmp / "looked").read_text() == "lookup steward-resume probe\n"
+
+
+def test_a_resume_starts_a_run_under_orca_only_in_the_coordinators_terminal(lab, taker, capsys):
+    toml(lab, 'backend = "auto"', 'backend = "orca"')
+    said = resume(capsys, code=1).err
+    assert said == (
+        "steward resume: the orca backend is chosen, but this is no Orca terminal of the root's coordinator "
+        f"(ORCA_WORKTREE_ID is not set); run `steward resume` in one at {taker}{HELD}{AGAIN}\n"
+    )
+    assert not logged(taker, "run.started")
+
+
+def test_a_resume_starts_a_run_anew_once_its_own_has_ended(lab, taker, capsys):
+    toml(lab, 'setup = ""', 'setup = ""\nrole = "reference"')  # no lease: the run is this host's at epoch 1
+    resume(capsys)
+    events.append(
+        taker, "run.ended", actor="root", data={"run": None}, environ=dict(os.environ)
+    )  # its handoff
+    assert "run: started a coordinator run here (plain)\n" in resume(capsys).out
+    assert [event["kind"] for event in logged(taker) if event["kind"].startswith("run.")][-3:] == [
+        "run.started",
+        "run.ended",
+        "run.started",
+    ]
+    assert "coordinator run goes on" in resume(capsys).out
+
+
+def test_a_resume_on_macos_asks_syncthing_where_it_keeps_its_config_there_and_folds_names(
+    lab, taker, syncthing, capsys, monkeypatch, isolated_env
+):
+    mac = isolated_env / "Library" / "Application Support" / "Syncthing"
+    mac.mkdir(parents=True)
+    shutil.move(isolated_env / ".config" / "syncthing" / "config.xml", mac / "config.xml")
+    # Syncthing's matcher folds case on macOS, so these are the clone's and `local/`'s, which never sync
+    syncthing.need = ["project/SRC/App/x", "project/Local/y"]
+    monkeypatch.setattr(sys, "platform", "darwin")
+    out = resume(capsys).out
+    assert "sync: no conflict copy, and Syncthing has brought each file this machine needs\n" in out
+    link = init.claude_memory(taker, os.environ)
+    assert link.is_relative_to(isolated_env) and link.resolve() == (taker / "memory").resolve()
+    monkeypatch.setattr(sys, "platform", "linux")  # where the same names are other files, which it needs
+    shutil.move(mac / "config.xml", isolated_env / ".config" / "syncthing" / "config.xml")
+    assert f"Syncthing has not brought {taker}/SRC/App/x here yet" in resume(capsys, code=1).err

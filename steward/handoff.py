@@ -261,7 +261,10 @@ def _code(root: Path, project: config.Config) -> None:
             # Of HEAD's history, the commits no branch origin has holds: none when one holds HEAD. A tip this
             # checkout lacks holds none of it until it is fetched, with no ref written, as a checkout only
             # behind origin lacks the tip of a branch that holds HEAD now
-            tips = [line.split("\t")[0] for line in listed.split("\n") if line]
+            # Of the refs whose tail the pattern matches, a glob, the branches alone (`refs/heads/<name>`),
+            # never another ref whose name ends in one (`refs/tags/refs/heads/<name>`)
+            refs = (line.partition("\t") for line in listed.split("\n"))
+            tips = [sha for sha, _, ref in refs if ref.startswith("refs/heads/")]
             unheld = "\n".join(["HEAD", *(f"^{tip}" for tip in tips)])
             held = git("rev-list", "--count", "--ignore-missing", "--stdin", stdin=unheld) == "0"
             if not held and tips:

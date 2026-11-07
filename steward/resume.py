@@ -147,7 +147,10 @@ def _tool(root: Path, environ: dict[str, str]) -> bool:
     ref = ("refs/heads/", Written(branch))
     common = dispatch.common_dir(tool)
     url = dispatch.origin_url(common, slug)
-    tip = git("ls-remote", url, ref, remote=url).partition("\t")[0]
+    # ls-remote lists each ref whose tail its pattern matches, a glob (`refs/heads/a/refs/heads/<branch>`):
+    # only the line of the exact name is the branch's
+    listed = (line.partition("\t") for line in git("ls-remote", url, ref, remote=url).split("\n"))
+    tip = next((sha for sha, _, name in listed if name == f"refs/heads/{branch}"), "")
     if not tip:
         unknown = Marked(
             (f"origin has no branch of the name {tool}'s is, so steward cannot tell what to pull; push it",)
@@ -512,15 +515,15 @@ def _repo(root: Path, repo: config.Repo) -> None:
     branch = Written(repo.default_branch)
     refs = (("refs/heads/", branch), ("refs/remotes/origin/", branch))
     dispatch._fetch(checkout, url, *refs, grows=common)
-    own, shared = (path / "config" for path in (dispatch.own_common(checkout), common))
     _submodules(checkout, functools.partial(dispatch.source_git, checkout), common, url)
     # Its init registers each submodule in steward's own config, which no git of the owner's reads: the same,
     # by value, in the repository's, so theirs sees each as initialised too, as it is, but for each key the
-    # owner set there, which stands as they set it (their fork's url, `active = false`)
-    owners = dict(_config(shared, r"^submodule\."))
-    for key, value in _config(own, r"^submodule\."):
+    # owner set anywhere their git reads (their fork's url, `active = false`), which stands as they set it
+    owners = dict(_config(checkout, r"^submodule\."))
+    own, shared = (str(path / "config") for path in (dispatch.own_common(checkout), common))
+    for key, value in _config(Path("/"), r"^submodule\.", "--file", own):
         if key not in owners:
-            dispatch.git("config", "--file", str(shared), Written(key), Written(value), cwd=Path("/"))
+            dispatch.git("config", "--file", shared, Written(key), Written(value), cwd=Path("/"))
     if not repo.setup:
         return
     try:
@@ -539,14 +542,16 @@ def _submodules(checkout: Path, git: Callable[..., str], common: Path, url: str 
     """The submodules of the checkout `checkout`, by `git`, its own, whose git directory is `common` and
     origin `url`: each initialised and checked out at the commit it records, bounded by the growth of
     `common`, then each of theirs the same way, by their own git, as git's `--recursive` goes, but for each
-    the owner keeps as it is, which resume leaves alone and names, with why. By the owner's settings in
-    `common`'s config, the repository's own, which steward's own git for it reads no other way:
-    one they turned off (`submodule.<name>.active` false, or `submodule.active` set and not matching it), and
-    one whose update they set to anything but checkout (`none` keeps it; resume runs no rebase, merge or
-    command of theirs). By its state (`_kept`): one whose HEAD is on a branch, or holds the owner's work."""
+    the owner keeps as it is, which resume leaves alone and names, with why. By the owner's settings, as their
+    git in `checkout` reads them (`_config`), the repository's own config among them, which steward's own git
+    for it reads no other way: one they turned off (`submodule.<name>.active` false, or `submodule.active`
+    set and not matching it), and one whose update they set to anything but checkout (`none` keeps it;
+    resume runs no rebase, merge or command of theirs). By its state (`_kept`): one whose HEAD is on a
+    branch, or holds the owner's work."""
+    gitmodules = str(checkout / ".gitmodules")  # one file alone, as git never follows its includes
     names = {
         path: key.removeprefix("submodule.").removesuffix(".path")
-        for key, path in _config(checkout / ".gitmodules", r"^submodule\..+\.path$")
+        for key, path in _config(Path("/"), r"^submodule\..+\.path$", "--file", gitmodules)
     }
     literal = [(":(literal)", Written(path)) for path in names]
     staged = git("ls-files", "--stage", "-z", "--", *literal, errors="surrogateescape") if literal else ""
@@ -556,10 +561,9 @@ def _submodules(checkout: Path, git: Callable[..., str], common: Path, url: str 
         mode, sha, _ = meta.split(" ")
         if mode == "160000":  # a gitlink, which git checks out
             recorded[path] = sha
-    owners = common / "config"
-    active = dict(_config(owners, r"^submodule\..+\.active$", "--type=bool"))
-    modes = dict(_config(owners, r"^submodule\..+\.update$"))
-    specs = [Written(spec) for _, spec in _config(owners, r"^submodule\.active$") if spec]
+    active = dict(_config(checkout, r"^submodule\..+\.active$", "--type=bool"))
+    modes = dict(_config(checkout, r"^submodule\..+\.update$"))
+    specs = [Written(spec) for _, spec in _config(checkout, r"^submodule\.active$") if spec]
     matched = git("ls-files", "-z", "--", *specs, errors="surrogateescape").split("\0") if specs else []
     updated = []
     for path, name in sorted(names.items()):
@@ -585,16 +589,17 @@ def _submodules(checkout: Path, git: Callable[..., str], common: Path, url: str 
         sub = checkout / path
         if os.path.lexists(sub / ".gitmodules"):
             own = Path(dispatch.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=sub))
-            origin = dict(_config(own / "config", r"^remote\.origin\.url$")).get("remote.origin.url")
+            origin = next((url for _, url in _config(sub, r"^remote\.origin\.url$")), None)  # git's first
             _submodules(sub, functools.partial(dispatch.git, cwd=sub), own, origin)
 
 
 def _kept(sub: Path, sha: str) -> str | None:
     """Why the owner keeps the checked-out submodule `sub` at its HEAD, which an update moves to its recorded
-    commit `sha`: its HEAD is on a branch of theirs, or holds a commit that neither `sha` nor any
-    remote-tracking branch there holds, their own work; else None."""
-    if branch := dispatch.git("symbolic-ref", "--quiet", "--short", "HEAD", cwd=sub, ok=(0, 1)):
-        return f"its HEAD is on the owner's branch {branch}"
+    commit `sha`: its HEAD is on a branch of theirs, named by its full ref less `refs/heads/`, never
+    `--short`'s, which reads `heads/<name>` when a tag has the branch's name (as `handoff._branch`), or holds
+    a commit that neither `sha` nor any remote-tracking branch there holds, their own work; else None."""
+    if ref := dispatch.git("symbolic-ref", "--quiet", "HEAD", cwd=sub, ok=(0, 1)):
+        return f"its HEAD is on the owner's branch {ref.removeprefix('refs/heads/')}"
     head = dispatch.git("rev-parse", "--verify", "--quiet", "HEAD", cwd=sub, ok=(0, 1))
     listed = ("rev-list", "--max-count=1", "--ignore-missing", head, "--not", "--remotes", sha, "--")
     if head and head != sha and dispatch.git(*listed, cwd=sub):
@@ -602,20 +607,16 @@ def _kept(sub: Path, sha: str) -> str | None:
     return None
 
 
-def _config(file: Path, pattern: str, *how: str) -> list[tuple[str, str]]:
-    """Each key of the git config file `file` that `pattern` matches and its value, as git reads it `how`
-    (`--type=bool`), in the file's order; none for a file that is not there."""
+def _config(at: Path, pattern: str, *how: str) -> list[tuple[str, str]]:
+    """Each key that `pattern` matches and its value, in git's order, as git in `at` reads it `how`
+    (`--type=bool`): the owner's settings by git's own resolution, of every file their git there reads, the
+    repository's config and each file an include or a conditional include of theirs names too, so its last
+    value is the one git takes; or of one file alone (`--file <f>`), steward's own config or a
+    `.gitmodules`, none for a file that is not there. A lane may write the repository's config, so an
+    include of a lane's, but it can set each key there itself: what its includes add is what a lane's line
+    there could say, read by a git that runs nothing, bounded (`dispatch.git`)."""
     found = dispatch.git(
-        "config",
-        "--file",
-        str(file),
-        "-z",
-        *how,
-        "--get-regexp",
-        pattern,
-        cwd=Path("/"),
-        ok=(0, 1),
-        errors="surrogateescape",
+        "config", "-z", *how, "--get-regexp", pattern, cwd=at, ok=(0, 1), errors="surrogateescape"
     )
     return [tuple(entry.partition("\n")[::2]) for entry in found.split("\0") if entry]
 

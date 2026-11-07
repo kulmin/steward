@@ -260,8 +260,9 @@ def test_a_handoff_refuses_on_a_lane_not_retired_naming_it(lab, syncthing, capsy
 def test_a_handoff_refuses_on_a_checkout_that_is_dirty_or_whose_head_origin_does_not_hold_now(
     lab, syncthing, capsys, left
 ):
-    if left == "unpushed":
+    if left == "unpushed":  # on origin only in a tag whose name ends in a branch's: no branch holds it
         git("commit", "--quiet", "--allow-empty", "-m", "local", cwd=lab.source)
+        git("push", "--quiet", "origin", "HEAD:refs/tags/refs/heads/held", cwd=lab.source)
     elif left == "deleted":  # pushed, then deleted on origin: its remote-tracking ref still holds the head
         git("checkout", "--quiet", "-b", "topic", cwd=lab.source)
         git("commit", "--quiet", "--allow-empty", "-m", "topic", cwd=lab.source)

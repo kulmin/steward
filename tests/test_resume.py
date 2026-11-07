@@ -201,7 +201,7 @@ class Execed(Exception):
     """`os.execv`'s stand-in: the argv a resume ran itself again with, in place of this test's process."""
 
 
-@pytest.mark.parametrize("state", ["detached", "unknown", "diverged", "install", "pulled", "tagged"])
+@pytest.mark.parametrize("state", ["detached", "unknown", "diverged", "install", "pulled", "tagged", "tail"])
 def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
     lab, taker, capsys, monkeypatch, state
 ):
@@ -226,6 +226,15 @@ def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
         git("tag", "main", cwd=lab.tool)
         resume(capsys)
         assert installs(lab) == [git("rev-parse", "HEAD", cwd=lab.tool)]
+        return
+    elif state == "tail":  # a branch whose name ends in its branch's, ahead of it: never pulled, never run
+        head = git("rev-parse", "HEAD", cwd=lab.tool)
+        write_script(lab.tool_seed / "install", "exit 5")
+        git("commit", "--quiet", "-am", "a lane's", cwd=lab.tool_seed)
+        git("push", "--quiet", "origin", "HEAD:refs/heads/a/refs/heads/main", cwd=lab.tool_seed)
+        monkeypatch.setattr(os, "execv", lambda *args: pytest.fail(f"ran again: {args}"))
+        resume(capsys)
+        assert git("rev-parse", "HEAD", cwd=lab.tool) == head and installs(lab) == [head]
         return
     if state == "pulled":
         resume(capsys)
@@ -454,6 +463,9 @@ def test_a_resume_registers_each_project_under_projects_by_a_bounded_scan_and_wr
     for unscanned in ("group/node_modules/x", "group/src/y"):
         made(projects / unscanned, "")
     made(projects / ".stversions" / "project", "[[repos]\n")  # Syncthing's old copy of a project.toml
+    # A link to a directory outside, a project's: never entered, as nothing outside ~/Projects syncs there
+    outside = made(lab.tmp / "outside", '[[repos]]\nname = "out"\nslug = "kulmin/out"\n')
+    (projects / "linked").symlink_to(outside)
     resume(capsys)
     lines = [line for line in (projects / ".stignore").read_text().splitlines() if not line.startswith("//")]
     assert lines == [
@@ -564,8 +576,12 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
 ):
     app = taker / "src" / "app"
     submodule(lab)
-    if state == "fetched":  # here already, its submodule not initialised, behind origin
+    fork = "https://github.com/owner/fork.git"
+    if state == "fetched":  # here already, its submodule not initialised, behind origin, which the owner
+        # points at their fork in a file their config includes
         git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
+        (lab.tmp / "owner.inc").write_text(f'[submodule "sub"]\n\turl = {fork}\n')
+        git("config", "include.path", str(lab.tmp / "owner.inc"), cwd=app)
         git("commit", "--quiet", "--allow-empty", "-m", "later", cwd=lab.seed)
         git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
     elif state == "moved":  # resumed, then the submodule moves on origin, which the owner merges
@@ -625,32 +641,53 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
         git("status", cwd=each)
         git("log", "--patch", "--all", cwd=each)
     assert git("rev-parse", "HEAD", cwd=app / "sub") == git("rev-parse", "main", cwd=lab.tmp / "sub.git")
+    if state == "fetched":  # the owner's fork as their git reads it, with no key of steward's after it
+        assert git("config", "submodule.sub.url", cwd=app) == fork
 
 
-@pytest.mark.parametrize("state", ["off", "unmatched", "none", "branch", "local"])
+@pytest.mark.parametrize("state", ["off", "unmatched", "none", "branch", "local", "nested"])
 def test_a_resume_leaves_each_submodule_the_owner_keeps_as_it_is_and_says_why(lab, taker, capsys, state):
     app = taker / "src" / "app"
     sub = app / "sub"
     submodule(lab)
-    if state in (
-        "off",
-        "unmatched",
-    ):  # here already, its submodule never initialised, which the owner turned off
+    # Each setting as the owner's git reads it, from a file their config includes too
+    included = lab.tmp / "owner.inc"
+    if state in ("off", "unmatched"):  # here already, never initialised, which the owner turned off
+        if state == "unmatched":  # beside another, which the owner's submodule.active matches: updated alone
+            add = ("-c", "protocol.file.allow=always", "submodule", "add", "--quiet")
+            git(*add, f"file://{lab.tmp / 'inner.git'}", "two", cwd=lab.seed)
+            git("commit", "--quiet", "-m", "with two", cwd=lab.seed)
+            git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
         git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
-        key, value = ("submodule.sub.active", "false") if state == "off" else ("submodule.active", "other")
-        git("config", key, value, cwd=app)
+        if state == "off":  # by a conditional include of theirs
+            included.write_text('[submodule "sub"]\n\tactive = false\n')
+            git("config", f"includeIf.gitdir:{app}/.git.path", str(included), cwd=app)
+        else:
+            git("config", "submodule.active", "two", cwd=app)
         why = {
             "off": "the owner turned it off (submodule.sub.active is false)",
             "unmatched": "the owner's submodule.active does not match it",
         }[state]
         assert f"submodules: {sub} is left as it is: {why}\n" in resume(capsys).out
         assert not (sub / "inside").exists()
+        if state == "off":  # and the owner's setting still decides, with no key of steward's after it
+            assert git("config", "--type=bool", "submodule.sub.active", cwd=app) == "false"
+        else:
+            assert (app / "two" / "inside").read_text() == "inner\n"
         return
     resume(capsys)  # checked out at the commit the app records
-    if state == "none":
-        git("config", "submodule.sub.update", "none", cwd=app)
-    elif state == "branch":
+    if state == "nested":  # the owner's setting in the submodule's own config, for its own submodule
+        git("config", "submodule.inner.update", "none", cwd=sub)
+        assert f"submodules: {sub / 'inner'} is left as it is: the owner set its update to none\n" in (
+            resume(capsys).out
+        )
+        return
+    if state == "none":  # by an include of theirs
+        included.write_text('[submodule "sub"]\n\tupdate = none\n')
+        git("config", "include.path", str(included), cwd=app)
+    elif state == "branch":  # with a tag of its name: the branch is `mine`, never `heads/mine`
         git("switch", "--quiet", "--create", "mine", cwd=sub)
+        git("tag", "mine", cwd=sub)
     else:  # a commit of the owner's own, on no branch
         git("commit", "--quiet", "--allow-empty", "-m", "mine", cwd=sub)
     held = git("rev-parse", "HEAD", cwd=sub)
@@ -665,8 +702,8 @@ def test_a_resume_leaves_each_submodule_the_owner_keeps_as_it_is_and_says_why(la
         "local": f"its HEAD, {held[:12]}, holds commits no remote-tracking branch there has",
     }[state]
     assert f"submodules: {sub} is left as it is: {why}\n" in resume(capsys).out
-    head = (git("rev-parse", "HEAD", cwd=sub), git("rev-parse", "--abbrev-ref", "HEAD", cwd=sub))
-    assert head == (held, "mine" if state == "branch" else "HEAD")
+    head = (git("rev-parse", "HEAD", cwd=sub), git("rev-parse", "--symbolic-full-name", "HEAD", cwd=sub))
+    assert head == (held, "refs/heads/mine" if state == "branch" else "HEAD")
 
 
 def test_a_resume_walks_a_chain_of_directories_deeper_than_pythons_recursion_limit(lab, taker, capsys):

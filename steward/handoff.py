@@ -23,9 +23,11 @@ import functools
 import os
 import re
 import signal
+import stat
 import sys
 import time
 import zoneinfo
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 from steward import (
@@ -94,6 +96,7 @@ def run(args: argparse.Namespace) -> int:
 
 def _handoff(root: Path, to: str | None, environ: dict[str, str]) -> None:
     project = config.load(root)
+    _readable(root)  # first, as the lease's state and every check read what it covers
     zone = zoneinfo.ZoneInfo(project.timezone)
     here = events.host_id(root, environ, create=True)
     repo = lease.arbiter(project)
@@ -154,6 +157,52 @@ def _say(line: str) -> None:
     print(log.inert(line), flush=True)
 
 
+def _readable(root: Path) -> None:
+    """What the helpers handoff relies on read as absent when steward cannot look at it (#421) can be listed
+    or opened: the log's host directories (`events.host_dirs`), and this host's launch records
+    (`lanes.records`), each one, and the Runs kept (`inbox.kept`), which `events.stored` reads through each
+    directory from `local/` on, each opened for reading; `local/monitors/` is listed by `_stop_watchers`,
+    before anything changes. Else refused, naming the path and its cause."""
+    records = lanes.state_dir(root)
+    _listed(events.log_dir(root))
+    _listed(events.local_dir(root))
+    launches = [records / name for name in _listed(records) if name.endswith(".launch.json")]
+    for path in [*launches, cache.monitors_dir(root) / inbox.KEPT]:
+        try:
+            os.close(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
+        except OSError as error:
+            _unlooked(error)
+
+
+def _is(kind: Callable[[int], bool], path: Path, *, follow: bool = True) -> bool:
+    """Whether `path`, past a link only when it may `follow` one, is there and of `kind` (`stat.S_ISDIR`,
+    `stat.S_ISREG`). One steward cannot look at refuses (`_unlooked`), never read as absent."""
+    try:
+        return kind(os.stat(path, follow_symlinks=follow).st_mode)
+    except OSError as error:
+        _unlooked(error)
+        return False
+
+
+def _listed(directory: Path) -> list[str]:
+    """The names in `directory`, none when it is not there; one steward cannot list refuses (`_unlooked`)."""
+    try:
+        return os.listdir(directory)
+    except OSError as error:
+        _unlooked(error)
+        return []
+
+
+def _unlooked(error: OSError) -> None:
+    """Refuses a look that failed (`error`), naming its path and cause, unless nothing is there: every probe
+    of handoff's (`_is`, `_listed`, the walk of `_carried`) decides from a definite answer (DESIGN §6.6)."""
+    if not isinstance(error, FileNotFoundError):
+        raise Refused(
+            f"steward cannot look at {error.filename} ({error.strerror}), so it cannot tell what is there; "
+            "make it readable by you, then hand off"
+        )
+
+
 def _lanes(root: Path) -> None:
     """Every lane is settled and retired: in the log, and on this host's launch records."""
     connection = cache.refresh(root)
@@ -187,14 +236,24 @@ def _code(root: Path, project: config.Config) -> None:
         dispatch.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
         checkouts.append(_tool())
     for path, slug in checkouts:
-        if not path.is_dir():  # not cloned here: nothing here to lose
+        if not _is(stat.S_ISDIR, path):  # not cloned here: nothing here to lose
             continue
         common = dispatch.common_dir(path)  # first: a checkout with no repository refuses, named
         git = functools.partial(dispatch.source_git, path, registrations=True)
-        if git("status", "--porcelain", "-z", "--untracked-files=normal"):
+        try:  # git reads a directory it cannot open as one holding nothing, and only warns
+            changed = git("status", "--porcelain", "-z", "--untracked-files=normal", quiet=True)
+        except dispatch.Warned as warned:
+            unseen = f"git cannot see all of {path}, so it may hide changes there"
+            step = Marked((f"{unseen}; make it readable by you, then hand off",))
+            raise Refusal(*step.marked("Git said", warned.args[-1])) from None
+        if changed:
             raise Refused(f"{path} has changes git has not committed; commit and push them, then hand off")
+        # Git reads a branch it cannot open as one with no commit yet, so a HEAD with none refuses too
         if not git("rev-parse", "--verify", "--quiet", "HEAD", check=False):
-            continue  # no commit yet
+            raise Refused(
+                f"the HEAD of {path} names no commit git can read; make its first commit and push it, or "
+                "remove the checkout, then hand off"
+            )
         try:
             url = dispatch.origin_url(common, slug)
             listed = git("ls-remote", url, "refs/heads/*", remote=url)
@@ -222,7 +281,8 @@ def _tool() -> tuple[Path, str]:
     `<project>/src/<name>`, that project's `[[repos]]` entry `<name>` (DESIGN §6.6 step 2). Refused anywhere
     else, as then only the checkout's own config names its origin, and a lane may write that (#122, #128)."""
     tool, top = dispatch.CHECKOUT, dispatch.CHECKOUT.parent.parent
-    listed = config.load(top).repos if tool.parent.name == "src" and (top / "project.toml").is_file() else ()
+    found = tool.parent.name == "src" and _is(stat.S_ISREG, top / "project.toml")
+    listed = config.load(top).repos if found else ()
     if slug := next((repo.slug for repo in listed if repo.name == tool.name), None):
         return tool, slug
     raise Refused(
@@ -280,12 +340,12 @@ def _resources(root: Path, environ: dict[str, str]) -> None:
 def _vault(root: Path) -> None:
     """No Syncthing conflict copy of the agent vault exists (§6.5, one writer)."""
     vault = root / "vault" / "agents.kdbx"
-    if copies := sorted(vault.parent.glob("agents.sync-conflict-*")):
+    if copies := sorted(name for name in _listed(vault.parent) if name.startswith("agents.sync-conflict-")):
         step = (
             "a Syncthing conflict copy of the vault is there; merge it at your own terminal with "
             f"`keepassxc-cli merge -s {vault} <the copy>`, archive the copy, then hand off"
         )
-        raise Refusal(*Marked((step,)).marked("The copy", Written(str(copies[0]))))
+        raise Refusal(*Marked((step,)).marked("The copy", Written(str(vault.parent / copies[0]))))
 
 
 def _syncing(
@@ -303,8 +363,9 @@ def _syncing(
         holding = []
         for each in syncthing.rest(environ, "/rest/config/folders"):
             top = Path(each["path"]).expanduser() if each.get("path") else None
-            up = next((up for up in (at, *at.parents) if top and events.same(up, top)), None)
-            if up is not None:
+            if top is None or not _is(stat.S_ISDIR, top):  # one steward cannot look at refuses
+                continue
+            if (up := next((up for up in (at, *at.parents) if events.same(up, top)), None)) is not None:
                 holding.append((len(up.parts), up, each))
         if not holding:
             raise Refused(f"no Syncthing folder holds {root}; share it with the next machine, then hand off")
@@ -364,8 +425,8 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
             tree = syncthing.rest(environ, "/rest/db/browse", folder=scan["folder"], prefix=prefix, **depth)
             indexed = _indexed(tree)
             for path in sorted(files):
-                stat = path.stat()
-                kept = (stat.st_size, stat.st_mtime_ns // 10**9)
+                found = path.stat()
+                kept = (found.st_size, found.st_mtime_ns // 10**9)
                 if indexed.get(path.relative_to(area).as_posix()) != kept:
                     raise Refused(
                         f"the Syncthing folder that holds {root} does not sync {path}, which the next "
@@ -384,7 +445,7 @@ def _carried(root: Path, project: config.Config) -> dict[Path, list[Path]]:
     (a .DS_Store, steward's staging files, Syncthing's own; `init` writes the root's .gitignore anew) and a
     Syncthing conflict copy (`<name>.sync-conflict-…`, which doctor asks the owner to merge)."""
     repos, areas = {repo.name for repo in project.repos}, {}
-    for top, directories, files in os.walk(root):
+    for top, directories, files in os.walk(root, onerror=_unlooked):
         at = Path(top)
         relative = PurePosixPath(*at.relative_to(root).parts)
         directories[:] = sorted(
@@ -394,8 +455,7 @@ def _carried(root: Path, project: config.Config) -> dict[Path, list[Path]]:
             at / name
             for name in files
             if not (name[0] == "." or ".sync-conflict-" in name or syncthing.excluded(relative / name, repos))
-            and (at / name).is_file()
-            and not (at / name).is_symlink()
+            and _is(stat.S_ISREG, at / name, follow=False)
         )
     return areas
 
@@ -422,9 +482,9 @@ def _stop_watchers(root: Path) -> dict[str, str | None]:
     longer name its group, as a Monitor's stop does (SIGTERM, on which it logs its final cursor), and wait
     until its lock is free; returns each one's final cursor."""
     cursors, kinds = {}, watch.names()
-    for lock in sorted(cache.monitors_dir(root).glob("*.lock")):
-        name = lock.stem  # `checks <group>` too
-        if name.partition(" ")[0] not in kinds or not watch.running(root, name):
+    for lock in sorted(_listed(cache.monitors_dir(root))):
+        name = lock.removesuffix(".lock")  # `checks <group>` too
+        if name == lock or name.partition(" ")[0] not in kinds or not watch.running(root, name):
             continue
         file = cache.monitors_dir(root) / f"{name}.json"
         pid = (events.stored(file, cache.MONITOR, top=events.local_dir(root)) or {}).get("pid")

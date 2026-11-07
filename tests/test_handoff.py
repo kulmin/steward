@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -334,10 +335,19 @@ def test_a_handoff_refuses_a_tool_checkout_no_project_lists(lab, syncthing, caps
     assert unchanged(lab)
 
 
-@pytest.mark.parametrize("copy", ["tool", "elsewhere", "repo", "other repo"])
+@pytest.mark.parametrize("copy", ["tool", "elsewhere", "repo", "other repo", "dangling"])
 def test_a_handoff_refuses_a_checkout_with_no_repository_naming_it(lab, syncthing, capsys, monkeypatch, copy):
     # An archive copy of the tool, at its project's src/ or at none, or a `[[repos]]` checkout without .git:
-    # the arbiter's, whose lease is read first, or another's, with steward's git directory for it made
+    # the arbiter's, whose lease is read first, or another's, with steward's git directory for it made. A
+    # .git link that leads nowhere is there, so it refuses as a link, never with the remedy to replace it
+    if copy == "dangling":
+        shutil.rmtree(lab.source / ".git")
+        (lab.source / ".git").symlink_to(lab.tmp / "gone")
+        assert refused(capsys) == (
+            f"steward handoff: {lab.source / '.git'} is a link{dispatch.FOUND}; `steward handoff` again is "
+            "safe\n"
+        )
+        return
     if copy == "elsewhere":
         monkeypatch.setattr(dispatch, "CHECKOUT", lab.tmp / "copy")
         dispatch.CHECKOUT.mkdir()
@@ -352,6 +362,112 @@ def test_a_handoff_refuses_a_checkout_with_no_repository_naming_it(lab, syncthin
         f"steward handoff: {checkout} has no .git, so it is no checkout of a git repository; replace it with "
         "a clone of its repository; `steward handoff` again is safe\n"
     )
+    assert unchanged(lab)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root looks past every mode")
+@pytest.mark.parametrize(
+    "probe",
+    [
+        "link",
+        "walk",
+        "file",
+        "glob",
+        "toml",
+        "folder",
+        "log",
+        "local",
+        "lanes",
+        "record",
+        "monitors",
+        "kept",
+        "status",
+        "unborn",
+    ],
+)
+def test_a_handoff_refuses_what_steward_cannot_look_at_naming_it_and_its_cause(lab, syncthing, capsys, probe):
+    # Each probe of handoff's, and each store of the helpers it relies on (#421), behind a mode that keeps
+    # steward from listing or searching it: never read as absent, so no unpushed or dirty checkout, needed
+    # file, conflict copy, lane or kept Run hides there. Each `closed` path takes its mode, restored after
+    hidden, local, note = lab.tmp / "hidden", lab.root / "local", lab.root / "memory" / "topics" / "note.md"
+    hidden.mkdir()
+    if probe in ("walk", "file"):  # a needed file, in a directory steward cannot list, or only not search
+        note.parent.mkdir(parents=True)
+        note.write_text("note\n")
+        looked = note.parent if probe == "walk" else note
+        closed = [(note.parent, 0o000 if probe == "walk" else 0o600)]
+    elif probe == "link":  # a `[[repos]]` checkout with an unpushed commit, linked into a directory
+        lab.configure(extra='\n[[repos]]\nname = "other"\nslug = "kulmin/app"\n')
+        git("clone", "--quiet", "https://github.com/kulmin/app.git", str(hidden / "other"), cwd=lab.tmp)
+        git("commit", "--quiet", "--allow-empty", "-m", "unpushed", cwd=hidden / "other")
+        looked, closed = lab.root / "src" / "other", [(hidden, 0o000)]
+        looked.symlink_to(hidden / "other")
+    elif probe == "glob":  # the vault, with a conflict copy, linked into a directory
+        looked = lab.root / "vault"
+        (hidden / "vault").mkdir()
+        (hidden / "vault" / "agents.sync-conflict-20261106-120000-PEERPEE.kdbx").write_bytes(b"kdbx")
+        shutil.rmtree(looked, ignore_errors=True)
+        looked.symlink_to(hidden / "vault")
+        closed = [(hidden, 0o000)]
+    elif probe == "toml":  # the project.toml that lists the tool's checkout, linked into a directory
+        looked = lab.tool.parent.parent / "project.toml"
+        looked.rename(hidden / "project.toml")
+        looked.symlink_to(hidden / "project.toml")
+        closed = [(hidden, 0o000)]
+    elif probe == "folder":  # another folder Syncthing names, in a directory
+        looked = hidden / "folder"
+        looked.mkdir()
+        syncthing.folders.append({**syncthing.folders[0], "id": "other", "path": str(looked)})
+        closed = [(hidden, 0o000)]
+    elif probe == "log":  # the log's directory of host directories, in a directory steward cannot search
+        looked, closed = lab.root / "state" / "log", [(lab.root / "state", 0o600)]
+    elif probe in ("local", "lanes", "record"):  # with a lane not retired on this host
+        lanes.write_record(lab.root, "lane_3", {"backend": "plain"})
+        looked = {"local": local, "lanes": lanes.state_dir(lab.root)}.get(
+            probe, lanes.record_path(lab.root, "lane_3")
+        )
+        closed = [(looked, 0o300 if probe == "local" else 0o000)]
+    elif probe in ("monitors", "kept"):  # with a kept Run, which may hold a message
+        kept = local / "monitors" / inbox.KEPT
+        kept.parent.mkdir(exist_ok=True)
+        kept.write_text('["run_kept"]')
+        looked = kept.parent if probe == "monitors" else kept
+        closed = [(looked, 0o300 if probe == "monitors" else 0o000)]
+    elif probe == "status":  # an untracked directory in the tool's checkout, which git only warns of
+        looked = lab.tool / "unread"
+        looked.mkdir()
+        (looked / "work").write_text("work\n")
+        closed = [(looked, 0o000)]
+    else:  # the tool's branch, at an unpushed commit, which git reads as one with no commit yet: of no
+        # file, as git then reads each file the index holds as added
+        git("rm", "-r", "--quiet", ".", cwd=lab.tool)
+        git("commit", "--quiet", "-m", "unpushed", cwd=lab.tool)
+        looked, closed = lab.tool, [(lab.tool / ".git" / "refs" / "heads" / "main", 0o000)]
+    modes = []
+    try:
+        for path, mode in closed:
+            modes.append((path, stat.S_IMODE(path.stat().st_mode)))
+            path.chmod(mode)
+        said = refused(capsys, "--to", "peer")
+    finally:
+        for path, mode in reversed(modes):
+            path.chmod(mode)
+    if probe == "status":
+        assert said.startswith(
+            f"steward handoff: git cannot see all of {lab.tool}, so it may hide changes there; make it "
+            "readable by you, then hand off; `steward handoff` again is safe. Git said: "
+        )
+        assert "'unread/': Permission denied" in said
+    elif probe == "unborn":
+        assert said == (
+            f"steward handoff: the HEAD of {lab.tool} names no commit git can read; make its first commit "
+            "and push it, or remove the checkout, then hand off; `steward handoff` again is safe\n"
+        )
+    else:
+        assert said == (
+            f"steward handoff: steward cannot look at {looked} (Permission denied), so it cannot tell what "
+            "is there; make it readable by you, then hand off; `steward handoff` again is safe\n"
+        )
     assert unchanged(lab)
 
 

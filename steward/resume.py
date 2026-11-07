@@ -102,8 +102,8 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
     _projects(root, environ)  # before step 1, which writes `local/`, and the arbiter's clone in step 2
     if _tool(root, environ):
         _again(args)
-    _synced(root, project, args.steal, environ)
-    epoch, previous = _lease(root, project, args, environ, zone)
+    checked = _synced(root, project, args.steal, environ)
+    epoch, previous = _lease(root, project, args, environ, zone, checked)
     try:
         init._repository(root)  # this machine's own, which Syncthing never carries: Orca hosts the root in it
         for repo in project.repos:
@@ -208,14 +208,15 @@ def _again(args: argparse.Namespace) -> NoReturn:
     os.execv(sys.executable, [sys.executable, launcher, *argv])
 
 
-def _synced(root: Path, project: config.Config, steal: bool, environ: dict[str, str]) -> None:
+def _synced(root: Path, project: config.Config, steal: bool, environ: dict[str, str]) -> lease.Lease | None:
     """Step 2: Syncthing has brought here what the previous holder left. No conflict copy is in what syncs
     of the root (`handoff.walk`), the vault's named for the owner to merge (`handoff._vault`); the folder that
     holds the root sends and is not paused (`handoff._folder`); Syncthing's need list holds no file the
     next machine needs (`syncthing.needed`); and when origin's lease is a release of another host's that
     steward made, that host's `lease.released` event is in the log here, the last it wrote before its handoff
     waited for the sync, unless the owner's `steal` takes over without it. A device that shares the folder
-    and is offline, the previous holder among them, is a warning."""
+    and is offline, the previous holder among them, is a warning. Returns the lease it checked (`_released`),
+    the one step 3 takes after."""
     handoff._vault(root)
     repos = {repo.name for repo in project.repos}
     # Its ancestors are what `walk` enters, so `excluded` of the copy alone says whether it syncs
@@ -256,22 +257,24 @@ def _synced(root: Path, project: config.Config, steal: bool, environ: dict[str, 
         _say(f"WARN: sync: {name} shares the folder and is offline, so what it wrote since may not be here")
     for path in missing:
         _say(f"WARN: sync: Syncthing has not brought {path} here, which this machine needs; {WITHOUT}")
-    _released(root, project, steal, environ)
+    checked = _released(root, project, steal, environ)
     brought = "each file this machine needs" if not missing else "each other file this machine needs"
     _say(f"sync: no conflict copy, and Syncthing has brought {brought}")
+    return checked
 
 
-def _released(root: Path, project: config.Config, steal: bool, environ: dict[str, str]) -> None:
-    """Refused while origin's lease is another host's release that steward made (its commit records its
-    event's clock) and the log here lacks that `lease.released` event: Syncthing has not brought what that
-    host wrote last. The owner's `steal` takes over without it, as when that host is gone for good."""
+def _released(root: Path, project: config.Config, steal: bool, environ: dict[str, str]) -> lease.Lease | None:
+    """Origin's lease, read once (`lease.current`); refused while it is another host's release that steward
+    made (its commit records its event's clock) and the log here lacks that `lease.released` event: Syncthing
+    has not brought what that host wrote last. The owner's `steal` takes over without it, as when that host is
+    gone for good. None with no arbiter, or no lease on origin."""
     if (arbiter := _arbiter(root, project)) is None:
-        return
+        return None
     source, url = arbiter
     here = events.host_id(root, environ, create=True)
     held = lease.current(root, source, url, here, environ)
     if held is None or held.host == here or not held.released_at or not held.hlc:
-        return
+        return held
     connection = cache.refresh(root)
     try:
         found = connection.execute(
@@ -281,7 +284,7 @@ def _released(root: Path, project: config.Config, steal: bool, environ: dict[str
     finally:
         connection.close()
     if found:
-        return
+        return held
     late = (
         f"Syncthing has not brought {held.host}'s release of the lease (epoch {held.epoch}) here yet, so "
         f"what it wrote last may be missing; wait until it has synced, or, if {held.host} is gone for good, "
@@ -290,6 +293,7 @@ def _released(root: Path, project: config.Config, steal: bool, environ: dict[str
     if not steal:
         raise Refused(late)
     _say(f"WARN: sync: {late.partition('; ')[0]}; {WITHOUT}")
+    return held
 
 
 def _lease(
@@ -298,25 +302,33 @@ def _lease(
     args: argparse.Namespace,
     environ: dict[str, str],
     zone: zoneinfo.ZoneInfo,
+    checked: lease.Lease | None,
 ) -> tuple[int | None, lease.Lease | None]:
-    """Step 3: take the lease by compare-and-swap (`lease.take`), kept when this host holds it already. One
-    held elsewhere refuses with its holder and epoch, unless the owner's `--steal`. Returns the epoch this
-    host holds and the lease change it took over from, the parent of its lease commit, whose holder's run
-    step 7 records as ended: None for each with no arbiter, and for the change with no change before it.
-    Each refusal once its push landed says this host holds the lease (`_held`), but where another host's
-    change came after it, as this host then holds none."""
+    """Step 3: take the lease by compare-and-swap (`lease.take`) after exactly `checked`, the lease step 2
+    checked, never one read again, so a change that lands on origin after that check refuses the take, by
+    name, and a run again checks it again; kept when this host holds it already. One held elsewhere refuses
+    with its holder and epoch, unless the owner's `--steal`. Returns the epoch this host holds and the lease
+    change it took over from, the parent of its lease commit, whose holder's run step 7 records as ended:
+    None for each with no arbiter, and for the change with no change before it. Each refusal once its push
+    landed says this host holds the lease (`_held`), but where another host's change came after it, as this
+    host then holds none."""
     if (arbiter := _arbiter(root, project)) is None:
         _say("lease: none, as project.toml names no ops or primary repo")
         return None, None
     source, url = arbiter
     here = events.host_id(root, environ, create=True)
     remedy = f"; hand it off there with `steward handoff`, or, if that machine is gone for good, {STEAL}"
+    reason = args.reason or "resume"
     try:
-        held = lease.current(root, source, url, here, environ)
-        reason = args.reason or "resume"
         took, epoch = lease.take(
-            root, source, url, held, reason, steal=args.steal, environ=environ, zone=zone
+            root, source, url, checked, reason, steal=args.steal, environ=environ, zone=zone
         )
+    except lease.Moved as error:
+        moved = (
+            f"LEASE: it changed on origin after resume checked it, so resume took nothing: it is "
+            f"{error.lease.line(zone)} now; run resume again, which checks it again"
+        )
+        raise Refused(moved) from None
     except lease.Unheld as error:
         raise Refusal(*Marked(parts(error)).then(remedy)) from None
     except lease.Landed as error:

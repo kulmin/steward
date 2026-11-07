@@ -247,6 +247,15 @@ class Unheld(Refusal):
     """The LEASE line of a command only the holder runs, on a host that does not hold the lease."""
 
 
+class Moved(Unheld):
+    """The LEASE line of a change that origin refused because its lease is no longer the one the change was
+    made after: another change, `lease`, came first (`_push`)."""
+
+    def __init__(self, lease: Lease, *parts: str):
+        super().__init__(*parts)
+        self.lease = lease
+
+
 class Landed(Refusal):
     """A refusal once a change landed on origin, at its `epoch`: the write of its event here failed (`_once`),
     which the next read writes (`current`)."""
@@ -351,10 +360,10 @@ def take(
     environ: dict[str, str],
     zone: zoneinfo.ZoneInfo,
 ) -> tuple[str, int]:
-    """Take the lease after `lease`, origin's now (`current`), for this host, by a push that only a
-    fast-forward passes: `lease take` and `resume`. One held here already is kept; one held elsewhere only a
-    `steal` takes, else it refuses with the LEASE line. Returns the line that says what it did and the epoch
-    this host holds."""
+    """Take the lease after `lease`, origin's as the caller read it (`current`), for this host, by a push
+    of a commit after exactly `lease` that only a fast-forward passes: `lease take` and `resume`. One held
+    here already is kept; one held elsewhere only a `steal` takes, else it refuses with the LEASE line.
+    Returns the line that says what it did and the epoch this host holds."""
     here = events.host_id(root, environ, create=True)
     held = lease is not None and not lease.released_at
     if held and lease.host == here:
@@ -447,10 +456,10 @@ def _push(
     environ: dict[str, str],
     zone: zoneinfo.ZoneInfo,
 ) -> None:
-    """Push `new` as a commit after `parent`, never forced; refuse with the LEASE line when another machine
-    changed the lease first, as origin then refuses this push, once this host's epoch has risen to that
-    change's (`_seen`). A push that fails once origin took it (the connection dropped after the update) has
-    won; any other way its event goes unwritten, the next read logs it (`current`)."""
+    """Push `new` as a commit after `parent`, never forced; refuse with the LEASE line (`Moved`) when another
+    change came first, as origin then refuses this push, once this host's epoch has risen to that change's
+    (`_seen`). A push that fails once origin took it (the connection dropped after the update) has won; any
+    other way its event goes unwritten, the next read logs it (`current`)."""
     message = new.message()
     scrub.check(message)  # origin keeps it
     tree = dispatch.source_git(source, "mktree")  # the empty tree
@@ -480,7 +489,7 @@ def _push(
         ):
             return
         if now is not None and now.commit != (parent.commit if parent else None):
-            raise refusal(now, zone) from None
+            raise Moved(now, *refusal(now, zone).args) from None
         raise
 
 

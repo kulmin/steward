@@ -402,6 +402,28 @@ def test_a_resume_takes_the_lease_by_cas_and_steals_it_only_by_the_owners_words(
     assert started["data"] == {"run": None, "backend": "plain"} and started["epoch"] == 3
 
 
+def test_a_resume_takes_only_the_lease_its_sync_check_read(lab, taker, capsys, monkeypatch):
+    # Between step 2's check, of the lab's release whose event synced, and step 3's take, another machine's
+    # release lands whose event has not: the take, after the lease checked, refuses, and takes nothing
+    checked = resume_module._released
+
+    def released(*args):
+        found = checked(*args)
+        change(lab, OTHER, 2, released=True, hlc="1777000000000-0000")
+        return found
+
+    monkeypatch.setattr(resume_module, "_released", released)
+    said = resume(capsys, code=1).err
+    assert re.fullmatch(
+        f"steward resume: LEASE: it changed on origin after resume checked it, so resume took nothing: it is "
+        f"released by {OTHER} at {SINCE} \\(epoch 2\\) now; run resume again, which checks it again; "
+        "`steward resume` again is safe\n",
+        said,
+    )
+    assert commit(lab.origin)[1][2:4] == [f"host: {OTHER}", "epoch: 2"] and not logged(taker, "lease.taken")
+    assert not logged(taker, "run.started")
+
+
 @pytest.mark.parametrize("state", ["read", "logged"])
 def test_a_resume_names_the_lease_in_each_refusal_once_its_take_landed(
     lab, taker, capsys, monkeypatch, state

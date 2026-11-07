@@ -382,15 +382,14 @@ def _list(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def _lock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    """Ask the agent to end, then wait for the lock it holds for its life: success means none holds it. A
-    folder that cannot be prepared refuses first, so the socket is never looked for in one (`_folder`)."""
+    """Ask the agent to end, then wait for the lock it holds for its life: success means none holds it. The
+    agent is asked first, so a folder that cannot be prepared (`_folder`) still lets a live one end."""
     from steward import watch  # which imports every backend
 
-    folder = _folder(root)
     with contextlib.suppress(NoAgent):  # none answers: none runs, or an unlock is at its prompt
         _asked(root, {"lock": True})
     cause = "steward cannot take the vault's lock, so it cannot tell whether the agent ended"
-    with watch.locked(folder / LOCK, top=events.local_dir(root), cause=cause, timeout=WAIT) as free:
+    with watch.locked(_folder(root) / LOCK, top=events.local_dir(root), cause=cause, timeout=WAIT) as free:
         if not free:
             raise Refusal(
                 "refused: the agent did not end, or an unlock is still at its prompt; ending the session "
@@ -482,7 +481,8 @@ def _connected(root: Path) -> socket.socket:
     socket: a full queue of callers refuses with EAGAIN on Linux and, on macOS (XNU's `unp_connect`), with
     ECONNREFUSED, as a socket nothing listens on does, so only the lock tells the two apart. That connection
     is tried again until WAIT seconds have passed, then refused by its cause (#419). A folder that is absent
-    holds no agent; one it cannot reach refuses by its cause, as one `_folder` cannot prepare (`_unfit`)."""
+    holds no agent; one its chdir cannot reach refuses by its cause, as one `_folder` cannot prepare
+    (`_unfit`); a socket it cannot connect to otherwise refuses as that step, with the system's words."""
     from steward import watch  # which imports every backend
 
     folder, by = root / "local" / "secret", time.monotonic() + WAIT
@@ -491,22 +491,30 @@ def _connected(root: Path) -> socket.socket:
         client = socket.socket(socket.AF_UNIX)
         client.settimeout(WAIT)
         try:
-            with _within(folder):
-                client.connect(SOCKET)
-            return client
+            with _within(folder):  # whose chdir is the one step that reaches the folder
+                try:
+                    client.connect(SOCKET)
+                except OSError as error:
+                    refused = error
+                else:
+                    return client
         except FileNotFoundError:
             client.close()
             raise NoAgent(LOCKED) from None
-        except (BlockingIOError, ConnectionRefusedError):
-            client.close()
-            if not watch.held(folder / LOCK, top=events.local_dir(root), cause=cause):  # a killed agent's
-                raise NoAgent(LOCKED) from None
         except OSError as error:  # a file in the folder's place, or a permission bit, refuses by its cause
             client.close()
             raise _unfit(root, f"refused: steward cannot reach {folder}, the agent's folder", error) from None
         except BaseException:
             client.close()
             raise
+        client.close()
+        if isinstance(refused, FileNotFoundError):
+            raise NoAgent(LOCKED)
+        if not isinstance(refused, (BlockingIOError, ConnectionRefusedError)):
+            reach = f"refused: steward cannot connect to {folder / SOCKET}, the agent's socket"
+            raise Refusal(*Marked((reach,)).marked("The system said", Written(str(refused))))
+        if not watch.held(folder / LOCK, top=events.local_dir(root), cause=cause):  # a killed agent's
+            raise NoAgent(LOCKED)
         if time.monotonic() >= by:
             raise Refusal(
                 f"refused: the agent took no connection in {WAIT} seconds, as other callers' requests fill "
@@ -590,8 +598,16 @@ def _received(connection: socket.socket, deadline: float, files: int = 0) -> tup
 @contextlib.contextmanager
 def _within(folder: Path):
     """In `folder` for the block, then back: a unix socket's path holds about 100 bytes at most, which a root
-    may pass, so the socket is named relative to its folder."""
-    back = os.open(".", os.O_RDONLY)
+    may pass, so the socket is named relative to its folder. A working directory steward cannot open to come
+    back to refuses as that step, never as the folder's cause."""
+    try:
+        back = os.open(".", os.O_RDONLY)
+    except OSError as error:
+        step = (
+            "refused: steward cannot open the directory it runs in, to come back to it from the agent's "
+            "folder; run this from one it can read"
+        )
+        raise Refusal(*Marked((step,)).marked("The system said", Written(str(error)))) from None
     try:
         os.chdir(folder)
         yield
@@ -675,7 +691,8 @@ def _unfit(root: Path, cause: str, error: OSError) -> Refusal:
     """Why `<root>/local/secret/` cannot be prepared (`_folder`) or reached (`_connected`) for `error`, by its
     cause with its fix after steward's `cause`, on Linux and macOS alike, never the system's error alone
     (#417): a read-only file system (EROFS), a file in its place or in a folder's above it (EEXIST, ENOTDIR),
-    another user's folder (EPERM: only a folder's owner may chmod it), and any other cause, a permission
+    EPERM, from another user's folder only when its owner shows it (only a folder's owner may chmod it), else
+    from what else refuses one's own (a sandbox's rule, an immutable flag), and any other cause, a permission
     bit's above all, in `watch.refused`'s form."""
     from steward import watch  # which imports every backend
 
@@ -690,10 +707,18 @@ def _unfit(root: Path, cause: str, error: OSError) -> Refusal:
             "folder anew"
         )
     if error.errno == errno.EPERM:
-        return Refusal(
-            f"{cause}: another user owns it; give it back to yours (`chown`), or remove it, and steward "
-            "makes it anew"
+        with contextlib.suppress(OSError):  # one absent, or out of reach, shows no other owner
+            if (root / "local" / "secret").stat().st_uid != os.geteuid():
+                return Refusal(
+                    f"{cause}: another user owns it; give it back to yours (`chown`), or remove it, and "
+                    "steward makes it anew"
+                )
+        known = (
+            f"{cause}: the system does not permit it (EPERM), though no other user is seen to own it, as a "
+            "sandbox such as a Codex lane's, or an immutable flag on it or a folder above it, refuses it; "
+            "run this where neither holds, as at the owner's own terminal"
         )
+        return Refusal(*Marked((known,)).marked("The system said", Written(str(error))))
     return Refusal(*watch.refused(cause, events.local_dir(root), error))
 
 

@@ -567,15 +567,22 @@ def test_one_agent_holds_the_vault_and_lock_says_whether_it_ended(
         assert soon(lambda: not process.alive(*running)), "the agent outlived a lock that succeeded"
 
 
-def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(vault, project, capfd):
+@pytest.mark.parametrize("folder", ["writable", "read-only"])
+def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(
+    vault, project, monkeypatch, capfd, folder
+):
     # An agent keeps running the code it was unlocked with when steward's checkout is updated: one from
     # before #410, whose parser this stands in for, ends only on a request that is exactly {"lock": true}
-    # and answers any other as a read, refused for want of a lane. So `lock` sends exactly that.
+    # and answers any other as a read, refused for want of a lane. So `lock` sends exactly that, first: a
+    # folder it then cannot make mode 700 to wait for the agent's end, as on a read-only file system, still
+    # lets the agent end, and lock refuses by that cause.
     with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor() as pool:
         with secret._within(secret._folder(project)):
             listener.bind(secret.SOCKET)
         listener.listen()
         listener.settimeout(TIMEOUT)
+        if folder == "read-only":
+            chmod_refused(monkeypatch, project / "local" / "secret", errno.EROFS)
 
         def old_agent():
             with listener.accept()[0] as connection:
@@ -584,9 +591,32 @@ def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(vault,
                 connection.sendall(json.dumps(answer).encode())
 
         served = pool.submit(old_agent)
-        assert cli.main(["secret", "lock"]) == 0
+        status = cli.main(["secret", "lock"])
         served.result()
-    assert capfd.readouterr() == ("", "")
+    if folder == "writable":
+        assert (status, capfd.readouterr()) == (0, ("", ""))
+    else:
+        refused = f"refused: steward cannot make {project / 'local' / 'secret'} a folder of mode 700"
+        assert (status, capfd.readouterr()) == (1, ("", f"steward secret lock: {refused}{READ_ONLY}\n"))
+
+
+def chmod_refused(monkeypatch, folder, code):
+    """chmod of `folder` refused with `code`, as no row makes a read-only file system, another user's folder
+    or a sandbox's rule without root; every other chmod as it is."""
+    chmod = os.chmod
+
+    def refused(path, mode, **flags):
+        if Path(path) == folder:
+            raise OSError(code, os.strerror(code), str(path))
+        chmod(path, mode, **flags)
+
+    monkeypatch.setattr(os, "chmod", refused)
+
+
+READ_ONLY = (
+    ": its file system is read-only here, as a Codex lane's sandbox makes it; run this where it can be "
+    "written, as at the owner's own terminal"
+)
 
 
 @pytest.mark.parametrize(
@@ -594,42 +624,43 @@ def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(vault,
     [
         ("lock", "read-only"),
         ("lock", "another user's"),
-        ("lock", "a file in its place"),
+        ("lock", "the owner's, which a sandbox's rule refuses"),
         ("unlock", "a file in its place"),
-        ("lock", "a file above it"),
+        ("unlock", "a file above it"),
         ("lock", "a parent without the owner's bits"),
     ],
 )
 def test_lock_and_unlock_refuse_a_folder_they_cannot_prepare_by_its_cause(
     vault, project, tmp_path, monkeypatch, capfd, command, cause
 ):
-    # `local/secret/` holds the agent's lock and socket, mode 700: where steward cannot make it so, lock and
-    # unlock refuse by the cause with its fix, before any socket and any prompt, never with the system's
-    # error alone. A read-only file system and another user's folder refuse chmod (EROFS, EPERM) on Linux
-    # and macOS alike, which no row makes without root, so those are faked; the rest are real.
+    # `local/secret/` holds the agent's lock and socket, mode 700: where steward cannot make it so, unlock
+    # refuses by the cause with its fix, before any socket and any prompt, and lock once it has asked any
+    # agent to end, never with the system's error alone. A read-only file system refuses chmod with EROFS,
+    # and EPERM comes from another user's folder, which only its owner shows, or from a sandbox's rule or an
+    # immutable flag on one's own, on Linux and macOS alike: those are faked (`chmod_refused`, and another
+    # user's uid as steward's own), as no row makes them without root; the rest are real.
     configure(project, "keepassxc")
     local, folder = project / "local", project / "local" / "secret"
     made = f"refused: steward cannot make {folder} a folder of mode 700"
     refusals = {
-        "read-only": f"{made}: its file system is read-only here, as a Codex lane's sandbox makes it; run "
-        "this where it can be written, as at the owner's own terminal",
+        "read-only": f"{made}{READ_ONLY}",
         "another user's": f"{made}: another user owns it; give it back to yours (`chown`), or remove it, and "
         "steward makes it anew",
+        "the owner's, which a sandbox's rule refuses": f"{made}: the system does not permit it (EPERM), "
+        "though no other user is seen to own it, as a sandbox such as a Codex lane's, or an immutable flag "
+        "on it or a folder above it, refuses it; run this where neither holds, as at the owner's own "
+        f"terminal. The system said: [Errno 1] Operation not permitted: '{folder}'",
         "a file in its place": f"{made}: it, or a folder above it, is not a directory; move that away, and "
         "steward makes the folder anew",
         "a parent without the owner's bits": f"{made}; make {local}{RESTORE}. The system said: [Errno 13] "
         f"Permission denied: '{folder}'",
     }
     refusals["a file above it"] = refusals["a file in its place"]
-    if cause in ("read-only", "another user's"):
-        chmod, code = os.chmod, errno.EROFS if cause == "read-only" else errno.EPERM
-
-        def refused(path, mode, **flags):
-            if Path(path) == folder:
-                raise OSError(code, os.strerror(code), str(path))
-            chmod(path, mode, **flags)
-
-        monkeypatch.setattr(os, "chmod", refused)
+    if cause in ("read-only", "another user's", "the owner's, which a sandbox's rule refuses"):
+        chmod_refused(monkeypatch, folder, errno.EROFS if cause == "read-only" else errno.EPERM)
+    if cause == "another user's":
+        other = os.geteuid() + 1
+        monkeypatch.setattr(os, "geteuid", lambda: other)
     local.mkdir(exist_ok=True)
     moved, mode = project / "local-moved", stat.S_IMODE(local.stat().st_mode)
     if cause == "a file in its place":
@@ -661,8 +692,10 @@ def test_lock_and_unlock_refuse_a_folder_they_cannot_prepare_by_its_cause(
         (["set", "agents/app/api"], "the folder without the owner's bits"),
         (["get", "agents/app/api", "--to-file", "out"], "the folder without the owner's bits"),
         (["show", "agents/app/api", "--reveal"], "a file in its place"),
+        (["list", "agents/app"], "a working directory it cannot read"),
+        (["run", "--env", "T=agents/app/api", "--", "true"], "a socket without the owner's bits"),
     ],
-    ids=["run", "list", "set", "get", "show"],
+    ids=["run", "list", "set", "get", "show", "list-cwd", "run-socket"],
 )
 def test_every_command_that_asks_the_agent_refuses_a_folder_it_cannot_reach_by_its_cause(
     vault, project, argv, cause
@@ -670,7 +703,9 @@ def test_every_command_that_asks_the_agent_refuses_a_folder_it_cannot_reach_by_i
     # The agent's socket is in `local/secret/`. Where a caller cannot reach that folder, each command that
     # asks the agent refuses by the cause with its fix, as lock and unlock do, before any event and any read,
     # never with the system's error alone: a file in its place or in place of `local/` (ENOTDIR), and the
-    # folder's own permission bits (EACCES) in a lock's form, the owner's bits back on `local/`.
+    # folder's own permission bits (EACCES) in a lock's form, the owner's bits back on `local/`. A step that
+    # does not touch the folder refuses as itself, never by the folder's cause: the open of the working
+    # directory, which it comes back to, and the connect to the socket.
     configure(project, "keepassxc")
     local, folder = project / "local", project / "local" / "secret"
     reached = f"refused: steward cannot reach {folder}, the agent's folder"
@@ -679,10 +714,15 @@ def test_every_command_that_asks_the_agent_refuses_a_folder_it_cannot_reach_by_i
         "and steward makes the folder anew",
         "the folder without the owner's bits": f"{reached}; make {local}{RESTORE}. The system said: "
         f"[Errno 13] Permission denied: '{folder}'",
+        "a working directory it cannot read": "refused: steward cannot open the directory it runs in, to "
+        "come back to it from the agent's folder; run this from one it can read. The system said: [Errno 13] "
+        "Permission denied: '.'",
+        "a socket without the owner's bits": f"refused: steward cannot connect to {folder / secret.SOCKET}, "
+        "the agent's socket. The system said: [Errno 13] Permission denied",
     }
     refusal["a file above it"] = refusal["a file in its place"]
     local.mkdir(exist_ok=True)
-    moved = project / "local-moved"
+    moved, cwd = project / "local-moved", project / "dark"
     if cause == "a file in its place":
         folder.write_text("")
     if cause == "a file above it":
@@ -690,11 +730,17 @@ def test_every_command_that_asks_the_agent_refuses_a_folder_it_cannot_reach_by_i
         local.write_text("")
     if cause == "the folder without the owner's bits":
         folder.mkdir(mode=0)
+    if cause == "a working directory it cannot read":
+        cwd.mkdir(mode=0o300)
+    if cause == "a socket without the owner's bits":
+        with secret._within(secret._folder(project)), socket.socket(socket.AF_UNIX) as killed:
+            killed.bind(secret.SOCKET)
+        (folder / secret.SOCKET).chmod(0)
     try:
         if argv[0] == "show":
             status, _, err = revealed(project)
         else:
-            done = steward("secret", *argv, cwd=project, stdin=SHAPED)
+            done = steward("secret", *argv, cwd=cwd if cwd.exists() else project, stdin=SHAPED)
             status, err = done.returncode, done.stderr
     finally:  # what the row changed, back
         if cause == "a file above it":
@@ -702,6 +748,8 @@ def test_every_command_that_asks_the_agent_refuses_a_folder_it_cannot_reach_by_i
             moved.rename(local)
         if cause == "the folder without the owner's bits":
             folder.chmod(0o700)
+        if cause == "a working directory it cannot read":
+            cwd.chmod(0o700)
     assert (status, err) == (1, f"steward secret {argv[0]}: {refusal[cause]}\n")
     assert not vault.exists() and not (project / "out").exists()
     assert not any(event["kind"].startswith("secret.") for event in kinds(project))

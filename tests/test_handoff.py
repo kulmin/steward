@@ -266,6 +266,7 @@ def test_a_handoff_refuses_on_a_checkout_that_is_dirty_or_whose_head_origin_does
         git("commit", "--quiet", "--allow-empty", "-m", "topic", cwd=lab.source)
         git("push", "--quiet", "origin", "topic", cwd=lab.source)
         git("branch", "--quiet", "-D", "topic", cwd=lab.origin)
+        git("tag", "topic", cwd=lab.source)  # of its name: the branch is still `topic`, never `heads/topic`
     elif left == "unasked":  # the tool's origin cannot be asked
         git(
             "config",

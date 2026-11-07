@@ -2057,7 +2057,7 @@ hold it. On a machine whose `~/Projects` already syncs (phase 4b), the tool's ow
 one clone. A git checkout under `~/Projects` that is not a registered project (another repo the owner
 keeps there) gets its own exclusion too: the generator excludes every directory, at any depth, that holds a
 `.git` and no `project.toml`. Inside a registered project, whose block excludes only its root `.git`, its
-listed `src/<repo>` clones and `local`, the whole-tree `**/.git` excludes the `.git` of each other nested
+listed `src/<repo>` clones, each with the dot-name `src/.<repo>.clone` it is cloned in, and `local`, the whole-tree `**/.git` excludes the `.git` of each other nested
 checkout at any depth (`src/legacy/*/.git`, `src/knowledgebase/.git`), with no walk of the reference code,
 so it still syncs without its `.git`, as `syncthing.excluded` has it. What a project's root syncs is one definition in
 steward (`syncthing.excluded`: the whole-tree exclusions and the project's block), which this generation
@@ -2550,9 +2550,15 @@ what is there instead when a look shows it (a link, a directory), which steward 
 deletes nothing through, else the system's words with a step to correct them. No run mixes the tool's old
 code and its new: when step 1 changes the tool's commit, resume runs again from the start with the same
 arguments, in a fresh process on the new code, as every step is safe to make again. Each git that moves a
-whole repository (a clone, a fetch, a submodule update) is bounded by its progress, never by a total: one
-that writes no progress for 120 s refuses, naming the step and the repo, and a slow one that progresses runs
-to its end.
+whole repository (a clone, a fetch, a submodule update) is bounded by its progress, never by a total, and
+never by what git says, which it leaves silent for a quiet fetch, a small one or a submodule's: one whose
+git directory has not grown for 120 s refuses, naming the step and the repo, any growth of its objects and
+packs, a pack in progress too, starts that span again, and a slow one that progresses runs to its end. Each
+repository and submodule it makes is whole, with no filter, so the owner's git works in it as in any clone.
+Nothing resume makes sits in the synced folder before its exclusion is in effect: step 4's registration and
+`.stignore` block come first, before step 1, which writes `local/`, and the arbiter's clone in step 2. A
+refusal once this host holds the lease says so, with its epoch, and that the owner corrects the cause on this
+machine.
 1. **Tool.** `git pull` the tool repo and re-run `install` if it changed. The tool's checkout, where
    handoff's step 2 requires it, is fast-forwarded to its branch on origin, read through steward's own git
    directory and asked of GitHub at its slug; `install` runs when its commit is not the one this host last
@@ -2575,16 +2581,20 @@ to its end.
    here, and kept when this host holds it already. A held lease refuses with its holder and epoch, naming
    `steward handoff` there and `--steal --reason "<the owner's words>"`.
 4. **Code.** Register every project found under `~/Projects` and regenerate steward's block of `.stignore`
-   (§6.3) first, then
+   (§6.3) first, before step 1, then
    clone or fetch every repo at its recorded path, initialise submodules, and run each repo's `setup`. A
-   clone goes into a dot-name beside `src/<name>` and becomes it whole, so one cut off leaves no checkout,
-   which the next run deletes; a link at that name, which steward never makes, refuses instead;
+   clone goes into a dot-name beside `src/<name>`, which the block excludes, and becomes it whole by a rename
+   in that one directory, so one cut off leaves no checkout, which the next run deletes; a link at that
+   name, which steward never makes, refuses instead, and so does what the delete could not remove, naming
+   the bits to restore;
    one there already has its default branch fetched into its remote-tracking ref through steward's own git
    directory; each submodule is registered in the repository's own config too, so the owner's git sees it
    initialised; and `setup` runs on every run, as each step does.
 5. **Memory and secrets.** Create the memory symlink, then check the backend `[secrets] backend` names
    (§6.5); resume never prompts. For `keepassxc`, fail fast if the key file is missing, and check that the
-   owner-started broker (#373) answers for the agent prefix, or warn and name `steward secret unlock`. For
+   owner-started broker (#373) answers for the agent prefix, or warn and name `steward secret unlock`; a
+   broker steward cannot ask, as its socket's directory cannot be reached, refuses with that cause and the
+   step its errno names, never read as no broker. For
    `secret-service`, check that a lookup through the owner's desktop keyring answers, with `secret-tool`
    found where the `secret` line of `doctor` finds it, or warn; that backend uses no key file and no broker.
    With `secrets.agent_prefix` empty no lane reads a secret, so there is nothing to check (doctor's rule).

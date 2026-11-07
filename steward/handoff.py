@@ -271,10 +271,18 @@ def _code(root: Path, project: config.Config) -> None:
             cannot = Marked((f"steward cannot ask origin whether it holds the head of {path}: ",))
             raise Refusal(*cannot.then(*parts(error)).then("; reach origin, then hand off")) from None
         if not held:
-            branch = git("symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+            branch = _branch(path)
             unpushed = Marked((f"no branch on origin holds the head of {path}; push it, then hand off",))
             raise Refusal(*unpushed.marked("Its branch", *([Written(branch)] if branch else [])))
     _say("code: every checkout is clean and origin holds its head")
+
+
+def _branch(checkout: Path) -> str:
+    """The branch the checkout is on, through steward's own git directory for it, by HEAD's full ref less
+    `refs/heads/`, never `--short`'s, which reads `heads/<name>` when a tag has the branch's name; empty when
+    HEAD names no branch."""
+    head = dispatch.source_git(checkout, "symbolic-ref", "--quiet", "HEAD", check=False)
+    return head.removeprefix("refs/heads/") if head.startswith("refs/heads/") else ""
 
 
 def _tool() -> tuple[Path, str]:

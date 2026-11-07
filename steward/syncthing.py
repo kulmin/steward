@@ -37,22 +37,25 @@ TREE = (
     "__pycache__",
 )
 SUFFIXES = (".db-wal", ".db-shm")
+# The dot-name beside `src/<name>` that a repo's clone is made in, then renamed to it (`resume._cloned`)
+STAGING = ".{}.clone"
 GO_LOWER = {0x130: "i"}  # where Go's `unicode.ToLower` lowers a character other than `str.lower` does alone
 
 
 def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
     """Whether steward's own sync rules (DESIGN §6.3) keep `path`, relative to a project's root whose
     `[[repos]]` are named `repos`, out of Syncthing: a whole-tree exclusion (`TREE`, `SUFFIXES`), or the
-    project's block, its `local`, each repo's clone under `src/` and every `.git`, the root's own included.
-    The one definition of what steward syncs: `.stignore`'s generation writes it as lines, and handoff needs
-    each file it leaves (§6.6 step 6). Each name is compared as Syncthing's matcher compares it (`folded`):
-    steward's own are lowercase, so the path's and the repos' alone are folded."""
+    project's block, its `local`, each repo's clone under `src/` and the name it is made in (`STAGING`), and
+    every `.git`, the root's own included. The one definition of what steward syncs: `.stignore`'s
+    generation writes it as lines, and handoff needs each file it leaves (§6.6 step 6). Each name is compared
+    as Syncthing's matcher compares it (`folded`): steward's own are lowercase, so the path's and the repos'
+    alone are folded."""
     parts = [folded(part) for part in path.parts]
     return (
         not {".git", *TREE}.isdisjoint(parts)
         or folded(path.name).endswith(SUFFIXES)
         or parts[:1] == ["local"]
-        or (len(parts) > 1 and parts[0] == "src" and parts[1] in {folded(repo) for repo in repos})
+        or (len(parts) > 1 and parts[0] == "src" and parts[1] in {folded(name) for name in _clones(repos)})
     )
 
 
@@ -74,9 +77,10 @@ def ignores(blocks: Mapping[PurePosixPath, Collection[str]], others: Collection[
     """Steward's block of `~/Projects/.stignore`, as §6.3 generates it from `excluded`'s rules, which resume
     writes between its marker lines (`resume._ignored`): the whole-tree exclusions first,
     every `.git` among them, then each project's block (`blocks`: its path under ~/Projects and the names of
-    its repos), its root's `.git`, its listed clones under `src/` and its `local`, then each other checkout
-    under ~/Projects whole (`others`). It has no `!` include, so nothing comes back into what an exclusion
-    drops. Each name is written literally, each character Syncthing reads as a pattern's escaped."""
+    its repos), its root's `.git`, its listed clones under `src/`, each beside the name it is made in, and its
+    `local`, then each other checkout under ~/Projects whole (`others`). It has no `!` include, so nothing
+    comes back into what an exclusion drops. Each name is written literally, each character Syncthing reads as
+    a pattern's escaped."""
     lines = [
         "// 1. whole-tree exclusions, all before any `!` line",
         *(f"(?d)**/{name}" for name in TREE),
@@ -87,9 +91,14 @@ def ignores(blocks: Mapping[PurePosixPath, Collection[str]], others: Collection[
     for path, repos in sorted(blocks.items()):
         top = _literal(path)
         # A repo's name is config.NAME's, no character of a pattern's among them
-        lines += [f"{top}/.git", *(f"{top}/src/{name}" for name in sorted(repos)), f"{top}/local"]
+        lines += [f"{top}/.git", *(f"{top}/src/{name}" for name in _clones(sorted(repos))), f"{top}/local"]
     lines += ["// 3. each other git checkout under ~/Projects, whole", *map(_literal, sorted(others))]
     return "\n".join(lines) + "\n"
+
+
+def _clones(repos: Collection[str]) -> list[str]:
+    """The names under `src/` that `repos`' clones take: each repo's, then the one it is made in."""
+    return [name for repo in repos for name in (repo, STAGING.format(repo))]
 
 
 def _literal(path: PurePosixPath) -> str:

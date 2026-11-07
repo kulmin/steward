@@ -9,7 +9,10 @@ steward cannot look at is never read as absent: every probe is handoff's (`hando
 `_unlooked`), and so is the sync check's code, its one lookup of the Syncthing folder (`handoff._folder`) and
 of the devices sharing it (`handoff._peers`), with `syncthing`'s one needed set (`needed`) and matcher. No
 run mixes the tool's old code and its new: when step 1 changes the tool, resume runs again from the start, in
-a fresh process on the new code (`_again`), as every step is safe to make again.
+a fresh process on the new code (`_again`), as every step is safe to make again. Nothing resume makes sits in
+the synced folder before its exclusion is in effect: step 4's registration and `.stignore` block come before
+step 1 (`_projects`), and a clone is made under a name that block excludes (`syncthing.STAGING`). A refusal
+once this host holds the lease says so, and how to go on.
 """
 
 from __future__ import annotations
@@ -46,7 +49,7 @@ from steward import (
     watch,
 )
 from steward.config import ConfigError
-from steward.dispatch import Marked, Refusal, Refused, Written, parts
+from steward.dispatch import Denied, Marked, Refusal, Refused, Written, parts
 from steward.project import register, registry_path, resolve
 
 INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `install` at for the project
@@ -94,19 +97,29 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
     project = config.load(root)
     handoff._readable(root)  # first, as the cache, the lanes and every check read what it covers
     zone = zoneinfo.ZoneInfo(project.timezone)
+    _projects(root, environ)  # before step 1, which writes `local/`, and the arbiter's clone in step 2
     if _tool(root, environ):
         _again(args)
     _synced(root, project, args.steal, environ)
-    previous = _lease(root, project, args, environ, zone)
-    _code(root, project, environ)
-    _written(init.claude_memory(root, environ), stat.S_IFLNK, lambda: init.link_memory(root, environ))
-    for warning in init.memory_overrides(root, environ):
-        _say(f"WARN: {warning}")
-    _secrets(root, project)
-    cache.refresh(root, rebuild=True).close()
-    _say(f"cache: rebuilt from the logs; this host's events take clocks above {events.latest(root)[0]}")
-    _run(root, project, previous, environ)
-    _report(root, zone, environ)
+    taken, previous = _lease(root, project, args, environ, zone)
+    try:
+        for repo in project.repos:
+            _repo(root, repo)
+        _say("code: every repo is cloned or fetched, its submodules initialised and its setup run")
+        _written(init.claude_memory(root, environ), stat.S_IFLNK, lambda: init.link_memory(root, environ))
+        for warning in init.memory_overrides(root, environ):
+            _say(f"WARN: {warning}")
+        _secrets(root, project)
+        cache.refresh(root, rebuild=True).close()
+        _say(f"cache: rebuilt from the logs; this host's events take clocks above {events.latest(root)[0]}")
+        _run(root, project, previous, environ)
+        _report(root, zone, environ)
+    except watch.ERRORS as error:
+        if taken is None:
+            raise
+        # The lease is this host's from here on, so the owner corrects what refused here, not where it was
+        held = f"; this host holds the lease now (epoch {taken.epoch}): correct that on this machine"
+        raise Refusal(*Marked(parts(error)).then(held)) from None
 
 
 def _tool(root: Path, environ: dict[str, str]) -> bool:
@@ -118,21 +131,21 @@ def _tool(root: Path, environ: dict[str, str]) -> bool:
     dispatch.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
     tool, slug = handoff._tool()
     git = functools.partial(dispatch.source_git, tool)
-    branch = git("symbolic-ref", "--quiet", "--short", "HEAD", check=False)
-    if not branch:
+    if not (branch := handoff._branch(tool)):
         raise Refused(
             f"{tool}, the tool's own checkout, is on no branch, so steward cannot tell what to pull; put its "
             "commits on a branch (`git switch -c <name>`), or switch to the branch that holds them"
         )
     ref = ("refs/heads/", Written(branch))
-    url = dispatch.origin_url(dispatch.common_dir(tool), slug)
+    common = dispatch.common_dir(tool)
+    url = dispatch.origin_url(common, slug)
     tip = git("ls-remote", url, ref, remote=url).partition("\t")[0]
     if not tip:
         unknown = Marked(
             (f"origin has no branch of the name {tool}'s is, so steward cannot tell what to pull; push it",)
         )
         raise Refusal(*unknown.marked("Its branch", Written(branch)))
-    git(*dispatch.FETCH, "--progress", url, tip, remote=url, stall=dispatch.GIT_STALL)
+    git(*dispatch.FETCH, url, tip, remote=url, grows=common)
     started = git("rev-parse", "HEAD")
     try:
         git("merge", "--ff-only", "--quiet", tip, writes=[ref])
@@ -274,14 +287,14 @@ def _lease(
     args: argparse.Namespace,
     environ: dict[str, str],
     zone: zoneinfo.ZoneInfo,
-) -> lease.Lease | None:
+) -> tuple[lease.Lease | None, lease.Lease | None]:
     """Step 3: take the lease by compare-and-swap (`lease.take`), kept when this host holds it already. One
-    held elsewhere refuses with its holder and epoch, unless the owner's `--steal`. Returns the lease change
-    this host's took over from, the parent of its lease commit, whose holder's run step 7 records as ended:
-    None with no arbiter, or no change before it."""
+    held elsewhere refuses with its holder and epoch, unless the owner's `--steal`. Returns this host's lease
+    and the lease change it took over from, the parent of its lease commit, whose holder's run step 7 records
+    as ended: None for each with no arbiter, and for the change with no change before it."""
     if (arbiter := _arbiter(root, project)) is None:
         _say("lease: none, as project.toml names no ops or primary repo")
-        return None
+        return None, None
     source, url = arbiter
     here = events.host_id(root, environ, create=True)
     try:
@@ -296,13 +309,15 @@ def _lease(
         remedy = f"; hand it off there with `steward handoff`, or, if that machine is gone for good, {STEAL}"
         raise Refusal(*Marked(parts(error)).then(remedy)) from None
     parent = dispatch.source_git(source, "rev-list", "--parents", "--max-count=1", mine.commit).split()[1:]
-    return lease._commit(source, parent[0]) if parent else None
+    return mine, lease._commit(source, parent[0]) if parent else None
 
 
-def _code(root: Path, project: config.Config, environ: dict[str, str]) -> None:
-    """Step 4: every project under ~/Projects registered and steward's block of `~/Projects/.stignore` written
-    anew from them (`_scan`, `_ignored`), then each `[[repos]]` checkout cloned when it is not here, else its
-    default branch fetched, its submodules initialised and its `setup` run."""
+def _projects(root: Path, environ: dict[str, str]) -> None:
+    """Step 4's first part, made before step 1, as §6.3 has it before anything is cloned: every project under
+    ~/Projects registered and steward's block of `~/Projects/.stignore` written anew from them (`_scan`,
+    `_ignored`), so what resume makes after it, `local/` and each clone, its staging name too, is excluded
+    from the synced folder before it is there: Syncthing reads `.stignore` again before each scan, on Linux
+    and macOS alike. Each `[[repos]]` checkout is then cloned or fetched in step 4 (`_repo`)."""
     projects = Path(environ.get("HOME") or Path.home()) / "Projects"
     roots, others = _scan(projects)
     blocks: dict[PurePosixPath, set[str]] = {PurePosixPath("steward"): {"steward"}}  # steward's always
@@ -331,9 +346,6 @@ def _code(root: Path, project: config.Config, environ: dict[str, str]) -> None:
         _say(f"projects: {len(roots)} under {projects} registered, and steward's block of .stignore written")
     else:
         _say(f"projects: {projects} is not here, so no project is registered from it, nor .stignore written")
-    for repo in project.repos:
-        _repo(root, repo)
-    _say("code: every repo is cloned or fetched, its submodules initialised and its setup run")
 
 
 def _scan(projects: Path) -> tuple[list[Path], list[Path]]:
@@ -408,15 +420,17 @@ def _arbiter(root: Path, project: config.Config) -> tuple[Path, str] | None:
 
 def _cloned(root: Path, repo: config.Repo) -> Path:
     """The `[[repos]]` checkout `src/<name>`, cloned from GitHub at its slug when nothing is there, by a clone
-    into a dot-name beside it that becomes it whole, so a clone cut off leaves nothing a run again reads as
-    the checkout. What a clone cut off left there is deleted, never a link, nor through one: a link there,
-    which steward never makes, refuses. The clone is bounded by its progress (`dispatch.GIT_STALL`)."""
+    into a dot-name beside it (`syncthing.STAGING`), which `.stignore` excludes, that becomes it whole by a
+    rename in one directory, so on one filesystem, and a clone cut off leaves nothing a run again reads as the
+    checkout. What a clone cut off left there is deleted, never a link, nor through one: a link there, which
+    steward never makes, refuses, and so does what the delete could not remove. The clone is bounded by its
+    progress, the growth of what it makes (`dispatch.git`'s `grows`)."""
     checkout = root / "src" / repo.name
     # Handoff's probe of whether a checkout is cloned here, past its link; a rename onto anything else that is
     # there (a file, a link to nothing) fails, so it is never replaced
     if not handoff._is(stat.S_ISDIR, checkout):
         url = f"https://github.com/{repo.slug}.git"
-        staging = checkout.with_name(f".{repo.name}.clone")
+        staging = checkout.with_name(syncthing.STAGING.format(repo.name))
         _written(checkout.parent, stat.S_IFDIR, lambda: checkout.parent.mkdir(exist_ok=True))
         if handoff._is(stat.S_ISLNK, staging, follow=False):
             raise Refused(
@@ -424,8 +438,11 @@ def _cloned(root: Path, repo: config.Repo) -> Path:
                 "there; move it away"
             )
         dispatch.delete(Path(events.real(staging.parent)) / staging.name)
-        clone = ("clone", "--progress", "--no-recurse-submodules", url, str(staging))
-        dispatch.git(*clone, cwd=checkout.parent, remote=url, stall=dispatch.GIT_STALL)
+        if handoff._is(bool, staging, follow=False):  # anything there still, as a mode is never 0
+            left = f"{staging} holds what a clone cut off left, which steward could not delete"
+            raise Refusal(*Denied((left,), str(staging)).then(", or move it away"))
+        clone = ("clone", "--no-recurse-submodules", url, str(staging))
+        dispatch.git(*clone, cwd=checkout.parent, remote=url, grows=staging)
         _written(checkout, stat.S_IFDIR, lambda: os.rename(staging, checkout))
         _say(f"cloned: {checkout}")
     return checkout
@@ -434,19 +451,19 @@ def _cloned(root: Path, repo: config.Repo) -> Path:
 def _repo(root: Path, repo: config.Repo) -> None:
     """One `[[repos]]` checkout, cloned when it is not here (`_cloned`), else, through steward's own git
     directory for it, its default branch fetched into its remote-tracking ref (`dispatch._fetch`); then its
-    submodules initialised and its `setup` run."""
+    submodules initialised and its `setup` run. Its fetch and submodule update are bounded by the growth of
+    its git directory, which holds its submodules' (`modules/`), and each repository either makes is whole, as
+    the owner's git needs it (`dispatch.git`'s `grows`)."""
     checkout = _cloned(root, repo)
-    url = dispatch.origin_url(dispatch.common_dir(checkout), repo.slug)  # a checkout with no .git refuses
+    common = dispatch.common_dir(checkout)  # a checkout with no .git refuses
+    url = dispatch.origin_url(common, repo.slug)
     branch = Written(repo.default_branch)
     refs = (("refs/heads/", branch), ("refs/remotes/origin/", branch))
-    dispatch._fetch(checkout, url, *refs, stall=dispatch.GIT_STALL)
-    update = ("submodule", "update", "--init", "--recursive", "--progress")
-    dispatch.source_git(checkout, *update, remote=url, stall=dispatch.GIT_STALL)
+    dispatch._fetch(checkout, url, *refs, grows=common)
+    dispatch.source_git(checkout, "submodule", "update", "--init", "--recursive", remote=url, grows=common)
     # Its init registers each submodule in steward's own config, which no git of the owner's reads: the same,
     # by value, in the repository's, so theirs sees each as initialised too, as it is
-    own, shared = (
-        str(path / "config") for path in (dispatch.own_common(checkout), dispatch.common_dir(checkout))
-    )
+    own, shared = (str(path / "config") for path in (dispatch.own_common(checkout), common))
     found = dispatch.git(
         "config", "--file", own, "-z", "--get-regexp", r"^submodule\.", cwd=Path("/"), ok=(0, 1)
     )
@@ -470,9 +487,9 @@ def _secrets(root: Path, project: config.Config) -> None:
     """Step 5's check of the backend `[secrets] backend` names, which never prompts: none is used while
     `secrets.agent_prefix` is empty (doctor's rule). For keepassxc the key file must be here, as it never
     syncs, and the agent the owner unlocks (#373) answer for the prefix, else a warning names `steward secret
-    unlock`; for secret-service, a lookup through the owner's desktop keyring, by `secret-tool` where doctor
-    finds it, answer, else a warning. The lookup matches no entry and its output goes nowhere, so no value is
-    read."""
+    unlock`, and an agent steward cannot ask, its socket's directory unreachable, refuses (`_system`); for
+    secret-service, a lookup through the owner's desktop keyring, by `secret-tool` where doctor finds it,
+    answer, else a warning. The lookup matches no entry and its output goes nowhere, so no value is read."""
     prefix = project.agent_prefix
     if not prefix:
         _say("secrets: none used, as secrets.agent_prefix is empty")
@@ -484,8 +501,11 @@ def _secrets(root: Path, project: config.Config) -> None:
                 f"the vault's key file {key} is not here, as it never syncs; copy it from a machine that has "
                 "it, out of band, mode 600"
             )
+        sockets = root / "local" / "secret"
         try:
             secret._asked(root, {"list": prefix.rstrip("/"), "lane": None})
+        except OSError as error:  # its directory, or its socket, cannot be reached: never read as no agent
+            raise _system(f"steward cannot ask the vault's agent through {sockets}", sockets, error) from None
         except Refusal as error:
             unlock = "the owner unlocks the vault with `steward secret unlock` at their own terminal"
             if isinstance(error, secret.NoAgent):
@@ -619,7 +639,14 @@ def _written(path: Path, kind: int, write: Callable[[], T]) -> T:
             raise
         if (other := _other(path, kind)) is not None:
             raise other from None
-        refusal = Marked(watch.refused(f"steward could not write {path}", path.parent, error))
-        if not isinstance(error, PermissionError):
-            refusal = refusal.then("; correct what the system says")
-        raise Refusal(*refusal) from None
+        raise _system(f"steward could not write {path}", path.parent, error) from None
+
+
+def _system(cause: str, top: Path, error: OSError) -> Refusal:
+    """The refusal of steward's `cause`, which the system's `error` below `top` gave, by its errno (B10's
+    rule): a permission bit's with the owner's bits back on `top` as the step (`watch.refused`), any other's
+    with the step to correct what the system says, its words behind their marker."""
+    refusal = Marked(watch.refused(cause, top, error))
+    if not isinstance(error, PermissionError):
+        refusal = refusal.then("; correct what the system says")
+    return Refusal(*refusal)

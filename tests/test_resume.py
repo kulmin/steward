@@ -23,6 +23,7 @@ from steward.syncthing import TREE
 
 TAKER = "taker"  # the second machine's host id
 AGAIN = "; `steward resume` again is safe"
+HELD = "; this host holds the lease now (epoch 2): correct that on this machine"  # once it is taken
 
 
 @pytest.fixture
@@ -156,7 +157,10 @@ def test_a_resume_takes_over_a_root_handed_off_on_another_and_runs_again_safely(
     app = lab.taker / "src" / "app"
     assert git("rev-parse", "HEAD", cwd=app) == git("rev-parse", "main", cwd=lab.origin)
     ignores = (lab.projects / ".stignore").read_text()
-    assert "/project/.git\n/project/src/app\n/project/local\n/steward/.git\n/steward/src/steward\n" in ignores
+    assert (
+        "/project/.git\n/project/src/app\n/project/src/.app.clone\n/project/local\n/steward/.git\n"
+        "/steward/src/steward\n/steward/src/.steward.clone\n/steward/local\n"
+    ) in ignores
     assert {lab.taker, lab.projects / "steward"} <= set(project.registered(os.environ))
     link = init.claude_memory(lab.taker, os.environ)  # 5
     assert link.is_symlink() and link.resolve() == (lab.taker / "memory").resolve()
@@ -193,7 +197,7 @@ class Execed(Exception):
     """`os.execv`'s stand-in: the argv a resume ran itself again with, in place of this test's process."""
 
 
-@pytest.mark.parametrize("state", ["detached", "unknown", "diverged", "install", "pulled"])
+@pytest.mark.parametrize("state", ["detached", "unknown", "diverged", "install", "pulled", "tagged"])
 def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
     lab, taker, capsys, monkeypatch, state
 ):
@@ -214,25 +218,30 @@ def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
     elif state == "install":  # it fails until the cause outside the tool is gone, at the same commit
         broken.touch()
         pushed(f'[ -e "{broken}" ] && exit 3\ngit rev-parse HEAD >> "{lab.installs}"')
+    elif state == "tagged":  # a tag of its branch's name: the branch is still `main`, never `heads/main`
+        git("tag", "main", cwd=lab.tool)
+        resume(capsys)
+        assert installs(lab) == [git("rev-parse", "HEAD", cwd=lab.tool)]
+        return
     if state == "pulled":
         resume(capsys)
-        head = pushed(f'# a change\ngit rev-parse HEAD >> "{lab.installs}"')
 
         def execv(path, argv):
             raise Execed(path, argv)
 
-        # Changed: installed, then run again from the start on the new code, before any other step
+        # Changed: installed, then run again from the start on the new code, before any other step, with the
+        # same arguments, the owner's `--steal` and words too
         monkeypatch.setattr(os, "execv", execv)
-        with pytest.raises(Execed) as execed:
-            cli.main(["resume"])
-        assert execed.value.args == (
-            sys.executable,
-            [sys.executable, str(lab.tool / "bin" / "steward"), "resume", "--project", str(taker)],
-        )
-        assert git("rev-parse", "HEAD", cwd=lab.tool) == head and installs(lab)[1:] == [head]
-        assert capsys.readouterr().out.endswith("tool: changed, so resume runs again on the new code\n")
+        launcher = [sys.executable, str(lab.tool / "bin" / "steward"), "resume", "--project", str(taker)]
+        for given in ([], ["--steal", "--reason", "the owner: it died"]):
+            head = pushed(f'# a change {len(given)}\ngit rev-parse HEAD >> "{lab.installs}"')
+            with pytest.raises(Execed) as execed:
+                cli.main(["resume", *given])
+            assert execed.value.args == (sys.executable, [*launcher, *given])
+            assert git("rev-parse", "HEAD", cwd=lab.tool) == head and installs(lab)[-1] == head
+            assert capsys.readouterr().out.endswith("tool: changed, so resume runs again on the new code\n")
         resume(capsys)  # the run on the new code: unchanged, no install and no run again
-        assert len(installs(lab)) == 2
+        assert len(installs(lab)) == 3
         return
     said = resume(capsys, code=1).err
     tool = f"steward resume: {lab.tool}, the tool's own checkout,"
@@ -390,12 +399,15 @@ def test_a_resume_registers_each_project_under_projects_by_a_bounded_scan_and_wr
         "**/*.db-shm",
         "/group/nested/.git",
         "/group/nested/src/web",
+        "/group/nested/src/.web.clone",
         "/group/nested/local",
         "/project/.git",
         "/project/src/app",
+        "/project/src/.app.clone",
         "/project/local",
         "/steward/.git",
         "/steward/src/steward",
+        "/steward/src/.steward.clone",
         "/steward/local",
         "/keep/repo",
         "/odd\\[1\\]",
@@ -408,6 +420,7 @@ def submodule(lab):
     """A submodule `sub` on origin's main, from a bare repo of its own by a file:// URL."""
     bare, seed = lab.tmp / "sub.git", lab.tmp / "sub-seed"
     git("init", "--quiet", "--bare", "--initial-branch=main", str(bare), cwd=lab.tmp)
+    git("config", "uploadpack.allowFilter", "true", cwd=bare)  # as GitHub's origin does
     git("clone", "--quiet", str(bare), str(seed), cwd=lab.tmp)
     (seed / "inside").write_text("sub\n")
     git("add", "inside", cwd=seed)
@@ -429,7 +442,24 @@ def submodule(lab):
     git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
 
 
-@pytest.mark.parametrize("state", ["cloned", "fetched", "setup", "unlooked", "file"])
+def moved(lab, *names):
+    """The submodule's origin, then the app's main moved to it: a commit of its own of each of `names` (a
+    file and its content), then one that removes them, as a fetch by a filter then lacks their blobs."""
+    seed = lab.tmp / "sub-seed"
+    for name, content in names:
+        (seed / name).write_bytes(content)
+    git("add", ".", cwd=seed)
+    git("commit", "--quiet", "-m", "added", cwd=seed)
+    git("rm", "--quiet", *(name for name, _ in names), cwd=seed)
+    git("commit", "--quiet", "-m", "removed", cwd=seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
+    git("fetch", "--quiet", "origin", "main", cwd=lab.seed / "sub")
+    git("checkout", "--quiet", "--detach", "FETCH_HEAD", cwd=lab.seed / "sub")
+    git("commit", "--quiet", "-am", "sub moved", cwd=lab.seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+
+
+@pytest.mark.parametrize("state", ["cloned", "fetched", "moved", "setup", "unlooked", "file"])
 def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_runs_its_setup(
     lab, taker, capsys, state
 ):
@@ -439,6 +469,11 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
         git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
         git("commit", "--quiet", "--allow-empty", "-m", "later", cwd=lab.seed)
         git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+    elif state == "moved":  # resumed, then the submodule moves on origin, which the owner merges
+        resume(capsys)
+        moved(lab, ("gone", b"gone\n"))
+        resume(capsys)
+        git("merge", "--quiet", "--ff-only", "origin/main", cwd=app)
     setup = "echo it failed >&2; exit 4" if state == "setup" else 'touch "$PWD/ran"'
     toml(lab, 'setup = ""', f"setup = {json.dumps(setup)}")
     locked = lab.projects / "locked"
@@ -455,9 +490,8 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
     again = "; `steward resume` again is safe"
     if state == "setup":
         assert said.err == (
-            f"steward resume: repo app's setup exited 4 in {app}; correct what it said above{again}. "
-            f"Its setup: "
-            f"{setup}\n"
+            f"steward resume: repo app's setup exited 4 in {app}; correct what it said above{HELD}{again}. "
+            f"Its setup: {setup}\n"
         )
         return
     if state == "file":
@@ -479,6 +513,25 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
     assert (app / "sub" / "inside").read_text() == "sub\n" and (app / "ran").exists()
     assert not git("submodule", "status", cwd=app).startswith("-")  # initialised, as the owner's git sees it
     assert not (app.parent / ".app.clone").exists()
+    for each in (app, app / "sub"):  # whole, with no filter: the owner's git reads every object
+        git("status", cwd=each)
+        git("log", "--patch", "--all", cwd=each)
+    assert git("rev-parse", "HEAD", cwd=app / "sub") == git("rev-parse", "main", cwd=lab.tmp / "sub.git")
+
+
+def test_a_resume_excludes_from_the_sync_what_it_makes_before_it_makes_it(lab, taker, capsys, fake_bin):
+    # What .stignore excludes as the tool's fetch, the first git that writes `local/`, and the arbiter's
+    # clone, in step 2, start: each name a clone takes, and `local/`
+    seen, ignores = lab.tmp / "seen", lab.projects / ".stignore"
+    names = ("/project/src/app", "/project/src/.app.clone", "/project/local", "/steward/local")
+    look = f'grep -cxF {" ".join(f"-e {name}" for name in names)} "{ignores}" 2>/dev/null'
+    write_script(
+        fake_bin / "git",
+        f'case " $* " in *" fetch "*kulmin/steward*|*" clone "*kulmin/app*) echo "$({look})" >> "{seen}" ;; '
+        f'esac\nexec {shutil.which("git")} "$@"',
+    )
+    resume(capsys)
+    assert seen.read_text().split() == ["4", "4"] and (taker / "src" / "app" / ".git").is_dir()
 
 
 def test_a_resume_refuses_a_line_break_in_any_name_of_a_projects_path(lab, taker, capsys):
@@ -493,7 +546,7 @@ def test_a_resume_refuses_a_line_break_in_any_name_of_a_projects_path(lab, taker
     assert not (lab.projects / ".stignore").exists()
 
 
-@pytest.mark.parametrize("state", ["owners", "broken", "twice"])
+@pytest.mark.parametrize("state", ["owners", "broken", "twice", "reversed"])
 def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line_of_the_owners(
     lab, taker, capsys, state
 ):
@@ -511,25 +564,46 @@ def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line
         assert path.read_bytes() == b"/mine\n" + first + b"\n/last\n"
         return
     pair = begin + b"/old\n" + end
-    written = {"broken": begin + owners, "twice": pair + owners + b"\n" + pair}[state]
+    written = {
+        "broken": begin + owners,
+        "twice": pair + owners + b"\n" + pair,
+        "reversed": end + owners + b"\n" + begin,
+    }[state]
     path.write_bytes(written)
     said = resume(capsys, code=1).err
-    counts = {"broken": "1 begin and 0 end", "twice": "2 begin and 2 end"}[state]
+    counts = {"broken": "1 begin and 0", "twice": "2 begin and 2", "reversed": "1 begin and 1"}[state]
     assert said == (
-        f"steward resume: {path} holds {counts} lines of steward's block, where it keeps one of each, in "
+        f"steward resume: {path} holds {counts} end lines of steward's block, where it keeps one of each, in "
         "that order; remove the stray marker lines, or the block whole with its markers, and steward writes "
         f"it anew{AGAIN}\n"
     )
     assert path.read_bytes() == written
 
 
-@pytest.mark.parametrize("state", ["staging", "src", "stignore"])
+@pytest.mark.parametrize("state", ["staging", "src", "stignore", "left"])
 def test_a_resume_writes_nothing_over_or_through_what_it_did_not_make_and_names_the_fix(
     lab, taker, capsys, state
 ):
     src, kept = taker / "src", lab.tmp / "kept"
     kept.mkdir()
     (kept / "x").write_text("x\n")
+    if state == "left":  # a clone cut off left a directory it cannot delete from
+        locked = src / ".app.clone" / "objects"
+        locked.mkdir(parents=True)
+        (locked / "pack").write_text("")
+        locked.chmod(0o555)
+        try:
+            said = resume(capsys, code=1).err
+        finally:
+            locked.chmod(0o755)
+        staging = src / ".app.clone"
+        assert said == (
+            f"steward resume: {staging} holds what a clone cut off left, which steward could not delete; "
+            f"make {staging}{dispatch.RESTORE}, or move it away{AGAIN}\n"
+        )
+        resume(capsys)  # its bits back: deleted, then cloned
+        assert (src / "app" / ".git").is_dir() and not staging.exists()
+        return
     at = {"staging": src / ".app.clone", "src": src, "stignore": lab.projects / ".stignore"}[state]
     if state == "staging":  # where a clone cut off leaves its dot-name, a link, as Syncthing may carry one
         at.symlink_to(kept)
@@ -577,52 +651,92 @@ def test_a_resume_refuses_a_checkout_or_a_project_it_cannot_look_at(lab, taker, 
     assert not (taker / "src" / "app" if state == "checkout" else lab.projects / ".stignore").exists()
 
 
-@pytest.mark.parametrize("state", ["slow", "clone", "fetch", "tool", "submodule"])
+def test_a_resume_runs_each_git_that_progresses_to_its_end_however_little_git_says(
+    lab, taker, capsys, monkeypatch
+):
+    # Every pack origin sends comes at about 600 KB/s (`uploadpack.packObjectsHook`), which upload-pack passes
+    # on in bursts of about 45 KB, one each 0.075 s, so each transfer below takes about 1.5 s, with git silent
+    # through the fetches but for the remote's first lines: scaled, a git whose git directory does not grow
+    # for 0.5 s stalls
+    submodule(lab)
+    big = [(f"big{n}", os.urandom(900_000)) for n in range(2)]
+    (lab.seed / "big").write_bytes(big[0][1])
+    git("add", "big", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "big", cwd=lab.seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+    throttle = lab.tmp / "throttle.py"
+    throttle.write_text(
+        "import os, time\nwhile chunk := os.read(0, 4096):\n    os.write(1, chunk)\n    time.sleep(0.0068)\n"
+    )
+    hook = write_script(lab.tmp / "throttled", f'"$@" | {sys.executable} {throttle}')
+    git("config", "--global", "uploadpack.packObjectsHook", str(hook), cwd=lab.tmp)
+    monkeypatch.setattr(dispatch, "GIT_STALL", 0.5)
+    app = taker / "src" / "app"
+    resume(capsys)  # the app's clone
+    (lab.seed / "big").write_bytes(big[1][1])
+    git("commit", "--quiet", "-am", "bigger", cwd=lab.seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+    moved(lab, big[0])
+    resume(capsys)  # the app's fetch
+    git("merge", "--quiet", "--ff-only", "origin/main", cwd=app)
+    resume(capsys)  # the submodule's
+    assert (app / "big").read_bytes() == big[1][1]
+    assert git("rev-parse", "HEAD", cwd=app / "sub") == git("rev-parse", "main", cwd=lab.tmp / "sub.git")
+
+
+@pytest.mark.parametrize("state", ["clone", "fetch", "tool", "submodule"])
 def test_a_resume_bounds_each_git_that_moves_a_whole_repository_by_its_progress(
     lab, taker, capsys, monkeypatch, fake_bin, state
 ):
-    # Scaled: a git that writes nothing for 0.5 s stalls, and the slow one runs past every other git's bound
+    # Scaled: a git whose git directory does not grow for 0.5 s stalls, after it grew once too
     monkeypatch.setattr(dispatch, "GIT_STALL", 0.5)
-    monkeypatch.setattr(dispatch, "GIT_WAIT", 3)
     on = {
-        "slow": '*" clone "*kulmin/app*',
         "clone": '*" clone "*kulmin/app*',
         "fetch": '*" fetch "*kulmin/app*',
         "tool": '*" fetch "*kulmin/steward*',
         "submodule": '*" submodule update "*',
     }[state]
-    slow = (
-        'i=0; while [ $i -lt 35 ]; do echo "Receiving objects: $i% ($i/35)" >&2; sleep 0.1; i=$((i+1)); done'
+    grown = (
+        'for at; do :; done; [ "$at" = "${at%.clone}" ] && at=$PWD; mkdir -p "$at/.git/objects"; sleep 0.2; '
+        'head -c 4096 /dev/zero > "$at/.git/objects/once"; exec sleep 8'
     )
-    act = slow if state == "slow" else "exec sleep 600"
-    write_script(fake_bin / "git", f'case " $* " in {on}) {act} ;; esac\nexec {shutil.which("git")} "$@"')
-    if state == "slow":
-        resume(capsys)
-        assert (taker / "src" / "app" / ".git").is_dir()
-        return
+    write_script(fake_bin / "git", f'case " $* " in {on}) {grown} ;; esac\nexec {shutil.which("git")} "$@"')
     said = resume(capsys, code=1).err
     cwd = {"clone": taker / "src", "tool": lab.tool}.get(state, taker / "src" / "app")
-    assert f" in {cwd} made no progress in 0.5 s{AGAIN}" in said
+    grows = {"clone": taker / "src" / ".app.clone", "tool": lab.tool / ".git"}.get(state, cwd / ".git")
+    held = HELD if state in ("fetch", "submodule") else ""
+    assert f" in {cwd} made no progress in 0.5 s: {grows} did not grow{held}{AGAIN}" in said
     assert {"tool": "kulmin/steward", "submodule": "git submodule update"}.get(state, "kulmin/app") in said
 
 
-@pytest.mark.parametrize("state", ["nokey", "noagent", "answers", "unanswered"])
+@pytest.mark.parametrize("state", ["nokey", "unreached", "noagent", "answers", "unanswered"])
 def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsys, state):
     toml(lab, 'agent_prefix = ""', 'agent_prefix = "agents/project/"')
-    key = taker / "local" / "keys" / "agents.keyx"
+    key, sockets = taker / "local" / "keys" / "agents.keyx", taker / "local" / "secret"
     if state != "nokey":
         key.parent.mkdir(parents=True)
         key.write_bytes(b"key")
+    if state == "unreached":  # listed, never searched: steward cannot tell whether an agent is there
+        sockets.mkdir(mode=0o600)
     if state in ("answers", "unanswered"):  # secret-tool where project.toml names it, never the real one
         said = "echo 'Cannot autolaunch D-Bus' >&2; " if state == "unanswered" else ""
         tool = write_script(lab.tmp / "secret-tool", f'{said}echo "$@" >> "{lab.tmp}/looked"; exit 1')
         toml(lab, 'backend = "keepassxc"', f'backend = "secret-service"\nsecret_tool = "{tool}"')
-    said = resume(capsys, code=1 if state == "nokey" else 0)
+    try:
+        said = resume(capsys, code=1 if state in ("nokey", "unreached") else 0)
+    finally:
+        if state == "unreached":
+            sockets.chmod(0o700)
     if state == "nokey":
         assert said.err == (
             f"steward resume: the vault's key file {key} is not here, as it never syncs; copy it from a "
-            f"machine "
-            "that has it, out of band, mode 600; `steward resume` again is safe\n"
+            f"machine that has it, out of band, mode 600{HELD}{AGAIN}\n"
+        )
+        return
+    if state == "unreached":
+        assert said.err == (
+            f"steward resume: steward cannot ask the vault's agent through {sockets}; make {sockets}"
+            f"{dispatch.RESTORE}{HELD}{AGAIN}. The system said: [Errno 13] Permission denied: '{sockets}'\n"
         )
         return
     assert {
@@ -642,8 +756,7 @@ def test_a_resume_starts_a_run_under_orca_only_in_the_coordinators_terminal(lab,
     said = resume(capsys, code=1).err
     assert said == (
         "steward resume: the orca backend is chosen, but this is no Orca terminal of the root's coordinator "
-        f"(ORCA_WORKTREE_ID is not set); run `steward resume` in one at {taker}; `steward resume` again "
-        f"is safe\n"
+        f"(ORCA_WORKTREE_ID is not set); run `steward resume` in one at {taker}{HELD}{AGAIN}\n"
     )
     assert not logged(taker, "run.started")
 

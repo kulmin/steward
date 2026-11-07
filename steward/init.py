@@ -165,7 +165,7 @@ def _repository(root: Path) -> None:
     # inside one, without O_NONBLOCK: a FIFO a lane planted at one would hang it, and a link lead it (#208).
     # It adds a link under rules/ as a link, so neither walks the directory one names: a clone of shared
     # rules, which main added as a repository, inits once it is linked there instead.
-    rules = [] if (root / "rules").is_symlink() else os.walk(root / "rules")
+    rules = [] if (root / "rules").is_symlink() else dispatch.walk(root / "rules")
     for directory in [root, *(Path(top) for top, _, _ in rules)]:
         if directory != root and os.path.lexists(directory / ".git"):  # of any kind, a link to nothing too
             raise ProjectError(

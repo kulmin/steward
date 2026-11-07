@@ -69,11 +69,10 @@ def needed(path: PurePosixPath, repos: Collection[str]) -> bool:
     that matches a directory ignores all below it), but what steward never reads: a name that starts with a
     dot (a .DS_Store, steward's staging files; `init` writes the root's .gitignore anew) and Syncthing's own
     (`own`). The one definition of the needed set: handoff needs each such file of the root (§6.6 step 6),
-    and resume each that Syncthing has yet to bring (step 2)."""
-    parts = path.parts
-    return not any(
-        part[0] == "." or own(part) or excluded(PurePosixPath(*parts[: at + 1]), repos)
-        for at, part in enumerate(parts)
+    and resume each that Syncthing has yet to bring (step 2). `excluded` at each level is `excluded` of the
+    whole path and each name's suffix, so a check costs the path's depth, not its square."""
+    return not excluded(path, repos) and not any(
+        part[0] == "." or own(part) or folded(part).endswith(SUFFIXES) for part in path.parts
     )
 
 
@@ -244,6 +243,8 @@ def rest(
         return json.loads(body) if body.strip() else None
     except ValueError:
         raise Unreachable(f"Syncthing answered {called} with no JSON") from None
+    except RecursionError:  # Python's reader recurses per level, the C one too on Python 3.11
+        raise Unreachable(f"Syncthing answered {called} with JSON nested deeper than steward reads") from None
 
 
 def synced(path: Path) -> bool:

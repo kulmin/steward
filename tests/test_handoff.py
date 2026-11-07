@@ -40,11 +40,12 @@ class FakeSyncthing:
     a peer announced and this host ignores: an hour older (`older`), or of another size (`resized`). PEER
     shares the folder back as `remote` says (`remoteState`). `completion` is what each look at the completion
     after a scan answers in turn, its percentage and the items left, the last one again. `need` names, by path
-    in the folder, what this device has yet to get from its peers, as `/rest/db/need` lists it, by pages."""
+    in the folder, what this device has yet to get from its peers, as `/rest/db/need` lists it, by pages.
+    `browsed`, when set, is what each `/rest/db/browse` answers, as it is."""
 
     def __init__(self, home, folder):
         self.top, self.requests, self.completion, self.files = folder, [], [(100.0, 0)], {}
-        self.connected, self.remote, self.need = True, "valid", []
+        self.connected, self.remote, self.need, self.browsed = True, "valid", [], None
         self.folders = [
             {
                 "id": "projects",
@@ -75,7 +76,7 @@ class FakeSyncthing:
                 if path == "/rest/db/browse":
                     asked = dict(urllib.parse.parse_qsl(query))
                     tree = fake.tree(asked.get("prefix", ""), int(asked.get("levels", -1)))
-                    return self.send(200, json.dumps(tree).encode())
+                    return self.send(200, fake.browsed or json.dumps(tree).encode())
                 if path == "/rest/db/need":  # Syncthing's pages: progress, queued, rest, in that order
                     asked = dict(urllib.parse.parse_qsl(query))
                     page, per = int(asked.get("page", 1)), int(asked.get("perpage", 65536))
@@ -770,6 +771,23 @@ def test_syncthing_is_asked_where_it_keeps_its_config_and_at_the_loopback_addres
     else:
         found.write_text(text)
         assert rest(dict(os.environ), "/rest/system/status") == {"myID": ME}
+
+
+def test_a_syncthing_index_of_any_depth_is_read_whole_or_refused_by_its_cause(lab, syncthing):
+    # Python recurses per level, its JSON reader too: an index deeper than its recursion limit is read whole,
+    # and an answer nested deeper than any reader takes refuses, naming why, never with a traceback
+    stamp = "2026-01-01T00:00:00.5+01:00"
+    tree = [{"name": "d", "modTime": stamp, "size": 4}]
+    for _ in range(1499):
+        tree = [{"name": "d", "modTime": stamp, "size": 0, "children": tree}]
+    assert handoff._indexed(tree)["/".join(["d"] * 1500)] == (4, 1767222000)
+    syncthing.browsed = b"[" * 100_000 + b"]" * 100_000
+    with pytest.raises(Unreachable) as raised:
+        rest(dict(os.environ), "/rest/db/browse", folder="projects")
+    assert (
+        str(raised.value)
+        == "Syncthing answered GET /rest/db/browse with JSON nested deeper than steward reads"
+    )
 
 
 def test_syncthing_is_sent_its_api_key_only_on_a_loopback_address(lab, syncthing, isolated_env, capsys):

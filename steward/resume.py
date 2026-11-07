@@ -381,7 +381,7 @@ def _scan(projects: Path) -> tuple[list[Path], list[Path]]:
     a project or a checkout with a line break in a name of its path under `projects`, an ancestor's too, as
     no `.stignore` line can hold one."""
     roots, others = [], []
-    for top, directories, files in os.walk(projects, onerror=handoff._unlooked):
+    for top, directories, files in dispatch.walk(projects, onerror=handoff._unlooked):
         at = Path(top)
         if "project.toml" in files and handoff._is(stat.S_ISREG, at / "project.toml"):
             roots.append(at)
@@ -502,31 +502,25 @@ def _cloned(root: Path, repo: config.Repo) -> Path:
 def _repo(root: Path, repo: config.Repo) -> None:
     """One `[[repos]]` checkout, cloned when it is not here (`_cloned`), else, through steward's own git
     directory for it, its default branch fetched into its remote-tracking ref (`dispatch._fetch`); then its
-    submodules initialised and its `setup` run. Its fetch and submodule update are bounded by the growth of
-    its git directory, which holds its submodules' (`modules/`), and each repository either makes is whole, as
-    the owner's git needs it (`dispatch.git`'s `grows`)."""
+    submodules initialised and updated but for those the owner keeps as they are (`_submodules`), and its
+    `setup` run. Its fetch and submodule updates are bounded by the growth of its git directory, which holds
+    its submodules' (`modules/`), and each repository either makes is whole, as the owner's git needs it
+    (`dispatch.git`'s `grows`)."""
     checkout = _cloned(root, repo)
     common = dispatch.common_dir(checkout)  # a checkout with no .git refuses
     url = dispatch.origin_url(common, repo.slug)
     branch = Written(repo.default_branch)
     refs = (("refs/heads/", branch), ("refs/remotes/origin/", branch))
     dispatch._fetch(checkout, url, *refs, grows=common)
-    dispatch.source_git(checkout, "submodule", "update", "--init", "--recursive", remote=url, grows=common)
+    own, shared = (path / "config" for path in (dispatch.own_common(checkout), common))
+    _submodules(checkout, functools.partial(dispatch.source_git, checkout), common, url)
     # Its init registers each submodule in steward's own config, which no git of the owner's reads: the same,
     # by value, in the repository's, so theirs sees each as initialised too, as it is, but for each key the
     # owner set there, which stands as they set it (their fork's url, `active = false`)
-    own, shared = (str(path / "config") for path in (dispatch.own_common(checkout), common))
-
-    def submodules(file: str) -> dict[str, str]:
-        found = dispatch.git(
-            "config", "--file", file, "-z", "--get-regexp", r"^submodule\.", cwd=Path("/"), ok=(0, 1)
-        )
-        return dict(entry.partition("\n")[::2] for entry in found.split("\0") if entry)
-
-    owners = submodules(shared)
-    for key, value in submodules(own).items():
+    owners = dict(_config(shared, r"^submodule\."))
+    for key, value in _config(own, r"^submodule\."):
         if key not in owners:
-            dispatch.git("config", "--file", shared, Written(key), Written(value), cwd=Path("/"))
+            dispatch.git("config", "--file", str(shared), Written(key), Written(value), cwd=Path("/"))
     if not repo.setup:
         return
     try:
@@ -539,6 +533,91 @@ def _repo(root: Path, repo: config.Repo) -> None:
         failed = Marked((f"repo {repo.name}'s setup {ended} in {checkout}; correct what it said above",))
         raise Refusal(*failed.marked("Its setup", Written(repo.setup)))
     _say(f"setup: ran repo {repo.name}'s in {checkout}")
+
+
+def _submodules(checkout: Path, git: Callable[..., str], common: Path, url: str | None) -> None:
+    """The submodules of the checkout `checkout`, by `git`, its own, whose git directory is `common` and
+    origin `url`: each initialised and checked out at the commit it records, bounded by the growth of
+    `common`, then each of theirs the same way, by their own git, as git's `--recursive` goes, but for each
+    the owner keeps as it is, which resume leaves alone and names, with why. By the owner's settings in
+    `common`'s config, the repository's own, which steward's own git for it reads no other way:
+    one they turned off (`submodule.<name>.active` false, or `submodule.active` set and not matching it), and
+    one whose update they set to anything but checkout (`none` keeps it; resume runs no rebase, merge or
+    command of theirs). By its state (`_kept`): one whose HEAD is on a branch, or holds the owner's work."""
+    names = {
+        path: key.removeprefix("submodule.").removesuffix(".path")
+        for key, path in _config(checkout / ".gitmodules", r"^submodule\..+\.path$")
+    }
+    literal = [(":(literal)", Written(path)) for path in names]
+    staged = git("ls-files", "--stage", "-z", "--", *literal, errors="surrogateescape") if literal else ""
+    recorded = {}
+    for entry in filter(None, staged.split("\0")):
+        meta, _, path = entry.partition("\t")
+        mode, sha, _ = meta.split(" ")
+        if mode == "160000":  # a gitlink, which git checks out
+            recorded[path] = sha
+    owners = common / "config"
+    active = dict(_config(owners, r"^submodule\..+\.active$", "--type=bool"))
+    modes = dict(_config(owners, r"^submodule\..+\.update$"))
+    specs = [Written(spec) for _, spec in _config(owners, r"^submodule\.active$") if spec]
+    matched = git("ls-files", "-z", "--", *specs, errors="surrogateescape").split("\0") if specs else []
+    updated = []
+    for path, name in sorted(names.items()):
+        if (sha := recorded.get(path)) is None:  # no gitlink there: git checks nothing out
+            continue
+        sub = checkout / path
+        mode = modes.get(f"submodule.{name}.update", "checkout")
+        if active.get(key := f"submodule.{name}.active") == "false":
+            why = f"the owner turned it off ({key} is false)"
+        elif key not in active and specs and path not in matched:
+            why = "the owner's submodule.active does not match it"
+        elif mode != "checkout":
+            why = f"the owner set its update to {'a command' if mode.startswith('!') else mode}"
+        elif not os.path.lexists(sub / ".git") or not (why := _kept(sub, sha)):
+            updated.append(path)
+            continue
+        _say(f"submodules: {sub} is left as it is: {why}")
+    if not updated:
+        return
+    paths = ((":(literal)", Written(path)) for path in updated)
+    git("submodule", "update", "--init", "--", *paths, remote=url, grows=common)
+    for path in updated:  # each of theirs, by its own git, which reads its own config, the owner's settings
+        sub = checkout / path
+        if os.path.lexists(sub / ".gitmodules"):
+            own = Path(dispatch.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=sub))
+            origin = dict(_config(own / "config", r"^remote\.origin\.url$")).get("remote.origin.url")
+            _submodules(sub, functools.partial(dispatch.git, cwd=sub), own, origin)
+
+
+def _kept(sub: Path, sha: str) -> str | None:
+    """Why the owner keeps the checked-out submodule `sub` at its HEAD, which an update moves to its recorded
+    commit `sha`: its HEAD is on a branch of theirs, or holds a commit that neither `sha` nor any
+    remote-tracking branch there holds, their own work; else None."""
+    if branch := dispatch.git("symbolic-ref", "--quiet", "--short", "HEAD", cwd=sub, ok=(0, 1)):
+        return f"its HEAD is on the owner's branch {branch}"
+    head = dispatch.git("rev-parse", "--verify", "--quiet", "HEAD", cwd=sub, ok=(0, 1))
+    listed = ("rev-list", "--max-count=1", "--ignore-missing", head, "--not", "--remotes", sha, "--")
+    if head and head != sha and dispatch.git(*listed, cwd=sub):
+        return f"its HEAD, {head[:12]}, holds commits no remote-tracking branch there has"
+    return None
+
+
+def _config(file: Path, pattern: str, *how: str) -> list[tuple[str, str]]:
+    """Each key of the git config file `file` that `pattern` matches and its value, as git reads it `how`
+    (`--type=bool`), in the file's order; none for a file that is not there."""
+    found = dispatch.git(
+        "config",
+        "--file",
+        str(file),
+        "-z",
+        *how,
+        "--get-regexp",
+        pattern,
+        cwd=Path("/"),
+        ok=(0, 1),
+        errors="surrogateescape",
+    )
+    return [tuple(entry.partition("\n")[::2]) for entry in found.split("\0") if entry]
 
 
 def _secrets(root: Path, project: config.Config) -> None:

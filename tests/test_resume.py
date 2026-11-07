@@ -495,10 +495,10 @@ def test_a_resume_reads_each_value_of_a_synced_or_owners_file_by_its_type(lab, t
         )
         assert not (lab.projects / ".stignore").exists()
         return
-    # The last holder's run.started, synced here, whose run is a list: no run event, named, so the run.ended
-    # resume writes of that run holds nothing of it
+    # The last holder's run.started at the epoch it held, synced here, whose run is a list: no run event,
+    # named, so the run.ended resume writes of that run holds nothing of it
     data = {"run": ["x"], "backend": "plain"}
-    started = events.append(lab.root, "run.started", actor="root", data=data, environ=os.environ)
+    started = events.append(lab.root, "run.started", actor="root", data=data, environ=os.environ, epoch=1)
     sync(lab)
     log = events.log_dir(taker) / host(lab.root)
     assert (
@@ -511,15 +511,20 @@ def test_a_resume_reads_each_value_of_a_synced_or_owners_file_by_its_type(lab, t
 
 
 def submodule(lab):
-    """A submodule `sub` on origin's main, from a bare repo of its own by a file:// URL."""
-    bare, seed = lab.tmp / "sub.git", lab.tmp / "sub-seed"
-    git("init", "--quiet", "--bare", "--initial-branch=main", str(bare), cwd=lab.tmp)
-    git("config", "uploadpack.allowFilter", "true", cwd=bare)  # as GitHub's origin does
-    git("clone", "--quiet", str(bare), str(seed), cwd=lab.tmp)
-    (seed / "inside").write_text("sub\n")
-    git("add", "inside", cwd=seed)
-    git("commit", "--quiet", "-m", "sub", cwd=seed)
-    git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
+    """A submodule `sub` on origin's main, from a bare repo of its own by a file:// URL, which holds one of
+    its own, `inner`, the same way."""
+    for name in ("inner", "sub"):
+        bare, seed = lab.tmp / f"{name}.git", lab.tmp / f"{name}-seed"
+        git("init", "--quiet", "--bare", "--initial-branch=main", str(bare), cwd=lab.tmp)
+        git("config", "uploadpack.allowFilter", "true", cwd=bare)  # as GitHub's origin does
+        git("clone", "--quiet", str(bare), str(seed), cwd=lab.tmp)
+        (seed / "inside").write_text(f"{name}\n")
+        git("add", "inside", cwd=seed)
+        if name == "sub":
+            add = ("-c", "protocol.file.allow=always", "submodule", "add", "--quiet")
+            git(*add, f"file://{lab.tmp / 'inner.git'}", "inner", cwd=seed)
+        git("commit", "--quiet", "-m", name, cwd=seed)
+        git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
     git("fetch", "--quiet", "origin", "main", cwd=lab.seed)
     git("checkout", "--quiet", "--detach", "FETCH_HEAD", cwd=lab.seed)
     git(
@@ -613,12 +618,71 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
     main = git("rev-parse", "main", cwd=lab.origin)
     assert git("rev-parse", "refs/remotes/origin/main", cwd=app) == main
     assert (app / "sub" / "inside").read_text() == "sub\n" and (app / "ran").exists()
+    assert (app / "sub" / "inner" / "inside").read_text() == "inner\n"  # each of its own too
     assert not git("submodule", "status", cwd=app).startswith("-")  # initialised, as the owner's git sees it
     assert not (app.parent / ".app.clone").exists()
     for each in (app, app / "sub"):  # whole, with no filter: the owner's git reads every object
         git("status", cwd=each)
         git("log", "--patch", "--all", cwd=each)
     assert git("rev-parse", "HEAD", cwd=app / "sub") == git("rev-parse", "main", cwd=lab.tmp / "sub.git")
+
+
+@pytest.mark.parametrize("state", ["off", "unmatched", "none", "branch", "local"])
+def test_a_resume_leaves_each_submodule_the_owner_keeps_as_it_is_and_says_why(lab, taker, capsys, state):
+    app = taker / "src" / "app"
+    sub = app / "sub"
+    submodule(lab)
+    if state in (
+        "off",
+        "unmatched",
+    ):  # here already, its submodule never initialised, which the owner turned off
+        git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
+        key, value = ("submodule.sub.active", "false") if state == "off" else ("submodule.active", "other")
+        git("config", key, value, cwd=app)
+        why = {
+            "off": "the owner turned it off (submodule.sub.active is false)",
+            "unmatched": "the owner's submodule.active does not match it",
+        }[state]
+        assert f"submodules: {sub} is left as it is: {why}\n" in resume(capsys).out
+        assert not (sub / "inside").exists()
+        return
+    resume(capsys)  # checked out at the commit the app records
+    if state == "none":
+        git("config", "submodule.sub.update", "none", cwd=app)
+    elif state == "branch":
+        git("switch", "--quiet", "--create", "mine", cwd=sub)
+    else:  # a commit of the owner's own, on no branch
+        git("commit", "--quiet", "--allow-empty", "-m", "mine", cwd=sub)
+    held = git("rev-parse", "HEAD", cwd=sub)
+    moved(
+        lab, ("gone", b"gone\n")
+    )  # the app's main records the submodule's next commit, which the owner merges
+    git("fetch", "--quiet", "--no-recurse-submodules", "origin", cwd=app)
+    git("merge", "--quiet", "--ff-only", "origin/main", cwd=app)
+    why = {
+        "none": "the owner set its update to none",
+        "branch": "its HEAD is on the owner's branch mine",
+        "local": f"its HEAD, {held[:12]}, holds commits no remote-tracking branch there has",
+    }[state]
+    assert f"submodules: {sub} is left as it is: {why}\n" in resume(capsys).out
+    head = (git("rev-parse", "HEAD", cwd=sub), git("rev-parse", "--abbrev-ref", "HEAD", cwd=sub))
+    assert head == (held, "mine" if state == "branch" else "HEAD")
+
+
+def test_a_resume_walks_a_chain_of_directories_deeper_than_pythons_recursion_limit(lab, taker, capsys):
+    # Python 3.11's os.walk, which CI runs, recurses once per level: each walk of resume's goes by a stack, of
+    # the root's synced files and its rules/ (init's), of ~/Projects and of the tool's git directory, which a
+    # lane writes, so none raises
+    chains = [taker / "rules" / "deep", lab.projects / "elsewhere", lab.tool / ".git" / "deep"]
+    try:
+        for at in chains:
+            os.mkdir(at)
+            for _ in range(1500):  # one level at a time: pathlib's and os's mkdir recurse on 3.11 too
+                os.mkdir(at := at / "d")
+        resume(capsys)
+    finally:
+        for at in chains:
+            dispatch.delete(at)
 
 
 def test_a_resume_excludes_from_the_sync_what_it_makes_before_it_makes_it(lab, taker, capsys, fake_bin):
@@ -861,6 +925,8 @@ def test_a_resume_bounds_each_git_that_moves_a_whole_repository_by_its_progress(
 ):
     # Scaled: a git whose git directory does not grow for 0.5 s stalls, after it grew once too
     monkeypatch.setattr(dispatch, "GIT_STALL", 0.5)
+    if state == "submodule":  # one to update, as resume updates none where there is none
+        submodule(lab)
     on = {
         "clone": '*" clone "*kulmin/app*',
         "fetch": '*" fetch "*kulmin/app*',
@@ -883,12 +949,17 @@ def test_a_resume_bounds_each_git_that_moves_a_whole_repository_by_its_progress(
 def test_a_resume_counts_any_change_of_a_git_directory_as_progress(lab, taker, capsys, monkeypatch, fake_bin):
     # Scaled to 0.5 s: before git's own fetch, one file of a size that stays is written anew each 0.1 s for
     # 2.4 s, and 2 MB come at 0.2 s, which the owner's gc deletes at 0.8 s: the directory grows, shrinks,
-    # then only its mtime moves
+    # then only its mtime moves; then for 1.3 s each only a rename moves a directory's mtime, as git's rename
+    # of a whole pack does: in the git directory itself, then in one in it
     monkeypatch.setattr(dispatch, "GIT_STALL", 0.5)
     changes = (
-        'o="$PWD/.git/objects"; n=0; while [ $n -lt 24 ]; do '
+        'g="$PWD/.git"; o="$g/objects"; n=0; while [ $n -lt 52 ]; do '
         '[ $n = 2 ] && head -c 2000000 /dev/zero > "$o/old"; [ $n = 8 ] && rm "$o/old"; '
-        'head -c 4096 /dev/zero > "$o/same"; sleep 0.1; n=$((n + 1)); done'
+        'if [ $n -lt 24 ]; then head -c 4096 /dev/zero > "$o/same"; '
+        'elif [ $n = 24 ]; then mv "$o/same" "$g/same"; '
+        'elif [ $n -lt 38 ]; then mv "$g/same" "$g/moved"; mv "$g/moved" "$g/same"; '
+        'elif [ $n = 38 ]; then mv "$g/same" "$o/same"; '
+        'else mv "$o/same" "$o/moved"; mv "$o/moved" "$o/same"; fi; sleep 0.1; n=$((n + 1)); done'
     )
     on = '*" fetch "*kulmin/app*'
     write_script(fake_bin / "git", f'case " $* " in {on}) {changes} ;; esac\nexec {shutil.which("git")} "$@"')

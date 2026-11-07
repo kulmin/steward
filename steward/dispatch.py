@@ -459,16 +459,18 @@ def git(
 
 def _changed(top: Path) -> tuple[int, int]:
     """The bytes of the files under `top`, a git directory or a clone's, and the newest mtime of it and all in
-    it, by one walk that follows no link: what changes as a git that moves a whole repository progresses
-    (`git`'s `grows`), its loose objects, its packs, the one it receives (`objects/pack/tmp_pack_*`) and its
-    submodules' (`modules/`). A file gone, or one steward cannot look at, as the walk reaches it counts
-    nothing: a pack renamed whole counts under its new name."""
+    it, by one walk that follows no link and recurses at no depth (`directories`): what changes as a git that
+    moves a whole repository progresses (`git`'s `grows`), its loose objects, its packs, the one it receives
+    (`objects/pack/tmp_pack_*`) and its submodules' (`modules/`). A file gone, or one steward cannot look at,
+    as the walk reaches it counts nothing: a pack renamed whole counts under its new name."""
     total, newest = 0, 0
-    for at, directories, files in os.walk(top):
-        for name, counted in ((".", 0), *((name, 0) for name in directories), *((name, 1) for name in files)):
+    with contextlib.suppress(OSError):  # each directory below it counts by its entry in the one above it
+        newest = os.lstat(top).st_mtime_ns
+    for _, fd, entries, *_ in directories(str(top)):
+        for entry in entries if fd is not None else ():
             with contextlib.suppress(OSError):
-                found = os.lstat(os.path.join(at, name))
-                total += found.st_size * counted
+                found = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
+                total += 0 if entry.is_dir(follow_symlinks=False) else found.st_size
                 newest = max(newest, found.st_mtime_ns)
     return total, newest
 
@@ -1432,6 +1434,35 @@ class Deep(Bounded):
 class Unclimbed(OSError):
     """The walk's own ESTALE (`directories`), naming the directory it could not climb back out of, so no
     filesystem's ESTALE, which names what the call was given (a bare name, a descriptor), passes for it."""
+
+
+def walk(
+    top: str | Path, onerror: Callable[[OSError], object] | None = None
+) -> Iterator[tuple[str, list[str], list[str]]]:
+    """`os.walk(top, onerror=onerror)`, top down, entering no link, but by a stack, as `os.walk` recurses per
+    level on Python 3.11 (`directories`): so a chain of directories as deep as any is walked whole, and its
+    caller prunes what it enters by the list of directories it is given, as with `os.walk`."""
+    stack = [os.fspath(top)]
+    while stack:
+        at = stack.pop()
+        try:
+            with os.scandir(at) as listing:
+                entries = list(listing)
+        except OSError as error:
+            if onerror is not None:
+                onerror(error)
+            continue
+        names, files, entered = [], [], set()
+        for entry in entries:
+            try:
+                is_dir, link = entry.is_dir(), entry.is_symlink()
+            except OSError:  # as `os.walk`: one that cannot be looked at is no directory
+                is_dir, link = False, False
+            (names if is_dir else files).append(entry.name)
+            if is_dir and not link:
+                entered.add(entry.name)
+        yield at, names, files
+        stack.extend(os.path.join(at, name) for name in reversed(names) if name in entered)
 
 
 def directories(

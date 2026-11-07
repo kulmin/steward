@@ -481,7 +481,7 @@ def walk(root: Path, repos: set[str]) -> Iterator[tuple[Path, PurePosixPath]]:
     walk: it enters no directory `syncthing.needed` leaves out, refuses one it cannot list (`_unlooked`) and
     passes by a name that starts with a dot. Its callers pick what they read of it by `syncthing`'s rules
     (handoff's `_carried`, resume's conflict copies), then look at each they picked (`_is`)."""
-    for top, directories, files in os.walk(root, onerror=_unlooked):
+    for top, directories, files in dispatch.walk(root, onerror=_unlooked):
         at = Path(top)
         relative = PurePosixPath(*at.relative_to(root).parts)
         directories[:] = sorted(name for name in directories if syncthing.needed(relative / name, repos))
@@ -495,13 +495,14 @@ def _days(log: Path) -> list[Path]:
 
 def _indexed(tree: list[dict]) -> dict[str, tuple[int, int]]:
     """Each entry of a `/rest/db/browse` tree by its path in it, with its size and its modification time in
-    whole seconds, as Syncthing's index holds it."""
-    found = {}
-    for entry in tree:
+    whole seconds, as Syncthing's index holds it: by a stack, so a tree of any depth is read whole."""
+    found, stack = {}, [("", entry) for entry in tree]
+    while stack:
+        above, entry = stack.pop()
+        name = f"{above}{entry['name']}"
         stamp = datetime.datetime.fromisoformat(re.sub(r"\.\d+", "", entry["modTime"]))
-        found[entry["name"]] = (int(entry["size"]), int(stamp.timestamp()))
-        below = _indexed(entry.get("children", []))
-        found |= {f"{entry['name']}/{name}": held for name, held in below.items()}
+        found[name] = (int(entry["size"]), int(stamp.timestamp()))
+        stack.extend((f"{name}/", child) for child in entry.get("children", []))
     return found
 
 

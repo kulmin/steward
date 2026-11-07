@@ -7490,7 +7490,7 @@ def test_a_retire_leaves_another_tree_whose_directory_is_gone_and_the_commit_onl
     # (#118, #112). Orca's removal runs late, and were steward's to take the tree first, Orca would prune the
     # repo.
     lab = either_lab
-    monkeypatch.setenv("FAKE_ORCA_RM_DELAY", "1")
+    monkeypatch.setenv("FAKE_ORCA_AWAIT", "rm")  # late: only once steward saw it removing (#433)
     if whose == "the owner's":
         tree = lab.tmp / "owners"
         git("worktree", "add", "--quiet", "--detach", str(tree), cwd=lab.source)
@@ -7647,7 +7647,7 @@ def test_a_retired_tree_whose_git_link_the_lane_redirected_is_no_longer_listed(e
     # background and late; once that is done, and the directory gone, steward removes the tree's own
     # registration, so no list of git's (nor Orca's, which reads it) shows a retired lane's tree.
     lab = either_lab
-    monkeypatch.setenv("FAKE_ORCA_RM_DELAY", "1")
+    monkeypatch.setenv("FAKE_ORCA_AWAIT", "rm")  # late: only once steward saw it removing (#433)
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
     worktree = worktree_of(lab, lane)

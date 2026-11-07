@@ -23,11 +23,12 @@ before it acknowledges, reads or waits.
 FAKE_ORCA_AWAIT names, comma-separated, steps the fake holds until the other side's step reached it, so a row
 orders them by events rather than by a delay: each step waits for the file `await.<step>.<key>` in the state
 directory. `wait`: a `check --wait` past its timeout answers only once that file, keyed by the check's pid,
-exists, which the row writes. `rm`: `worktree rm`'s background removal starts only once a `worktree list` left
-the tree out as one it removes; `scan`: Orca finds a new tree only once a `worktree show` refused it. The fake
-writes those two itself, keyed by the tree's directory name. `worker-start` records when it answered, as its
-dispatch's `answered` (`time.time()`), so a row ordered by FAKE_ORCA_START_DELAY can tell that load lost
-that order.
+exists, which the row writes; `start`: `worker-start` answers only once the row wrote it, keyed by the task.
+`rm`: `worktree rm`'s background removal starts only once a `worktree list` left the tree out as one it
+removes, or the tree's git directory is gone, as when steward took the tree first; `scan`: Orca finds a new
+tree only once a `worktree show` refused it. The fake writes those two itself, keyed by the tree's directory
+name. `worker-start` records when it answered, as its dispatch's `answered` (`time.time()`), so a row ordered
+by FAKE_ORCA_START_DELAY can tell that load lost that order.
 
 Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
 
@@ -344,7 +345,7 @@ def worktree_rm(args):
         try:
             time.sleep(float(os.environ.get("FAKE_ORCA_RM_DELAY", 0)))
             gate = os.environ.get("FAKE_ORCA_RM_GATE")
-            while (gate and not os.path.exists(gate)) or not awaited("rm", path.name):
+            while (gate and not os.path.exists(gate)) or (not awaited("rm", path.name) and gitdir.exists()):
                 time.sleep(0.02)
             removal = subprocess.run(
                 ["git", "worktree", "remove", "--force", str(path)], cwd=common, capture_output=True
@@ -473,6 +474,8 @@ def worker_start(argv, args):
         }
     # Orca returns only once the worker took its input, so the worker may already run lane commands.
     time.sleep(float(os.environ.get("FAKE_ORCA_START_DELAY", 0)))
+    while not awaited("start", args["task"]):
+        time.sleep(0.02)
     with state() as data:
         data["dispatches"][dispatch]["answered"] = time.time()
     result = fixture("worker-start")["result"] | {

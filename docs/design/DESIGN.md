@@ -1080,26 +1080,32 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   records on the launch record the digest of its `lane.started` (`lanecmd.digested`: the kind, repo, PR,
   issue, branch, base, head, agent, model, effort and the brief's blob, as canonical JSON); the release of
   `handoff --park` carries each parked lane's id and that digest in its lease commit (`parked`, §6.2); and
-  `steward resume` records the set it read from the lease commit it took over from, by exact ref and CAS
-  (§6.6 step 3), in the vouch record, `local/parked`, which no lane writes, and this host's park records its
-  own there. The vouch record alone vouches: it is root-written, machine-local and kept under its own lock,
-  and each lease take empties it, so a lease taken by `lease take` vouches for no lane an earlier resume
-  did. A vouch is used at most once: the start of a redispatch records the new lane on the old lane's line
-  (`<old> <digest> <new>`), as `lane start --resume` records `resumed_by`, before it starts the agent, and a
-  line naming a new lane is never vouched for again nor carried on by a release (§6.6 step 11). A start cut
-  off between the two leaves the vouch used, which fails closed: the refusal names the new lane, and `lane
-  start` is the remedy. The `lane.redispatched` the start logs is for every machine's view of the log, and
-  never trusted. A redispatch refuses, by name, a lane not in that set, or whose vouch is used,
-  and starts one from the `lane.started` whose digest it carries, refusing one with none in the log here,
-  so a start a lane wrote with root's actor and a backdated clock is never the one taken. The brief comes
-  from that start's blob, whose content the store checks against its hash; the lane's `lane.parked` gives
-  the head and the report; a PR lane's branch is the PR's, read from origin (`pr_branch`), and every head is
-  checked against origin's before it is checked out. `lane.parked` and `lane.redispatched` count only from
-  root, everywhere (`lanes.ROOT_KINDS`): one of a lane's actor is no event, so no lane makes itself parked,
-  or another lane started in its place; but a lane can write either in root's form, so neither vouches
-  for anything. A command steward prints names a lane id alone (`lanes.NAME`): `steward
-  now`'s re-dispatch list shows any other id the log names quoted, with no command, `lane redispatch`
-  refuses one, quoted, before its lock, and a `lane.redispatched` naming one names no lane.
+  `steward resume` records the set it read from the lease commit it took over from, by exact ref and CAS (§6.6
+  step 3), in the vouch record, `local/parked`, which no lane writes, and this host's park records its own
+  there. The vouch record alone vouches: it is root-written, machine-local and kept under its own lock, and
+  each lease take empties it, so a lease taken by `lease take` vouches for no lane an earlier resume did. A
+  vouch is used at most once: the start of a redispatch records the new lane on the old lane's line (`<old>
+  <digest> <new>`), as `lane start --resume` records `resumed_by`, before it starts the agent, and a line
+  naming a new lane is never vouched for again nor carried on by a release (§6.6 step 11). A start cut off
+  between the two leaves the vouch used, which fails closed: the refusal names the new lane. The
+  `lane.redispatched` the start logs is for every machine's view of the log, and never trusted. A redispatch
+  refuses, by name, a lane not in that set, or whose vouch is used, and starts one from the `lane.started`
+  whose digest it carries, refusing one with none in the log here, so a start a lane wrote with root's actor
+  and a backdated clock is never the one taken. Each refusal names a remedy safe in every state that reaches
+  it, so following it never runs a lane's work twice nor loses a parked lane: a lane the vouch record lacks,
+  which a resume cut off before its vouch leaves, `steward resume` run here until it finishes, and `lane
+  start` only if the redispatch still refuses after it; a used vouch, by the new lane's launch record,
+  following that lane, or, where its start launched no agent, `lane retire` of it and then `lane start`; a
+  lane not parked, following it with `lane show`, or, where this host's park of it was cut off before its
+  `lane.parked`, `lane retire`, which records it; a `lane.parked` steward never writes, `--head`; a start this
+  steward cannot run, a steward that can. The brief comes from that start's blob, whose content the store
+  checks against its hash; the lane's `lane.parked` gives the head and the report; a PR lane's branch is the
+  PR's, read from origin (`pr_branch`), and every head is checked against origin's before it is checked out.
+  `lane.parked` and `lane.redispatched` count only from root, everywhere (`lanes.ROOT_KINDS`): one of a lane's
+  actor is no event, so no lane makes itself parked, or another lane started in its place; but a lane can
+  write either in root's form, so neither vouches for anything. A command steward prints names a lane id alone
+  (`lanes.NAME`): `steward now`'s re-dispatch list shows any other id the log names quoted, with no command,
+  `lane redispatch` refuses one, quoted, before its lock, and a `lane.redispatched` naming one names no lane.
 - **The agent's environment** drops every `ORCA_*` variable and the agent markers
   `CLAUDECODE`, `CODEX_THREAD_ID` and `CODEX_SESSION_ID`, so a lane started from an Orca terminal or from
   inside an agent detects itself, not the coordinator; it gains `STEWARD_PROJECT`, `STEWARD_LANE`, and this
@@ -1268,9 +1274,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     it; that is a repository setting the owner decides.
   - A vouch is used before the redispatch's agent starts (above), so a redispatch cut off between the two,
     by a crash or a refused start, leaves the parked lane unredispatchable anywhere: its refusal names the
-    new lane, which never ran, and the remedy is `steward lane start` with the lane's brief. It fails
-    closed by design; a lane's own `lane.started` and `lane.parked` in root's form still make the log show
-    the old lane parked, and `steward now` lists it with its command, which the redispatch then refuses.
+    new lane, which never ran, and, as its launch record shows no agent launched, `steward lane retire` of it
+    and then `steward lane start` with the lane's brief. It fails closed by design; a lane's own
+    `lane.started` and `lane.parked` in root's form still make the log show the old lane parked, and
+    `steward now` lists it with its command, which the redispatch then refuses.
   - A lane, Claude or Codex, can move any local ref of the repo, `main`, tags and other lanes' branches
     included: a Claude lane has no sandbox, and a Codex lane's sandbox writes the repo's whole `refs` and
     `logs`, and its `reftable` in a reftable-format repo (`git_dirs`). The grant is not narrowed to the lane's

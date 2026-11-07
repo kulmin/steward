@@ -220,6 +220,11 @@ def coordinating(monkeypatch, root):
     monkeypatch.chdir(root)
 
 
+def unvouched(root, previous):
+    """`resume._vouch` out of descriptors, as a resume cut off after its take, before its vouch, finds it."""
+    raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+
+
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
 def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redispatched_there(
     lab, syncthing, monkeypatch, capsys, isolated_env, fake_bin, platform
@@ -270,6 +275,14 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
         syncthing.folders[0]["path"], syncthing.top = str(lab.projects), lab.projects
         sync(lab)
         coordinating(monkeypatch, lab.taker)
+        # A resume cut off between its take and its vouch (probe P1): the redispatch has it run again first,
+        # never a lane start, which the redispatch that resume then allows would run a second time
+        with monkeypatch.context() as cut:
+            cut.setattr(resume_module, "_vouch", unvouched)
+            assert "this host holds the lease now" in resume(capsys, code=1).err
+        refused = steward("lane", "redispatch", lane, cwd=lab.taker)
+        assert refused.returncode == 1
+        assert "; run `steward resume` here until it finishes, which is safe again, then " in refused.stderr
         out = resume(capsys).out
         assert f"parked: the lease's release vouches for {lane}\n" in out
         listed = f"  {lane}  author  {branch} at {head[:12]}: steward lane redispatch {lane}\n"
@@ -309,13 +322,14 @@ def vouched(root, *starts):
 
 # How each case makes the parked lane, as root's start and park left it in the synced log and the lease's
 # release vouched for it, other than one of them: its park a lane's own (`forged`), its start naming no agent
-# of steward's (`malformed`), its brief not in the store yet (`unsynced`), a PR lane whose record names a
+# of steward's (`malformed`), its park in root's form with no head steward writes (`unparked`), its brief not
+# in the store yet (`unsynced`), a PR lane whose record names a
 # branch that is not the PR's (`release`), an effort with no model on Orca (`effort`), no release vouching
 # for it (`unvouched`), only a start other than the one it vouched for in the log (`unmatched`), a
 # root-looking redispatch a lane wrote naming no lane id (`as`), its id none (`unnamed`), a lane's
 # root-looking start before root's (`backdated`), and its branch pushed to since (`moved`)
 REDISPATCHED = [
-    *["live", "forged", "malformed", "unsynced", "release", "effort"],
+    *["live", "forged", "malformed", "unparked", "unsynced", "release", "effort"],
     *["unvouched", "unmatched", "as", "unnamed", "backdated", "moved"],
 ]
 
@@ -346,7 +360,10 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
     if state != "live":
         lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
         by = lanes.actor(lane) if state == "forged" else "root"
-        lanes.append(lab.root, lane, "lane.parked", {"head": tip, **other}, environ, by=by)
+        parked = (
+            {"head": "nope", "report": "y;touch PWNED"} if state == "unparked" else {"head": tip, **other}
+        )
+        lanes.append(lab.root, lane, "lane.parked", parked, environ, by=by)
     if state == "as":
         lanes.append(lab.root, lane, "lane.redispatched", {"as": "y;touch PWNED"}, environ, by="root")
     if state in ("moved", "backdated"):  # pushed to since it was parked
@@ -358,13 +375,20 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
         assert said.returncode == 1 and said.stdout == ""
         assert lab.call(1) is None and len(logged(lab.root, "lane.redispatched")) == (state == "as")
         start = "start a lane for its work with `steward lane start`"
+        follow = (
+            "not parked, so nothing of it waits for a redispatch; follow it with `steward lane show "
+            f"{lane}`, which shows the lane redispatched in its place too, and, for a lane parked on another "
+            "machine, its park once Syncthing has brought it"
+        )
         sha = stored.removeprefix(blobs.PREFIX)
         pr = git("rev-parse", "feature", cwd=lab.origin)
         refusal = {
-            "live": f"lane {lane} is starting, not parked, so nothing of it waits for a redispatch; {start}",
-            "forged": f"lane {lane} is retired, not parked, so nothing of it waits for a redispatch; {start}",
-            "malformed": f"lane {lane}'s start or park in the log is not one steward writes, so steward "
-            f"starts nothing from it; {start}",
+            "live": f"lane {lane} is starting, {follow}",
+            "forged": f"lane {lane} is retired, {follow}",
+            "malformed": f"lane {lane}'s start in the log names what this steward does not start, so steward "
+            "starts nothing from it; redispatch it with a steward that starts that kind and agent",
+            "unparked": f"lane {lane}'s park in the log is not one steward writes, so steward takes no head "
+            "from it; redispatch it with `--head <its branch's head>` once you have checked what that holds",
             "unsynced": f"lane {lane}'s brief cannot be read here: no blob {sha} in "
             f"{lab.root / 'state' / 'blobs'}; once Syncthing has brought it, redispatch the lane again",
             "release": "origin's branch has moved from the head the lane was parked at; redispatch it with "
@@ -372,13 +396,15 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
             f"{pr}. The head: {tip}",
             "effort": f"lane {lane} has an effort but no model, and the orca backend needs a model with an "
             f"effort; name one with `steward lane redispatch {lane} --model <m>`",
-            "unvouched": f"lane {lane} is no lane the lease's last release vouched for as parked, so steward "
-            f"starts nothing from it; {start}",
+            "unvouched": f"lane {lane} is no lane this host's vouch record holds, which `steward resume` "
+            "fills from the release it takes the lease over from, so steward starts nothing from it; run "
+            "`steward resume` here until it finishes, which is safe again, then redispatch the lane again; "
+            f"if that still refuses, no release vouched for it: {start}",
             "unmatched": f"lane {lane}'s brief cannot be read here: no `lane.started` in the log here is the "
             "start steward recorded of it; once Syncthing has brought it, redispatch the lane again",
-            "as": f"lane {lane} is retired, not parked, so nothing of it waits for a redispatch; {start}",
-            "unnamed": "steward redispatches only a lane id it writes, which this is not. The id: "
-            "'x;touch PWNED;y'",
+            "as": f"lane {lane} is retired, {follow}",
+            "unnamed": "steward redispatches only a lane id it writes, which this is not; name one that "
+            "`steward now` lists. The id: 'x;touch PWNED;y'",
             "moved": "origin's branch has moved from the head the lane was parked at; redispatch it with "
             "`--head <its head now>` once you have checked what that holds. The branch: steward/parked. Its "
             f"head: {moved}. The head: {tip}",
@@ -386,7 +412,7 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
         }[state]
         # A lane id the log names that is none, if at all, only quoted
         assert refusal in said.stderr and "PWNED" not in said.stderr.replace("'x;touch PWNED;y'", "")
-        if state not in ("moved", "backdated"):
+        if state not in ("moved", "backdated", "unparked"):
             return
         # Named, it is the head the new lane works on, from root's start, whatever a lane's line before it
         # says: its brief after one preamble, its kind, issue, base and effort, and the model --model names
@@ -462,10 +488,16 @@ def test_a_vouch_starts_one_redispatch_at_most_whatever_the_log_says_after(lab, 
         said = steward("lane", "redispatch", lane, cwd=lab.root)
         assert said.returncode == 1 and said.stdout == ""
         if case == "taken":
-            assert f"lane {lane} is no lane the lease's last release vouched for as parked" in said.stderr
-        else:
+            assert f"lane {lane} is no lane this host's vouch record holds" in said.stderr
+        else:  # by what its start launched: a cut one none, so a lane started for its work runs it once
             used = lease.vouched(lab.root)[lane][1]
-            assert f"lane {lane} is redispatched already, as lane {used}; " in said.stderr
+            follow = (
+                f"its start launched no agent, so retire it with `steward lane retire {used}`, then start a "
+                "lane for its work with `steward lane start`"
+                if case == "cut"
+                else f"it carries the work, so follow it with `steward lane show {used}`"
+            )
+            assert f"lane {lane} is redispatched already, as lane {used}; {follow}\n" in said.stderr
         assert lab.call(1 if case in ("cut", "taken") else 2) is None
     finally:
         stop(lab)

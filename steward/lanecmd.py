@@ -1589,6 +1589,15 @@ def digested(started: Mapping) -> str:
     return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _unrecorded(root: Path, lane: str, launch: Mapping | None) -> bool:
+    """Whether a park (`_retire`) recorded on this host's launch record, `launch`, the tip it checked, and
+    the log holds no `lane.parked` of root's for the lane yet: a park cut off before its event, which
+    `_parked` records."""
+    return bool(launch and launch.get("parked")) and not any(
+        row["kind"] == "lane.parked" and row["actor"] == "root" for row in lanes.history(root, lane)
+    )
+
+
 def _parked(root: Path, lane: str, environ: Mapping[str, str]) -> None:
     """Record the lane parked (`lane.parked`), once, when a park (`_retire`) recorded on this host's launch
     record the tip it checked (`parked`): with that tip and its latest report, which a redispatch starts it
@@ -1597,10 +1606,7 @@ def _parked(root: Path, lane: str, environ: Mapping[str, str]) -> None:
     from steward import report  # which imports this module
 
     launch = lanes.owned(root, lane)
-    history = lanes.history(root, lane)
-    if not launch.get("parked") or any(
-        row["kind"] == "lane.parked" and row["actor"] == "root" for row in history
-    ):
+    if not _unrecorded(root, lane, launch):
         return
     if launch.get("started"):  # an older steward's record holds none, so nothing vouches for it
         with lease.vouching(root) as found:
@@ -1661,42 +1667,54 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
         raise UsageError(f"--head must be a full commit SHA, not {args.head!r}")
     old = lanes.resolve(root, args.lane, owner=False)
     if not lanes.NAME.fullmatch(old):  # before its lock, a file of its name, and any line that names it
-        named = Marked(("steward redispatches only a lane id it writes, which this is not",))
+        lists = "; name one that `steward now` lists"
+        named = Marked((f"steward redispatches only a lane id it writes, which this is not{lists}",))
         raise Refusal(*named.marked("The id", Written(shlex.quote(old))))
     with lanes.locked(root, old):
         state, (digest, used) = _lane(root, old), lease.vouched(root).get(old, (None, None))
-        if used:
-            raise Refused(
-                f"lane {old} is redispatched already, as lane {used}; follow that one with `steward lane "
-                f"show {used}`, or, where it never started, start a lane for its work with `steward lane "
-                "start`"
-            )
-        if state.status != "parked":
-            raise Refused(
-                f"lane {old} is {state.status}, not parked, so nothing of it waits for a redispatch; start a "
+        if used:  # its start, which holds this lock, launched an agent or never will (`launched`)
+            new = lanes.record(root, used) or {}
+            follow = (
+                f"its start launched no agent, so retire it with `steward lane retire {used}`, then start a "
                 "lane for its work with `steward lane start`"
+                if not new.get("launched", True)
+                else f"it carries the work, so follow it with `steward lane show {used}`"
             )
-        if digest is None:
+            raise Refused(f"lane {old} is redispatched already, as lane {used}; {follow}")
+        if state.status != "parked":
+            follow = (
+                f"its park was cut off before it recorded it parked; `steward lane retire {old}` records "
+                "that, then redispatch it again"
+                if _unrecorded(root, old, lanes.record(root, old))
+                else f"follow it with `steward lane show {old}`, which shows the lane redispatched in its "
+                "place too, and, for a lane parked on another machine, its park once Syncthing has brought it"
+            )
             raise Refused(
-                f"lane {old} is no lane the lease's last release vouched for as parked, so steward starts "
-                "nothing from it; start a lane for its work with `steward lane start`"
+                f"lane {old} is {state.status}, not parked, so nothing of it waits for a redispatch; {follow}"
+            )
+        if digest is None:  # `steward resume` records it from the release it takes the lease over from
+            raise Refused(
+                f"lane {old} is no lane this host's vouch record holds, which `steward resume` fills from "
+                "the release it takes the lease over from, so steward starts nothing from it; run `steward "
+                "resume` here until it finishes, which is safe again, then redispatch the lane again; if "
+                "that still refuses, no release vouched for it: start a lane for its work with `steward lane "
+                "start`"
             )
         started, spec = briefed(
             root, old, digest, "; once Syncthing has brought it, redispatch the lane again"
         )
         parked, kind = state.parked, started.get("kind")
-        # As steward writes each: the agent, which a plain start runs, one of steward's own
+        # As steward writes each: the agent, which a plain start runs, one of steward's own. The vouch
+        # carries the start, so one this steward cannot run waits for one that can, never a `lane start`
+        # while a release may carry the vouch on to a redispatch elsewhere
         if not (
-            events.fits(parked, PARKED)
-            and dispatch.SHA.fullmatch(parked.get("head") or "")
-            and (parked.get("report") is None or events.ID.fullmatch(parked["report"]))
-            and events.fits(started, STARTED)
+            events.fits(started, STARTED)
             and kind in config.LANE_KINDS
             and started.get("agent") in config.AGENTS
         ):
             raise Refused(
-                f"lane {old}'s start or park in the log is not one steward writes, so steward starts nothing "
-                "from it; start a lane for its work with `steward lane start`"
+                f"lane {old}'s start in the log names what this steward does not start, so steward starts "
+                "nothing from it; redispatch it with a steward that starts that kind and agent"
             )
         gate, pr = kind == "gate", started.get("pr")
         if gate and args.head is not None:
@@ -1704,6 +1722,19 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
                 f"--head is not for a gate: lane {old}'s brief names the head it gates; to gate another "
                 "head, start a gate with a brief of its own (`steward lane start --kind gate`)"
             )
+        # A park steward never writes is a lane's, in root's form: no head or report is taken from it
+        if not (
+            events.fits(parked, PARKED)
+            and dispatch.SHA.fullmatch(parked.get("head") or "")
+            and (parked.get("report") is None or events.ID.fullmatch(parked["report"]))
+        ):
+            if not gate and args.head is None:
+                raise Refused(
+                    f"lane {old}'s park in the log is not one steward writes, so steward takes no head "
+                    "from it; redispatch it with `--head <its branch's head>` once you have checked what "
+                    "that holds"
+                )
+            parked = {}
         head, report = started.get("head") if gate else args.head or parked["head"], parked.get("report")
         read = f"its report first (`steward report show {report}`)" if report else "what it found (no report)"
         resumed = (

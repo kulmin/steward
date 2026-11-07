@@ -1176,6 +1176,13 @@ def test_a_park_cut_off_after_its_retire_is_recorded_parked_once_by_a_run_again(
         lab.root, "lane_1", "lane.started", {"lane": "lane_1", "backend": "plain"}, environ, by="root"
     )
     lanes.append(lab.root, "lane_1", "lane.retired", {}, environ, by="root")
+    # A redispatch meanwhile names the retire that records the park, never a lane start, which the park
+    # recorded later would make a second run of its work
+    assert cli.main(["lane", "redispatch", "lane_1"]) == 1
+    cut = "its park was cut off before it recorded it parked; `steward lane retire lane_1` records that"
+    assert f"lane lane_1 is retired, not parked, so nothing of it waits for a redispatch; {cut}" in (
+        capsys.readouterr().err
+    )
     for _ in range(2):
         assert cli.main(["handoff", "--park"]) == 0
         (parked,) = logged(lab, "lane.parked")

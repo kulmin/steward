@@ -932,8 +932,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (#335): a forged tip shows no more than the lane's own checkout of that commit would, the shared refs it
   adds to a retire's count only count more, a retire's removal refuses a `commondir` leading elsewhere, and
   its count a ref planted in the git directory. The config in steward's own common directory is steward's
-  (the repo's format and extensions, and the settings that change only how a tree's files compare with its
-  index, as `core.filemode`, copied by value, so it sees a lane's tree as the lane's git does) and the rest of
+  (the repo's format and extensions, from its config file alone, and the settings that change only how a
+  tree's files compare with its index, as `core.filemode`, from that file and each it includes, copied by
+  value as git reads them, so it sees a lane's tree as the lane's git does) and the rest of
   that directory links to the repo's refs, objects, reflogs, shallow file and worktrees, so that git reads no
   other repo config, `config.worktree`, included file or `info/attributes` a lane may write, only the owner's
   global and system config (#132), so a query of origin goes where the owner's git sends it. The owner's
@@ -1252,6 +1253,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     `--shared` writes it) starts no lane: a lane may write that file, so steward cannot tell the owner's
     from one a lane planted (#216), until a person copies the borrowed objects in and deletes the file, as
     its refusal says.
+  - Steward reads the owner's git config as git does, each include followed, but refuses, by name, a setting
+    or include line git reads from a file a Codex lane writes though it cannot write that config: below
+    `state/`, `local/cache`, `local/t` or a lane's tree, or in a git directory's store, reflogs, LFS objects
+    or worktrees (`dispatch.settings`, #429). It follows an include into a temporary directory every process
+    may write, `/tmp` or macOS's per-user `TMPDIR`, which a Codex lane's sandbox writes too: the owner should
+    keep no included git config there. For it to matter, the owner's own config must point an include there.
   - A link check and the git it guards are two steps (#269). The start's gits in `src/<repo>` run while other
     lanes of the repo are live, whose sandbox writes the shared `objects`, `refs`, `logs` and `reftable`, and
     the watcher's `git log` runs while its lane is live: a link swapped in below them after the check leads

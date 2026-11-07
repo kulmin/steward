@@ -79,7 +79,7 @@ def arbiter(project: config.Config) -> config.Repo | None:
 def origin(root: Path, repo: config.Repo) -> tuple[Path, str]:
     """The repo's checkout and origin's URL, which is GitHub's repo of the slug (`dispatch.origin_url`)."""
     source = root / "src" / repo.name
-    return source, dispatch.origin_url(dispatch.common_dir(source), repo.slug)
+    return source, dispatch.origin_url(source, repo.slug)
 
 
 def read(source: Path, url: str) -> Lease | None:

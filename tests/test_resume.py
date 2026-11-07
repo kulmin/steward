@@ -628,11 +628,10 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
         git("commit", "--quiet", "--allow-empty", "-m", "later", cwd=lab.seed)  # behind origin
     if state == "unnamed":  # the owner named origin otherwise: refused by the command that names it again
         git("remote", "rename", "origin", "upstream", cwd=app)
-        config = app / ".git" / "config"
-        set_url = f"git config --file {config} remote.origin.url https://github.com/kulmin/app.git"
+        set_url = f"git -C {app} config remote.origin.url https://github.com/kulmin/app.git"
         assert resume(capsys, code=1).err == (
-            f"steward resume: {config} names no URL for origin, which steward asks GitHub by; set GitHub's, "
-            f"`{set_url}`{AGAIN}\n"
+            f"steward resume: the config git reads in {app} names no URL for origin, which steward asks "
+            f"GitHub by; set GitHub's, `{set_url}`{AGAIN}\n"
         )
         git(*set_url.split()[1:], cwd=app)  # which then passes
     elif state == "mirrored":  # a second URL, against which git would resolve a submodule's relative URL

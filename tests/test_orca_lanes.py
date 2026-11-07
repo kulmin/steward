@@ -2359,10 +2359,16 @@ def test_a_lane_start_registers_a_clone_orca_lacks_once_shown_and_waits_until_or
 
 
 def test_retire_stops_the_orca_worker_first_then_keeps_a_dirty_worktree(lab, monkeypatch):
+    # And at last deletes Claude Code's own directory for the tree, outside the root, as Orca's worker-start
+    # passes no environment: where the start recorded it, whatever the retire's environment says (#427).
     lab.set_behaviour("echo draft > notes.txt; exec sleep 60")
     lane = lab.started("--kind", "author")
     dispatch_id = data_of(lab, lane, "lane.dispatched")["dispatch"]
     worktree = Path(data_of(lab, lane, "lane.started")["worktree"])
+    top, tmp = os.path.realpath(os.environ["CLAUDE_CODE_TMPDIR"]), Path(*lanes.owned(lab.root, lane)["tmp"])
+    assert tmp == Path(top, f"claude-{os.getuid()}", re.sub("[^a-zA-Z0-9]", "-", os.path.realpath(worktree)))
+    (tmp / "scratchpad").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(lab.tmp / "elsewhere"))
     lab.wait(lambda: (worktree / "notes.txt").exists(), what="the draft", lane=lane)
 
     kept = steward("lane", "retire", dispatch_id, cwd=lab.root)  # the dispatch id names the lane
@@ -2382,7 +2388,7 @@ def test_retire_stops_the_orca_worker_first_then_keeps_a_dirty_worktree(lab, mon
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     order = commands(lab)
     assert order.index("orchestration worker-stop") < order.index("worktree rm")
-    assert lab.status(lane) == "retired" and not worktree.exists()
+    assert lab.status(lane) == "retired" and not worktree.exists() and not os.path.lexists(tmp)
 
 
 @pytest.mark.parametrize("release", ["released", "retained", "retained, closed and forgotten"])

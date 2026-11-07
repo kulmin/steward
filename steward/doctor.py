@@ -25,6 +25,7 @@ from steward import (
     lanes,
     log,
     orca,
+    plain,
     scrub,
     secret,
     syncthing,
@@ -158,6 +159,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if coordinator:  # every lane's worktree, and the Orca registrations, which only the coordinator writes
         for missing in _missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)
+        for left in _agent_leftovers(config.root, launches, environ):
+            check("lane.tmp", "WARN", left)
     if coordinator and reachable:
         init = f"run `steward init {_quoted(config.root)}`"
         check("orca.project", *_orca_repo(config.root, config.root, environ, init))
@@ -545,7 +548,7 @@ def _missing_worktrees(launches: dict[str, dict]) -> list[str]:
     """Each lane this host launched and has not retired whose worktree is gone, so a loss surfaces before the
     lane escalates. The launch record names the worktree, as for every owner-side action. A start that has
     launched no agent yet (`launched`, absent from an older steward's record) records its worktree before
-    making it, and has no work there to lose."""
+    making it, and has no work there to lose, nor has one a removal of steward's took (`removing`)."""
     return [
         f"{lane}'s worktree {launch['worktree']} is missing, and with it any work no remote has; "
         f"once that is accounted for, run `steward lane retire {lane}`"
@@ -553,8 +556,45 @@ def _missing_worktrees(launches: dict[str, dict]) -> list[str]:
         if launch.get("worktree")
         and launch.get("launched", True)
         and not launch.get("retired")
+        and not launch.get("removing")
         and not Path(launch["worktree"]).exists()
     ]
+
+
+def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, str]) -> list[str]:
+    """Each live plain lane whose start launched its agent (`launched`) with no temporary directory of its own
+    inside the root, by what its record shows (`tmp_own`): its start found the root too deep for one
+    (`plain.TMP_MOST`) or could not make it, or a steward before #427 started it, with what it uses instead
+    once a spawn recorded that; and
+    each lane this host retired, or stopped once a removal of steward's took its worktree (`removing`), whose
+    agent's temporary directory (`dispatch.agent_tmp`) is still there, as a retire before #427 or one that
+    could not delete all of it left it, with the retire that removes it."""
+    found = []
+    for lane, launch in launches.items():
+        gone = launch.get("retired") or (launch.get("removing") and not os.path.lexists(launch["worktree"]))
+        live = not gone and launch.get("launched", True) and launch.get("backend") == "plain"
+        if live and not launch.get("tmp_own"):
+            own = os.path.realpath(plain.own_tmp(root, lane))
+            size = len(os.fsencode(own))
+            past = (
+                f"would be {size} bytes, past the {plain.TMP_MOST} that leave a socket's path under it room"
+            )
+            why = f"{own} {past if size > plain.TMP_MOST else 'could not be made'}"
+            if launch.get("tmp_own") is None:  # its start tried none
+                why = "a steward before #427 started it"
+            uses = f", {', '.join(launch['tmp'])}, which its retire deletes" if launch.get("tmp") else ""
+            found.append(
+                f"{lane}'s agent has no temporary directory inside the root, as {why}: "
+                f"it uses its default{uses}"
+            )
+        for tmp in dispatch.agent_tmp(launch, environ) if gone else ():
+            if os.path.lexists(tmp):
+                state = "retired" if launch.get("retired") else "stopped, its worktree removed"
+                found.append(
+                    f"{lane} is {state}, but its agent's temporary directory {tmp} is still there: make it "
+                    f"deletable, then run `steward lane retire {lane}`, which removes it"
+                )
+    return found
 
 
 def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tuple[str, ...]:

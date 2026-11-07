@@ -35,6 +35,7 @@ from steward import blobs, cache, dispatch, events, lanes, process
 from steward.config import Config
 from steward.dispatch import (
     CHECKOUT,
+    TMP_NAMES,
     DispatchBackend,
     Marked,
     Refusal,
@@ -55,6 +56,13 @@ TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
 SESSION_RETRY = 5.0  # seconds a relaunch waits for its exiting supervisor's tmux session to close
 TMUX_WAIT = 30  # seconds a tmux call of steward's may take (`_run_tmux`)
 SOCKET_NAME = 16  # hex digits of the project root's hash in steward's tmux socket's name (`socket`)
+# The most bytes of a plain lane's agent's own temporary directory (`own_tmp`), so the longest socket path
+# found under one fits macOS's AF_UNIX path, 104 bytes with its NUL (Linux's, 108). The socket makers, each
+# with the bytes it binds past the directory: Chromium's ProcessSingleton (Playwright's and Puppeteer's full
+# Chromium, which aborts on a longer path), `/org.chromium.Chromium.XXXXXX/SingletonSocket`, 45; Claude Code
+# 2.1.316's sandbox, `/claude-socks-<16 hex>.sock`, 35; Python's multiprocessing,
+# `/pymp-XXXXXXXX/listener-XXXXXXXX`, 32. tmux and ssh-agent bind elsewhere (`TMUX_TMPDIR`, `~/.ssh/agent/`).
+TMP_MOST = 104 - 1 - 45
 # And its remedy, in words, which acts only on steward's own server (`socket`): that server may be stopped or
 # busy, or a lane that can write /tmp, as a Codex lane's sandbox can, may plant a socket at its path that
 # accepts and never answers, or hold its lock while no socket is there (#231).
@@ -189,6 +197,12 @@ def agent_env(root: Path, lane: str, environ: Mapping[str, str]) -> dict[str, st
     """The agent's environment: `lane_env`, naming its project and lane, with this steward first on PATH."""
     path = os.pathsep.join(filter(None, [str(CHECKOUT / "bin"), environ.get("PATH")]))
     return {**lane_env(environ), "STEWARD_PROJECT": str(root), "STEWARD_LANE": lane, "PATH": path}
+
+
+def own_tmp(root: Path, lane: str) -> Path:
+    """The plain lane's agent's own temporary directory, inside the root, short enough at most roots
+    (`TMP_MOST`): `<root>/local/t/` and the lane id's last 8 characters, 40 of its random bits."""
+    return events.local_dir(root) / "t" / lane[-8:]
 
 
 def tmux(environ: Mapping[str, str]) -> str | None:
@@ -474,7 +488,9 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
     """Start `steward lane supervise` for the lane, in tmux or in the background, and record its PID with
     its start time, whatever ps says (`_identified`). A relaunch first ends the last supervisor's group,
     which may run though it recorded its exit, or hold the agent it orphaned, and refuses while it cannot
-    (`end_supervisor`): never two writers in one tree. The caller holds the lane lock."""
+    (`end_supervisor`): never two writers in one tree. Its first records what its agent's temporary roots
+    are (`tmp_env`), which every run of it gets (`_run`), whoever relaunches it. The caller holds the lane
+    lock."""
     supervise = [
         sys.executable,
         str(CHECKOUT / "bin" / "steward"),
@@ -491,6 +507,14 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         raise Refused(f"lane {lane}'s agent cannot start: an argument in its argv holds a NUL")
     worktree = Path(record["worktree"])
     command = tmux(environ)
+    if record.get("tmp_env") is None:  # its first spawn, the start's, or a relaunch's of a record before #427
+        # What its agent gets, set or unset, which every run of it gets again (`_run`): its own directory,
+        # which the start made, else what `environ` names; and so what a retire deletes (DESIGN §2, #427)
+        pinned = {name: environ.get(name) for name in TMP_NAMES}
+        if own := record.get("tmp"):
+            pinned |= dict.fromkeys(("CLAUDE_CODE_TMPDIR", "TMPDIR"), own[0])
+        tmp = own or list(map(str, dispatch.agent_tmp(record, pinned)))
+        lanes.update_record(root, lane, tmp_env=pinned, tmp=tmp)
     try:
         # Opened here on both backends, so a log the supervisor could not open is a refusal while nothing
         # started (#234): a supervisor in tmux opens it again itself, where its failure would record nothing.
@@ -677,11 +701,15 @@ def _run(
     2026-10-19), that line already `fitted`: it may be tens of MB, and its scan must not hold the lane lock,
     which `lane reply` and `lane send` wait for. An agent that could not start has no code, only the
     error."""
+    env = agent_env(root, lane, environ)
+    if (pinned := lanes.owned(root, lane).get("tmp_env")) is not None:  # as its first spawn recorded (#427)
+        env = {name: value for name, value in env.items() if name not in TMP_NAMES}
+        env |= {name: pinned[name] for name in TMP_NAMES if pinned.get(name) is not None}
     try:
         child = subprocess.Popen(
             argv,
             cwd=worktree,
-            env=agent_env(root, lane, environ),
+            env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

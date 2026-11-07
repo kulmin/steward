@@ -347,6 +347,13 @@ takes descriptors.
   missing (§3), and warns about the old file beside the registry once every registered root has its own that
   reads as a host id, saying the owner may remove it; it names a root it cannot read, which keeps the old
   file.
+- **Agent leftovers** (`lane.tmp`): the coordinator's `doctor` warns about each lane this host retired, or
+  stopped once a removal of steward's took its tree (`removing`), whose agent's temporary directory is still
+  there (`lane retire`, #427), naming the one-line cleanup: `steward lane retire <lane>` again, which deletes
+  it. Such a stopped lane's missing tree is no `lane.worktree` failure: steward removed it, so no work is lost.
+  It also warns about each live plain lane whose agent has no temporary directory inside the root, naming
+  why by what its start recorded (`tmp_own`): the root too deep for one, a directory it could not make, or a
+  start before #427, which tried none; and what the agent uses instead, once a spawn recorded it.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
   when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and
@@ -548,7 +555,44 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   link a process the lane left swaps in during the removal is never followed either, but may go unnamed. A
   plain `lane retire`, which the launch record lets act even on a start refused before `lane.started`,
   removes what is left once that is cleared; a retire that cannot remove it all stops the lane
-  (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for dead. A
+  (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for dead.
+  Once the tree is gone, the same removal deletes the agent's temporary directory its launch record names
+  (`tmp`), and nothing else, as nothing of steward's lives outside the root (#427; 547 retired lanes' held
+  about 610,000 inodes of a shared /tmp). A plain lane's agent, Claude or Codex, gets its own at start, made
+  anew, `<root>/local/t/<the lane id's last 8 characters>/`, as `CLAUDE_CODE_TMPDIR` and `TMPDIR`, where that
+  path is at most 58 bytes (`plain.TMP_MOST`), 47 at a 30-byte root: so the longest socket path found under
+  a `TMPDIR` fits macOS's 104-byte AF_UNIX path with its NUL (Linux's is 108). Each socket maker found, with
+  the bytes it binds past the directory: Chromium's ProcessSingleton,
+  `/org.chromium.Chromium.XXXXXX/SingletonSocket`, 45, where a longer path aborts Playwright's and
+  Puppeteer's full Chromium (`Socket path too long`, build 1248: a 62-byte `TMPDIR` works, 63 aborts); Claude
+  Code 2.1.316's sandbox, `/claude-socks-<16 hex>.sock`, 35; Python's multiprocessing,
+  `/pymp-XXXXXXXX/listener-XXXXXXXX`, 32; tmux and ssh-agent bind elsewhere (`TMUX_TMPDIR`, `~/.ssh/agent/`).
+  Where it is longer, or cannot be made, the start goes on: the agent keeps what it takes from the environment
+  its first spawn gives it, Claude's own directory for the tree (below), Codex's none, which `doctor` warns of
+  (`lane.tmp`). Either way, a plain lane's first spawn records what its agent's temporary roots are
+  (`tmp_env`): `CLAUDE_CODE_TMPDIR`, `TMPDIR`, `TMP` and `TEMP`, each set or unset, as its own directory or the
+  spawning environment gives them, and the record's `tmp` from them; every run of the agent, the start's and
+  each relaunch's (`lane send` or `reply`, `watch lanes`, the supervisor's own resume), gets exactly those,
+  whatever the relauncher's environment, so the record says what the agent got. A relaunch of a record from
+  before #427, which has none, records them as its first spawn. Orca's `worker-start` (1.4.245) passes no
+  environment, and Claude Code 2.1.316 ignores both names in a project's settings, so an Orca lane's start
+  records Claude Code's own directory for the tree, outside the root, under each temp root the Orca app's
+  environment, which its agent has, may give; a retire or `doctor` derives a record's that names none, from
+  before #427, by its backend's rule, a plain lane's from its own environment (`dispatch.agent_tmp`):
+  `<root>/claude-<uid>/<slug>/`, its root `CLAUDE_CODE_TMPDIR` where the environment has it, else for an Orca
+  lane on macOS the per-user directory launchd gives every app as `TMPDIR`, by
+  `confstr(_CS_DARWIN_USER_TEMP_DIR)`, under `/var/folders`, which no `TMPDIR` changes, and otherwise
+  `os.tmpdir()`'s `TMPDIR`, `TMP`, `TEMP` or `/tmp` from the environment, but for an Orca lane under Claude
+  Code's sandbox (`SANDBOX_RUNTIME`), whose `TMPDIR` for every command is its own (`/tmp/claude`) and the app's
+  cannot be known, each of `TMP`, `TEMP` and `/tmp`, under each of which a retire deletes that slug alone;
+  each resolved; its slug the tree's real path, the agent's cwd, with each UTF-16 unit but an ASCII letter or
+  digit a `-`, cut past 200 units to its first 200, a `-` and the path's 32-bit Java-style hash in base 36.
+  Codex 0.166.0 keeps none of its own. The deletion
+  is the tree's, never through a link, and gives the owner's bits back on each directory in it first, so a
+  subtree at mode 000 goes too (a link swapped in between the look at one it cannot open and its chmod gets
+  the owner's bits added to what it leads to, never anything deleted). What it cannot delete keeps the lane
+  stopped as above, its refusal naming the cause, a link there or above it as a link, and the first entry
+  left; `doctor` names it (`lane.tmp`), and a retire again deletes it. A
   git directory steward counts as no worktree's is neither detached nor handed to Orca, but left to
   steward's deletion alone. A later retire does not check again what a removal of steward's left once it took
   the tree's git link, whatever is at the tree's path without that link or a git directory steward counts as

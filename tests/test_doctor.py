@@ -1,6 +1,7 @@
 import errno
 import json
 import os
+import re
 import resource
 import shutil
 import subprocess
@@ -11,7 +12,7 @@ import pytest
 from helpers import FIXTURES, GITHUB_TOKEN, ORCA_FAKES, STEP, WITHHELD, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import dispatch, doctor, environment, events, inbox, init, lanes, orca, watch
+from steward import dispatch, doctor, environment, events, inbox, init, lanes, orca, plain, watch
 from steward.dispatch import RESTORE
 from steward.project import register, registry_path
 
@@ -595,6 +596,54 @@ def test_doctor_shows_a_remote_name_git_read_withheld_or_inert_with_its_own_word
     else:
         assert line.endswith(f"a remote, but it stays local; {remedy(project)}. The remote: {shown}"), line
         assert not {"\x1b", "\u202e"} & set(result.stdout), result.stdout
+
+
+def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_lost_work(
+    project, tmp_path, monkeypatch
+):
+    # Doctor names, with the retire that removes it, the agent's temporary directory a retire left: Claude
+    # Code's own for a lane retired before #427, whose record names none, and that of a lane stopped once a
+    # retire removed its worktree (`removing`), where no work was lost (#427). Never a Codex lane's: it keeps
+    # none. A live lane with none of its own in the root is named by what its start recorded (`tmp_own`): a
+    # steward before #427 started it, or its own, within the bound (`plain.TMP_MOST`, here the test root's
+    # own path), could not be made; never one whose start has not launched its agent yet (`launched`).
+    top = Path(os.environ["CLAUDE_CODE_TMPDIR"], f"claude-{os.getuid()}")
+    tmp = project / "local" / "lanes" / "lane_01S.tmp"
+    claude = {
+        lane: top / re.sub("[^a-zA-Z0-9]", "-", os.path.realpath(tmp_path / "worktrees" / lane))
+        for lane in ("lane_01R", "lane_01L", "lane_01C", "lane_01S", "lane_01M", "lane_01U")
+    }
+    for lane, agent, more in (
+        ("lane_01R", "claude", {"retired": True}),
+        ("lane_01L", "claude", {}),
+        ("lane_01C", "codex", {"retired": True}),
+        ("lane_01S", "claude", {"tmp": [str(tmp)], "removing": "0" * 40}),
+        ("lane_01M", "claude", {"tmp": [str(claude["lane_01M"])], "tmp_own": False}),
+        ("lane_01U", "claude", {"launched": False}),
+    ):
+        tree = tmp_path / "worktrees" / lane
+        record = {"backend": "plain", "kind": "author", "agent": agent, "worktree": str(tree), **more}
+        lanes.write_record(project, lane, record)
+        claude[lane].mkdir(parents=True)
+    (tmp_path / "worktrees" / "lane_01M").mkdir(parents=True)
+    tmp.mkdir()
+    own = os.path.realpath(plain.own_tmp(project, "lane_01M"))
+    monkeypatch.setattr(plain, "TMP_MOST", len(os.fsencode(own)))
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    left = claude["lane_01R"]
+    warned = [check["detail"] for check in report["checks"] if check["name"] == "lane.tmp"]
+    then = "is still there: make it deletable, then run `steward lane retire {}`, which removes it"
+    assert warned == [
+        "lane_01L's agent has no temporary directory inside the root, as a steward before #427 started it: "
+        "it uses its default",
+        f"lane_01M's agent has no temporary directory inside the root, as {own} could not be made: it uses "
+        f"its default, {claude['lane_01M']}, which its retire deletes",
+        f"lane_01R is retired, but its agent's temporary directory {left} {then.format('lane_01R')}",
+        f"lane_01S is stopped, its worktree removed, but its agent's temporary directory {tmp} "
+        + then.format("lane_01S"),
+    ]
+    missing = [check["detail"] for check in report["checks"] if check["name"] == "lane.worktree"]
+    assert [detail.split("'")[0] for detail in missing] == ["lane_01L"], missing
 
 
 def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(project, tmp_path):

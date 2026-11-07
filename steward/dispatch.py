@@ -17,6 +17,7 @@ import resource
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import unicodedata
@@ -41,6 +42,9 @@ SCRUBBED_NAMES = ("CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
 # goes last in GIT_CONFIG_PARAMETERS, which outranks every config file, GIT_CONFIG_COUNT and an earlier
 # entry, and which reaches every git that git runs.
 NO_MAINTENANCE = "'maintenance.auto'='false'"
+# The names an agent's temporary root comes from, first to last: Claude Code's own, then Node's `os.tmpdir()`
+# (`agent_tmp`), which a plain lane's agent gets as its record pins them (`plain.spawn`, #427).
+TMP_NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")
 # githooks(5)'s events, each of which `hook.<event>.enabled=false` turns off whole (git 2.54 and later).
 HOOKS = (
     "applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg "
@@ -224,6 +228,7 @@ class DispatchBackend(abc.ABC):
     them)."""
 
     name: str
+    environ: Mapping[str, str]
 
     @abc.abstractmethod
     def prepare(self, lane: str, source: Path, target: Target) -> Path:
@@ -1067,7 +1072,7 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
     return []
 
 
-def delete(path: Path) -> None:
+def delete(path: Path, *, restore: bool = False) -> tuple[str, OSError] | None:
     """Delete what is at the real path `path`, a directory and all in it, as far as it can, or a file a lane
     left in its place, a FIFO too (#275), never a link it finds there, nor through one, on its way from /
     neither: `shutil.rmtree(path, ignore_errors=True)`, without its recursion (`directories`), however deep,
@@ -1075,8 +1080,10 @@ def delete(path: Path) -> None:
     in at `path` between its look and its unlink, which no call of Linux's refuses, it deletes, the link
     alone, never what it leads to. It opens no directory above `path` to read (`O_PATH`, from / down), save
     on macOS, which has no `O_PATH` and opens `path`'s parent to read, by a path no link may lead along
-    (`O_NOFOLLOW_ANY`, macOS 11 or later). Never raises; whatever is left, the caller names."""
-    parent = None
+    (`O_NOFOLLOW_ANY`, macOS 11 or later). With `restore`, each directory in it gets the owner's bits back
+    first (`directories`). Never raises; whatever is left, the caller names: it returns the first thing it
+    could not delete, by its path, and why, a link at `path` as ELOOP, else None."""
+    parent, failed = None, None
     try:
         if hasattr(os, "O_PATH"):
             flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -1086,23 +1093,38 @@ def delete(path: Path) -> None:
                 os.close(above)
         else:
             parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW_ANY)
-    except OSError:
+    except OSError as error:
         if parent is not None:
             os.close(parent)
-        return
+        return None if isinstance(error, FileNotFoundError) else (str(path.parent), error)
+
+    # The first error that leaves something there, never one of a name gone meanwhile, nor a directory's
+    # open that found none: the top's is the stat's below to judge, any other's the unlink's of its name
     try:
-        for _, fd, entries, *_ in directories(path.name, dir_fd=parent):  # each after all below it
+        for named, fd, entries, error, _ in directories(path.name, dir_fd=parent, restore=restore):
+            if failed is None and error and not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+                failed = str(path.parent / named()), error
             for entry in entries if fd is not None else ():  # never by name from where steward runs
-                with contextlib.suppress(OSError):
+                try:
                     (os.rmdir if entry.is_dir(follow_symlinks=False) else os.unlink)(entry.name, dir_fd=fd)
-        with contextlib.suppress(OSError):
-            mode = os.stat(path.name, dir_fd=parent, follow_symlinks=False).st_mode
-            if stat.S_ISDIR(mode):
-                os.rmdir(path.name, dir_fd=parent)
-            elif not stat.S_ISLNK(mode):
-                os.unlink(path.name, dir_fd=parent)
+                except FileNotFoundError:
+                    pass
+                except OSError as error:
+                    failed = failed or (str(path.parent / named() / entry.name), error)
+        mode = os.stat(path.name, dir_fd=parent, follow_symlinks=False).st_mode
+        if stat.S_ISDIR(mode):
+            os.rmdir(path.name, dir_fd=parent)
+        elif stat.S_ISLNK(mode):
+            failed = failed or (str(path), OSError(errno.ELOOP, os.strerror(errno.ELOOP)))
+        else:
+            os.unlink(path.name, dir_fd=parent)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        failed = failed or (str(path), error)
     finally:
         os.close(parent)
+    return failed
 
 
 def left(worktree: Path, gitdir: Path | None, *cause: str, remedy: str = "clear that") -> tuple[str, ...]:
@@ -1381,7 +1403,12 @@ class Unclimbed(OSError):
 
 
 def directories(
-    top: str, most: int | None = None, deepest: int | None = None, dir_fd: int | None = None
+    top: str,
+    most: int | None = None,
+    deepest: int | None = None,
+    dir_fd: int | None = None,
+    *,
+    restore: bool = False,
 ) -> Iterator[
     tuple[
         Callable[[], str], int | None, list[os.DirEntry[str]], OSError | None, tuple[str, int | None] | None
@@ -1407,7 +1434,10 @@ def directories(
     steward's limit, or that the one it came from changed while it was read (`Unclimbed`, naming it). Never
     raises. Past its bounds when given, more than `most` entries in all or a path longer than `deepest` below
     `top`, it reads no further: what is left comes with its descriptor and its entries as they were read, the
-    first of it (where the bound was crossed) its error `Bounded`, the rest of it unwalked."""
+    first of it (where the bound was crossed) its error `Bounded`, the rest of it unwalked. With `restore`,
+    each directory gets the owner's bits back before it is read: one it opens, through its descriptor; one
+    the owner cannot open, by its name in the one above, once a look that follows no link finds a directory
+    there (a link a lane swaps in between the two gets the owner's bits added to what it leads to)."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     read, bounded = 0, None
 
@@ -1419,11 +1449,21 @@ def directories(
         entries: list[os.DirEntry[str]] = []
         itself, error = None, None
         try:
-            fd = os.open(name, flags, dir_fd=dir_fd)
+            try:
+                fd = os.open(name, flags, dir_fd=dir_fd)
+            except PermissionError:
+                if not restore or not stat.S_ISDIR(
+                    mode := os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
+                ):
+                    raise
+                os.chmod(name, stat.S_IMODE(mode) | stat.S_IRWXU, dir_fd=dir_fd)
+                fd = os.open(name, flags, dir_fd=dir_fd)
         except OSError as failed:
             return None, [name, itself, entries, failed, iter(()), length]
         try:
             itself = (st := os.fstat(fd)).st_dev, st.st_ino
+            if restore and st.st_mode & stat.S_IRWXU != stat.S_IRWXU:
+                os.fchmod(fd, stat.S_IMODE(st.st_mode) | stat.S_IRWXU)
             with os.scandir(fd) as listing:
                 for entry in listing:
                     read += 1
@@ -1508,6 +1548,44 @@ def resolved(launch: dict) -> list[Path]:
     worktree = Path(launch["worktree"])
     tree = Path(launch.get("resolved") or Path(events.real(worktree.parents[1]), *worktree.parts[-2:]))
     return [tree, *([Path(launch["gitdir"])] if launch.get("gitdir") else [])]
+
+
+def agent_tmp(launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
+    """The lane's agent's temporary directories, which a retire deletes: those its launch record names
+    (`tmp`); else Claude Code's own for the tree, by 2.1.316's rule (DESIGN §2, `lane retire`), relative to
+    the tree, under each temp root its environment may name, none for Codex, which keeps none, each by its
+    backend's rule. A plain lane's agent has the environment its spawn gives it (`plain.spawn`), as
+    `environ` holds it, so its root is the one Claude Code takes. An Orca lane's has the Orca app's, as
+    `worker-start` passes none, which `environ` holds but for what Claude Code's sandbox changed
+    (`SANDBOX_RUNTIME`): on macOS, the per-user directory launchd gives every app as `TMPDIR`, by `confstr`,
+    which no `TMPDIR` changes; on Linux, under the sandbox, whose `TMPDIR` is its own, each root the agent's
+    may be."""
+    if launch.get("tmp") is not None:
+        return [Path(tmp) for tmp in launch["tmp"]]
+    if launch.get("agent") != "claude" or not launch.get("worktree"):
+        return []
+    names, own = [environ.get(name) for name in TMP_NAMES], launch.get("backend") == "plain"
+    if not (names[0] or own) and sys.platform == "darwin":
+        roots = [os.confstr(65537)]  # _CS_DARWIN_USER_TEMP_DIR, <unistd.h>
+    elif not (names[0] or own) and environ.get("SANDBOX_RUNTIME"):
+        roots = [*filter(None, names[2:]), "/tmp"]
+    else:
+        roots = [next(filter(None, names), "/tmp")]
+    tree = str(resolved(launch)[0])
+    units = memoryview(os.fsencode(tree).decode("utf-8", "replace").encode("utf-16-le")).cast("H")
+    slug = "".join(chr(unit) if chr(unit).isascii() and chr(unit).isalnum() else "-" for unit in units)
+    if len(slug) > 200:
+        code = 0
+        for unit in units:
+            code = (code * 31 + unit) % 2**32  # JavaScript's `(h << 5) - h + unit | 0`, as unsigned
+        code = abs(code - 2**32 if code >= 2**31 else code)
+        digits = ""
+        while code or not digits:
+            code, digit = divmod(code, 36)
+            digits = "0123456789abcdefghijklmnopqrstuvwxyz"[digit] + digits
+        slug = f"{slug[:200]}-{digits}"
+    tops = {os.path.realpath(os.path.join(tree, root, f"claude-{os.getuid()}")): None for root in roots}
+    return [Path(top, slug) for top in tops]
 
 
 def unpushed(record: dict, tips: Mapping[str, str] | None = None) -> list[str]:

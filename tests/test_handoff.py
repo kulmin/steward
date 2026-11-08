@@ -22,13 +22,14 @@ from pathlib import Path, PurePosixPath
 import pytest
 from helpers import ORCA_FAKES, Cut, cut, write_script
 from lanefixtures import COORDINATOR, WAIT, build, git, stop
-from test_lease import OTHER, commit, host
+from test_lease import OTHER, commit, host, read
 
 from steward import (
     blobs,
     cli,
     dispatch,
     events,
+    expect,
     handoff,
     inbox,
     lanecmd,
@@ -1221,7 +1222,8 @@ PARK_CUTS = {
     "untold": (lanes, "update_record", _field("parking")),  # nothing
     "parking": (lanecmd.BACKENDS["plain"], "send", _any),  # its record says `parking`; not told
     "told": (lanecmd, "_lane", _any),  # told (root's `lane.message`): its done waits
-    "stopped": (lanecmd, "_remove", _any),  # its agent stopped, its tree checked
+    "waited": (expect, "close_lane", _any),  # nothing: its done reported
+    "stopped": (lanecmd, "_remove", _any),  # its expectations closed, its agent stopped, its tree checked
     "removed": (lanes, "update_record", _field("parked")),  # its tree removed
     "tipped": (lanes, "update_record", _field("retired")),  # its record holds the tip checked (`parked`)
     "retired": (lanes, "append", _kind("lane.retired")),  # its record says retired
@@ -1247,6 +1249,9 @@ def test_a_park_cut_off_after_any_of_its_writes_is_finished_once_by_a_run_again(
     # The lane finishes only once a park waits for it, after it decided whom to tell: so a run again after the
     # tell finds it live
     monkeypatch.setattr(lanecmd, "_lane", lambda root, lane: go.touch() or look(root, lane))
+    # A message root sent the lane before the park, which is no park message
+    environ, own = dict(os.environ), lanes.actor(lane)
+    lanes.append(lab.root, lane, "lane.message", {"text": "carry on"}, environ, by="root")
     try:
         with monkeypatch.context() as patched:
             cut(patched, *PARK_CUTS[cut_at])
@@ -1256,7 +1261,6 @@ def test_a_park_cut_off_after_any_of_its_writes_is_finished_once_by_a_run_again(
             lab.wait_kind(lane, "lane.done")
         # What a lane writes in its own name steers nothing: a park message and a park of its own actor, and a
         # report another lane opens in its name, the latest
-        environ, own = dict(os.environ), lanes.actor(lane)
         lanes.append(lab.root, lane, "lane.message", {"text": handoff.PARK}, environ, by=own)
         lanes.append(lab.root, lane, "lane.parked", {"head": "ab" * 20, "report": None}, environ, by=own)
         opened = {"kind": "investigation", "title": "not its own", "lane": lane}
@@ -1271,10 +1275,11 @@ def test_a_park_cut_off_after_any_of_its_writes_is_finished_once_by_a_run_again(
             assert remedy in capsys.readouterr().err
         park(capsys)
         # Told once, retired and parked once, at its branch's tip, with its own report; vouched for by the
-        # release; its tree gone
+        # release; its tree gone, its expectation closed
         roots = [event for event in lab.events(lane) if event["actor"] == "root"]
         assert [event["data"] for event in roots if event["kind"] == "lane.message"] == [
-            {"text": handoff.PARK}
+            {"text": "carry on"},
+            {"text": handoff.PARK},
         ]
         assert [event["kind"] for event in roots].count("lane.retired") == 1
         (parked,) = [event["data"] for event in roots if event["kind"] == "lane.parked"]
@@ -1282,6 +1287,37 @@ def test_a_park_cut_off_after_any_of_its_writes_is_finished_once_by_a_run_again(
         assert parked == {"head": git("rev-parse", branch, cwd=lab.origin), "report": report}
         assert f"parked: {lane}:{lanes.record(lab.root, lane)['started']}" in commit(lab.origin)[1]
         assert not os.path.lexists(worktree)
+        query = "SELECT state FROM expectations WHERE lane = ?"
+        assert read(lab.root, lambda connection: [row[0] for row in connection.execute(query, (lane,))]) == [
+            "closed"
+        ]
+    finally:
+        stop(lab)
+
+
+def test_a_lane_that_settles_after_a_park_cut_off_before_its_tell_is_parked_untold_by_a_run_again(
+    lab, syncthing, monkeypatch, capsys
+):
+    go = lab.tmp / "go"
+    lab.set_behaviour(
+        f"until [ -e {go} ]; do sleep 0.05; done\n"
+        "git commit --quiet --allow-empty -m wip && git push --quiet origin HEAD\n"
+        "steward lane done --outcome succeeded --body finished\n"
+    )
+    lane = lab.started("--kind", "author")
+    monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
+    try:
+        with monkeypatch.context() as patched:
+            cut(patched, *PARK_CUTS["parking"])
+            with pytest.raises(Cut):
+                cli.main(["handoff", "--park"])
+        go.touch()  # it reports done on its own, untold
+        lab.wait_kind(lane, "lane.done")
+        park(capsys)
+        roots = [event for event in lab.events(lane) if event["actor"] == "root"]
+        assert "lane.message" not in [event["kind"] for event in roots]
+        (parked,) = [event["data"] for event in roots if event["kind"] == "lane.parked"]
+        assert parked["head"] == git("rev-parse", f"steward/{lane.lower()}", cwd=lab.origin)
     finally:
         stop(lab)
 

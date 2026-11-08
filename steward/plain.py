@@ -31,7 +31,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import BinaryIO
 
-from steward import blobs, cache, dispatch, events, lanes, process
+from steward import blobs, cache, dispatch, events, lanes, process, project
 from steward.config import Config
 from steward.dispatch import (
     CHECKOUT,
@@ -54,17 +54,18 @@ from steward.log import trimmed, withheld
 
 SESSION_RETRY = 5.0  # seconds a relaunch waits for its exiting supervisor's tmux session to close
 TMUX_WAIT = 30  # seconds a tmux call of steward's may take (`_run_tmux`)
-SOCKET_NAME = 16  # hex digits of the project root's hash in steward's tmux socket's name (`socket`)
+SOCKET_NAME = 16  # hex digits of the root's hash in the name of an earlier steward's tmux socket (`socket`)
+SOCKET_MOST = 104 - 1  # the most bytes of a socket's path: macOS's AF_UNIX path, with its NUL (Linux's, 108)
 # The most bytes of a plain lane's agent's own temporary directory (`own_tmp`), so the longest socket path
-# found under one fits macOS's AF_UNIX path, 104 bytes with its NUL (Linux's, 108). The socket makers, each
-# with the bytes it binds past the directory: Chromium's ProcessSingleton (Playwright's and Puppeteer's full
-# Chromium, which aborts on a longer path), `/org.chromium.Chromium.XXXXXX/SingletonSocket`, 45; Claude Code
-# 2.1.316's sandbox, `/claude-socks-<16 hex>.sock`, 35; Python's multiprocessing,
-# `/pymp-XXXXXXXX/listener-XXXXXXXX`, 32. tmux and ssh-agent bind elsewhere (`TMUX_TMPDIR`, `~/.ssh/agent/`).
-TMP_MOST = 104 - 1 - 45
+# found under one fits SOCKET_MOST. The socket makers, each with the bytes it binds past the directory:
+# Chromium's ProcessSingleton (Playwright's and Puppeteer's full Chromium, which aborts on a longer path),
+# `/org.chromium.Chromium.XXXXXX/SingletonSocket`, 45; Claude Code 2.1.316's sandbox,
+# `/claude-socks-<16 hex>.sock`, 35; Python's multiprocessing, `/pymp-XXXXXXXX/listener-XXXXXXXX`, 32. tmux
+# and ssh-agent bind elsewhere (`server`, `~/.ssh/agent/`).
+TMP_MOST = SOCKET_MOST - 45
 # And its remedy, in words, which acts only on steward's own server (`socket`): that server may be stopped or
-# busy, or a lane that can write /tmp, as a Codex lane's sandbox can, may plant a socket at its path that
-# accepts and never answers, or hold its lock while no socket is there (#231).
+# busy, or a lane outside a sandbox may plant a socket at its path that accepts and never answers, or hold its
+# lock while no socket is there (#231).
 TMUX_FIX = (
     ": nothing answered at {path}, the socket of steward's own tmux server for this project, never yours. "
     "If a tmux server listens there, it is that one, stopped or busy: resume it or wait for it, or end it, "
@@ -98,14 +99,13 @@ def launch_args(
     model: str | None,
     effort: str | None,
     git_dirs: list[Path],
-    sockets: Path,
 ) -> list[str]:
     """The agent's launch arguments: the narrowest permissions that still run headless (DESIGN §2). A Codex
     lane's are a permission profile of Codex's own (`default_permissions`), as its legacy `-s
     workspace-write`, with `--add-dir`, can deny nothing: it reads everything, writes what that sandbox
     wrote (its worktree, /tmp, its TMPDIR) and the roots steward grants, and reaches the network, but never
-    tmux's directory of `sockets` (`tmux_dir`), so it cannot connect to a tmux server there, steward's own or
-    the owner's, which would run its commands outside the sandbox (#449)."""
+    the directory of steward's own tmux server's socket (`server`), so it cannot connect to that server, which
+    would run its commands outside the sandbox (#449)."""
     if agent == "claude":
         argv = [
             executable,
@@ -129,7 +129,7 @@ def launch_args(
         return argv + list(config.claude_args)
     model = model or config.codex_model
     writable = [":slash_tmp", ":tmpdir", config.root / "state", cache.path(config.root).parent, *git_dirs]
-    paths = [*((directory, "write") for directory in writable), (sockets, "deny")]
+    paths = [*((directory, "write") for directory in writable), (server(config.root).parent, "deny")]
     entries = ['":root"={"."="read"}', '":workspace_roots"={"."="write"}']
     entries += [f'{_toml(path)}="{access}"' for path, access in paths]
     argv = [executable, "exec", "--json", "--ignore-user-config"]
@@ -148,21 +148,18 @@ def launch_args(
 
 
 def _toml(path: object) -> str:
-    """`path` as a TOML basic string, a quote, a backslash or a control character as its `\\u` escape: TOML
-    takes no surrogate escape, which `json.dumps` writes for a character past U+FFFF (#449). Refused for a
-    path that is not UTF-8 (surrogate escapes), which no TOML string names, so no lane starts with a
-    profile Codex refuses."""
+    """`path` as a TOML basic string (`project._string`), refused for one Codex cannot read as that exact
+    path, so no lane starts with a profile Codex refuses or a deny that misses: one that is not UTF-8
+    (surrogate escapes), which no TOML string names, or one holding a character Codex reads as a glob, which
+    it has no escape for (#449)."""
     text = str(path)
-    try:
-        text.encode()
-    except UnicodeEncodeError:
-        raise Refused(
-            f"a Codex lane's sandbox cannot grant or deny {text}: the path is not UTF-8, and Codex reads its "
-            "permission profile as TOML, which names only UTF-8 paths; rename it, or set TMUX_TMPDIR to one "
-            "that is, if it is tmux's"
-        ) from None
-    escaped = (char if char >= " " and char not in '"\\\x7f' else f"\\u{ord(char):04x}" for char in text)
-    return f'"{"".join(escaped)}"'
+    if any("\ud800" <= char <= "\udfff" for char in text):
+        why = "it is not UTF-8, and Codex reads its permission profile as TOML, which names only UTF-8 paths"
+    elif not set(text).isdisjoint("*?[]"):
+        why = "Codex reads *, ?, [ and ] in a permission profile's path as a glob, and has no escape for them"
+    else:
+        return project._string(text)
+    raise Refused(f"a Codex lane's sandbox cannot grant or deny {text}: {why}; rename it")
 
 
 def resumable(session: object) -> bool:
@@ -234,22 +231,39 @@ def tmux(environ: Mapping[str, str]) -> str | None:
     return shutil.which(environ.get("STEWARD_TMUX") or "tmux", path=environ.get("PATH"))
 
 
-def tmux_dir(environ: Mapping[str, str]) -> Path:
-    """tmux's directory of this user's sockets, as tmux names it from `environ`, by its real path, which
-    Codex's sandbox matches: steward's own server's (`socket`) and, by default, the owner's."""
-    return Path(os.path.realpath(environ.get("TMUX_TMPDIR") or "/tmp"), f"tmux-{os.getuid()}")
+def server(root: Path) -> Path:
+    """The socket of steward's own tmux server for the project at `root`, so no lane session runs on the
+    owner's server, nor a remedy of steward's acts on it: `local/tmux/steward` under the root's real path,
+    which no other project shares and no caller's TMUX_TMPDIR moves, so every tmux call of steward's reaches
+    the one server whose directory every Codex lane's profile denies (#449). `lane start` records it
+    (`server`), and `steward lane show <lane>` prints it, for `tmux -S <server> attach -t steward-<lane>`."""
+    return Path(os.path.realpath(root), "local", "tmux", "steward")
 
 
-def socket(record: dict) -> str:
-    """The name of steward's own tmux server for the lane of the launch `record`, so no lane session runs on
-    the owner's server, nor a remedy of steward's acts on it: `steward-` and the first SOCKET_NAME hex digits
-    of the SHA-256 of the real path of the root as the record's worktree names it, which no other project
-    shares and which keeps the socket's path within the 108 bytes tmux takes. So a lane stays on the server
-    it started on, an earlier steward's too, whatever text the root is given by later (#228). `steward lane
-    show <lane>` prints it (`server`), for `tmux -L <server> attach -t steward-<lane>`."""
+def unlistenable(path: Path) -> str | None:
+    """Why steward's tmux server cannot listen at `path` (`server`), which `spawn` refuses before tmux would
+    and `doctor` names: a path longer than a socket's may be (SOCKET_MOST). None when it can."""
+    size = len(os.fsencode(path))
+    if size <= SOCKET_MOST:
+        return None
+    most = SOCKET_MOST - size + len(os.fsencode(path.parents[2]))
+    return (
+        f"steward's tmux server for this project cannot listen at {path}: a socket's path takes at most "
+        f"{SOCKET_MOST} bytes, and that one is {size}; move the project to a root of at most {most} bytes"
+    )
+
+
+def socket(record: dict, environ: Mapping[str, str]) -> Path:
+    """The socket of steward's tmux server for the lane of the launch `record`: the one its start recorded
+    (`server`). A record from before #449 names none: its lane's server is `steward-` and the first
+    SOCKET_NAME hex digits of the SHA-256 of the root's real path, in tmux's directory as `environ`'s
+    TMUX_TMPDIR names it, where `_run_tmux` keeps reaching it (`-L`) until no such lane is live (#228)."""
+    if record.get("server"):
+        return Path(record["server"])
     root = Path(record["worktree"]).parents[2]
     digest = hashlib.sha256(os.fsencode(os.path.realpath(root))).hexdigest()
-    return "steward-" + digest[:SOCKET_NAME]
+    directory = Path(os.path.realpath(environ.get("TMUX_TMPDIR") or "/tmp"), f"tmux-{os.getuid()}")
+    return directory / ("steward-" + digest[:SOCKET_NAME])
 
 
 class Unanswered(Refused):
@@ -261,20 +275,16 @@ def _run_tmux(record: dict, environ: Mapping[str, str], *command: str) -> tuple[
     """Run the tmux `command` on steward's server for the lane (`socket`) as `dispatch.git` runs git: in a
     process group of its own that ends with the call (`process.group`), refused in one line once TMUX_WAIT
     seconds pass (`Unanswered`) or when it cannot run. Returns its exit code, stdout and stderr."""
-    argv = [tmux(environ) or "tmux", "-L", socket(record), *command]
-    # In the tmux directory the lane started with (`lanecmd.start`), whoever calls: its sandbox denies that
-    # one (`launch_args`), so a relaunch from a shell with another TMUX_TMPDIR never starts steward's server
-    # where the lane can reach it (#449). A record from before #449 names none.
-    sockets = Path(record.get("tmux_dir") or tmux_dir(environ))
-    env = {**environ, "TMUX_TMPDIR": str(sockets.parent)}
+    path = socket(record, environ)
+    argv = [tmux(environ) or "tmux", *(("-S", str(path)) if record.get("server") else ("-L", path.name))]
+    argv += command
     try:
         with process.group(
-            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(environ)
         ) as child:
             try:
                 out, err = child.communicate(timeout=TMUX_WAIT)
             except subprocess.TimeoutExpired:
-                path = sockets / argv[2]
                 again = TMUX_AGAIN.get(command[0], "; then try again")
                 said = f"tmux {command[0]} gave no answer in {TMUX_WAIT} s{TMUX_FIX.format(path=path)}{again}"
                 raise Unanswered(said) from None
@@ -545,6 +555,16 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         raise Refused(f"lane {lane}'s agent cannot start: an argument in its argv holds a NUL")
     worktree = Path(record["worktree"])
     command = tmux(environ)
+    if command and record.get("server"):  # where its server listens, which tmux -S does not make
+        path = Path(record["server"])
+        if why := unlistenable(path):
+            raise Refused(why)
+        try:
+            path.parent.mkdir(mode=0o700, exist_ok=True)  # a socket there is the owner's alone
+        except OSError as error:
+            raise Refusal(
+                "steward's tmux server's directory could not be made: ", *dispatch.parts(error)
+            ) from None
     if record.get("tmp_env") is None:  # its first spawn, the start's, or a relaunch's of a record before #427
         # What its agent gets, set or unset, which every run of it gets again (`_run`): its own directory,
         # which the start made, else what `environ` names; and so what a retire deletes (DESIGN §2, #427)

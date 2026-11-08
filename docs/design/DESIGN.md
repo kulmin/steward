@@ -194,8 +194,9 @@ it (`project.stored`), never as getcwd names it, which follows lookups, so the t
 which use paths as text, is one name however and whenever the root was typed. Every lookup of an entry by its
 name in a directory goes through one rule (`dispatch.listed`): a sibling that goes while the listing is walked
 is skipped, and what steward cannot tell is a refusal. Two texts steward hands on stay fixed where they
-would otherwise move: a lane's tmux server is named from the root as the lane's own launch record holds it, so
-a lane an earlier steward started stays on its server; and Orca's `path:` selector of a repo compares text,
+would otherwise move: a lane's tmux server is the one the lane's own launch record names, or for a lane from
+before #449 is named from the root as that record holds it, so a lane an earlier steward started stays on its
+server; and Orca's `path:` selector of a repo compares text,
 case and all (orca-ide 1.4.245), so each repo selector steward sends names the repo by the text Orca holds it
 by.
 Steward does not depend on the locale: it runs in Python's UTF-8 mode wherever the locale is not UTF-8. Python
@@ -567,7 +568,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `/org.chromium.Chromium.XXXXXX/SingletonSocket`, 45, where a longer path aborts Playwright's and
   Puppeteer's full Chromium (`Socket path too long`, build 1248: a 62-byte `TMPDIR` works, 63 aborts); Claude
   Code 2.1.316's sandbox, `/claude-socks-<16 hex>.sock`, 35; Python's multiprocessing,
-  `/pymp-XXXXXXXX/listener-XXXXXXXX`, 32; tmux and ssh-agent bind elsewhere (`TMUX_TMPDIR`, `~/.ssh/agent/`).
+  `/pymp-XXXXXXXX/listener-XXXXXXXX`, 32; tmux and ssh-agent bind elsewhere (`local/tmux/`, `~/.ssh/agent/`).
   Where it is longer, or cannot be made, the start goes on: the agent keeps what it takes from the environment
   its first spawn gives it, Claude's own directory for the tree (below), Codex's none, which `doctor` warns of
   (`lane.tmp`). Either way, a plain lane's first spawn records what its agent's temporary roots are
@@ -907,14 +908,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
   prompted; a gate's default list adds `Skill`, so it can run `/code-review`), and Codex a permission profile
   of its own (`-c default_permissions="steward"`, beta in codex-cli 0.166.0), which grants what its legacy
-  `-s workspace-write` sandbox did, with network access, and can also deny: tmux's directory of the owner's
-  sockets (`$TMUX_TMPDIR`, else `/tmp`, then `tmux-<uid>`, by its real path, `plain.tmux_dir`) is denied, so
-  the lane can neither list it nor connect to a tmux server there, steward's own or the owner's default one,
-  which would run its commands outside the sandbox (#449). The start records that directory, and every tmux
-  call of steward's for the lane runs there, whatever `TMUX_TMPDIR` a later relaunch (`lane reply`, `lane
-  send`, `watch lanes`) has, so steward's server stays where every launch denies it. The profile is TOML,
-  which names only UTF-8 paths, so a Codex lane's start whose git directory or tmux directory is not UTF-8
-  is refused, naming it. Its environment holds no `TMUX` or `TMUX_PANE`
+  `-s workspace-write` sandbox did, with network access, and can also deny: the directory of steward's own
+  tmux server's socket (`<root>/local/tmux`, below) is denied, so the lane can neither list it nor connect to
+  that server, which would run its commands outside the sandbox (#449). Every lane of the project reaches that
+  one server, whoever starts or relaunches it and whatever `TMUX_TMPDIR` they have, so every launch denies the
+  server its lane runs on. The profile is TOML, which names only UTF-8 paths, and Codex reads `*`, `?`, `[`
+  and `]` in a profile's path as a glob, with no escape (a write grant on one refuses Codex's start, and a
+  deny on one misses the path itself), so a Codex lane's start whose root or git directory holds either is
+  refused, naming the path. Its environment holds no `TMUX` or `TMUX_PANE`
   either (`dispatch.lane_env`), though a supervisor in tmux runs in a pane. What the network grant still
   reaches is a known limit (below). Neither inherits the user-global MCP servers: Claude launches with
   a generated per-role `--mcp-config <worktree>.mcp.json --strict-mcp-config` (next to
@@ -1173,16 +1174,21 @@ log (below), so its deliveries and acknowledgements are steward events on both b
 - **No child outlives steward.** Each child steward waits on that may block (a git on a repository, an Orca
   CLI call, a tmux call, an expectation's check) runs as the leader of a process group of its own
   (`process.group`). Every tmux call of steward's runs on steward's own tmux server for the project, never the
-  owner's, nor another project's: the socket `steward-<hash>` in tmux's directory (`tmux -L`), where `<hash>`
-  is the first 16 hex digits of the SHA-256 of the real path of the project root as the lane's launch record
-  names it, so the socket's path stays within the 108 bytes tmux takes, and a lane stays on the server it
-  started on whatever text a later steward is given the root by (#228). `steward lane show <lane>` prints that
-  server (`server`) from the launch record, an earlier steward's lane's too, and the owner attaches to the
-  lane's session with `tmux -L <server> attach -t steward-<lane>`. A tmux call (a lane's
+  owner's, nor another project's: the socket `local/tmux/steward` under the real path of the root
+  (`plain.server`, `tmux -S`), in a directory of mode 700 that `spawn` makes, which no caller's `TMUX_TMPDIR`
+  moves. A lane's start records it (`server`), so a lane stays on the server it started on whatever text a
+  later steward is given the root by (#228). A socket's path takes at most 103 bytes (macOS's, with its NUL),
+  so at a root of more than 84 bytes a plain lane on tmux is refused before tmux runs, naming the bound and how
+  long a root may be, and `doctor` fails `tmux.server`. A lane started before #449 has no `server` on record:
+  its server stays the socket `steward-<hash>` in tmux's directory as the caller's `TMUX_TMPDIR` names it
+  (`tmux -L`), where `<hash>` is the first 16 hex digits of the SHA-256 of the real path of the root as its
+  launch record names it; that form goes once no live lane started before #449 is left. `steward lane show
+  <lane>` prints the lane's socket (`server`), and the owner attaches to its session with
+  `tmux -S <server> attach -t steward-<lane>`. A tmux call (a lane's
   `new-session`, a stop's `kill-session`, the watcher's look for a session) refuses in one line once 30 s pass
   (`TMUX_WAIT`), naming that socket and a remedy that acts only on that server: a tmux server listening there
   is steward's own, stopped or busy, to resume, wait for or end; any other process listening there, or holding
-  its lock while nothing listens, a lane that can write `/tmp` may have planted, to stop before deleting the
+  its lock while nothing listens, a lane outside a sandbox may have planted, to stop before deleting the
   socket and the lock (#231). A timed-out call's outcome is unknown, since the server goes on with a command
   it was sent once it answers again: a `new-session` cut off, by its bound or however steward ends (a
   watcher's stop, Ctrl-C, SIGTERM, SIGKILL), may still start the supervisor, so its remedy never says to try
@@ -1295,10 +1301,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     network grant (`permissions.steward.network.enabled`, as `network_access=true` was) lets it connect to
     every Unix socket on a path it can reach, and several run commands as the owner, outside the sandbox: on
     Linux, the session bus (`systemd-run --user`) and the compositor's IPC (`niri msg action spawn`), both
-    reached from the sandbox on codex-cli 0.166.0 (2026-11-08; reached, nothing run); and a tmux server
-    whose socket lies outside the denied directory (above): one the owner runs under another
-    `TMUX_TMPDIR` or `-S` path, or one whose tmux directory first appears after the lane's agent started,
-    which bubblewrap does not mask then. The lane needs the bus and the ssh agent, for gh's token in the
+    reached from the sandbox on codex-cli 0.166.0 (2026-11-08; reached, nothing run); and every tmux server
+    but steward's own (above), the owner's default one included. Its directory stays open because Codex
+    masks a denied path that does not exist yet with a read-only file there, on the host's filesystem, for
+    the whole run (codex-cli 0.166.0, 2026-11-08): denying `/tmp/tmux-<uid>` before the owner's first tmux
+    since boot would keep the owner's tmux from starting while any Codex lane runs. The lane needs the bus and the ssh agent, for gh's token in the
     keyring and the signing of its commits, so they stay open; Codex's proxy mode
     (`features.network_proxy`) would refuse every Unix socket and break both. This puts a Codex lane on the
     same footing as a Claude lane, which runs as the owner. On macOS, Codex's Seatbelt profile with network
@@ -3406,7 +3413,7 @@ owner's ruling of 2026-10-19.
     (`~/.config/steward/projects.toml`, a machine's index of roots that holds no project data) with the
     `init.lock` beside it that guards it, and the files other tools read where they look for them
     (`~/.local/bin/steward`, the skill links, Claude's memory link, `~/Projects/.stignore`, a user service
-    unit, steward's tmux socket `steward-<hash>` in tmux's directory, §2). Where heavy slots and dev-stack
+    unit, the tmux socket `steward-<hash>` in tmux's directory of a lane started before #449, §2). Where heavy slots and dev-stack
     locks live is open (§2).
 
 Side findings for the owner (no action taken):

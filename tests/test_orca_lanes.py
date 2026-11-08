@@ -643,8 +643,8 @@ def test_a_lanes_session_on_the_coordinators_tmux_changes_nothing_in_orca(lab, m
     # Orca runs there (#124); only the pull of the coordinator's Run, which changes nothing else, still does.
     if not HAS_TMUX:
         pytest.skip("tmux is not on PATH")
+    lab.tmux_socket = Path(os.environ["TMUX_TMPDIR"], "coordinator")  # its server, which the lab's end stops
     tmux = ["tmux", "-S", str(lab.tmux_socket)]
-    lab.tmux_socket.parent.mkdir(mode=0o700)
     subprocess.run([*tmux, "new-session", "-d", "-s", "coordinator"], check=True)  # from its terminal
     worktree = dispatch.worktrees_dir(lab.root) / "lane_01X"
     worktree.mkdir(parents=True)

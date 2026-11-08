@@ -50,9 +50,7 @@ jobs:
       - run: ruff format --check
       # A third worker fills the time 2 leave idle while rows wait on their children: on one EPYC 7763 the suite
       # took 663 and 685 s at 3 workers against 724 and 723 s at 2 (#416). The CPU model says which runner ran.
-      - run: |
-          grep -m1 "model name" /proc/cpuinfo
-          pytest -n 3 --durations=40
+      - run: sh .github/ab.sh  # DIAGNOSTIC (#441), removed before merge
       # The rows marked folding skip on the runner's ext4, which folds no case: here they run with their basetemp
       # on a loop-mounted ext4 made with casefold, so one that breaks turns the job red.
       - name: pytest -m folding, on a casefold ext4

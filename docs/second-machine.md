@@ -25,6 +25,8 @@ for the owner instead:
 - Syncthing does not answer.
 - A folder around `~/Projects` (the home folder) may sync it. Its `.stignore` must ignore `/Projects`, as it
   does on this host.
+- A folder lies inside `~/Projects`, such as one made for a single project. Remove it in Syncthing's GUI; its
+  files stay on disk.
 - Another folder already has the ID `steward-projects`.
 
 ```sh
@@ -87,10 +89,24 @@ until `install` writes one, so pause the folder while the checkout is made:
    - writes steward's block of `~/Projects/.stignore`;
    - says `ok: … is Syncthing folder steward-projects`.
 
-   The doctor run that ends `install` still FAILs on the `lease` line: the Linux host holds the lease until
-   step 4, and `steward resume` takes it in step 5.
+   The doctor run that ends `install` FAILs on the `lease` line: the Linux host holds the lease until step 4,
+   and `steward resume` takes it in step 5. While the folder is paused, its `sync` line FAILs too (`is
+   paused, so it syncs nothing`) and its `memory` line WARNs. These are a report: `install` exits 0 once its
+   links are made, so `steward resume`, which runs `install` again on this machine, goes on past them.
 3. Resume the `Projects` folder in the Mac's GUI.
 4. If the project has a vault, copy its key file now (step 1).
+5. If the project has a vault, keep its password in the Mac's login Keychain, so that after a restart or a
+   logout the coordinator unlocks the vault with no prompt. A keyring entry is the machine's own and never
+   syncs, so the Linux host's does not carry over. Run this once, in a terminal of your own outside Orca
+   (Terminal.app), as `remember` refuses in Orca's or an agent's:
+
+   ```sh
+   cd ~/Projects/steward
+   steward secret remember
+   ```
+
+   It asks for the vault's password, checks it with `keepassxc-cli`, and keeps it under service `steward`.
+   Without it, run `steward secret unlock` at such a terminal after each restart instead.
 
 ## 4. Hand off on the Linux host
 
@@ -135,16 +151,13 @@ steward resume
    release of the lease is in the log;
 3. takes the lease, by a compare-and-swap push;
 4. clones or fetches every repo, initialises its submodules and runs its `setup`;
-5. links Claude's memory, and checks the vault's key file (it warns until `steward secret unlock` has run);
+5. links Claude's memory, and checks the vault's key file and its agent, which it starts from the Keychain
+   (it warns while neither `steward secret remember` nor `steward secret unlock` has run on this Mac);
 6. rebuilds the cache;
 7. starts this machine's coordinator run;
 8. prints `steward now`.
 
 A refusal names its fix, and `steward resume` again is safe.
-
-```sh
-steward secret unlock
-```
 
 ## 6. Start the parked lanes again
 
@@ -178,4 +191,6 @@ yet been run on a Mac:
 - Claude Code's memory path for a `/Users/<user>/Projects/steward` root, and recall through the link;
 - Orca on macOS: adding the root, and `steward init` registering it from an Orca terminal;
 - `keepassxc-cli` from `KeePassXC.app`, and `steward secret unlock` with the copied key file;
+- `steward secret remember` keeping the password in the login Keychain through `security`, and the agent
+  starting from it with no prompt after a restart;
 - a whole handoff, resume and redispatch between two real machines.

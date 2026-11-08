@@ -159,7 +159,9 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
    terminal at the root, when Orca answers, it registers the root as an Orca repo (`repo add`) unless Orca has
    it already (§2).
 6. Prints the remaining per-machine steps: `gh auth login`, vault unlock and key file, Orca install.
-7. Runs `steward doctor --project ~/Projects/steward`.
+7. Runs `steward doctor --project ~/Projects/steward`, as a report: `install` exits non-zero only when a link
+   is refused (step 1 or 2), never on doctor's verdict, which on a second machine FAILs on `lease` until
+   `steward resume`, whose step 1 runs `install`, takes the lease (§6.6, #454).
 
 Updating is `git pull` followed by `install`. The tool repo is moved by git, not by Syncthing.
 
@@ -2243,15 +2245,18 @@ changes another folder, so it makes none, and prints the owner's steps instead (
 - Syncthing cannot be asked;
 - a folder around `~/Projects` (the home folder) may sync it, by `synced`'s proof: both would then sync its
   files, so the owner adds `/Projects` to that folder's `.stignore`;
+- a folder lies inside `~/Projects`, as one the owner made for a single project: both would then sync its
+  files, and that one never reads `~/Projects/.stignore`, so the owner removes it in Syncthing's GUI. Init
+  names it even beside a `~/Projects` folder, as the deepest folder is the one that holds a root;
 - another folder has the ID already: a POST of an ID Syncthing has replaces that folder (Syncthing 2.1.7).
 
 The owner does the rest once per device: pairs the machines and shares the folder with the other one, which
 accepts it at `~/Projects` (`docs/second-machine.md`). Doctor's `sync` line FAILs, naming why, until the
 root syncs: `~/Projects/.stignore` lacks steward's block as `init` writes it now; a line of it, the owner's
 below the block too, provably excludes the root or its `project.toml`, `rules/`, `state/`, `memory/` or
-`vault/`, as Syncthing's first matching line decides (`syncthing.decides`); the Syncthing folder that
-holds the root (`handoff._folder`, which also refuses one paused or sending nothing) is not `~/Projects`, or
-there is none; that folder is shared with no other device; Syncthing cannot be asked; or the root is not under
+`vault/`, as Syncthing's first matching line decides (`syncthing.decides`), naming that line's number in the
+file as it is on disk; the Syncthing folder that holds the root (`handoff._folder`, which also refuses one
+paused or sending nothing) is not `~/Projects`, which for one inside it names its removal, or there is none; that folder is shared with no other device; Syncthing cannot be asked; or the root is not under
 `~/Projects`.
 
 ### 6.4 Memory and agent state

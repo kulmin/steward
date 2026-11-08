@@ -15,7 +15,7 @@ RUNBOOK = SKILLS.parent / "docs" / "second-machine.md"  # the owner's, for movin
 # One project's terms: a skill that names them differs across projects (DESIGN §1).
 PROJECT_TERMS = re.compile(r"freightclaims|touch[ -]it,?[ -]move[ -]it|zitadel|dokploy", re.IGNORECASE)
 ORCA = re.compile(r"\borca\b", re.IGNORECASE)  # orca-ide too
-FENCE = re.compile(r"^```.*?^```", re.MULTILINE | re.DOTALL)
+FENCE = re.compile(r"^ *```.*?^ *```", re.MULTILINE | re.DOTALL)  # a list item's, indented, too
 COMMAND = re.compile(r"(?<![\w-])steward((?: [a-z][a-z-]*)+)")
 
 

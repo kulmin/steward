@@ -52,13 +52,16 @@ def main() -> int:
             return 1
     if bin_dir not in os.environ.get("PATH", "").split(os.pathsep):
         print(f"note: {bin_dir} is not on PATH; add it to run steward by name")
-    print("skipped: Codex plugin marketplace (no Codex plugin until phase 5)")
-    print("skipped: ~/Projects/.stignore (written from phase 4b, when ~/Projects first syncs)", flush=True)
+    print("skipped: Codex plugin marketplace (no Codex plugin until phase 5)", flush=True)
     steward = os.path.join(CHECKOUT, "bin", "steward")
     project = os.path.join(home, "Projects", "steward")
     # A refused init (for example inside a Syncthing folder that has not synced yet) is reported, not fatal.
+    # Init also writes steward's block of ~/Projects/.stignore and makes ~/Projects a Syncthing folder.
     subprocess.run([steward, "init", project])
-    return subprocess.run([steward, "doctor", "--project", project]).returncode
+    # Doctor's lines are a report, not install's exit: a second machine's FAILs on `lease` until `steward
+    # resume`, whose step 1 runs install, takes the lease, and on `sync` while its folder is paused
+    subprocess.run([steward, "doctor", "--project", project])
+    return 0
 
 
 if __name__ == "__main__":

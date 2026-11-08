@@ -935,7 +935,8 @@ def test_a_lane_its_watchers_doctor_and_retire_keep_everything_under_the_project
         watcher = watching(name, lab.root)
         assert watcher.line().startswith(f"START {name} ")
         watcher.stop()
-    assert steward("doctor", cwd=lab.root).returncode == 0
+    failed = [line for line in steward("doctor", cwd=lab.root).stdout.splitlines() if line.startswith("FAIL")]
+    assert {line.split()[1] for line in failed} == {"sync"}  # as the lab is outside ~/Projects (test_doctor)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
 
     assert not (isolated_env / ".local").exists() and not (isolated_env / ".cache").exists()

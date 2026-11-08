@@ -350,14 +350,8 @@ def _sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     try:
         _, folder = handoff._folder(root, environ)
         top = Path(folder["path"]).expanduser()
-        if events.within(top, projects) and not events.same(top, projects):
-            found.append(
-                (
-                    f"the Syncthing folder that holds {root} is {folder['id']} at {top}, inside {projects}, "
-                    f"so steward's .stignore is not read there; remove that folder in Syncthing's GUI (its "
-                    f"files stay on disk), then {init}, which makes {projects} a folder of its own",
-                )
-            )
+        if inside := syncthing.nested(folder, projects, init):
+            found.append((inside,))
         elif not events.same(top, projects):
             found.append(
                 (

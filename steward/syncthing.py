@@ -400,6 +400,20 @@ def rest(
         raise Unreachable(f"Syncthing answered {called} with JSON nested deeper than steward reads") from None
 
 
+def nested(folder: dict, projects: Path, init: str) -> str | None:
+    """Where Syncthing folder `folder` (as its config has it) lies inside `projects` but is not it, why that
+    keeps steward's `.stignore` from it and the fix, the one wording init (`share`), doctor and resume give,
+    with `init`, the caller's `steward init` that then makes `projects` a folder of its own; else None."""
+    top = Path(folder["path"]).expanduser()
+    if not events.within(top, projects) or events.same(top, projects):
+        return None
+    return (
+        f"Syncthing folder {folder['id']} at {top} lies inside {projects}, so it never reads "
+        f"{projects / '.stignore'}; remove it in Syncthing's GUI (steward changes no folder of yours, and "
+        f"its files stay on disk), then {init}, which makes {projects} a folder of its own"
+    )
+
+
 def share(projects: Path, environ: Mapping[str, str]) -> tuple[str, ...]:
     """`projects` (~/Projects) as a Syncthing folder of its own (DESIGN §6.3), which init asks for once it has
     written steward's block of its `.stignore`, so nothing steward excludes is ever shared: a folder there
@@ -417,14 +431,9 @@ def share(projects: Path, environ: Mapping[str, str]) -> tuple[str, ...]:
     try:
         listed = rest(environ, "/rest/config/folders")
         folders = [(Path(each["path"]).expanduser(), each) for each in listed if each.get("path")]
-        for top, each in folders:
-            if events.within(top, projects) and not events.same(top, projects):
-                return (
-                    f"todo: Syncthing folder {each['id']} at {top} lies inside {projects}, so two folders "
-                    f"would sync its files, and that one never reads {projects / '.stignore'}; remove it in "
-                    "Syncthing's GUI (steward changes no folder of yours, and its files stay on disk), then "
-                    "run `steward init` again",
-                )
+        for _, each in folders:
+            if inside := nested(each, projects, "run `steward init` again"):
+                return (f"todo: {inside}",)
         if held := next((each for top, each in folders if events.same(top, projects)), None):
             return (f"ok: {projects} is Syncthing folder {held['id']}",)
         at = Path(events.real(projects))

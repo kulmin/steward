@@ -830,7 +830,7 @@ def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
     "state",
     [
         *("vault", "copy", "needed", "stolen", "unneeded", "release", "steal", "offline", "unlooked"),
-        *("paused", "own"),
+        *("paused", "own", "home"),
     ],
 )
 def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
@@ -860,6 +860,8 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
         (taker / "memory" / "deep").chmod(0)
     elif state == "own":  # the root a Syncthing folder of its own, which reads no ~/Projects/.stignore
         syncthing.folders[0]["path"] = str(taker)
+    elif state == "home":  # a folder around ~/Projects, which reads no ~/Projects/.stignore either
+        syncthing.folders[0]["path"] = str(lab.projects.parent)
     else:
         syncthing.folders[0]["paused"] = True
     try:
@@ -902,13 +904,17 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
         f"cannot tell what is there; make it readable by you{again}\n",
         "paused": f"steward resume: the Syncthing folder that holds {taker} is paused, so it syncs nothing; "
         f"resume it in Syncthing{again}\n",
-        "own": f"steward resume: the Syncthing folder that holds {taker} is not {lab.projects}, whose "
+        "own": f"steward resume: Syncthing folder projects at {taker} lies inside {lab.projects}, so it "
+        f"never reads {lab.projects / '.stignore'}; remove it in Syncthing's GUI (steward changes no folder "
+        f"of yours, and its files stay on disk), then run `steward init` at the root, which makes "
+        f"{lab.projects} a folder of its own{again}\n",
+        "home": f"steward resume: the Syncthing folder that holds {taker} is not {lab.projects}, whose "
         f".stignore steward writes, so what resume makes there would sync; share {lab.projects} as the "
-        f"folder instead{again}. The folder: {taker}\n",
+        f"folder instead{again}. The folder: {lab.projects.parent}\n",
     }[state]
     assert said.err == expected
     assert untaken(lab) or state == "release"
-    if state == "own":  # before anything is made
+    if state in ("own", "home"):  # before anything is made
         assert not (lab.projects / ".stignore").exists() and not (taker / "local" / "installed").exists()
 
 

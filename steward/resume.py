@@ -363,10 +363,14 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
     (`syncthing.planned`), so what resume makes after it, `local/` and each clone, its staging name too, is
     excluded from the synced folder before it is there: Syncthing reads `.stignore` again before each scan, on
     Linux and macOS alike. Refused first unless the Syncthing folder that holds the root is ~/Projects itself
-    (`handoff._folder`, DESIGN §6.1), as no other folder reads that `.stignore`, and as `planned` refuses.
+    (`handoff._folder`, DESIGN §6.1), as no other folder reads that `.stignore`, and as `planned` refuses; one
+    inside ~/Projects by the fix init and doctor name too (`syncthing.nested`).
     Each `[[repos]]` checkout is then cloned or fetched in step 4 (`_repo`)."""
     projects = syncthing.projects(environ)
-    shared = Path(handoff._folder(root, environ)[1]["path"]).expanduser()
+    folder = handoff._folder(root, environ)[1]
+    if inside := syncthing.nested(folder, projects, "run `steward init` at the root"):
+        raise Refused(inside)
+    shared = Path(folder["path"]).expanduser()
     if not events.same(shared, projects):
         elsewhere = (
             f"the Syncthing folder that holds {root} is not {projects}, whose .stignore steward writes, so "

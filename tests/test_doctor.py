@@ -764,9 +764,9 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
             f".stignore is not read there; {run}, which makes {projects} a folder of its own"
         ],
         "a folder inside ~/Projects": [
-            f"the Syncthing folder that holds {root} is inside at {root}, inside {projects}, so steward's "
-            f".stignore is not read there; remove that folder in Syncthing's GUI (its files stay on disk), "
-            f"then {run}, which makes {projects} a folder of its own"
+            f"Syncthing folder inside at {root} lies inside {projects}, so it never reads "
+            f"{projects / '.stignore'}; remove it in Syncthing's GUI (steward changes no folder of yours, "
+            f"and its files stay on disk), then {run}, which makes {projects} a folder of its own"
         ],
         "no other device": [
             f"Syncthing folder projects ({projects}) is shared with no other device, so it syncs nowhere; "

@@ -450,10 +450,10 @@ def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_fol
         "the home folder may sync it": f"todo: Syncthing folder home at {isolated_env} may sync {projects}, "
         f"so steward makes no folder there, as both would sync its files; add the line /Projects to "
         f"{isolated_env / '.stignore'} (steward changes no folder of yours), then run `steward init` again",
-        "one inside": f"todo: Syncthing folder inside at {projects / 'synced'} lies inside {projects}, so "
-        f"two folders would sync its files, and that one never reads {projects / '.stignore'}; remove it in "
-        "Syncthing's GUI (steward changes no folder of yours, and its files stay on disk), then run `steward "
-        "init` again",
+        "one inside": f"todo: Syncthing folder inside at {projects / 'synced'} lies inside {projects}, so it "
+        f"never reads {projects / '.stignore'}; remove it in Syncthing's GUI (steward changes no folder of "
+        f"yours, and its files stay on disk), then run `steward init` again, which makes {projects} a folder "
+        "of its own",
         "its ID taken": f"todo: Syncthing folder steward-projects is at {isolated_env}, and Syncthing would "
         f"replace it by a folder of that ID, so steward makes none; {steps}",
         "not answering": f"todo: {steps}; steward made none: Syncthing's config.xml is not found, so steward "

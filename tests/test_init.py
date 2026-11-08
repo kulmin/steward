@@ -506,10 +506,11 @@ def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_fol
 
 
 def test_init_refuses_a_root_its_own_stignore_block_excludes_naming_the_move(isolated_env):
-    # A client's folder named Target, which a whole-tree line excludes at any depth: steward never writes a
-    # block that keeps a project it registers on this machine, so doctor never names one of its lines (#454)
+    # A client's folder named Target, which a whole-tree line excludes at any depth, on a macOS peer whatever
+    # the case: steward never writes a block that keeps a project it registers on this machine, so doctor
+    # never names one of its lines (#454)
     projects = isolated_env / "Projects"
-    root, out = projects / "work" / "target" / "proj", projects / "work" / "target"
+    root, out = projects / "work" / "Target" / "proj", projects / "work" / "Target"
     with pytest.raises(dispatch.Refusal) as refused:
         init.init(root, dict(os.environ))
     assert log.recordable(*refused.value.args) == (

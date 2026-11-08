@@ -247,8 +247,9 @@ def planned(projects: Path, root: Path) -> tuple[list[Path], bytes, bytes]:
     `root` is not among them, as no block would exclude what steward makes there; where a project.toml does
     not load, naming its file and key, as its own commands would refuse it; where a project's `src`,
     `local` or listed `src/<repo>` is a link (`unlinked`), steward's own project too; and where the block
-    excludes a root, as one under a directory a whole-tree line names (a `target`), naming the move, so
-    steward never writes a block that keeps a project it registers on this machine."""
+    excludes a root, as one under a directory a whole-tree line names (a `target`, a `Target` too, as a
+    macOS peer reads every line ignoring case), naming the move, so steward never writes a block that keeps a
+    project it registers on this machine."""
     if not events.within(root, projects):
         raise Refused(
             f"{root} is not under {projects}, the Syncthing folder steward sets up (DESIGN §6.1), so it "
@@ -276,9 +277,11 @@ def planned(projects: Path, root: Path) -> tuple[list[Path], bytes, bytes]:
     lines = ignores(blocks, others).split("\n")  # the block alone, which has no include
     for found in roots:
         names = found.relative_to(projects).parts
-        if (decided := decides(lines, names)) is not None:  # the directory it names, on the way to the root
+        if (decided := decides(lines, names, fold=True)) is not None:  # the directory it names, on the way
             out = next(
-                projects.joinpath(*names[:n]) for n in range(1, len(names) + 1) if decides(lines, names[:n])
+                projects.joinpath(*names[:n])
+                for n in range(1, len(names) + 1)
+                if decides(lines, names[:n], fold=True)
             )
             excludes = Marked(
                 (
@@ -563,14 +566,15 @@ def _ignored(folder: Path, parts: tuple[str, ...]) -> bool:
 
 
 def decides(
-    lines: list[str], parts: tuple[str, ...], anywhere: bool = False, suffix: bool = False
+    lines: list[str], parts: tuple[str, ...], anywhere: bool = False, suffix: bool = False, fold: bool = False
 ) -> tuple[int, bool] | None:
     """The line of `lines`, a `.stignore`'s, that decides `parts`, a path relative to its folder, and all
     below it (with `anywhere`, each path that holds `parts` at any depth; with `suffix` too, each that holds
-    a name ending in its one name, a class no one name of it stands for), by its index, as Syncthing's first
-    matching pattern decides a path, and whether it provably ignores it: an exclusion that matches it or an
-    ancestor whatever the path (`_excludes`) does; an include that could reach it, or an `#include`, which
-    this reader does not follow, makes it unprovable, so it counts as synced. None where no line decides it:
+    a name ending in its one name, a class no one name of it stands for; with `fold`, each line as `(?i)`,
+    as a macOS peer reads it), by its index, as Syncthing's first matching pattern decides a path, and
+    whether it provably ignores it: an exclusion that matches it or an ancestor whatever the path
+    (`_excludes`) does; an include that could reach it, or an `#include`, which this reader does not follow,
+    makes it unprovable, so it counts as synced. None where no line decides it:
     synced. The same patterns `synced` reads, by the rule Syncthing applies, where `synced` asks for more: no
     include at all that could reach the path."""
     for at, line in enumerate(lines):
@@ -579,11 +583,11 @@ def decides(
             continue
         if line.startswith("#include"):
             return at, False
-        pattern, include, fold = _strip_prefixes(line)
+        pattern, include, case = _strip_prefixes(line)
         if include:
-            if anywhere or _may_reach(pattern, parts, fold):
+            if anywhere or _may_reach(pattern, parts, fold or case):
                 return at, False
-        elif _excludes(pattern, parts, fold, anywhere, suffix):
+        elif _excludes(pattern, parts, fold or case, anywhere, suffix):
             return at, True
     return None
 

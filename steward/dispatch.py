@@ -591,7 +591,8 @@ def own_common(source: Path) -> Path:
         return own
     common = common_dir(source)
     shared = Written(str(common / "config"))  # read from the `.git`, as `planted` names it
-    found = git("config", "--file", shared, "-z", "--get-regexp", COPIED, cwd=Path("/"))
+    copied = ("config", "--file", shared, "-z", "--get-regexp", COPIED)
+    found = git(*copied, cwd=Path("/"), errors="surrogateescape")  # copied byte for byte
     root = source.parent.parent
     resolved = settings(root, source, f"{COMPARED}|{INCLUDES}", "--local", "--includes")
     for key, value, file in resolved:
@@ -599,11 +600,13 @@ def own_common(source: Path) -> Path:
             continue
         # What it may include, matched here or not, by its path as git takes it: one that starts with ~ or
         # %(prefix)/ expanded by git, as `--type=path` expands it alike, any other as it is, relative to its
-        # file; one git cannot expand (`~nosuchuser/`) it follows from no tree, failing where it holds
+        # file, its bytes kept; one git cannot expand (`~nosuchuser/`) it follows from no tree, failing where
+        # it holds
         path = value or ""
         if path.startswith(("~", "%(prefix)/")):
-            expand = ("--type=path", "--default", Written(path), "--get", "include.path")
-            if not (path := git("config", "--file", os.devnull, *expand, cwd=Path("/"), ok=(0, 128))):
+            expand = ("config", "--file", os.devnull, "--type=path", "--default", Written(path))
+            path = git(*expand, "--get", "include.path", cwd=Path("/"), ok=(0, 128), errors="surrogateescape")
+            if not path:
                 continue
         target = file.parent / path
         # a setting there, or another include by a condition, which git follows only where it holds

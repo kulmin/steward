@@ -640,7 +640,8 @@ def _submodules(root: Path, checkout: Path, common: Path) -> None:
     for path in updated:  # each of theirs, by its own git, which reads its own config, the owner's settings
         sub = checkout / path
         if os.path.lexists(sub / ".gitmodules"):
-            own = dispatch.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=sub)
+            asked = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+            own = dispatch.git(*asked, cwd=sub, errors="surrogateescape")
             _submodules(root, sub, Path(own))
 
 

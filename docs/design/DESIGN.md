@@ -2243,23 +2243,31 @@ limit (the 2 GB cap already set on this host).
 **The folder (#454).** After it writes the block, `init` makes `~/Projects` a Syncthing folder of its own
 through the REST API (`syncthing.share`): ID `steward-projects`, labelled Projects, send and receive, with
 this device alone. A folder already at `~/Projects`, matched by identity, is left as it is. Steward never
-changes another folder, so it makes none, and prints the owner's steps instead (`todo:`), where:
-- Syncthing cannot be asked;
-- a folder around `~/Projects` (the home folder) may sync it, by `synced`'s proof: both would then sync its
-  files, so the owner adds `/Projects` to that folder's `.stignore`;
-- a folder lies inside `~/Projects`, as one the owner made for a single project: both would then sync its
-  files, and that one never reads `~/Projects/.stignore`, so the owner removes it in Syncthing's GUI. Init
-  names it even beside a `~/Projects` folder, as the deepest folder is the one that holds a root;
-- another folder has the ID already: a POST of an ID Syncthing has replaces that folder (Syncthing 2.1.7).
+changes another folder.
+
+Whether a root syncs correctly is one predicate (`syncthing.unsynced`), which `init`, `doctor` and `resume`
+all decide by, each reason with the one fix that clears it, in the same words:
+- no folder lies inside `~/Projects`, as one the owner made for a single project: it never reads
+  `~/Projects/.stignore`, so the owner removes it in Syncthing's GUI, even beside a `~/Projects` folder;
+- no folder around `~/Projects` (the home folder) may sync it, by `synced`'s proof: it would send what the
+  block excludes to its own peers, so the owner adds `/Projects` to that folder's `.stignore`, even beside a
+  `~/Projects` folder;
+- `~/Projects` is a folder, which `init` makes;
+- no line of `~/Projects/.stignore`, the owner's below the block too, provably excludes the root or its
+  `project.toml`, `rules/`, `state/`, `memory/` or `vault/`, as Syncthing's first matching line decides
+  (`syncthing.decides`), named by its number in the file as it is on disk. Such a line is always the
+  owner's: `planned` refuses a block that excludes a root it registers (one under a directory a whole-tree
+  line names, a `target`, say), naming the move, so steward never writes one, nor names its own line.
+
+`init` makes the folder only where the root would then sync correctly; else it prints the first reason
+(`todo:`). It prints the owner's steps instead where Syncthing cannot be asked, or another folder has the ID
+already, as a POST of an ID Syncthing has replaces that folder (Syncthing 2.1.7).
 
 The owner does the rest once per device: pairs the machines and shares the folder with the other one, which
 accepts it at `~/Projects` (`docs/second-machine.md`). Doctor's `sync` line FAILs, naming why, until the
-root syncs: `~/Projects/.stignore` lacks steward's block as `init` writes it now; a line of it, the owner's
-below the block too, provably excludes the root or its `project.toml`, `rules/`, `state/`, `memory/` or
-`vault/`, as Syncthing's first matching line decides (`syncthing.decides`), naming that line's number in the
-file as it is on disk; the Syncthing folder that holds the root (`handoff._folder`, which also refuses one
-paused or sending nothing) is not `~/Projects`, which for one inside it names its removal, or there is none; that folder is shared with no other device; Syncthing cannot be asked; or the root is not under
-`~/Projects`.
+root syncs: `~/Projects/.stignore` lacks steward's block as `init` writes it now; a reason of the predicate;
+the folder that holds the root (`handoff._folder`) is paused or sends nothing, or is shared with no other
+device; Syncthing cannot be asked; or the root is not under `~/Projects`.
 
 ### 6.4 Memory and agent state
 
@@ -2943,9 +2951,9 @@ tree, which `submodule update` writes outside the git directory. Each
 repository and submodule it makes is whole, with no filter, so the owner's git works in it as in any clone.
 Nothing resume makes sits in the synced folder before its exclusion is in effect: step 4's registration and
 `.stignore` block come first, before step 1, which writes `local/`, and the arbiter's clone in step 2. Before
-anything is written, resume refuses unless the Syncthing folder that holds the root (handoff's lookup) is
-`~/Projects` itself (§6.1), as no other folder reads that `.stignore`, refuses a root its bounded scan does
-not reach (one under a `src/`, say), which no block would exclude, and reads the whole `.stignore` it is
+anything is written, resume refuses unless the root syncs correctly through `~/Projects` (§6.1, §6.3's
+predicate, `syncthing.unsynced`), as no other folder reads that `.stignore`; it refuses where the folder
+that holds it (handoff's lookup) is paused or sends nothing, refuses a root its bounded scan does not reach (one under a `src/`, say), which no block would exclude, and reads the whole `.stignore` it is
 about to write as Syncthing's first matching line reads it, against one probe of each exclusion §6.3
 requires: each whole-tree name wherever it is, each suffix's class of names (`*.db-wal`), which only a
 line that excludes every name of it proves, never one that names one of them, each project's block and each

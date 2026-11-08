@@ -7,7 +7,8 @@ import re
 from collections.abc import Mapping
 from typing import NamedTuple
 
-HLC_PATTERN = re.compile(r"(\d{13})-(\d{4})")
+# ASCII digits alone: `\d` takes any script's, and such a text sorts above every clock (#452)
+HLC_PATTERN = re.compile(r"([0-9]{13})-([0-9]{4})")
 MAX_COUNTER = 9999
 MAX_WALL = 10**13 - 1  # the most milliseconds 13 digits hold: 2286-11-20
 # Milliseconds a clock in the logs may run past this host's wall clock, far past any skew between hosts: a

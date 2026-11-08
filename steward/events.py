@@ -25,7 +25,8 @@ from steward.project import registry_path
 VERSION = 1
 MAX_LINE = 4096  # bytes, newline included
 MAX_EPOCH = 2**63 - 1  # the highest lease epoch an event carries, as SQLite stores it
-LOG_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.jsonl")
+# ASCII digits alone, as in `clock.HLC_PATTERN`: another script's name sorts after every day's, as newest
+LOG_FILE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl")
 HOST_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 KIND = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*")
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"

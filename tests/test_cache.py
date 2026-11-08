@@ -24,6 +24,11 @@ def note(root, text, **env):
     return events.append(root, "note", actor="root", data={"text": text}, environ={**os.environ, **env})
 
 
+ARABIC_INDIC = str.maketrans(
+    "0123456789", "".join(map(chr, range(0x660, 0x66A)))
+)  # ASCII digits to Arabic-Indic ones, which `\d` takes too
+
+
 def foreign_line(id, hlc, kind="note", **fields):
     """A complete line as another host (or a newer steward) wrote it."""
     event = {"v": 1, "id": id, "ts": "2026-10-16T00:00:00.000Z", "hlc": hlc, "host": "other-0000"}
@@ -507,8 +512,14 @@ def test_a_bad_since_is_a_usage_error(project, since):
         + b'{"a":' * 40_000
         + b"0"
         + b"}" * 40_001,
+        # Read as a clock of now, it sorted above every other and froze the expectations watcher's cursor
+        foreign_line(
+            "01B",
+            "1792097240991-0000".translate(ARABIC_INDIC),
+            data={"text": "planted"},
+        )[:-1],
     ],
-    ids=["object", "int-past-64-bits", "lone-surrogate", "deep-nesting", "deep-data"],
+    ids=["object", "int-past-64-bits", "lone-surrogate", "deep-nesting", "deep-data", "non-ascii-clock"],
 )
 def test_a_synced_line_the_cache_cannot_hold_is_skipped_with_a_warning(project, bad):
     good = foreign_line("01A", "1792097240990-0000", data={"text": "theirs"})
@@ -551,12 +562,21 @@ def test_a_line_skipped_for_a_clock_far_ahead_is_read_once_this_hosts_clock_is_w
     project, monkeypatch
 ):
     # A host whose clock is behind skips the logs' newest lines (#452): once it is synced, as doctor's clock
-    # WARN tells the owner, they are read with no other step.
-    other_host_file(project).write_bytes(foreign_line("01A", "1792097240990-0000"))
+    # WARN tells the owner, they are read and projected with no other step.
+    pinned = {"subject": "pin:pin_01A", "data": {"id": "pin_01A", "text": "kept"}}
+    other_host_file(project).write_bytes(foreign_line("01A", "1792097240990-0000", "pin.added", **pinned))
+
+    def pins():
+        connection = cache.refresh(project)
+        try:
+            return [tuple(row) for row in connection.execute("SELECT id, text FROM pins")]
+        finally:
+            connection.close()
+
     monkeypatch.setenv("STEWARD_CLOCK", "2026-10-01T00:00:00Z")
-    assert "01A" not in ids(project)
+    assert pins() == []
     monkeypatch.setenv("STEWARD_CLOCK", "2026-10-16T00:00:00Z")
-    assert "01A" in ids(project)
+    assert pins() == [("pin_01A", "kept")]
 
 
 def test_a_refresh_that_rebuilds_midway_warns_of_each_invalid_line_once(project, capsys):

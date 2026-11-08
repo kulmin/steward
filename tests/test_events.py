@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, chained, old_host_id, on_host, steward
+from test_cache import ARABIC_INDIC
 
 from steward import (
     blobs,
@@ -76,6 +77,19 @@ def test_a_fifo_named_like_a_day_file_holds_no_lines_and_blocks_no_append(projec
         (events.log_dir(project) / host).mkdir(parents=True, exist_ok=True)
         os.mkfifo(events.log_dir(project) / host / "2099-01-01.jsonl")
     noted = steward("note", "after", "--project", str(project), timeout=30)
+    assert noted.returncode == 0, noted.stderr
+    assert [event["data"]["text"] for event in log_lines(project) if event["kind"] == "note"] == ["after"]
+
+
+def test_a_file_named_like_a_day_in_another_scripts_digits_is_no_day_file(project):
+    # Its name sorts after every day file's, so it was its host's newest, the one `latest` reads the clock
+    # from: a lane's file there hid that host's highest clock (#452). It holds no lines.
+    planted = events.log_dir(project) / "other-0000" / f"{'2026-10-16'.translate(ARABIC_INDIC)}.jsonl"
+    planted.parent.mkdir(parents=True)
+    line = {"v": 1, "id": "01P", "ts": "2026-10-16T00:00:00.000Z", "hlc": "1792097240990-0000"}
+    line |= {"host": "other-0000", "epoch": 0, "actor": "root", "kind": "note", "subject": ""}
+    planted.write_text(json.dumps({**line, "data": {"text": "planted"}}) + "\n")
+    noted = steward("note", "after", "--project", str(project))
     assert noted.returncode == 0, noted.stderr
     assert [event["data"]["text"] for event in log_lines(project) if event["kind"] == "note"] == ["after"]
 

@@ -702,6 +702,7 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
         "an owner's line without the block",
         "no folder",
         "the home folder",
+        "the home folder beside ~/Projects",
         "a folder inside ~/Projects",
         "no other device",
         "not answering",
@@ -734,6 +735,8 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         case == "the home folder"
     ):  # one around ~/Projects holds the root, which reads no ~/Projects/.stignore
         shared.folders[0]["path"] = str(isolated_env)
+    elif case == "the home folder beside ~/Projects":  # it syncs ~/Projects too, past steward's block (#454)
+        shared.folders.append({**shared.folders[0], "id": "home", "path": str(isolated_env)})
     elif case == "a folder inside ~/Projects":  # the deepest holds the root, beside ~/Projects
         shared.folders.append({**shared.folders[0], "id": "inside", "path": str(root)})
     elif case == "no other device":
@@ -758,11 +761,18 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
             f"{projects / '.stignore'} line {last} excludes {project / 'memory'} from the sync, so it stays "
             "on this machine; remove that line. The line: /my project/memory",
         ],
-        "no folder": [f"no Syncthing folder holds {root}; share it between the machines"],
-        "the home folder": [
-            f"the Syncthing folder that holds {root} is {isolated_env}, not {projects}, so steward's "
-            f".stignore is not read there; {run}, which makes {projects} a folder of its own"
+        "no folder": [
+            f"{projects} is no Syncthing folder, so none reads its .stignore; {run}, which makes it one"
         ],
+        **{
+            case: [
+                f"Syncthing folder {name} at {isolated_env} may sync {projects}, and reads no "
+                f"{projects / '.stignore'}, so it would send what steward's block excludes; add the "
+                f"line /Projects to {isolated_env / '.stignore'} (steward changes no folder of yours), then "
+                f"{run}, which makes {projects} a folder of its own"
+            ]
+            for case, name in [("the home folder", "projects"), ("the home folder beside ~/Projects", "home")]
+        },
         "a folder inside ~/Projects": [
             f"Syncthing folder inside at {root} lies inside {projects}, so it never reads "
             f"{projects / '.stignore'}; remove it in Syncthing's GUI (steward changes no folder of yours, "
@@ -776,7 +786,6 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         "outside ~/Projects": [
             f"{root} is not under {projects}, the Syncthing folder steward sets up (DESIGN §6.1), so it "
             "syncs to no other machine; move the project there",
-            f"no Syncthing folder holds {root}; share it between the machines",
         ],
     }.get(case)
     if nowhere is None:

@@ -13,7 +13,7 @@ import pytest
 from helpers import ME, ORCA_FAKES, fed_after, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import dispatch, doctor, events, init, plain, project, syncthing
+from steward import dispatch, doctor, events, init, log, plain, project, syncthing
 from steward.project import registered
 
 
@@ -426,6 +426,7 @@ def test_init_writes_a_skeleton_in_a_path_its_syncthing_folder_ignores(tmp_path)
         "none there",
         "one there",
         "the home folder may sync it",
+        "the home folder may sync it beside one there",
         "one inside",
         "one inside beside one there",
         "its ID taken",
@@ -448,8 +449,9 @@ def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_fol
         "share it with the other machine once the two are paired",
         "one there": f"ok: {projects} is Syncthing folder projects",
         "the home folder may sync it": f"todo: Syncthing folder home at {isolated_env} may sync {projects}, "
-        f"so steward makes no folder there, as both would sync its files; add the line /Projects to "
-        f"{isolated_env / '.stignore'} (steward changes no folder of yours), then run `steward init` again",
+        f"and reads no {projects / '.stignore'}, so it would send what steward's block excludes; add the "
+        f"line /Projects to {isolated_env / '.stignore'} (steward changes no folder of yours), then run "
+        f"`steward init` again, which makes {projects} a folder of its own",
         "one inside": f"todo: Syncthing folder inside at {projects / 'synced'} lies inside {projects}, so it "
         f"never reads {projects / '.stignore'}; remove it in Syncthing's GUI (steward changes no folder of "
         f"yours, and its files stay on disk), then run `steward init` again, which makes {projects} a folder "
@@ -459,12 +461,15 @@ def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_fol
         "not answering": f"todo: {steps}; steward made none: Syncthing's config.xml is not found, so steward "
         "cannot ask Syncthing",
     }[case.replace(" beside one there", "")]
-    if case not in ("one there", "one inside beside one there"):
+    beside = case.endswith(" beside one there")
+    if case != "one there" and not beside:
         shared.folders[:] = [home]
     if case.startswith("one inside"):  # an owner's folder of one project, which ~/Projects holds too
         shared.folders.append({**home, "id": "inside", "path": str(projects / "synced")})
-    if case == "the home folder may sync it":
+    if case.startswith("the home folder may sync it"):
         (isolated_env / ".stignore").write_text("/.cache\n")
+        if beside:  # both sync ~/Projects' files, the home folder past steward's block (#454)
+            shared.folders.append(home)
     elif case == "its ID taken":
         shared.folders[:] = [{**home, "id": "steward-projects"}]
     elif case == "not answering":
@@ -498,6 +503,20 @@ def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_fol
     assert f"ok: steward's block of {projects / '.stignore'} is as steward writes it" in out
     assert (projects / ".stignore").read_bytes() == written
     assert [(method, path) for method, path, _ in shared.requests if method != "GET"] == changes
+
+
+def test_init_refuses_a_root_its_own_stignore_block_excludes_naming_the_move(isolated_env):
+    # A client's folder named Target, which a whole-tree line excludes at any depth: steward never writes a
+    # block that keeps a project it registers on this machine, so doctor never names one of its lines (#454)
+    projects = isolated_env / "Projects"
+    root, out = projects / "work" / "target" / "proj", projects / "work" / "target"
+    with pytest.raises(dispatch.Refusal) as refused:
+        init.init(root, dict(os.environ))
+    assert log.recordable(*refused.value.args) == (
+        f"steward's block of {projects / '.stignore'} excludes {out}, so the project {root} there would sync "
+        f"to no other machine; move the project out of {out}. The line: (?d)**/target"
+    )
+    assert not (projects / ".stignore").exists()
 
 
 @pytest.mark.parametrize(

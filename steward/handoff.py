@@ -29,7 +29,7 @@ import stat
 import sys
 import time
 import zoneinfo
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
 from steward import (
@@ -68,8 +68,6 @@ PARK = (
 )
 SENDS = ("sendreceive", "sendonly")  # the folder types whose local changes Syncthing sends
 OWN = ("run.ended", "handoff")  # the events handoff writes, once for the work before them (`_done`)
-SHAPE = (KeyError, TypeError, AttributeError, ValueError)  # what an answer in another shape raises
-UNREAD = "Syncthing answers in a shape steward does not read"
 
 
 class Left(Refusal):
@@ -214,36 +212,17 @@ def _readable(root: Path) -> None:
         try:
             os.close(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
         except OSError as error:
-            _unlooked(error)
-
-
-def _is(kind: Callable[[int], bool], path: Path, *, follow: bool = True) -> bool:
-    """Whether `path`, past a link only when it may `follow` one, is there and of `kind` (`stat.S_ISDIR`,
-    `stat.S_ISREG`). One steward cannot look at refuses (`_unlooked`), never read as absent."""
-    try:
-        return kind(os.stat(path, follow_symlinks=follow).st_mode)
-    except OSError as error:
-        _unlooked(error)
-        return False
+            dispatch.unlooked(error)
 
 
 def _listed(directory: Path) -> list[str]:
-    """The names in `directory`, none when it is not there; one steward cannot list refuses (`_unlooked`)."""
+    """The names in `directory`, none when it is not there; one steward cannot list refuses
+    (`dispatch.unlooked`)."""
     try:
         return os.listdir(directory)
     except OSError as error:
-        _unlooked(error)
+        dispatch.unlooked(error)
         return []
-
-
-def _unlooked(error: OSError) -> None:
-    """Refuses a look that failed (`error`), naming its path and cause, unless nothing is there: every probe
-    of handoff's (`_is`, `_listed`, the walk of `_carried`) decides from a definite answer (DESIGN §6.6)."""
-    if not isinstance(error, FileNotFoundError):
-        raise Refused(
-            f"steward cannot look at {error.filename} ({error.strerror}), so it cannot tell what is there; "
-            "make it readable by you"
-        )
 
 
 def _lanes(root: Path, parking: set[str]) -> None:
@@ -376,7 +355,7 @@ def _code(root: Path, project: config.Config) -> None:
         dispatch.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
         checkouts.append(_tool())
     for path, slug in checkouts:
-        if not _is(stat.S_ISDIR, path):  # not cloned here: nothing here to lose
+        if not dispatch.probe(stat.S_ISDIR, path):  # not cloned here: nothing here to lose
             continue
         dispatch.common_dir(path)  # first: a checkout with no repository refuses, named
         git = functools.partial(dispatch.source_git, path, registrations=True)
@@ -433,7 +412,7 @@ def _tool() -> tuple[Path, str]:
     `<project>/src/<name>`, that project's `[[repos]]` entry `<name>` (DESIGN §6.6 step 2). Refused anywhere
     else, as then only the checkout's own config names its origin, and a lane may write that (#122, #128)."""
     tool, top = dispatch.CHECKOUT, dispatch.CHECKOUT.parent.parent
-    found = tool.parent.name == "src" and _is(stat.S_ISREG, top / "project.toml")
+    found = tool.parent.name == "src" and dispatch.probe(stat.S_ISREG, top / "project.toml")
     listed = config.load(top).repos if found else ()
     if slug := next((repo.slug for repo in listed if repo.name == tool.name), None):
         return tool, slug
@@ -479,7 +458,7 @@ def _resources(root: Path, environ: dict[str, str], parking: set[str]) -> None:
         if (
             launch.get("parked")
             and launch.get("worktree")
-            and _is(bool, Path(launch["worktree"]), follow=False)
+            and dispatch.probe(bool, Path(launch["worktree"]), follow=False)
         ):
             raise Refused(
                 f"lane {lane} is parked, but its worktree {launch['worktree']} is there again, which steward "
@@ -517,9 +496,9 @@ def _syncing(
     or ID, or every connected one. Refused, before anything of the project changes, unless Syncthing can carry
     what handoff writes: a folder that sends this host's changes and is not paused (`_folder`), that Syncthing
     says syncs each file the next machine needs (`_carried`), shared with a connected device that shares it
-    back; and unless steward's block of `.stignore` leaves out what it means to (`unlinked`)."""
+    back; and unless steward's block of `.stignore` leaves out what it means to (`syncthing.unlinked`)."""
     holds = f"the Syncthing folder that holds {root}"
-    unlinked(root, {repo.name for repo in project.repos})
+    syncthing.unlinked(root, {repo.name for repo in project.repos})
     scan, folder = _folder(root, environ)
     folder_id = scan["folder"]
     try:
@@ -541,22 +520,9 @@ def _syncing(
                 back = f"{name} does not share it back, so it would not receive the log; share it on {name}"
                 refused = Marked((f"{holds}: {back}, then hand off",))
                 raise Refusal(*refused.marked("Its state", Written(str(shown["remoteState"]))))
-    except SHAPE:
-        raise syncthing.Unreachable(UNREAD) from None
+    except syncthing.SHAPE:
+        raise syncthing.Unreachable(syncthing.UNREAD) from None
     return scan, devices
-
-
-def unlinked(project: Path, repos: set[str]) -> None:
-    """Refused where the project's `src`, its `local` or a `src/<repo>` of `repos` is a link, by lstat:
-    steward's block of `.stignore` excludes each by its path (DESIGN §6.3), and Syncthing follows no link, so
-    what the link leads to syncs by its own path, where it is in the folder, which no line excludes."""
-    for path in (project / "src", project / "local", *(project / "src" / name for name in sorted(repos))):
-        if _is(stat.S_ISLNK, path, follow=False):
-            raise Refused(
-                f"{path} is a link, and steward's block of .stignore excludes it by that path alone, so what "
-                "it leads to would sync by its own; replace the link with a directory, what it leads to "
-                "moved there"
-            )
 
 
 def _folder(root: Path, environ: dict[str, str]) -> tuple[dict[str, str], dict]:
@@ -570,7 +536,7 @@ def _folder(root: Path, environ: dict[str, str]) -> tuple[dict[str, str], dict]:
         holding = []
         for each in syncthing.rest(environ, "/rest/config/folders"):
             top = Path(each["path"]).expanduser() if each.get("path") else None
-            if top is None or not _is(stat.S_ISDIR, top):  # one steward cannot look at refuses
+            if top is None or not dispatch.probe(stat.S_ISDIR, top):  # one steward cannot look at refuses
                 continue
             if (up := next((up for up in (at, *at.parents) if events.same(up, top)), None)) is not None:
                 holding.append((len(up.parts), up, each))
@@ -584,14 +550,14 @@ def _folder(root: Path, environ: dict[str, str]) -> tuple[dict[str, str], dict]:
             raise Refused(f"{holds} is paused, so it syncs nothing; resume it in Syncthing")
         sub = at.relative_to(up)
         return {"folder": str(folder["id"]), **({"sub": sub.as_posix()} if sub != Path() else {})}, folder
-    except SHAPE:
-        raise syncthing.Unreachable(UNREAD) from None
+    except syncthing.SHAPE:
+        raise syncthing.Unreachable(syncthing.UNREAD) from None
 
 
 def _peers(environ: dict[str, str], folder: dict) -> dict[str, tuple[str, bool]]:
     """Each device but this one that shares `folder` (`_folder`'s), by its ID: its name, or its ID where it
-    has none, and whether Syncthing is connected to it now. Raises one of SHAPE on an answer in another shape,
-    which each caller refuses as Unreachable."""
+    has none, and whether Syncthing is connected to it now. Raises one of `syncthing.SHAPE` on an answer in
+    another shape, which each caller refuses as Unreachable."""
     me = syncthing.rest(environ, "/rest/system/status")["myID"]
     names = {
         device["deviceID"]: str(device.get("name") or device["deviceID"])
@@ -629,8 +595,8 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
                         "pattern matches it or a scan has not caught up; keep it out of the folder's "
                         ".stignore"
                     )
-    except SHAPE:
-        raise syncthing.Unreachable(UNREAD) from None
+    except syncthing.SHAPE:
+        raise syncthing.Unreachable(syncthing.UNREAD) from None
 
 
 def _carried(root: Path, project: config.Config) -> dict[Path, list[Path]]:
@@ -638,17 +604,18 @@ def _carried(root: Path, project: config.Config) -> dict[Path, list[Path]]:
     regular file `syncthing.needed` names, so a file steward starts to sync is needed with no change here."""
     repos, areas = {repo.name for repo in project.repos}, {}
     for path, relative in walk(root, repos):
-        if syncthing.needed(relative, repos) and _is(stat.S_ISREG, path, follow=False):
+        if syncthing.needed(relative, repos) and dispatch.probe(stat.S_ISREG, path, follow=False):
             areas.setdefault(root / relative.parts[0] if len(relative.parts) > 1 else root, []).append(path)
     return areas
 
 
 def walk(root: Path, repos: set[str]) -> Iterator[tuple[Path, PurePosixPath]]:
     """Each file of the root that its sync may carry, by its path and its path relative to the root, in one
-    walk: it enters no directory `syncthing.needed` leaves out, refuses one it cannot list (`_unlooked`) and
-    passes by a name that starts with a dot. Its callers pick what they read of it by `syncthing`'s rules
-    (handoff's `_carried`, resume's conflict copies), then look at each they picked (`_is`)."""
-    for top, directories, files in dispatch.walk(root, onerror=_unlooked):
+    walk: it enters no directory `syncthing.needed` leaves out, refuses one it cannot list
+    (`dispatch.unlooked`) and passes by a name that starts with a dot. Its callers pick what they read of it
+    by `syncthing`'s rules (handoff's `_carried`, resume's conflict copies), then look at each they picked
+    (`dispatch.probe`)."""
+    for top, directories, files in dispatch.walk(root, onerror=dispatch.unlooked):
         at = Path(top)
         relative = PurePosixPath(*at.relative_to(root).parts)
         directories[:] = sorted(name for name in directories if syncthing.needed(relative / name, repos))

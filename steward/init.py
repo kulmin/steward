@@ -83,6 +83,7 @@ def _init(root: Path, environ: dict[str, str]) -> int:
     except FileExistsError:
         pass
     project = config.load(root)
+    _synced(root, environ)  # before `_repository`, whose `.git.partial` the block excludes
     _repository(root)
     if register(root, environ):
         print(log.inert(f"registered: {root}"))
@@ -112,6 +113,28 @@ def _init(root: Path, environ: dict[str, str]) -> int:
             }.get(outcome, f"ok: {path} is in Orca")
             print(log.inert(said))
     return 0
+
+
+def _synced(root: Path, environ: Mapping[str, str]) -> None:
+    """Steward's part of the root's sync (DESIGN §6.3), for a root under ~/Projects: every other project there
+    registered, and steward's block of `~/Projects/.stignore` written anew where it differs
+    (`syncthing.planned`), before any share, then ~/Projects made a Syncthing folder of its own where it is
+    none and the root then syncs correctly (`syncthing.share`), against the file as written. A root elsewhere
+    is synced by nothing of steward's, as doctor's `sync` line says."""
+    projects = syncthing.projects(environ)
+    if not events.within(root, projects):
+        return
+    roots, kept, text = syncthing.planned(projects, root)
+    for found in roots:
+        if not events.same(found, root) and register(found, environ):
+            print(log.inert(f"registered: {found}"))
+    path = projects / ".stignore"
+    if kept == text:
+        print(log.inert(f"ok: steward's block of {path} is as steward writes it"))
+    else:
+        events.replace(path, text, top=projects)
+        print(log.inert(f"written: steward's block of {path}"))
+    print(log.inert(log.recordable(*syncthing.share(projects, root, (roots, text, text), environ))))
 
 
 def clones(project: config.Config) -> list[Path]:

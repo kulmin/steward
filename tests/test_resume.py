@@ -688,39 +688,6 @@ class Execed(Exception):
     """`os.execv`'s stand-in: the argv a resume ran itself again with, in place of this test's process."""
 
 
-@pytest.mark.parametrize("trusted", [False, True], ids=["git on its branch trusts no mode", "only it does"])
-def test_a_resume_fast_forwards_the_tool_over_a_changed_mode_as_its_own_git_does_on_its_branch(
-    lab, taker, capsys, monkeypatch, trusted
-):
-    # The tool's checkout is on main, whose repository's config sets core.filemode for main alone
-    # (`includeIf "onbranch:main"`) and the opposite directly, and its `install` lost its mode: the
-    # fast-forward to origin's change of that file runs where the owner's own git on that branch sees no
-    # change of theirs in its way, and refuses where it does, never overwriting it (#429)
-    (lab.tmp / "main.inc").write_text(f"[core]\n\tfilemode = {str(trusted).lower()}\n")
-    git("config", "core.filemode", str(not trusted).lower(), cwd=lab.tool)
-    git("config", "includeIf.onbranch:main.path", str(lab.tmp / "main.inc"), cwd=lab.tool)
-    os.chmod(lab.tool / "install", 0o644)
-    head = git("rev-parse", "HEAD", cwd=lab.tool)
-    write_script(lab.tool_seed / "install", "exit 0")
-    git("commit", "--quiet", "-am", "tool", cwd=lab.tool_seed)
-    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.tool_seed)
-
-    def execv(path, argv):
-        raise Execed(path, argv)
-
-    monkeypatch.setattr(os, "execv", execv)  # once changed, it runs again on the new code
-    if trusted:
-        assert git("status", "--porcelain", cwd=lab.tool) == "M install"
-        said = resume(capsys, code=1).err
-        assert f"{lab.tool}, the tool's own checkout, cannot fast-forward to its branch on origin" in said
-        assert git("rev-parse", "HEAD", cwd=lab.tool) == head
-        return
-    assert git("status", "--porcelain", cwd=lab.tool) == ""
-    with pytest.raises(Execed):
-        cli.main(["resume"])
-    assert git("rev-parse", "HEAD", cwd=lab.tool) == git("rev-parse", "HEAD", cwd=lab.tool_seed)
-
-
 @pytest.mark.parametrize("state", ["detached", "unknown", "diverged", "install", "pulled", "tagged", "tail"])
 def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
     lab, taker, capsys, monkeypatch, state

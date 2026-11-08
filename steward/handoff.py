@@ -380,9 +380,8 @@ def _code(root: Path, project: config.Config) -> None:
             continue
         dispatch.common_dir(path)  # first: a checkout with no repository refuses, named
         git = functools.partial(dispatch.source_git, path, registrations=True)
-        tree = dispatch.compared(path)  # as the owner's own git there compares it, on its branch
         try:  # git reads a directory it cannot open as one holding nothing, and only warns
-            changed = git("status", "--porcelain", "-z", "--untracked-files=normal", quiet=True, config=tree)
+            changed = git("status", "--porcelain", "-z", "--untracked-files=normal", quiet=True)
         except dispatch.Warned as warned:
             unseen = f"git cannot see all of {path}, so it may hide changes there"
             step = Marked((f"{unseen}; make it readable by you, then hand off",))

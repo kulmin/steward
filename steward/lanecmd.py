@@ -759,12 +759,8 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         for name in ("config", *dispatch.LINKED.split()):
             (common / name).symlink_to(own / name)
         (common / "info" / "attributes").write_text("* -ident\n")
-        # Each git with its paths read as the names they are, and comparing the tree as the tree's own git
-        # does, on its branch, by its git directory (`compared`).
-        tree = dispatch.compared(source, launch)
-        lane = functools.partial(
-            dispatch.lane_git, source, launch, errors="surrogateescape", common=common, config=tree
-        )
+        # Each git with its paths read as the names they are.
+        lane = functools.partial(dispatch.lane_git, source, launch, errors="surrogateescape", common=common)
         head, listed, gone = os.path.join(scratch, "index"), "", not Path(worktree).is_dir()
         # All of HEAD's trees, which `ls-tree` reads too. A revision ends with `--`, so a top-level entry
         # named HEAD (`head` where names fold) never makes git refuse it as ambiguous.

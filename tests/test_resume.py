@@ -82,11 +82,13 @@ def syncthing(lab, isolated_env):
     fake.server.server_close()
 
 
-def change(lab, holder, epoch, released=False, hlc=None):
+def change(lab, holder, epoch, released=False, hlc=None, parked=()):
     """A lease change on origin after the one there, put there by hand: `holder`'s lease at `epoch`, or its
-    release, recording `hlc` as the clock of its event, as each push of steward's does."""
+    release, recording `hlc` as the clock of its event, as each push of steward's does, and vouching for the
+    lanes `parked` names, as one of `handoff --park`'s does."""
     left = "2026-01-01T00:01:00.000Z" if released else None
-    message = lease.Lease("", holder, epoch, "lab", "2026-01-01T00:00:00.000Z", left, hlc).message()
+    taken = "2026-01-01T00:00:00.000Z"
+    message = lease.Lease("", holder, epoch, "lab", taken, left, hlc, parked).message()
 
     def run(*args, stdin=""):
         done = subprocess.run(args, cwd=lab.origin, input=stdin, check=True, capture_output=True, text=True)
@@ -501,6 +503,45 @@ def test_a_vouch_starts_one_redispatch_at_most_whatever_the_log_says_after(lab, 
         assert lab.call(1 if case in ("cut", "taken") else 2) is None
     finally:
         stop(lab)
+
+
+# Each write of `steward resume` that B12 adds, in order, by where a row cuts it off just after it
+# (`helpers.cut`, at the call that makes the next write), as `REDISPATCH_CUTS`: the take's, which empties the
+# vouch record and logs its event (`lease.take`, as `lease take` makes it), its push, and the vouch record
+# filled from the release the take took over from (`_vouch`). Every write after them is B11's, which
+# `test_a_resume_takes_over_a_root_handed_off_on_another_and_runs_again_safely` runs again
+RESUME_CUTS = {
+    "emptied": (lease, "_push"),
+    "taken": (resume_module, "_vouch"),
+    "vouched": (init, "_repository"),
+}
+
+
+@pytest.mark.parametrize("cut_at", RESUME_CUTS)
+def test_a_resume_cut_off_after_any_write_of_its_take_or_vouch_is_finished_by_a_run_again(
+    lab, syncthing, monkeypatch, capsys, cut_at
+):
+    lane, branch = "lane_01PARKED", "steward/parked"
+    tip, environ = git("rev-parse", "main", cwd=lab.origin), dict(os.environ)
+    started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
+    lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
+    lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
+    lanes.append(lab.root, lane, "lane.parked", {"head": tip}, environ, by="root")
+    digest = lanecmd.digested(started)
+    change(lab, host(lab.root), 1, released=True, parked=((lane, digest),))
+    sync(lab)
+    monkeypatch.chdir(lab.taker)
+    with lease.vouching(lab.taker) as found:  # what an earlier lease of this host's vouched for
+        found["lane_01EARLIER"] = ("ab" * 32, None)
+    with monkeypatch.context() as patched:
+        cut(patched, *RESUME_CUTS[cut_at])
+        with pytest.raises(Cut):
+            cli.main(["resume"])
+    out = resume(capsys).out
+    assert lease.vouched(lab.taker) == {lane: (digest, None)}
+    assert f"parked: the lease's release vouches for {lane}\n" in out
+    assert f"\n  {lane}  author  {branch} at {tip[:12]}: steward lane redispatch {lane}\n" in out
+    assert commit(lab.origin)[1][2:4] == [f"host: {TAKER}", "epoch: 2"]
 
 
 def _kind(kind):

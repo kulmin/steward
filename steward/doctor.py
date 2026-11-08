@@ -462,8 +462,11 @@ def _host_id(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
 def _ahead(root: Path, environ: dict[str, str]) -> tuple[str, ...] | None:
     """The detail of a WARN when the newest clock of the logs runs more than clock.AHEAD past this host's wall
     clock, so steward skips its line (`events.accepted`): most likely, this host's clock is behind. None when
-    no clock does."""
-    highest, _, where = events.latest(root, environ, bounded=False)
+    no clock does, or none it can read: a log doctor cannot read is the scan's WARN (`_scan`)."""
+    try:
+        highest, _, where = events.latest(root, environ, bounded=False)
+    except OSError:
+        return None
     now = clock.now(environ)
     if highest is None or highest.wall <= clock.millis(now) + clock.AHEAD:
         return None

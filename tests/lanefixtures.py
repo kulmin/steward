@@ -152,8 +152,15 @@ class Lab:
         return [event["kind"] for event in self.events(lane)]
 
     def status(self, lane):
-        shown = steward("lane", "show", lane, "--json", cwd=self.root)
-        return json.loads(shown.stdout)["lane"].get("status")
+        """The status `steward lane show` shows of `lane`, a lane id or its dispatch's, from the refreshed
+        cache."""
+        connection = cache.refresh(self.root)
+        try:
+            ident = lanes.resolve(self.root, lane, owner=False)
+            row = connection.execute("SELECT status FROM lanes WHERE id = ?", (ident,)).fetchone()
+        finally:
+            connection.close()
+        return row and row["status"]
 
     def call(self, number):
         path = self.calls / f"{number}.json"
@@ -229,6 +236,8 @@ def build(root, tmp_path, fake_bin, monkeypatch, made):
     # here, by a prefix shorter than that URL, so a rewrite of the whole URL, as a lane may write, would win.
     rewrite = f"url.{lab.origin.with_suffix('')}.insteadOf"
     git("config", "--global", rewrite, "https://github.com/kulmin/app", cwd=tmp_path)
+    # A root of one name has one host id in a worker (`project`), so its lab's repos, the lease too, are one
+    made = made / root.name
     repos = {lab.origin: made / "origin.git", seed: made / "seed", lab.source: made / "app"}
     if made.joinpath("app").exists():  # the worker's first lab made them: a copy is the same repos, at once
         for path, template in repos.items():
@@ -248,11 +257,11 @@ def build(root, tmp_path, fake_bin, monkeypatch, made):
         git("push", "--quiet", "origin", "feature", cwd=seed)
         git("update-ref", "refs/pull/7/head", git("rev-parse", "HEAD", cwd=seed), cwd=lab.origin)
         git("clone", "--quiet", "https://github.com/kulmin/app.git", str(lab.source), cwd=tmp_path)
+        hold(lab.origin, (root / "local" / "host-id").read_text().strip())
         for path, template in repos.items():
             shutil.copytree(path, template, symlinks=True)
     (root / "rules" / "touch-it-move-it.md").write_text(RULE)
     lab.configure()
-    hold(lab.origin, (root / "local" / "host-id").read_text().strip())
     monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")  # plain lanes run in the background
     return lab
 

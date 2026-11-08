@@ -3,7 +3,6 @@ a stand-in for the vault's agent, never GitHub, a real device or the owner's Syn
 at the first failure before anything changes, then the watchers stop, the vault locks, the log is flushed,
 the `handoff` event is written and the lease released at its epoch, and the sync is waited for, bounded."""
 
-import dataclasses
 import datetime
 import json
 import os
@@ -133,7 +132,8 @@ class FakeSyncthing:
                 self.wfile.write(body)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        # Polled each 0.05 s, so its shutdown at each row's end waits that long, not serve_forever's 0.5 s
+        self.thread = threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True)
         self.thread.start()
         self.configure(home, f"127.0.0.1:{self.server.server_address[1]}")
 
@@ -1356,7 +1356,7 @@ def test_a_handoffs_release_vouches_for_each_lane_its_vouch_record_holds_unused_
         lanes.append(lab.root, lane, "lane.parked", {"head": "ab" * 20}, environ, by="root")
         digests[lane] = lanecmd.digested(started)
     took = lease.Lease("", OTHER, 1, "", "2026-11-08T00:00:00Z", "2026-11-08T00:00:00Z")
-    resume._vouch(lab.root, dataclasses.replace(took, parked=tuple(digests.items())))
+    resume._vouch(lab.root, took._replace(parked=tuple(digests.items())))
     with lease.vouching(lab.root) as found:  # as the redispatch's start records it
         found["lane_3"] = (digests["lane_3"], "lane_4")
     lanes.append(lab.root, "lane_3", "lane.redispatched", {"as": "lane_4"}, environ, by="root")

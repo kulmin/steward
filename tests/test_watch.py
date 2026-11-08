@@ -132,7 +132,7 @@ LOCKS = {  # who takes or probes a lock steward keeps, or reads its cache: what 
     "kept file": (  # its lock taken, the kept file's write refused
         "monitors",
         0o555,
-        "monitors/.inbox.kept.staging",
+        "monitors/.inbox.kept.0000000000000000",
         "steward cannot record which Orca Runs it keeps pulling",
     ),
     "expectations": (
@@ -215,7 +215,7 @@ def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(
         (top / bit).touch()
     if taker == "kept file":
         (cache.monitors_dir(project) / "inbox.kept.lock").touch()
-        monkeypatch.setattr(events.secrets, "token_hex", lambda size: "staging")
+        monkeypatch.setattr(os, "urandom", bytes)  # the staging name's random part: zeros
     slow = {**os.environ, "ORCA_CLI_COMMAND": str(write_script(tmp_path / "orca-slow", "exec sleep 60"))}
 
     def lane_lock():

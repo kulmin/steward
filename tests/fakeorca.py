@@ -87,7 +87,6 @@ import subprocess
 import sys
 import time
 import unicodedata
-import uuid
 from pathlib import Path
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "orca"
@@ -723,6 +722,8 @@ def check(args):
                         "code": "consumer_fenced",
                         "message": f"This coordinator terminal is no longer bound to Run {run}.",
                     }
+                import uuid  # only here: the suite starts the fake thousands of times; uuid imports platform
+
                 error["message"] += f" Orchestration mutation request ID: {uuid.uuid4()}."  # as Orca's
                 emit({"id": "fake", "ok": False, "error": error}, 1)
             if not (dispatch or run):  # the terminal's own mailbox, which steward never sends to

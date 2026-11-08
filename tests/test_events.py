@@ -8,7 +8,6 @@ import os
 import re
 import resource
 import shutil
-import socket
 import sqlite3
 import subprocess
 import threading
@@ -667,6 +666,14 @@ def test_the_first_owner_append_adopts_the_old_host_id_so_the_host_keeps_its_log
     assert [file.parent.name for file in events.log_files(project)] == ["host-0123abcd"]
 
 
+UNAME = os.uname()  # the system's own, before a row replaces it
+
+
+def named(node):
+    """`os.uname()` as the system answers it, with `node` for its host name."""
+    return os.uname_result((UNAME.sysname, node, UNAME.release, UNAME.version, UNAME.machine))
+
+
 @pytest.mark.parametrize("command", ["init", "an append", "doctor"])
 def test_a_fresh_host_generates_its_id_into_the_root(project, monkeypatch, command):
     # With no old id, the first owner-side command generates `<hostname>-<8 hex>`, of the hostname's first
@@ -677,7 +684,7 @@ def test_a_fresh_host_generates_its_id_into_the_root(project, monkeypatch, comma
         assert steward("init", str(project)).returncode == 0
         made = path.read_text()
     else:
-        monkeypatch.setattr(socket, "gethostname", lambda: "Owner's-Mac.local")
+        monkeypatch.setattr(os, "uname", lambda: named("Owner's-Mac.local"))
         if command == "an append":
             events.append(project, "note", actor="root", environ=os.environ)
         else:
@@ -694,13 +701,13 @@ def test_two_first_owner_commands_at_once_agree_on_the_host_id(project, monkeypa
     path.unlink()
     won, names = [], iter(["loser", "winner"])
 
-    def gethostname():  # the other command makes the file between this one's read and its create
+    def uname():  # the other command makes the file between this one's read and its create
         name = next(names)
         if name == "loser":
             won.append(events.host_id(project, os.environ, create=True))
-        return name
+        return named(name)
 
-    monkeypatch.setattr(socket, "gethostname", gethostname)
+    monkeypatch.setattr(os, "uname", uname)
     assert events.host_id(project, os.environ, create=True) == won[0] == path.read_text().strip()
     assert won[0].startswith("winner-")
 

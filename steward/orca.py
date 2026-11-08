@@ -16,8 +16,8 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from steward import environment, events, lanes, log, process
 from steward.dispatch import Marked, Parted, Written
@@ -286,15 +286,13 @@ def _get(value: object, path: str, kind: type | tuple, verb: str, optional: bool
 # Readers: the fields of real output that steward reads.
 
 
-@dataclass(frozen=True)
-class Worker:
+class Worker(NamedTuple):
     dispatch: str
     task: str
     status: str  # the Dispatch's status: `dispatched` while the worker owns its task
 
 
-@dataclass(frozen=True)
-class Message:
+class Message(NamedTuple):
     id: str
     type: str  # worker_done, question, heartbeat, escalation, status, …
     subject: str
@@ -461,8 +459,7 @@ def fresh_run(environ: Mapping[str, str], root: Path, objective: str, kept: str 
 # Tasks and workers (the coordinator's side).
 
 
-@dataclass(frozen=True)
-class Dispatched:
+class Dispatched(NamedTuple):
     run: str
     task: str
     dispatch: str
@@ -650,8 +647,7 @@ def message(environ: Mapping[str, str], *, run: str, dispatch: str, subject: str
     return _get(call(environ, *args, "--subject", subject, "--body", body), "message.id", str, "send")
 
 
-@dataclass(frozen=True)
-class Asked:
+class Asked(NamedTuple):
     id: str
     answer: str | None
     answer_id: str | None

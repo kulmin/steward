@@ -13,8 +13,6 @@ import fcntl
 import json
 import os
 import re
-import secrets
-import socket
 import stat
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
@@ -98,8 +96,8 @@ def host_id(root: Path, environ: Mapping[str, str], *, create: bool) -> str:
                         f"{path} is missing, and a lane never makes it: the coordinator's `steward doctor`"
                         " at the project root does"
                     ) from None
-                name = socket.gethostname().partition(".")[0].lower()
-                text = f"{re.sub(r'[^a-z0-9]+', '-', name).strip('-') or 'host'}-{secrets.token_hex(4)}"
+                name = os.uname().nodename.partition(".")[0].lower()
+                text = f"{re.sub(r'[^a-z0-9]+', '-', name).strip('-') or 'host'}-{os.urandom(4).hex()}"
             if create and HOST_ID.fullmatch(text) and not _created(local, text):
                 path = local / "host-id"
                 continue  # another command made it first
@@ -124,7 +122,7 @@ def _created(local: Path, text: str) -> bool:
     written and synced to a new name first, then linked in, as a link never replaces a name, so no reader
     finds the file empty or partial, and a create that fails before the link leaves no host-id (#392). One
     cut off before its unlink leaves that name, which nothing reads and the owner may remove at any time."""
-    path, staging = local / "host-id", local / f".host-id.{secrets.token_hex(8)}"
+    path, staging = local / "host-id", local / f".host-id.{os.urandom(8).hex()}"
     descriptor = regular(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, whose="steward", top=local)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
@@ -560,7 +558,7 @@ def replace(path: Path, text: str | bytes, *, top: Path) -> None:
     name no lane can predict (O_EXCL, O_NOFOLLOW), so no FIFO or link a lane plants beside `path` hangs the
     write or sends it elsewhere (#208)."""
     directory = beneath(top, path.parent, make=True)
-    staging = f".{path.name}.{secrets.token_hex(8)}"
+    staging = f".{path.name}.{os.urandom(8).hex()}"
     try:
         with named(path.with_name(staging), path):
             descriptor = os.open(

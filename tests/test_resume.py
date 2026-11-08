@@ -47,18 +47,25 @@ def lab(project, tmp_path, fake_bin, monkeypatch, made, isolated_env):
     (lab.tool.parent.parent / "project.toml").write_text(
         '[[repos]]\nname = "steward"\nslug = "kulmin/steward"\n'
     )
-    lab.tool_origin, lab.installs = tmp_path / "tool.git", tmp_path / "installs"
-    seed = tmp_path / "tool-seed"
-    git("init", "--quiet", "--bare", "--initial-branch=main", str(lab.tool_origin), cwd=tmp_path)
-    git("clone", "--quiet", str(lab.tool_origin), str(seed), cwd=tmp_path)
-    write_script(seed / "install", f'git rev-parse HEAD >> "{lab.installs}"')
-    git("add", "install", cwd=seed)
-    git("commit", "--quiet", "-m", "tool", cwd=seed)
-    git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
-    lab.tool_seed = seed
+    lab.tool_origin, lab.installs = tmp_path / "tool.git", isolated_env / "installs"
+    seed = lab.tool_seed = tmp_path / "tool-seed"
     rewrite = f"url.{lab.tool_origin.with_suffix('')}.insteadOf"
     git("config", "--global", rewrite, "https://github.com/kulmin/steward", cwd=tmp_path)
-    git("clone", "--quiet", "https://github.com/kulmin/steward.git", str(lab.tool), cwd=tmp_path)
+    repos = {lab.tool_origin: made / "tool.git", seed: made / "tool-seed", lab.tool: made / "tool"}
+    if made.joinpath("tool").exists():  # the worker's first lab made them: a copy is the same repos, at once
+        for path, template in repos.items():
+            shutil.copytree(template, path, symlinks=True)
+        git("remote", "set-url", "origin", str(lab.tool_origin), cwd=seed)
+    else:
+        git("init", "--quiet", "--bare", "--initial-branch=main", str(lab.tool_origin), cwd=tmp_path)
+        git("clone", "--quiet", str(lab.tool_origin), str(seed), cwd=tmp_path)
+        write_script(seed / "install", 'git rev-parse HEAD >> "$HOME/installs"')  # the test's HOME
+        git("add", "install", cwd=seed)
+        git("commit", "--quiet", "-m", "tool", cwd=seed)
+        git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
+        git("clone", "--quiet", "https://github.com/kulmin/steward.git", str(lab.tool), cwd=tmp_path)
+        for path, template in repos.items():
+            shutil.copytree(path, template, symlinks=True)
     monkeypatch.setattr(dispatch, "CHECKOUT", lab.tool)
     lab.taker = lab.projects / "project"
     return lab

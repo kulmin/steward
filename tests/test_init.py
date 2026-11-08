@@ -421,7 +421,16 @@ def test_init_writes_a_skeleton_in_a_path_its_syncthing_folder_ignores(tmp_path)
 
 
 @pytest.mark.parametrize(
-    "case", ["none there", "one there", "the home folder may sync it", "its ID taken", "not answering"]
+    "case",
+    [
+        "none there",
+        "one there",
+        "the home folder may sync it",
+        "one inside",
+        "one inside beside one there",
+        "its ID taken",
+        "not answering",
+    ],
 )
 def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_folder_of_its_own(
     shared, isolated_env, capsys, case
@@ -441,13 +450,19 @@ def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_fol
         "the home folder may sync it": f"todo: Syncthing folder home at {isolated_env} may sync {projects}, "
         f"so steward makes no folder there, as both would sync its files; add the line /Projects to "
         f"{isolated_env / '.stignore'} (steward changes no folder of yours), then run `steward init` again",
+        "one inside": f"todo: Syncthing folder inside at {projects / 'synced'} lies inside {projects}, so "
+        f"two folders would sync its files, and that one never reads {projects / '.stignore'}; remove it in "
+        "Syncthing's GUI (steward changes no folder of yours, and its files stay on disk), then run `steward "
+        "init` again",
         "its ID taken": f"todo: Syncthing folder steward-projects is at {isolated_env}, and Syncthing would "
         f"replace it by a folder of that ID, so steward makes none; {steps}",
         "not answering": f"todo: {steps}; steward made none: Syncthing's config.xml is not found, so steward "
         "cannot ask Syncthing",
-    }[case]
-    if case != "one there":
+    }[case.replace(" beside one there", "")]
+    if case not in ("one there", "one inside beside one there"):
         shared.folders[:] = [home]
+    if case.startswith("one inside"):  # an owner's folder of one project, which ~/Projects holds too
+        shared.folders.append({**home, "id": "inside", "path": str(projects / "synced")})
     if case == "the home folder may sync it":
         (isolated_env / ".stignore").write_text("/.cache\n")
     elif case == "its ID taken":

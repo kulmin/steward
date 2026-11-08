@@ -699,8 +699,10 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
         "no block",
         "a stale block",
         "an owner's line excludes it",
+        "an owner's line without the block",
         "no folder",
         "the home folder",
+        "a folder inside ~/Projects",
         "no other device",
         "not answering",
         "outside ~/Projects",
@@ -723,12 +725,17 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         with (projects / ".stignore").open("a") as file:
             file.write("// the owner's own\n/my project/memory\n")
         last = len((projects / ".stignore").read_text().splitlines())
+    elif case == "an owner's line without the block":  # its number is the file's, not the one init writes
+        (projects / ".stignore").write_text("// the owner's own\n/my project/memory\n")
+        last = 2
     elif case == "no folder":
         shared.folders.clear()
     elif (
         case == "the home folder"
     ):  # one around ~/Projects holds the root, which reads no ~/Projects/.stignore
         shared.folders[0]["path"] = str(isolated_env)
+    elif case == "a folder inside ~/Projects":  # the deepest holds the root, beside ~/Projects
+        shared.folders.append({**shared.folders[0], "id": "inside", "path": str(root)})
     elif case == "no other device":
         shared.folders[0]["devices"] = [{"deviceID": ME}]
     elif case == "not answering":
@@ -746,10 +753,20 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
             f"{projects / '.stignore'} line {last} excludes {project / 'memory'} from the sync, so it stays "
             "on this machine; remove that line. The line: /my project/memory"
         ],
+        "an owner's line without the block": [
+            lacks,
+            f"{projects / '.stignore'} line {last} excludes {project / 'memory'} from the sync, so it stays "
+            "on this machine; remove that line. The line: /my project/memory",
+        ],
         "no folder": [f"no Syncthing folder holds {root}; share it between the machines"],
         "the home folder": [
             f"the Syncthing folder that holds {root} is {isolated_env}, not {projects}, so steward's "
             f".stignore is not read there; {run}, which makes {projects} a folder of its own"
+        ],
+        "a folder inside ~/Projects": [
+            f"the Syncthing folder that holds {root} is inside at {root}, inside {projects}, so steward's "
+            f".stignore is not read there; remove that folder in Syncthing's GUI (its files stay on disk), "
+            f"then {run}, which makes {projects} a folder of its own"
         ],
         "no other device": [
             f"Syncthing folder projects ({projects}) is shared with no other device, so it syncs nowhere; "

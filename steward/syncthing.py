@@ -406,9 +406,10 @@ def share(projects: Path, environ: Mapping[str, str]) -> tuple[str, ...]:
     already, matched by identity, is left as it is; else one is made through the REST API, labelled
     Projects, sending and receiving, with this device alone, for the owner to share with each machine they
     pair. Never another folder: none is made while a folder holds `FOLDER` already, as Syncthing replaces the
-    folder a POST names by its ID, nor while a folder around `projects` may sync it (`_ignored`), as both
-    would then sync its files. What it did, as a line's parts; where it made nothing, the steps the owner
-    takes instead, as where Syncthing cannot be asked."""
+    folder a POST names by its ID, nor while a folder around `projects` may sync it (`_ignored`) or one lies
+    inside it, as both would then sync its files; one inside is named even beside a `projects` folder, as
+    the deepest is the one that holds a root (`handoff._folder`). What it did, as a line's parts; where it
+    made nothing, the steps the owner takes instead, as where Syncthing cannot be asked."""
     steps = (
         f"in Syncthing's GUI, add the folder {projects}, labelled Projects, of type Send & Receive (its "
         "Advanced tab), and share it with the other machine once the two are paired"
@@ -416,6 +417,14 @@ def share(projects: Path, environ: Mapping[str, str]) -> tuple[str, ...]:
     try:
         listed = rest(environ, "/rest/config/folders")
         folders = [(Path(each["path"]).expanduser(), each) for each in listed if each.get("path")]
+        for top, each in folders:
+            if events.within(top, projects) and not events.same(top, projects):
+                return (
+                    f"todo: Syncthing folder {each['id']} at {top} lies inside {projects}, so two folders "
+                    f"would sync its files, and that one never reads {projects / '.stignore'}; remove it in "
+                    "Syncthing's GUI (steward changes no folder of yours, and its files stay on disk), then "
+                    "run `steward init` again",
+                )
         if held := next((each for top, each in folders if events.same(top, projects)), None):
             return (f"ok: {projects} is Syncthing folder {held['id']}",)
         at = Path(events.real(projects))

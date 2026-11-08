@@ -56,10 +56,10 @@ SCAN = {
     "found": str,
     "files": [Path],
 }
-# A JSON escape, which a day file, a Codex lane's log (`codex exec --json`) and a moved field's blob hold for
-# the character it stands for
 # The areas of a root the next machine needs, which no line of ~/Projects/.stignore may exclude (`_sync`)
 SYNCED = ("project.toml", "rules", "state", "memory", "vault")
+# A JSON escape, which a day file, a Codex lane's log (`codex exec --json`) and a moved field's blob hold for
+# the character it stands for
 ESCAPE = re.compile(rb'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
 
 
@@ -332,10 +332,15 @@ def _sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
         at = next(each for each in roots if events.same(each, root)).relative_to(projects)
         for each in (at, *(at / area for area in SYNCED)):
             if (decided := syncthing.decides(lines, each.parts)) is not None and decided[1]:
+                # An owner's line, which the file on disk holds as it is: the lines above steward's block are
+                # its first, the ones below it its last
+                number = decided[0] + 1
+                if decided[0] > lines.index(syncthing.END.decode()):
+                    number -= text.count(b"\n") - kept.count(b"\n")
                 excludes = Marked(
                     (
-                        f"{projects / '.stignore'} line {decided[0] + 1} excludes {projects / each} from the "
-                        "sync, so it stays on this machine; remove that line",
+                        f"{projects / '.stignore'} line {number} excludes {projects / each} from the sync, "
+                        "so it stays on this machine; remove that line",
                     )
                 )
                 found.append(excludes.marked("The line", Written(lines[decided[0]].strip())))
@@ -345,7 +350,15 @@ def _sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     try:
         _, folder = handoff._folder(root, environ)
         top = Path(folder["path"]).expanduser()
-        if not events.same(top, projects):
+        if events.within(top, projects) and not events.same(top, projects):
+            found.append(
+                (
+                    f"the Syncthing folder that holds {root} is {folder['id']} at {top}, inside {projects}, "
+                    f"so steward's .stignore is not read there; remove that folder in Syncthing's GUI (its "
+                    f"files stay on disk), then {init}, which makes {projects} a folder of its own",
+                )
+            )
+        elif not events.same(top, projects):
             found.append(
                 (
                     f"the Syncthing folder that holds {root} is {top}, not {projects}, so steward's "

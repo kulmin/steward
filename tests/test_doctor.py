@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import FIXTURES, GITHUB_TOKEN, ORCA_FAKES, STEP, WITHHELD, steward, write_script
+from helpers import FIXTURES, GITHUB_TOKEN, ORCA_FAKES, STEP, WITHHELD, initialised, steward, write_script
 from lanefixtures import GIT_ENV, git
 
 from steward import dispatch, doctor, environment, events, inbox, init, lanes, orca, plain, watch
@@ -27,11 +27,11 @@ READS = (  # what doctor says whenever it needs Orca (#233), with what can refus
 
 
 @pytest.fixture
-def project(tmp_path, monkeypatch):
+def project(tmp_path, made, monkeypatch):
     """A freshly initialised project root whose path needs quoting, so each hint naming it shows it quoted,
-    and the cwd, as the coordinator's."""
-    root = tmp_path / "my project"
-    assert steward("init", str(root)).returncode == 0
+    and the cwd, as the coordinator's; its Claude memory linked, as `steward init` links it."""
+    root = initialised(tmp_path / "my project", made)
+    init.link_memory(root, os.environ)
     monkeypatch.chdir(root)
     return root
 

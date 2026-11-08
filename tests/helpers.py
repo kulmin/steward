@@ -1,11 +1,12 @@
 import contextlib
 import os
+import shutil
 import subprocess
 import sys
 import threading
 from pathlib import Path
 
-from steward.project import registry_path
+from steward.project import register, registry_path
 
 CHECKOUT = Path(__file__).resolve().parent.parent
 
@@ -69,6 +70,19 @@ def steward(*args, cwd=None, env=None, stdin=None, text=True, timeout=TIMEOUT):
         input=stdin,
         timeout=timeout,
     )
+
+
+def initialised(root, made):
+    """`root`, a freshly initialised project root: the worker's first `steward init` of its name (in `made`),
+    copied and registered in the test's HOME."""
+    template = made / "project" / root.name
+    if template.exists():
+        shutil.copytree(template, root, symlinks=True)
+        register(root, os.environ)
+    else:
+        assert steward("init", str(root)).returncode == 0
+        shutil.copytree(root, template, symlinks=True)
+    return root
 
 
 @contextlib.contextmanager

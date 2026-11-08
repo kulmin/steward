@@ -377,7 +377,7 @@ RECORD = {
     # `parked`: origin's tip of the lane's branch, which its park checked holds its HEAD (`lanecmd._retire`)
     # `started`: the digest of its `lane.started` (`lanecmd.digested`), which a park vouches for
     # `redispatching`: the parked lane a redispatch started this one in place of (`lanecmd.start`)
-    # `guard`: what an Orca start wrote at its agent's guard file in the tree (`orcabackend._guard`)
+    # `guard`: what an Orca start wrote at its agent's guard file in the tree (`orcabackend.guard`)
     **dict.fromkeys(
         ("session", "brief", "resumed_by", "removing", "parked", "started", "redispatching", "guard"), str
     ),

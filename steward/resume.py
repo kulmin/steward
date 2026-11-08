@@ -366,8 +366,10 @@ def _vouch(root: Path, previous: lease.Lease | None) -> None:
     _written(events.local_dir(root) / lease.VOUCHED, stat.S_IFREG, vouch)
     _say(f"parked: the lease's release vouches for {', '.join(lane for lane, _ in parked) or 'no lane'}")
     if previous and previous.released_at:  # a steal takes over no request
-        taken = expect.take(root, previous.requests, previous.released_at)
+        taken, skipped = expect.take(root, previous.requests, previous.released_at)
         _say(f"owner requests: the lease's release carries {', '.join(taken) or 'none this host lacks'}")
+        for ident in skipped:
+            _say(f"WARN: owner requests: skipped an owner.requested of {ident} in the log, of another shape")
 
 
 def _projects(root: Path, environ: dict[str, str]) -> None:

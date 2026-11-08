@@ -997,16 +997,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `--dangerously-skip-permissions`, Codex with `--dangerously-bypass-approvals-and-sandbox`), so an Orca
   lane's new tree holds the agent's file, which it reads from its working directory: Claude's
   `.claude/settings.local.json`, Codex's `.codex/config.toml`, written before any agent runs there and once
-  the tree's git directory is on record, so a refusal of the start removes the tree whole. A repo that
-  owns that file keeps it: the guard goes beside what it holds (`dispatch.guarded`: Claude's deny into its
-  JSON, Codex's setting appended as a table and read back, as steward writes no TOML), and one that cannot
-  take it (no JSON or TOML, another shape, the tool turned on) is replaced in that tree by steward's, so the
-  repo's settings in it do not apply to the lane; the start never refuses over it. Only a commit that holds
-  a link or a submodule there, or where its directory goes, refuses, read from the commit before anything
-  is made (`ls-tree`), so that refusal leaves no tree or registration. Git never sees the guard: a tracked
-  file's change is hidden from the lane's index (`update-index --skip-worktree`), and a new file is ignored
-  by the repository's `info/exclude` (`/<path>`, which every tree of the repo and the owner's checkout
-  share, as git has no exclude per tree), so a lane's `git add -A` stages neither. It is steward's, never
+  the tree's git directory is on record, so a refusal of the start removes the tree whole. A file the repo
+  tracks there is the repo's: steward writes nothing into it, so the lane rebases on, edits and commits it as
+  any file. Unless it denies the tool itself, that tree has no guard: the start prints a WARN naming the file,
+  and `lane.started` holds it as `unguarded` (Known limits). A commit that holds a link or a submodule there,
+  or where its directory goes, refuses, read from the commit before anything is made (`ls-tree`), so that
+  refusal leaves no tree or registration. Git never sees steward's guard: the new file is ignored by the
+  repository's `info/exclude` (`/<path>`, which every tree of the repo and the owner's checkout share, as git
+  has no exclude per tree), so a lane's `git add -A` stages none of it. It is steward's, never
   the lane's work: the launch record holds what the start wrote (`guard`), and `lane retire`'s check leaves
   the file out of what git lists and counts it only once it holds other bytes. `steward init` writes both
   files at the root for a coordinator session there, beside what each holds (Claude Code writes its own
@@ -1326,6 +1324,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     keeping it there trades that for autonomy. The agent vault's own password, never reused (§6.5), bounds
     what it opens; `steward secret forget` and a new password end it. Codex's macOS sandbox (Seatbelt) and
     the Keychain were not probed.
+  - An integrator whose repo tracks the agent's own config file (Claude's `.claude/settings.local.json`,
+    Codex's `.codex/config.toml`) runs that agent on Orca without the deny of its question tools, unless the
+    file denies them itself: steward writes nothing into a tracked file, as a change git must not see breaks
+    the lane's rebase, its own edits to the file and its retire. The start warns of it, and the lane
+    contract still forbids asking the owner. A plain lane takes the deny as a flag either way.
   - Orca lanes keep the user-global MCP set until §7's launch path lands in phase 1b, as today's Orca
     workers do, so a phase 1 Orca gate can reach every server the owner's global config lists.
   - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a

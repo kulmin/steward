@@ -28,8 +28,9 @@ other flags. A question left only in your own output never reaches anyone.
   is left>"`, or `--outcome failed` when the work is not done. Never encode a failure only in prose, and never
   exit silently. The body names the PR and its head commit when there is one, and your report's id.
 
-Orca: the `.claude/settings.local.json` or `.codex/config.toml` in your Orca lane's tree is steward's, the
-guard that keeps your agent from asking the owner; git does not see it. Never change or delete it.
+Orca: an untracked `.claude/settings.local.json` or `.codex/config.toml` in your Orca lane's tree is
+steward's, the guard that keeps your agent from asking the owner; git does not see it. Never change or delete
+it. One your repo tracks is the repo's and holds no guard of steward's; you still never ask the owner.
 
 ## Rules
 

@@ -118,7 +118,7 @@ class OrcaBackend(DispatchBackend):
     def prepare(self, lane: str, source: Path, target: Target) -> Path:
         """The plain backend's worktree, in its repo's Orca project: a repo added to project.toml since Orca
         last saw it is registered, and shows the worktree. A commit that holds a link or a submodule where
-        the agent's guard goes (`_guard`) refuses first, so the refusal makes nothing."""
+        the agent's guard goes (`guard`) refuses first, so the refusal makes nothing."""
         self._orca(orca.ensure_repo, self.root, source)
         name = NO_ASK_FILES[lanes.owned(self.root, lane)["agent"]][0]
         on_the_way = (name.rpartition("/")[0], name)
@@ -136,33 +136,31 @@ class OrcaBackend(DispatchBackend):
         add_worktree(source, worktree, target)
         return worktree
 
-    def _guard(self, lane: str) -> None:
+    def guard(self, lane: str) -> str | None:
         """Orca launches the agent with flags of its own, so its tree holds the agent's guard against
         interactive questions (`NO_ASK_FILES`), written before any agent runs there and once the tree's git
-        directory is on record, so a refusal here removes the tree whole. A file of the repo's there takes
-        the guard beside what it holds (`guarded`), or, one that cannot take it, is replaced by steward's;
-        git never sees the guard: a tracked file's change is out of the index's view (`--skip-worktree`),
-        and a new file is ignored by the repository's `info/exclude`. A retire counts it only once it holds
-        other bytes than the record's (`lanecmd._changed`)."""
+        directory is on record, so a refusal here removes the tree whole. The new file is ignored by the
+        repository's `info/exclude`, so git never sees it, and a retire counts it only once it holds other
+        bytes than the record's (`lanecmd._changed`). A file the repo tracks there is the repo's: steward
+        writes nothing into it, and returns its name when it does not deny the tool itself, as the tree then
+        has no guard (DESIGN, Known limits)."""
         record = lanes.owned(self.root, lane)
         source, worktree = self.root / "src" / record["repo"], Path(record["worktree"])
         name, text = NO_ASK_FILES[record["agent"]]
         try:
-            found = events.contents(worktree / name, whose="steward", top=worktree)
+            held = events.contents(worktree / name, whose="steward", top=worktree)
         except FileNotFoundError:
-            found = None
-        with contextlib.suppress(ValueError):  # not UTF-8, or no file the guard can join: steward's alone
-            text = guarded(record["agent"], None if found is None else found.decode())
-        if text.encode() == found:
-            return
+            held = None
+        if held is not None:
+            with contextlib.suppress(ValueError):  # not UTF-8, no JSON or TOML, or another shape: no guard
+                if guarded(record["agent"], held.decode()) == held.decode():
+                    return None
+            return name
         lanes.update_record(self.root, lane, guard=text)  # first, so a retire never counts it as the lane's
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
         descriptor = events.regular(worktree / name, flags, whose="steward", top=worktree)
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
             file.write(text)
-        if found is not None:
-            lane_git(source, record, "update-index", "--skip-worktree", "--", name)
-            return
         common = common_dir(source)
         exclude, line = common / "info" / "exclude", f"/{name}"
         try:
@@ -175,6 +173,7 @@ class OrcaBackend(DispatchBackend):
             descriptor = events.regular(exclude, flags, whose="owner", top=common)
             with os.fdopen(descriptor, "a", encoding="utf-8") as file:
                 file.write(f"{separator}{line}\n")
+        return None
 
     def remove(self, source: Path, launch: dict) -> list[tuple[str, ...]]:
         """While Orca keeps the worktree, steward deletes none of it, though a `worktree rm` that failed may
@@ -244,7 +243,6 @@ class OrcaBackend(DispatchBackend):
     # The coordinator's side.
 
     def start(self, lane: str) -> None:
-        self._guard(lane)
         record = lanes.owned(self.root, lane)
         brief = blobs.get(self.root, record["brief"]).decode()
         title = f"{lane} {record['kind']} {record['repo']}"

@@ -1042,36 +1042,37 @@ def pushed(lab, name, text=None, link=None):
 
 
 @pytest.mark.parametrize(
-    ("agent", "name", "read", "held", "merged"),
+    ("agent", "name", "held", "unguarded"),
     [
-        (
-            "claude",
-            ".claude/settings.local.json",
-            json.loads,
-            '{"permissions": {"allow": ["Bash(ls:*)"]}}',
-            {"permissions": {"allow": ["Bash(ls:*)"], "deny": ["AskUserQuestion"]}},
-        ),
-        (
-            "codex",
-            ".codex/config.toml",
-            tomllib.loads,
-            'model = "o3"\n',
-            {"model": "o3", "tools": {"experimental_request_user_input": {"enabled": False}}},
-        ),
+        ("codex", ".codex/config.toml", 'model = "o3"\n', True),
+        ("claude", ".claude/settings.local.json", '{"permissions": {"deny": ["AskUserQuestion"]}}\n', False),
     ],
 )
-def test_an_orca_lane_of_a_repo_that_tracks_its_agents_guard_file_starts_with_the_guard_beside_the_repos(
-    lab, agent, name, read, held, merged
+def test_an_orca_lane_of_a_repo_that_tracks_its_agents_guard_file_works_on_it_as_any_file_and_is_warned_of(
+    lab, agent, name, held, unguarded
 ):
-    # A repo may keep its own agent config where steward writes the guard: the start never refuses over it.
-    # The lane's tree holds the repo's settings with the guard beside them, git sees no change to stage, and
-    # a retire removes the tree (#448).
+    # A repo may track its own agent config where steward writes the guard: steward writes nothing into it,
+    # so the lane rebases, edits, commits and retires as with any file. Unless the repo's file denies the
+    # tool itself, the lane has no guard, which its start warns of and `lane.started` names (#448).
     pushed(lab, name, held)
     lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "author", "--agent", agent)
+    started = lab.start("--kind", "author", "--agent", agent)
+    assert started.returncode == 0, started.stderr
+    lane = started.stdout.strip()
+    warned = f"WARN: app tracks {name}, so this lane's agent runs without steward's guard against asking the"
+    assert (warned in started.stderr) is unguarded
+    (logged,) = (event["data"] for event in lab.events(lane) if event["kind"] == "lane.started")
+    assert logged.get("unguarded") == (name if unguarded else None)
     tree = Path(lanes.owned(lab.root, lane)["worktree"])
-    assert read((tree / name).read_text()) == merged
-    unseen(tree)
+    assert (tree / name).read_text() == held
+    # Main changes the file meanwhile: the lane rebases onto it, then edits and commits it
+    pushed(lab, name, held + "\n")
+    git("fetch", "--quiet", "origin", "main", cwd=tree)
+    git("rebase", "--quiet", "FETCH_HEAD", cwd=tree)
+    (tree / name).write_text(held + "\n\n")
+    assert git("status", "--porcelain", cwd=tree) == f"M {name}"
+    git("commit", "--quiet", "-am", "edit", cwd=tree)
+    git("push", "--quiet", "origin", "HEAD", cwd=tree)
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0, retired.stderr
     assert not tree.exists()

@@ -1668,8 +1668,9 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
     exactly the head that event records, or the one `--head` names; a gate on the head its brief names, which
     `--head` cannot change; in a fresh worktree (`start`). Only a lane the vouch record vouches for
     (`lease.vouched`), from the start whose digest it carries, as a lane may write the log, and only once:
-    the start uses the vouch up before it starts the agent, recording the new lane on it. Under its lock, so
-    one redispatch of it runs at a time here; the lease lets one machine at a time start lanes."""
+    the start uses the vouch up before it starts the agent, recording the new lane on it; a start cut off
+    before that refuses, by the new lane's record (`redispatching`), until that lane is retired. Under its
+    lock, so one redispatch of it runs at a time here; the lease lets one machine at a time start lanes."""
     if args.head is not None and not dispatch.SHA.fullmatch(args.head):
         raise UsageError(f"--head must be a full commit SHA, not {args.head!r}")
     old = lanes.resolve(root, args.lane, owner=False)

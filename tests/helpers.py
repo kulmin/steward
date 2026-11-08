@@ -181,7 +181,7 @@ class Cut(BaseException):
 
 
 def cut(monkeypatch, owner, name, when=lambda *args, **kwargs: True):
-    """Cut the command off at `owner`'s `name`, a write, on the first call that `when` holds for."""
+    """Cut the command off at `owner`'s `name`, a write, at the first call of it that `when` holds for."""
     real = getattr(owner, name)
 
     def cutting(*args, **kwargs):

@@ -1087,8 +1087,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   vouch is used at most once: the start of a redispatch records the new lane on the old lane's line (`<old>
   <digest> <new>`), as `lane start --resume` records `resumed_by`, before it starts the agent, and a line
   naming a new lane is never vouched for again nor carried on by a release (§6.6 step 11). A start cut off
-  between the two leaves the vouch used, which fails closed: the refusal names the new lane. The
-  `lane.redispatched` the start logs is for every machine's view of the log, and never trusted. A redispatch
+  between the two leaves the vouch used, which fails closed: the refusal names the new lane. The new lane's
+  launch record names the lane it is a redispatch of (`redispatching`), so a redispatch run again after a
+  start cut off before it used the vouch, which no agent can have run in, refuses, naming that lane and its
+  retire, then a redispatch again, and never starts a second lane beside it. The `lane.redispatched` the
+  start logs is for every machine's view of the log, and never trusted; a run again after a start cut off
+  before it logs it, its agent launched, logs it. A redispatch
   refuses, by name, a lane not in that set, or whose vouch is used, and starts one from the `lane.started`
   whose digest it carries, refusing one with none in the log here, so a start a lane wrote with root's actor
   and a backdated clock is never the one taken. Each refusal names a remedy safe in every state that reaches
@@ -1105,7 +1109,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   actor is no event, so no lane makes itself parked, or another lane started in its place; but a lane can
   write either in root's form, so neither vouches for anything. A command steward prints names a lane id alone
   (`lanes.NAME`): `steward now`'s re-dispatch list shows any other id the log names quoted, with no command,
-  `lane redispatch` refuses one, quoted, before its lock, and a `lane.redispatched` naming one names no lane.
+  `lane redispatch` refuses one, quoted, before its lock, and a `lane.redispatched` naming one names no lane:
+  `lane show`, where a redispatch's remedy sends the owner, prints a `lane.redispatched`'s lane, a
+  `lane.parked`'s report and `steward now` a park's head only as steward writes each (`lanes.NAME`,
+  `events.ID`, a full SHA). A park records the latest report the lane opened itself, never one another lane
+  opened in its name, and counts a lane told only by root's park message.
 - **The agent's environment** drops every `ORCA_*` variable and the agent markers
   `CLAUDECODE`, `CODEX_THREAD_ID` and `CODEX_SESSION_ID`, so a lane started from an Orca terminal or from
   inside an agent detects itself, not the coordinator; it gains `STEWARD_PROJECT`, `STEWARD_LANE`, and this
@@ -1275,7 +1283,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   - A vouch is used before the redispatch's agent starts (above), so a redispatch cut off between the two,
     by a crash or a refused start, leaves the parked lane unredispatchable anywhere: its refusal names the
     new lane, which never ran, and, as its launch record shows no agent launched, `steward lane retire` of it
-    and then `steward lane start` with the lane's brief. It fails closed by design; a lane's own
+    and then `steward lane start` with the lane's brief. One cut off before it used the vouch refuses
+    too, naming the new lane, until its retire; then a redispatch again starts the lane. It fails closed by design; a lane's own
     `lane.started` and `lane.parked` in root's form still make the log show the old lane parked, and
     `steward now` lists it with its command, which the redispatch then refuses.
   - A lane, Claude or Codex, can move any local ref of the repo, `main`, tags and other lanes' branches
@@ -2635,7 +2644,8 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    and every other lane passes steps 1 and 4 as without `--park`, so a settled lane not retired, of this
    host or another, refuses before any lane is told. After the park, every check runs again, over every
    lane, on what the park changed: the parked lanes' own states, and the done reports they sent. Each
-   live lane but a gate is told once (`steward lane send`, recorded on its launch record) to push its WIP to
+   live lane but a gate is recorded on its launch record as parking, then told once (`steward lane send`,
+   unless the log holds root's park message to it already) to push its WIP to
    its branch, write its report and finish; handoff waits, at most 600 s, until each lane told has settled,
    then parks each as `lane retire` retires it: its agent stopped, its tree clean and pushed, and its HEAD
    held by origin's branch, read then by its exact ref, it is recorded `parked` (`lane.parked`), with that
@@ -2644,7 +2654,8 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    head its brief names. A lane whose brief cannot be read, one that cannot be told, one that has not
    settled in time and one whose park keeps its tree (its HEAD not on its branch, or work a retire keeps)
    refuse, named, and no step after this one runs; a run again tells only the lanes not told yet and parks
-   each settled one, one cut off between its retire and its `lane.parked` too. The lanes' done reports are
+   each settled one, one cut off after any write of its park too: after its record says retired, before
+   its `lane.retired`, it is still one to park. The lanes' done reports are
    the inbox's then, which step 3 refuses until they are drained, before a run again parks anything.
 2. **Code.** Every checkout listed in `project.toml` that is cloned here, plus the tool repo, is clean (no
    change git has not committed, untracked files too) and origin holds its HEAD, a branch's or a detached

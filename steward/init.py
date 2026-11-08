@@ -92,6 +92,8 @@ def _init(root: Path, environ: dict[str, str]) -> int:
     link_memory(root, environ)
     for warning in memory_overrides(root, environ):
         print(log.inert(f"WARN: {warning}"))
+    for guarded, said in guard_root(root):
+        print(log.inert(said if guarded else f"WARN: {said}"))
     # Wherever Orca runs, the root is the coordinator's Orca project and each clone a lane-source Orca repo,
     # which only the coordinator registers, from its Orca terminal at the root (#124).
     at, why = orca.coordinator(environ)
@@ -187,6 +189,40 @@ def _repository(root: Path) -> None:
     root_git(root, *pinned, "config", "--unset", "core.worktree")  # as .git, it finds its root itself
     partial.rename(root / ".git")
     print(log.inert(f"created: {root / '.git'}, a local repository tracking {', '.join(tracked)}"))
+
+
+def guard_root(root: Path, *, write: bool = True) -> list[tuple[bool, str]]:
+    """Each agent's guard against interactive questions at the root (`dispatch.NO_ASK_FILES`), which a
+    coordinator session there reads from its working directory: whether it holds, and a line that says so.
+    One missing is written, beside what the file holds (`dispatch.guarded`), unless doctor only looks
+    (`write`); a file steward cannot read as the agent's stays as it is."""
+    said = []
+    for agent, (name, _) in dispatch.NO_ASK_FILES.items():
+        path = root / name
+        try:
+            try:
+                held = events.contents(path, whose="owner", top=root).decode()
+            except FileNotFoundError:
+                held = None
+            text = dispatch.guarded(agent, held)
+        except (OSError, ValueError) as error:  # a link, not UTF-8, JSON or TOML, or of another shape
+            said.append(
+                (False, f"{path} cannot be read as {agent}'s settings ({error}); add its guard by hand")
+            )
+        else:
+            if text == held:
+                said.append(
+                    (True, f"ok: {path} keeps the {agent} coordinator from asking the owner interactively")
+                )
+            elif not write:
+                said.append((False, f"{path} lets the {agent} coordinator ask the owner interactively"))
+            else:
+                events.replace(path, text, top=root)
+                done = "wrote" if held is None else "added the guard to"
+                said.append(
+                    (True, f"{done}: {path}, so the {agent} coordinator asks the owner nothing interactively")
+                )
+    return said
 
 
 def claude_memory(root: Path, environ: Mapping[str, str]) -> Path:

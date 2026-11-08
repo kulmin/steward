@@ -122,7 +122,7 @@ def launch_args(
             "--setting-sources",
             "",  # no user, project or local settings: a checkout's .claude/ cannot widen the lane
             "--settings",
-            '{"disableClaudeAiConnectors":true}',
+            json.dumps({"disableClaudeAiConnectors": True, **dispatch.NO_ASK_CLAUDE}, separators=(",", ":")),
         ]
         argv += ["--model", model] if model else []
         argv += ["--effort", effort] if effort else []
@@ -143,6 +143,8 @@ def launch_args(
         f"permissions.steward.filesystem={{{', '.join(entries)}}}",
         "-c",
         "permissions.steward.network.enabled=true",
+        "-c",
+        dispatch.NO_ASK_CODEX,
     ]
     return argv + list(config.codex_args)
 

@@ -34,6 +34,7 @@ from steward import (
     dispatch,
     environment,
     events,
+    expect,
     handoff,
     init,
     lanes,
@@ -112,6 +113,9 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
         _written(init.claude_memory(root, environ), stat.S_IFLNK, lambda: init.link_memory(root, environ))
         for warning in init.memory_overrides(root, environ):
             _say(f"WARN: {warning}")
+        # Each agent's guard at the root: Syncthing carries no dot name, and a root made before #448 has none
+        for guarded, said in init.guard_root(root):
+            _say(said if guarded else f"WARN: {said}")
         _secrets(root, project, environ)
         cache.refresh(root, rebuild=True).close()
         _say(f"cache: rebuilt from the logs; this host's events take clocks above {events.latest(root)[0]}")
@@ -361,6 +365,11 @@ def _vouch(root: Path, previous: lease.Lease | None) -> None:
 
     _written(events.local_dir(root) / lease.VOUCHED, stat.S_IFREG, vouch)
     _say(f"parked: the lease's release vouches for {', '.join(lane for lane, _ in parked) or 'no lane'}")
+    if previous and previous.released_at:  # a steal takes over no request
+        taken, skipped = expect.take(root, previous.requests, previous.released_at)
+        _say(f"owner requests: the lease's release carries {', '.join(taken) or 'none this host lacks'}")
+        for ident in skipped:
+            _say(f"WARN: owner requests: skipped an owner.requested of {ident} in the log, of another shape")
 
 
 def _projects(root: Path, environ: dict[str, str]) -> None:

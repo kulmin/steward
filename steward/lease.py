@@ -50,6 +50,9 @@ class Lease(NamedTuple):
     # Of a release by `handoff --park`: each lane parked, with its start's digest, which a redispatch on the
     # next machine starts only from (`vouched`), as no lane writes the lease
     parked: tuple[tuple[str, str], ...] = ()
+    # Of every release: each owner request open on its host, with its digest, which `resume` takes over from
+    # the log (`expect.carry`), as it takes over no request a lane wrote there
+    requests: tuple[tuple[str, str], ...] = ()
 
     def line(self, zone: zoneinfo.ZoneInfo) -> str:
         if self.released_at:
@@ -67,6 +70,7 @@ class Lease(NamedTuple):
             "released_at": self.released_at,
             "hlc": self.hlc,
             "parked": " ".join(f"{lane}:{digest}" for lane, digest in self.parked) or None,
+            "requests": " ".join(f"{ident}:{digest}" for ident, digest in self.requests) or None,
         }
         lines = (f"{key}: {value}" for key, value in fields.items() if value is not None)
         return f"steward lease: epoch {self.epoch}, {state}\n\n" + "\n".join(lines) + "\n"
@@ -121,13 +125,20 @@ def _parsed(sha: str, message: str) -> Lease | None:
         return None
     if hlc is not None and Hlc.parse(hlc) is None:
         return None
-    parked = tuple(tuple(entry.split(":")) for entry in fields.get("parked", "").split())
+    from steward import expect  # which imports what imports this module
+
+    parked, requests = (
+        tuple(tuple(entry.split(":")) for entry in fields.get(key, "").split())
+        for key in ("parked", "requests")
+    )
     if not all(
-        len(pair) == 2 and lanes.NAME.fullmatch(pair[0]) and DIGEST.fullmatch(pair[1]) for pair in parked
+        len(pair) == 2 and name.fullmatch(pair[0]) and DIGEST.fullmatch(pair[1])
+        for pairs, name in ((parked, lanes.NAME), (requests, expect.REQUEST_ID))
+        for pair in pairs
     ):
         return None
     reason, released = fields.get("reason", ""), fields.get("released_at")
-    return Lease(sha, host, int(epoch), reason, taken, released, hlc, parked)
+    return Lease(sha, host, int(epoch), reason, taken, released, hlc, parked, requests)
 
 
 class _Logged(Exception):
@@ -436,9 +447,14 @@ def release(
     parked: tuple[tuple[str, str], ...] = (),
 ) -> str:
     """Release `lease`, the one this host holds as origin has it now (`current`): `lease release` and
-    `handoff`, which releases the epoch its `handoff` event carries, vouching for the lanes it `parked`."""
+    `handoff`, which releases the epoch its `handoff` event carries, vouching for the lanes it `parked`; each
+    carries this host's open owner requests (`expect.carry`)."""
+    from steward import expect  # which imports what imports this module
+
     released = clock.iso(clock.now(environ))
-    new = lease._replace(commit="", released_at=released, hlc=None, parked=parked)
+    new = lease._replace(
+        commit="", released_at=released, hlc=None, parked=parked, requests=expect.carry(root)
+    )
     return _change(root, source, url, "lease.released", new, lease, environ, zone)
 
 

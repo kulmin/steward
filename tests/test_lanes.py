@@ -6684,7 +6684,7 @@ def test_an_include_named_in_another_case_where_a_lane_writes_refuses_by_name(tm
     assert str(refused.value).endswith(f". The file: {tmp_path / named}. The setting: remote.origin.url")
 
 
-@pytest.mark.parametrize("unread", ["its text", "a link"])
+@pytest.mark.parametrize("unread", ["its text", "a link to a secret-shaped name"])
 def test_a_start_whose_owners_config_holds_an_include_line_refuses_while_the_registry_cannot_be_read(
     lab, unread
 ):
@@ -6694,11 +6694,13 @@ def test_a_start_whose_owners_config_holds_an_include_line_refuses_while_the_reg
     # One with no include line never reads it
     # (`test_a_registry_steward_cannot_read_refuses_only_what_reads_it`). Its remedy is the registry's own,
     # and lists every root again: steward makes a removed one anew with the next init's root alone (#421).
+    # A secret-shaped link target is withheld alone, never the remedy or its step: ef44dbb withheld them all.
     registry = registry_path(os.environ)
-    if unread == "a link":
-        (lab.tmp / "elsewhere.toml").write_bytes(registry.read_bytes())
+    link = unread.startswith("a link")
+    if link:
+        (lab.tmp / GITHUB_TOKEN).write_bytes(registry.read_bytes())
         registry.unlink()
-        registry.symlink_to(lab.tmp / "elsewhere.toml")
+        registry.symlink_to(lab.tmp / GITHUB_TOKEN)
     else:
         registry.write_text("[[projects]\n")
     git("config", "--global", "includeIf.gitdir:/nowhere/.path", str(lab.tmp / "owner.inc"), cwd=lab.tmp)
@@ -6709,13 +6711,12 @@ def test_a_start_whose_owners_config_holds_an_include_line_refuses_while_the_reg
         "root of every project registered on this host, and it cannot read the registry"
     )
     roots = "so it lists each project's root as `steward init` writes it"
-    if unread == "a link":
+    if link:
         assert f"{said}. The error: {registry} is a link, so steward does not use it: remove the link" in (
             result.stderr
         )
-        assert f"so then write it {roots}, or run `steward init <root>` again for each. It leads to: " in (
-            result.stderr
-        )
+        step = f"so then write it {roots}, or run `steward init <root>` again for each"
+        assert f"{step}. It leads to: withheld\n" in result.stderr
     else:
         assert f"{said}. The error: {registry}: " in result.stderr
         assert f"; correct it, {roots}\n" in result.stderr

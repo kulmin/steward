@@ -2443,6 +2443,8 @@ def test_doctor_reads_json_a_claude_lane_or_a_text_blob_quotes_as_it_is(vault, p
         "an unreadable path blob",
         "a fan-out",
         "a host's log",
+        "a file below a closed directory",
+        "this host's id",
     ],
 )
 def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read(
@@ -2451,8 +2453,9 @@ def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read
     # A line of this host's without a kind is no read's, though it is scanned; one nested deeper than Python
     # recurses, or with a lone surrogate's escape, is scanned past; a memo entry without every key is dropped
     # and its file read again; a blob that holds a `--to-file` path and cannot be read is one WARN,
-    # beside the file's other findings; a directory doctor cannot read is a WARN by its path. None stops
-    # doctor.
+    # beside the file's other findings; a directory doctor cannot read is a WARN by its path, and so are a
+    # file `--to-file` wrote below a directory it cannot search and this host's id, by their cause: ef44dbb
+    # read both as nothing there, so its scan said no file was left (#421). None stops doctor.
     own = events.log_dir(project) / events.host_id(project, os.environ, create=True) / "2026-11-06.jsonl"
     own.parent.mkdir(parents=True, exist_ok=True)
     why = "which no write of steward's makes: rotate that secret, and remove it there"
@@ -2490,12 +2493,27 @@ def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read
         return
     if os.geteuid() == 0:
         pytest.skip("root reads a mode-000 directory")
-    unread = (
-        (project / "state" / "blobs" / "ab") if case == "a fan-out" else events.log_dir(project) / "otherhost"
-    )
-    unread.mkdir(parents=True)
+    if case == "a file below a closed directory":
+        unread, out = tmp_path / "closed", tmp_path / "closed" / "out"
+        unread.mkdir()
+        own.write_text(json.dumps({"kind": "secret.read", "data": {"file": str(out)}}) + "\n")
+        told = f"{own} names a file `secret get --to-file` wrote, which steward cannot look at, so it cannot"
+        expected = [("WARN", f"{told} tell whether that file is left (Permission denied). The file: {out}")]
+    elif case == "this host's id":
+        unread = project / "local" / "host-id"
+        told = "steward cannot read this host's id, so it cannot tell whether a file `secret get --to-file`"
+        expected = [("WARN", f"{told} wrote is left: [Errno 13] Permission denied: '{unread}'")]
+    else:
+        unread = (
+            (project / "state" / "blobs" / "ab")
+            if case == "a fan-out"
+            else events.log_dir(project) / "otherhost"
+        )
+        unread.mkdir(parents=True)
+        expected = [("WARN", f"{unread} cannot be scanned for secrets: Permission denied")]
+    mode = stat.S_IMODE(unread.stat().st_mode)
     unread.chmod(0)
     try:
-        assert scanned(project) == [("WARN", f"{unread} cannot be scanned for secrets: Permission denied")]
+        assert scanned(project) == expected
     finally:
-        unread.chmod(0o755)
+        unread.chmod(mode)

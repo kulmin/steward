@@ -357,6 +357,21 @@ def within(path: Path | str, top: Path | str) -> bool:
     return any(_identity(up) == key for up in (at, *at.parents))
 
 
+def exists(path: Path | str) -> bool:
+    """Whether `path` leads to a file, as `os.path.exists` tells it, but false only where a stat reaches no
+    file (UNREACHED), or the path holds a NUL, as no file's does: any other error raises, naming the path and
+    its cause, never read as nothing there (#421)."""
+    try:
+        os.stat(path)
+    except ValueError:
+        return False
+    except OSError as error:
+        if error.errno not in UNREACHED:
+            raise
+        return False
+    return True
+
+
 def _identity(path: Path | str) -> tuple[tuple[int, int], tuple[str, ...]]:
     """The device and inode of the deepest of `path`'s real path (`real`) and its parents that steward can
     stat, and the names below it, as text: a path compared before it is made or after it is gone is the same

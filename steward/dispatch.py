@@ -920,14 +920,13 @@ def settings(
     if any(re.fullmatch(INCLUDES, key) for _, key, _, _ in entries):
         try:
             roots += registered(os.environ)
-        except ProjectError as error:  # its remedy, which lists every root again, is its own (`registered`)
-            unread = Marked(
-                (
-                    f"the config git reads in {at} holds an include line, whose file steward judges against "
-                    "the root of every project registered on this host, and it cannot read the registry",
-                )
+        except ProjectError as error:  # its remedy, which lists every root again, is its own (`registered`),
+            # and so are its parts: what a lane chose is withheld alone, never steward's words or the step
+            unread = (
+                f"the config git reads in {at} holds an include line, whose file steward judges against the "
+                "root of every project registered on this host, and it cannot read the registry. The error: "
             )
-            raise Refusal(*unread.marked("The error", Written(str(error)))) from None
+            raise Refusal(unread, *parts(error)) from None
     read = []
     for origin, key, valued, value in entries:
         file = at / origin.removeprefix("file:")

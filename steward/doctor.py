@@ -107,8 +107,12 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("project", "WARN", "project.toml: unknown key ", Written(key))
     except (ProjectError, ConfigError) as error:
         check("project", "FAIL", *dispatch.parts(error))
-    # Each read below that steward cannot make is a check line by its path and cause, never a traceback, and
-    # never read as nothing there (#421)
+    # No check passes on what steward could not look at (#421): each look of doctor's below that fails is its
+    # check's line by the path and cause, never a traceback. One that reads a failure as nothing there either
+    # follows a look past the same directories that refuses (the role's stat of every live lane's worktree,
+    # `events.same` in `_memory`, the root's project.toml and git's read of its `.git`), or loses nothing by
+    # it: the scan's memo, read anew; a tool not on the path or a `.stignore` unread, which fail or warn; a
+    # settings file Claude Code skips too; a real path that only names a file
     try:
         launches = lanes.records(root) if root else {}
     except OSError as error:
@@ -178,7 +182,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("agent", "OK", agent)
     if config:
         check("secret", *_secret(config))
-        for status, *detail in _scan(config.root, environ, launches, unread):
+        for status, *detail in _scan(config.root, environ, launches):
             check("secret.scan", status, *detail)
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
     check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))
@@ -208,7 +212,12 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if coordinator and reachable:
         init = f"run `steward init {_quoted(config.root)}`"
         check("orca.project", *_orca_repo(config.root, config.root, environ, init))
-        for source in clones(config):
+        try:
+            sources = clones(config)
+        except OSError as error:  # a clone steward cannot look at
+            sources = []
+            check("orca.repo", "WARN", "steward cannot look for the repos' clones: ", *dispatch.parts(error))
+        for source in sources:
             check(
                 "orca.repo",
                 *_orca_repo(
@@ -353,7 +362,9 @@ def _root_repo(root: Path) -> tuple[str, ...]:
 def _memory(root: Path, environ: dict[str, str]) -> list[tuple[str, str]]:
     """Whether Claude's memory path for the root leads to the root's `memory/` (`init.link_memory`), each of
     Claude's overrides that moves its memory away from that path, so it is not shared, each folder of a
-    machine's own notes that init moved into `memory/`, and each Syncthing conflict copy there (§6.3)."""
+    machine's own notes that init moved into `memory/`, and each Syncthing conflict copy there (§6.3), each
+    of the last two by a walk of `memory/` that follows no link and raises on a directory it cannot list,
+    never read as holding none (#421)."""
     shared, link = root / "memory", claude_memory(root, environ)
     init, path = f"run `steward init {_quoted(root)}`", f"Claude's memory path {link}"
     overrides = [("WARN", warning) for warning in memory_overrides(root, environ)]
@@ -368,27 +379,42 @@ def _memory(root: Path, environ: dict[str, str]) -> list[tuple[str, str]]:
         found = "WARN", f"{path} is a directory of its own; {init}, which moves its notes into {shared}"
     else:
         found = "WARN", f"{path} does not lead to {shared}; move its notes there and remove it, then {init}"
+
+    def unlisted(error: OSError) -> None:
+        if error.errno not in events.UNREACHED:  # none there, or gone meanwhile
+            raise error
+
+    walked = os.walk(shared, onerror=unlisted)
+    below = sorted(Path(at, name) for at, dirs, files in walked for name in (*dirs, *files))
     return [
         *([] if overrides and found[0] == "OK" else [found]),  # an override leaves the link unused
         *overrides,
         *(
             ("WARN", f"{folder} holds notes init moved aside: merge them into {shared}, then delete it")
-            for folder in sorted(shared.glob("unmerged-*"))
-            if unmerged.fullmatch(folder.name)
+            for folder in below
+            if folder.parent == shared and unmerged.fullmatch(folder.name)
         ),
         *(
             ("WARN", f"{copy} is a Syncthing conflict copy: merge what it adds into its note, then delete it")
             # Syncthing's form: <name>.sync-conflict-<YYYYMMDD>-<HHMMSS>-<short device id><ext>
-            for copy in sorted(shared.rglob("*.sync-conflict-*"))
+            for copy in below
             if re.fullmatch(r".*\.sync-conflict-\d{8}-\d{6}-[A-Z2-7]{7}(\.[^.]*)?", copy.name)
         ),
     ]
 
 
-def _local(root: Path) -> tuple[str, str]:
+def _local(root: Path) -> tuple[str, ...]:
     """Where this host keeps the project's runtime data (DESIGN §5), which never syncs (§6.3)."""
     local = root / "local"
-    if syncthing.synced(local):
+    try:
+        synced = syncthing.synced(local)
+    except OSError as error:
+        return (
+            "WARN",
+            f"steward cannot tell whether a Syncthing folder syncs {local}: ",
+            *dispatch.parts(error),
+        )
+    if synced:
         return "WARN", f"a Syncthing folder may sync {local}; exclude it in that folder's .stignore"
     return "OK", f"{local}: lane worktrees, logs, locks and launch records, watcher state, the cache"
 
@@ -396,18 +422,19 @@ def _local(root: Path) -> tuple[str, str]:
 def _host_id(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     """This host's id (`events.host_id`), and the old file beside the registry once every registered root has
     its own, which reads as a host id, so none still adopts it. A root that cannot be read (a directory the
-    owner cannot search, a stale mount) keeps it, and says so."""
+    owner cannot search, a stale mount), the old file or the registry keeps it, and says so."""
     try:
         found = [("OK", events.host_id(root, environ, create=True))]
     except (events.EventError, OSError) as error:
         found = [("FAIL", *dispatch.parts(error))]
     old = registry_path(environ).with_name("host-id")
-    if not os.path.lexists(old):
-        return found
     try:
+        if not events.exists(old):
+            return found
         roots = registered(environ)
-    except ProjectError:  # a registry steward cannot read, which `steward init` names
-        return found
+    except (OSError, ProjectError) as error:
+        unread = f"steward cannot tell whether {old} is still read: "
+        return [*found, ("WARN", unread, *dispatch.parts(error))]
     adopted = True
     for each in roots:
         local = events.local_dir(each)
@@ -468,22 +495,23 @@ def _secret(config: Config) -> tuple[str, ...]:
     return "FAIL", named + missing
 
 
-def _scan(
-    root: Path, environ: dict[str, str], launches: dict[str, dict], records: tuple[str, ...]
-) -> list[tuple[str, ...]]:
+def _scan(root: Path, environ: dict[str, str], launches: dict[str, dict]) -> list[tuple[str, ...]]:
     """Each stored text that holds a secret-shaped string, by its path and the pattern alone, read as its
     writer's scrub read it (`_scanned`): each day file of the event log and each blob, which every write of
     steward's refuses one in (`scrub.check`), so it came from outside steward; and each lane's `<lane>.log`,
     its agent's output. And each file a `secret get --to-file` of this host wrote that is still
     there, by the path its event names. A file is read again only once it or the scrub's patterns changed
     since the last scan (SCANNED), whose entries are untrusted: one without every key is dropped, and its file
-    read again. A place that cannot be read is a WARN by its path, and so is a blob that holds such a file's
-    path and cannot be read, which hides no other finding. While the launch records cannot be read (`records`
-    says why), every lane log is read as a Codex lane's too, so none is scanned in fewer views than its own
-    (#421), and a WARN says so."""
+    read again. A place that cannot be read is a WARN by its path and cause, and so are this host's id, a blob
+    that holds such a file's path and the file itself, which hide no other finding (#421)."""
+    found, left, kept = [], {}, []
     try:
         own = events.log_dir(root) / events.host_id(root, environ, create=False)
-    except (events.EventError, OSError):  # no host id, so no event of this host's
+    except events.EventError:  # no host id, so no event of this host's
+        own = None
+    except OSError as error:
+        unread = "steward cannot read this host's id, so it cannot tell whether a file `secret get --to-file`"
+        found.append(("WARN", f"{unread} wrote is left: ", *dispatch.parts(error)))
         own = None
     local = events.local_dir(root)
     try:
@@ -491,7 +519,6 @@ def _scan(
     except OSError:  # a memo steward cannot read: it scans every file again, which hides no finding
         entries = []
     memo = {entry["path"]: entry for entry in entries if entry.keys() >= SCAN.keys()}
-    found, left, kept = [], {}, []
     # As `events.log_files` lists them, each unreadable directory a WARN
     hosts = [
         host for host in _entries(events.log_dir(root), found, dirs=True) if not host.name.startswith(".")
@@ -507,13 +534,15 @@ def _scan(
     patterns = [(name, each.pattern, each.flags) for name, each in views]
     version = hashlib.sha256(repr(patterns).encode()).hexdigest()
     made, agents = "which no write of steward's makes", "which its lane's agent printed"
-    # Whether each file's text is JSON (`_scanned`): a day file's and a Codex lane's log are by construction,
-    # and a blob's (None) by its first byte
-    codex = {f"{lane}.log" for lane, launch in launches.items() if launch.get("agent") == "codex"}
+    # Whether each file's text is JSON too (`_scanned`): a day file's is by construction, a blob's (None) by
+    # its first byte, and a lane log's unless its launch record says a Claude lane printed it, whose quoted
+    # JSON is text: one with no record steward can use (garbled, planted, gone, unreadable) may be a Codex
+    # lane's (#421)
+    claude = {f"{lane}.log" for lane, launch in launches.items() if launch.get("agent") == "claude"}
     files = [
         *((day, made, True) for day in logs),
         *((blob, made, None) for blob in stored),
-        *((tee, agents, bool(records) or tee.name in codex) for tee in printed),
+        *((tee, agents, tee.name not in claude) for tee in printed),
     ]
     for path, why, decoded in files:
         try:
@@ -541,20 +570,19 @@ def _scan(
                 unread += " it cannot tell whether that file is left: check that blob"
                 found.append(("WARN", *Marked((unread,)).marked("The blob", Written(file))))
                 continue
-            if os.path.lexists(named):
-                left[named] = None
+            try:
+                if events.exists(named):
+                    left[named] = None
+            except OSError as error:
+                unread = f"{path} names a file `secret get --to-file` wrote, which steward cannot look at, so"
+                unread += f" it cannot tell whether that file is left ({error.strerror})"
+                found.append(("WARN", *Marked((unread,)).marked("The file", Written(named))))
     with contextlib.suppress(OSError):  # a local/ this caller cannot write scans again next time
         events.replace(local / SCANNED, json.dumps(kept), top=local)
     remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
     found += [("WARN", *Marked((remove,)).marked("The file", Written(file))) for file in left]
     scanned = f"{len(logs)} day files of the log, {len(stored)} blobs and {len(printed)} lane logs"
-    every = (
-        "steward cannot read the launch records, which name each Codex lane, so it reads every lane log as"
-    )
-    views = [("WARN", f"{every} JSON too: ", *records)] if records else []
-    return views + (
-        found or [("OK", f"no secret-shaped string in {scanned}, and no file `secret get --to-file` left")]
-    )
+    return found or [("OK", f"no secret-shaped string in {scanned}, and no file `secret get --to-file` left")]
 
 
 def _scanned(content: bytes, decoded: bool | None, own: bool) -> dict:

@@ -113,9 +113,10 @@ def _init(root: Path, environ: dict[str, str]) -> int:
 
 
 def clones(project: config.Config) -> list[Path]:
-    """The `src/<repo>` clones of the project's repos on this machine, the sources of lane worktrees."""
+    """The `src/<repo>` clones of the project's repos on this machine, the sources of lane worktrees. One
+    steward cannot look at raises, naming it (`events.exists`), never read as no clone (#421)."""
     sources = [project.root / "src" / repo.name for repo in project.repos]
-    return [source for source in sources if (source / ".git").exists()]
+    return [source for source in sources if events.exists(source / ".git")]
 
 
 def made_by_steward(root: Path) -> bool:

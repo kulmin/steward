@@ -2612,10 +2612,11 @@ unlocked before #377 sends no file for a `run --file`, which the caller refuses,
   it shows one, each through the write path's `scrub.found`, so the scan and the scrub cannot drift: the text
   as stored, and in JSON text the text with each JSON escape read as the character it stands for, as its
   writer's scrub read its strings. That view also reads a line cut short and every value of a duplicate key,
-  and walks no parse, so no depth stops doctor. JSON text is a day file's, a Codex lane's log (`codex exec
-  --json`, by its launch record) and a blob whose first byte past JSON whitespace is `[` or `{`, as a moved
-  field's that is no text does, told without building a parse; a Claude lane's log and every other blob are
-  text, where a backslash is just a backslash. No byte tells a moved list's blob from a text blob that is
+  and walks no parse, so no depth stops doctor. JSON text is a day file's, a lane's log unless its launch
+  record says a Claude lane printed it (a Codex lane's is `codex exec --json`, and one with no record steward
+  can use, garbled, planted, gone or unreadable, may be one, #421) and a blob whose first byte past JSON
+  whitespace is `[` or `{`, as a moved field's that is no text does, told without building a parse; a Claude
+  lane's log and every other blob are text, where a backslash is just a backslash. No byte tells a moved list's blob from a text blob that is
   itself such JSON or only starts like it (JSON lines, a TOML table's `[name]`), so a token-shaped word right
   after an escape in that text FAILs though its write passed, and stays a FAIL, as a blob is never removed: a
   FAIL asks the owner to look, the cheaper error than a token unseen. `scrub.found` reads a text in three

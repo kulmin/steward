@@ -253,10 +253,11 @@ def synced(path: Path) -> bool:
     A folder's root holds a `.stfolder` marker. Proof is deliberately narrow: a literal `/a/b` line naming
     `path` or one of its ancestors, or a literal single-name line matching one of its components, and no `!`
     include that could reach back into it. Anything this reader cannot prove (wildcards, `#include`) counts
-    as synced, so a doubtful path is treated as one that may already have a `project.toml` on its way.
+    as synced, so a doubtful path is treated as one that may already have a `project.toml` on its way. A
+    marker steward cannot look for raises, naming it (`events.exists`), never read as none there (#421).
     """
     for folder in (path, *path.parents):
-        if (folder / ".stfolder").exists() and not _ignored(folder, path.relative_to(folder).parts):
+        if events.exists(folder / ".stfolder") and not _ignored(folder, path.relative_to(folder).parts):
             return True
     return False
 

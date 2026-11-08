@@ -55,7 +55,8 @@ jobs:
         run: |
           grep -m1 "model name" /proc/cpuinfo
           set -o pipefail
-          DIAG_T="$RUNNER_TEMP/diag.txt" pytest -n 3 --durations=0 2>&1 | tee "$RUNNER_TEMP/pytest.txt" | tail -n 40
+          mkdir "$RUNNER_TEMP/prof"
+          DIAG_T="$RUNNER_TEMP/diag.txt" DIAG_PROF="$RUNNER_TEMP/prof" pytest -n 3 --durations=0 2>&1 | tee "$RUNNER_TEMP/pytest.txt" | tail -n 40
       - if: always()
         run: |
           sudo accton off || true
@@ -64,7 +65,7 @@ jobs:
           sudo sa -a -c > "$RUNNER_TEMP/sa.txt" || true
           sudo dump-acct /var/log/account/pacct > "$RUNNER_TEMP/pacct.txt" || true
           head -n 40 "$RUNNER_TEMP/sa.txt"
-          python .github/diag.py "$RUNNER_TEMP/diag.txt" "$RUNNER_TEMP/pytest.txt" | tee "$RUNNER_TEMP/summary.txt"
+          python .github/diag.py "$RUNNER_TEMP/diag.txt" "$RUNNER_TEMP/prof" | tee "$RUNNER_TEMP/summary.txt"
       - if: always()
         uses: actions/upload-artifact@v4
         with:

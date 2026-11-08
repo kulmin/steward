@@ -2237,7 +2237,9 @@ changes another folder, so it makes none, and prints the owner's steps instead (
 
 The owner does the rest once per device: pairs the machines and shares the folder with the other one, which
 accepts it at `~/Projects` (`docs/second-machine.md`). Doctor's `sync` line FAILs, naming why, until the
-root syncs: `~/Projects/.stignore` lacks steward's block as `init` writes it now; the Syncthing folder that
+root syncs: `~/Projects/.stignore` lacks steward's block as `init` writes it now; a line of it, the owner's
+below the block too, provably excludes the root or its `project.toml`, `rules/`, `state/`, `memory/` or
+`vault/`, as Syncthing's first matching line decides (`syncthing.decides`); the Syncthing folder that
 holds the root (`handoff._folder`, which also refuses one paused or sending nothing) is not `~/Projects`, or
 there is none; that folder is shared with no other device; Syncthing cannot be asked; or the root is not under
 `~/Projects`.

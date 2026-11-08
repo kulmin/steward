@@ -916,7 +916,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   which names only UTF-8 paths, so a Codex lane's start whose git directory or tmux directory is not UTF-8
   is refused, naming it. Its environment holds no `TMUX` or `TMUX_PANE`
   either (`dispatch.lane_env`), though a supervisor in tmux runs in a pane. What the network grant still
-  reaches is a known limit (below, #455). Neither inherits the user-global MCP servers: Claude launches with
+  reaches is a known limit (below). Neither inherits the user-global MCP servers: Claude launches with
   a generated per-role `--mcp-config <worktree>.mcp.json --strict-mcp-config` (next to
   the worktree, never in it, so it cannot change a tracked file or be committed),
   connectors off and `--setting-sources ""`, so no user, project or local settings file loads: a gate's
@@ -1305,8 +1305,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     on and no proxy allows all outbound traffic, Unix sockets included, and the profile's deny becomes a
     deny of file reads and writes there; Codex guards its own daemon's socket directory with a separate
     deny of `network-outbound` too (codex-rs/sandboxing at rust-v0.166.0, read, not run on a Mac). So on
-    macOS the tmux deny may not stop a connect, and a Codex lane may still reach steward's tmux server
-    (#455 tracks it).
+    macOS the tmux deny may not stop a connect, and a Codex lane may still reach steward's tmux server.
+  - The vault's password in the OS keyring (#447) is readable by every process of the owner's uid that
+    reaches the session bus on Linux, or the login Keychain on macOS, as the owner's own `secret-tool lookup`
+    is: a Claude lane, which runs as the owner, and a Codex lane too, whose network grant reaches the session
+    bus (above; probed with `codex sandbox`, codex-cli 0.166.0, in workspace-write: `NameHasOwner
+    org.freedesktop.secrets` answered true; with network access off, the connect fails with EPERM).
+    Steward cannot refuse a lane's own `secret-tool`. With the machine's key file, which that uid reads at
+    any time, the password opens the whole agent vault, outside `agent_prefix` too, so keeping it there
+    trades that for autonomy. The agent vault's own password, never reused (§6.5), bounds
+    what it opens; `steward secret forget` and a new password end it. Codex's macOS sandbox (Seatbelt) and
+    the Keychain were not probed.
   - Orca lanes keep the user-global MCP set until §7's launch path lands in phase 1b, as today's Orca
     workers do, so a phase 1 Orca gate can reach every server the owner's global config lists.
   - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a
@@ -2289,10 +2298,10 @@ limit (the 2 GB cap already set on this host).
 
 **The KeePassXC CLI exists.** `keepassxc-cli` ships with KeePassXC and supports `show`, `ls`, `add`, `edit`,
 `rm`, `merge`, `export`, key files (`-k`) and YubiKey challenge-response (`-y`). KeePassXC 2.8.0 and its
-CLI are installed on this host. The current Secret Service provider is still `gnome-keyring-daemon`.
+CLI are installed on this host. The Secret Service provider stays `gnome-keyring-daemon` (#447, below).
 
 - **Vaults.** There are two, so that personal secrets stay out of agents' reach by construction, not just
-  by policy (on the desktop path, only once the owner decides where other apps' secrets go, below):
+  by policy:
   - `<root>/vault/agents.kdbx` holds only what agents may use, in a group per project
     (`agents/freightclaims/...`). It is synced: KDBX is encrypted at rest. Like everything of steward's,
     it lives under the project root (the owner, 2026-10-19). Its password is its own, never the personal
@@ -2309,8 +2318,16 @@ CLI are installed on this host. The current Secret Service provider is still `gn
 - **Unlock per machine** with the master password plus a **key file or YubiKey**. The key file lives at
   `<root>/local/keys/agents.keyx` (mode 600), machine-local like the rest of `local/`, **never synced**,
   and is transferred once per machine out of band. A synced vault without the key file is useless to a thief.
-- **Desktop path: Secret Service.** KeePassXC runs as the freedesktop Secret Service provider, exposing
-  only the `agents` group of the agent vault. Entries carry the same attributes as today, for example
+- **The OS keyring stays the desktop's own (the owner, #447).** KeePassXC never becomes the desktop's
+  Secret Service provider: gnome-keyring keeps `org.freedesktop.secrets` on Linux, and the login Keychain
+  stays macOS's. The OS keyring holds desktop apps' secrets and, where the owner keeps it there, the vault's
+  unlock password (below). agents.kdbx is reached only through steward's own agent. So the `default` alias
+  never sends a desktop app's secret into agents.kdbx, and the question of where those secrets would go is
+  closed. The `secret-service` backend, which reads agents.kdbx through KeePassXC serving Secret Service, has
+  no premise left, and its removal is a change of its own. What B6 found of that path stays below as the
+  spike's record, not as a plan.
+- **What B6 found of KeePassXC as Secret Service (a closed path).** KeePassXC runs as the freedesktop Secret
+  Service provider, exposing only the `agents` group of the agent vault. Entries carry the same attributes as today, for example
   `service=freightclaims-e2e environment=staging purpose=legacy-canonical-comparison`. Existing
   `secret-tool lookup …` calls then keep working unchanged. Phase 1b checked this on that exact entry (B6,
   #390): on a private bus, with a scratch vault, KeePassXC 2.8.0 and libsecret 0.21.8. B6's report and its
@@ -2319,23 +2336,21 @@ CLI are installed on this host. The current Secret Service provider is still `gn
   No lookup or search returns an entry outside the exposed group.
   - **KeePassXC alone serves Secret Service.** Only one provider can own `org.freedesktop.secrets`, so
     while gnome-keyring owns it, or takes it when KeePassXC is down, lookups reach gnome-keyring's items.
-    Phase 4b must hold this property: KeePassXC alone serves Secret Service for the owner's session, and
-    nothing else starts or owns `org.freedesktop.secrets`. The spike tested no switch, so phase 4b designs
-    and verifies its own, starting from the start paths seen so far, which are examples, not a complete
-    list. Read from the system's files and not run: D-Bus activation by three system service files,
+    A switch would have had to hold this property: KeePassXC alone serves Secret Service for the owner's
+    session, and nothing else starts or owns `org.freedesktop.secrets`. The spike tested no switch; the start
+    paths seen so far, which are examples, not a complete list, are kept here. Read from the system's files and not run: D-Bus activation by three system service files,
     `org.freedesktop.secrets.service`, `org.freedesktop.impl.portal.Secret.service` and
     `org.gnome.keyring.service`; greetd's PAM session, which loads `pam_gnome_keyring` with `auto_start`;
     the systemd user unit `gnome-keyring-daemon.service` (`--components=pkcs11,secrets`) and its `.socket`,
     enabled for every user; and the XDG autostart entry `gnome-keyring-secrets.desktop`, shown only in
     GNOME, Unity, MATE and Cinnamon. From the owner's own user units, a review also read
     `keyring-recovery.service`, wanted by `graphical-session.target`; its script was not read.
-  - **Where other apps' secrets go: open, for the owner.** With only `agents` exposed, the `default` alias
-    is the agents collection. The gate's probe saw `secret-tool store` exit 0 with no dialog and save the
+  - **Where other apps' secrets would go: closed by the owner (#447), above.** With only `agents` exposed,
+    the `default` alias is the agents collection. The gate's probe saw `secret-tool store` exit 0 with no dialog and save the
     item into agents.kdbx, where any lookup reads it. So after the switch any desktop app that stores a
     secret through Secret Service (a browser, NetworkManager) writes it into the synced vault agents read,
-    and personal secrets are no longer out of their reach by construction. No remedy was observed. Phase 4b
-    does not switch the provider until the owner decides where desktop apps' secrets go (PHASE-1B, Open
-    questions).
+    and personal secrets are no longer out of their reach by construction. No remedy was observed, which is
+    why the provider is never switched.
   - **Two items that match.** A lookup returns the first in KeePassXC's tree order: a group's own entries,
     in their place in the group, before its subgroups'. Creation time does not decide it. That order is
     stable across calls and restarts, but it changes when the owner moves or reorders an entry.
@@ -2346,7 +2361,7 @@ CLI are installed on this host. The current Secret Service provider is still `gn
     entries with the same title in one group, which KeePassXC allows, `Path` reaches only the first, and no
     check over Secret Service can see the second. The owner keeps the agent vault free of such pairs, as of
     names that hold a `/`; steward does not check it.
-  - **One item each.** Before the switch, phase 4b checks that each attribute set a script looks up, and
+  - **One item each.** A switch would have checked first that each attribute set a script looks up, and
     each vault path steward reads, matches exactly one item. The check calls `SearchItems` over D-Bus
     itself, as the spike did with `gdbus call`: that returns object paths only, so it reads no secret.
     Never `secret-tool search`, which prints each item's secret (`secret = …`).
@@ -2364,7 +2379,7 @@ CLI are installed on this host. The current Secret Service provider is still `gn
     locked vault returns nothing on stdout and fails with exit 1. With `UnlockBeforeSearch` (on by default),
     it first blocks while KeePassXC shows its unlock dialog on the desktop, and fails when libsecret's
     25-second D-Bus timeout ends the call. With it off, it fails at once, exactly as for a missing entry.
-    Phase 4b has not decided `UnlockBeforeSearch`: on, a lane's lookup raises the dialog on the owner's
+    `UnlockBeforeSearch` was never decided: on, a lane's lookup raises the dialog on the owner's
     desktop at a moment the lane picks; off, the failed lookup cannot tell locked from missing, so the
     refusal cannot say "locked". A database that names no exposed group, such as the personal vault, gives
     no collection, and a lookup then does not fail but blocks: with only such a database open, the spike's
@@ -2377,7 +2392,8 @@ CLI are installed on this host. The current Secret Service provider is still `gn
   - **No steward process a lane starts ever asks for the vault's password.** A lane chooses that process's
     PATH, so which `python3` runs `bin/steward` (`#!/usr/bin/env python3`), and its `LD_PRELOAD`: a prompt
     there could be the lane's own fake, and the password it captures, with the same-owner key file, opens
-    the whole agent vault, outside `agent_prefix` too.
+    the whole agent vault, outside `agent_prefix` too. An agent the OS keyring starts (below) reads the
+    password without asking, as a lane could read that entry itself (§2 Known limits).
   - **The owner types the vault's password only into a `steward secret unlock` they started in their own
     terminal**, from the root, outside Orca and any agent. `unlock` refuses before any prompt when agent
     markers are set (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`, any `ORCA_*`), when stdin is not a
@@ -2457,9 +2473,11 @@ CLI are installed on this host. The current Secret Service provider is still `gn
     call or an `unlock` process, keeps its copy until it ends, under the same-uid limit below. A killed agent
     leaves its socket behind, which then refuses every connection: the vault is locked then too, and the next
     `unlock` removes it under the lock.
-  - `secret run` and `secret list` on `keepassxc` ask the agent and nothing else. With no agent they refuse
-    in fixed words, before any event and any prompt: ``refused: the vault is locked; the owner unlocks it
-    with `steward secret unlock` at their own terminal``.
+  - `secret run` and `secret list` on `keepassxc` ask the agent and nothing else. With no agent they start
+    one from the OS keyring where it holds the vault's password (below); otherwise they refuse, before any
+    event and any prompt, in words that open ``refused: the vault is locked``, then the keyring's cause, the
+    terminal's unlock and, where the keyring has one, its remedy. The second table's `LOCKED` lines are the
+    agent's absence, which only then starts that step.
   - Every command that asks the agent (`run`, `get` and `show` on `keepassxc`, `list`, and `set` before it
     reads its value) looks for its socket in `local/secret/` and never prepares that folder; `lock` asks it
     too, before it prepares the folder, and `unlock` prepares it before any connect. **Every refusal on the
@@ -2565,6 +2583,74 @@ CLI are installed on this host. The current Secret Service provider is still `gn
     `ps` (a failing `ps` ends the agent), the wall-clock idle time, `flock` on the lock file, and the core
     limit there. macOS has no `PR_SET_DUMPABLE`, so where the system lets a debugger of the
     owner's attach, another process of the owner's uid may read the agent's memory.
+- **Unlock from the OS keyring (#447).** So that a coordinator runs autonomously, the owner may keep the
+  vault's password in the OS keyring: Secret Service (gnome-keyring) on Linux, the login Keychain on macOS.
+  There is no file and no plaintext fallback: a host with neither refuses, naming the terminal's unlock.
+  - **Keep and forget.** `steward secret remember`, run once by the owner at their own terminal, refuses as
+    `unlock` does under agent markers or without a terminal on stdin; then, before its prompt, the backend,
+    `keepassxc-cli`, the keyring's tools and a look into the keyring (one that does not answer refuses), the
+    vault and its key file. It asks once without echo, checks the password with `keepassxc-cli ls`, so a wrong
+    one is kept nowhere, stores it and looks again. `steward secret forget` removes it, and succeeds with none
+    there; a locked keyring that keeps it refuses. Both are WRITE commands, which no lane runs.
+  - **The entry.** On Linux, an item with the attributes `service steward` and `vault <the vault's path>`:
+    `secret-tool store` reads the password from its stdin, and `secret-tool lookup` prints it to its stdout as
+    it is, with no line break (both probed on a scratch gnome-keyring on a private bus). On macOS, a generic
+    password item of service `steward` and account the vault's path, whose data is the password's hex:
+    `security -i` takes `add-generic-password -U -s steward -a "<path>" -w <hex>` on its stdin, so the password
+    is never in argv, and `find-generic-password -w` prints the hex back, since `security` prints data it
+    cannot print as hex itself. That line takes no path with a `"`, a `\` or a control character, which
+    `remember` refuses. The macOS path is read in Apple's documentation and faked in the suite, unverified on a
+    macOS host.
+  - **The look reads no secret.** Whether the entry is there and its keyring unlocked comes from a look that
+    reads no password and shows no prompt: on Linux, `gdbus call` of Secret Service's `SearchItems`, which
+    returns object paths alone, unlocked and locked apart (probed: `(@ao [], @ao [])` for none, the item's
+    path in the second list once its collection is locked, and exit 1 with `ServiceUnknown` where nothing
+    provides Secret Service); on macOS, `find-generic-password` without `-w`, which exits 44 for no item and 36
+    or 51 for a locked keychain. Never `secret-tool search`, which prints secrets. Each tool is found on the
+    system's default path alone (`confstr(_CS_PATH)`), never on PATH, and each call is bounded at 60 seconds,
+    ended with its process group, as every tool call is.
+  - **Starting the agent.** Every command that needs the vault (`run`, `get` and `show` on `keepassxc`,
+    `list`, `set`, and `resume`'s check) and finds no agent starts one from the keyring, with no prompt, from a
+    coordinator, a watcher or a fresh shell alike; agent markers do not refuse it, and `lock` never starts one.
+    In this order, each refusing as ``refused: the vault is locked, and <cause>; the owner unlocks it with
+    `steward secret unlock` at their own terminal``, then, where the keyring has one, `, or <remedy>`: the
+    owner's login the agent will end with (`steward sees no login of the owner's here to end an agent with`);
+    the keyring's tools (`this host has no OS keyring steward reads`); the look (`the OS keyring holds no
+    password for it`, whose remedy is `steward secret remember`; `the OS keyring that holds its password is
+    locked`, whose remedy is to unlock it, as logging in does; or `steward cannot look into the OS keyring`
+    with the tool and its exit, never what it said); then `keepassxc-cli`, the folder, the vault's lock and
+    `unlock`'s checks of the socket's name, the vault and its key file, each as for `unlock`. A command whose
+    sandbox may not write `local/secret/`, as a Codex lane's, so refuses at the folder, before any read. Only
+    then is the password read, and only by the agent's own process: a grandchild of the command, so no
+    command steward execs has it as a child to reap. It hardens itself as `unlock` does, reads the password
+    from the keyring tool's stdout, checks it with `ls`, binds and listens, and only then tells the command
+    over a pipe that it listens, or its refusal, which the command gives as its own. A password `ls` refuses,
+    as when the owner changed the vault's on another machine and the vault synced, refuses as `the password
+    the OS keyring holds does not open it`, whose remedies are `steward secret remember` again or `steward
+    secret forget`. Any other failure of the start refuses too, never a traceback, so `resume` warns: a file
+    planted at the lock's or the socket's name with its own remedy, a pipe or a fork the system refuses with
+    the terminal's unlock. While another holds the vault's lock, an agent starting or an unlock at its
+    prompt, a command waits up to 60 seconds for an agent to listen.
+  - **Its descriptors.** A command that starts an agent, from the keyring or by `unlock`, first puts
+    `/dev/null` on each of fds 0-2 that is closed, so the vault's lock, the socket and the pipe land above 2,
+    where the agent's own `/dev/null` on 0-2 never closes them. The agent then closes every descriptor above
+    2 it inherited but its socket, the vault's lock and its pipe to the command, so no lock or pipe the
+    command's caller holds, a `flock(1)` wrapper's or a watcher's, stays held for the agent's life.
+  - **Its life.** An agent the keyring started is tied to no terminal: it outlives the command that started
+    it and that command's session. It ends on `steward secret lock`, after the idle hour, or at the owner's
+    logout, whichever comes first, each through the agent's one exit as above. Logout is, on Linux, the
+    owner's runtime directory (`XDG_RUNTIME_DIR`, which logind makes at their first login and removes at
+    their last logout) gone or replaced; on macOS, `/dev/console` no longer theirs, as macOS gives it to the
+    user logged in at the screen. The agent looks at it as an unlocked one looks at its session's leader, at
+    least every 2 seconds. With logind's lingering on, that directory stays, and the agent with it until the
+    idle hour. A command that sees no login starts no agent. A `lock` ends the agent but keeps the entry, so
+    the next command that needs the vault starts one again; `forget` stops that.
+  - **Never exposed.** The password goes from `remember`'s prompt onto the keyring tool's stdin, and from that
+    tool's stdout into the agent and onto `keepassxc-cli`'s stdin: never argv, the environment, a log, an
+    event or a report. The command that starts the agent never holds it.
+  - **Doctor's `secret.keyring` line** shows whether this works here, by the login and the look alone, as
+    a command decides: `on` with a login, the entry there and its keyring unlocked; `off` and why (no login,
+    no keyring, no entry, one that does not answer); WARN for an entry in a locked keyring; unused unless the backend is `keepassxc` and `agent_prefix` is set.
 - **One writer and merging.** Only the lease holder writes the vault. If Syncthing still produces
   `agents.sync-conflict-*.kdbx`, `handoff`, `resume` and `doctor` stop and name the copy. They never merge
   it themselves, since only the owner's own process holds the vault password (#373): the owner runs
@@ -2595,8 +2681,8 @@ that key gives when it names no executable.
 
 **The `secret` command group.** Every command reads through the backend `secrets.backend` names. Values pass
 only through pipes into steward's own process, for `keepassxc` the agent's and on over its socket.
-`run --env` (#372), `list`, `unlock` and `lock` (#373), `set`, `get` and `show` (#374), and `run --file` (#377)
-are built. An agent unlocked before #374 still runs its old code: it refuses a `set` (`'reads'`), and logs a
+`run --env` (#372), `list`, `unlock` and `lock` (#373), `set`, `get` and `show` (#374), `run --file` (#377),
+and `remember` and `forget` (#447) are built. An agent unlocked before #374 still runs its old code: it refuses a `set` (`'reads'`), and logs a
 `get` without its path and a `show` as a plain read, so the owner locks and unlocks again after the update. One
 unlocked before #377 sends no file for a `run --file`, which the caller refuses, naming that remedy.
 
@@ -2607,7 +2693,9 @@ unlocked before #377 sends no file for a `run --file`, which the caller refuses,
 | `steward secret get <entry> --to-file <path>` | Creates `<path>` with O_EXCL and mode 600 and writes the value alone, no line break added. O_EXCL refuses a file or a link already at the path, a dangling one too, before any event and any read. Its `secret.read` event names the entry and the absolute path (`file`), so `doctor` can flag a file left behind on this host; a read that refuses removes the file it made. The calling command must remove it. Prefer `secret run --file`. |
 | `steward secret list <group>` | Entry names and modified times, one line each, through `log.recordable`. Never values. The agent reads them from `keepassxc-cli export -f csv`, values too, into its own process alone, and hands back names and times. `keepassxc` only, since Secret Service has no search by group: on `secret-service` it refuses. |
 | `steward secret unlock` | Run by the owner at their own terminal, from the root: asks once for the vault's password and starts the agent that holds it (the headless fallback above). Every check that needs no password comes before the prompt, so the owner never types it for a refusal (#423), in this order: agent markers, a terminal on stdin, a session of its own, `project.toml`, the backend, the tool, the folder, the vault's lock, then the directory it runs in, which it opens to come back to, and the chdir into the folder, each as its step of §6.5's table, then anything but a socket at `agent.sock`, found by `lstat` (never a bind, so a `lock` during the prompt refuses as before) and refused as at every name steward makes (`events.planted`), then the vault, absent (`refused: there is no vault at <path>; put the vault there, then unlock again`), unopenable or no regular file (`refused: steward cannot open the vault at <path>`, then the system's words, `not a regular file` for a directory or a FIFO), or without KDBX's signature in its first 8 bytes (`refused: the vault at <path> is not a KeePass database; put the vault there`), and only then its key file, absent, unopenable or no regular file in the same words with its own fix (`copy this machine's key file there, mode 600`), or empty, by its size (`refused: the key file at <path> is empty; <fix>`). So a vault without the signature refuses for the vault whatever is at the key file's path. After the prompt come only the password's check (`keepassxc-cli ls`: a wrong password, a vault and key file that do not open together, a vault damaged past its signature or a key file that does not load past being empty, which need more of either read), the socket's bind and listen, and the agent's fork; these refuse there only for what no look before can foresee, a name planted at `agent.sock` during the prompt or a system's limit met (no space, no process), with the system's words. It prepares `<root>/local/secret/`, mode 700, as `lock` does, before any socket and any prompt, and refuses by only the cause and fix its checks show, never with the system's error alone, on Linux and macOS alike (#417): each line of the table in §6.5 for preparing, a link in its place, a read-only file system, a file on the path, another user's folder by its `st_uid`, any other `EPERM` named with no cause, and a permission bit in the one form of a lock's refusal. |
-| `steward secret lock` | Ends the agent. With none, it does nothing and succeeds. It asks the agent to end first, and only then prepares `local/secret/` to wait for the agent's lock, refusing by its cause as `unlock` does: a live agent ends even where that folder cannot be made mode 700. |
+| `steward secret lock` | Ends the agent. With none, it does nothing and succeeds. It asks the agent to end first, and only then prepares `local/secret/` to wait for the agent's lock, refusing by its cause as `unlock` does: a live agent ends even where that folder cannot be made mode 700. It never starts one; where the OS keyring keeps the vault's password, the next command that needs the vault does. |
+| `steward secret remember` | Run by the owner at their own terminal: asks once for the vault's password, checks it with `keepassxc-cli ls` and keeps it in the OS keyring, so a command that needs the vault starts the agent from it with no prompt (#447, above). |
+| `steward secret forget` | Removes the vault's password from the OS keyring; an agent it started keeps it until it ends. |
 | `steward secret show <entry> --reveal` | Prints the password only with the explicit flag, which it requires, **and** an interactive TTY on stdin and stdout. It also refuses when agent markers are present in the environment, those `unlock` refuses under (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`, any `ORCA_*`). Both refusals come before any event and any read. Its `secret.reveal` event names the entry and field as a read's does (`reads`). This exists for the owner at a terminal. |
 
 **Guardrails:**
@@ -3221,7 +3309,7 @@ Memory defects found (to fix during the switch, not now):
 - the single GitHub poller;
 - HEAVY slots and dev-stack locks;
 - host RAM (building steward runs no heavy suites);
-- the gnome-keyring Secret Service, which is not replaced until phase 4b, on the owner's go.
+- the gnome-keyring Secret Service, which is never replaced (#447).
 
 **Risks and mitigations**
 - *Records drift during shadow* → STATE.md stays authoritative until the switch. Drift is reported, not
@@ -3247,11 +3335,6 @@ Memory defects found (to fix during the switch, not now):
 - *Rules lost in the rewrite* → the §8 list is generated from the classification and reviewed by the owner
   before the skills ship.
 - *MCP drift* (a new user-global server silently reaching lanes) → strict launch flags for Claude, `--ignore-user-config` for Codex, and a `doctor` diff of the global configs against the catalog.
-- *Replacing gnome-keyring* breaks other apps' stored secrets → migrate their items into KeePassXC before
-  switching the provider. Neither vault fits them as §6.5 stands: the personal vault is never exposed, so
-  its items are out of their apps' reach, and `agents` is the `default` alias, so an app's item there,
-  migrated or newly stored, is agent-readable. Where they go is the owner's open question (§6.5, PHASE-1B).
-  Phase 4b, on the owner's go.
 
 ## 10. Decisions
 
@@ -3283,8 +3366,9 @@ owner's ruling of 2026-10-19.
 13. **Customer data dumps:** machine-local (`local/`, never synced), as the dump's MANIFEST says. Each machine
     that needs one fetches it again under the same rules.
 14. **Vault unlock:** a key file per machine (works headless); a YubiKey is optional on desktops.
-15. **Replacing gnome-keyring** with KeePassXC as the Secret Service provider on this host: yes, in phase 4b
-    after migrating its items. Until then steward reads gnome-keyring through the same `secret-tool` interface.
+15. **Replacing gnome-keyring** with KeePassXC as the Secret Service provider: no, as the owner decided on
+    #447. The OS keyring stays the desktop's own, holds desktop apps' secrets and the vault's unlock password,
+    and agents.kdbx is reached only through steward's own agent (§6.5).
 16. **Secrets agents may read:** the agent vault starts with the e2e staging login, the Resend admin key and
     the BWS access token only. The owner adds anything else with `secret set`.
 17. **MCP catalog's first contents:** `cloudflare`, `resend` and `dokploy` (split into staging and production

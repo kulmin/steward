@@ -140,6 +140,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("agent", "OK", agent)
     if config:
         check("secret", *_secret(config))
+        check("secret.keyring", *secret.autonomy(config, environ))
         for status, *detail in _scan(config.root, environ, launches):
             check("secret.scan", status, *detail)
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"

@@ -63,8 +63,12 @@ FAKE_ORCA_FORGETS_DISPATCHES answers every `worker-stop` `dispatch_not_found`, a
 and leaves the dispatch's terminal running and shown.
 `repo list` names the FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git
 repository as Orca does; each hides its non-Orca worktrees, as a new Orca repo does, until `repo set` shows
-them. A `path:` repo selector names the repo held by that text, NFC-normalized, case and all, else none
-(`repo_not_found`), as orca-ide 1.4.245 compares them on Linux and macOS.
+them. Each has an id of its own and is named by its folder, as Orca names one, until `project setup-update
+--setup <its id> --display-name` names it: orca-ide 1.4.245's source writes a repo-backed setup's name onto
+the repo, whose id the setup's is. It answers the repo's row alone, of which steward reads nothing: no
+recording, since one would rename a repo in the owner's Orca. A `path:` repo selector names the repo held by
+that text, NFC-normalized, case and all, else none (`repo_not_found`), as orca-ide 1.4.245 compares them on
+Linux and macOS.
 
 A terminal coordinates no Run until its `run-create`, which makes a new Run (the first is `run_test`) and
 rebinds that terminal to it, and `task-create` refuses `run_required` until then, as Orca does. A lane's
@@ -128,6 +132,7 @@ def state():
             data.setdefault(key, {})
         data.setdefault("repos", [])
         data.setdefault("shown", [])  # the repos that show their non-Orca worktrees
+        data.setdefault("names", {})  # each renamed repo's display name, by its path
         data.setdefault("worktrees", [])  # Orca's record of each worktree it found
         data.setdefault("removing", [])  # the worktrees its background removal has not finished
         data.setdefault("seq", 0)
@@ -246,9 +251,11 @@ def overlap(check):
 
 def repo_row(path):
     with state() as data:
-        shown = path in data["shown"]
+        shown, name = path in data["shown"], data["names"].get(path, os.path.basename(path))
     return fixture("repo-add")["result"]["repo"] | {
+        "id": path.encode().hex(),  # its own, never its path
         "path": path,
+        "displayName": name,
         "externalWorktreeVisibility": "show" if shown else "hide",
     }
 
@@ -284,6 +291,15 @@ def repo_set(args):
         shown = [other for other in data["shown"] if other != path]
         data["shown"] = [*shown, path] if args["external-worktree-visibility"] == "show" else shown
     ok({"repo": fixture("repo-set")["result"]["repo"] | repo_row(path)})
+
+
+def setup_update(args):
+    path = next((path for path in repos() if repo_row(path)["id"] == args["setup"]), None)
+    if path is None:
+        emit({"id": "fake", "ok": False, "error": {"code": "runtime_error", "message": "setup not found"}}, 1)
+    with state() as data:
+        data["names"][path] = args["display-name"]
+    ok({"repo": repo_row(path)})
 
 
 def discovered(path):
@@ -780,6 +796,7 @@ def main():
         "repo list": repo_list,
         "repo add": repo_add,
         "repo set": repo_set,
+        "project setup-update": setup_update,
         "worktree show": worktree_show,
         "worktree list": worktree_list,
         "worktree rm": worktree_rm,

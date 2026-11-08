@@ -514,6 +514,7 @@ def start(
                     model=args.model,
                     effort=args.effort,
                     git_dirs=dispatch.git_dirs(gitdir),
+                    sockets=plain.tmux_dir(environ),
                 )
             preamble = dispatch.preamble(
                 project,

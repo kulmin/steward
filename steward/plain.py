@@ -52,7 +52,6 @@ from steward.dispatch import (
 from steward.lanes import Lane
 from steward.log import trimmed, withheld
 
-TMUX_OWN = ("TERM", "TMUX", "TMUX_PANE")  # tmux sets these for its panes
 SESSION_RETRY = 5.0  # seconds a relaunch waits for its exiting supervisor's tmux session to close
 TMUX_WAIT = 30  # seconds a tmux call of steward's may take (`_run_tmux`)
 SOCKET_NAME = 16  # hex digits of the project root's hash in steward's tmux socket's name (`socket`)
@@ -99,8 +98,14 @@ def launch_args(
     model: str | None,
     effort: str | None,
     git_dirs: list[Path],
+    sockets: Path,
 ) -> list[str]:
-    """The agent's launch arguments: the narrowest permissions that still run headless (DESIGN §2)."""
+    """The agent's launch arguments: the narrowest permissions that still run headless (DESIGN §2). A Codex
+    lane's are a permission profile of Codex's own (`default_permissions`), as its legacy `-s
+    workspace-write`, with `--add-dir`, can deny nothing: it reads everything, writes what that sandbox
+    wrote (its worktree, /tmp, its TMPDIR) and the roots steward grants, and reaches the network, but never
+    tmux's directory of `sockets` (`tmux_dir`), so it cannot connect to a tmux server there, steward's own or
+    the owner's, which would run its commands outside the sandbox (#449)."""
     if agent == "claude":
         argv = [
             executable,
@@ -123,20 +128,23 @@ def launch_args(
         argv += ["--effort", effort] if effort else []
         return argv + list(config.claude_args)
     model = model or config.codex_model
+    writable = [":slash_tmp", ":tmpdir", config.root / "state", cache.path(config.root).parent, *git_dirs]
+    # The socket directory by its real path, which the sandbox matches. As TOML: a JSON string is a TOML
+    # basic string.
+    paths = [*((directory, "write") for directory in writable), (os.path.realpath(sockets), "deny")]
+    entries = ['":root"={"."="read"}', '":workspace_roots"={"."="write"}']
+    entries += [f"{json.dumps(str(path))}={json.dumps(access)}" for path, access in paths]
     argv = [executable, "exec", "--json", "--ignore-user-config"]
     argv += ["-m", model] if model else []
     argv += [
         "-c",
         f"model_reasoning_effort={effort or config.codex_effort}",
-        "-s",
-        "workspace-write",
-        "--add-dir",
-        str(config.root / "state"),
-        "--add-dir",
-        str(cache.path(config.root).parent),
-        *(part for directory in git_dirs for part in ("--add-dir", str(directory))),
         "-c",
-        "sandbox_workspace_write.network_access=true",
+        'default_permissions="steward"',
+        "-c",
+        f"permissions.steward.filesystem={{{', '.join(entries)}}}",
+        "-c",
+        "permissions.steward.network.enabled=true",
     ]
     return argv + list(config.codex_args)
 
@@ -178,7 +186,7 @@ def _identified(pid: int) -> dict:
 
 def relaunch_args(agent: str, argv: list[str], session: str) -> list[str]:
     """The launch arguments resumed in `session`: claude refuses `--session-id` with `--resume`, and
-    `codex exec resume` takes no `-s` or `--add-dir`, so its flags stay before `resume`."""
+    `codex exec resume` takes its options before `resume`, its profile's (`launch_args`) too."""
     if agent == "claude":
         index = argv.index("--session-id")
         return [*argv[:index], *argv[index + 2 :], "--resume", session]
@@ -210,6 +218,12 @@ def tmux(environ: Mapping[str, str]) -> str | None:
     return shutil.which(environ.get("STEWARD_TMUX") or "tmux", path=environ.get("PATH"))
 
 
+def tmux_dir(environ: Mapping[str, str]) -> Path:
+    """tmux's directory of this user's sockets, as tmux names it from `environ`: steward's own server's
+    (`socket`) and, by default, the owner's."""
+    return Path(environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}")
+
+
 def socket(record: dict) -> str:
     """The name of steward's own tmux server for the lane of the launch `record`, so no lane session runs on
     the owner's server, nor a remedy of steward's acts on it: `steward-` and the first SOCKET_NAME hex digits
@@ -239,7 +253,7 @@ def _run_tmux(record: dict, environ: Mapping[str, str], *command: str) -> tuple[
             try:
                 out, err = child.communicate(timeout=TMUX_WAIT)
             except subprocess.TimeoutExpired:
-                path = Path(environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}", argv[2])
+                path = tmux_dir(environ) / argv[2]
                 again = TMUX_AGAIN.get(command[0], "; then try again")
                 said = f"tmux {command[0]} gave no answer in {TMUX_WAIT} s{TMUX_FIX.format(path=path)}{again}"
                 raise Unanswered(said) from None
@@ -541,7 +555,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         # background path's environment with -e (the supervisor scrubs the agent's environment again).
         argv = ["new-session", "-d", "-P", "-F", "#{pane_pid}", "-s", session, "-c", str(worktree)]
         for name, value in agent_env(root, lane, environ).items():
-            argv += [] if name in TMUX_OWN else ["-e", f"{name}={value}"]
+            argv += [] if name == "TERM" else ["-e", f"{name}={value}"]  # tmux sets its panes' own
         argv += ["--", *supervise]
         # Written ahead (#231): cut off by its bound or however steward ends, the new-session may still start
         # the supervisor (`unresolved`) until tmux answers, but on no server started since `sent` (`resolve`).

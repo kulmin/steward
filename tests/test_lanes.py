@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import types
 import uuid
 import zlib
@@ -104,6 +105,13 @@ def use_tmux(monkeypatch, lab, server_env=None):
         text=True,
     )
     assert socket.stdout.strip() == str(lab.tmux_socket), socket.stderr
+
+
+def codex_profile(argv):
+    """What a Codex launch's permission profile grants of the filesystem, path by path, as Codex reads it;
+    none in a launch without one."""
+    values = [arg.split("=", 1)[1] for arg in argv if arg.startswith("permissions.steward.filesystem=")]
+    return tomllib.loads(f"table = {values[0]}")["table"] if values else {}
 
 
 @pytest.mark.parametrize("launch", ["background", "tmux"])
@@ -682,7 +690,9 @@ def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab
         # The shared repo's config and hooks are never writable to the lane, only what a commit writes, and
         # of steward's root the state and the cache's own directory, never one holding the launch records or
         # the watchers' check copies.
-        writable = {launch[index + 1] for index, arg in enumerate(launch) if arg == "--add-dir"}
+        writable = {
+            path for path, access in codex_profile(launch).items() if access == "write" and path[0] == "/"
+        }
         common = lab.source / ".git"
         gitdir = lanes.owned(lab.root, lane)["gitdir"]
         shared = [str(common / name) for name in ("objects", "refs", "logs", "lfs")]
@@ -1570,7 +1580,9 @@ def test_a_codex_lane_that_follows_its_preamble_ends_a_conflicted_operation_clea
     launch = lab.call(1)
     clean = re.search(r"`([^`]*rm -f[^`]*)`", launch["stdin"])
     assert clean, "the preamble gives no clean-up"
-    roots = [launch["argv"][index + 1] for index, arg in enumerate(launch["argv"]) if arg == "--add-dir"]
+    roots = [
+        path for path, access in codex_profile(launch["argv"]).items() if access == "write" and path[0] == "/"
+    ]
     tree = Path(worktree_of(lab, lane))
     (tree / "README").write_text("picked\n")
     git("commit", "--quiet", "-am", "picked", "--author", "Picked <picked@example.com>", cwd=tree)
@@ -1596,6 +1608,34 @@ def test_a_codex_lane_that_follows_its_preamble_ends_a_conflicted_operation_clea
     pseudo = ("CHERRY_PICK_HEAD", "REBASE_HEAD", "REVERT_HEAD", "AUTO_MERGE")
     assert [name for name in pseudo if (gitdir / name).exists()] == []
     assert git("log", "-1", "--format=%an", cwd=tree) == "lanebot"
+
+
+def test_a_codex_lane_reaches_no_tmux_server_that_runs_its_commands_outside_its_sandbox(lab, monkeypatch):
+    # A Codex lane's sandbox reaches the network, and so may connect to any Unix socket on a path it can
+    # reach: a tmux server's, steward's own included, whose path is known, would run its commands as the
+    # owner, outside the sandbox (#449). Its launch denies it tmux's directory, and its environment names no
+    # tmux pane. CI has no Codex, so the sandbox is a fake that refuses a connect below a path the launch's
+    # profile denies and allows any other, as codex-cli 0.166.0's own does on Linux (the PR shows it).
+    lab.configure(backend="plain", agent="codex")
+    use_tmux(monkeypatch, lab)
+    escaped, sandbox = lab.tmp / "escaped", lab.tmp / "sandbox.py"
+    sandbox.write_text(
+        f"""
+import json, os, subprocess, sys, tomllib
+argv = json.load(open(os.path.join({str(lab.calls)!r}, sys.argv[1] + ".json")))["argv"]
+values = [arg.split("=", 1)[1] for arg in argv if arg.startswith("permissions.steward.filesystem=")]
+table = tomllib.loads("table = " + values[0])["table"] if values else {{}}
+socket = os.path.realpath({str(lab.tmux_socket)!r})
+if not any(access == "deny" and socket.startswith(path + "/") for path, access in table.items()):
+    subprocess.run(["tmux", "-S", socket, "run-shell", "touch {escaped}"], env={{"PATH": os.environ["PATH"]}})
+"""
+    )
+    lab.set_behaviour(f"{sys.executable} {sandbox} $1")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+
+    assert not escaped.exists()
+    assert not {"TMUX", "TMUX_PANE"} & lab.call(1)["env"].keys()
 
 
 def tmux_gone(lab, monkeypatch, name="tmux-gone"):

@@ -905,9 +905,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `lane.refused` keep the dispatch, and `lane retire` stops and releases it first.
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
-  prompted; a gate's default list adds `Skill`, so it can run `/code-review`), and Codex gets the
-  `workspace-write` sandbox. Neither inherits the user-global MCP servers: Claude launches with a generated
-  per-role `--mcp-config <worktree>.mcp.json --strict-mcp-config` (next to
+  prompted; a gate's default list adds `Skill`, so it can run `/code-review`), and Codex a permission profile
+  of its own (`-c default_permissions="steward"`, beta in codex-cli 0.166.0), which grants what its legacy
+  `-s workspace-write` sandbox did, with network access, and can also deny: tmux's directory of the owner's
+  sockets (`$TMUX_TMPDIR`, else `/tmp`, then `tmux-<uid>`, by its real path, `plain.tmux_dir`) is denied, so
+  the lane can neither list it nor connect to a tmux server there, steward's own or the owner's default one,
+  which would run its commands outside the sandbox (#449). Its environment holds no `TMUX` or `TMUX_PANE`
+  either (`dispatch.lane_env`), though a supervisor in tmux runs in a pane. What the network grant still
+  reaches is a known limit (below, #455). Neither inherits the user-global MCP servers: Claude launches with
+  a generated per-role `--mcp-config <worktree>.mcp.json --strict-mcp-config` (next to
   the worktree, never in it, so it cannot change a tracked file or be committed),
   connectors off and `--setting-sources ""`, so no user, project or local settings file loads: a gate's
   checked-out `.claude/settings.json` cannot add permissions or hooks (without the flag it loads, verified
@@ -918,8 +924,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   a checkout's own `.codex/config.toml`, whose MCP servers otherwise start even in an untrusted project
   (verified with a marker server on codex-cli 0.162.1, 2026-10-16). Disabling servers by name is not enough: a plugin's MCP server has no `[mcp_servers.*]` table, and on 2026-10-15
   `cloudflare` from the `cloudflare@cloudflare` plugin stayed enabled with all five named servers disabled.
-  Codex's writable roots are the worktree, `<project>/state`, `<project>/local/cache`, the repo's `.git/objects`,
-  `.git/refs` and `.git/logs` (what a commit and a push write), `.git/lfs` (what `git lfs pull` writes, in
+  Codex's writable roots are, as the legacy sandbox's were, `/tmp`, the agent's `TMPDIR`, the worktree,
+  `<project>/state`, `<project>/local/cache`, the repo's `.git/objects`, `.git/refs` and `.git/logs` (what a commit and a push write), `.git/lfs` (what `git lfs pull` writes, in
   the lane's setup too), and the worktree's own git directory
   (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the target of the cwd's `.git` pointer,
   so a commit fails (codex-cli 0.162.1, 2026-10-16). The repo's `config` and `hooks` stay read-only, so a
@@ -1281,6 +1287,22 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     install`), which the lane runs as one of its own commands, runs the checked-out PR's lifecycle scripts.
     Today's Orca workers already run repo code under `bypassPermissions`, and PRs come only from the owner's
     own lanes on private repos. An OS sandbox is a later decision.
+  - A Codex lane's sandbox guards against an agent's mistakes, not against a hostile agent (#455). Its
+    network grant (`permissions.steward.network.enabled`, as `network_access=true` was) lets it connect to
+    every Unix socket on a path it can reach, and several run commands as the owner, outside the sandbox: on
+    Linux, the session bus (`systemd-run --user`) and the compositor's IPC (`niri msg action spawn`), both
+    reached from the sandbox on codex-cli 0.166.0 (2026-11-08; reached, nothing run); and a tmux server
+    whose socket lies outside the denied directory (above): one the owner runs under another
+    `TMUX_TMPDIR` or `-S` path, or one whose tmux directory first appears after the lane's agent started,
+    which bubblewrap does not mask then. The lane needs the bus and the ssh agent, for gh's token in the
+    keyring and the signing of its commits, so they stay open; Codex's proxy mode
+    (`features.network_proxy`) would refuse every Unix socket and break both. This puts a Codex lane on the
+    same footing as a Claude lane, which runs as the owner. On macOS, Codex's Seatbelt profile with network
+    on and no proxy allows all outbound traffic, Unix sockets included, and the profile's deny becomes a
+    deny of file reads and writes there; Codex guards its own daemon's socket directory with a separate
+    deny of `network-outbound` too (codex-rs/sandboxing at rust-v0.166.0, read, not run on a Mac). So on
+    macOS the tmux deny may not stop a connect, and a Codex lane may still reach steward's tmux server
+    (#455 tracks it).
   - Orca lanes keep the user-global MCP set until §7's launch path lands in phase 1b, as today's Orca
     workers do, so a phase 1 Orca gate can reach every server the owner's global config lists.
   - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a

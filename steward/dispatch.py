@@ -40,6 +40,9 @@ FETCH = ("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse
 # coordinator's).
 SCRUBBED_PREFIXES = ("ORCA_",)
 SCRUBBED_NAMES = ("CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
+# Nor tmux's names for the pane its supervisor runs in, which lead to a server that runs any command outside a
+# lane's sandbox (#449). Not markers: the owner's own terminal may be a tmux pane (`secret._unmarked`).
+TMUX_NAMES = ("TMUX", "TMUX_PANE")
 # And no git they run starts git's detached `git maintenance run --auto` (after a commit, fetch or merge),
 # which could still be writing into the lane's .git when `lane retire` deletes it. As a `git -c` would, it
 # goes last in GIT_CONFIG_PARAMETERS, which outranks every config file, GIT_CONFIG_COUNT and an earlier
@@ -320,7 +323,7 @@ def lane_env(environ: Mapping[str, str]) -> dict[str, str]:
     env = {
         name: value
         for name, value in environ.items()
-        if not name.startswith(SCRUBBED_PREFIXES) and name not in SCRUBBED_NAMES
+        if not name.startswith(SCRUBBED_PREFIXES) and name not in SCRUBBED_NAMES + TMUX_NAMES
     }
     env["GIT_CONFIG_PARAMETERS"] = " ".join(filter(None, [env.get("GIT_CONFIG_PARAMETERS"), NO_MAINTENANCE]))
     return env

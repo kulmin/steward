@@ -8,7 +8,6 @@ import errno
 import hashlib
 import os
 import re
-import secrets
 import stat
 import sys
 from pathlib import Path
@@ -79,7 +78,7 @@ def put(root: Path, content: bytes) -> str:
         except (BlobError, OSError):  # missing, refused or unreadable: write the right bytes over it
             pass
         # A new name (O_EXCL) no lane can predict, so no FIFO or link a lane plants there takes the write.
-        staging = f".{sha[:12]}.{secrets.token_hex(8)}.tmp"
+        staging = f".{sha[:12]}.{os.urandom(8).hex()}.tmp"
         try:
             descriptor = os.open(
                 staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fan_out

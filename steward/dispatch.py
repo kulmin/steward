@@ -219,6 +219,14 @@ class Planted(Parted, OSError):
         self.args = parts  # set here, as OSError's own init keeps only the first two of three or more
 
 
+class Unlisted(Parted, OSError):
+    """A directory of the event log a mode keeps steward from listing (`events._unlisted`), as its parts."""
+
+    def __init__(self, *parts: str):
+        super().__init__()
+        self.args = parts  # as `Planted`'s
+
+
 def parts(error: Exception) -> tuple[str, ...]:
     """`error`'s message as a refusal's parts: a `Parted` error's own (a `Refusal`, an `orca.OrcaError`), also
     when another error raised from it passes on its message alone (a `ConfigError` or `ProjectError` of

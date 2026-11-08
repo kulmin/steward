@@ -520,8 +520,9 @@ def test_a_handoff_refuses_what_steward_cannot_look_at_naming_it_and_its_cause(l
         assert "remove" not in said
     elif probe == "log":
         assert said == (
-            f"steward handoff: steward cannot list {looked} (Permission denied); make it and each directory "
-            "above it in the root readable and searchable by you (u+rwx); `steward handoff` again is safe\n"
+            "steward handoff: steward cannot list a directory of the event log (Permission denied); make "
+            f"{lab.root / 'state'} and all in it readable and writable by you, each directory searchable too "
+            f"(u+rw, u+rwx on a directory); `steward handoff` again is safe. The directory: {looked}\n"
         )
     elif probe in ("link", "local", "lanes", "record", "monitors", "kept"):
         # The launch records are read first by the role every write command checks (`cli`), before handoff

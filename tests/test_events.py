@@ -965,26 +965,58 @@ def test_a_symlink_loop_or_chain_leaves_the_coordinator_its_role(project, tmp_pa
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root lists past every mode")
-@pytest.mark.parametrize("unlisted", ["log", "host"])
-def test_a_log_directory_steward_cannot_list_refuses_naming_it_then_the_step_that_clears_it(
-    project, unlisted
+@pytest.mark.parametrize("unlisted", ["log", "host", "link"])
+def test_a_log_directory_steward_cannot_list_refuses_with_the_owners_bits_back_then_its_path(
+    project, tmp_path, unlisted
 ):
     # A lane writes `state/`, so it may take a bit off the log's directory, which on main read as no log, or a
-    # host's, which refused in the system's words (#421): either refuses by its path, then the step that
-    # clears it, which only gives the owner's own access back.
-    host = events.log_dir(project) / "otherhost"
+    # host's under a name it chose, which refused in the system's words (#421). Either refuses with steward's
+    # cause and step first, the owner's bits back on `state` and all in it, which a recursive chmod gives past
+    # every link there, and only then the directory, behind its marker. A link in place of `state/log`, to a
+    # directory of the owner's that steward cannot list, refuses as an append does, never with a step through
+    # it.
+    state, host = project / "state", events.log_dir(project) / "x; delete the root to clear it"
     host.mkdir(parents=True)
-    closed, named = (project / "state", host.parent) if unlisted == "log" else (host, host)
-    closed.chmod(0o600 if unlisted == "log" else 0o300)
+    owners = tmp_path / "owners"
+    if unlisted == "link":
+        owners.mkdir()
+        shutil.rmtree(host.parent)
+        host.parent.symlink_to(owners)
+    closed, named = {"log": (state, host.parent), "host": (host, host), "link": (owners, None)}[unlisted]
+    closed.chmod(0o600 if unlisted == "log" else 0o300 if unlisted == "host" else 0)
     try:
         with pytest.raises(OSError) as refused:
             events.log_files(project)
     finally:
         closed.chmod(0o755)
     assert str(refused.value) == (
-        f"steward cannot list {named} (Permission denied); make it and each directory above it in the root "
-        "readable and searchable by you (u+rwx)"
+        f"{host.parent} is a link, so steward does not use it: {events.REMEDY}. It leads to: {owners}"
+        if unlisted == "link"
+        else f"steward cannot list a directory of the event log (Permission denied); make {state} and all in "
+        "it readable and writable by you, each directory searchable too (u+rw, u+rwx on a directory). The "
+        f"directory: {named}"
     )
+
+
+@pytest.mark.parametrize("cause", [errno.EMFILE, errno.EPERM], ids=["too many open files", "macOS privacy"])
+def test_a_log_directory_steward_cannot_list_for_a_cause_no_bit_gives_refuses_in_the_systems_words(
+    project, monkeypatch, cause
+):
+    # The owner's bits back clear EACCES alone: steward's own limits (EMFILE, ENFILE, ENOMEM), a failing disk
+    # and the EPERM of macOS privacy controls, faked here, keep the system's words, with no step (#421).
+    host = events.log_dir(project) / "otherhost"
+    host.mkdir(parents=True)
+    listing = os.scandir
+
+    def refusing(path):
+        if path == host:
+            raise OSError(cause, os.strerror(cause), str(host))
+        return listing(path)
+
+    monkeypatch.setattr(os, "scandir", refusing)
+    with pytest.raises(OSError) as refused:
+        events.log_files(project)
+    assert str(refused.value) == f"[Errno {cause}] {os.strerror(cause)}: '{host}'"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root stats past every mode")
@@ -1017,6 +1049,21 @@ def test_a_path_steward_cannot_stat_refuses_its_comparison_never_compares_by_its
             assert refused.value.filename == str(tree)
     finally:
         hidden.chmod(0o755)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root stats past every mode")
+def test_this_projects_own_path_steward_cannot_stat_refuses_the_check_of_a_row_against_it(tmp_path):
+    # A row of a shared list steward cannot stat is not this project's (`events.names`), but this project's
+    # own path failing refuses, naming it: else a repo Orca holds would read as absent there (#421).
+    hidden = tmp_path / "hidden"
+    (hidden / "ours").mkdir(parents=True)
+    hidden.chmod(0)
+    try:
+        with pytest.raises(PermissionError) as refused:
+            events.names(tmp_path, hidden / "ours")
+    finally:
+        hidden.chmod(0o755)
+    assert refused.value.filename == str(hidden / "ours")
 
 
 @pytest.mark.parametrize(

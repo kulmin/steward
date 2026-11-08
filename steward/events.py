@@ -74,18 +74,6 @@ class Linked(OSError):
     """A regular file with another name too where steward makes its own or reads the owner's (`linked`)."""
 
 
-class Unlisted(OSError):
-    """A log directory steward cannot list (`_listing`), worded by its path, then the step that clears it,
-    which only gives the owner their own access back and so is safe in every state: a lane may take a bit
-    off what it writes in `state/` (#421)."""
-
-    def __str__(self) -> str:
-        return (
-            f"steward cannot list {self.filename} ({self.strerror}); make it and each directory above it in"
-            " the root readable and searchable by you (u+rwx)"
-        )
-
-
 def log_dir(root: Path) -> Path:
     return root / "state" / "log"
 
@@ -352,8 +340,9 @@ def names(row: Path | str, path: Path | str) -> bool:
     """Whether `row`, a path of a list that holds other projects' paths too (Orca's repos and worktrees, the
     registry's roots), names `path`, this project's (`same`). A row steward cannot stat (a directory on its
     way at mode 000, a dead mount) does not: no process of the owner's reaches a file by that name, and a lane
-    makes one with what it writes (a worktree it adds, then a directory above it at mode 000), so it never
-    stops this project's command (#421). `path`'s own stat failing refuses, as `same`'s."""
+    makes one with what it writes (its tree's `gitdir` file rewritten to a path below a directory it closes,
+    which git and so Orca then list), so it never stops this project's command (#421). `path`'s own stat
+    failing refuses, as `same`'s."""
     key = _identity(path)
     try:
         return _identity(row) == key
@@ -769,26 +758,35 @@ def _last_hlc(root: Path, path: Path) -> tuple[Hlc, int] | None:
 
 def host_dirs(root: Path) -> list[Path]:
     """Every host's log directory: directories alone, never a link a hand or a lane made there (`_days`); none
-    when the log has no directory (UNREACHED). One steward cannot list refuses (`_listing`, #421)."""
+    when the log has no directory. Its way is walked as an append walks it (`beneath`), so a link or another
+    file in place of `state` or `state/log` refuses as there (`planted`), never followed to what it names, and
+    a directory steward cannot list refuses (`_unlisted`, #421)."""
     directory = log_dir(root)
     try:
-        entries = _listing(directory)
-    except OSError as error:
-        if error.errno not in UNREACHED:
-            raise
+        descriptor = beneath(root, directory)
+    except FileNotFoundError:
         return []
-    with entries:
-        return sorted(
-            directory / entry.name
-            for entry in entries
-            if entry.is_dir(follow_symlinks=False) and not entry.name.startswith(".")
-        )
+    except OSError as error:
+        raise _unlisted(error, directory.parent) from None
+    try:
+        with os.scandir(descriptor) as entries:
+            return sorted(
+                directory / entry.name
+                for entry in entries
+                if entry.is_dir(follow_symlinks=False) and not entry.name.startswith(".")
+            )
+    finally:
+        os.close(descriptor)
 
 
 def _days(host: Path) -> list[str]:
     """The names of a host directory's day files, oldest first: regular files alone, as `_opened` reads, never
     a link, a FIFO or a device a hand or a lane made there."""
-    with _listing(host) as entries:
+    try:
+        entries = os.scandir(host)
+    except OSError as error:
+        raise _unlisted(error, host.parent.parent) from None
+    with entries:
         return sorted(
             entry.name
             for entry in entries
@@ -796,15 +794,18 @@ def _days(host: Path) -> list[str]:
         )
 
 
-def _listing(directory: Path) -> Iterator[os.DirEntry]:
-    """`os.scandir` of a log directory, refusing one steward cannot list for any cause but UNREACHED by
-    `Unlisted`, the one wording of that refusal."""
-    try:
-        return os.scandir(directory)
-    except OSError as error:
-        if error.errno in UNREACHED:
-            raise
-        raise Unlisted(error.errno, error.strerror, error.filename) from None
+def _unlisted(error: OSError, state: Path) -> OSError:
+    """How a listing of the log's directory or a host's, below `state`, refuses for `error`. For EACCES, a bit
+    a lane took off what it writes there: steward's cause, then the owner's bits back on `state` and all in it
+    (`Denied`), which a recursive chmod gives past every link a lane put in it, never through one, and only
+    then the directory, whose name a lane may have chosen, behind its marker (`Marked`, #421). Any other
+    cause (EMFILE, EIO, macOS privacy's EPERM, a link `planted`) as it is: no bit of the owner's clears it."""
+    if error.errno != errno.EACCES:
+        return error
+    from steward.dispatch import Denied, Unlisted  # which imports this module
+
+    cause = f"steward cannot list a directory of the event log ({error.strerror})"
+    return Unlisted(*Denied((cause,), str(state), "The directory", error.filename))
 
 
 def log_files(root: Path) -> list[Path]:

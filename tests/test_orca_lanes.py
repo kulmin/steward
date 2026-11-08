@@ -1124,9 +1124,10 @@ def test_a_row_of_orcas_steward_cannot_stat_is_not_the_lanes_so_the_retire_waits
     lab, monkeypatch, row
 ):
     # Orca's lists hold other projects' paths too, and git's worktrees, which Orca lists (`ensure_repo`): a
-    # lane makes one steward cannot stat with what it writes, a worktree it adds below a directory it then
-    # closes. Such a row is not the lane's tree nor its repo (`events.names`), so it never stops the retire
-    # after Orca's `worktree rm`, where `events.same` raised on it (#421).
+    # lane makes one steward cannot stat with what it writes, a Codex lane its tree's `gitdir` file rewritten
+    # to a path below a directory it closes, a Claude lane also a worktree it adds there, as here. Such a row
+    # is not the lane's tree nor its repo (`events.names`), so it never stops the retire after Orca's
+    # `worktree rm`, where `events.same` raised on it (#421).
     monkeypatch.setenv("FAKE_ORCA_AWAIT", "rm")  # late: only once steward saw it removing (#431)
     lab.set_behaviour("exec sleep 60")
     launch = lanes.owned(lab.root, lab.started("--kind", "author"))

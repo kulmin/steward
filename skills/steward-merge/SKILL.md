@@ -40,10 +40,11 @@ head GitHub names now:
    project.toml names succeeded, was skipped or was neutral; with no `checks`, every check seen did and none
    appeared or completed in the last `checks_settle` seconds (60), by GitHub's times, so a check that starts
    after that window is missed.
-3. **No conflict:** the head origin holds is the head GitHub named, and the PR is up to date with its base,
-   or no path changed on both sides since their merge base, a rename counting as both its paths. A shared
-   path means the PR is updated and gated again, because a clean textual merge proves nothing about the
-   combined behaviour.
+3. **No conflict:** the PR is up to date with its base, or no path changed on both sides since their merge
+   base, a rename counting as both its paths, as GitHub's compare API lists them, never the checkout's git
+   data, which a lane may write. A shared path means the PR is updated and gated again, because a clean
+   textual merge proves nothing about the combined behaviour; so does a side that lists 300 files, the most
+   GitHub lists.
 4. **0 unresolved review threads,** counted over every page.
 5. **Signed:** every commit on the PR is verified, and GitHub lists them all (it lists at most 250).
 6. **Open, not a draft,** and the body links its issue (`Closes #N` or `Refs #N`).

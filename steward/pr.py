@@ -22,6 +22,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.parse
 import zoneinfo
 from contextlib import closing, suppress
 from pathlib import Path
@@ -31,7 +32,6 @@ from steward import (
     cache,
     clock,
     config,
-    dispatch,
     environment,
     events,
     lanecmd,
@@ -50,6 +50,7 @@ from steward.project import resolve
 
 GH_WAIT = 60  # seconds a gh read may take
 PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that let a PR merge
+FILES = 300  # the most files GitHub's compare API lists of a comparison, with no count of the rest
 # The states of a check, a check run's or a commit status's, that has not concluded yet.
 WAITING = {"queued", "in_progress", "pending", "waiting", "requested", "expected"}
 LIMITED = re.compile(r"rate limit", re.IGNORECASE)  # gh's words for GitHub's primary and secondary limits
@@ -118,8 +119,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
         description="Check, on the PR's current head, that it is open, its gate verdict, CI, conflict with "
         "its base, review threads, signatures, draft state, issue link, net lines and attribution. Prints "
         "READY with the head and base SHAs it checked and exits 0, or prints each blocker and exits 1; a "
-        "read that fails refuses. Reads GitHub, never writes to it; fetches the base and the PR's head into "
-        "the repo's checkout.",
+        "read that fails refuses. Reads GitHub, never writes to it, and reads no git data of the repo's "
+        "checkout.",
     )
     wait = actions.add_parser(
         "wait",
@@ -404,7 +405,7 @@ def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
     if line := ATTRIBUTION.search(body):
         blockers.append(Marked(("the body has an attribution line",)).marked("The line", Written(line[0])))
 
-    base_sha, conflict = _conflict(root / "src" / repo.name, slug, number, head, base)
+    base_sha, conflict = _conflict(slug, head, base)
     blockers += conflict
     if blockers:
         return [(f"BLOCKED: PR #{number} at {head}: ", *blocker) for blocker in blockers]
@@ -454,33 +455,32 @@ def _source(app: int | None, run: tuple[int, str] | None) -> str:
     return f"workflow {run[0]} on {run[1]}" if run else f"app {app}"
 
 
-def _conflict(
-    source: Path, slug: str, number: int, head: str, base: str
-) -> tuple[str, list[tuple[str, ...]]]:
-    """The base's SHA, fetched from origin into the checkout `source`, and the blockers git finds: the PR's
-    head on origin is not `head`, or the base and the PR both changed a path since their merge base, a
-    rename counting as both its paths (`--no-renames`): a clean textual merge proves nothing of the two
-    together. Both SHAs are origin's, as the fetches read them, never the refs they write, which a lane
-    may write too (#450)."""
-    url = dispatch.origin_url(source, slug)
-    base_ref, head_ref = ("refs/remotes/origin/", Written(base)), (f"refs/remotes/origin/pr/{number}",)
-    dispatch.unfolded(source, {base_ref, head_ref})  # as `lane start` checks the same refs (`_check_names`)
-    base_sha = dispatch._fetch(source, url, ("refs/heads/", Written(base)), base_ref)
-    fetched = dispatch._fetch(source, url, (f"refs/pull/{number}/head",), head_ref)
-    if fetched != head:
-        moved = Marked(("the head moved while steward checked it: run it again",))
-        return base_sha, [moved.marked("Origin's head", Written(fetched))]
-    merge_base = dispatch.source_git(source, "merge-base", base_sha, head)
+def _conflict(slug: str, head: str, base: str) -> tuple[str, list[tuple[str, ...]]]:
+    """The SHA of the branch `base` on GitHub, and the blocker GitHub's compare API finds there: the base
+    and the PR's `head` both changed a path since their merge base, a rename counting as both its paths: a
+    clean textual merge proves nothing of the two together. All from GitHub by SHA, never from the shared
+    checkout's refs or objects, which a lane may write, forging a ref, a commit's parents or a tree (#450).
+    GitHub lists at most FILES files of a comparison, and no count of the rest, so a side that lists FILES
+    blocks too."""
+    ref = _gh("api", f"repos/{slug}/git/ref/heads/{urllib.parse.quote(base)}")  # this exact ref, or a 404
+    base_sha = json.loads(ref)["object"]["sha"]
+
+    def compared(since: str, tip: str) -> dict:
+        # per_page: one commit, of the commits nothing here reads; the files are on that first page
+        return json.loads(_gh("api", f"repos/{slug}/compare/{since}...{tip}?per_page=1"))
+
+    pr = compared(base_sha, head)
+    merge_base = pr["merge_base_commit"]["sha"]
     if merge_base == base_sha:
         return base_sha, []
-
-    def changed(tip: str) -> set[str]:
-        # fetching from origin the trees a partial clone lacks (#144)
-        diff = ("diff", "--no-renames", "--name-only", "-z", merge_base, tip, "--")
-        listed = dispatch.source_git(source, *diff, errors="surrogateescape", remote=url)
-        return set(listed.split("\0")) - {""}
-
-    if shared := sorted(changed(base_sha) & changed(head)):
+    sides = [pr["files"], compared(merge_base, base_sha)["files"]]
+    if any(len(files) >= FILES for files in sides):
+        return base_sha, [(f"GitHub lists {FILES} files a side changed, the most it lists: update the PR",)]
+    pr_paths, base_paths = (
+        {path for each in files for path in (each["filename"], each.get("previous_filename")) if path}
+        for files in sides
+    )
+    if shared := sorted(pr_paths & base_paths):
         both = Marked(("the base and the PR both changed paths: update and gate it again",))
         return base_sha, [both.marked("The paths", Written(", ".join(shared)))]
     return base_sha, []
@@ -528,7 +528,7 @@ def _items(text: str) -> list:
     return [item for page in _pages(text) for item in page]
 
 
-# `steward watch github`, its `prs` mirror, and the readers of both: `pr wait`, `pr ready` and `steward now`.
+# `steward watch github`, its `prs` mirror, and the readers of both: `pr wait` and `steward now`.
 _LIMITED = {"times": 0, "until": 0.0}  # the rate-limited answers in a row, and the monotonic time to wait for
 _SAID: set[str] = set()  # the lines the watcher said of a part of a poll it skipped, each said once
 

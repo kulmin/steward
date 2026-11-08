@@ -6,14 +6,15 @@ import datetime
 import json
 import os
 import re
-import shutil
 import sys
+import zlib
+from pathlib import Path
 
 import pytest
 from helpers import GITHUB_TOKEN, WITHHELD, old_host_id, steward, write_script
 from lanefixtures import build, git
 
-from steward import blobs, cache, config, dispatch, events, lanes, pr, watch
+from steward import blobs, cache, config, events, lanes, pr, watch
 
 # The reads `pr ready` makes, served from $FAKE_GH: each paginated one as its pages, of which a call without
 # --paginate gets the first alone. A page that is a string fails the read with it, after the pages before it,
@@ -21,14 +22,20 @@ from steward import blobs, cache, config, dispatch, events, lanes, pr, watch
 # one repo it names, each PR it asks for by number too, the first 100 checks on each head and the last 100
 # reviews of each PR, as GitHub answers: a number `pulls` lacks is an error beside the rest, which fails gh,
 # and a string fails it all. The checks on a head and the reviews of a PR are paged too, and a check or a
-# review that is a string fails that read with it. Every call is logged, one
-# line each, in $FAKE_GH.calls. Any other call, such as a write, fails.
+# review that is a string fails that read with it. The base's ref and each comparison are answered from the
+# lab's origin repository, $FAKE_ORIGIN, as GitHub answers them: the three-dot diff, renames detected, at most
+# 300 files. Every call is logged, one line each, in $FAKE_GH.calls. Any other call, such as a write, fails.
 FAKE_GH = f"""#!{sys.executable}
-import json, os, re, sys
+import json, os, re, subprocess, sys, urllib.parse
 args, served = sys.argv[1:], json.load(open(os.environ["FAKE_GH"]))
 with open(os.environ["FAKE_GH"] + ".calls", "a") as calls:
     calls.write(" ".join(args[:2]) + "\\n")
 UNRESOLVED = "Could not resolve to a PullRequest with the number of"
+def origin(*command):
+    done = subprocess.run(["git", "-C", os.environ["FAKE_ORIGIN"], *command], capture_output=True, text=True)
+    if done.returncode:
+        sys.exit("gh: Not Found (HTTP 404)")
+    return done.stdout
 def first(pull):
     pull = json.loads(json.dumps(pull))
     rollup = pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
@@ -71,6 +78,20 @@ elif args[:2] == ["pr", "view"]:
     print(json.dumps(served["view"]))
 elif args == ["api", "user", "--jq", ".login"]:
     print(served["login"])
+elif args[0] == "api" and "/git/ref/heads/" in args[1]:
+    name = "refs/heads/" + urllib.parse.unquote(args[1].split("/git/ref/heads/", 1)[1])
+    print(json.dumps({{"ref": name, "object": {{"sha": origin("rev-parse", "--verify", name).strip()}}}}))
+elif args[0] == "api" and "/compare/" in args[1]:
+    since, tip = args[1].split("/compare/", 1)[1].split("?")[0].split("...")
+    merge_base = origin("merge-base", since, tip).strip()
+    listed = origin("diff", "-z", "--name-status", "-M", merge_base, tip).split("\\0")[:-1]
+    files = []
+    while listed:
+        status = listed.pop(0)
+        names = [listed.pop(0) for _ in range(2 if status[0] in "RC" else 1)]
+        renamed = {{"previous_filename": names[0]}} if len(names) == 2 else {{}}
+        files.append({{"filename": names[-1], "status": status, **renamed}})
+    print(json.dumps({{"merge_base_commit": {{"sha": merge_base}}, "files": files[:300]}}))
 elif args[0] == "api" and "-X" not in args and "--method" not in args:
     path = next(arg for arg in args[1:] if not arg.startswith("-"))
     pages = served[path.split("?")[0].rsplit("/", 1)[-1]]
@@ -126,6 +147,7 @@ def lab(project, tmp_path, fake_bin, monkeypatch, made):
     write_script(fake_bin / "gh", "").write_text(FAKE_GH)
     lab.gh = tmp_path / "gh.json"
     monkeypatch.setenv("FAKE_GH", str(lab.gh))
+    monkeypatch.setenv("FAKE_ORIGIN", str(lab.origin))
     lab.head = git("rev-parse", "feature", cwd=lab.seed)
     lab.served = served(lab.head)
     return lab
@@ -172,37 +194,18 @@ def test_a_pr_behind_a_base_that_changed_only_other_paths_is_ready(lab):
     assert result.returncode == 0 and f"its base at {base}." in result.stdout, result.stdout + result.stderr
 
 
-def test_a_pr_in_a_treeless_clone_that_lacks_its_bases_trees_is_ready(lab):
-    # The owner's own fetch brought the base's new commit without its trees, so the conflict check's diff
-    # fetches them from origin at steward's URL (#144).
-    git("config", "uploadpack.allowFilter", "true", cwd=lab.origin)
-    shutil.rmtree(lab.source)
-    git("clone", "--quiet", "--filter=tree:0", f"file://{lab.origin}", str(lab.source), cwd=lab.tmp)
-    git("remote", "set-url", "origin", "https://github.com/kulmin/app.git", cwd=lab.source)
-    commit(lab, "main", "rm", "--quiet", ".steward/mcp.json")
-    git("fetch", "--quiet", "origin", cwd=lab.source)
-    assert "?" in git("rev-list", "--objects", "--missing=print", "origin/main", cwd=lab.source)
-    result = ready(lab)
-    base = git("rev-parse", "main", cwd=lab.seed)
-    assert result.returncode == 0 and f"its base at {base}." in result.stdout, result.stdout + result.stderr
-
-
 def renamed(lab):
     """The PR renames README, which the base deletes."""
     commit(lab, "feature", "mv", "README", "README.md")
     commit(lab, "main", "rm", "--quiet", "README")
 
 
-def renamed_on_pr_7(lab):
-    """As `renamed`, with the base on origin as pr/7, which the PR's own head is fetched as too."""
-    renamed(lab)
-    git("push", "--quiet", "origin", "main:pr/7", cwd=lab.seed)
-    lab.served["view"]["baseRefName"] = "pr/7"
-
-
-def moved(lab):
-    """GitHub names a head that origin's PR ref is not."""
-    lab.served = served("c" * 40)
+def wide(lab):
+    """The base adds as many files as GitHub lists of a comparison, none the PR changed."""
+    git("checkout", "--quiet", "main", cwd=lab.seed)
+    for n in range(pr.FILES):
+        (lab.seed / f"wide-{n}").write_text("")
+    commit(lab, "main", "add", ".")
 
 
 NO_VERDICT = (
@@ -244,13 +247,9 @@ BLOCKERS = {
         renamed,
         "the base and the PR both changed paths: update and gate it again. The paths: README",
     ),
-    "a shared path on a base named pr/7": (
-        renamed_on_pr_7,
-        "the base and the PR both changed paths: update and gate it again. The paths: README",
-    ),
-    "a moved head": (
-        moved,
-        "the head moved while steward checked it: run it again. Origin's head: {head}",
+    "a base that changed as many files as GitHub lists": (
+        wide,
+        f"GitHub lists {pr.FILES} files a side changed, the most it lists: update the PR",
     ),
     "an unresolved thread on page 2": (
         lambda lab: lab.served["graphql"].append(threads(False)),
@@ -300,24 +299,21 @@ def test_a_pr_that_fails_one_check_is_blocked_by_it_alone(lab, case):
     assert (result.returncode, result.stdout) == (1, expected), result.stdout + result.stderr
 
 
-def test_a_base_ref_a_lane_rewrites_after_the_fetch_hides_no_shared_path(lab, monkeypatch):
-    # A lane writes the shared repository's refs (`dispatch.git_dirs`): one that sets origin/main back to the
-    # merge base as soon as the check's fetch moved it would make the base look unchanged (#450).
+def test_a_commit_a_lane_forges_in_the_checkout_hides_no_shared_path(lab):
+    # A lane writes the shared repository's objects (`dispatch.git_dirs`), and git reads a loose object under
+    # any SHA unchecked, as it reads a commit-graph: a commit forged under the PR head's SHA, whose parent is
+    # the base's tip, would make the base look merged into the PR, and a fetch by that SHA keeps it (#450).
     renamed(lab)
-    merge_base = git("rev-parse", "main~1", cwd=lab.seed)
-    fetch = dispatch._fetch
-
-    def rewritten(source, url, remote, ref, *rest):
-        tip = fetch(source, url, remote, ref, *rest)
-        if "".join(ref) == "refs/remotes/origin/main":
-            git("update-ref", "refs/remotes/origin/main", merge_base, cwd=source)
-        return tip
-
-    monkeypatch.setattr(dispatch, "_fetch", rewritten)
-    lab.gh.write_text(json.dumps(lab.served))
-    lines = ["".join(line) for line in pr.ready(lab.root, config.load(lab.root).repos[0], 7)]
+    base = git("rev-parse", "main", cwd=lab.seed)
+    tree = git("rev-parse", "main^{tree}", cwd=lab.seed)
+    forged = f"tree {tree}\nparent {base}\nauthor A <a@a> 0 +0000\ncommitter A <a@a> 0 +0000\n\nforged\n"
+    objects = Path(git("rev-parse", "--path-format=absolute", "--git-path", "objects", cwd=lab.source))
+    loose = objects / lab.head[:2] / lab.head[2:]
+    loose.parent.mkdir(exist_ok=True)
+    loose.write_bytes(zlib.compress(f"commit {len(forged)}\0{forged}".encode()))
+    result = ready(lab)
     shared = "the base and the PR both changed paths: update and gate it again. The paths: README"
-    assert lines == [f"BLOCKED: PR #7 at {lab.head}: {shared}"]
+    assert (result.returncode, result.stdout) == (1, f"BLOCKED: PR #7 at {lab.head}: {shared}\n")
 
 
 def gate_lane(lab, kind="gate", pr=7, head=None):
@@ -496,20 +492,6 @@ def test_a_repo_project_toml_does_not_name_is_a_usage_error(lab):
     result = steward("pr", "ready", "7", "--repo", "nosuch", cwd=lab.root)
     refusal = "steward pr ready: no repo 'nosuch' in project.toml (app)\n"
     assert (result.returncode, result.stdout, result.stderr) == (2, "", refusal)
-
-
-@pytest.mark.folding
-def test_a_ref_of_another_case_is_refused_and_left_as_it_is(lab, folding):
-    """On a filesystem that folds case, a loose origin/PR/7 is the file origin/pr/7 opens: the fetch of the
-    PR's head would move it, a ref steward never named."""
-    base = git("rev-parse", "main", cwd=lab.seed)
-    git("update-ref", "refs/remotes/origin/PR/7", base, cwd=lab.source)
-    result = ready(lab)
-    assert result.returncode == 1 and result.stdout == "", result.stdout + result.stderr
-    assert result.stderr.startswith("steward pr ready: a ref or reflog steward needs opens another's"), (
-        result.stderr
-    )
-    assert git("rev-parse", "refs/remotes/origin/PR/7", cwd=lab.source) == base
 
 
 MINUS = chr(0x2212)

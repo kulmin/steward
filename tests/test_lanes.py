@@ -6499,18 +6499,18 @@ def test_a_start_asks_no_host_a_committed_lfsconfig_names_and_leaves_pointers(la
         assert Path(worktree_of(lab, lane), "big.bin").read_bytes().startswith(b"version https://git-lfs")
 
 
+HASCONFIG = pytest.mark.skipif(
+    tuple(map(int, git("--version", cwd="/").split()[2].split(".")[:2])) < (2, 36),
+    reason="git before 2.36 never matches hasconfig:",
+)
+
+
 @pytest.mark.parametrize(
     "condition",
     [
         None,
         "gitdir:{source}/",
-        pytest.param(
-            "hasconfig:remote.*.url:https://github.com/kulmin/app.git",
-            marks=pytest.mark.skipif(
-                tuple(map(int, git("--version", cwd="/").split()[2].split(".")[:2])) < (2, 36),
-                reason="git before 2.36 never matches hasconfig:",
-            ),
-        ),
+        pytest.param("hasconfig:remote.*.url:https://github.com/kulmin/app.git", marks=HASCONFIG),
     ],
     ids=["in its config", "in its includeIf gitdir:", "in its includeIf hasconfig: on origin's URL"],
 )
@@ -6621,12 +6621,6 @@ def test_stewards_git_writes_and_compares_a_lanes_tree_as_the_lanes_own_git_does
     assert git("status", "--porcelain", cwd=tree) == "M README"  # as the lane's own git counts it
     launch = {"worktree": str(tree), "gitdir": git("rev-parse", "--absolute-git-dir", cwd=tree)}
     assert lanecmd._changed(source, launch, None) == [("uncommitted changes",)]
-
-
-HASCONFIG = pytest.mark.skipif(
-    tuple(map(int, git("--version", cwd="/").split()[2].split(".")[:2])) < (2, 36),
-    reason="git before 2.36 never matches hasconfig:",
-)
 
 
 @pytest.mark.parametrize(

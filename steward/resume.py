@@ -145,7 +145,7 @@ def _tool(root: Path, environ: dict[str, str]) -> bool:
         )
     ref = ("refs/heads/", Written(branch))
     common = dispatch.common_dir(tool)
-    url = dispatch.origin_url(common, slug)
+    url = dispatch.origin_url(tool, slug)
     # ls-remote lists each ref whose tail its pattern matches, a glob (`refs/heads/a/refs/heads/<branch>`):
     # only the line of the exact name is the branch's
     listed = (line.partition("\t") for line in git("ls-remote", url, ref, remote=url).split("\n"))
@@ -548,18 +548,18 @@ def _repo(root: Path, repo: config.Repo) -> None:
     makes is whole, as the owner's git needs it (`dispatch.git`'s `grows`)."""
     checkout = _cloned(root, repo)
     common = dispatch.common_dir(checkout)  # a checkout with no .git refuses
-    url = dispatch.origin_url(common, repo.slug)
+    url = dispatch.origin_url(checkout, repo.slug)
     branch = Written(repo.default_branch)
     refs = (("refs/heads/", branch), ("refs/remotes/origin/", branch))
     dispatch._fetch(checkout, url, *refs, grows=common)
     # Git resolves a submodule's relative URL against origin's last URL, which of several is no clear choice
-    if len(urls := _config(checkout, r"^remote\.origin\.url$")) > 1:
+    if len(urls := dispatch.settings(root, checkout, r"^remote\.origin\.url$")) > 1:
         raise Refused(
             f"origin has {len(urls)} URLs in the config git reads in {checkout}, so which one a submodule's "
             f"relative URL resolves against is ambiguous; keep one, `git -C {checkout} config --show-origin "
             "--get-all remote.origin.url` naming the file of each"
         )
-    _submodules(checkout, common)
+    _submodules(root, checkout, common)
     if not repo.setup:
         return
     try:
@@ -574,15 +574,15 @@ def _repo(root: Path, repo: config.Repo) -> None:
     _say(f"setup: ran repo {repo.name}'s in {checkout}")
 
 
-def _submodules(checkout: Path, common: Path) -> None:
-    """The submodules of the checkout `checkout`, whose git directory is `common`: each initialised and
-    checked out at the commit it records by the owner's own git there, which registers it in their config as
-    their own `git submodule update --init` does, by their settings (a fork's url, a `submodule.active`
-    pathspec, an include, the remote a relative URL resolves against, whatever its name), with no remote URL
-    of steward's, bounded by the growth of `common`; then each of theirs the same way, as git's
-    `--recursive` goes; but for each the owner keeps as it is, which resume leaves alone and names, with why,
-    as git's init would turn one they turned off on again. By the owner's settings, as their git in
-    `checkout` reads them (`_config`): one they turned off (`submodule.<name>.active` false, or
+def _submodules(root: Path, checkout: Path, common: Path) -> None:
+    """The submodules of the checkout `checkout`, of the project `root`, whose git directory is `common`: each
+    initialised and checked out at the commit it records by the owner's own git there, which registers it in
+    their config as their own `git submodule update --init` does, by their settings (a fork's url, a
+    `submodule.active` pathspec, an include, the remote a relative URL resolves against, whatever its name),
+    with no remote URL of steward's, bounded by the growth of `common`; then each of theirs the same way, as
+    git's `--recursive` goes; but for each the owner keeps as it is, which resume leaves alone and names, with
+    why, as git's init would turn one they turned off on again. By the owner's settings, as their git in
+    `checkout` reads them (`dispatch.settings`): one they turned off (`submodule.<name>.active` false, or
     `submodule.active` set and not matching it), and one whose update mode, as git's update takes it (their
     `submodule.<name>.update`, else the `.gitmodules` one), is anything but checkout, but for merge or rebase
     on one not yet checked out, which git checks out (`none` keeps it; resume runs no rebase, merge or command
@@ -591,8 +591,8 @@ def _submodules(checkout: Path, common: Path) -> None:
     work."""
     git = functools.partial(dispatch.git, cwd=checkout)
     gitmodules = str(checkout / ".gitmodules")  # one file alone, as git never follows its includes
-    found = _config(Path("/"), r"^submodule\..+\.(path|update)$", "--file", gitmodules)
-    declared = {key: (value, where) for key, value, where in found}
+    found = dispatch.settings(root, Path("/"), r"^submodule\..+\.(path|update)$", "--file", gitmodules)
+    declared = {key: (value or "", where) for key, value, where in found}
     names = {
         path: key.removeprefix("submodule.").removesuffix(".path")
         for key, (path, _) in declared.items()
@@ -606,9 +606,13 @@ def _submodules(checkout: Path, common: Path) -> None:
         mode, sha, _ = meta.split(" ")
         if mode == "160000":  # a gitlink, which git checks out
             recorded[path] = sha
-    active = {key: value for key, value, _ in _config(checkout, r"^submodule\..+\.active$", "--type=bool")}
-    modes = {key: (value, where) for key, value, where in _config(checkout, r"^submodule\..+\.update$")}
-    specs = [Written(spec) for _, spec, _ in _config(checkout, r"^submodule\.active$") if spec]
+    bools = dispatch.settings(root, checkout, r"^submodule\..+\.active$", kind="bool-or-str")
+    active = {key: value for key, value, *_ in bools}
+    updates = dispatch.settings(root, checkout, r"^submodule\..+\.update$")
+    modes = {key: (value or "", where) for key, value, where in updates}
+    specs = [
+        Written(spec) for _, spec, *_ in dispatch.settings(root, checkout, r"^submodule\.active$") if spec
+    ]
     matched = git("ls-files", "-z", "--", *specs, errors="surrogateescape").split("\0") if specs else []
     updated = []
     for path, name in sorted(names.items()):
@@ -635,8 +639,9 @@ def _submodules(checkout: Path, common: Path) -> None:
     for path in updated:  # each of theirs, by its own git, which reads its own config, the owner's settings
         sub = checkout / path
         if os.path.lexists(sub / ".gitmodules"):
-            own = dispatch.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=sub)
-            _submodules(sub, Path(own))
+            asked = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+            own = dispatch.git(*asked, cwd=sub, errors="surrogateescape")
+            _submodules(root, sub, Path(own))
 
 
 def _kept(sub: Path, sha: str) -> str | None:
@@ -651,25 +656,6 @@ def _kept(sub: Path, sha: str) -> str | None:
     if head and head != sha and dispatch.git(*listed, cwd=sub):
         return f"its HEAD, {head[:12]}, holds commits no remote-tracking branch there has"
     return None
-
-
-def _config(at: Path, pattern: str, *how: str) -> list[tuple[str, str, Path]]:
-    """Each key that `pattern` matches, its value and the file git reads it from (`--show-origin`'s, which
-    names the repository's own config relative to `at`, its top level), in git's order, as git in `at` reads
-    it `how` (`--type=bool`): the owner's settings by git's own resolution, of every file their git there
-    reads, the repository's config and each file an include or a conditional include of theirs names too, so
-    its last value is the one git takes; or of one file alone (`--file <f>`), steward's own config or a
-    `.gitmodules`, none for a file that is not there. A lane may write the repository's config, so an
-    include of a lane's, but it can set each key there itself: what its includes add is what a lane's line
-    there could say, read by a git that runs nothing, bounded (`dispatch.git`)."""
-    shown = ("config", "-z", "--show-origin", *how, "--get-regexp", pattern)
-    found = dispatch.git(*shown, cwd=at, ok=(0, 1), errors="surrogateescape").split("\0")[:-1]
-    # Each entry is its origin, `file:<path>` (steward's git takes no `-c` or GIT_CONFIG_* of anyone's), then
-    # the key and value
-    return [
-        (*entry.partition("\n")[::2], at / origin.removeprefix("file:"))
-        for origin, entry in zip(found[::2], found[1::2], strict=True)
-    ]
 
 
 def _secrets(root: Path, project: config.Config) -> None:

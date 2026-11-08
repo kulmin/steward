@@ -465,7 +465,7 @@ def _conflict(
     head on origin is not `head`, or the base and the PR both changed a path since their merge base, a
     rename counting as both its paths (`--no-renames`): a clean textual merge proves nothing of the two
     together."""
-    url = dispatch.origin_url(dispatch.common_dir(source), slug)
+    url = dispatch.origin_url(source, slug)
     base_ref, head_ref = ("refs/remotes/origin/", Written(base)), (f"refs/remotes/origin/pr/{number}",)
     dispatch.unfolded(source, {base_ref, head_ref})  # as `lane start` checks the same refs (`_check_names`)
     dispatch._fetch(source, url, ("refs/heads/", Written(base)), base_ref)

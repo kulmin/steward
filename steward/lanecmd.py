@@ -347,7 +347,7 @@ def start(
         raise Refusal(*cause)
     try:
         # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
-        url = dispatch.origin_url(dispatch.common_dir(source), repo.slug)
+        url = dispatch.origin_url(source, repo.slug)
         # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal
         # makes nothing. A gate checks out the PR's head detached.
         pr = dispatch.pr_branch(source, url, args.pr) if args.kind != "gate" and args.pr is not None else None
@@ -829,10 +829,15 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
             and match[2] not in changed
         }
         hashed = lane("hash-object", "--no-filters", "--", *rules).split() if rules else []
-        configured = lane("config", "-z", "--path", "--get", "core.excludesFile", ok=(0, 1))
+        # Of the owner's global or system config, as the tree's git reads it (`dispatch.settings`), never
+        # the repository's config, which a lane may write
+        owners = dispatch.settings(
+            source.parent.parent, Path(worktree), r"^core\.excludesfile$", kind="path", run=lane
+        )
+        configured = (owners[-1][1] or "") if owners else ""
         xdg, home = os.environ.get("XDG_CONFIG_HOME"), os.environ.get("HOME")
         if configured:
-            excludes = configured.removesuffix("\0")
+            excludes = configured
         elif xdg:
             excludes = f"{xdg}/git/ignore"
         else:
@@ -884,7 +889,7 @@ def _work(
     said: list[tuple[str, ...]] = []
     url = None  # one steward cannot ask by counts below, as commits it could not check
     with contextlib.suppress(Refused):
-        url = dispatch.origin_url(gitdir.parent.parent, slug)
+        url = dispatch.origin_url(source, slug)
     try:
         work.extend(_changed(source, launch, url))
     except Unseen:
@@ -914,7 +919,7 @@ def _work(
         # save `"hasconfig:remote.*.url:"`, which git before 2.36 never matches, and git 2.36 or newer matches
         # on the remote URLs that config sets and, on a call that may reach origin, the URL steward asks
         # origin by (`origin_url`), never one the repository's config sets.
-        url = url or dispatch.origin_url(gitdir.parent.parent, slug)
+        url = url or dispatch.origin_url(source, slug)
         listed = dispatch.source_git(source, "ls-remote", url, remote=url).split("\n")
         # Its tips go on stdin, which holds as many as origin has. A tip never fetched here is left out
         # (`--ignore-missing`), and never fetched now, whatever promisor a lane configured (`lane_git`): a
@@ -1558,7 +1563,7 @@ def _on_branch(
     must, name = f"origin's branch of lane {lane} must hold its HEAD for a park: ", Written(branch)
     source = root / "src" / launch["repo"]
     try:
-        url = dispatch.origin_url(dispatch.common_dir(source), _slug(root, lane, launch))
+        url = dispatch.origin_url(source, _slug(root, lane, launch))
         dispatch._fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
         tip = dispatch.source_git(source, "rev-parse", ("refs/remotes/origin/", name))
         held = dispatch._contains(source, tip, head)

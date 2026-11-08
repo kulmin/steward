@@ -360,7 +360,7 @@ def _code(root: Path, project: config.Config) -> None:
     for path, slug in checkouts:
         if not _is(stat.S_ISDIR, path):  # not cloned here: nothing here to lose
             continue
-        common = dispatch.common_dir(path)  # first: a checkout with no repository refuses, named
+        dispatch.common_dir(path)  # first: a checkout with no repository refuses, named
         git = functools.partial(dispatch.source_git, path, registrations=True)
         try:  # git reads a directory it cannot open as one holding nothing, and only warns
             changed = git("status", "--porcelain", "-z", "--untracked-files=normal", quiet=True)
@@ -378,7 +378,7 @@ def _code(root: Path, project: config.Config) -> None:
                 "commit yet, make one and push it, then hand off"
             )
         try:
-            url = dispatch.origin_url(common, slug)
+            url = dispatch.origin_url(path, slug)
             listed = git("ls-remote", url, "refs/heads/*", remote=url)
             # Of HEAD's history, the commits no branch origin has holds: none when one holds HEAD. A tip this
             # checkout lacks holds none of it until it is fetched, with no ref written, as a checkout only

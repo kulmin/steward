@@ -1789,8 +1789,9 @@ merged. **So the database is never synced.**
   skew between machines cannot reorder history. A lane can write `state/`, so a clock more than a day past
   this host's wall clock, far past any skew between machines, makes its line invalid: the cache skips it with
   the warning below, and the clock never counts it, so no line can run the clock to the largest value it
-  encodes and stop every write (#452). A line read while it is that far ahead stays skipped until the cache
-  is rebuilt. So a host must not run more than a day behind the logs: `doctor` warns (`clock`) when the
+  encodes and stop every write (#452). The cache notes each line it skips for its clock alone, and reads it
+  at the first refresh once this host's clock is within a day of it. So a host whose clock runs more than a
+  day behind the logs reads none of their newest lines until it is synced: `doctor` warns (`clock`) when the
   newest clock of a log is that far ahead, naming its file and line, the likely cause (this host's clock is
   behind) and the remedy (sync it, with NTP; or, when the clock is right, remove the line no host wrote).
   Only near 2286 can the clock still reach the largest value, and the refusal then names the file and line

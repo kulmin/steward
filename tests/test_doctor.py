@@ -683,9 +683,10 @@ def test_doctor_warns_when_the_logs_run_more_than_a_day_past_this_hosts_clock(pr
         (
             "WARN",
             f"line {number} of {day} has the clock {written['hlc']}, more than a day past this host's"
-            " 2026-01-01T00:00:00.000Z, so steward skips it and every line as far ahead: this host's clock"
-            " is most likely behind, so sync it (NTP, for example `timedatectl set-ntp true`); if it is"
-            " right, no host wrote that line, so remove it",
+            " 2026-01-01T00:00:00.000Z, so steward skips it and every line as far ahead until this host's"
+            " clock is within a day of it: this host's clock is most likely behind, so sync it (NTP, for"
+            " example `timedatectl set-ntp true`), and steward reads them; if it is right, no host wrote that"
+            " line, so remove it",
         )
     ]
 

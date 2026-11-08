@@ -547,6 +547,18 @@ def test_a_line_of_a_shape_no_reader_takes_is_skipped_naming_its_file_and_line(p
     assert result.stderr == ("" if fields["data"].get("delivered", 5) is None else skipped)
 
 
+def test_a_line_skipped_for_a_clock_far_ahead_is_read_once_this_hosts_clock_is_within_a_day(
+    project, monkeypatch
+):
+    # A host whose clock is behind skips the logs' newest lines (#452): once it is synced, as doctor's clock
+    # WARN tells the owner, they are read with no other step.
+    other_host_file(project).write_bytes(foreign_line("01A", "1792097240990-0000"))
+    monkeypatch.setenv("STEWARD_CLOCK", "2026-10-01T00:00:00Z")
+    assert "01A" not in ids(project)
+    monkeypatch.setenv("STEWARD_CLOCK", "2026-10-16T00:00:00Z")
+    assert "01A" in ids(project)
+
+
 def test_a_refresh_that_rebuilds_midway_warns_of_each_invalid_line_once(project, capsys):
     vanishing = other_host_file(project)
     vanishing.write_bytes(foreign_line("01A", "1792097240990-0000"))

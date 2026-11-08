@@ -16,6 +16,7 @@ from helpers import CHECKOUT, limited, on_host, steward, write_script
 from lanefixtures import build, git, hold
 
 from steward import cache, checks, config, dispatch, doctor, events, expect, inbox, lease, pr, watch
+from steward.clock import Hlc
 from steward.project import register
 from steward.view import Viewer
 
@@ -526,6 +527,22 @@ def test_a_logged_change_whose_line_lacks_only_its_newline_is_not_logged_again(l
     day.write_bytes(day.read_bytes().removesuffix(b"\n"))  # the write stopped one byte short
     assert steward("lease", "show", cwd=lab.root).returncode == 0
     assert day.read_bytes().count(b'"kind":"lease.taken"') == 1
+
+
+def test_a_line_the_cache_skips_does_not_count_as_the_change_logged(lab, monkeypatch):
+    # A lane can write the log (#452): a line with the change's clock and data in an envelope no steward
+    # writes logs nothing, so the next read logs the change.
+    here = host(lab.root)
+    crashed(lab, monkeypatch)
+    fields = dict(line.split(": ", 1) for line in commit(lab.origin)[1] if ": " in line)
+    data = {"host": here, "epoch": 1, "reason": "dead", "taken_at": fields["taken_at"], "released_at": None}
+    planted = {"v": 1, "id": "not an id", "ts": T0, "hlc": fields["hlc"], "host": here, "epoch": 1}
+    planted |= {"actor": "root", "kind": "lease.taken", "subject": "lease:1", "data": data}
+    day = events.log_dir(lab.root) / here / f"{Hlc.parse(fields['hlc']).date()}.jsonl"
+    with day.open("a") as file:
+        file.write(json.dumps(planted, separators=(",", ":")) + "\n")  # as steward writes, which it matches
+    assert steward("lease", "show", cwd=lab.root).returncode == 0
+    assert logged_leases(lab.root) == [("lease.taken", here, 1)]
 
 
 def test_a_change_another_process_of_this_host_logged_first_is_not_logged_again(lab, monkeypatch):

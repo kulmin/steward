@@ -475,8 +475,9 @@ def _ahead(root: Path, environ: dict[str, str]) -> tuple[str, ...] | None:
         f"line {events.line_number(root, path, offset)} of ",
         Written(str(path)),
         f" has the clock {highest}, more than a day past this host's {clock.iso(now)}, so steward skips it"
-        " and every line as far ahead: this host's clock is most likely behind, so sync it (NTP, for example"
-        " `timedatectl set-ntp true`); if it is right, no host wrote that line, so remove it",
+        " and every line as far ahead until this host's clock is within a day of it: this host's clock is"
+        " most likely behind, so sync it (NTP, for example `timedatectl set-ntp true`), and steward reads"
+        " them; if it is right, no host wrote that line, so remove it",
     )
 
 
@@ -603,7 +604,8 @@ def _scanned(content: bytes, decoded: bool | None, own: bool) -> dict:
     moved field's that is no text does: every blob that parses as one, and a text that only starts like one,
     told without building a parse. And in a day file of this host's (`own`), the file each `secret get
     --to-file` it logs wrote, as logged, read a line at a time: a blob holds its path when it was too long for
-    the line (`events.append`), which `_scan` reads at each scan."""
+    the line (`events.append`), which `_scan` reads at each scan. Only a valid line, whatever its clock, names
+    one (`events.accepted`), as a line the cache skips logs nothing."""
     views = [content]
     # A lone surrogate's escape stands for no UTF-8 character, so its bytes stay its own
     if decoded or (decoded is None and re.match(rb"[ \t\n\r]*+[{[]", content)):
@@ -613,7 +615,7 @@ def _scanned(content: bytes, decoded: bool | None, own: bool) -> dict:
             )
         )
     lines = (line[0] for line in re.finditer(rb"[^\r\n]+", content)) if own else ()
-    reads = (events.parsed(line) for line in lines if b'"secret.read"' in line)
+    reads = (events.accepted(line, clock.MAX_WALL) for line in lines if b'"secret.read"' in line)
     files = [
         (event.get("data") or {}).get("file")
         for event in reads

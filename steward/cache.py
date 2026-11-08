@@ -28,11 +28,14 @@ from steward.project import ProjectError, resolve
 # overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status); 5: gates projected;
 # 6: the prs mirror; 7: reports and attachments projected; 8: the lease projected, fenced events skipped;
 # 9: lane.parked (the `parked` status) and lane.redispatched projected, each only from root; 10: lines of a
-# shape no reader takes, or a clock far ahead, skipped (`events.accepted`)
+# shape no reader takes, or a clock far ahead, skipped (`events.accepted`), the latter read again once near
 SCHEMA_VERSION = 10
 
 SCHEMA = """
 CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);
+-- A line skipped for its clock alone, `wall` more than clock.AHEAD past this host's wall clock, at byte
+-- `offset` of the day file `path`: each refresh reads it again once its clock is within that (`_ingest`).
+CREATE TABLE ahead(path TEXT NOT NULL, offset INTEGER NOT NULL, wall INTEGER NOT NULL);
 CREATE TABLE events(id TEXT PRIMARY KEY, v INTEGER, ts TEXT, hlc TEXT, host TEXT, epoch INTEGER, actor TEXT,
     kind TEXT, subject TEXT, text TEXT, data TEXT, line TEXT NOT NULL);
 CREATE INDEX events_order ON events(hlc, host, id);
@@ -374,7 +377,8 @@ def index(connection: sqlite3.Connection, rows: Iterable[tuple[str, str, str]]) 
 
 def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str, ...]]) -> bool:
     """Read the bytes each file gained since the last refresh, adding a warning per line skipped, as a
-    refusal's parts. False when a rebuild is needed instead."""
+    refusal's parts, and each line skipped for its clock alone once this host's clock is within clock.AHEAD
+    of it, as one is after its NTP sync (`ahead`). False when a rebuild is needed instead."""
     known = {row["path"]: (row["offset"], row["size"]) for row in connection.execute("SELECT * FROM files")}
     log, physical = events.log_dir(root), clock.millis(clock.now(os.environ))
     seen, new = set(), []
@@ -394,6 +398,9 @@ def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str
                 continue
             row = _row(line, physical)
             if row is None:
+                if late := _row(line, clock.MAX_WALL):  # skipped for its clock alone
+                    start, wall = after - len(line) - 1, clock.Hlc.parse(late[3]).wall
+                    connection.execute("INSERT INTO ahead VALUES (?, ?, ?)", (name, start, wall))
                 first, skipped = first or position, skipped + 1
                 continue
             # A repeated id (synced input) is ignored, so it reaches neither search nor the projections.
@@ -408,6 +415,15 @@ def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str
         new.extend(rows)
     if known.keys() - seen:
         return False
+    bound = (physical + clock.AHEAD,)
+    due = connection.execute("SELECT path, offset FROM ahead WHERE wall <= ?", bound).fetchall()
+    for name, offset in due:
+        line, _ = next(events.complete_lines(root, log / name, offset), (None, 0))
+        row = _row(line, physical)
+        if row is not None and connection.execute(INSERT, row).rowcount:
+            index(connection, [(row[7], row[0], row[9])] if row[9] else [])
+            new.append(row)
+    connection.execute("DELETE FROM ahead WHERE wall <= ?", bound)
     projected = sorted(
         (row for row in new if row[7] in PROJECTIONS), key=lambda row: (row[3], row[4], row[0])
     )

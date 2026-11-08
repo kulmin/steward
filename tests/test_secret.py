@@ -24,6 +24,7 @@ from helpers import CHECKOUT, TIMEOUT, limited, old_host_id, steward, write_scri
 from lanefixtures import build
 
 from steward import cli, config, doctor, events, lanes, process, scrub, secret, watch
+from steward.clock import Hlc
 from steward.dispatch import RESTORE, Refusal
 from steward.scrub import SecretError
 
@@ -2804,10 +2805,25 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     theirs.write_text("")
     other = events.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
     other.parent.mkdir(parents=True)
-    other.write_text(json.dumps({"kind": "secret.read", "data": {"reads": [], "file": str(theirs)}}) + "\n")
+    theirs_read = dict(id="01T", hlc="1792097240990-0000", host="otherhost", actor="root", subject="")
+    theirs_read |= {"kind": "secret.read", "data": {"reads": [], "file": str(theirs)}}  # a valid line
+    other.write_text(json.dumps(theirs_read) + "\n")
     remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
     assert scanned(project) == [("WARN", f"{remove}. The file: {out}")] == scanned(project)
     out.unlink()
+    assert clean(project)
+
+
+def test_doctor_names_no_file_a_line_the_cache_skips_names(vault, project):
+    # A lane can write this host's log (#452): a `secret.read` in an envelope no steward writes logged
+    # nothing, so it names no file `get --to-file` left.
+    planted = project / "planted"
+    planted.write_text("")
+    written = events.append(project, "note", actor="root", data={"text": "x"}, environ=os.environ)
+    read = {**written, "id": "not an id", "kind": "secret.read", "data": {"reads": [], "file": str(planted)}}
+    day = events.log_dir(project) / written["host"] / f"{Hlc.parse(written['hlc']).date()}.jsonl"
+    with day.open("a") as file:
+        file.write(json.dumps(read) + "\n")
     assert clean(project)
 
 
@@ -2868,7 +2884,11 @@ def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read
     if case == "an unreadable path blob":
         out, missing = tmp_path / "out", "blob:" + "0" * 64
         out.write_text("")
-        lines = [{"kind": "secret.read", "data": {"file": file}} for file in (missing, str(out))]
+        lines = [  # each valid, as only a valid line names a file (`events.accepted`)
+            dict(id=f"01R{n}", hlc=f"1792097240990-000{n}", host=own.parent.name, actor="root", subject="")
+            | {"kind": "secret.read", "data": {"file": file}}
+            for n, file in enumerate((missing, str(out)))
+        ]
         lines.append({"kind": "note", "data": {"text": TOKEN}})
         own.write_text("".join(json.dumps(line) + "\n" for line in lines))
         unread = f"{own} names a file `secret get --to-file` wrote by a blob doctor cannot read, so it cannot"

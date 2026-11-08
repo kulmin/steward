@@ -20,8 +20,31 @@ if "utf8" not in sys._xoptions and {
 } != {"utf-8"}:
     os.execv(sys.executable, [sys.executable, "-X", "utf8", *sys.orig_argv[1:]])
 
+
+if os.environ.get("DIAG_T"):  # DIAGNOSTIC (#441), removed before merge
+    import atexit
+    import time
+
+    _diag = [time.process_time()]
+
+    def _diag_write():
+        try:
+            t = os.times()
+            with open(os.environ["DIAG_T"], "a") as f:
+                f.write(
+                    f"steward {_diag[0]:.4f} {_diag[-1]:.4f} {t.user + t.system:.4f} "
+                    f"{t.children_user + t.children_system:.4f} {'-'.join(sys.argv[1:3])}\n"
+                )
+        except Exception:
+            pass
+
+    atexit.register(_diag_write)
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
 from steward.cli import main
+
+if os.environ.get("DIAG_T"):
+    _diag.append(time.process_time())
 
 sys.exit(main())

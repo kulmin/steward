@@ -148,3 +148,10 @@ def watching():
         if watcher.process.poll() is None:  # stopped, which ends its Orca call too, where a kill orphans it
             watcher.process.terminate()
             watcher.process.wait(timeout=20)
+
+
+def pytest_sessionfinish(session):  # DIAGNOSTIC (#441)
+    if os.environ.get("DIAG_T") and os.environ.get("PYTEST_XDIST_WORKER"):
+        t = os.times()
+        with open(os.environ["DIAG_T"], "a") as f:
+            f.write(f"worker {t.user:.3f} {t.system:.3f} {t.children_user:.3f} {t.children_system:.3f} x\n")

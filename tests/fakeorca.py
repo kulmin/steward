@@ -801,4 +801,19 @@ def main():
     handlers[command](args)
 
 
+if os.environ.get("DIAG_T"):  # DIAGNOSTIC (#441)
+    import atexit
+
+    def _diag_write():
+        try:
+            t = os.times()
+            with open(os.environ["DIAG_T"], "a") as f:
+                f.write(
+                    f"fakeorca 0 0 {t.user + t.system:.4f} {t.children_user + t.children_system:.4f} "
+                    f"{'-'.join(sys.argv[1:3])}\n"
+                )
+        except Exception:
+            pass
+
+    atexit.register(_diag_write)
 main()

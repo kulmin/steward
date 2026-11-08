@@ -185,7 +185,7 @@ def _seen(root: Path, lease: Lease | None, here: str, environ: dict[str, str]) -
     another host's change, by a read or by a push it lost to it, carries that change's epoch and sorts after
     it, and is never fenced by it once its event syncs here (DESIGN §6.2). A lease of this host's own never
     fences its events (`cache.UNDER`)."""
-    if lease is None or lease.host == here or lease.epoch <= events.latest(root)[1]:
+    if lease is None or lease.host == here or lease.epoch <= events.latest(root, environ)[1]:
         return
     after = Hlc.parse(lease.hlc)
     subject = f"lease:{lease.epoch}"
@@ -242,7 +242,8 @@ def _logged(root: Path, change: Lease) -> bool:
     clock, where its push writes it, or a later one, the host's newest when its reconcile wrote it
     (`events.append`), so only the files from its clock's day to the one that holds it are read. The last
     line counts too, as an event there that lacks only its newline is whole and the next append ends it in
-    place, which no cache read counts."""
+    place, which no cache read counts. Only a valid line counts (`events.accepted`), whatever its clock, as a
+    line the cache skips logs nothing."""
     names = ("host", "epoch", "taken_at", "released_at")
     mark, key = f'"hlc":"{change.hlc}"'.encode(), tuple(getattr(change, name) for name in names)
     first = f"{Hlc.parse(change.hlc).date()}.jsonl"
@@ -250,13 +251,13 @@ def _logged(root: Path, change: Lease) -> bool:
         if path.parent.name != change.host or path.name < first:
             continue
         found = (
-            events.parsed(line)
+            events.accepted(line, clock.MAX_WALL)
             for line, _ in events.complete_lines(root, path, 0, last=True)
             if line and mark in line
         )
         if any(
-            isinstance(event, dict)
-            and str(event.get("kind")).startswith("lease.")
+            event is not None
+            and event["kind"].startswith("lease.")
             and isinstance(event.get("data"), dict)
             and tuple(event["data"].get(name) for name in names) == key
             for event in found
@@ -402,7 +403,7 @@ def take(
     reason = " ".join(reason.split()) or "take"
     # Above origin's epoch and every one the logs hold, so a ref deleted on origin, or an arbiter moved to an
     # ops repo added later, never starts the epochs again under the ones already logged
-    epoch = max(lease.epoch if lease else 0, events.latest(root)[1]) + 1
+    epoch = max(lease.epoch if lease else 0, events.latest(root, environ)[1]) + 1
     new = Lease("", here, epoch, reason, clock.iso(clock.now(environ)))
     kind = "lease.stolen" if held else "lease.taken"
     return _change(root, source, url, kind, new, lease, environ, zone), epoch

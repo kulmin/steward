@@ -186,7 +186,7 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
         elif kind in MESSAGE_KINDS:
             lane.messages[key] = {"id": key, "kind": kind, "data": data}
         if kind in ("lane.resumed", "lane.exited"):  # an exit's are a refused relaunch's (`watch._relaunch`)
-            delivered = [key for key in data.get("delivered", []) if isinstance(key, str)]
+            delivered = data.get("delivered") or []  # a list of strs (`events.SHAPES`)
             for key in delivered:
                 lane.deliveries[key] = lane.deliveries.get(key, 0) + 1
             pending = delivered if kind == "lane.resumed" else pending
@@ -194,7 +194,7 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
         if lane.status != "exited":  # so the exit shown is always the exited status's own
             lane.exited = ran = None
         if kind == "lane.read":
-            lane.read.update(key for key in data.get("ids", []) if isinstance(key, str))
+            lane.read.update(data.get("ids") or [])
         if kind in AGENT_KINDS:
             lane.read.update(pending)  # the agent ran again after the relaunch, so it had its stdin
             pending = []

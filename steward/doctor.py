@@ -17,6 +17,7 @@ import zoneinfo
 from pathlib import Path
 
 from steward import (
+    clock,
     dispatch,
     environment,
     events,
@@ -158,6 +159,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("root.guard", *_root_guard(config.root))
     if config:
         check("local", *_local(config.root))
+        if ahead := _ahead(config.root, environ):
+            check("clock", "WARN", *ahead)
     if coordinator:  # an owner-side command, so it makes the host id where it is missing
         for status, *detail in _host_id(config.root, environ):
             check("host-id", status, *detail)
@@ -447,6 +450,28 @@ def _host_id(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
             )
         )
     return found
+
+
+def _ahead(root: Path, environ: dict[str, str]) -> tuple[str, ...] | None:
+    """The detail of a WARN when the newest clock of the logs runs more than clock.AHEAD past this host's wall
+    clock, so steward skips its line (`events.accepted`): most likely, this host's clock is behind. None when
+    no clock does, or none it can read: a log doctor cannot read is the scan's WARN (`_scan`)."""
+    try:
+        highest, _, where = events.latest(root, environ, bounded=False)
+    except OSError:
+        return None
+    now = clock.now(environ)
+    if highest is None or highest.wall <= clock.millis(now) + clock.AHEAD:
+        return None
+    path, offset = where
+    return (
+        f"line {events.line_number(root, path, offset)} of ",
+        Written(str(path)),
+        f" has the clock {highest}, more than a day past this host's {clock.iso(now)}, so steward skips it"
+        " and every line as far ahead until this host's clock is within a day of it: this host's clock is"
+        " most likely behind, so sync it (NTP, for example `timedatectl set-ntp true`), and steward reads"
+        " them; if it is right, no host wrote that line, so remove it",
+    )
 
 
 def _lease(config: Config, environ: dict[str, str]) -> tuple[str, ...]:

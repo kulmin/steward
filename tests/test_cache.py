@@ -24,6 +24,11 @@ def note(root, text, **env):
     return events.append(root, "note", actor="root", data={"text": text}, environ={**os.environ, **env})
 
 
+ARABIC_INDIC = str.maketrans(
+    "0123456789", "".join(map(chr, range(0x660, 0x66A)))
+)  # ASCII digits to Arabic-Indic ones, which `\d` takes too
+
+
 def foreign_line(id, hlc, kind="note", **fields):
     """A complete line as another host (or a newer steward) wrote it."""
     event = {"v": 1, "id": id, "ts": "2026-10-16T00:00:00.000Z", "hlc": hlc, "host": "other-0000"}
@@ -507,8 +512,14 @@ def test_a_bad_since_is_a_usage_error(project, since):
         + b'{"a":' * 40_000
         + b"0"
         + b"}" * 40_001,
+        # Read as a clock of now, it sorted above every other and froze the expectations watcher's cursor
+        foreign_line(
+            "01B",
+            "1792097240991-0000".translate(ARABIC_INDIC),
+            data={"text": "planted"},
+        )[:-1],
     ],
-    ids=["object", "int-past-64-bits", "lone-surrogate", "deep-nesting", "deep-data"],
+    ids=["object", "int-past-64-bits", "lone-surrogate", "deep-nesting", "deep-data", "non-ascii-clock"],
 )
 def test_a_synced_line_the_cache_cannot_hold_is_skipped_with_a_warning(project, bad):
     good = foreign_line("01A", "1792097240990-0000", data={"text": "theirs"})
@@ -519,6 +530,53 @@ def test_a_synced_line_the_cache_cannot_hold_is_skipped_with_a_warning(project, 
     logged = [json.loads(line) for line in result.stdout.splitlines()]
     assert [event["data"]["text"] for event in logged] == ["theirs", "mine"]
     assert "skipped an invalid line" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("kind", "fields"),
+    [
+        ("lane.exited", {"data": {"code": None, "delivered": 5}}),
+        ("lane.exited", {"data": {"code": None, "delivered": None}}),
+        ("lane.read", {"data": {"ids": 5}}),
+        ("lane.resumed", {"data": {"delivered": 5}}),
+    ],
+    ids=["exited-delivered", "exited-delivered-null", "read-ids", "resumed-delivered"],
+)
+def test_a_line_of_a_shape_no_reader_takes_is_skipped_naming_its_file_and_line(project, kind, fields):
+    # One lane-written line crashed every refresh (a lane.exited, which the cache projects by folding the
+    # lane), or every `now`, with a TypeError, and each refresh rolled back to fail again (#452). A field
+    # steward may leave out, null, reads as missing.
+    started = foreign_line("01A", "1792097240990-0000", "lane.started", subject="lane:lane_x", data={})
+    other = other_host_file(project)
+    other.write_bytes(
+        started + foreign_line("01B", "1792097240991-0000", kind, **{"subject": "lane:lane_x", **fields})
+    )
+    result = steward("now", cwd=project)
+    assert result.returncode == 0, result.stderr
+    assert "Traceback" not in result.stderr
+    skipped = f"steward: skipped an invalid line in {other}, line 2 after byte 0\n"
+    assert result.stderr == ("" if fields["data"].get("delivered", 5) is None else skipped)
+
+
+def test_a_line_skipped_for_a_clock_far_ahead_is_read_once_this_hosts_clock_is_within_a_day(
+    project, monkeypatch
+):
+    # A host whose clock is behind skips the logs' newest lines (#452): once it is synced, as doctor's clock
+    # WARN tells the owner, they are read and projected with no other step.
+    pinned = {"subject": "pin:pin_01A", "data": {"id": "pin_01A", "text": "kept"}}
+    other_host_file(project).write_bytes(foreign_line("01A", "1792097240990-0000", "pin.added", **pinned))
+
+    def pins():
+        connection = cache.refresh(project)
+        try:
+            return [tuple(row) for row in connection.execute("SELECT id, text FROM pins")]
+        finally:
+            connection.close()
+
+    monkeypatch.setenv("STEWARD_CLOCK", "2026-10-01T00:00:00Z")
+    assert pins() == []
+    monkeypatch.setenv("STEWARD_CLOCK", "2026-10-16T00:00:00Z")
+    assert pins() == [("pin_01A", "kept")]
 
 
 def test_a_refresh_that_rebuilds_midway_warns_of_each_invalid_line_once(project, capsys):

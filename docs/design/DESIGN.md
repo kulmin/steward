@@ -1826,7 +1826,16 @@ merged. **So the database is never synced.**
   host's logs (the last line with a clock in each host's newest day file, within its last 2 MiB, and the
   lease events after it, §6.2), so a host whose wall clock is behind still orders its new events after the
   ones it has read, and on `resume` the new host's clock starts above the highest clock it has seen; clock
-  skew between machines cannot reorder history. The day file is the UTC date of the event's clock, not of
+  skew between machines cannot reorder history. A lane can write `state/`, so a clock more than a day past
+  this host's wall clock, far past any skew between machines, makes its line invalid: the cache skips it with
+  the warning below, and the clock never counts it, so no line can run the clock to the largest value it
+  encodes and stop every write (#452). The cache notes each line it skips for its clock alone, and reads it
+  at the first refresh once this host's clock is within a day of it. So a host whose clock runs more than a
+  day behind the logs reads none of their newest lines until it is synced: `doctor` warns (`clock`) when the
+  newest clock of a log is that far ahead, naming its file and line, the likely cause (this host's clock is
+  behind) and the remedy (sync it, with NTP; or, when the clock is right, remove the line no host wrote).
+  Only near 2286 can the clock still reach the largest value, and the refusal then names the file and line
+  that hold it, or the lease commit on origin. The day file is the UTC date of the event's clock, not of
   its wall time, so a host's files follow its clock even when the wall clock steps back, with one exception:
   a reconciled lease event keeps the clock its push chose and goes into the host's newest day file when that
   is later than its clock's day (§6.2). The host id (`<hostname>-<8 hex>`) is in `<root>/local/host-id` (decision 24).
@@ -1852,6 +1861,14 @@ merged. **So the database is never synced.**
   holding what steward cannot clear, refuses in one line with its path and the remedy of removing its four
   files while nothing runs. A rebuild is fast at this scale, since about 1,000 events a day is roughly 3 MB of
   JSONL; phase 1 measured 100,000 events (about 100 days) at under 4 s. The viewer and every query read the cache.
+- **Every line is checked once, where it enters the cache.** A line is invalid when it is no JSON object,
+  when its id, clock, host, kind, actor or subject is no text, its id is of a shape steward never makes, its
+  clock is none or past the bound above, or a data field a reader uses as it finds it, rather than as text,
+  has another shape than its kind's writers give it (`events.SHAPES`: a relaunch's `delivered` and a read's
+  `ids` are lists of text, a start's backend and agent are text, a name this steward lacks refused where it
+  is used). The cache skips an invalid line, naming its file and line in one warning, and the clock skips it
+  too (`events.accepted`), so no line a lane writes stops a reader of the cache, a projection or every
+  refresh with it.
 - **Three kinds of data, treated differently:**
   1. *Authored facts* are logged: lanes, briefs, expectations, gates, findings, reports, receipts,
      decisions, questions, cases, pins, lease, secret access.

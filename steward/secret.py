@@ -11,7 +11,9 @@ which holds the password, what it read of project.toml and its own environment, 
 socket only the owner's uid reaches, with the values of allowed entries alone. Steward execs the command, so
 it runs as it would on its own: the same process, terminal and process group, every signal reaching it once,
 and its exit status steward's; but a script without a `#!` line refuses: Python's `os.execvpe`, unlike glibc's
-`execvp` and `execvpe`, never hands a file to `/bin/sh` (DESIGN §6.5).
+`execvp` and `execvpe`, never hands a file to `/bin/sh` (DESIGN §6.5). Where the owner kept the vault's
+password in the OS keyring (`remember`), a command that needs the vault and finds no agent starts one from it,
+with no prompt, through the keyring's own tool alone (#447).
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ import getpass
 import io
 import json
 import os
+import re
 import resource
 import select
 import shutil
@@ -73,6 +76,31 @@ LOCK = "agent.lock"  # beside it, whose flock the agent holds for its life
 KDBX = bytes.fromhex("03d9a29a67fb4bb5")  # every KDBX file's first bytes, a public signature
 KEEPASSXC_APP = "/Applications/KeePassXC.app/Contents/MacOS"  # where KeePassXC.app keeps its CLI on macOS
 COLUMNS = ("Group", "Title", "Last Modified")  # what `secret list` reads of an export
+VAULT = Path("vault", "agents.kdbx")  # below the root
+SERVICE = "steward"  # the OS keyring entry's service; the vault's path tells one project's from another's
+# Each refusal of a command that needs the vault, finds no agent and starts none from the OS keyring (#447):
+# the vault is locked, the keyring's cause, then both remedies where the keyring has one (`_unremembered`)
+UNLOCK = "the owner unlocks it with `steward secret unlock` at their own terminal"
+NO_LOGIN = (
+    "steward sees no login of the owner's here to end an agent with (no XDG_RUNTIME_DIR, or on macOS a "
+    "/dev/console that is not theirs), so it starts none from the OS keyring"
+)
+NO_KEYRING = (
+    "this host has no OS keyring steward reads (Secret Service through secret-tool and gdbus, or on macOS "
+    "the Keychain through security)"
+)
+KEPT = {  # what the keyring's look found but a password steward can read: its cause, and its remedy
+    "missing": (
+        "the OS keyring holds no password for it",
+        "keeps its password there with `steward secret remember` at that terminal, so that steward "
+        "unlocks it with no prompt",
+    ),
+    "locked": (
+        "the OS keyring that holds its password is locked",
+        "unlocks the OS keyring, as logging in does",
+    ),
+}
+UNREACHED = "runs this where the OS keyring answers, as in their desktop session"
 # The idle clock, which counts suspended time: macOS's monotonic clocks stop in sleep, so the wall clock there
 _now = (lambda: time.clock_gettime(time.CLOCK_BOOTTIME)) if sys.platform.startswith("linux") else time.time
 
@@ -206,6 +234,16 @@ def configure(parser: argparse.ArgumentParser) -> None:
         description="Ask for the vault's password and start the agent that reads keepassxc-cli for steward.",
     )
     actions.add_parser("lock", parents=[global_options()], help="end the agent that holds the vault")
+    actions.add_parser(
+        "remember",
+        parents=[global_options()],
+        help="keep the vault's password in the OS keyring, at your own terminal",
+        description="Ask for the vault's password, check it, and keep it in the OS keyring, so that a "
+        "command that needs the vault starts the agent with no prompt.",
+    )
+    actions.add_parser(
+        "forget", parents=[global_options()], help="remove the vault's password from the OS keyring"
+    )
 
 
 class _Command(argparse.Action):
@@ -250,7 +288,16 @@ def run(args: argparse.Namespace) -> int:
         root = resolve(args.project, environ, Path.cwd()).root
         if args.action == "run":
             _run(root, args, environ)
-        actions = {"set": _set, "get": _get, "show": _show, "list": _list, "unlock": _unlock, "lock": _lock}
+        actions = {
+            "set": _set,
+            "get": _get,
+            "show": _show,
+            "list": _list,
+            "unlock": _unlock,
+            "lock": _lock,
+            "remember": _remember,
+            "forget": _forget,
+        }
         return actions[args.action](root, args, environ)
     except (Refused, ProjectError, ConfigError, EventError, SecretError, OSError, ValueError) as error:
         print(log.inert(f"steward secret {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
@@ -298,7 +345,7 @@ def _values(root: Path, project: Config, environ: dict[str, str], request: dict)
     sandbox lets it write: `$TMPDIR`, else /tmp."""
     lane, filed = _lane(root, environ), [bool(read.get("fd")) for read in request["reads"]]
     if project.secret_backend == "keepassxc":
-        answer = _asked(root, {**request, "lane": lane}, filed.count(True))
+        answer = _asked(root, {**request, "lane": lane}, environ, filed.count(True))
         values, fds = answer["values"], answer["files"]
     else:
         backend = SecretService(project)
@@ -365,9 +412,9 @@ def _set(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         refused = Marked((f"refused: {KeePassXC.name} writes an entry's password only",))
         raise Refusal(*refused.marked("The field", Written(args.field)))
     lease.hold(root, environ)  # only the holder writes the vault: re-read from origin each time
-    with _connected(root):  # a locked vault refuses before the value is read
+    with _reached(root, environ):  # a locked vault refuses before the value is read
         pass
-    _asked(root, {"write": args.entry, "value": _given(), "lane": _lane(root, environ)})
+    _asked(root, {"write": args.entry, "value": _given(), "lane": _lane(root, environ)}, environ)
     return 0
 
 
@@ -452,7 +499,7 @@ def _list(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         raise Refusal(
             "refused: `steward secret list` reads through keepassxc-cli; Secret Service has no list"
         )
-    for modified, name in _asked(root, {"list": group, "lane": _lane(root, environ)})["names"]:
+    for modified, name in _asked(root, {"list": group, "lane": _lane(root, environ)}, environ)["names"]:
         print(log.shown(log.recordable(Written(modified), "  ", Written(name))))
     return 0
 
@@ -461,7 +508,7 @@ def _lock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     """Ask the agent to end, then wait for the lock it holds for its life: success means none holds it. The
     agent is asked first, so a folder that cannot be prepared (`_folder`) still lets a live one end."""
     with contextlib.suppress(NoAgent):  # none answers: none runs, or an unlock is at its prompt
-        _asked(root, {"lock": True})
+        _asked(root, {"lock": True}, None)
     cause = "steward cannot take the vault's lock, so it cannot tell whether the agent ended"
     with watch.locked(_folder(root) / LOCK, top=events.local_dir(root), cause=cause, timeout=WAIT) as free:
         if not free:
@@ -470,6 +517,78 @@ def _lock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                 "it was unlocked in ends it"
             )
     return 0
+
+
+def _remember(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    """Keep the vault's password in the OS keyring, typed at the owner's own terminal and checked with
+    `keepassxc-cli ls` first, so a command that needs the vault starts the agent from it with no prompt
+    (#447). As for `unlock`, a lane's process never asks: agent markers or no terminal refuse; and every check
+    that needs no password comes before the prompt: the backend, the tool, the keyring's tools and its look,
+    the vault and its key file. The password goes to the keyring's tool on stdin alone."""
+    owners = (
+        "refused: the owner keeps the vault's password in the OS keyring at a terminal of their own, outside "
+        "Orca and any agent"
+    )
+    _unmarked(environ, owners)
+    if not os.isatty(0):
+        raise Refusal(f"{owners}, and stdin is no terminal")
+    project = config.load(root)
+    if project.secret_backend != "keepassxc":
+        raise Refusal("refused: secrets.backend is secret-service, which has no agent to unlock")
+    vault, found = KeePassXC(project), keyring(project)
+    if found is None:
+        raise Refusal(f"refused: {NO_KEYRING}; {UNLOCK}")
+    found.look()  # one it cannot reach refuses before the prompt
+    _openable(vault)
+    _hardened()
+    typed = os.fsencode(_typed(vault.vault))
+    vault.password = typed + b"\n"
+    vault.call(["ls"], [], "vault", str(vault.vault), time.monotonic() + WAIT)  # a wrong one is kept nowhere
+    found.store(typed)
+    if found.look() != "stored":
+        raise Refusal("refused: the OS keyring does not show the password steward gave it; it may be locked")
+    print(
+        "remembered: a command that needs the vault starts the agent from the OS keyring with no prompt, "
+        "until `steward secret forget`"
+    )
+    return 0
+
+
+def _forget(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    """Remove the vault's password from the OS keyring, so no command starts the agent from it again. An agent
+    it started keeps the password until it ends (`lock`). Its tool's exit, non-zero where there is none,
+    tells nothing: the look after it does."""
+    found = keyring(config.load(root))
+    if found is None:
+        raise Refusal(f"refused: {NO_KEYRING}")
+    found.remove()
+    if found.look() != "missing":
+        raise Refusal(
+            "refused: the OS keyring still holds the vault's password, as it is locked; unlock it first"
+        )
+    return 0
+
+
+def autonomy(project: Config) -> tuple[str, ...]:
+    """Doctor's `secret.keyring` line: whether a command that needs the vault starts the agent from the OS
+    keyring with no prompt (#447), by the keyring's look, which reads no password."""
+    if project.secret_backend != "keepassxc" or not project.agent_prefix:
+        return "OK", "unused: only keepassxc's agent unlocks from it, while secrets.agent_prefix is set"
+    found = keyring(project)
+    if found is None:
+        return "OK", f"off: {NO_KEYRING}"
+    try:
+        state = found.look()
+    except Refusal as error:
+        return "OK", f"off: {_unreached(error, 'look into')}"
+    return {
+        "stored": ("OK", "on: the OS keyring holds the vault's password, so the agent starts with no prompt"),
+        "missing": (
+            "OK",
+            "off: the OS keyring holds no password for the vault; `steward secret remember` keeps it",
+        ),
+        "locked": ("WARN", f"the vault's password is in the OS keyring, but {KEPT['locked'][0]}: unlock it"),
+    }[state]
 
 
 def _allowed(prefix: str, name: str, what: str) -> None:
@@ -530,7 +649,7 @@ def _called(tool: str, argv: list[str], given: bytes, what: str, name: str, by: 
     (time.monotonic's): a call that has not answered by then, as a locked item's prompt keeps it, is ended,
     its whole process group SIGKILLed as `process.group` leaves it, and none starts once it has passed. A
     failure or a timeout names `tool` and the `what` called `name`, never what the tool said, part of a value
-    included."""
+    included; a failure keeps the tool's exit code (`Exited`), by which the Keychain tells causes apart."""
     said = None
     if (left := by - time.monotonic()) > 0:
         pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
@@ -539,14 +658,23 @@ def _called(tool: str, argv: list[str], given: bytes, what: str, name: str, by: 
     if said is None:
         failed = f"refused: {tool} gave no answer in time; it may be locked or waiting on a prompt"
     elif child.returncode:
-        failed = f"refused: {tool} could not {verb} it (exit {child.returncode})"
+        failed = Marked((f"refused: {tool} could not {verb} it (exit {child.returncode})",))
+        raise Exited(child.returncode, *failed.marked(f"The {what}", Written(name)))
     else:
         return said
     raise Refusal(*Marked((failed,)).marked(f"The {what}", Written(name)))
 
 
+class Exited(Refusal):
+    """A tool that exited non-zero (`_called`), with its exit code."""
+
+    def __init__(self, code: int, *parts: str):
+        super().__init__(*parts)
+        self.code = code
+
+
 class NoAgent(Refusal):
-    """No agent answers at the socket: the vault is locked."""
+    """No agent answers at the socket, and none started from the OS keyring: the vault is locked."""
 
 
 def _connected(root: Path) -> socket.socket:
@@ -578,6 +706,137 @@ def _connected(root: Path) -> socket.socket:
         if line[2] != HELD or time.monotonic() >= by:
             raise _refusal(folder, "connect", refused, line=line)
         time.sleep(0.05)
+
+
+def _reached(root: Path, environ: dict[str, str]) -> socket.socket:
+    """A client connected to the agent; with none, after one started from the OS keyring (`_remembered`)."""
+    try:
+        return _connected(root)
+    except NoAgent:
+        _remembered(root, environ)
+    return _connected(root)
+
+
+def _remembered(root: Path, environ: dict[str, str]) -> None:
+    """Start the agent with the vault's password from the OS keyring, with no prompt, for a command that needs
+    the vault and found no agent (#447); else NoAgent, naming both remedies (`_unremembered`). Before any
+    secret is read: the owner's login the agent ends with (`_login`), the keyring's tools (`keyring`) and its
+    look, which reads no secret, then keepassxc-cli, the folder, the vault's lock and unlock's checks of the
+    socket's name, the vault and its key file (#423), so a caller in a Codex lane's sandbox, which may not
+    write the folder, refuses before any read. The password is read only in the agent's own process
+    (`_agent`), whose word this one waits for: a grandchild, so no command steward execs has it as a child to
+    reap. While another holds the vault's lock, an agent starting or an unlock at its prompt, it waits WAIT
+    seconds at most for an agent to listen."""
+    project = config.load(root)
+    present, found = _login(environ), keyring(project)
+    if present is None:
+        raise _unremembered(NO_LOGIN)
+    if found is None:
+        raise _unremembered(NO_KEYRING)
+    try:
+        state = found.look()
+    except Refusal as error:
+        raise _unremembered(_unreached(error, "look into"), UNREACHED) from None
+    if state != "stored":
+        raise _unremembered(*KEPT[state])
+    vault, folder, by = KeePassXC(project), _folder(root), time.monotonic() + WAIT
+    cause = "steward cannot take the vault's lock, so it starts no agent"
+    while True:
+        with (
+            watch.locked(
+                folder / LOCK, top=events.local_dir(root), cause=cause, timeout=watch.PROBED
+            ) as held,
+            socket.socket(socket.AF_UNIX) as listener,
+        ):
+            if held:
+                with _within(folder):
+                    _unplanted(folder)
+                    _openable(vault)
+                    reading, writing = os.pipe()
+                    if not (child := os.fork()):
+                        try:
+                            os.close(reading)
+                            if not os.fork():
+                                _agent(listener, vault, found, present, writing)
+                        finally:
+                            os._exit(0)
+                    os.close(writing)
+                    os.waitpid(child, 0)
+                    with open(reading, "rb") as word:
+                        said = word.read()
+                if said != b"{}":  # its refusal, or nothing from an agent that ended first
+                    refused = json.loads(said)["refused"] if said else [(False, "refused: the agent ended")]
+                    raise NoAgent(*(Written(text) if written else text for written, text in refused))
+                return
+        with contextlib.suppress(NoAgent):
+            _connected(root).close()
+            return
+        if time.monotonic() >= by:
+            raise NoAgent(LOCKED)
+
+
+def _agent(
+    listener: socket.socket, vault: KeePassXC, found: Keyring, present: Callable[[], bool], word: int
+) -> NoReturn:
+    """The agent the OS keyring starts, in a process of its own: not dumpable (`_hardened`), the password
+    read from the keyring and checked, the socket bound and listening (`_listening`), then its `word` to its
+    starter, `{}` or its refusal's parts, and its loop until the owner's logout (`present`), a lock or the
+    idle hour (`_serve`)."""
+    try:
+        _hardened()
+        vault.password = found.read() + b"\n"
+        bound = _listening(listener, vault)
+    except Exception as error:  # its starter refuses with it
+        os.write(
+            word,
+            json.dumps({"refused": [(isinstance(part, Written), part) for part in parts(error)]}).encode(),
+        )
+        os._exit(1)
+    os.write(word, b"{}")
+    os.close(word)
+    _serve(listener, vault, bound, present)
+
+
+def _login(environ: dict[str, str]) -> Callable[[], bool] | None:
+    """Whether the owner's login an agent the OS keyring starts began in goes on, which it watches as an
+    unlocked one watches its terminal's session (`_serve`): on macOS, while `/dev/console`, which macOS gives
+    the user logged in at the screen, is theirs; elsewhere, while their runtime directory (`XDG_RUNTIME_DIR`),
+    which logind makes at their first login and removes at their last logout, is the one there at the start.
+    None where neither shows a login now."""
+    if sys.platform == "darwin":
+
+        def theirs() -> bool:
+            with contextlib.suppress(OSError):
+                return os.stat("/dev/console").st_uid == os.getuid()
+            return False
+
+        return theirs if theirs() else None
+    runtime = environ.get("XDG_RUNTIME_DIR", "")
+    try:
+        found = os.stat(runtime)
+    except (OSError, ValueError):  # none set, or none there
+        return None
+
+    def same() -> bool:
+        with contextlib.suppress(OSError):
+            return os.path.samestat(os.stat(runtime), found)
+        return False
+
+    return same
+
+
+def _unremembered(cause: str, remedy: str = "") -> NoAgent:
+    """The vault is locked and steward starts no agent from the OS keyring for `cause`: the terminal's unlock,
+    then the keyring's `remedy` where it has one."""
+    return NoAgent(
+        f"refused: the vault is locked, and {cause}; {UNLOCK}" + (f", or {remedy}" if remedy else "")
+    )
+
+
+def _unreached(error: Refusal, verb: str) -> str:
+    """Why steward cannot `verb` the OS keyring, in the words of `_called`'s refusal: the tool and its exit,
+    never what it said."""
+    return f"steward cannot {verb} the OS keyring: {parts(error)[0].removeprefix('refused: ')}"
 
 
 def _cause(folder: Path, step: str, error: OSError | None) -> tuple:
@@ -641,11 +900,12 @@ def _unlinked(folder: Path, step: str) -> None:
     raise _refusal(folder, step, None, target)
 
 
-def _asked(root: Path, request: dict, files: int = 0) -> dict:
-    """The agent's answer to `request`, or its refusal raised; NoAgent when none answers. Never a prompt. Its
-    `files` holds the descriptors the agent sent with it, closed at exec, which must be `files` regular files
-    that no name on disk reaches: an agent unlocked before #377 sends none."""
-    with _connected(root) as client:
+def _asked(root: Path, request: dict, environ: dict[str, str] | None, files: int = 0) -> dict:
+    """The agent's answer to `request`, or its refusal raised; NoAgent when none answers and, with the
+    caller's `environ`, none starts from the OS keyring (`_reached`); a lock's, without, never starts one.
+    Never a prompt. Its `files` holds the descriptors the agent sent with it, closed at exec, which must be
+    `files` regular files that no name on disk reaches: an agent unlocked before #377 sends none."""
+    with _connected(root) if environ is None else _reached(root, environ) as client:
         fds = []
         try:
             deadline = time.monotonic() + WAIT  # which the agent works to, so it answers in time (`_serve`)
@@ -798,35 +1058,58 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
             )
         _hardened()
         with _within(folder):  # its steps before the prompt (#423)
-            with contextlib.suppress(FileNotFoundError):  # a killed agent's socket goes at the bind
-                if not stat.S_ISSOCK(os.lstat(SOCKET).st_mode):
-                    raise events.planted(folder / SOCKET)
-            fix = "put the vault there"
-            with _readable(vault.vault, "vault", fix) as kdbx:
-                if kdbx.read(len(KDBX)) != KDBX:  # those bytes alone, never more of the vault
-                    raise Refusal(f"refused: the vault at {vault.vault} is not a KeePass database; {fix}")
-            fix = "copy this machine's key file there, mode 600"
-            with _readable(vault.key_file, "key file", fix) as key:
-                if not os.fstat(key.fileno()).st_size:  # never a read: the key file is a secret
-                    raise Refusal(f"refused: the key file at {vault.key_file} is empty; {fix}")
+            _unplanted(folder)
+            _openable(vault)
             vault.password = os.fsencode(_typed(vault.vault)) + b"\n"
-            vault.call(["ls"], [], "vault", str(vault.vault), time.monotonic() + WAIT)  # a wrong one refuses
-            with contextlib.suppress(FileNotFoundError):  # a killed agent's: a live one holds the lock
-                os.unlink(SOCKET)
-            mask = os.umask(0o177)  # so the socket is mode 600 from the start
-            try:
-                listener.bind(SOCKET)
-            finally:
-                os.umask(mask)
-            listener.listen()
-            bound = os.stat(SOCKET)
+            bound = _listening(listener, vault)
+            leader = os.getsid(0)  # the terminal's shell, whose session's end ends the agent
+            started = process.start_time(leader)
             if not os.fork():
-                _serve(listener, vault, bound)
+                _serve(listener, vault, bound, lambda: process.alive(leader, started))
     print(
         "unlocked: the agent holds the vault until `steward secret lock`, an hour without a request, or the "
         "end of this terminal's session"
     )
     return 0
+
+
+def _unplanted(folder: Path) -> None:
+    """In the agent's `folder`: refused for anything but a socket at the socket's name, by `lstat` alone
+    (`events.planted`), never a bind, so a `lock` meanwhile still finds no socket or a killed agent's."""
+    with contextlib.suppress(FileNotFoundError):  # a killed agent's socket goes at the bind
+        if not stat.S_ISSOCK(os.lstat(SOCKET).st_mode):
+            raise events.planted(folder / SOCKET)
+
+
+def _openable(vault: KeePassXC) -> None:
+    """Refused before any password is read for what only keepassxc-cli's exit 1 would show after it, as for a
+    wrong password (#423): the vault (`_readable`) and its KDBX signature, then its key file (`_readable`) and
+    its size. So a vault without the signature refuses whatever is at the key file's path."""
+    fix = "put the vault there"
+    with _readable(vault.vault, "vault", fix) as kdbx:
+        if kdbx.read(len(KDBX)) != KDBX:  # those bytes alone, never more of the vault
+            raise Refusal(f"refused: the vault at {vault.vault} is not a KeePass database; {fix}")
+    fix = "copy this machine's key file there, mode 600"
+    with _readable(vault.key_file, "key file", fix) as key:
+        if not os.fstat(key.fileno()).st_size:  # never a read: the key file is a secret
+            raise Refusal(f"refused: the key file at {vault.key_file} is empty; {fix}")
+
+
+def _listening(listener: socket.socket, vault: KeePassXC) -> os.stat_result:
+    """In the agent's folder, with the password `vault` holds: its check (`keepassxc-cli ls`, which refuses
+    a wrong one, a vault damaged past its signature and a key file that does not load), then a killed agent's
+    socket removed and `listener` bound there, mode 600 from the start, and listening. Its stat, by which the
+    agent's exit removes that socket and never one put in its place."""
+    vault.call(["ls"], [], "vault", str(vault.vault), time.monotonic() + WAIT)  # a wrong one refuses
+    with contextlib.suppress(FileNotFoundError):  # a killed agent's: a live one holds the lock
+        os.unlink(SOCKET)
+    mask = os.umask(0o177)  # so the socket is mode 600 from the start
+    try:
+        listener.bind(SOCKET)
+    finally:
+        os.umask(mask)
+    listener.listen()
+    return os.stat(SOCKET)
 
 
 def _folder(root: Path) -> Path:
@@ -876,21 +1159,22 @@ def _typed(vault: Path) -> str:
             raise Refusal(f"refused: no password was typed for {vault}") from None
 
 
-def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> NoReturn:
+def _serve(
+    listener: socket.socket, vault: KeePassXC, bound: os.stat_result, present: Callable[[], bool]
+) -> NoReturn:
     """The agent, in its socket's folder: one request at a time until a lock, IDLE seconds without an answered
-    request, or the end of the session it was unlocked in, whose leader it watches (a closed terminal or a
-    logout ends it). Each request has WATCH seconds to arrive whole, and those bounds are looked at again
-    before it is read, before each keepassxc-cli read for it, and before it is answered. Its keepassxc-cli
-    calls end MARGIN seconds before the deadline its caller sends with it, WAIT after the send, or after the
-    accept if that is sooner, so their refusal reaches the caller; a request queued behind others until then
-    is refused with no event and no read. One request's failure drops it; any other end, a signal's
+    request, or `present()` failing: for an unlocked agent, the end of the session it was unlocked in, whose
+    leader it watches (a closed terminal or a logout ends it), and for one the OS keyring started, the end of
+    the owner's login (`_login`). Each request has WATCH seconds to arrive whole, and those bounds are looked
+    at again before it is read, before each keepassxc-cli read for it, and before it is answered. Its
+    keepassxc-cli calls end MARGIN seconds before the deadline its caller sends with it, WAIT after the send,
+    or after the accept if that is sooner, so their refusal reaches the caller; a request queued behind others
+    until then is refused with no event and no read. One request's failure drops it; any other end, a signal's
     included, goes through one exit, which removes the socket it bound, never one put in its place, and takes
     the password with the process."""
     try:
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, signal.default_int_handler)
-        leader = os.getsid(0)
-        started = process.start_time(leader)
         os.setsid()
         null = os.open(os.devnull, os.O_RDWR)
         for fd in (0, 1, 2):
@@ -898,7 +1182,7 @@ def _serve(listener: socket.socket, vault: KeePassXC, bound: os.stat_result) -> 
         idle = _now() + IDLE
 
         def live() -> bool:
-            return _now() < idle and process.alive(leader, started)
+            return _now() < idle and present()
 
         while live():
             if not select.select([listener], [], [], WATCH)[0]:
@@ -991,10 +1275,7 @@ class KeePassXC:
     def __init__(self, project: Config):
         self.path = _tool(self.name, "keepassxc_cli", project.keepassxc_cli)
         self.root, self.prefix = project.root, project.agent_prefix
-        self.vault, self.key_file = (
-            self.root / "vault" / "agents.kdbx",
-            self.root / "local" / "keys" / "agents.keyx",
-        )
+        self.vault, self.key_file = self.root / VAULT, self.root / "local" / "keys" / "agents.keyx"
         self.password = b""
 
     def answer(self, request: dict, live: Callable[[], bool], by: float) -> dict:
@@ -1087,3 +1368,115 @@ class KeePassXC:
         argv = [self.path, command[0], "-q", "-k", str(self.key_file), *command[1:], str(self.vault), *after]
         verb = "write" if command[0] in ("edit", "add") else "read"
         return _called(self.name, argv, self.password + entered, what, name, by, verb)
+
+
+class SecretServiceKeyring:
+    """Linux and others: the desktop's own Secret Service provider (gnome-keyring), never KeePassXC (#447),
+    the password in an item whose attributes are `service steward` and `vault <the vault's path>`. `gdbus`
+    looks for it with SearchItems, which gives object paths alone, unlocked and locked apart, so the look
+    reads no secret and shows no prompt; `secret-tool` stores the password from its stdin, prints it to its
+    stdout as it is, and clears it."""
+
+    def __init__(self, vault: Path, secret_tool: str, gdbus: str):
+        self.secret_tool, self.gdbus, self.vault = secret_tool, gdbus, str(vault)
+        self.attributes = ["service", SERVICE, "vault", self.vault]
+
+    def look(self) -> str:
+        """`stored`, `missing` or `locked`; a keyring that does not answer refuses (`_called`)."""
+        pairs = zip(self.attributes[::2], self.attributes[1::2], strict=True)
+        query = "{" + ", ".join(f"{_variant(key)}: {_variant(value)}" for key, value in pairs) + "}"
+        argv = [self.gdbus, "call", "--session", "--dest", "org.freedesktop.secrets"]
+        argv += [
+            "--object-path",
+            "/org/freedesktop/secrets",
+            "--method",
+            "org.freedesktop.Secret.Service.SearchItems",
+        ]
+        said = _called("gdbus", [*argv, query], b"", "vault", self.vault, time.monotonic() + WAIT, "look for")
+        found = re.fullmatch(r"\((?:@ao )?\[(.*?)\], (?:@ao )?\[(.*)\]\)\s*", said.decode(errors="replace"))
+        if not found:
+            raise Refusal("refused: gdbus could not look for it (an answer steward does not read)")
+        unlocked, locked = found.groups()
+        return "stored" if unlocked else "locked" if locked else "missing"
+
+    def read(self) -> bytes:
+        try:
+            return self._called("lookup", b"", "read")
+        except Refusal as error:
+            raise _unremembered(_unreached(error, "read"), UNREACHED) from None
+
+    def store(self, password: bytes) -> None:
+        self._called("store", password, "write", f"--label=steward: the password of {self.vault}")
+
+    def remove(self) -> None:
+        with contextlib.suppress(Exited):  # as for no item
+            self._called("clear", b"", "remove")
+
+    def _called(self, action: str, given: bytes, verb: str, *options: str) -> bytes:
+        argv = [self.secret_tool, action, *options, *self.attributes]
+        return _called("secret-tool", argv, given, "vault", self.vault, time.monotonic() + WAIT, verb)
+
+
+def _variant(text: str) -> str:
+    """`text` as a GVariant string literal, as `gdbus call` reads its arguments."""
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+class Keychain:
+    """macOS: the login Keychain through `security`, the password in a generic password item of service
+    `steward` and account the vault's path, kept as hex: `security -w` prints data it cannot print as hex
+    itself, so hex reads every password back one way. `store` gives `security -i` its command on stdin, never
+    in argv; `find-generic-password` without `-w` reads no secret. Its exits: 44 for no item
+    (errSecItemNotFound), 36 for a locked keychain that may show no prompt (errSecInteractionNotAllowed) and
+    51 for a prompt refused (errSecAuthFailed). Read in Apple's documentation, unverified on a macOS host."""
+
+    def __init__(self, vault: Path, security: str):
+        self.security, self.vault = security, str(vault)
+
+    def look(self) -> str:
+        """`stored`, `missing` or `locked`; any other exit refuses (`_called`)."""
+        try:
+            self._called(["find-generic-password", "-s", SERVICE, "-a", self.vault], b"", "look for")
+        except Exited as error:
+            if error.code not in (36, 44, 51):
+                raise
+            return "missing" if error.code == 44 else "locked"
+        return "stored"
+
+    def read(self) -> bytes:
+        try:
+            said = self._called(["find-generic-password", "-s", SERVICE, "-a", self.vault, "-w"], b"", "read")
+        except Exited as error:
+            if error.code in (36, 51):
+                raise _unremembered(*KEPT["locked"]) from None
+            raise _unremembered(_unreached(error, "read"), UNREACHED) from None
+        return bytes.fromhex(said.decode())
+
+    def store(self, password: bytes) -> None:
+        if any(character in self.vault for character in '"\\') or not self.vault.isprintable():
+            raise Refusal(
+                "refused: `security -i` takes no path with a quote, a backslash or a control character"
+            )
+        line = f'add-generic-password -U -s {SERVICE} -a "{self.vault}" -w {password.hex()}\n'
+        self._called(["-i"], line.encode(), "write")  # its exit tells nothing: `remember` looks again
+
+    def remove(self) -> None:
+        with contextlib.suppress(Exited):  # as for no item
+            self._called(["delete-generic-password", "-s", SERVICE, "-a", self.vault], b"", "remove")
+
+    def _called(self, argv: list[str], given: bytes, verb: str) -> bytes:
+        by = time.monotonic() + WAIT
+        return _called("security", [self.security, *argv], given, "vault", self.vault, by, verb)
+
+
+Keyring = SecretServiceKeyring | Keychain
+
+
+def keyring(project: Config) -> Keyring | None:
+    """The OS keyring here, with its tools found where the caller has no say (`located`), or None: the
+    Keychain on macOS, else Secret Service. Never a file."""
+    vault = project.root / VAULT
+    if sys.platform == "darwin":
+        return Keychain(vault, security) if (security := located("security", "")) else None
+    tools = [located(name, "") for name in ("secret-tool", "gdbus")]
+    return SecretServiceKeyring(vault, *tools) if all(tools) else None

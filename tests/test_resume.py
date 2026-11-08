@@ -1736,8 +1736,10 @@ def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsy
         ) in said.out
         return
     assert {
-        "noagent": "WARN: secrets: no agent holds the vault unlocked, so no lane reads a secret; the owner "
-        "unlocks the vault with `steward secret unlock` at their own terminal\n",
+        "noagent": "WARN: secrets: no agent holds the vault unlocked, so no lane reads a secret: refused: "
+        "the vault is locked, and steward sees no login of the owner's here to end an agent with (no "
+        "XDG_RUNTIME_DIR, or on macOS a /dev/console that is not theirs), so it starts none from the OS "
+        "keyring; the owner unlocks it with `steward secret unlock` at their own terminal\n",
         "answers": f"secrets: secret-service: the desktop keyring answers, through {lab.tmp}/secret-tool\n",
         "unanswered": "WARN: secrets: the desktop keyring gave secret-tool no answer. It said: Cannot "
         "autolaunch "

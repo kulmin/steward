@@ -152,7 +152,7 @@ def test_a_secret_after_a_terminal_control_sequence_is_refused_and_writes_nothin
 # memory to some 140 and 50 bytes for each byte read. Text dense with control sequences, where a view built
 # from a piece for each match took 9 (a colored `git log -p`) to 45 bytes (sequences back to back), and as
 # much in doctor's view of a JSON line with each sequence escaped. And doctor's scan of a JSON array of short
-# lines, where a list of the file's lines took 11 bytes for each byte read, and a parse to tell its kind 17.
+# lines, where a parse to tell its kind took 17 bytes for each byte read.
 QUOTE = "".join(map(chr, (0xE2, 0x20AC, 0x9D)))
 LOG = f"{ESC}[1mdiff --git a/x.py b/x.py{ESC}[m\n{ESC}[36m@@ -1 +1 @@{ESC}[m def f():\n"
 LOG += f"{ESC}[31m-    return 1{ESC}[m\n{ESC}[32m+{ESC}[m{ESC}[32m    return 2{ESC}[m\n"
@@ -174,11 +174,11 @@ WORST = {
     ),
     "git log -p --color": (scrub.found, lambda n: LOG * 156 * n),
     "doctor's view of escaped colors": (
-        lambda data: doctor._scanned(data, decoded=True, own=False)["found"],
+        lambda data: doctor._scanned(data, decoded=True),
         lambda n: '{"text": "' + "\\u001b[1mA" * 2**11 * n + '"}\n',
     ),
     "doctor's scan of a JSON array of short lines": (
-        lambda data: doctor._scanned(data, decoded=None, own=True)["found"],
+        lambda data: doctor._scanned(data, decoded=None),
         lambda n: "[" + "[],\n" * 2**12 * n + "[]]",
     ),
 }

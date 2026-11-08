@@ -196,8 +196,9 @@ it (`project.stored`), never as getcwd names it, which follows lookups, so the t
 which use paths as text, is one name however and whenever the root was typed. Every lookup of an entry by its
 name in a directory goes through one rule (`dispatch.listed`): a sibling that goes while the listing is walked
 is skipped, and what steward cannot tell is a refusal. Two texts steward hands on stay fixed where they
-would otherwise move: a lane's tmux server is named from the root as the lane's own launch record holds it, so
-a lane an earlier steward started stays on its server; and Orca's `path:` selector of a repo compares text,
+would otherwise move: a lane's tmux server is the one the lane's own launch record names, or for a lane from
+before #449 is named from the root as that record holds it, so a lane an earlier steward started stays on its
+server; and Orca's `path:` selector of a repo compares text,
 case and all (orca-ide 1.4.245), so each repo selector steward sends names the repo by the text Orca holds it
 by.
 Steward does not depend on the locale: it runs in Python's UTF-8 mode wherever the locale is not UTF-8. Python
@@ -569,7 +570,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `/org.chromium.Chromium.XXXXXX/SingletonSocket`, 45, where a longer path aborts Playwright's and
   Puppeteer's full Chromium (`Socket path too long`, build 1248: a 62-byte `TMPDIR` works, 63 aborts); Claude
   Code 2.1.316's sandbox, `/claude-socks-<16 hex>.sock`, 35; Python's multiprocessing,
-  `/pymp-XXXXXXXX/listener-XXXXXXXX`, 32; tmux and ssh-agent bind elsewhere (`TMUX_TMPDIR`, `~/.ssh/agent/`).
+  `/pymp-XXXXXXXX/listener-XXXXXXXX`, 32; tmux and ssh-agent bind elsewhere (`local/tmux/`, `~/.ssh/agent/`).
   Where it is longer, or cannot be made, the start goes on: the agent keeps what it takes from the environment
   its first spawn gives it, Claude's own directory for the tree (below), Codex's none, which `doctor` warns of
   (`lane.tmp`). Either way, a plain lane's first spawn records what its agent's temporary roots are
@@ -907,9 +908,23 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `lane.refused` keep the dispatch, and `lane retire` stops and releases it first.
 - **Plain lanes run with the narrowest permissions that still run headless.** Claude gets
   `--permission-mode dontAsk` with the lane kind's `--allowedTools` list (anything else is denied, never
-  prompted; a gate's default list adds `Skill`, so it can run `/code-review`), and Codex gets the
-  `workspace-write` sandbox. Neither inherits the user-global MCP servers: Claude launches with a generated
-  per-role `--mcp-config <worktree>.mcp.json --strict-mcp-config` (next to
+  prompted; a gate's default list adds `Skill`, so it can run `/code-review`), and Codex a permission profile
+  of its own (`-c default_permissions="steward"`, beta in codex-cli 0.166.0), which grants what its legacy
+  `-s workspace-write` sandbox did, with network access, and can also deny: the directory of steward's own
+  tmux server's socket (`<root>/local/tmux`, below) is denied, so the lane can neither list it nor connect to
+  that server, which would run its commands outside the sandbox (#449). Every lane of the project reaches that
+  one server, whoever starts or relaunches it and whatever `TMUX_TMPDIR` they have, so every launch denies the
+  server its lane runs on. Codex's deny holds only for a path that exists when its sandbox starts: a lane
+  reached a server in a directory made after its start (codex-cli 0.166.0, 2026-11-09). A lane in the
+  background starts no server, and a later lane on tmux may start it while that lane's agent still runs, so
+  every plain lane's start makes the directory, mode 700, before its agent starts (`spawn`).
+  The profile is TOML, which names only UTF-8 paths, and Codex reads `*`, `?`, `[`
+  and `]` in a profile's path as a glob, with no escape (a write grant on one refuses Codex's start, and a
+  deny on one misses the path itself), so a Codex lane's start whose root or git directory holds either is
+  refused, naming the path. Its environment holds no `TMUX` or `TMUX_PANE`
+  either (`dispatch.lane_env`), though a supervisor in tmux runs in a pane. What the network grant still
+  reaches is a known limit (below). Neither inherits the user-global MCP servers: Claude launches with
+  a generated per-role `--mcp-config <worktree>.mcp.json --strict-mcp-config` (next to
   the worktree, never in it, so it cannot change a tracked file or be committed),
   connectors off and `--setting-sources ""`, so no user, project or local settings file loads: a gate's
   checked-out `.claude/settings.json` cannot add permissions or hooks (without the flag it loads, verified
@@ -920,8 +935,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   a checkout's own `.codex/config.toml`, whose MCP servers otherwise start even in an untrusted project
   (verified with a marker server on codex-cli 0.162.1, 2026-10-16). Disabling servers by name is not enough: a plugin's MCP server has no `[mcp_servers.*]` table, and on 2026-10-15
   `cloudflare` from the `cloudflare@cloudflare` plugin stayed enabled with all five named servers disabled.
-  Codex's writable roots are the worktree, `<project>/state`, `<project>/local/cache`, the repo's `.git/objects`,
-  `.git/refs` and `.git/logs` (what a commit and a push write), `.git/lfs` (what `git lfs pull` writes, in
+  Codex's writable roots are, as the legacy sandbox's were, `/tmp`, the agent's `TMPDIR`, the worktree,
+  `<project>/state`, `<project>/local/cache`, the repo's `.git/objects`, `.git/refs` and `.git/logs` (what a commit and a push write), `.git/lfs` (what `git lfs pull` writes, in
   the lane's setup too), and the worktree's own git directory
   (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the target of the cwd's `.git` pointer,
   so a commit fails (codex-cli 0.162.1, 2026-10-16). The repo's `config` and `hooks` stay read-only, so a
@@ -1200,16 +1215,21 @@ log (below), so its deliveries and acknowledgements are steward events on both b
 - **No child outlives steward.** Each child steward waits on that may block (a git on a repository, an Orca
   CLI call, a tmux call, an expectation's check) runs as the leader of a process group of its own
   (`process.group`). Every tmux call of steward's runs on steward's own tmux server for the project, never the
-  owner's, nor another project's: the socket `steward-<hash>` in tmux's directory (`tmux -L`), where `<hash>`
-  is the first 16 hex digits of the SHA-256 of the real path of the project root as the lane's launch record
-  names it, so the socket's path stays within the 108 bytes tmux takes, and a lane stays on the server it
-  started on whatever text a later steward is given the root by (#228). `steward lane show <lane>` prints that
-  server (`server`) from the launch record, an earlier steward's lane's too, and the owner attaches to the
-  lane's session with `tmux -L <server> attach -t steward-<lane>`. A tmux call (a lane's
+  owner's, nor another project's: the socket `local/tmux/steward` under the real path of the root
+  (`plain.server`, `tmux -S`), in a directory of mode 700 that `spawn` makes, which no caller's `TMUX_TMPDIR`
+  moves. A lane's start records it (`server`), so a lane stays on the server it started on whatever text a
+  later steward is given the root by (#228). A socket's path takes at most 103 bytes (macOS's, with its NUL),
+  so at a root of more than 84 bytes a plain lane on tmux is refused before tmux runs, naming the bound and how
+  long a root may be, and `doctor` fails `tmux.server`. A lane started before #449 has no `server` on record:
+  its server stays the socket `steward-<hash>` in tmux's directory as the caller's `TMUX_TMPDIR` names it
+  (`tmux -L`), where `<hash>` is the first 16 hex digits of the SHA-256 of the real path of the root as its
+  launch record names it; that form goes once no live lane started before #449 is left. `steward lane show
+  <lane>` prints the lane's socket (`server`), and the owner attaches to its session with
+  `tmux -S <server> attach -t steward-<lane>`. A tmux call (a lane's
   `new-session`, a stop's `kill-session`, the watcher's look for a session) refuses in one line once 30 s pass
   (`TMUX_WAIT`), naming that socket and a remedy that acts only on that server: a tmux server listening there
   is steward's own, stopped or busy, to resume, wait for or end; any other process listening there, or holding
-  its lock while nothing listens, a lane that can write `/tmp` may have planted, to stop before deleting the
+  its lock while nothing listens, a lane outside a sandbox may have planted, to stop before deleting the
   socket and the lock (#231). A timed-out call's outcome is unknown, since the server goes on with a command
   it was sent once it answers again: a `new-session` cut off, by its bound or however steward ends (a
   watcher's stop, Ctrl-C, SIGTERM, SIGKILL), may still start the supervisor, so its remedy never says to try
@@ -1318,14 +1338,34 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     install`), which the lane runs as one of its own commands, runs the checked-out PR's lifecycle scripts.
     Today's Orca workers already run repo code under `bypassPermissions`, and PRs come only from the owner's
     own lanes on private repos. An OS sandbox is a later decision.
+  - A Codex lane's sandbox guards against an agent's mistakes, not against a hostile agent (#455). Its network
+    grant (`permissions.steward.network.enabled`, as `network_access=true` was) lets it connect to every Unix
+    socket on a path it can reach, and several run commands as the owner, outside the sandbox: on Linux, the
+    session bus (`systemd-run --user`) and the compositor's IPC (`niri msg action spawn`), both reached from
+    the sandbox on codex-cli 0.166.0 (2026-11-08; reached, nothing run); and every tmux server but its own
+    project's steward server in `<root>/local/tmux` (above). That includes the owner's default one; the `-L`
+    servers in tmux's directory of a project's lanes started before #449, while one of their sessions runs;
+    and every other registered project's steward server, in that project's root, which only that project's
+    lanes deny (a lane reached one from the sandbox on codex-cli 0.166.0, 2026-11-09). Tmux's directory stays
+    open because Codex masks a denied path that does not exist yet with a read-only file there, on the host's
+    filesystem, for the whole run (codex-cli 0.166.0, 2026-11-08): denying `/tmp/tmux-<uid>` before the
+    owner's first tmux since boot would keep the owner's tmux from starting while any Codex lane runs. The
+    lane needs the bus and the ssh agent, for gh's token in the keyring and the signing of its commits, so
+    they stay open; Codex's proxy mode (`features.network_proxy`) would refuse every Unix socket and break
+    both. This puts a Codex lane on the same footing as a Claude lane, which runs as the owner. On macOS,
+    Codex's Seatbelt profile with network on and no proxy allows all outbound traffic, Unix sockets included,
+    and the profile's deny becomes a deny of file reads and writes there; Codex guards its own daemon's socket
+    directory with a separate deny of `network-outbound` too (codex-rs/sandboxing at rust-v0.166.0, read, not
+    run on a Mac). So on macOS the tmux deny may not stop a connect, and a Codex lane may still reach
+    steward's tmux server.
   - The vault's password in the OS keyring (#447) is readable by every process of the owner's uid that
     reaches the session bus on Linux, or the login Keychain on macOS, as the owner's own `secret-tool lookup`
-    is: a Claude lane, which runs as the owner, and a Codex lane too, whose sandbox, as steward launches it
-    with network access, reaches the session bus (probed with `codex sandbox`, codex-cli 0.166, in
-    workspace-write: `NameHasOwner org.freedesktop.secrets` answered true; with network access off, the
-    connect fails with EPERM). Steward cannot refuse a lane's own `secret-tool`. With the machine's key file,
-    which that uid reads at any time, the password opens the whole agent vault, outside `agent_prefix` too, so
-    keeping it there trades that for autonomy. The agent vault's own password, never reused (§6.5), bounds
+    is: a Claude lane, which runs as the owner, and a Codex lane too, whose network grant reaches the session
+    bus (above; probed with `codex sandbox`, codex-cli 0.166.0, in workspace-write: `NameHasOwner
+    org.freedesktop.secrets` answered true; with network access off, the connect fails with EPERM).
+    Steward cannot refuse a lane's own `secret-tool`. With the machine's key file, which that uid reads at
+    any time, the password opens the whole agent vault, outside `agent_prefix` too, so keeping it there
+    trades that for autonomy. The agent vault's own password, never reused (§6.5), bounds
     what it opens; `steward secret forget` and a new password end it. Codex's macOS sandbox (Seatbelt) and
     the Keychain were not probed.
   - An integrator whose repo tracks the agent's own config file (Claude's `.claude/settings.local.json`,
@@ -2047,7 +2087,7 @@ change is ON HOLD):
         knowledgebase/                       # the mkdocs knowledge base                           (synced, without .git)
       archive/                               # frozen ~/freightclaims text (read-only)  (synced)
       drop/                                  # the owner's files between machines, mode 700 (synced); for the owner alone by policy: no brief or rule points a lane at it and lanes do not read it, but nothing enforces that (lanes run as the owner, §2 Known limits); drop new files, never edit a shared one in place (Syncthing makes conflict copies); no secrets, they go in vault/agents.kdbx (§6.5)
-      local/                                 # machine-local, never synced: steward's runtime data (§2), the vault's key file (keys/agents.keyx, mode 600, §6.5), the agent's socket (secret/agent.sock, mode 600 in a mode-700 folder no Codex lane may write, which holds the files of `secret run --file` that the agent or an owner-side run makes, none with a name, §6.5), what doctor's secret scan found in each file (secret-scan.json, §6.5), dumps (legacy-prod-dump, mode 700), scratch
+      local/                                 # machine-local, never synced: steward's runtime data (§2), the vault's key file (keys/agents.keyx, mode 600, §6.5), the agent's socket (secret/agent.sock, mode 600 in a mode-700 folder no Codex lane may write, which holds the files of `secret run --file` that the agent or an owner-side run makes, none with a name, §6.5), what doctor's secret scan found in each file (secret-scan.json, §6.5), each file a `secret get --to-file` of this host made, by its resolved path, the only ones doctor tells the owner to remove (secret-files.json, §6.5), dumps (legacy-prod-dump, mode 700), scratch
 ```
 
 - **Worktrees.** Every lane worktree, Orca's too, is under `<root>/local/worktrees/`, machine-local and
@@ -2788,7 +2828,7 @@ unlocked before #377 sends no file for a `run --file`, which the caller refuses,
 | --- | --- |
 | `steward secret run [--env NAME=<entry>[:field]] … [--file NAME=<entry>[:field]] … -- <cmd>` | **The default way agents use secrets.** `<cmd>` follows the `--` that ends steward's options; a usage error requires that `--`, a non-empty command name and at least one `--env` or `--file`. `<cmd>` reaches the command unchanged, its own `--` included. Nothing is read until every refusal that needs no read and no exec has passed (its usage, the prefix, the field, the backend, the tool and the log's own checks; for `keepassxc`, an agent that answers and the agent's own prefix check): its one `secret.read` event, naming every entry, is written before the first read, by the agent for `keepassxc`. A failure of a read itself, or of the exec itself, can still refuse after a read, whatever its cause: a missing entry, PATH, the file, a NUL byte in a value or E2BIG, for example. Resolves the entries and execs `<cmd>` with them added to **its environment only**, or for `--file` to a file only it holds. `<cmd>` then runs as it would on its own: the same PID, terminal and process group, so ssh and sudo prompts work and every signal reaches it once; SIGPIPE and SIGXFSZ at their defaults, which CPython ignores; its exit status is steward's. Its environment is steward's as given plus the entries, with one difference: whenever `LC_ALL` is unset or empty and the C locale is in effect for `LC_CTYPE` at startup (as with no locale variable, `LANG=C`, `LC_CTYPE=C`, `LC_ALL=`, a locale the host does not have, or `LC_CTYPE=UTF-8` on Linux), CPython's PEP 538 coercion sets `LC_CTYPE` to its coercion target (`C.UTF-8` on Linux) before steward's first line runs, replacing any the caller gave, and the command gets that too. Steward cannot undo it: only the kernel's copy of the original environment still holds the caller's value. Steward execs it with Python's `os.execvpe`, which, unlike glibc's `execvp` and `execvpe`, never hands a file to `/bin/sh`: a script without a `#!` line, which a shell or `env` runs with `sh`, refuses with `(ENOEXEC)`; give it one, or run `sh <script>`. An exec that fails refuses in steward's words, naming the command and never the path it tried, which a binding of `PATH` would hold. `--file` (#377) puts the value instead in a file of mode 600 that no name on disk reaches, and `NAME` holds the path `<cmd>` reads it at, `/dev/fd/<n>`. Before any read, the process that reads the value makes the file. For `keepassxc` that is the agent, in `<root>/local/secret/` (mode 700, outside every root a lane may write, a Codex lane's included): it writes the value into it and sends its open descriptor with its answer over the socket (`SCM_RIGHTS`, on Linux and macOS), so a caller in a lane's sandbox never writes that folder. For `secret-service`, which has no agent, it is steward itself: in `<root>/local/secret/` for an owner-side run, so no lane can touch that run's file, and for a run a lane starts in the lane's own temp dir (`$TMPDIR` when it is set and not empty, else `/tmp`, and never another: steward writes no test file to pick one, as Python's `tempfile.gettempdir` does), which its sandbox lets it write, as a Codex lane's may not write `local/secret/`. Only a read that files a value prepares its folder: one without a `--file`, `run --env`, `get --to-file` or `show`, never makes or changes `local/secret/`, which `unlock` and `lock` alone prepare otherwise, for the agent's lock and socket. A run takes 64 `--file`s at most: one answer carries all their descriptors, and 64 is well below any system's limit for one message (Linux's `SCM_MAX_FD` is 253; macOS's is unverified). One more refuses by name before any event and any read. Every way the hand-off can fail refuses by its cause, on Linux and macOS alike. An answer the agent cannot send refuses with the system's reason (`refused: the agent could not send the files (<errno>)`), never as no answer: Linux's `EINVAL` past `SCM_MAX_FD`, for example, or macOS's `EMSGSIZE` where the message exceeds the socket's buffer. A peer that leaves: a caller gone before the send has no one to tell, though a lock it sent still ends the agent; an agent that closes without an answer, or with the request unread as for another uid, refuses as `the agent gave no answer`; one that ends, or whose send times out, between the answer's first bytes (which carry the descriptors) and the rest refuses as `the agent's answer ended before it was whole`; and one that gives no whole answer in the caller's 60 seconds, as one stopped, refuses as `the agent gave no whole answer in time`. Before the exec, the caller refuses a descriptor that is not a regular file no name on disk reaches, and an answer whose control message is missing or holds fewer descriptors than the run has `--file`s, as an agent unlocked before #377 gives, naming that remedy. Descriptors the system could not all hand it refuse, each one that came closed, naming its open-file limit (`ulimit -n`) only when steward then meets it, and otherwise the flag with no cause (§6.5's table): Linux hands over those that fit and sets `MSG_CTRUNC`; macOS (XNU's `unp_externalize`) closes them all and fails the receive with `EMSGSIZE`, never setting `MSG_CTRUNC`. The macOS cases are read in XNU's source and faked in the suite, not run on a macOS host. The folder, `local/secret/` or the temp dir, has its links resolved first (`realpath`), since `O_TMPFILE` refuses a link (CPython opens with `O_NOFOLLOW`). In the resolved folder the file is made with `O_TMPFILE` wherever the kernel and that folder's filesystem have it (Linux 3.11 and later, on tmpfs, ext4, xfs or btrfs, for example), so it never has a name; elsewhere, as on macOS or a filesystem without it, with `mkstemp`'s `O_EXCL` and random name, unlinked at once. So no leftover and no reused PID makes a run refuse or remove anything, and no lane can swap the file, since `<cmd>` holds it by descriptor, never by a name. The value is written, the file rewound, and `<cmd>` inherits it on a descriptor above 2, so a closed fd 0-2 stays closed. The file ends with the last process holding it, whatever ends that, a SIGKILL or a power loss included, so nothing is left to remove and `doctor` has nothing to flag. The one exception is where the resolved folder has no `O_TMPFILE`: any end of the process making the file, steward or the agent, between `mkstemp` and its unlink leaves an empty file under `mkstemp`'s random name, never a value. That is a SIGKILL or a power loss, a SIGINT, SIGTERM or SIGHUP (each ends the process there through its handler, Python's `KeyboardInterrupt` or steward's exit, before the unlink), and any other signal that ends a process. On Linux each open of `/dev/fd/<n>` opens the file anew at its start. **On macOS an open of `/dev/fd/<n>` is a `dup` that shares the inherited descriptor's offset, so the value reads once per run: a second read, at the path or the descriptor, starts where the first stopped.** That is a stated limit, as `--help` says, and unverified on a macOS host (none, and no macOS CI). **A program that closes the descriptors it inherits before it reads, or hands the path to a process that does not inherit them, finds nothing there**, and steward cannot tell: OpenSSH's `ssh` closes every one above 2 at its start, so `ssh -i "$K"` reports the identity file not accessible. Give ssh its key through `ssh-agent`. The value never appears in argv, steward's stdout or the transcript. |
 | `steward secret set <entry> [--field password]` | The value comes **only from stdin**: a no-echo prompt on a TTY, or a pipe, whose one line break at the end is dropped. A value given as an argument is a usage error, which repeats no argument it did not take. The value must be one line of 1 to 65536 bytes, in UTF-8, without a NUL: `keepassxc-cli` reads it as one line, and takes an empty one as an empty password. `--field` names the password, never another field: on the desktop path every other field but a protected custom one is published as an item attribute (§6.5), and `keepassxc-cli` 2.8 writes no custom field, so any other refuses by name. `keepassxc` only, through the agent: it checks its prefix, writes the `secret.write` event (data the entry) and then gives the value to `keepassxc-cli edit -p` on stdin, after the vault's password. `edit` keeps the previous value in the entry's history; an entry it cannot edit, as there is none, `add -p` makes in its path's group, which must exist. On `secret-service` it refuses by name: B6 checked lookups, and its gate saw `secret-tool store` save a new item, but how KeePassXC's Secret Service store treats an existing entry's title, group and history was not observed, so writes through it are unverified. Every refusal that needs no value comes before stdin is read: the backend, the entry's prefix, the field, the lease (§6.2: a host that does not hold it refuses with the LEASE line, as origin says now), and a locked vault, as `set` connects to the agent first. Only the agent's own prefix check, of the prefix it was unlocked with, comes after. |
-| `steward secret get <entry> --to-file <path>` | Creates `<path>` with O_EXCL and mode 600 and writes the value alone, no line break added. O_EXCL refuses a file or a link already at the path, a dangling one too, before any event and any read. Its `secret.read` event names the entry and the absolute path (`file`), so `doctor` can flag a file left behind on this host; a read that refuses removes the file it made. The calling command must remove it. Prefer `secret run --file`. |
+| `steward secret get <entry> --to-file <path>` | Creates `<path>` with O_EXCL and mode 600 and writes the value alone, no line break added. O_EXCL refuses a file or a link already at the path, a dangling one too, before any event and any read. Its `secret.read` event names the entry and the absolute path (`file`). After that event and before the read, the file is recorded by its path, resolved, in `<root>/local/secret-files.json` (written whole by rename under its lock, where no Codex lane writes), so `doctor` can flag a file left behind on this host (#451). For `keepassxc` the agent writes the record, and only for the file whose descriptor, open for writing, the caller sends with its request (`SCM_RIGHTS`) at that absolute path: a lane may send the agent any request, and a lane's sandbox opens a file for writing only where the lane writes anyway, never the vault, `project.toml` or the agent's lock. A request without one refuses, as from a caller older than #451; an agent unlocked before #451 records nothing, so lock and unlock again. For `secret-service`, steward records the file itself, so a run in a Codex lane, which cannot write `local/`, refuses before the read, and the file is removed; such a lane uses `secret run --file`. A read that refuses removes the file it made. The calling command must remove it. Prefer `secret run --file`. |
 | `steward secret list <group>` | Entry names and modified times, one line each, through `log.recordable`. Never values. The agent reads them from `keepassxc-cli export -f csv`, values too, into its own process alone, and hands back names and times. `keepassxc` only, since Secret Service has no search by group: on `secret-service` it refuses. |
 | `steward secret unlock` | Run by the owner at their own terminal, from the root: asks once for the vault's password and starts the agent that holds it (the headless fallback above). Every check that needs no password comes before the prompt, so the owner never types it for a refusal (#423), in this order: agent markers, a terminal on stdin, a session of its own, `project.toml`, the backend, the tool, the folder, the vault's lock, then the directory it runs in, which it opens to come back to, and the chdir into the folder, each as its step of §6.5's table, then anything but a socket at `agent.sock`, found by `lstat` (never a bind, so a `lock` during the prompt refuses as before) and refused as at every name steward makes (`events.planted`), then the vault, absent (`refused: there is no vault at <path>; put the vault there, then unlock again`), unopenable or no regular file (`refused: steward cannot open the vault at <path>`, then the system's words, `not a regular file` for a directory or a FIFO), or without KDBX's signature in its first 8 bytes (`refused: the vault at <path> is not a KeePass database; put the vault there`), and only then its key file, absent, unopenable or no regular file in the same words with its own fix (`copy this machine's key file there, mode 600`), or empty, by its size (`refused: the key file at <path> is empty; <fix>`). So a vault without the signature refuses for the vault whatever is at the key file's path. After the prompt come only the password's check (`keepassxc-cli ls`: a wrong password, a vault and key file that do not open together, a vault damaged past its signature or a key file that does not load past being empty, which need more of either read), the socket's bind and listen, and the agent's fork; these refuse there only for what no look before can foresee, a name planted at `agent.sock` during the prompt or a system's limit met (no space, no process), with the system's words. It prepares `<root>/local/secret/`, mode 700, as `lock` does, before any socket and any prompt, and refuses by only the cause and fix its checks show, never with the system's error alone, on Linux and macOS alike (#417): each line of the table in §6.5 for preparing, a link in its place, a read-only file system, a file on the path, another user's folder by its `st_uid`, any other `EPERM` named with no cause, and a permission bit in the one form of a lock's refusal. |
 | `steward secret lock` | Ends the agent. With none, it does nothing and succeeds. It asks the agent to end first, and only then prepares `local/secret/` to wait for the agent's lock, refusing by its cause as `unlock` does: a live agent ends even where that folder cannot be made mode 700. It never starts one; where the OS keyring keeps the vault's password, the next command that needs the vault does. |
@@ -2815,7 +2855,7 @@ unlocked before #377 sends no file for a `run --file`, which the caller refuses,
   (`file`); for `reveal`, one per `show`, data as a read's; for `write`, data the entry; for `list`, data the
   group. For `keepassxc` the agent writes them. A refusal
   names the entry and the tool's exit code, never what the tool said. The viewer has a Secrets-access page.
-- `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file` paths,
+- `doctor` scans the logs and blobs for strings matching secret patterns and for leftover `--to-file` files,
   on its `secret.scan` line. It FAILs for each day file of the event log, any host's, each blob and each
   lane's `<lane>.log` (its agent's output, where a command that prints a value leaves it) that holds a
   secret-shaped string, naming the file and the pattern, never the string. A file holds one when any view of
@@ -2847,21 +2887,22 @@ unlocked before #377 sends no file for a `run --file`, which the caller refuses,
   the scrub holds at most two copies of it: its traced peak is 0.2 to 2.25 bytes for each byte read on every
   shape measured, where a piece for each match took 9 bytes on a colored `git log -p` and 45 on sequences back
   to back. Doctor's scan of a file holds at most one more copy beside its text, its decoded view, built the
-  same way: it reads a day file's lines one at a time, and only in this host's, and tells a blob's kind by its
-  first byte, so it peaks at 2 to 3.1 bytes for each byte read on every shape measured, and above that only by
-  the paths its `secret.read` events name (4.1 on a file of nothing else), where a list of a file's lines took
-  14.5 bytes on 2-byte lines and a parse to tell a blob's kind 17 to 25. A row holds each worst shape under 4.
+  same way: it tells a blob's kind by its first byte, so it peaks at 2 to 3.1 bytes for each byte read on every
+  shape measured, where a parse to tell a blob's kind took 17 to 25. A row holds each worst shape under 4.
   Two gaps stay: a token glued to a word character right before a color change is not matched, as it is not
   without the color; and a token-shaped part of a word that another sequence than a color or an OSC splits off
   (a character set's `ESC ( B`, say) reads as a word of its own in the second view, so its write is refused.
-  It WARNs for each file a `secret get --to-file` of
-  this host wrote, by its event, while that file is still there, also when the event's path was too long for
-  its line and a blob holds it; for each such blob it cannot read, which hides none of that day file's other
-  findings; and for each file or directory it cannot read, by its path. What it found in each file it keeps in
-  `local/secret-scan.json`, whose entries it reads as untrusted, dropping one without every key and reading
-  its file again, and it reads a file again only once its size, mtime or inode changed, or the scrub's
-  patterns or view did: a whole scan of some tens of MiB takes seconds, and doctor runs at every wake of the
-  coordinator. Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
+  It WARNs for each file a `secret get --to-file` of this host made while its path, recorded resolved, still
+  resolves to itself, so no part of it is a link, and names a regular file. That path is read from the record
+  in `local/secret-files.json` alone, checked for its shape. A file's device and inode would not do: a lane
+  may remove its file and swap a directory on that path for a link to `vault/`, and on ext4 the vault's next
+  save may take the freed inode. Never from the log, whose day files and blobs a Codex lane may write in
+  steward's form, so no line there makes doctor tell the owner to remove the vault or `project.toml` (#451).
+  And it WARNs for each file or directory it cannot read, by its path. What it found in each file it keeps in
+  `local/secret-scan.json`, whose entries it reads as untrusted, dropping one without every key and reading its
+  file again, and it reads a file again only once its size, mtime or inode changed, or the scrub's patterns or
+  view did: a whole scan of some tens of MiB takes seconds, and doctor runs at every wake of the coordinator.
+  Every event and report write path scrubs secret-shaped strings and refuses when it finds one.
 - **No remedy of a lane command, a watcher or `inbox` holds a name steward did not write**, in any case
   (§2), so withholding one never breaks a remedy, and no secret-shaped name reaches a remedy the scrub cannot
   withhold. `doctor`'s remedy for the root repository's remote is words only, never a command: git writes a
@@ -3508,7 +3549,7 @@ owner's ruling of 2026-10-19.
     (`~/.config/steward/projects.toml`, a machine's index of roots that holds no project data) with the
     `init.lock` beside it that guards it, and the files other tools read where they look for them
     (`~/.local/bin/steward`, the skill links, Claude's memory link, `~/Projects/.stignore`, a user service
-    unit, steward's tmux socket `steward-<hash>` in tmux's directory, §2). Where heavy slots and dev-stack
+    unit, the tmux socket `steward-<hash>` in tmux's directory of a lane started before #449, §2). Where heavy slots and dev-stack
     locks live is open (§2).
 
 Side findings for the owner (no action taken):

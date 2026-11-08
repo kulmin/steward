@@ -17,7 +17,6 @@ import zoneinfo
 from pathlib import Path
 
 from steward import (
-    blobs,
     clock,
     dispatch,
     environment,
@@ -56,16 +55,7 @@ MIN_GIT = (2, 32)
 # reuses while the scrub's patterns are too: a rescan of every log and blob takes seconds once they hold some
 # tens of MiB
 SCANNED = "secret-scan.json"
-SCAN = {
-    "path": str,
-    "own": bool,
-    "size": int,
-    "mtime": int,
-    "inode": int,
-    "scrub": str,
-    "found": str,
-    "files": [Path],
-}
+SCAN = {"path": str, "size": int, "mtime": int, "inode": int, "scrub": str, "found": str}
 # A JSON escape, which a day file, a Codex lane's log (`codex exec --json`) and a moved field's blob hold for
 # the character it stands for
 ESCAPE = re.compile(rb'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
@@ -152,7 +142,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if config:
         check("secret", *_secret(config))
         check("secret.keyring", *secret.autonomy(config, environ))
-        for status, *detail in _scan(config.root, environ, launches):
+        for status, *detail in _scan(config.root, launches):
             check("secret.scan", status, *detail)
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
     check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))
@@ -181,6 +171,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("lane.worktree", "FAIL", missing)
         for left in _agent_leftovers(config.root, launches, environ):
             check("lane.tmp", "WARN", left)
+        why = plain.unlistenable(plain.server(config.root))
+        if why and chosen == "plain" and plain.tmux(environ):  # what `plain.spawn` refuses
+            check("tmux.server", "FAIL", why, "; until then, `lane start` refuses")
     if coordinator and reachable:
         init = f"run `steward init {_quoted(config.root)}`"
         check("orca.project", *_orca_repo(config.root, config.root, environ, init))
@@ -519,23 +512,19 @@ def _secret(config: Config) -> tuple[str, ...]:
     return "FAIL", named + missing
 
 
-def _scan(root: Path, environ: dict[str, str], launches: dict[str, dict]) -> list[tuple[str, ...]]:
+def _scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     """Each stored text that holds a secret-shaped string, by its path and the pattern alone, read as its
     writer's scrub read it (`_scanned`): each day file of the event log and each blob, which every write of
     steward's refuses one in (`scrub.check`), so it came from outside steward; and each lane's `<lane>.log`,
-    its agent's output. And each file a `secret get --to-file` of this host wrote that is still
-    there, by the path its event names. A file is read again only once it or the scrub's patterns changed
-    since the last scan (SCANNED), whose entries are untrusted: one without every key is dropped, and its file
-    read again. A place that cannot be read is a WARN by its path, and so is a blob that holds such a file's
-    path and cannot be read, which hides no other finding."""
-    try:
-        own = events.log_dir(root) / events.host_id(root, environ, create=False)
-    except (events.EventError, OSError):  # no host id, so no event of this host's
-        own = None
+    its agent's output. And each file a `secret get --to-file` of this host made that is still there, by
+    this host's record of them in `local/` alone (`secret.left`), never a path a lane may write into the log
+    (#451). A file is read again only once it or the scrub's patterns changed since the last scan (SCANNED),
+    whose entries are untrusted: one without every key is dropped, and its file read again. A place that
+    cannot be read is a WARN by its path."""
     local = events.local_dir(root)
     entries = events.stored(local / SCANNED, [SCAN], top=local) or []
     memo = {entry["path"]: entry for entry in entries if entry.keys() >= SCAN.keys()}
-    found, left, kept = [], {}, []
+    found, kept = [], []
     # As `events.log_files` lists them, each unreadable directory a WARN
     hosts = [
         host for host in _entries(events.log_dir(root), found, dirs=True) if not host.name.startswith(".")
@@ -562,12 +551,12 @@ def _scan(root: Path, environ: dict[str, str], launches: dict[str, dict]) -> lis
     for path, why, decoded in files:
         try:
             status = os.lstat(path)  # before the read, so a write after it is read at the next scan
-            key = {"path": str(path), "own": path.parent == own, "size": status.st_size}
+            key = {"path": str(path), "size": status.st_size}
             key.update(mtime=status.st_mtime_ns, inode=status.st_ino, scrub=version)
             entry = memo.get(str(path), {})
             if any(entry.get(name) != value for name, value in key.items()):
                 content = events.contents(path)
-                entry = {**key, **_scanned(content, decoded, key["own"])}
+                entry = {**key, "found": _scanned(content, decoded)}
         except OSError as error:
             found.append(
                 ("WARN", f"{path} cannot be scanned for secrets: {getattr(error, 'strerror', None) or error}")
@@ -577,35 +566,22 @@ def _scan(root: Path, environ: dict[str, str], launches: dict[str, dict]) -> lis
         if entry.get("found"):
             rotate = "rotate that secret, and remove it there"
             found.append(("FAIL", f"{path} holds a secret-shaped string ({entry['found']}), {why}: {rotate}"))
-        for file in entry.get("files") or ():
-            try:
-                named = os.fsdecode(blobs.get(root, file)) if file.startswith(blobs.PREFIX) else file
-            except (OSError, blobs.BlobError):
-                unread = f"{path} names a file `secret get --to-file` wrote by a blob doctor cannot read, so"
-                unread += " it cannot tell whether that file is left: check that blob"
-                found.append(("WARN", *Marked((unread,)).marked("The blob", Written(file))))
-                continue
-            if os.path.lexists(named):
-                left[named] = None
     with contextlib.suppress(OSError):  # a local/ this caller cannot write scans again next time
         events.replace(local / SCANNED, json.dumps(kept), top=local)
     remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
-    found += [("WARN", *Marked((remove,)).marked("The file", Written(file))) for file in left]
+    found += [("WARN", *Marked((remove,)).marked("The file", Written(file))) for file in secret.left(root)]
     scanned = f"{len(logs)} day files of the log, {len(stored)} blobs and {len(printed)} lane logs"
     return found or [("OK", f"no secret-shaped string in {scanned}, and no file `secret get --to-file` left")]
 
 
-def _scanned(content: bytes, decoded: bool | None, own: bool) -> dict:
+def _scanned(content: bytes, decoded: bool | None) -> str | None:
     """What the scan finds in a file's `content`: the first secret pattern that any view of it shows, through
     the write path's `scrub.found`: the text as stored, and in JSON text (`decoded`) the text with each JSON
     escape read as the character it stands for, as its writer's scrub read its strings. That view also reads
     a line cut short and every value of a duplicate key, and walks no parse, so no depth stops it. A blob
     (`decoded` None) is JSON text when its first byte past JSON whitespace opens an array or an object, as a
     moved field's that is no text does: every blob that parses as one, and a text that only starts like one,
-    told without building a parse. And in a day file of this host's (`own`), the file each `secret get
-    --to-file` it logs wrote, as logged, read a line at a time: a blob holds its path when it was too long for
-    the line (`events.append`), which `_scan` reads at each scan. Only a valid line, whatever its clock, names
-    one (`events.accepted`), as a line the cache skips logs nothing."""
+    told without building a parse."""
     views = [content]
     # A lone surrogate's escape stands for no UTF-8 character, so its bytes stay its own
     if decoded or (decoded is None and re.match(rb"[ \t\n\r]*+[{[]", content)):
@@ -614,15 +590,7 @@ def _scanned(content: bytes, decoded: bool | None, own: bool) -> dict:
                 ESCAPE, content, lambda each: json.loads(b'"%s"' % each[0]).encode(errors="surrogatepass")
             )
         )
-    lines = (line[0] for line in re.finditer(rb"[^\r\n]+", content)) if own else ()
-    reads = (events.accepted(line, clock.MAX_WALL) for line in lines if b'"secret.read"' in line)
-    files = [
-        (event.get("data") or {}).get("file")
-        for event in reads
-        if events.fits(event, {"kind": str, "data": {"file": Path}}) and event.get("kind") == "secret.read"
-    ]
-    found = next(filter(None, map(scrub.found, views)), None)
-    return {"found": found, "files": [file for file in files if file]}
+    return next(filter(None, map(scrub.found, views)), None)
 
 
 def _entries(directory: Path, unread: list[tuple[str, ...]], *, dirs: bool = False) -> list[Path]:

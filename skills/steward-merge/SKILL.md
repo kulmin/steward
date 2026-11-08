@@ -32,18 +32,19 @@ head GitHub names now:
    blocks until a later recorded `clean`, and a GitHub CHANGES REQUESTED until a later GitHub CLEAN. A
    review by any other account is not a gate, and neither a PENDING review, which no one else sees, nor a
    verdict on an earlier head counts, however small the delta.
-2. **CI passed on that head,** by the rule `steward pr wait` reads it by, from a fresh snapshot in the
-   cache's `prs` mirror while `steward watch github` runs and from GitHub when it does not: no latest
-   attempt of a check on it failed (a commit status by its context, an Actions check run by its name,
-   workflow id and event, any other check run by its name and app: a key at least as fine as the one
-   `gh pr checks` keeps, which takes a workflow by its name and reads no app, so it never merges two checks
-   gh keeps apart), and every check the repo's `checks` in project.toml names succeeded, was skipped or was
-   neutral; with no `checks`, every check seen did and none appeared or completed in the last
-   `checks_settle` seconds (60), by GitHub's times, so a check that starts after that window is missed.
-3. **No conflict:** the head origin holds is the head GitHub named, and the PR is up to date with its base,
-   or no path changed on both sides since their merge base, a rename counting as both its paths. A shared
-   path means the PR is updated and gated again, because a clean textual merge proves nothing about the
-   combined behaviour.
+2. **CI passed on that head,** by the rule `steward pr wait` reads it by, from GitHub, never the cache's
+   `prs` mirror, which a lane may write: no latest attempt of a check on it failed (a commit status by its
+   context, an Actions check run by its name, workflow id and event, any other check run by its name and
+   app: a key at least as fine as the one `gh pr checks` keeps, which takes a workflow by its name and reads
+   no app, so it never merges two checks gh keeps apart), and every check the repo's `checks` in
+   project.toml names succeeded, was skipped or was neutral; with no `checks`, every check seen did and none
+   appeared or completed in the last `checks_settle` seconds (60), by GitHub's times, so a check that starts
+   after that window is missed.
+3. **No conflict:** the PR is up to date with its base, or no path changed on both sides since their merge
+   base, a rename counting as both its paths, as GitHub's compare API lists them, never the checkout's git
+   data, which a lane may write. A shared path means the PR is updated and gated again, because a clean
+   textual merge proves nothing about the combined behaviour; so does a side that lists 300 files, the most
+   GitHub lists.
 4. **0 unresolved review threads,** counted over every page.
 5. **Signed:** every commit on the PR is verified, and GitHub lists them all (it lists at most 250).
 6. **Open, not a draft,** and the body links its issue (`Closes #N` or `Refs #N`).

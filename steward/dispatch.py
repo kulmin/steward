@@ -1012,8 +1012,7 @@ def resolve_target(
     the `base` it started from. Nothing in the source checkout's branches changes here."""
     if kind == "gate":
         ref = f"refs/remotes/origin/pr/{pr}"
-        _fetch(source, url, (f"refs/pull/{pr}/head",), (ref,))
-        sha = source_git(source, "rev-parse", f"{ref}^{{commit}}")
+        sha = _fetch(source, url, (f"refs/pull/{pr}/head",), (ref,))
         if at is not None and sha != at:
             moved = Marked(
                 (
@@ -1027,8 +1026,7 @@ def resolve_target(
         return Target(sha, None, None, "detached", url)
     if pr is not None or at is not None:
         name = Written(branch)
-        _fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
-        remote = source_git(source, "rev-parse", ("refs/remotes/origin/", name))
+        remote = _fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
         if at is not None and remote != at:
             moved = Marked(
                 (
@@ -1040,7 +1038,7 @@ def resolve_target(
             raise Refusal(*moved.marked("The head", Written(at)))
         if adopt is None:
             kept = base if pr is None else None  # a parked lane's, which a PR has in its own
-            return Target(remote, branch, kept, "pr-branch", url, _local(source, branch, branch))
+            return Target(remote, branch, kept, "pr-branch", url, _local(source, branch, branch, remote))
         stopped, tip = adopt
         if stopped != branch:
             refusal = Marked((f"PR #{pr}'s branch is not the branch of the lane it resumes",))
@@ -1052,14 +1050,13 @@ def resolve_target(
         return Target(tip, branch, None, "pr-branch", url, tip)
     base = base or repo.default_branch
     name = Written(base)
-    _fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
-    sha = source_git(source, "rev-parse", ("refs/remotes/origin/", name))
-    return Target(sha, branch, base, "new-branch", url, _local(source, branch, base))
+    sha = _fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
+    return Target(sha, branch, base, "new-branch", url, _local(source, branch, base, sha))
 
 
 def _fetch(
     source: Path, url: str, remote: tuple[str, ...], ref: tuple[str, ...], grows: Path | None = None
-) -> None:
+) -> str:
     """Origin's ref of exactly the name `remote`, at `url`, as the ref `ref`, each given as its parts,
     forced, refused when origin has none: fetched by the SHA of its line in `ls-remote`, as a refspec's
     source is taken by git's rev-parse rules, so where origin lacks `refs/heads/<b>` it takes
@@ -1069,7 +1066,8 @@ def _fetch(
     walk (`unfolded`). As every git of steward's in the source, against steward's own common directory
     (`source_git`), so it reads none of the source repository's config, which a lane may write (#128, #132),
     and with the source's objects, refs and shallow file: origin sends only what is new, and a shallow source
-    gets what its boundary needs. With `grows`, bounded by its growth (`git`), not by `GIT_WAIT`."""
+    gets what its boundary needs. With `grows`, bounded by its growth (`git`), not by `GIT_WAIT`. Returns
+    that SHA, origin's, which a lane cannot change as it may the ref (#450)."""
     # Lines split on \n alone, which no ref name holds; names keep their bytes, as `pr_branch` reads them
     listed = source_git(source, "ls-remote", url, remote, errors="surrogateescape", remote=url).split("\n")
     name = "".join(remote)
@@ -1081,6 +1079,7 @@ def _fetch(
         raise Refusal(*missing.marked("The ref", *remote))
     refspec = ("+", tip, ":", *ref)
     source_git(source, *FETCH, url, refspec, remote=url, writes=[ref], registrations=True, grows=grows)
+    return tip
 
 
 def pr_branch(source: Path, url: str, pr: int) -> str:
@@ -1110,10 +1109,11 @@ def pr_branch(source: Path, url: str, pr: int) -> str:
     return name
 
 
-def _local(source: Path, name: str, remote: str) -> str | None:
+def _local(source: Path, name: str, remote: str, tip: str) -> str | None:
     """The tip of the local branch `name`, which the lane may reuse (a fix round's PR branch, or a branch an
     earlier lane kept), or None when there is none. Refused while another worktree holds it, in any case, or
-    while it holds a commit `origin/<remote>` lacks: that is someone's work, left as is."""
+    while it holds a commit that `tip`, origin's branch `remote` as `_fetch` read it, lacks: that is someone's
+    work, left as is."""
     # Before the lookup, which is case-sensitive for a packed ref, so a held Fix is found whether or not fix
     # resolves.
     # Lines split on \n alone, which no branch name holds: -z needs git 2.36. A path that holds a \n reads as
@@ -1134,7 +1134,7 @@ def _local(source: Path, name: str, remote: str) -> str | None:
     local = source_git(source, "rev-parse", "--verify", "--quiet", ref, check=False) or None
     if local is None:
         return None
-    if not _contains(source, ("refs/remotes/origin/", Written(remote)), local):
+    if not _contains(source, tip, local):
         refusal = Marked(("the local branch has commits that origin's branch lacks; it is left as is",))
         refusal = refusal.marked("The branch", Written(name))
         raise Refusal(*refusal.marked("Origin's branch", Written(remote)))

@@ -1566,8 +1566,7 @@ def _on_branch(
     source = root / "src" / launch["repo"]
     try:
         url = dispatch.origin_url(source, _slug(root, lane, launch))
-        dispatch._fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
-        tip = dispatch.source_git(source, "rev-parse", ("refs/remotes/origin/", name))
+        tip = dispatch._fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
         held = dispatch._contains(source, tip, head)
     except Refused as error:
         return None, (must, *dispatch.parts(error))

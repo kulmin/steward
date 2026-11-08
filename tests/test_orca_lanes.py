@@ -493,6 +493,7 @@ def test_a_reply_sent_with_orca_after_the_ask_timed_out_reaches_the_lanes_check(
 def raw(*argv):
     result = subprocess.run(["orca-ide", *argv, "--json"], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(result.stdout)["result"]
 
 
 def test_only_the_coordinator_changes_the_owners_orca(lab, monkeypatch):
@@ -889,6 +890,23 @@ def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypat
     order = commands(lab)
     assert order.count("repo add") == order.count("repo set") == order.count("orchestration run-create") == 1
     assert not (isolated_env / ".local").exists() and not (isolated_env / ".cache").exists()
+
+
+@pytest.mark.parametrize("case", ["new", "old default", "owner's"])
+def test_orca_names_a_clone_by_its_project_and_repo_once_and_keeps_the_owners_name(lab, monkeypatch, case):
+    # Orca names a repo by its folder alone, which every project's `app` shares (#443). Steward names a clone
+    # it adds, and one it added before, still under that name, `<project>/<repo>`, once; the owner's own name
+    # stays.
+    if case != "new":
+        monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(lab.source)]))
+    if case == "owner's":
+        (repo,) = raw("repo", "list")["repos"]
+        raw("project", "setup-update", "--setup", repo["id"], "--display-name", "mine")
+    orca.ensure_repo(dict(os.environ), lab.root, lab.source)
+    (repo,) = raw("repo", "list")["repos"]
+    assert repo["displayName"] == ("mine" if case == "owner's" else f"{lab.root.name}/app")
+    orca.ensure_repo(dict(os.environ), lab.root, lab.source)
+    assert commands(lab).count("project setup-update") == 1  # the owner's, or steward's once
 
 
 @pytest.mark.parametrize("removal", ["refused start", "retire"])

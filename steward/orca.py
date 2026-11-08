@@ -359,17 +359,28 @@ def _alone(root: Path, cause: str) -> contextlib.AbstractContextManager[bool]:
 
 def ensure_repo(environ: Mapping[str, str], root: Path, path: Path, *, show: bool = False) -> str:
     """Register the git repository at `path`, the project root or one of its clones, as an Orca repo unless
-    Orca has it already. Orca hides a repo's worktrees it did not make, so a clone this call adds is set to
-    show them, and the lane worktrees steward makes under the root appear under it; a clone Orca had keeps
-    the owner's setting unless `show`, which only `steward init`, the owner's setup step, passes. Returns
-    `added`; for a clone Orca had, `shown` when this call set it to show, `hidden` while it hides; else `ok`.
-    Only `path` is ever added or set, so no other Orca repo or project changes."""
+    Orca has it already. Orca names a repo by its folder alone (`app`), so a clone it still names so, as it
+    names one it adds and as it kept steward's earlier ones, is named `<project>/<repo>` (`freightcheck/app`),
+    the project by its root's name; a name the owner gave it is kept (#443). Orca hides a repo's worktrees it
+    did not make, so a clone this call adds is set to show them, and the lane worktrees steward makes under
+    the root appear under it; a clone Orca had keeps the owner's setting unless `show`, which only `steward
+    init`, the owner's setup step, passes. Returns `added`; for a clone Orca had, `shown` when this call set
+    it to show, `hidden` while it hides; else `ok`. Only `path` is ever added or set, so no other Orca repo
+    or project changes."""
     with _alone(root, f"it cannot check {path} in Orca"):
         row, held = _held(environ, path)
         added = row is None
+        verb = "repo add" if added else "repo list"
         if added:
-            row = _get(call(environ, "repo", "add", "--path", held), "repo", dict, "repo add")
-        if events.same(path, root) or row.get("externalWorktreeVisibility") == "show":
+            row = _get(call(environ, "repo", "add", "--path", held), "repo", dict, verb)
+        if events.same(path, root):
+            return "added" if added else "ok"
+        if _get(row, "displayName", str, verb) == Path(held).name:
+            # Orca's CLI names a repo only through its project setup, whose id is the repo's and which writes
+            # the name onto it (orca-ide 1.4.245).
+            setup, name = _get(row, "id", str, verb), f"{root.name}/{path.name}"
+            call(environ, "project", "setup-update", "--setup", setup, "--display-name", name)
+        if row.get("externalWorktreeVisibility") == "show":
             return "added" if added else "ok"
         if not (added or show):
             return "hidden"

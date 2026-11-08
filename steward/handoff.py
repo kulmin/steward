@@ -342,6 +342,8 @@ def _park(root: Path, live: list[str], environ: dict[str, str]) -> None:
             raise Refusal(*Marked((late,)).marked("The lanes", Written(named)))
         time.sleep(POLL)
     for lane in parks:
+        # As `lane retire` closes them; before the park, as a run again skips a lane recorded parked
+        expect.close_lane(root, environ, lane)
         try:
             lanecmd._retire(root, lane, False, environ, park=True)
         except lanecmd.Kept as kept:
@@ -349,8 +351,6 @@ def _park(root: Path, live: list[str], environ: dict[str, str]) -> None:
             raise Refusal(
                 *Marked(stopped).then("; once that is cleared, `steward handoff --park` parks it")
             ) from None
-        finally:  # as `lane retire` closes them
-            expect.close_lane(root, environ, lane)
         if (state := lanecmd._lane(root, lane)).status == "parked":
             _say(f"lanes: parked {lane} at {state.parked.get('head')}")
 

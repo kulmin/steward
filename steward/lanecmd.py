@@ -1606,8 +1606,6 @@ def _parked(root: Path, lane: str, environ: Mapping[str, str]) -> None:
     record the tip it checked (`parked`): with that tip and the latest report it opened, which a redispatch
     starts it again from, on any machine; vouched for first, by its start's digest, in the vouch record
     (`lease.vouching`), which the release of `handoff --park` carries. The caller holds the lane's lock."""
-    from steward import report  # noqa: F401 - which imports this module, and projects the reports read below
-
     launch = lanes.owned(root, lane)
     if not _unrecorded(root, lane, launch):
         return

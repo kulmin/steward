@@ -143,9 +143,9 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
 2. Links the skills into `~/.agents/skills` and `~/.claude/skills`.
 3. Registers the Codex plugin marketplace, from the phase that first ships a Codex plugin in this repo
    (phase 5, Codex parity); until then `install` skips this step and says so.
-4. Writes `~/Projects/.stignore` (§6.3) from every `project.toml` found under `~/Projects`, plus steward's
-   own block. This step comes before `init` and does not depend on it succeeding. It lands in phase 4b,
-   when `~/Projects` first syncs; until then `install` skips it and says so.
+4. Has `init` (step 5) write steward's block of `~/Projects/.stignore` (§6.3) from every `project.toml`
+   found under `~/Projects`, plus steward's own block, and make `~/Projects` a Syncthing folder of its own
+   (§6.3, #454), before the root's local repository is made and before anything is shared.
 5. Registers projects: `steward init ~/Projects/steward`, plus every other `project.toml` found under
    `~/Projects`. `init` registers an existing `project.toml` and writes a skeleton only when there is none
    **and** no Syncthing folder syncs the directory. A Syncthing folder holds a `.stfolder` marker in the
@@ -159,7 +159,9 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
    terminal at the root, when Orca answers, it registers the root as an Orca repo (`repo add`) unless Orca has
    it already (§2).
 6. Prints the remaining per-machine steps: `gh auth login`, vault unlock and key file, Orca install.
-7. Runs `steward doctor --project ~/Projects/steward`.
+7. Runs `steward doctor --project ~/Projects/steward`, as a report: `install` exits non-zero only when a link
+   is refused (step 1 or 2), never on doctor's verdict, which on a second machine FAILs on `lease` until
+   `steward resume`, whose step 1 runs `install`, takes the lease (§6.6, #454).
 
 Updating is `git pull` followed by `install`. The tool repo is moved by git, not by Syncthing.
 
@@ -2055,8 +2057,8 @@ change is ON HOLD):
      path-derived slug in `~/.claude/projects/`. Then `steward init` there (its local repository and its Orca
      project) moves it into `freightclaims/memory/` and links its path there (§6.4). Re-register each `src/`
      checkout as its own Orca repo, re-point the Codex project trust entries and verify recall.
-  4. Change Syncthing: create the `~/Projects` folder with its `.stignore`, and keep `/Projects` excluded
-     from the existing home folder so the two never overlap.
+  4. Keep `/Projects` excluded from the existing home folder so the two never overlap; `steward init`
+     writes `~/Projects/.stignore` and makes `~/Projects` its own Syncthing folder (§6.3).
   5. Turn `~/freightclaims` into `archive/`: import its text, keep binaries as files, delete nothing.
      Leave a one-line README pointer.
   6. Run `steward resume`, `steward doctor` and one read-only lane end to end before work resumes.
@@ -2067,6 +2069,9 @@ The owner's requirement, verbatim: *"my idea behind that is to keep the workstat
 sync of the ~/Projects folder via syncthing, install the tooling (git hosted) And then basically continue
 the work on any machine"*. Addenda: *"honestly, we can make secrets shared... Is there a keepassxc cli?"*
 and *"so we can add write and read secret tooling"*.
+
+The owner's runbook for moving the coordinator to a second machine, a Mac first, is
+[`docs/second-machine.md`](../second-machine.md).
 
 ### 6.1 What moves how
 
@@ -2214,7 +2219,7 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
 ### 6.3 Syncthing rules
 
 `~/Projects` is its own Syncthing folder. Today `/Projects` is excluded from the home folder, and it stays
-excluded there. `install` writes `~/Projects/.stignore` from a template, observing the ordering rule
+excluded there. `init` (which `install` runs) writes `~/Projects/.stignore` from a template, observing the ordering rule
 already learned on this host: Syncthing stops skipping ignored directories once it meets a nested `!`
 include, so **every whole-tree exclusion comes first and the nested `!` includes come last**.
 
@@ -2267,9 +2272,9 @@ because it holds that machine's runtime data (§2): live lane worktrees with the
 and the SQLite cache, which a sync would tear or carry to a machine where they mean nothing. Projects sit at
 different depths, so the exclusions are anchored per project rather than written as depth wildcards: a bare `**/src` would also
 drop the `src` folders inside the synced reference code. The file is never synced and `projects.toml` is
-machine-local, so `install`, `init` and `resume` register every `project.toml` found under `~/Projects` and
-regenerate the blocks before anything is cloned (`resume` from B11, the other two once `~/Projects` syncs,
-phase 4b); steward's own block is always written, even before its project exists. The scan that finds them
+machine-local, so `init` (which `install` runs) and `resume` register every `project.toml` found under
+`~/Projects` and regenerate the blocks before anything is cloned (`syncthing.planned`, the one generation both
+write and doctor checks); steward's own block is always written, even before its project exists. The scan that finds them
 is one walk of `~/Projects` per run, bounded: it enters no project's root and no checkout, nor a `.git`, a
 `node_modules` or a `src/` anywhere, nor Syncthing's own (`.stfolder`, `.stversions`, a conflict copy, a
 `.syncthing.*.tmp`: `syncthing.own`, the one definition the needed set reads too), so a `project.toml` inside a
@@ -2278,9 +2283,9 @@ under `.stversions/`, and a directory it cannot list refuses, never read as empt
 finds is read by `config.load`, so each of its values is checked for its type and form as that project's own
 commands check it, and one that fails refuses, naming its file and key. A project or a checkout with a
 line break in any name of its path under `~/Projects`, an ancestor's too, refuses, as no `.stignore` line can
-hold it. On a machine whose `~/Projects` already syncs (phase 4b), the tool's own clone comes before
-`install`, so `/steward/src/steward` is added to `.stignore` by hand (or the folder is paused) before that
-one clone. A git checkout under `~/Projects` that is not a registered project (another repo the owner
+hold it. On a machine whose `~/Projects` already syncs, the tool's own clone comes before
+`install`, so the folder is paused (or `/steward/src/steward` added to `.stignore` by hand) before that
+one clone (`docs/second-machine.md`, step 3). A git checkout under `~/Projects` that is not a registered project (another repo the owner
 keeps there) gets its own exclusion too: the generator excludes every directory, at any depth, that holds a
 `.git` and no `project.toml`. Inside a registered project, whose block excludes only its root `.git` and the `.git.partial` that `init`
 makes it in, its listed `src/<repo>` clones, each with the dot-name `src/.<repo>.clone` it is cloned in, and `local`, the whole-tree `**/.git` excludes the `.git` of each other nested
@@ -2289,7 +2294,7 @@ so it still syncs without its `.git`, as `syncthing.excluded` has it. Each line 
 under `~/Projects`, and Syncthing follows no link: it syncs what a link leads to by that target's own path,
 which no line excludes. So `resume` refuses, before the block is written, where any project's `src`, `local`
 or listed `src/<repo>` is a link, by lstat, steward's own project too, and `handoff` refuses so for its
-project (`handoff.unlinked`), naming the link and the fix, a directory there in its place; neither follows a
+project (`syncthing.unlinked`), naming the link and the fix, a directory there in its place; neither follows a
 link to exclude where it leads. What a project's root syncs is one definition in
 steward (`syncthing.excluded`: the whole-tree exclusions and the project's block), which this generation
 writes as lines and `handoff` checks Syncthing against (§6.6 step 6). It compares each name as Syncthing's
@@ -2303,6 +2308,35 @@ there.
 `doctor` checks that the ignore file matches what that generation would write, warns on any
 `.sync-conflict-` file in `state/`, `memory/`, `project.toml` or `vault/`, and checks Syncthing's memory
 limit (the 2 GB cap already set on this host).
+
+**The folder (#454).** After it writes the block, `init` makes `~/Projects` a Syncthing folder of its own
+through the REST API (`syncthing.share`): ID `steward-projects`, labelled Projects, send and receive, with
+this device alone. A folder already at `~/Projects`, matched by identity, is left as it is. Steward never
+changes another folder.
+
+Whether a root syncs correctly is one predicate (`syncthing.unsynced`), which `init`, `doctor` and `resume`
+all decide by, each reason with the one fix that clears it, in the same words:
+- no folder lies inside `~/Projects`, as one the owner made for a single project: it never reads
+  `~/Projects/.stignore`, so the owner removes it in Syncthing's GUI, even beside a `~/Projects` folder;
+- no folder around `~/Projects` (the home folder) may sync it, by `synced`'s proof: it would send what the
+  block excludes to its own peers, so the owner adds `/Projects` to that folder's `.stignore`, even beside a
+  `~/Projects` folder;
+- `~/Projects` is a folder, which `init` makes;
+- no line of `~/Projects/.stignore`, the owner's below the block too, provably excludes the root or its
+  `project.toml`, `rules/`, `state/`, `memory/` or `vault/`, as Syncthing's first matching line decides
+  (`syncthing.decides`), named by its number in the file as it is on disk. Such a line is always the
+  owner's: `planned` refuses a block that excludes a root it registers (one under a directory a whole-tree
+  line names, a `target`, say), naming the move, so steward never writes one, nor names its own line.
+
+`init` makes the folder only where the root would then sync correctly; else it prints the first reason
+(`todo:`). It prints the owner's steps instead where Syncthing cannot be asked, or another folder has the ID
+already, as a POST of an ID Syncthing has replaces that folder (Syncthing 2.1.7).
+
+The owner does the rest once per device: pairs the machines and shares the folder with the other one, which
+accepts it at `~/Projects` (`docs/second-machine.md`). Doctor's `sync` line FAILs, naming why, until the
+root syncs: `~/Projects/.stignore` lacks steward's block as `init` writes it now; a reason of the predicate;
+the folder that holds the root (`handoff._folder`) is paused or sends nothing, or is shared with no other
+device; Syncthing cannot be asked; or the root is not under `~/Projects`.
 
 ### 6.4 Memory and agent state
 
@@ -2324,7 +2358,8 @@ limit (the 2 GB cap already set on this host).
     starts at once. An empty directory, which Claude makes at each session start, is only removed. Across
     filesystems nothing moves, as a copy would lose a note Claude writes meanwhile: init refuses, names both
     paths and says how to move the notes by hand, as it does for a link that leads elsewhere.
-  - `doctor`'s `memory` check says whether the link leads to `memory/`, names any other state and its fix,
+  - `doctor`'s `memory` check says whether the link leads to `memory/`, and WARNs instead of OK while the
+    `sync` line FAILs, as the memory then syncs nowhere (§6.3, #454); it names any other state and its fix,
     and warns on each `unmerged-<host>-<UTC date>` folder init made and on each copy there in Syncthing's
     conflict form, `<name>.sync-conflict-<YYYYMMDD>-<HHMMSS>-<short device id><ext>` (§6.3), so a note whose
     name only shares a part with these, like `unmerged-prs.md`, gets no warning.
@@ -2885,7 +2920,7 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
 5. **Vault.** No Syncthing conflict copy of the agent vault (`agents.sync-conflict-*`) exists (§6.5, one
    writer); the owner merges one at their own terminal.
 6. **Syncthing.** First, the project's `src`, `local` and each listed `src/<repo>` is no link, by lstat, as
-   §6.3's block excludes each by its path alone (`handoff.unlinked`, resume's step 4 too); then
+   §6.3's block excludes each by its path alone (`syncthing.unlinked`, resume's step 4 too); then
    Syncthing's REST API answers (`syncthing.rest`) and can carry the state: a folder holds
    the project, matched by identity (a case-insensitive filesystem or a bind mount names it otherwise), and
    the project's path in it is found here, before any change; the folder sends this host's changes (it is
@@ -2987,9 +3022,9 @@ tree, which `submodule update` writes outside the git directory. Each
 repository and submodule it makes is whole, with no filter, so the owner's git works in it as in any clone.
 Nothing resume makes sits in the synced folder before its exclusion is in effect: step 4's registration and
 `.stignore` block come first, before step 1, which writes `local/`, and the arbiter's clone in step 2. Before
-anything is written, resume refuses unless the Syncthing folder that holds the root (handoff's lookup) is
-`~/Projects` itself (§6.1), as no other folder reads that `.stignore`, refuses a root its bounded scan does
-not reach (one under a `src/`, say), which no block would exclude, and reads the whole `.stignore` it is
+anything is written, resume refuses unless the root syncs correctly through `~/Projects` (§6.1, §6.3's
+predicate, `syncthing.unsynced`), as no other folder reads that `.stignore`; it refuses where the folder
+that holds it (handoff's lookup) is paused or sends nothing, refuses a root its bounded scan does not reach (one under a `src/`, say), which no block would exclude, and reads the whole `.stignore` it is
 about to write as Syncthing's first matching line reads it, against one probe of each exclusion §6.3
 requires: each whole-tree name wherever it is, each suffix's class of names (`*.db-wal`), which only a
 line that excludes every name of it proves, never one that names one of them, each project's block and each

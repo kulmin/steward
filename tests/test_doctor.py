@@ -9,10 +9,10 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import FIXTURES, GITHUB_TOKEN, ORCA_FAKES, STEP, WITHHELD, initialised, steward, write_script
+from helpers import FIXTURES, GITHUB_TOKEN, ME, ORCA_FAKES, STEP, WITHHELD, initialised, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import dispatch, doctor, environment, events, inbox, init, lanes, orca, plain, watch
+from steward import dispatch, doctor, environment, events, inbox, init, lanes, orca, plain, syncthing, watch
 from steward.dispatch import RESTORE
 from steward.project import register, registry_path
 
@@ -27,13 +27,21 @@ READS = (  # what doctor says whenever it needs Orca (#233), with what can refus
 
 
 @pytest.fixture
-def project(tmp_path, made, monkeypatch):
+def project(isolated_env, shared, made, monkeypatch):
     """A freshly initialised project root whose path needs quoting, so each hint naming it shows it quoted,
-    and the cwd, as the coordinator's; its Claude memory linked, as `steward init` links it."""
-    root = initialised(tmp_path / "my project", made)
+    and the cwd, as the coordinator's; its Claude memory linked, as `steward init` links it, and synced as
+    init sets it up: under ~/Projects, a Syncthing folder shared with another device (`shared`), whose
+    .stignore holds steward's block."""
+    root = initialised(isolated_env / "Projects" / "my project", made)
     init.link_memory(root, os.environ)
+    blocked(root)
     monkeypatch.chdir(root)
     return root
+
+
+def blocked(root):
+    """~/Projects/.stignore with steward's block as init writes it for `root`'s project.toml now."""
+    (root.parent / ".stignore").write_bytes(syncthing.planned(root.parent, root)[2])
 
 
 def in_orca(root):
@@ -685,6 +693,114 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
 
 
 @pytest.mark.parametrize(
+    "case",
+    [
+        "synced",
+        "no block",
+        "a stale block",
+        "an owner's line excludes it",
+        "an owner's line without the block",
+        "no folder",
+        "the home folder",
+        "the home folder beside ~/Projects",
+        "a folder inside ~/Projects",
+        "no other device",
+        "not answering",
+        "outside ~/Projects",
+    ],
+)
+def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
+    project, shared, isolated_env, tmp_path, made, case
+):
+    # DESIGN §6.3: ~/Projects is the Syncthing folder, shared with another device, its .stignore holding
+    # steward's block as steward writes it now; else memory, the log and the vault stay on this machine (#454)
+    root, projects = project, isolated_env / "Projects"
+    run = f"run `steward init '{project}'`"
+    lacks = f"{projects / '.stignore'} lacks steward's block as steward writes it now; {run}"
+    last = 0  # the number of the owner's line that excludes the root's memory, once written
+    if case == "no block":
+        (projects / ".stignore").unlink()
+    elif case == "a stale block":  # a repo added since, whose clone the block does not exclude yet
+        (project / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
+    elif case == "an owner's line excludes it":  # below steward's block, which keeps it as it is
+        with (projects / ".stignore").open("a") as file:
+            file.write("// the owner's own\n/my project/memory\n")
+        last = len((projects / ".stignore").read_text().splitlines())
+    elif case == "an owner's line without the block":  # its number is the file's, not the one init writes
+        (projects / ".stignore").write_text("// the owner's own\n/my project/memory\n")
+        last = 2
+    elif case == "no folder":
+        shared.folders.clear()
+    elif (
+        case == "the home folder"
+    ):  # one around ~/Projects holds the root, which reads no ~/Projects/.stignore
+        shared.folders[0]["path"] = str(isolated_env)
+    elif case == "the home folder beside ~/Projects":  # it syncs ~/Projects too, past steward's block (#454)
+        shared.folders.append({**shared.folders[0], "id": "home", "path": str(isolated_env)})
+    elif case == "a folder inside ~/Projects":  # the deepest holds the root, beside ~/Projects
+        shared.folders.append({**shared.folders[0], "id": "inside", "path": str(root)})
+    elif case == "no other device":
+        shared.folders[0]["devices"] = [{"deviceID": ME}]
+    elif case == "not answering":
+        (isolated_env / ".config" / "syncthing" / "config.xml").unlink()
+    elif case == "outside ~/Projects":
+        root = initialised(tmp_path / "project", made)
+        init.link_memory(root, os.environ)
+    report = doctor.diagnose(str(root), dict(os.environ), root)
+    found = [(check["status"], check["detail"]) for check in report["checks"] if check["name"] == "sync"]
+    memory = next(check for check in report["checks"] if check["name"] == "memory")
+    nowhere = {
+        "no block": [lacks],
+        "a stale block": [lacks],
+        "an owner's line excludes it": [
+            f"{projects / '.stignore'} line {last} excludes {project / 'memory'} from the sync, so it stays "
+            "on this machine; remove that line. The line: /my project/memory"
+        ],
+        "an owner's line without the block": [
+            lacks,
+            f"{projects / '.stignore'} line {last} excludes {project / 'memory'} from the sync, so it stays "
+            "on this machine; remove that line. The line: /my project/memory",
+        ],
+        "no folder": [
+            f"{projects} is no Syncthing folder, so none reads its .stignore; {run}, which makes it one"
+        ],
+        **{
+            case: [
+                f"Syncthing folder {name} at {isolated_env} may sync {projects}, and reads no "
+                f"{projects / '.stignore'}, so it would send what steward's block excludes; add the "
+                f"line /Projects to {isolated_env / '.stignore'} (steward changes no folder of yours), then "
+                f"{run}, which makes {projects} a folder of its own"
+            ]
+            for case, name in [("the home folder", "projects"), ("the home folder beside ~/Projects", "home")]
+        },
+        "a folder inside ~/Projects": [
+            f"Syncthing folder inside at {root} lies inside {projects}, so it never reads "
+            f"{projects / '.stignore'}; remove it in Syncthing's GUI (steward changes no folder of yours, "
+            f"and its files stay on disk), then {run}, which makes {projects} a folder of its own"
+        ],
+        "no other device": [
+            f"Syncthing folder projects ({projects}) is shared with no other device, so it syncs nowhere; "
+            "pair the other machine and share the folder with it"
+        ],
+        "not answering": ["Syncthing's config.xml is not found, so steward cannot ask Syncthing"],
+        "outside ~/Projects": [
+            f"{root} is not under {projects}, the Syncthing folder steward sets up (DESIGN §6.1), so it "
+            "syncs to no other machine; move the project there",
+        ],
+    }.get(case)
+    if nowhere is None:
+        assert found == [("OK", f"{root} syncs through {projects}")]
+        assert (memory["status"], report["ok"]) == ("OK", True)
+    else:
+        assert found == [("FAIL", detail) for detail in nowhere]
+        assert not report["ok"]
+        # Its memory link is in place, but what it leads to stays on this machine
+        assert memory["status"] == "WARN" and memory["detail"].endswith(
+            "which syncs to no other machine, as the sync line says"
+        )
+
+
+@pytest.mark.parametrize(
     "state",
     [
         "linked",
@@ -917,6 +1033,7 @@ def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_or_hide
 ):
     repos = "".join(f'[[repos]]\nname = "{name}"\nslug = "o/{name}"\n\n' for name in ("app", "lib", "broken"))
     (project / "project.toml").write_text(f'{repos}[dispatch]\nbackend = "plain"\n')  # Orca may be down
+    blocked(project)
     app, lib, broken = (project / "src" / name for name in ("app", "lib", "broken"))
     for clone in (app, lib):
         git("init", "--quiet", str(clone), cwd=project)

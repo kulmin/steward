@@ -8,6 +8,8 @@ description: Moving a steward project between machines - the project lease that 
 One machine at a time coordinates a project: it holds the project lease, `refs/steward/lease` on origin of
 the project's ops repo (or its primary repo), which steward takes and releases by a compare-and-swap push,
 never forced. Code moves by git and state by the synced logs; the lease decides who acts on them.
+The owner's step-by-step runbook for a move, a Mac first, is `docs/second-machine.md` in steward's own
+repo: install, Syncthing pairing, `steward handoff --park`, then `steward resume` and `steward lane redispatch`.
 
 ## The lease
 

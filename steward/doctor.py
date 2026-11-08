@@ -22,6 +22,7 @@ from steward import (
     environment,
     events,
     expect,
+    handoff,
     lanecmd,
     lanes,
     log,
@@ -156,8 +157,13 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))
     if config and git and role != "lane":  # whether Orca can host the coordinator, which `init` fixes
         check("root.repo", *_root_repo(config.root))
-    if config and role != "lane":  # the root's memory, which only the coordinator writes (DESIGN §6.4)
-        for status, detail in _memory(config.root, environ):
+    if config and role != "lane":  # the root's sync and its memory, which only the coordinator writes (§6.4)
+        unsynced = _sync(config.root, environ)
+        for detail in unsynced:
+            check("sync", "FAIL", *detail)
+        if not unsynced:
+            check("sync", "OK", f"{config.root} syncs through {syncthing.projects(environ)}")
+        for status, detail in _memory(config.root, environ, synced=not unsynced):
             check("memory", status, detail)
         check("root.guard", *_root_guard(config.root))
     if config:
@@ -323,6 +329,41 @@ def _root_repo(root: Path) -> tuple[str, ...]:
     return "OK", f"{root} is a local git repository: steward's commit, no remote, its .git unsynced"
 
 
+def _sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
+    """Why the root syncs to no other machine, each reason as a line's parts; none when it does (DESIGN §6.3):
+    `~/Projects/.stignore` must hold steward's block as steward writes it now (`syncthing.planned`), the root
+    must sync correctly through ~/Projects (`syncthing.unsynced`, the predicate init and resume decide by
+    too), and then the Syncthing folder that holds it (`handoff._folder`, which also refuses one paused or
+    sending nothing) must be shared with another device (`handoff._peers`). Each fix is named;
+    `steward init` writes the block and makes the folder."""
+    projects, init = syncthing.projects(environ), f"run `steward init {_quoted(root)}`"
+    found: list[tuple[str, ...]] = []
+    try:
+        plan = syncthing.planned(projects, root)
+        if plan[1] != plan[2]:
+            found.append(
+                (f"{projects / '.stignore'} lacks steward's block as steward writes it now; {init}",)
+            )
+        reasons = syncthing.unsynced(
+            projects, root, plan, syncthing.rest(environ, "/rest/config/folders"), init
+        )
+        found += reasons
+        if not reasons:  # so the folder that holds the root is ~/Projects
+            folder = handoff._folder(root, environ)[1]
+            if not handoff._peers(environ, folder):
+                found.append(
+                    (
+                        f"Syncthing folder {folder['id']} ({projects}) is shared with no other device, so it "
+                        "syncs nowhere; pair the other machine and share the folder with it",
+                    )
+                )
+    except syncthing.SHAPE:
+        found.append((syncthing.UNREAD,))
+    except dispatch.Refused as error:
+        found.append(dispatch.parts(error))
+    return found
+
+
 def _root_guard(root: Path) -> tuple[str, ...]:
     """Whether a coordinator session at the root, of either agent, is kept from asking the owner
     interactively (`init.guard_root`, #448): a root made before that holds no guard until init or resume
@@ -332,15 +373,18 @@ def _root_guard(root: Path) -> tuple[str, ...]:
     return "OK", "no coordinator session at the root can ask the owner interactively"
 
 
-def _memory(root: Path, environ: dict[str, str]) -> list[tuple[str, str]]:
-    """Whether Claude's memory path for the root leads to the root's `memory/` (`init.link_memory`), each of
-    Claude's overrides that moves its memory away from that path, so it is not shared, each folder of a
-    machine's own notes that init moved into `memory/`, and each Syncthing conflict copy there (§6.3)."""
+def _memory(root: Path, environ: dict[str, str], synced: bool) -> list[tuple[str, str]]:
+    """Whether Claude's memory path for the root leads to the root's `memory/` (`init.link_memory`), and
+    whether that syncs (`_sync`'s answer, `synced`), each of Claude's overrides that moves its memory away
+    from that path, so it is not shared, each folder of a machine's own notes that init moved into `memory/`,
+    and each Syncthing conflict copy there (§6.3)."""
     shared, link = root / "memory", claude_memory(root, environ)
     init, path = f"run `steward init {_quoted(root)}`", f"Claude's memory path {link}"
     overrides = [("WARN", warning) for warning in memory_overrides(root, environ)]
     unmerged = re.compile(UNMERGED.format(host=events.HOST_ID.pattern, day=r"\d{4}-\d{2}-\d{2}"))
-    if events.same(link, shared) and shared.is_dir():
+    if events.same(link, shared) and shared.is_dir() and not synced:
+        found = "WARN", f"{link} leads to {shared}, which syncs to no other machine, as the sync line says"
+    elif events.same(link, shared) and shared.is_dir():
         found = "OK", f"{link} leads to {shared}"
     elif events.same(link, shared):  # a link to a memory/ that is gone compares equal by its parent
         found = "WARN", f"{path} leads to {shared}, which is no directory; {init}, which makes it"

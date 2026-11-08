@@ -81,7 +81,8 @@ def test_one_rule_under_two_kinds_and_a_repo_named_like_a_rule_load(tmp_path):
 def test_unknown_keys_from_a_newer_steward_warn_without_failing_doctor(project):
     (project / "project.toml").write_text('ci_jobs = ["check"]\n[dispatch]\nlease = true\n')
     report = doctor.diagnose(str(project), dict(os.environ), project)
-    assert report["ok"]
+    # Only its sync fails: a root outside ~/Projects syncs to no other machine (test_doctor's rows)
+    assert {check["name"] for check in report["checks"] if check["status"] == "FAIL"} == {"sync"}
     project_warnings = [check for check in report["checks"] if check["name"] == "project"]
     assert [check["detail"] for check in project_warnings if check["status"] == "WARN"] == [
         "project.toml: unknown key ci_jobs",

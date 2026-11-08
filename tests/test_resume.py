@@ -21,7 +21,7 @@ from test_lease import OTHER, SINCE, commit, host
 
 from steward import blobs, cache, cli, dispatch, events, expect, handoff, init, lanecmd, lanes, lease, project
 from steward import resume as resume_module
-from steward.syncthing import TREE, ignores
+from steward.syncthing import BEGIN, END, TREE, ignores
 
 TAKER = "taker"  # the second machine's host id
 AGAIN = "; `steward resume` again is safe"
@@ -783,6 +783,25 @@ class Execed(Exception):
     """`os.execv`'s stand-in: the argv a resume ran itself again with, in place of this test's process."""
 
 
+def test_a_resume_on_a_fresh_machine_runs_the_tools_own_install_past_its_doctor_s_fail_to_the_end(
+    lab, taker, capfd
+):
+    # The tool's real `install` (#454): a fresh machine has never installed it for the project, so step 1 runs
+    # it, and the doctor it ends with FAILs here until step 3 takes the lease. Its exit is install's own, so
+    # resume goes on to the end
+    (lab.tool_seed / "install").unlink()
+    (lab.tool_seed / "install").symlink_to(CHECKOUT / "install")
+    git("commit", "--quiet", "-am", "the real install", cwd=lab.tool_seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.tool_seed)
+    git("pull", "--quiet", "--ff-only", cwd=lab.tool)  # the tool as the owner cloned it, so no run again
+    said = resume(capfd)
+    assert "\nFAIL  lease " in said.out  # the doctor `install` ran, before step 3
+    head = git("rev-parse", "HEAD", cwd=lab.tool)
+    assert (taker / "local" / "installed").read_text() == f"{head}\n"
+    assert said.out.endswith("resumed: this machine coordinates the project now\n")
+    assert commit(lab.origin)[1][2:4] == [f"host: {TAKER}", "epoch: 2"]
+
+
 @pytest.mark.parametrize("state", ["detached", "unknown", "diverged", "install", "pulled", "tagged", "tail"])
 def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
     lab, taker, capsys, monkeypatch, state
@@ -862,7 +881,7 @@ def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
     "state",
     [
         *("vault", "copy", "needed", "stolen", "unneeded", "release", "steal", "offline", "unlooked"),
-        *("paused", "own"),
+        *("paused", "own", "home", "home beside"),
     ],
 )
 def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
@@ -892,6 +911,10 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
         (taker / "memory" / "deep").chmod(0)
     elif state == "own":  # the root a Syncthing folder of its own, which reads no ~/Projects/.stignore
         syncthing.folders[0]["path"] = str(taker)
+    elif state == "home":  # a folder around ~/Projects, which reads no ~/Projects/.stignore either
+        syncthing.folders[0]["path"] = str(lab.projects.parent)
+    elif state == "home beside":  # the same beside a ~/Projects folder, as the remedy once led to (#454)
+        syncthing.folders.append({**syncthing.folders[0], "id": "home", "path": str(lab.projects.parent)})
     else:
         syncthing.folders[0]["paused"] = True
     try:
@@ -934,13 +957,21 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
         f"cannot tell what is there; make it readable by you{again}\n",
         "paused": f"steward resume: the Syncthing folder that holds {taker} is paused, so it syncs nothing; "
         f"resume it in Syncthing{again}\n",
-        "own": f"steward resume: the Syncthing folder that holds {taker} is not {lab.projects}, whose "
-        f".stignore steward writes, so what resume makes there would sync; share {lab.projects} as the "
-        f"folder instead{again}. The folder: {taker}\n",
-    }[state]
+        "own": f"steward resume: Syncthing folder projects at {taker} lies inside {lab.projects}, so it "
+        f"never reads {lab.projects / '.stignore'}; remove it in Syncthing's GUI (steward changes no folder "
+        f"of yours, and its files stay on disk), then run `steward init` at the root, which makes "
+        f"{lab.projects} a folder of its own{again}\n",
+    }.get(state) or (
+        f"steward resume: Syncthing folder {'home' if state == 'home beside' else 'projects'} at "
+        f"{lab.projects.parent} may sync {lab.projects}, and reads no {lab.projects / '.stignore'}, so it "
+        "would send what steward's block excludes; add the line /Projects to "
+        f"{lab.projects.parent / '.stignore'} (steward changes no folder of yours), then run `steward init` "
+        "at the root, which makes "
+        f"{lab.projects} a folder of its own{again}\n"
+    )
     assert said.err == expected
     assert untaken(lab) or state == "release"
-    if state == "own":  # before anything is made
+    if state in ("own", "home", "home beside"):  # before anything is made
         assert not (lab.projects / ".stignore").exists() and not (taker / "local" / "installed").exists()
 
 
@@ -1483,8 +1514,8 @@ def test_a_resume_refuses_a_root_its_scan_of_projects_does_not_reach(lab, taker,
     said = resume(capsys, code=1).err
     assert said == (
         f"steward resume: steward's scan of {lab.projects} does not reach {hidden}, as it enters no project, "
-        "checkout, .git, node_modules or src/ on its way, so no block of .stignore would exclude what resume "
-        f"makes there; move the project where the scan reaches it{AGAIN}\n"
+        "checkout, .git, node_modules or src/ on its way, so no block of .stignore would exclude what "
+        f"steward makes there; move the project where the scan reaches it{AGAIN}\n"
     )
     assert not (lab.projects / ".stignore").exists() and not (hidden / "local" / "installed").exists()
 
@@ -1510,7 +1541,7 @@ def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line
 ):
     path = lab.projects / ".stignore"
     owners = b"// the owner's\r\n#include more.stignore\n!/project/keep\n\xff/odd"  # no line break at its end
-    begin, end = (marker + b"\n" for marker in (resume_module.BEGIN, resume_module.END))
+    begin, end = (marker + b"\n" for marker in (BEGIN, END))
     if state == "owners":  # no markers: the block comes first, before any `!` line of the owner's
         path.write_bytes(owners)
         resume(capsys)

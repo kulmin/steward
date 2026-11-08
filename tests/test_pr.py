@@ -13,7 +13,7 @@ import pytest
 from helpers import GITHUB_TOKEN, WITHHELD, old_host_id, steward, write_script
 from lanefixtures import build, git
 
-from steward import blobs, cache, config, events, lanes, pr, watch
+from steward import blobs, cache, config, dispatch, events, lanes, pr, watch
 
 # The reads `pr ready` makes, served from $FAKE_GH: each paginated one as its pages, of which a call without
 # --paginate gets the first alone. A page that is a string fails the read with it, after the pages before it,
@@ -298,6 +298,26 @@ def test_a_pr_that_fails_one_check_is_blocked_by_it_alone(lab, case):
     head = lab.served["view"]["headRefOid"]
     expected = f"BLOCKED: PR #7 at {head}: {blocker.format(head=lab.head)}\n"
     assert (result.returncode, result.stdout) == (1, expected), result.stdout + result.stderr
+
+
+def test_a_base_ref_a_lane_rewrites_after_the_fetch_hides_no_shared_path(lab, monkeypatch):
+    # A lane writes the shared repository's refs (`dispatch.git_dirs`): one that sets origin/main back to the
+    # merge base as soon as the check's fetch moved it would make the base look unchanged (#450).
+    renamed(lab)
+    merge_base = git("rev-parse", "main~1", cwd=lab.seed)
+    fetch = dispatch._fetch
+
+    def rewritten(source, url, remote, ref, *rest):
+        tip = fetch(source, url, remote, ref, *rest)
+        if "".join(ref) == "refs/remotes/origin/main":
+            git("update-ref", "refs/remotes/origin/main", merge_base, cwd=source)
+        return tip
+
+    monkeypatch.setattr(dispatch, "_fetch", rewritten)
+    lab.gh.write_text(json.dumps(lab.served))
+    lines = ["".join(line) for line in pr.ready(lab.root, config.load(lab.root).repos[0], 7)]
+    shared = "the base and the PR both changed paths: update and gate it again. The paths: README"
+    assert lines == [f"BLOCKED: PR #7 at {lab.head}: {shared}"]
 
 
 def gate_lane(lab, kind="gate", pr=7, head=None):
@@ -612,7 +632,7 @@ def watched(project, fake_bin, tmp_path, monkeypatch, made):
 
 @contextlib.contextmanager
 def github_runs(root):
-    """As a running `steward watch github` holds its lock, which `pr wait` and `pr ready` read."""
+    """As a running `steward watch github` holds its lock, which `pr wait` reads."""
     with watch.locked(cache.monitors_dir(root) / "github.lock", top=events.local_dir(root), cause="held"):
         yield
 
@@ -918,29 +938,28 @@ def test_pr_ready_and_pr_wait_judge_ci_alike_from_gh_and_from_the_cache(lab, cas
         direct.stdout + direct.stderr
     )
     pr._tick(lab.root, {**os.environ, **env}, 10.0)
-    lab.served["check-runs"] = ["HTTP 502: Bad Gateway"]  # GitHub's REST read fails: only the cache can tell
     with github_runs(lab.root):
-        assert ready(lab, env).stdout == direct.stdout
         waited = steward("pr", "wait", "7", "--head", lab.head, "--timeout", "1s", cwd=lab.root, env=env)
     assert waited.returncode == code, waited.stdout + waited.stderr
 
 
 # Each row: how the mirror stands beside GitHub, where `test` failed on the head: the head the watcher saw
 # `test` pass on and when that check ran, the watcher's interval, the seconds after T0 both commands read at,
-# whether the repo stays watched and whether the watcher runs; then what `pr ready` blocks on and `pr wait`'s
-# exit code.
+# whether the repo stays watched and whether the watcher runs; then `pr wait`'s exit code. `pr ready` blocks
+# on GitHub's failed `test` in every row: the mirror is in the cache, which a lane may write (#450).
 TRUSTED = {
-    "a stale snapshot": (None, OLD, 10, 30, True, True, FAILED.format("test"), 8),
-    "a snapshot within its settle window": (None, at(1), 60, 60, True, True, "checks_settle", 8),
-    "an unwatched repo": (None, OLD, 10, 0, False, True, FAILED.format("test"), 1),
-    "no watcher": (None, OLD, 10, 0, True, False, FAILED.format("test"), 1),
-    "an older head": ("c" * 40, OLD, 10, 0, True, True, FAILED.format("test"), 8),
+    "a fresh snapshot of the head, as a lane may forge it": (None, OLD, 10, 0, True, True, 0),
+    "a stale snapshot": (None, OLD, 10, 30, True, True, 8),
+    "a snapshot within its settle window": (None, at(1), 60, 60, True, True, 8),
+    "an unwatched repo": (None, OLD, 10, 0, False, True, 1),
+    "no watcher": (None, OLD, 10, 0, True, False, 1),
+    "an older head": ("c" * 40, OLD, 10, 0, True, True, 8),
 }
 
 
 @pytest.mark.parametrize("case", TRUSTED)
-def test_pr_ready_and_pr_wait_trust_only_a_fresh_mirror_of_the_head_judged_as_of_its_snapshot(lab, case):
-    head, ran, interval, later, stays, runs, said, code = TRUSTED[case]
+def test_pr_ready_reads_ci_from_github_and_pr_wait_trusts_only_a_fresh_mirror_of_the_head(lab, case):
+    head, ran, interval, later, stays, runs, code = TRUSTED[case]
     toml = lab.root / "project.toml"
     watched = toml.read_text().replace('slug = "kulmin/app"\n', 'slug = "kulmin/app"\nwatch = true\n')
     toml.write_text(watched)
@@ -957,5 +976,7 @@ def test_pr_ready_and_pr_wait_trust_only_a_fresh_mirror_of_the_head_judged_as_of
     with github_runs(lab.root) if runs else contextlib.nullcontext():
         result = ready(lab, env)
         waited = steward("pr", "wait", "7", "--head", lab.head, "--timeout", "1s", cwd=lab.root, env=env)
-    assert result.stdout.startswith("BLOCKED") and said in result.stdout, result.stdout + result.stderr
+    assert result.stdout == f"BLOCKED: PR #7 at {lab.head}: {FAILED.format('test')}\n", (
+        result.stdout + result.stderr
+    )
     assert waited.returncode == code, waited.stdout + waited.stderr

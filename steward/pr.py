@@ -5,7 +5,7 @@ blocker; any text of the PR's it quotes goes behind a fixed marker, `Written`.
 `steward watch github`: the project's one GitHub poller, one GraphQL request a tick for the open PRs of every
 repo project.toml marks `watch = true`, which writes each PR's transitions as events and fills the cache's
 `prs` mirror; `steward pr wait <N> --head <sha>` and `steward now` read them, never GitHub. CI on a head is
-judged by one rule (`ci`), from the mirror or from gh.
+judged by one rule (`ci`), from the mirror there and from gh alone in `pr ready`.
 
 `steward gate record|show`: a gate's verdict kept as a `gate.recorded` event when GitHub refused the gate's
 review twice, or the head already holds one (the steward-gate skill), which `pr ready` reads beside the
@@ -362,15 +362,10 @@ def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
         (review["state"], review["commit_id"], (review["user"] or {}).get("login"), review["body"])
         for review in _items(_gh("api", "--paginate", f"{pull}/reviews?per_page=100"))
     ]
+    # A recorded verdict is in the cache, which a lane may write, but it grants no more than a review any
+    # lane can post on GitHub as the account; CI, below, is read from GitHub alone (#450).
     with closing(cache.refresh(root)) as connection:
         latest = _latest(connection, repo, number, head, _gate_lines(reviews, head, login))
-        # CI by the rule `pr wait` reads it by: from the watcher's mirror of a watched repo while the watcher
-        # runs and a fresh snapshot holds the head, else from GitHub.
-        mirrored = (
-            repo.watch
-            and watch.running(root, "github")
-            and _mirrored(connection, repo, number, head, clock.now(os.environ))
-        )
     if not latest:
         blockers.append(
             Marked(("no gate verdict is on the head, by the lanes' account on GitHub or recorded",)).marked(
@@ -382,7 +377,8 @@ def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
             verdict = Marked((f"the last gate verdict on the head, by {source}, is not CLEAN",))
             blockers.append(verdict.marked("It reads", Written(said)))
 
-    state, said = mirrored or ci(_checks(slug, head), repo, clock.now(os.environ).timestamp())
+    # From GitHub, never the watcher's mirror: that is in the cache, which a lane may write (#450).
+    state, said = ci(_checks(slug, head), repo, clock.now(os.environ).timestamp())
     if state != "passed":
         blockers.append(said)
 
@@ -464,15 +460,13 @@ def _conflict(
     """The base's SHA, fetched from origin into the checkout `source`, and the blockers git finds: the PR's
     head on origin is not `head`, or the base and the PR both changed a path since their merge base, a
     rename counting as both its paths (`--no-renames`): a clean textual merge proves nothing of the two
-    together."""
+    together. Both SHAs are origin's, as the fetches read them, never the refs they write, which a lane
+    may write too (#450)."""
     url = dispatch.origin_url(source, slug)
     base_ref, head_ref = ("refs/remotes/origin/", Written(base)), (f"refs/remotes/origin/pr/{number}",)
     dispatch.unfolded(source, {base_ref, head_ref})  # as `lane start` checks the same refs (`_check_names`)
-    dispatch._fetch(source, url, ("refs/heads/", Written(base)), base_ref)
-    # Read before the head's fetch: a base named pr/<N> is the head's ref, which that fetch moves.
-    base_sha = dispatch.source_git(source, "rev-parse", (*base_ref, "^{commit}"))
-    dispatch._fetch(source, url, (f"refs/pull/{number}/head",), head_ref)
-    fetched = dispatch.source_git(source, "rev-parse", (*head_ref, "^{commit}"))
+    base_sha = dispatch._fetch(source, url, ("refs/heads/", Written(base)), base_ref)
+    fetched = dispatch._fetch(source, url, (f"refs/pull/{number}/head",), head_ref)
     if fetched != head:
         moved = Marked(("the head moved while steward checked it: run it again",))
         return base_sha, [moved.marked("Origin's head", Written(fetched))]

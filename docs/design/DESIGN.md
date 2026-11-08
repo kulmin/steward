@@ -1563,8 +1563,8 @@ and never repeats an unchanged state:
   completion, a status's creation), so the gh read and the cache agree at the same clock. The limit: a check
   that starts after that window is missed; name the checks to close it. A head with no check is pending.
   The mirror is judged as of its snapshot, never the reader's clock, and only while the snapshot is fresh:
-  `pr ready` reads CI from the mirror for a watched repo while the watcher runs and a fresh snapshot holds
-  the head, else from GitHub, and `pr wait` waits for a fresh snapshot.
+  `pr wait` waits for a fresh snapshot. `pr ready` reads CI from GitHub alone, never the mirror, which is
+  in the cache a lane may write, so a forged row could turn a red head READY (#450).
 - `steward pr wait <N> --head <sha> [--timeout <d>]` (30m by default; `<sha>` all 40 hex digits, else a
   usage error) never calls GitHub: it reads the
   watcher's events and the mirror about once a second, and ends with one line and its own exit code: `0`

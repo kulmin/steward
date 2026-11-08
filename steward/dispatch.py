@@ -1059,7 +1059,7 @@ def resolve_target(
 
 def _fetch(
     source: Path, url: str, remote: tuple[str, ...], ref: tuple[str, ...], grows: Path | None = None
-) -> None:
+) -> str:
     """Origin's ref of exactly the name `remote`, at `url`, as the ref `ref`, each given as its parts,
     forced, refused when origin has none: fetched by the SHA of its line in `ls-remote`, as a refspec's
     source is taken by git's rev-parse rules, so where origin lacks `refs/heads/<b>` it takes
@@ -1069,7 +1069,8 @@ def _fetch(
     walk (`unfolded`). As every git of steward's in the source, against steward's own common directory
     (`source_git`), so it reads none of the source repository's config, which a lane may write (#128, #132),
     and with the source's objects, refs and shallow file: origin sends only what is new, and a shallow source
-    gets what its boundary needs. With `grows`, bounded by its growth (`git`), not by `GIT_WAIT`."""
+    gets what its boundary needs. With `grows`, bounded by its growth (`git`), not by `GIT_WAIT`. Returns
+    that SHA, origin's, which a lane cannot change as it may the ref (#450)."""
     # Lines split on \n alone, which no ref name holds; names keep their bytes, as `pr_branch` reads them
     listed = source_git(source, "ls-remote", url, remote, errors="surrogateescape", remote=url).split("\n")
     name = "".join(remote)
@@ -1081,6 +1082,7 @@ def _fetch(
         raise Refusal(*missing.marked("The ref", *remote))
     refspec = ("+", tip, ":", *ref)
     source_git(source, *FETCH, url, refspec, remote=url, writes=[ref], registrations=True, grows=grows)
+    return tip
 
 
 def pr_branch(source: Path, url: str, pr: int) -> str:

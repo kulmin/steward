@@ -597,9 +597,16 @@ def own_common(source: Path) -> Path:
     for key, value, file in resolved:
         if not key.startswith("includeif."):
             continue
-        # What it may include, matched here or not, by its path as git takes it, in ~ or relative to its
-        # file: a setting there, or another include by a condition, which git follows only where it holds
-        target = file.parent / os.path.expanduser(value or "")
+        # What it may include, matched here or not, by its path as git takes it: one that starts with ~ or
+        # %(prefix)/ expanded by git, as `--type=path` expands it alike, any other as it is, relative to its
+        # file; one git cannot expand (`~nosuchuser/`) it follows from no tree, failing where it holds
+        path = value or ""
+        if path.startswith(("~", "%(prefix)/")):
+            expand = ("--type=path", "--default", Written(path), "--get", "include.path")
+            if not (path := git("config", "--file", os.devnull, *expand, cwd=Path("/"), ok=(0, 128))):
+                continue
+        target = file.parent / path
+        # a setting there, or another include by a condition, which git follows only where it holds
         sets = settings(root, Path("/"), f"{COMPARED}|{INCLUDES}", "--includes", "--file", str(target))
         if any(not re.fullmatch(INCLUDES, each) or each.startswith("includeif.") for each, _, _ in sets):
             once = Marked(
@@ -693,10 +700,10 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
                 wrong.append(name)
         if len(wrong) == len(led):
             moved = (
-                f"{source / '.git'} leads elsewhere than the links of {own} do: if its owner moved it, once "
-                f"`steward lane list` shows no lane of {source.name} that is neither retired nor parked and "
-                f"no directory above {own}, from / down, is a link, delete {own} with all it holds, a link "
-                "there alone, never what it leads to; steward makes it again"
+                f"{source / '.git'} leads elsewhere than the links of {own} do: if its owner moved it, check "
+                f"that no lane of {source.name} is live and that no directory above {own}, from / down, is a "
+                f"link, then delete {own} with all it holds, a link there alone, never what it leads to; "
+                "steward makes it again"
             )
             return Marked((moved,)).marked("It leads to", Written(str(common)))
         if wrong:

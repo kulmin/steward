@@ -4887,9 +4887,9 @@ def test_a_start_runs_no_git_in_another_repository_than_the_one_stewards_links_l
     dispatch.own_common(lab.source)  # as a first start makes it
     moved = f"{lab.source / '.git'} leads elsewhere than the links of {own} do: "
     remedy = (
-        "if its owner moved it, once `steward lane list` shows no lane of app that is neither retired nor "
-        f"parked and no directory above {own}, from / down, is a link, delete {own} with all it holds, a "
-        "link there alone, never what it leads to; steward makes it again. It leads to: withheld"
+        "if its owner moved it, check that no lane of app is live and that no directory above "
+        f"{own}, from / down, is a link, then delete {own} with all it holds, a link there alone, never "
+        "what it leads to; steward makes it again. It leads to: withheld"
     )
     if place == "local/git/app/refs":
         shutil.copytree(os.path.realpath(lab.source / ".git"), other, symlinks=True)
@@ -4914,6 +4914,31 @@ def test_a_start_runs_no_git_in_another_repository_than_the_one_stewards_links_l
     kept = lab.start("--kind", "author")
     assert kept.returncode == 1 and kept.stderr == f"steward lane start: {WITHHELD}{told}\n", kept.stderr
     assert {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
+
+
+def test_a_stopped_lane_leaves_the_remedy_for_a_moved_repository_open_and_keeps_its_work(lab):
+    # The owner moved app's git directory (`--separate-git-dir`) while a lane of app that has exited holds
+    # work in its tree: its retire stops it and refuses with the remedy, which only a live lane blocks, as
+    # `local/git/app` holds no lane's work. Followed, the next retire names the work and keeps the tree, and
+    # once the owner removes the tree by hand, as that refusal says, retires the lane; a start makes
+    # `local/git/app` again (#429).
+    lab.set_behaviour("echo draft > notes.txt")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    own, notes = lab.root / "local" / "git" / "app", Path(worktree_of(lab, lane), "notes.txt")
+    (lab.source / ".git").rename(lab.tmp / "app-git")
+    (lab.source / ".git").write_text(f"gitdir: {lab.tmp / 'app-git'}\n")
+    refused = steward("lane", "retire", lane, cwd=lab.root)
+    remedy = f"check that no lane of app is live and that no directory above {own}, from / down, is a link"
+    assert refused.returncode == 1 and remedy in refused.stderr, refused.stderr
+    assert lab.status(lane) == "stopped"
+    shutil.rmtree(own)
+    kept = steward("lane", "retire", lane, cwd=lab.root)
+    assert kept.returncode == 1 and "its removal deletes the work there" in kept.stderr, kept.stderr
+    assert notes.read_text() == "draft\n"
+    shutil.rmtree(notes.parent)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and lab.status(lane) == "retired"
+    assert lab.start("--kind", "author").returncode == 0 and own.is_dir()
 
 
 def test_a_checkout_makes_nothing_through_a_link_at_stewards_common_directory(lab):
@@ -6553,17 +6578,27 @@ def test_stewards_reads_take_the_owners_settings_from_a_file_their_config_includ
     )
 
 
-@pytest.mark.parametrize("held", ["in its config", "in a file it includes", "in its file by a condition"])
+@pytest.mark.parametrize(
+    "held",
+    ["in its config", "in a file it includes", "in its file by a condition", "by a path from git's prefix"],
+)
 def test_a_start_refuses_an_include_the_repositorys_config_makes_by_a_condition_naming_it(tmp_path, held):
     # Steward copies how git compares a tree once, for every tree of the repository (`own_common`): an
     # include of the repository's config by a condition, which may hold for some trees and not others, would
     # set what steward could not copy for them all, so the copy refuses, naming the file and the line, and
     # makes nothing (#429); so does one whose file sets that by another include by a condition, which git
-    # follows from no tree where the first does not hold. The owner's own global config may hold one:
-    # steward's git matches it per tree.
+    # follows from no tree where the first does not hold, and one by a path git expands (`%(prefix)/`). One
+    # by a path git cannot expand, which it follows from no tree, refuses nothing. The owner's own global
+    # config may hold one: steward's git matches it per tree.
     source = tmp_path / "src" / "app"
     git("init", "--quiet", str(source), cwd=tmp_path)
+    git("config", "includeIf.onbranch:nomatch.path", "~nosuchuser/config", cwd=source)
     feature, inner = tmp_path / "feature.inc", tmp_path / "inner.inc"
+    named = str(feature)
+    if held == "by a path from git's prefix":  # git's own install prefix, as git expands it
+        expand = ("--type=path", "--default", "%(prefix)/", "--get", "include.path")
+        prefix = git("config", "--file", os.devnull, *expand, cwd=tmp_path)
+        named = f"%(prefix)/{os.path.relpath(feature, prefix)}"
     nested = held == "in its file by a condition"
     (inner if nested else feature).write_text("[core]\n\tfilemode = false\n")
     if nested:  # a line git lists for no tree where the include of its file does not hold
@@ -6576,7 +6611,7 @@ def test_a_start_refuses_an_include_the_repositorys_config_makes_by_a_condition_
         "--file",
         str(file),
         "includeIf.onbranch:feature.path",
-        str(feature),
+        named,
         cwd=source,
     )
     with pytest.raises(dispatch.Refused) as refused:
@@ -6587,7 +6622,7 @@ def test_a_start_refuses_an_include_the_repositorys_config_makes_by_a_condition_
         "trees and not others, of a file that sets how; set that in the repository's config itself, or in a "
         "file a plain `include.path` names, or keep the `includeIf` in your global config, where steward's "
         f"git matches it for each tree as yours does; then run this again. The file: {file}. The line: "
-        f"includeif.onbranch:feature.path = {feature}"
+        f"includeif.onbranch:feature.path = {named}"
     )
     assert not (tmp_path / "local" / "git" / "app").exists()
 

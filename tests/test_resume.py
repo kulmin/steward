@@ -677,8 +677,8 @@ def test_a_parked_gate_is_redispatched_as_a_gate_on_the_head_its_brief_names_alo
 def test_a_parked_lane_leaves_the_remedy_for_a_moved_repository_open_to_its_own_redispatch(lab):
     # The owner moved app's git directory (`--separate-git-dir`) while a lane of app is parked: the
     # redispatch refuses, as every start once steward's links lead elsewhere, with a remedy the parked lane,
-    # listed, does not block, as its park pushed its branch and removed its tree, and only the redispatch
-    # moves it on. Followed, the redispatch starts the lane at its parked head (#429).
+    # listed, does not block, as only a live lane does, and only the redispatch moves it on. Followed, the
+    # redispatch starts the lane at its parked head (#429).
     lane, branch = "lane_01PARKED", "steward/parked"
     tip = git("rev-parse", "main", cwd=lab.origin)
     git("push", "--quiet", "origin", f"{tip}:refs/heads/{branch}", cwd=lab.seed)
@@ -696,8 +696,8 @@ def test_a_parked_lane_leaves_the_remedy_for_a_moved_repository_open_to_its_own_
     try:
         said = steward("lane", "redispatch", lane, cwd=lab.root)
         remedy = (
-            "once `steward lane list` shows no lane of app that is neither retired nor parked and no "
-            f"directory above {own}, from / down, is a link, delete {own}"
+            f"check that no lane of app is live and that no directory above {own}, from / down, is a link, "
+            f"then delete {own}"
         )
         assert said.returncode == 1 and remedy in said.stderr, said.stderr
         assert steward("lane", "list", cwd=lab.root).stdout.split()[:3] == [lane, "author", "parked"]

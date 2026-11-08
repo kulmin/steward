@@ -469,7 +469,7 @@ def _secret(config: Config) -> tuple[str, ...]:
 
 
 def _scan(
-    root: Path, environ: dict[str, str], launches: dict[str, dict], unread: tuple[str, ...]
+    root: Path, environ: dict[str, str], launches: dict[str, dict], records: tuple[str, ...]
 ) -> list[tuple[str, ...]]:
     """Each stored text that holds a secret-shaped string, by its path and the pattern alone, read as its
     writer's scrub read it (`_scanned`): each day file of the event log and each blob, which every write of
@@ -478,7 +478,7 @@ def _scan(
     there, by the path its event names. A file is read again only once it or the scrub's patterns changed
     since the last scan (SCANNED), whose entries are untrusted: one without every key is dropped, and its file
     read again. A place that cannot be read is a WARN by its path, and so is a blob that holds such a file's
-    path and cannot be read, which hides no other finding. While the launch records cannot be read (`unread`
+    path and cannot be read, which hides no other finding. While the launch records cannot be read (`records`
     says why), every lane log is read as a Codex lane's too, so none is scanned in fewer views than its own
     (#421), and a WARN says so."""
     try:
@@ -513,7 +513,7 @@ def _scan(
     files = [
         *((day, made, True) for day in logs),
         *((blob, made, None) for blob in stored),
-        *((tee, agents, bool(unread) or tee.name in codex) for tee in printed),
+        *((tee, agents, bool(records) or tee.name in codex) for tee in printed),
     ]
     for path, why, decoded in files:
         try:
@@ -551,7 +551,7 @@ def _scan(
     every = (
         "steward cannot read the launch records, which name each Codex lane, so it reads every lane log as"
     )
-    views = [("WARN", f"{every} JSON too: ", *unread)] if unread else []
+    views = [("WARN", f"{every} JSON too: ", *records)] if records else []
     return views + (
         found or [("OK", f"no secret-shaped string in {scanned}, and no file `secret get --to-file` left")]
     )

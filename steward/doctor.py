@@ -58,6 +58,8 @@ SCAN = {
 }
 # A JSON escape, which a day file, a Codex lane's log (`codex exec --json`) and a moved field's blob hold for
 # the character it stands for
+# The areas of a root the next machine needs, which no line of ~/Projects/.stignore may exclude (`_sync`)
+SYNCED = ("project.toml", "rules", "state", "memory", "vault")
 ESCAPE = re.compile(rb'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
 
 
@@ -311,17 +313,32 @@ def _root_repo(root: Path) -> tuple[str, ...]:
 
 def _sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     """Why the root syncs to no other machine, each reason as a line's parts; none when it does (DESIGN §6.3):
-    `~/Projects/.stignore` must hold steward's block as steward writes it now (`syncthing.planned`), and the
+    `~/Projects/.stignore` must hold steward's block as steward writes it now (`syncthing.planned`), with no
+    line, the owner's below the block too, that provably excludes the root or an area of it the next machine
+    needs (`SYNCED`), as Syncthing's first matching line decides (`syncthing.decides`); and the
     Syncthing folder that holds the root (`handoff._folder`, which also refuses one paused or sending
     nothing) must be ~/Projects itself, shared with another device (`handoff._peers`). Each fix is named;
     `steward init` writes the block and makes the folder."""
     projects, init = syncthing.projects(environ), f"run `steward init {_quoted(root)}`"
     found: list[tuple[str, ...]] = []
     try:
-        _, kept, text = syncthing.planned(projects, root)
+        roots, kept, text = syncthing.planned(projects, root)
         if kept != text:
             lacks = f"{projects / '.stignore'} lacks steward's block as steward writes it now; {init}"
             found.append((lacks,))
+        # Each line as Syncthing's first match reads it, the owner's below the block too
+        lines = text.decode(errors="surrogateescape").split("\n")
+        at = next(each for each in roots if events.same(each, root)).relative_to(projects)
+        for each in (at, *(at / area for area in SYNCED)):
+            if (decided := syncthing.decides(lines, each.parts)) is not None and decided[1]:
+                excludes = Marked(
+                    (
+                        f"{projects / '.stignore'} line {decided[0] + 1} excludes {projects / each} from the "
+                        "sync, so it stays on this machine; remove that line",
+                    )
+                )
+                found.append(excludes.marked("The line", Written(lines[decided[0]].strip())))
+                break
     except dispatch.Refused as error:
         found.append(dispatch.parts(error))
     try:

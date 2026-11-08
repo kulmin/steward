@@ -698,6 +698,7 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
         "synced",
         "no block",
         "a stale block",
+        "an owner's line excludes it",
         "no folder",
         "the home folder",
         "no other device",
@@ -713,10 +714,15 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
     root, projects = project, isolated_env / "Projects"
     run = f"run `steward init '{project}'`"
     lacks = f"{projects / '.stignore'} lacks steward's block as steward writes it now; {run}"
+    last = 0  # the number of the owner's line that excludes the root's memory, once written
     if case == "no block":
         (projects / ".stignore").unlink()
     elif case == "a stale block":  # a repo added since, whose clone the block does not exclude yet
         (project / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
+    elif case == "an owner's line excludes it":  # below steward's block, which keeps it as it is
+        with (projects / ".stignore").open("a") as file:
+            file.write("// the owner's own\n/my project/memory\n")
+        last = len((projects / ".stignore").read_text().splitlines())
     elif case == "no folder":
         shared.folders.clear()
     elif (
@@ -736,6 +742,10 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
     nowhere = {
         "no block": [lacks],
         "a stale block": [lacks],
+        "an owner's line excludes it": [
+            f"{projects / '.stignore'} line {last} excludes {project / 'memory'} from the sync, so it stays "
+            "on this machine; remove that line. The line: /my project/memory"
+        ],
         "no folder": [f"no Syncthing folder holds {root}; share it between the machines"],
         "the home folder": [
             f"the Syncthing folder that holds {root} is {isolated_env}, not {projects}, so steward's "

@@ -1567,7 +1567,7 @@ def _on_branch(
     must, name = f"origin's branch of lane {lane} must hold its HEAD for a park: ", Written(branch)
     source = root / "src" / launch["repo"]
     try:
-        url = dispatch.origin_url(dispatch.common_dir(source), _slug(root, lane, launch))
+        url = dispatch.origin_url(source, _slug(root, lane, launch))
         dispatch._fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
         tip = dispatch.source_git(source, "rev-parse", ("refs/remotes/origin/", name))
         held = dispatch._contains(source, tip, head)

@@ -2574,8 +2574,8 @@ def test_a_refusal_with_no_step_names_what_a_lane_or_origin_chose_only_after_its
 
     calls = {
         "several-heads": functools.partial(dispatch.pr_branch, lab.source, url, 9),
-        "held": functools.partial(dispatch._local, lab.source, STEP, STEP),
-        "unpushed": functools.partial(dispatch._local, lab.source, STEP, STEP),
+        "held": functools.partial(dispatch._local, lab.source, STEP, STEP, main),
+        "unpushed": functools.partial(dispatch._local, lab.source, STEP, STEP, main),
         "resumed-branch": functools.partial(resumed, adopt=("feature", main)),
         "resumed-tip": functools.partial(resumed, adopt=(STEP, main)),
         "not-a-lane-branch": functools.partial(checked, None, pr=None, branch=f"steward/{STEP}"),
@@ -2589,7 +2589,6 @@ def test_a_refusal_with_no_step_names_what_a_lane_or_origin_chose_only_after_its
     elif refusal == "held":
         git("worktree", "add", "--quiet", "-b", STEP, str(lab.tmp / AS_STEP), "main", cwd=lab.source)
     elif refusal == "unpushed":
-        git("update-ref", f"refs/remotes/origin/{STEP}", "main", cwd=lab.source)
         git(
             "branch",
             STEP,
@@ -5162,7 +5161,7 @@ def test_no_git_of_stewards_reads_a_ref_a_lane_linked_to_a_device(lab, heap, by)
     url, main = "https://github.com/kulmin/app.git", ("refs/heads/main",)
     run = {
         "fetch": lambda: dispatch._fetch(lab.source, url, main, ("refs/remotes/origin/main",)),
-        "worktree list": lambda: dispatch._local(lab.source, "x", "main"),
+        "worktree list": lambda: dispatch._local(lab.source, "x", "main", "main"),
         "rev-parse": lambda: dispatch.source_git(lab.source, "rev-parse", "--verify", "refs/heads/zz"),
     }
     with pytest.raises(dispatch.Refused) as refused:
@@ -5177,7 +5176,7 @@ def test_a_git_of_stewards_reads_a_file_a_lane_made_endless_within_its_heap_boun
     dispatch.own_common(lab.source)
     git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)
     os.truncate(Path(os.path.realpath(lab.source / ".git")) / "worktrees" / "another" / "HEAD", 256 << 20)
-    refused = bounded_call("dispatch._local(Path(sys.argv[1]), 'x', 'main')", lab.source)
+    refused = bounded_call("dispatch._local(Path(sys.argv[1]), 'x', 'main', 'main')", lab.source)
     assert refused.startswith("Failed: ") and "Out of memory" in refused and "\n" not in refused, refused
 
 
@@ -5326,7 +5325,7 @@ def test_no_git_of_stewards_reads_through_what_a_lane_planted_where_every_git_re
             "deep below it loses nothing git reads"
         )
     with pytest.raises(dispatch.Refused) as refused:
-        dispatch._local(lab.source, "x", "main")
+        dispatch._local(lab.source, "x", "main", "main")
     said = str(refused.value)
     assert said.startswith(told.format(at=at)) and remedy in said and "\n" not in said, said
     assert said.endswith(marked.format(at=at)), said
@@ -5344,7 +5343,44 @@ def test_a_registration_git_reads_as_the_repositorys_own_is_never_refused(lab, e
         (common / "worktrees" / "another" / "commondir").write_text(f"{common}/\n")
     else:
         (common / "worktrees" / ".DS_Store").write_bytes(b"\0")
-    assert dispatch._local(lab.source, "x", "main") is None
+    assert dispatch._local(lab.source, "x", "main", "main") is None
+
+
+@pytest.mark.parametrize("site", ["new branch", "parked branch", "local branch", "park"])
+def test_a_remote_ref_a_lane_rewrites_after_the_fetch_steers_no_start_and_no_park(lab, monkeypatch, site):
+    # A lane writes the shared repository's refs (`dispatch.git_dirs`): one that resets a remote-tracking ref
+    # as soon as steward's fetch moved it would steer what is decided from that ref, so each decision takes
+    # origin's SHA from the fetch itself (#450): the commit a new branch starts at, the head a parked lane's
+    # branch must still be at, whether a local branch holds commits origin lacks, and whether origin holds a
+    # parked lane's HEAD.
+    url, repo = "https://github.com/kulmin/app.git", types.SimpleNamespace(default_branch="main")
+    main, feature = (git("rev-parse", f"origin/{each}", cwd=lab.source) for each in ("main", "feature"))
+    unpushed = git("commit-tree", "main^{tree}", "-p", "main", "-m", "local", cwd=lab.source)
+    forged = {"new branch": feature, "parked branch": main, "local branch": unpushed, "park": unpushed}[site]
+    fetch = dispatch._fetch
+
+    def rewritten(source, url, remote, ref, *rest, **named):
+        tip = fetch(source, url, remote, ref, *rest, **named)
+        git("update-ref", "".join(ref), forged, cwd=source)
+        return tip
+
+    monkeypatch.setattr(dispatch, "_fetch", rewritten)
+    start = functools.partial(
+        dispatch.resolve_target, lab.source, repo, url, kind="author", pr=None, head=None, base=None
+    )
+    if site == "new branch":
+        assert start(branch="x").sha == main
+    elif site == "parked branch":
+        assert start(branch="feature", at=feature).sha == feature
+    elif site == "local branch":
+        git("branch", "x", unpushed, cwd=lab.source)
+        with pytest.raises(dispatch.Refusal) as refused:
+            start(branch="x")
+        assert str(refused.value).startswith("the local branch has commits that origin's branch lacks")
+    else:
+        launch = {"repo": "app", "branch": "feature", "worktree": "w", "slug": "kulmin/app"}
+        tip, refusal = lanecmd._on_branch(lab.root, "lane_x", launch, unpushed)
+        assert (tip, "it does not; push its HEAD there" in "".join(refusal)) == (None, True)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root searches a mode-600 directory")
@@ -8074,11 +8110,14 @@ def test_a_start_whose_git_fails_on_a_store_directory_without_bits_names_it_and_
     lab, monkeypatch, capsys, what, mode
 ):
     # A lane may take bits off what of the shared store it writes (`git_dirs`), which another lane's start
-    # reads and writes: its first git finds no repository without refs or objects, the branch it fetched
-    # cannot be read in refs/remotes, and `worktree add -b` cannot append the new branch's reflog in logs
+    # reads and writes: its first git finds no repository without refs or objects, the fetch cannot write the
+    # base's new tip in refs/remotes, and `worktree add -b` cannot append the new branch's reflog in logs
     # (#313). The start refuses in one line naming the directory and the owner's bits back, then what git
     # said; followed, the retry starts. Only a failed start walks the store: one whose gits succeed pays
     # nothing.
+    if what == "refs/remotes":  # origin's main moves, so the fetch writes there (`_fetch`)
+        moved = git("commit-tree", "main^{tree}", "-p", "main", "-m", "moved", cwd=lab.seed)
+        git("push", "--quiet", "origin", f"{moved}:refs/heads/main", cwd=lab.seed)
     common = Path(os.path.realpath(lab.source / ".git"))
     at, top = common / what, common / what.split("/")[0]
     bits = at.stat().st_mode

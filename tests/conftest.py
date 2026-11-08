@@ -9,7 +9,7 @@ import warnings
 from pathlib import Path
 
 import pytest
-from helpers import ORCA_FAKES, initialised, write_script
+from helpers import ORCA_FAKES, FakeSyncthing, initialised, write_script
 from lanefixtures import Watching, orca_lab, plain_lab
 
 from steward import orca, process
@@ -110,6 +110,16 @@ def made(tmp_path_factory):
     """Where a worker keeps what its first row made of a fixture that every row starts from the same, so the
     next rows copy it instead of making it again."""
     return tmp_path_factory.mktemp("made")
+
+
+@pytest.fixture
+def shared(isolated_env):
+    """The fake Syncthing (`FakeSyncthing`): `~/Projects` its folder, shared with a connected PEER."""
+    (isolated_env / "Projects").mkdir(exist_ok=True)
+    fake = FakeSyncthing(isolated_env, isolated_env / "Projects")
+    yield fake
+    fake.server.shutdown()
+    fake.server.server_close()
 
 
 @pytest.fixture

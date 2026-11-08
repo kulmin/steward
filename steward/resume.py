@@ -5,14 +5,14 @@ Every run makes every step, in DESIGN's order, each against the state at that mo
 again, so a run again after any refusal checks the state as it is then; there is no shortcut: the tool, the
 sync, the lease, the code, memory and secrets, the cache, the run and the report. A step refuses at the first
 fact it checked that fails, naming it and a remedy that is safe in every state that reaches it, and what
-steward cannot look at is never read as absent: every probe is handoff's (`handoff._is`, `_listed` and
-`_unlooked`), and so is the sync check's code, its one lookup of the Syncthing folder (`handoff._folder`) and
-of the devices sharing it (`handoff._peers`), with `syncthing`'s one needed set (`needed`) and matcher. No
-run mixes the tool's old code and its new: when step 1 changes the tool, resume runs again from the start, in
-a fresh process on the new code (`_again`), as every step is safe to make again. Nothing resume makes sits in
-the synced folder before its exclusion is in effect: step 4's registration and `.stignore` block come before
-step 1 (`_projects`), and a clone is made under a name that block excludes (`syncthing.STAGING`). A refusal
-once this host holds the lease says so, and how to go on.
+steward cannot look at is never read as absent: every probe is steward's (`dispatch.probe`, `unlooked` and
+`handoff._listed`), and so is the sync check's code, its one lookup of the Syncthing folder
+(`handoff._folder`) and of the devices sharing it (`handoff._peers`), with `syncthing`'s one needed set
+(`needed`) and matcher. No run mixes the tool's old code and its new: when step 1 changes the tool, resume
+runs again from the start, in a fresh process on the new code (`_again`), as every step is safe to make again.
+Nothing resume makes sits in the synced folder before its exclusion is in effect: step 4's registration and
+`.stignore` block come before step 1 (`_projects`), and a clone is made under a name that block excludes
+(`syncthing.STAGING`). A refusal once this host holds the lease says so, and how to go on.
 """
 
 from __future__ import annotations
@@ -47,7 +47,6 @@ from steward import (
     syncthing,
     watch,
 )
-from steward.config import ConfigError
 from steward.dispatch import Denied, Marked, Refusal, Refused, Written, parts
 from steward.project import register, registry_path, resolve
 
@@ -55,14 +54,9 @@ INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `in
 INSTALL_WAIT = 600  # seconds the tool's `install` may take
 SETUP_WAIT = 3600  # seconds a repo's `setup` may take, as long as a lane's whole checkout (`dispatch`)
 PAGE = 1000  # files of Syncthing's need list in one answer
-STOPS = frozenset({".git", "node_modules", "src"})  # what the scan of ~/Projects never enters
 AGAIN = "; `steward resume` again is safe"
 STEAL = "only with the owner's explicit OK, `steward resume --steal --reason \"<the owner's words>\"`"
 WITHOUT = "taken over without it, by --steal"  # the warning of what the owner's steal goes on without
-# The lines around steward's block in ~/Projects/.stignore (DESIGN §6.3); each line outside is the owner's
-BEGIN = b"// steward: its block begins; steward writes it anew from each project.toml under ~/Projects"
-END = b"// steward: its block ends; every line outside the block is the owner's, kept as it is"
-KINDS = {stat.S_IFDIR: "a directory", stat.S_IFREG: "a file", stat.S_IFLNK: "a link"}
 # The types of the data keys of a `run.started` and a `run.ended` that steward reads (`_run`)
 SHAPES = {"run": (str, type(None)), "backend": (str,), "host": (str,), "epoch": (int,)}
 _say = handoff._say
@@ -177,7 +171,7 @@ def _tool(root: Path, environ: dict[str, str]) -> bool:
         installed = None
     except OSError as error:  # a link or a FIFO there refuses with its own line (`events.planted`)
         if error.strerror:
-            handoff._unlooked(error)
+            dispatch.unlooked(error)
         raise
     if installed == f"{head}\n":
         _say(f"tool: {tool} is at origin's {branch}, {head[:12]}, installed")
@@ -251,8 +245,8 @@ def _synced(root: Path, project: config.Config, steal: bool, environ: dict[str, 
         offline = sorted(
             name for name, connected in handoff._peers(environ, folder).values() if not connected
         )
-    except handoff.SHAPE:
-        raise syncthing.Unreachable(handoff.UNREAD) from None
+    except syncthing.SHAPE:
+        raise syncthing.Unreachable(syncthing.UNREAD) from None
     for name in offline:
         _say(f"WARN: sync: {name} shares the folder and is offline, so what it wrote since may not be here")
     for path in missing:
@@ -365,16 +359,13 @@ def _vouch(root: Path, previous: lease.Lease | None) -> None:
 
 def _projects(root: Path, environ: dict[str, str]) -> None:
     """Step 4's first part, made before step 1, as §6.3 has it before anything is cloned: every project under
-    ~/Projects registered and steward's block of `~/Projects/.stignore` written anew from them (`_scan`,
-    `_ignored`), so what resume makes after it, `local/` and each clone, its staging name too, is excluded
-    from the synced folder before it is there: Syncthing reads `.stignore` again before each scan, on Linux
-    and macOS alike. Refused first unless the Syncthing folder that holds the root is ~/Projects itself
-    (`handoff._folder`, DESIGN §6.1), as no other folder reads that `.stignore`, and unless the scan reaches
-    the root, as no block would exclude what resume makes in a root it does not, nor where a project's `src`,
-    `local` or `src/<repo>` is a link, as the block excludes each by its path alone (`handoff.unlinked`),
-    steward's own project too. Each `[[repos]]` checkout is
-    then cloned or fetched in step 4 (`_repo`)."""
-    projects = Path(environ.get("HOME") or Path.home()) / "Projects"
+    ~/Projects registered and steward's block of `~/Projects/.stignore` written anew from them
+    (`syncthing.planned`), so what resume makes after it, `local/` and each clone, its staging name too, is
+    excluded from the synced folder before it is there: Syncthing reads `.stignore` again before each scan, on
+    Linux and macOS alike. Refused first unless the Syncthing folder that holds the root is ~/Projects itself
+    (`handoff._folder`, DESIGN §6.1), as no other folder reads that `.stignore`, and as `planned` refuses.
+    Each `[[repos]]` checkout is then cloned or fetched in step 4 (`_repo`)."""
+    projects = syncthing.projects(environ)
     shared = Path(handoff._folder(root, environ)[1]["path"]).expanduser()
     if not events.same(shared, projects):
         elsewhere = (
@@ -382,120 +373,13 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
             f"what resume makes there would sync; share {projects} as the folder instead"
         )
         raise Refusal(*Marked((elsewhere,)).marked("The folder", Written(str(shared))))
-    roots, others = _scan(projects)
-    if not any(events.same(found, root) for found in roots):  # so no block would exclude what resume makes
-        raise Refused(
-            f"steward's scan of {projects} does not reach {root}, as it enters no project, checkout, .git, "
-            "node_modules or src/ on its way, so no block of .stignore would exclude what resume makes "
-            "there; move the project where the scan reaches it"
-        )
-    blocks: dict[PurePosixPath, set[str]] = {PurePosixPath("steward"): {"steward"}}  # steward's always
+    roots, _, text = syncthing.planned(projects, root)
     for found in [*roots, root]:
         if _written(registry_path(environ), stat.S_IFREG, functools.partial(register, found, environ)):
             _say(f"registered: {found}")
-    for found in roots:  # each validated whole, as its own commands read it, refusing by file and key
-        try:
-            names = {repo.name for repo in config.load(found).repos}
-        except ConfigError as error:
-            raise Refusal(
-                f"steward cannot read the repos of {found / 'project.toml'}: ", *parts(error)
-            ) from None
-        blocks.setdefault(PurePosixPath(*found.relative_to(projects).parts), set()).update(names)
-    for at, names in blocks.items():  # each path the block excludes is the one steward writes to
-        handoff.unlinked(projects / at, names)
-    others = [PurePosixPath(*other.relative_to(projects).parts) for other in others]
-    _ignored(projects / ".stignore", blocks, others)
+    path = projects / ".stignore"
+    _written(path, stat.S_IFREG, lambda: events.replace(path, text, top=projects))
     _say(f"projects: {len(roots)} under {projects} registered, and steward's block of .stignore written")
-
-
-def _scan(projects: Path) -> tuple[list[Path], list[Path]]:
-    """The project roots under `projects` (each directory that holds a project.toml) and the other git
-    checkouts there (each that holds a `.git` and no project.toml), by one walk, bounded: it enters neither,
-    since a project's root holds its own (§5) and a checkout is excluded whole, nor a `.git`, a `node_modules`
-    or a `src/` anywhere (`STOPS`), nor Syncthing's own (`syncthing.own`), whose `.stversions` keeps old
-    copies of projects. A directory steward cannot list refuses (`handoff._unlooked`), and so does
-    a project or a checkout with a line break in a name of its path under `projects`, an ancestor's too, as
-    no `.stignore` line can hold one."""
-    roots, others = [], []
-    for top, directories, files in dispatch.walk(projects, onerror=handoff._unlooked):
-        at = Path(top)
-        if "project.toml" in files and handoff._is(stat.S_ISREG, at / "project.toml"):
-            roots.append(at)
-        elif ".git" in (*directories, *files) and at != projects:
-            others.append(at)
-        else:
-            directories[:] = sorted(n for n in directories if n not in STOPS and not syncthing.own(n))
-            continue
-        directories[:] = []
-        # Each name of its path under ~/Projects is in its .stignore line, an ancestor's too
-        names = at.relative_to(projects).parts
-        if broken := next((n for n, name in enumerate(names, 1) if any(c in name for c in "\r\n")), None):
-            named = projects.joinpath(*names[:broken])
-            raise Refused(
-                f"{named} holds a line break in its name, which no .stignore line can hold; rename it"
-            )
-    return roots, others
-
-
-def _ignored(path: Path, blocks: dict[PurePosixPath, set[str]], others: list[PurePosixPath]) -> None:
-    """`~/Projects/.stignore` with steward's block (`syncthing.ignores` of `blocks` and `others`) between its
-    marker lines (`BEGIN`, `END`) written anew, by a rename, never through a link, and every other line the
-    owner's, kept byte for byte (DESIGN §6.3): a file without the markers keeps all it holds, after the block,
-    so the block's exclusions come before any `!` line of the owner's. Markers out of their one pair refuse,
-    naming the fix; so does anything there but a file. Before it is written, the whole file it will be is
-    read as Syncthing's first match reads it (`syncthing.decides`) against one probe of each exclusion §6.3
-    requires: each whole-tree name wherever it is, each name with a whole-tree suffix as a class, which only
-    a line that excludes every such name proves (`suffix`), each project's block (`blocked`) and each
-    other checkout, each with all below it. A probe the file does not provably ignore refuses, naming the
-    line that decides it, an owner's above the block, as the block ignores each probe; or, where none
-    does, the checkout whose name no line can hold, as Syncthing reads each line without the spaces at its
-    ends."""
-    if (other := _other(path, stat.S_IFREG)) is not None:
-        raise other
-    try:
-        kept = events.contents(path)
-    except OSError as error:  # none there holds no line; any other look that fails refuses
-        handoff._unlooked(error)
-        kept = b""
-    lines = kept.splitlines(keepends=True)
-    begins, ends = (
-        [n for n, line in enumerate(lines) if line.rstrip(b"\r\n") == marker] for marker in (BEGIN, END)
-    )
-    block = syncthing.ignores(blocks, others).encode(errors="surrogateescape")
-    ours = b"".join((BEGIN, b"\n", block, END, b"\n"))
-    if not begins and not ends:
-        text = ours + kept
-    elif len(begins) == len(ends) == 1 and begins[0] < ends[0]:
-        text = b"".join(lines[: begins[0]]) + ours + b"".join(lines[ends[0] + 1 :])
-    else:
-        raise Refused(
-            f"{path} holds {len(begins)} begin and {len(ends)} end lines of steward's block, where it keeps "
-            "one of each, in that order; remove the stray marker lines, or the block whole with its markers, "
-            "and steward writes it anew"
-        )
-    read = [line.decode(errors="surrogateescape") for line in text.split(b"\n")]
-    probes = [
-        *(
-            (str(path.parent / each), each.parts, False, False)
-            for each in [*syncthing.blocked(blocks), *others]
-        ),
-        *((f"each {name} under {path.parent}", (name,), True, False) for name in (".git", *syncthing.TREE)),
-        *((f"each *{end} file under {path.parent}", (end,), True, True) for end in syncthing.SUFFIXES),
-    ]
-    for what, names, anywhere, suffix in probes:
-        if (decided := syncthing.decides(read, names, anywhere, suffix)) is not None and decided[1]:
-            continue
-        if decided is None or decided[0] >= (begins[0] if begins else 0):  # the block's own line is no match
-            raise Refused(
-                f"no line of {path} can exclude {what}, as Syncthing reads each line without the spaces at "
-                "its ends; rename it so no space ends its name"
-            )
-        before = (
-            f"{path} line {decided[0] + 1}, above steward's block, may let {what} back into the sync, as "
-            "Syncthing's first matching line decides; move that line below the block"
-        )
-        raise Refusal(*Marked((before,)).marked("The line", Written(read[decided[0]].strip())))
-    _written(path, stat.S_IFREG, lambda: events.replace(path, text, top=path.parent))
 
 
 def _arbiter(root: Path, project: config.Config) -> tuple[Path, str] | None:
@@ -518,18 +402,19 @@ def _cloned(root: Path, repo: config.Repo) -> Path:
     progress, the growth of what it makes (`dispatch.git`'s `grows`)."""
     checkout = root / "src" / repo.name
     # Handoff's probe of whether a checkout is cloned here, a link at `src` or here refused before it
-    # (`handoff.unlinked`); a rename onto anything else that is there (a file) fails, so it is never replaced
-    if not handoff._is(stat.S_ISDIR, checkout):
+    # (`syncthing.unlinked`); a rename onto anything else that is there (a file) fails, so it is never
+    # replaced
+    if not dispatch.probe(stat.S_ISDIR, checkout):
         url = f"https://github.com/{repo.slug}.git"
         staging = checkout.with_name(syncthing.STAGING.format(repo.name))
         _written(checkout.parent, stat.S_IFDIR, lambda: checkout.parent.mkdir(exist_ok=True))
-        if handoff._is(stat.S_ISLNK, staging, follow=False):
+        if dispatch.probe(stat.S_ISLNK, staging, follow=False):
             raise Refused(
                 f"{staging} is a link, which steward never makes there, so it neither deletes it nor clones "
                 "there; move it away"
             )
         dispatch.delete(Path(events.real(staging.parent)) / staging.name)
-        if handoff._is(bool, staging, follow=False):  # anything there still, as a mode is never 0
+        if dispatch.probe(bool, staging, follow=False):  # anything there still, as a mode is never 0
             left = f"{staging} holds what a clone cut off left, which steward could not delete"
             raise Refusal(*Denied((left,), str(staging)).then(", or move it away"))
         # Named origin, as every read after it names it, whatever the owner's `clone.defaultRemoteName`
@@ -673,7 +558,7 @@ def _secrets(root: Path, project: config.Config) -> None:
         return
     if project.secret_backend == "keepassxc":
         key = root / "local" / "keys" / "agents.keyx"
-        if not handoff._is(stat.S_ISREG, key):
+        if not dispatch.probe(stat.S_ISREG, key):
             raise Refused(
                 f"the vault's key file {key} is not here, as it never syncs; copy it from a machine that has "
                 "it, out of band, mode 600"
@@ -798,33 +683,18 @@ def _report(root: Path, zone: zoneinfo.ZoneInfo, environ: dict[str, str]) -> Non
     _say("resumed: this machine coordinates the project now")
 
 
-def _other(path: Path, kind: int) -> Refused | None:
-    """The refusal of what is at `path` where steward writes a `kind` (`KINDS`) and a look (lstat) shows
-    something else, which steward writes nothing over: moving it away loses nothing. None when the look shows
-    nothing there or that kind; one steward cannot make refuses (`handoff._unlooked`)."""
-    try:
-        found = stat.S_IFMT(os.lstat(path).st_mode)
-    except OSError as error:
-        handoff._unlooked(error)
-        return None
-    if found == kind:
-        return None
-    there = KINDS.get(found, "a FIFO, a socket or a device")
-    return Refused(f"{path} is {there}, not {KINDS[kind]}, so steward writes nothing over it; move it away")
-
-
 def _written(path: Path, kind: int, write: Callable[[], T]) -> T:
     """`write`, a step of resume's that makes `path` a `kind` or writes it anew, and its result; refused on an
     OSError, never with the system's words alone (B10's rule, a cause only where a check shows it): something
-    else there as a look shows it (`_other`), else the system's words behind steward's cause, a permission
-    bit's with the owner's bits back as the step (`watch.refused`), any other's with the step to correct it.
-    One of steward's own lines (`events.planted`'s) passes as it is."""
+    else there as a look shows it (`dispatch.other`), else the system's words behind steward's cause, a
+    permission bit's with the owner's bits back as the step (`watch.refused`), any other's with the step to
+    correct it. One of steward's own lines (`events.planted`'s) passes as it is."""
     try:
         return write()
     except OSError as error:
         if error.errno is None:
             raise
-        if (other := _other(path, kind)) is not None:
+        if (other := dispatch.other(path, kind)) is not None:
             raise other from None
         refusal = Marked(watch.refused(f"steward could not write {path}", path.parent, error))
         if not isinstance(error, PermissionError):

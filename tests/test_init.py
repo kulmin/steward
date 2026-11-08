@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import ORCA_FAKES, fed_after, steward, write_script
+from helpers import ME, ORCA_FAKES, fed_after, steward, write_script
 from lanefixtures import GIT_ENV, git
 
 from steward import dispatch, doctor, events, init, plain, project, syncthing
@@ -418,6 +418,71 @@ def test_init_writes_a_skeleton_in_a_path_its_syncthing_folder_ignores(tmp_path)
     root = tmp_path / "Projects" / "steward"
     assert steward("init", str(root)).returncode == 0
     assert (root / "project.toml").is_file()
+
+
+@pytest.mark.parametrize(
+    "case", ["none there", "one there", "the home folder may sync it", "its ID taken", "not answering"]
+)
+def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_folder_of_its_own(
+    shared, isolated_env, capsys, case
+):
+    # DESIGN §6.3: the block first, so nothing it excludes is ever shared; then ~/Projects as its own folder,
+    # made through the REST API, or the owner's steps where steward cannot; never a change to another folder
+    projects, home = isolated_env / "Projects", {**shared.folders[0], "id": "home", "path": str(isolated_env)}
+    (isolated_env / ".stignore").write_text("/Projects\n")  # the home folder's, as on the owner's host
+    steps = (
+        f"in Syncthing's GUI, add the folder {projects}, labelled Projects, of type Send & Receive (its "
+        "Advanced tab), and share it with the other machine once the two are paired"
+    )
+    said = {
+        "none there": f"created: Syncthing folder steward-projects at {projects}, with this device alone; "
+        "share it with the other machine once the two are paired",
+        "one there": f"ok: {projects} is Syncthing folder projects",
+        "the home folder may sync it": f"todo: Syncthing folder home at {isolated_env} may sync {projects}, "
+        f"so steward makes no folder there, as both would sync its files; add the line /Projects to "
+        f"{isolated_env / '.stignore'} (steward changes no folder of yours), then run `steward init` again",
+        "its ID taken": f"todo: Syncthing folder steward-projects is at {isolated_env}, and Syncthing would "
+        f"replace it by a folder of that ID, so steward makes none; {steps}",
+        "not answering": f"todo: {steps}; steward made none: Syncthing's config.xml is not found, so steward "
+        "cannot ask Syncthing",
+    }[case]
+    if case != "one there":
+        shared.folders[:] = [home]
+    if case == "the home folder may sync it":
+        (isolated_env / ".stignore").write_text("/.cache\n")
+    elif case == "its ID taken":
+        shared.folders[:] = [{**home, "id": "steward-projects"}]
+    elif case == "not answering":
+        (isolated_env / ".config" / "syncthing" / "config.xml").unlink()
+    others = [dict(folder) for folder in shared.folders]
+    (projects / "synced").mkdir()  # a project another machine's init made, which arrived by sync
+    (projects / "synced" / "project.toml").write_text("")
+    root = projects / "app"
+    assert init.init(root, dict(os.environ)) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert said in out and f"registered: {projects / 'synced'}" in out
+    assert {projects / "synced", root} <= set(registered(os.environ))
+    written = (projects / ".stignore").read_bytes()
+    assert (
+        written.startswith(syncthing.BEGIN)
+        and b"\n/app/local\n" in written
+        and b"\n/synced/local\n" in written
+    )
+    changes = [(method, path) for method, path, _ in shared.requests if method != "GET"]
+    if case == "none there":
+        # Made once its .stignore holds steward's block, with this device alone; no other folder changed
+        assert changes == [("POST", "/rest/config/folders")]
+        folder = {"id": "steward-projects", "label": "Projects", "path": str(projects), "type": "sendreceive"}
+        assert shared.posted == [(folder | {"devices": [{"deviceID": ME}]}, written)]
+        assert shared.folders[:-1] == others
+    else:
+        assert changes == [] and shared.folders == others
+    # A second init changes nothing: the block is as steward writes it, and no folder is made or changed
+    assert init.init(root, dict(os.environ)) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert f"ok: steward's block of {projects / '.stignore'} is as steward writes it" in out
+    assert (projects / ".stignore").read_bytes() == written
+    assert [(method, path) for method, path, _ in shared.requests if method != "GET"] == changes
 
 
 @pytest.mark.parametrize(

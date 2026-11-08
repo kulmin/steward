@@ -1,5 +1,6 @@
 import os
 import re
+import shlex
 import subprocess
 import textwrap
 from pathlib import Path
@@ -10,6 +11,7 @@ from steward import cli
 
 SKILLS = Path(__file__).resolve().parent.parent / "skills"
 FILES = sorted(SKILLS.glob("*/**/*.md"))  # each SKILL.md and its references/
+RUNBOOK = SKILLS.parent / "docs" / "second-machine.md"  # the owner's, for moving to a second machine (#454)
 # One project's terms: a skill that names them differs across projects (DESIGN §1).
 PROJECT_TERMS = re.compile(r"freightclaims|touch[ -]it,?[ -]move[ -]it|zitadel|dokploy", re.IGNORECASE)
 ORCA = re.compile(r"\borca\b", re.IGNORECASE)  # orca-ide too
@@ -29,7 +31,7 @@ def test_a_skill_has_frontmatter_naming_it_and_stays_under_300_lines(skill):
 
 def test_every_steward_command_a_skill_names_exists(capsys):
     commands = set()
-    for path in FILES:
+    for path in [*FILES, RUNBOOK]:
         text = path.read_text()
         code = FENCE.findall(text) + re.findall(r"`([^`]+)`", FENCE.sub("", text))
         commands |= {tuple(words.split()) for span in code for words in COMMAND.findall(span)}
@@ -38,6 +40,15 @@ def test_every_steward_command_a_skill_names_exists(capsys):
         with pytest.raises(SystemExit) as exited:
             cli.main([*words, "--help"])
         assert exited.value.code == 0, f"steward {' '.join(words)} is not a command"
+
+
+def test_every_steward_command_line_of_the_runbook_parses_as_written():
+    # The owner follows it on a machine with no steward yet: each command it gives, flags too, is the CLI's
+    lines = [line.strip() for block in FENCE.findall(RUNBOOK.read_text()) for line in block.splitlines()]
+    commands = [shlex.split(re.sub(r"<[^>]*>", "x", line)) for line in lines if line.startswith("steward ")]
+    assert len(commands) >= 8
+    for argv in commands:
+        cli.build_parser().parse_args(argv[1:])
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda path: str(path.relative_to(SKILLS)))

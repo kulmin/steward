@@ -1664,6 +1664,45 @@ class Unclimbed(OSError):
     filesystem's ESTALE, which names what the call was given (a bare name, a descriptor), passes for it."""
 
 
+KINDS = {stat.S_IFDIR: "a directory", stat.S_IFREG: "a file", stat.S_IFLNK: "a link"}
+
+
+def probe(kind: Callable[[int], bool], path: Path, *, follow: bool = True) -> bool:
+    """Whether `path`, past a link only when it may `follow` one, is there and of `kind` (`stat.S_ISDIR`,
+    `stat.S_ISREG`). One steward cannot look at refuses (`unlooked`), never read as absent."""
+    try:
+        return kind(os.stat(path, follow_symlinks=follow).st_mode)
+    except OSError as error:
+        unlooked(error)
+        return False
+
+
+def unlooked(error: OSError) -> None:
+    """Refuses a look that failed (`error`), naming its path and cause, unless nothing is there: every probe
+    of steward's (`probe`, handoff's `_listed` and walk of `_carried`, the scan of ~/Projects) decides from a
+    definite answer (DESIGN §6.6)."""
+    if not isinstance(error, FileNotFoundError):
+        raise Refused(
+            f"steward cannot look at {error.filename} ({error.strerror}), so it cannot tell what is there; "
+            "make it readable by you"
+        )
+
+
+def other(path: Path, kind: int) -> Refused | None:
+    """The refusal of what is at `path` where steward writes a `kind` (`KINDS`) and a look (lstat) shows
+    something else, which steward writes nothing over: moving it away loses nothing. None when the look shows
+    nothing there or that kind; one steward cannot make refuses (`unlooked`)."""
+    try:
+        found = stat.S_IFMT(os.lstat(path).st_mode)
+    except OSError as error:
+        unlooked(error)
+        return None
+    if found == kind:
+        return None
+    there = KINDS.get(found, "a FIFO, a socket or a device")
+    return Refused(f"{path} is {there}, not {KINDS[kind]}, so steward writes nothing over it; move it away")
+
+
 def walk(
     top: str | Path, onerror: Callable[[OSError], object] | None = None
 ) -> Iterator[tuple[str, list[str], list[str]]]:

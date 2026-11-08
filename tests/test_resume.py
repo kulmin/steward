@@ -21,7 +21,7 @@ from test_lease import OTHER, SINCE, commit, host
 
 from steward import blobs, cache, cli, dispatch, events, handoff, init, lanecmd, lanes, lease, project
 from steward import resume as resume_module
-from steward.syncthing import TREE, ignores
+from steward.syncthing import BEGIN, END, TREE, ignores
 
 TAKER = "taker"  # the second machine's host id
 AGAIN = "; `steward resume` again is safe"
@@ -1432,8 +1432,8 @@ def test_a_resume_refuses_a_root_its_scan_of_projects_does_not_reach(lab, taker,
     said = resume(capsys, code=1).err
     assert said == (
         f"steward resume: steward's scan of {lab.projects} does not reach {hidden}, as it enters no project, "
-        "checkout, .git, node_modules or src/ on its way, so no block of .stignore would exclude what resume "
-        f"makes there; move the project where the scan reaches it{AGAIN}\n"
+        "checkout, .git, node_modules or src/ on its way, so no block of .stignore would exclude what "
+        f"steward makes there; move the project where the scan reaches it{AGAIN}\n"
     )
     assert not (lab.projects / ".stignore").exists() and not (hidden / "local" / "installed").exists()
 
@@ -1459,7 +1459,7 @@ def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line
 ):
     path = lab.projects / ".stignore"
     owners = b"// the owner's\r\n#include more.stignore\n!/project/keep\n\xff/odd"  # no line break at its end
-    begin, end = (marker + b"\n" for marker in (resume_module.BEGIN, resume_module.END))
+    begin, end = (marker + b"\n" for marker in (BEGIN, END))
     if state == "owners":  # no markers: the block comes first, before any `!` line of the owner's
         path.write_bytes(owners)
         resume(capsys)

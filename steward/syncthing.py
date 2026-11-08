@@ -1,6 +1,7 @@
-"""Syncthing: what steward's own rules sync of a project (`excluded`, DESIGN §6.3), whether a folder syncs a
-path, read from the `.stfolder` markers and the `.stignore` files, and its REST API (`rest`), the one way
-steward asks Syncthing anything (DESIGN §6.6)."""
+"""Syncthing: what steward's own rules sync of a project (`excluded`, DESIGN §6.3), the `~/Projects/.stignore`
+steward writes from them (`planned`) and the folder it shares (`share`), whether a folder syncs a path, read
+from the `.stfolder` markers and the `.stignore` files, and its REST API (`rest`), the one way steward asks
+Syncthing anything (DESIGN §6.6)."""
 
 from __future__ import annotations
 
@@ -9,14 +10,16 @@ import ipaddress
 import json
 import os
 import ssl
+import stat
 import sys
 import urllib.parse
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Collection, Mapping
 from pathlib import Path, PurePosixPath
 
-from steward import events
-from steward.dispatch import Marked, Refusal, Written
+from steward import config, dispatch, events
+from steward.config import ConfigError
+from steward.dispatch import Marked, Refusal, Refused, Written
 
 WILDCARDS = frozenset("*?[]{}\\")
 TIMEOUT = 5.0  # seconds a REST call may take, so a Syncthing that hangs never hangs steward
@@ -44,6 +47,13 @@ GO_LOWER = {0x130: "i"}  # where Go's `unicode.ToLower` lowers a character other
 CONFLICT = (
     ".sync-conflict-"  # in each conflict copy's name: `<name>.sync-conflict-<date>-<time>-<device><ext>`
 )
+STOPS = frozenset({".git", "node_modules", "src"})  # what the scan of ~/Projects never enters
+# The lines around steward's block in ~/Projects/.stignore (DESIGN §6.3); each line outside is the owner's
+BEGIN = b"// steward: its block begins; steward writes it anew from each project.toml under ~/Projects"
+END = b"// steward: its block ends; every line outside the block is the owner's, kept as it is"
+FOLDER = "steward-projects"  # the ID of the ~/Projects folder steward creates (`share`)
+SHAPE = (KeyError, TypeError, AttributeError, ValueError)  # what an answer in another shape raises
+UNREAD = "Syncthing answers in a shape steward does not read"
 
 
 def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
@@ -90,8 +100,8 @@ def own(name: str) -> bool:
 
 
 def ignores(blocks: Mapping[PurePosixPath, Collection[str]], others: Collection[PurePosixPath]) -> str:
-    """Steward's block of `~/Projects/.stignore`, as §6.3 generates it from `excluded`'s rules, which resume
-    writes between its marker lines (`resume._ignored`): the whole-tree exclusions first,
+    """Steward's block of `~/Projects/.stignore`, as §6.3 generates it from `excluded`'s rules, which init and
+    resume write between its marker lines (`stignore`): the whole-tree exclusions first,
     every `.git` among them, then each project's block (`blocks`: its path under ~/Projects and the names of
     its repos), its root's `.git` and the name it is made in, its listed clones under `src/`, each beside the
     name it is made in, and its `local`, then each other checkout under ~/Projects whole (`others`). It has no
@@ -129,10 +139,150 @@ def _literal(path: PurePosixPath) -> str:
     """`path` as an anchored `.stignore` pattern that matches it alone: `/` before each of its names, each
     character Syncthing reads as a pattern's (`WILDCARDS`) escaped by a backslash, as it reads one on every
     platform but Windows; the folder's own top, with no name, as nothing, so a project there has `/local`,
-    never `/./local`, which matches nothing. A name with a line break the caller refuses first
-    (`resume._scan`)."""
+    never `/./local`, which matches nothing. A name with a line break the scan refuses first (`scan`)."""
     anchored = "".join(f"/{name}" for name in path.parts)
     return "".join(f"\\{char}" if char in WILDCARDS else char for char in anchored)
+
+
+def scan(projects: Path) -> tuple[list[Path], list[Path]]:
+    """The project roots under `projects` (each directory that holds a project.toml) and the other git
+    checkouts there (each that holds a `.git` and no project.toml), by one walk, bounded: it enters neither,
+    since a project's root holds its own (§5) and a checkout is excluded whole, nor a `.git`, a `node_modules`
+    or a `src/` anywhere (`STOPS`), nor Syncthing's own (`own`), whose `.stversions` keeps old
+    copies of projects. A directory steward cannot list refuses (`dispatch.unlooked`), and so does
+    a project or a checkout with a line break in a name of its path under `projects`, an ancestor's too, as
+    no `.stignore` line can hold one."""
+    roots, others = [], []
+    for top, directories, files in dispatch.walk(projects, onerror=dispatch.unlooked):
+        at = Path(top)
+        if "project.toml" in files and dispatch.probe(stat.S_ISREG, at / "project.toml"):
+            roots.append(at)
+        elif ".git" in (*directories, *files) and at != projects:
+            others.append(at)
+        else:
+            directories[:] = sorted(n for n in directories if n not in STOPS and not own(n))
+            continue
+        directories[:] = []
+        # Each name of its path under ~/Projects is in its .stignore line, an ancestor's too
+        names = at.relative_to(projects).parts
+        if broken := next((n for n, name in enumerate(names, 1) if any(c in name for c in "\r\n")), None):
+            named = projects.joinpath(*names[:broken])
+            raise Refused(
+                f"{named} holds a line break in its name, which no .stignore line can hold; rename it"
+            )
+    return roots, others
+
+
+def stignore(
+    path: Path, blocks: Mapping[PurePosixPath, Collection[str]], others: list[PurePosixPath]
+) -> tuple[bytes, bytes]:
+    """What `~/Projects/.stignore` holds (`path`), and what it is with steward's block (`ignores` of `blocks`
+    and `others`) between its marker lines (`BEGIN`, `END`) anew, every other line the owner's, kept byte for
+    byte (DESIGN §6.3): a file without the markers keeps all it holds, after the block,
+    so the block's exclusions come before any `!` line of the owner's. Markers out of their one pair refuse,
+    naming the fix; so does anything there but a file. Before it is returned, the whole file it will be is
+    read as Syncthing's first match reads it (`decides`) against one probe of each exclusion §6.3
+    requires: each whole-tree name wherever it is, each name with a whole-tree suffix as a class, which only
+    a line that excludes every such name proves (`suffix`), each project's block (`blocked`) and each
+    other checkout, each with all below it. A probe the file does not provably ignore refuses, naming the
+    line that decides it, an owner's above the block, as the block ignores each probe; or, where none
+    does, the checkout whose name no line can hold, as Syncthing reads each line without the spaces at its
+    ends."""
+    if (other := dispatch.other(path, stat.S_IFREG)) is not None:
+        raise other
+    try:
+        kept = events.contents(path)
+    except OSError as error:  # none there holds no line; any other look that fails refuses
+        dispatch.unlooked(error)
+        kept = b""
+    lines = kept.splitlines(keepends=True)
+    begins, ends = (
+        [n for n, line in enumerate(lines) if line.rstrip(b"\r\n") == marker] for marker in (BEGIN, END)
+    )
+    block = ignores(blocks, others).encode(errors="surrogateescape")
+    ours = b"".join((BEGIN, b"\n", block, END, b"\n"))
+    if not begins and not ends:
+        text = ours + kept
+    elif len(begins) == len(ends) == 1 and begins[0] < ends[0]:
+        text = b"".join(lines[: begins[0]]) + ours + b"".join(lines[ends[0] + 1 :])
+    else:
+        raise Refused(
+            f"{path} holds {len(begins)} begin and {len(ends)} end lines of steward's block, where it keeps "
+            "one of each, in that order; remove the stray marker lines, or the block whole with its markers, "
+            "and steward writes it anew"
+        )
+    read = [line.decode(errors="surrogateescape") for line in text.split(b"\n")]
+    probes = [
+        *((str(path.parent / each), each.parts, False, False) for each in [*blocked(blocks), *others]),
+        *((f"each {name} under {path.parent}", (name,), True, False) for name in (".git", *TREE)),
+        *((f"each *{end} file under {path.parent}", (end,), True, True) for end in SUFFIXES),
+    ]
+    for what, names, anywhere, suffix in probes:
+        if (decided := decides(read, names, anywhere, suffix)) is not None and decided[1]:
+            continue
+        if decided is None or decided[0] >= (begins[0] if begins else 0):  # the block's own line is no match
+            raise Refused(
+                f"no line of {path} can exclude {what}, as Syncthing reads each line without the spaces at "
+                "its ends; rename it so no space ends its name"
+            )
+        before = (
+            f"{path} line {decided[0] + 1}, above steward's block, may let {what} back into the sync, as "
+            "Syncthing's first matching line decides; move that line below the block"
+        )
+        raise Refusal(*Marked((before,)).marked("The line", Written(read[decided[0]].strip())))
+    return kept, text
+
+
+def projects(environ: Mapping[str, str]) -> Path:
+    """`~/Projects`, the Syncthing folder that holds every project (DESIGN §6.1)."""
+    return Path(environ.get("HOME") or Path.home()) / "Projects"
+
+
+def planned(projects: Path, root: Path) -> tuple[list[Path], bytes, bytes]:
+    """The project roots under `projects` (`scan`), and what `projects/.stignore` holds and is to hold, with
+    steward's block from them (`stignore`), which init, doctor and resume read: steward's own project's block
+    always, even before it is there, then each project's as its project.toml lists its repos. Refused where
+    `root` is not among them, as no block would exclude what steward makes there; where a project.toml does
+    not load, naming its file and key, as its own commands would refuse it; and where a project's `src`,
+    `local` or listed `src/<repo>` is a link (`unlinked`), steward's own project too."""
+    if not events.within(root, projects):
+        raise Refused(
+            f"{root} is not under {projects}, the Syncthing folder steward sets up (DESIGN §6.1), so it "
+            "syncs to no other machine; move the project there"
+        )
+    roots, others = scan(projects)
+    if not any(events.same(found, root) for found in roots):
+        raise Refused(
+            f"steward's scan of {projects} does not reach {root}, as it enters no project, checkout, .git, "
+            "node_modules or src/ on its way, so no block of .stignore would exclude what steward makes "
+            "there; move the project where the scan reaches it"
+        )
+    blocks: dict[PurePosixPath, set[str]] = {PurePosixPath("steward"): {"steward"}}
+    for found in roots:
+        try:
+            names = {repo.name for repo in config.load(found).repos}
+        except ConfigError as error:
+            raise Refusal(
+                f"steward cannot read the repos of {found / 'project.toml'}: ", *dispatch.parts(error)
+            ) from None
+        blocks.setdefault(PurePosixPath(*found.relative_to(projects).parts), set()).update(names)
+    for at, names in blocks.items():  # each path the block excludes is the one steward writes to
+        unlinked(projects / at, names)
+    others = [PurePosixPath(*other.relative_to(projects).parts) for other in others]
+    return roots, *stignore(projects / ".stignore", blocks, others)
+
+
+def unlinked(project: Path, repos: Collection[str]) -> None:
+    """Refused where the project's `src`, its `local` or a `src/<repo>` of `repos` is a link, by lstat:
+    steward's block of `.stignore` excludes each by its path (DESIGN §6.3), and Syncthing follows no link, so
+    what the link leads to syncs by its own path, where it is in the folder, which no line excludes."""
+    for path in (project / "src", project / "local", *(project / "src" / name for name in sorted(repos))):
+        if dispatch.probe(stat.S_ISLNK, path, follow=False):
+            raise Refused(
+                f"{path} is a link, and steward's block of .stignore excludes it by that path alone, so what "
+                "it leads to would sync by its own; replace the link with a directory, what it leads to "
+                "moved there"
+            )
 
 
 def folded(name: str, fold: bool = False) -> str:
@@ -189,13 +339,14 @@ def rest(
     path: str,
     *,
     post: bool = False,
+    body: object = None,
     timeout: float = TIMEOUT,
     **query: str,
 ) -> object:
-    """What Syncthing's REST API answers to `path` with `query`, as JSON (None for an empty answer). The API
-    key is read from config.xml for this call alone and sent only to a loopback address, never printed,
-    logged or put in argv; a GUI that listens on any other address refuses, naming it. Unreachable for
-    whatever stops the call, within `timeout`."""
+    """What Syncthing's REST API answers to `path` with `query`, and `body` sent as JSON, as JSON (None for an
+    empty answer). The API key is read from config.xml for this call alone and sent only to a loopback
+    address, never printed, logged or put in argv; a GUI that listens on any other address refuses, naming
+    it. Unreachable for whatever stops the call, within `timeout`."""
     file = _config_file(environ)
     if file is None:
         raise Unreachable("Syncthing's config.xml is not found, so steward cannot ask Syncthing")
@@ -226,7 +377,9 @@ def rest(
     called = f"{'POST' if post else 'GET'} {path}"
     try:
         target = f"{path}?{urllib.parse.urlencode(query)}" if query else path
-        connection.request("POST" if post else "GET", target, headers={"X-API-Key": key})
+        headers = {"X-API-Key": key} | ({} if body is None else {"Content-Type": "application/json"})
+        data = None if body is None else json.dumps(body)
+        connection.request("POST" if post else "GET", target, body=data, headers=headers)
         answer = connection.getresponse()
         body = answer.read()
     except (OSError, http.client.HTTPException) as error:
@@ -245,6 +398,54 @@ def rest(
         raise Unreachable(f"Syncthing answered {called} with no JSON") from None
     except RecursionError:  # Python's reader recurses per level, the C one too on Python 3.11
         raise Unreachable(f"Syncthing answered {called} with JSON nested deeper than steward reads") from None
+
+
+def share(projects: Path, environ: Mapping[str, str]) -> tuple[str, ...]:
+    """`projects` (~/Projects) as a Syncthing folder of its own (DESIGN §6.3), which init asks for once it has
+    written steward's block of its `.stignore`, so nothing steward excludes is ever shared: a folder there
+    already, matched by identity, is left as it is; else one is made through the REST API, labelled
+    Projects, sending and receiving, with this device alone, for the owner to share with each machine they
+    pair. Never another folder: none is made while a folder holds `FOLDER` already, as Syncthing replaces the
+    folder a POST names by its ID, nor while a folder around `projects` may sync it (`_ignored`), as both
+    would then sync its files. What it did, as a line's parts; where it made nothing, the steps the owner
+    takes instead, as where Syncthing cannot be asked."""
+    steps = (
+        f"in Syncthing's GUI, add the folder {projects}, labelled Projects, of type Send & Receive (its "
+        "Advanced tab), and share it with the other machine once the two are paired"
+    )
+    try:
+        listed = rest(environ, "/rest/config/folders")
+        folders = [(Path(each["path"]).expanduser(), each) for each in listed if each.get("path")]
+        if held := next((each for top, each in folders if events.same(top, projects)), None):
+            return (f"ok: {projects} is Syncthing folder {held['id']}",)
+        at = Path(events.real(projects))
+        for top, each in folders:
+            if (up := next((up for up in at.parents if events.same(up, top)), None)) is None:
+                continue
+            if not _ignored(up, at.relative_to(up).parts):
+                line = _literal(PurePosixPath(*at.relative_to(up).parts))
+                return (
+                    f"todo: Syncthing folder {each['id']} at {top} may sync {projects}, so steward makes no "
+                    f"folder there, as both would sync its files; add the line {line} to "
+                    f"{top / '.stignore'} (steward changes no folder of yours), then run `steward init` "
+                    "again",
+                )
+        if taken := next((top for top, each in folders if each["id"] == FOLDER), None):
+            return (
+                f"todo: Syncthing folder {FOLDER} is at {taken}, and Syncthing would replace it by a folder "
+                f"of that ID, so steward makes none; {steps}",
+            )
+        me = rest(environ, "/rest/system/status")["myID"]
+        folder = {"id": FOLDER, "label": "Projects", "path": str(projects), "type": "sendreceive"}
+        rest(environ, "/rest/config/folders", post=True, body=folder | {"devices": [{"deviceID": me}]})
+    except SHAPE:
+        return (f"todo: {UNREAD}, so steward made no folder; {steps}",)
+    except Unreachable as error:
+        return (f"todo: {steps}; steward made none: ", *dispatch.parts(error))
+    return (
+        f"created: Syncthing folder {FOLDER} at {projects}, with this device alone; share it with the other "
+        "machine once the two are paired",
+    )
 
 
 def synced(path: Path) -> bool:

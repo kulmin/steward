@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from helpers import TIMEOUT
 
-from steward import __version__
+from steward import __version__, syncthing
 
 CHECKOUT = Path(__file__).resolve().parent.parent
 LAUNCHER = CHECKOUT / "bin" / "steward"
@@ -18,7 +18,7 @@ def install():
 
 
 @pytest.mark.parametrize("existing", [None, "/stale/checkout/bin/steward"], ids=["fresh", "stale-link"])
-def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, existing):
+def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, shared, existing):
     bin_dir = isolated_env / ".local" / "bin"
     if existing:
         bin_dir.mkdir(parents=True)
@@ -33,6 +33,8 @@ def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, existing)
             assert os.readlink(shared) == str(CHECKOUT / "skills" / name)
             assert os.readlink(isolated_env / ".claude" / "skills" / name) == str(shared)
         assert sorted(os.listdir(isolated_env / ".claude" / "skills")) == SKILLS
+        # Its init writes steward's block of ~/Projects/.stignore, which the shared folder reads
+        assert (isolated_env / "Projects" / ".stignore").read_bytes().startswith(syncthing.BEGIN)
     # The link runs the checkout from anywhere, which needs the launcher to resolve its own symlink.
     result = subprocess.run(
         [bin_dir / "steward", "--version"], capture_output=True, text=True, cwd=tmp_path, timeout=TIMEOUT

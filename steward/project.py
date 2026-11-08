@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import subprocess
 import tomllib
 from collections.abc import Mapping
@@ -117,6 +118,15 @@ def _string(text: str) -> str:
     return '"' + re.sub(r"[\x00-\x1f\x7f]", lambda match: f"\\u{ord(match.group()):04x}", escaped) + '"'
 
 
+def holds_project(directory: Path) -> bool:
+    """Whether `directory` holds a project.toml file, by `events.exists`, which raises on one steward cannot
+    look at, naming it, never read as none there (#421)."""
+    from steward.events import exists  # which imports this module
+
+    found = exists(directory / "project.toml")
+    return found is not None and stat.S_ISREG(found.st_mode)
+
+
 def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resolution:
     """The first source that is present decides; a present source that names no project is an error."""
     from steward.events import same  # which imports this module
@@ -124,11 +134,11 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
     for source, value in (("--project", flag), ("STEWARD_PROJECT", environ.get("STEWARD_PROJECT"))):
         if value:
             root = stored(cwd / os.path.expanduser(value))
-            if not (root / "project.toml").is_file():
+            if not holds_project(root):
                 raise ProjectError(f"{source} names {root}, which has no project.toml")
             return Resolution(root, source)
     for directory in (cwd, *cwd.parents):
-        if (directory / "project.toml").is_file():
+        if holds_project(directory):
             return Resolution(stored(directory), "cwd")
     slug = remote_slug(cwd)
     if slug is None:

@@ -13,14 +13,15 @@ from __future__ import annotations
 import contextlib
 import json
 import shutil
+import stat
 import subprocess
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from steward import environment, events, lanes, log, process
-from steward.dispatch import Marked, Parted, Written
+from steward import environment, events, lanes, log, process, project
+from steward.dispatch import Marked, Parted, Written, parts
 
 REACH_TIMEOUT = 5.0
 CALL_TIMEOUT = 120.0
@@ -122,22 +123,32 @@ def coordinator(environ: Mapping[str, str], pull: bool = False) -> tuple[Path | 
     there carries no lane variable and the coordinator's ORCA_*: nothing tells it from the coordinator's.
     Only a `pull`, the coordinator's read of its own Run (its mailbox, its id, its workers), which changes
     nothing in Orca but that Run's read state, drops the multiplexer clause, so a tmux started in its
-    terminal still pulls and watches its lanes (#81)."""
+    terminal still pulls and watches its lanes (#81). What steward cannot look at on the way (the root's
+    project.toml or `.git`, the launch records) is no evidence, named with its cause (#421)."""
     path = environ.get("ORCA_WORKTREE_ID", "").partition("::")[2]
     if not path:
         return None, ("ORCA_WORKTREE_ID is not set",)
     root = Path(events.real(path))
-    if not ((root / "project.toml").is_file() and (root / ".git").is_dir()):
-        return None, ("ORCA_WORKTREE_ID names ", Written(str(root)), ", which is no project root")
-    served = {name: value for name, value in environ.items() if not (pull and name in MULTIPLEXERS)}
-    terminal, why = in_terminal(served, root)
-    if not terminal:
-        return None, why
     try:
-        cwd = Path.cwd()
-    except FileNotFoundError:
-        return None, ("the cwd no longer exists",)
-    role, _, reason = environment.role(environ, cwd, root, lanes.records(root))
+        git = events.exists(root / ".git")
+        if not (project.holds_project(root) and git and stat.S_ISDIR(git.st_mode)):
+            return None, ("ORCA_WORKTREE_ID names ", Written(str(root)), ", which is no project root")
+        served = {name: value for name, value in environ.items() if not (pull and name in MULTIPLEXERS)}
+        terminal, why = in_terminal(served, root)
+        if not terminal:
+            return None, why
+        try:
+            cwd = Path.cwd()
+        except FileNotFoundError:
+            return None, ("the cwd no longer exists",)
+        role, _, reason = environment.role(environ, cwd, root, lanes.records(root))
+    except OSError as error:
+        return None, (
+            "steward cannot tell whether ",
+            Written(str(root)),
+            " is a project root this terminal coordinates: ",
+            *parts(error),
+        )
     if role != "coordinator":
         return None, (f"the role here is {role} (", *reason, ")")
     return root, why

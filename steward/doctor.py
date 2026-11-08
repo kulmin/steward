@@ -12,6 +12,7 @@ import platform
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import zoneinfo
 from pathlib import Path
@@ -105,14 +106,15 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("project", "OK", f"{root} (from {resolution.source})")
         for key in config.unknown_keys:
             check("project", "WARN", "project.toml: unknown key ", Written(key))
-    except (ProjectError, ConfigError) as error:
+    except (ProjectError, ConfigError, OSError) as error:  # a project.toml steward cannot look at too
         check("project", "FAIL", *dispatch.parts(error))
     # No check passes on what steward could not look at (#421): each look of doctor's below that fails is its
-    # check's line by the path and cause, never a traceback. One that reads a failure as nothing there either
-    # follows a look past the same directories that refuses (the role's stat of every live lane's worktree,
-    # `events.same` in `_memory`, the root's project.toml and git's read of its `.git`), or loses nothing by
-    # it: the scan's memo, read anew; a tool not on the path or a `.stignore` unread, which fail or warn; a
-    # settings file Claude Code skips too; a real path that only names a file
+    # check's line by the path and cause, never a traceback. Each look at whether a file is there is
+    # `events.exists`, never pathlib's predicates, which Python 3.11 lets raise and 3.14 reads as nothing
+    # there; the coordinator's looks at its lanes' worktrees follow the role's stat of each, so only a change
+    # between the two can raise there. One that reads a failure as nothing there loses nothing by it: the
+    # scan's memo, read anew; a tool not on the path or a `.stignore` unread, which fail or warn; a settings
+    # file Claude Code skips too; a real path that only names a file
     try:
         launches = lanes.records(root) if root else {}
     except OSError as error:
@@ -187,7 +189,11 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
     check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))
     if config and git and role != "lane":  # whether Orca can host the coordinator, which `init` fixes
-        check("root.repo", *_root_repo(config.root))
+        try:
+            check("root.repo", *_root_repo(config.root))
+        except OSError as error:  # its `.git`, or a `.stfolder` above it, steward cannot look at
+            unknown_repo = f"steward cannot tell whether {config.root} is a local git repository: "
+            check("root.repo", "WARN", unknown_repo, *dispatch.parts(error))
     if config and role != "lane":  # the root's memory, which only the coordinator writes (DESIGN §6.4)
         try:
             for status, detail in _memory(config.root, environ):
@@ -336,7 +342,7 @@ def _root_repo(root: Path) -> tuple[str, ...]:
     remote's remedy is words, never a command: git writes a config through a link, a `.git` file or a
     `commondir`, which a lane may have made (§6.5), and a name may hold what no printed command can."""
     init = f"run `steward init {_quoted(root)}`"
-    if not (root / ".git").exists():  # none at all, or the working tree of a directory above
+    if not events.exists(root / ".git"):  # none at all, or the working tree of a directory above
         return "WARN", f"not a git repository of its own, so Orca cannot host the coordinator here; {init}"
     if not made_by_steward(root):  # a code checkout's, none for Orca to check out, or one git cannot read
         return "WARN", f"no `steward init` commit git can read; move {root / '.git'} away, then {init}"
@@ -369,13 +375,14 @@ def _memory(root: Path, environ: dict[str, str]) -> list[tuple[str, str]]:
     init, path = f"run `steward init {_quoted(root)}`", f"Claude's memory path {link}"
     overrides = [("WARN", warning) for warning in memory_overrides(root, environ)]
     unmerged = re.compile(UNMERGED.format(host=events.HOST_ID.pattern, day=r"\d{4}-\d{2}-\d{2}"))
-    if events.same(link, shared) and shared.is_dir():
+    leads, made, named = events.same(link, shared), events.exists(shared), events.exists(link, follow=False)
+    if leads and made and stat.S_ISDIR(made.st_mode):
         found = "OK", f"{link} leads to {shared}"
-    elif events.same(link, shared):  # a link to a memory/ that is gone compares equal by its parent
+    elif leads:  # a link to a memory/ that is gone compares equal by its parent
         found = "WARN", f"{path} leads to {shared}, which is no directory; {init}, which makes it"
-    elif not os.path.lexists(link):
+    elif not named:
         found = "WARN", f"{path} is missing; {init}, which links it to {shared}"
-    elif link.is_dir() and not link.is_symlink():
+    elif stat.S_ISDIR(named.st_mode):  # a directory, not a link to one
         found = "WARN", f"{path} is a directory of its own; {init}, which moves its notes into {shared}"
     else:
         found = "WARN", f"{path} does not lead to {shared}; move its notes there and remove it, then {init}"
@@ -645,7 +652,7 @@ def _missing_worktrees(launches: dict[str, dict]) -> list[str]:
         and launch.get("launched", True)
         and not launch.get("retired")
         and not launch.get("removing")
-        and not Path(launch["worktree"]).exists()
+        and not events.exists(launch["worktree"])
     ]
 
 
@@ -660,7 +667,8 @@ def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, s
     with its cause, never read as gone (#421)."""
     found = []
     for lane, launch in launches.items():
-        gone = launch.get("retired") or (launch.get("removing") and not os.path.lexists(launch["worktree"]))
+        removed = launch.get("removing") and not events.exists(launch["worktree"], follow=False)
+        gone = launch.get("retired") or removed
         live = not gone and launch.get("launched", True) and launch.get("backend") == "plain"
         if live and not launch.get("tmp_own"):
             own = os.path.realpath(plain.own_tmp(root, lane))

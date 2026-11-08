@@ -522,18 +522,25 @@ def test_a_watcher_lock_doctor_cannot_read_gives_steward_s_cause_first(project, 
         ("agent's temporary directory", "lane.tmp", "WARN"),
         ("local's Syncthing marker", "local", "WARN"),
         ("registry", "host-id", "WARN"),
+        ("registry's directory", "host-id", "WARN"),
+        ("root's git directory", "root.repo", "WARN"),
+        ("root's Syncthing marker", "root.repo", "WARN"),
+        ("project", "project", "FAIL"),
+        ("Orca terminal's root", "inbox", "FAIL"),
     ],
 )
 def test_what_doctor_cannot_look_at_is_its_checks_line_never_a_traceback(
-    project, tmp_path, unread, named, status
+    project, fake_bin, tmp_path, unread, named, status
 ):
     # The shared readers refuse what they cannot look at (#421): doctor names it, by its path and cause, on
     # the line of the check that reads it, never passing on it, and goes on; with a secret scan's memo it
     # cannot read, each file is scanned anew, so a lane's log that holds a secret is still found. And so do
     # doctor's own looks: ef44dbb read a memory/ it could not list as no notes init moved aside, a local/ it
     # could not search as in no Syncthing folder, and a registry it could not read as no root to keep the old
-    # host id for.
-    hidden, environ = tmp_path / "hidden", dict(os.environ)
+    # host id for. Python 3.11's pathlib raises where 3.14's reads nothing there: d9ff59c's root.repo raised
+    # on a link at `.git` or at a `.stfolder` steward cannot follow, and both name the path and cause now, as
+    # do a `--project` and the root `ORCA_WORKTREE_ID` names, before an Orca call.
+    hidden, environ, flag = tmp_path / "hidden", dict(os.environ), str(project)
     hidden.mkdir()
     looked = closed = hidden / "tree"
     if unread in ("launch record", "lane's own record"):  # the lane's own, as its write gate reads it
@@ -566,6 +573,26 @@ def test_what_doctor_cannot_look_at_is_its_checks_line_never_a_traceback(
     elif unread == "registry":  # while the old host id beside it is there
         looked = closed = registry_path(environ)
         looked.with_name("host-id").write_text("oldhost-0123abcd\n")
+    elif unread == "registry's directory":  # which the old host id is in
+        looked = registry_path(environ).with_name("host-id")
+        looked.write_text("oldhost-0123abcd\n")
+        closed = looked.parent
+    elif unread == "root's git directory":  # through a link at `.git`
+        (project / ".git").rename(looked)
+        (project / ".git").symlink_to(looked)
+        looked, closed = project / ".git", hidden
+    elif unread == "root's Syncthing marker":
+        looked, closed = project / ".stfolder", hidden
+        looked.symlink_to(hidden / "tree")
+    elif unread == "project":
+        flag, looked, closed = str(looked), looked / "project.toml", hidden
+    elif unread == "Orca terminal's root":  # which the inbox pulls through, for its kept Run
+        write_script(fake_bin / "orca-ide", ORCA_FAKES["answers"])
+        record = {"backend": "orca", "kind": "author", "run": FIXTURE_RUN, "retired": True}
+        lanes.write_record(project, "lane_1", record)
+        inbox.keep(project, FIXTURE_RUN, True)
+        environ |= {**IN_ORCA, "ORCA_WORKTREE_ID": f"repo::{looked}"}
+        looked, closed = looked / ".git", hidden
     else:
         closed = events.local_dir(project) / doctor.SCANNED
         closed.write_text("[]")
@@ -575,7 +602,7 @@ def test_what_doctor_cannot_look_at_is_its_checks_line_never_a_traceback(
     mode = stat.S_IMODE(closed.stat().st_mode)
     closed.chmod(0)
     try:
-        report = doctor.diagnose(str(project), environ, project)
+        report = doctor.diagnose(flag, environ, project)
     finally:
         closed.chmod(mode)
     (check,) = [check for check in report["checks"] if check["name"] == named and check["status"] != "OK"]

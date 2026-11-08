@@ -357,19 +357,20 @@ def within(path: Path | str, top: Path | str) -> bool:
     return any(_identity(up) == key for up in (at, *at.parents))
 
 
-def exists(path: Path | str) -> bool:
-    """Whether `path` leads to a file, as `os.path.exists` tells it, but false only where a stat reaches no
-    file (UNREACHED), or the path holds a NUL, as no file's does: any other error raises, naming the path and
-    its cause, never read as nothing there (#421)."""
+def exists(path: Path | str, *, follow: bool = True) -> os.stat_result | None:
+    """The stat of the file `path` leads to (with `follow` false, of the name itself, as `os.lstat`), where
+    `os.path.exists` (`os.path.lexists`) tells there is one, but None only where a stat reaches no file
+    (UNREACHED), or the path holds a NUL, as no file's does: any other error raises, naming the path and its
+    cause, never read as nothing there (#421). Every look of doctor's at whether a file is there takes this
+    one, never pathlib's predicates, which Python 3.11 lets raise and 3.14 reads as nothing there."""
     try:
-        os.stat(path)
+        return os.stat(path, follow_symlinks=follow)
     except ValueError:
-        return False
+        return None
     except OSError as error:
         if error.errno not in UNREACHED:
             raise
-        return False
-    return True
+        return None
 
 
 def _identity(path: Path | str) -> tuple[tuple[int, int], tuple[str, ...]]:

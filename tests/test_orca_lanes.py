@@ -892,21 +892,28 @@ def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypat
     assert not (isolated_env / ".local").exists() and not (isolated_env / ".cache").exists()
 
 
-@pytest.mark.parametrize("case", ["new", "old default", "owner's"])
+@pytest.mark.parametrize("case", ["new", "old default", "owner's", "refused", "root"])
 def test_orca_names_a_clone_by_its_project_and_repo_once_and_keeps_the_owners_name(lab, monkeypatch, case):
     # Orca names a repo by its folder alone, which every project's `app` shares (#443). Steward names a clone
     # it adds, and one it added before, still under that name, `<project>/<repo>`, once; the owner's own name
-    # stays.
-    if case != "new":
-        monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(lab.source)]))
+    # stays, and so does the root's. A refused rename still registers the clone and shows its worktrees, and
+    # the next check tries again.
+    path = lab.root if case == "root" else lab.source
+    if case in ("old default", "owner's"):
+        monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(path)]))
     if case == "owner's":
         (repo,) = raw("repo", "list")["repos"]
         raw("project", "setup-update", "--setup", repo["id"], "--display-name", "mine")
-    orca.ensure_repo(dict(os.environ), lab.root, lab.source)
+    if case == "refused":
+        monkeypatch.setenv("FAKE_ORCA_FAILS", "project setup-update")
+    for _ in range(2):
+        orca.ensure_repo(dict(os.environ), lab.root, path)
     (repo,) = raw("repo", "list")["repos"]
-    assert repo["displayName"] == ("mine" if case == "owner's" else f"{lab.root.name}/app")
-    orca.ensure_repo(dict(os.environ), lab.root, lab.source)
-    assert commands(lab).count("project setup-update") == 1  # the owner's, or steward's once
+    names = {"owner's": "mine", "refused": "app", "root": lab.root.name}
+    assert repo["displayName"] == names.get(case, f"{lab.root.name}/app")
+    if case == "refused":
+        assert repo["externalWorktreeVisibility"] == "show"
+    assert commands(lab).count("project setup-update") == {"refused": 2, "root": 0}.get(case, 1)
 
 
 @pytest.mark.parametrize("removal", ["refused start", "retire"])

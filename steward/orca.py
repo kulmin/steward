@@ -375,17 +375,21 @@ def ensure_repo(environ: Mapping[str, str], root: Path, path: Path, *, show: boo
             row = _get(call(environ, "repo", "add", "--path", held), "repo", dict, verb)
         if events.same(path, root):
             return "added" if added else "ok"
-        if _get(row, "displayName", str, verb) == Path(held).name:
-            # Orca's CLI names a repo only through its project setup, whose id is the repo's and which writes
-            # the name onto it (orca-ide 1.4.245).
-            setup, name = _get(row, "id", str, verb), f"{root.name}/{path.name}"
-            call(environ, "project", "setup-update", "--setup", setup, "--display-name", name)
         if row.get("externalWorktreeVisibility") == "show":
-            return "added" if added else "ok"
-        if not (added or show):
-            return "hidden"
-        call(environ, "repo", "set", "--repo", f"path:{held}", "--external-worktree-visibility", "show")
-    return "added" if added else "shown"
+            outcome = "added" if added else "ok"
+        elif not (added or show):
+            outcome = "hidden"
+        else:
+            call(environ, "repo", "set", "--repo", f"path:{held}", "--external-worktree-visibility", "show")
+            outcome = "added" if added else "shown"
+        if row.get("displayName") == Path(held).name:
+            # Orca's CLI names a repo only through its project setup, whose id is the repo's and which writes
+            # the name onto it (orca-ide 1.4.245). The name is a nicety: a refusal leaves Orca's, and the
+            # next check tries again.
+            with contextlib.suppress(OrcaError):
+                setup, name = _get(row, "id", str, verb), f"{root.name}/{path.name}"
+                call(environ, "project", "setup-update", "--setup", setup, "--display-name", name)
+    return outcome
 
 
 def _held(environ: Mapping[str, str], path: Path) -> tuple[dict | None, str]:

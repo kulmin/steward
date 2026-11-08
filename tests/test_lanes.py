@@ -6932,7 +6932,8 @@ def test_an_include_that_leads_where_a_lane_writes_refuses_by_name(tmp_path, pla
     with pytest.raises(dispatch.Refused) as refused:
         if planted.endswith("read by type"):  # as resume reads `submodule.*.active`
             dispatch.settings(tmp_path, source, r"^remote\.origin\.url$", kind="bool-or-str")
-        dispatch.origin_url(source, "kulmin/app")
+        else:
+            dispatch.origin_url(source, "kulmin/app")
     assert str(refused.value) == (
         f"git in {source} reads a setting steward uses from a file a lane may write, which never steers "
         "steward; unset it in that file, and point no include of yours where a lane writes. The file: "

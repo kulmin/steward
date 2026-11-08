@@ -1,5 +1,6 @@
 import contextlib
 import datetime
+import errno
 import io
 import json
 import os
@@ -16,7 +17,7 @@ from pathlib import Path
 import pytest
 from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, fed_after, on_host, steward
 
-from steward import cache, clock, dispatch, events, lanecmd, lanes
+from steward import cache, clock, dispatch, events, lanecmd, lanes, watch
 from steward.clock import Hlc
 
 
@@ -117,6 +118,55 @@ def test_a_local_file_that_is_not_a_regular_file_reads_as_none_and_the_command_f
         assert connection.execute("SELECT * FROM monitors").fetchall() == []
     finally:
         connection.close()
+
+
+def test_a_socket_at_a_launch_records_name_reads_as_none_as_macos_refuses_its_open(project, monkeypatch):
+    # macOS refuses the open of a socket with EOPNOTSUPP, where Linux does with ENXIO (above), faked here:
+    # either is a file steward looked at and found not its own, so it reads as none (#421).
+    path = lanes.record_path(project, "lane_1")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.mknod(path, stat.S_IFSOCK | 0o600)
+    opened = os.open
+
+    def darwin(name, flags, *args, **kwargs):
+        if name == path.name:
+            raise OSError(errno.EOPNOTSUPP, os.strerror(errno.EOPNOTSUPP), name)
+        return opened(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", darwin)
+    assert lanes.records(project) == {}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads past every mode")
+@pytest.mark.parametrize("unread", ["launch record", "watcher file"])
+def test_a_local_file_steward_cannot_read_refuses_the_command_naming_it(project, unread):
+    # On main a launch record or a watcher file steward cannot open read as none, so `now` left out the lane
+    # or the watcher it holds (#421): the command refuses, naming the file and the cause.
+    lanes.write_record(project, "lane_1", {"backend": "plain", "kind": "author"})
+    beat = {"host": "h", "pid": 1, "started_at": "2026-10-16T00:00:00Z", "last_beat": "2026-10-16T00:00:00Z"}
+    watcher = cache.monitors_dir(project) / "inbox.json"
+    watch._save(project, watcher, beat)
+    path = lanes.record_path(project, "lane_1") if unread == "launch record" else watcher
+    path.chmod(0)
+    try:
+        shown = steward("now", cwd=project, timeout=30)
+    finally:
+        path.chmod(0o600)
+    assert (shown.returncode, shown.stderr) == (1, f"steward now: [Errno 13] Permission denied: '{path}'\n")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists past every mode")
+def test_a_watcher_directory_steward_cannot_list_refuses_the_refresh_naming_it(project):
+    # On main its glob read it as holding no watcher file, so the monitors table held no watcher (#421).
+    monitors = cache.monitors_dir(project)
+    monitors.mkdir(parents=True, exist_ok=True)
+    monitors.chmod(0o300)
+    try:
+        with pytest.raises(PermissionError) as refused:
+            cache.refresh(project).close()
+    finally:
+        monitors.chmod(0o755)
+    assert refused.value.filename == str(monitors)
 
 
 @pytest.mark.parametrize("reader", ["a command's refresh", "the viewer's connection"])

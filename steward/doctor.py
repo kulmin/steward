@@ -94,18 +94,28 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         resolution = resolve(flag, environ, cwd)
         root = resolution.root
         project = {"root": str(root), "source": resolution.source}
-        launches = lanes.records(root)
         config = load(root)
         check("project", "OK", f"{root} (from {resolution.source})")
         for key in config.unknown_keys:
             check("project", "WARN", "project.toml: unknown key ", Written(key))
     except (ProjectError, ConfigError) as error:
         check("project", "FAIL", *dispatch.parts(error))
-
-    role, lane, why = environment.role(environ, cwd, root, launches)
+    # Each read below that steward cannot make is a check line by its path and cause, never a traceback, and
+    # never read as nothing there (#421)
+    try:
+        launches = lanes.records(root) if root else {}
+    except OSError as error:
+        check("lanes", "FAIL", *dispatch.parts(error))
+    try:
+        role, lane, why = environment.role(environ, cwd, root, launches)
+    except OSError as error:
+        role, lane, why = "unknown", None, dispatch.parts(error)
     # Where this process's Orca terminal must be: its lane's recorded worktree, else the project root.
     at = lanes.worktrees(launches).get(lane) if role == "lane" else config.root if config else None
-    in_terminal, terminal = orca.in_terminal(environ, at)
+    try:
+        in_terminal, terminal = orca.in_terminal(environ, at)
+    except OSError as error:  # the worktree ORCA_WORKTREE_ID names, which steward cannot look at
+        in_terminal, terminal = False, dispatch.parts(error)
     # Doctor checks what this caller's own commands use. A lane's use the backend it started on, which its
     # launch record holds (read without the cache, as the role is), whatever dispatch.backend says now, and
     # write nothing once it is retired or without a record, as the write gate refuses them then; only the
@@ -122,7 +132,11 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     else:
         chosen, reason = environment.backend(config.backend if config else "auto", (in_terminal, terminal))
     coordinator = config is not None and role == "coordinator"
-    runs = lanes.orca_runs(launches, kept(root)) if coordinator else {}
+    unkept = None
+    try:
+        runs = lanes.orca_runs(launches, kept(root)) if coordinator else {}
+    except OSError as error:
+        runs, unkept = {}, dispatch.parts(error)
     uses = chosen == "orca" and role != "unknown" and not refused
     needs_orca = uses or bool(runs)
     cli = orca.cli(environ)
@@ -147,8 +161,11 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if config and git and role != "lane":  # whether Orca can host the coordinator, which `init` fixes
         check("root.repo", *_root_repo(config.root))
     if config and role != "lane":  # the root's memory, which only the coordinator writes (DESIGN §6.4)
-        for status, detail in _memory(config.root, environ):
-            check("memory", status, detail)
+        try:
+            for status, detail in _memory(config.root, environ):
+                check("memory", status, detail)
+        except OSError as error:
+            check("memory", "WARN", *dispatch.parts(error))
     if config:
         check("local", *_local(config.root))
     if coordinator:  # an owner-side command, so it makes the host id where it is missing
@@ -194,7 +211,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         )
     inbox = None
     if coordinator:  # the coordinator's pull
-        check("inbox", *_inbox(runs, environ, reachable))
+        check("inbox", *(("FAIL", *unkept) if unkept else _inbox(runs, environ, reachable)))
         inbox = {"chosen": "orca" if runs else "plain", "reason": checks[-1]["detail"]}
         check("watchers", *_watchers(config.root))
 
@@ -435,7 +452,10 @@ def _scan(root: Path, environ: dict[str, str], launches: dict[str, dict]) -> lis
     except (events.EventError, OSError):  # no host id, so no event of this host's
         own = None
     local = events.local_dir(root)
-    entries = events.stored(local / SCANNED, [SCAN], top=local) or []
+    try:
+        entries = events.stored(local / SCANNED, [SCAN], top=local) or []
+    except OSError:  # a memo steward cannot read: it scans every file again, which hides no finding
+        entries = []
     memo = {entry["path"]: entry for entry in entries if entry.keys() >= SCAN.keys()}
     found, left, kept = [], {}, []
     # As `events.log_files` lists them, each unreadable directory a WARN

@@ -337,9 +337,18 @@ def _reset(connection: sqlite3.Connection) -> None:
 
 
 def _read_monitors(connection: sqlite3.Connection, root: Path) -> None:
-    """The `monitors` table: one row per watcher file of this host (DESIGN §2)."""
+    """The `monitors` table: one row per watcher file of this host (DESIGN §2). A directory or file steward
+    cannot read refuses, naming it, never read as no watcher (#421)."""
     connection.execute("DELETE FROM monitors")
-    for file in sorted(monitors_dir(root).glob("*.json")):
+    try:
+        names = os.listdir(monitors_dir(root))
+    except OSError as error:
+        if error.errno not in events.UNREACHED:
+            raise
+        names = []
+    for file in sorted(
+        monitors_dir(root) / name for name in names if name.endswith(".json") and name[0] != "."
+    ):
         monitor = events.stored(file, MONITOR, top=events.local_dir(root))
         if monitor is not None:  # else removed since the listing, or written by hand: no row
             connection.execute(

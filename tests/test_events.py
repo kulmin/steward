@@ -964,6 +964,38 @@ def test_a_symlink_loop_or_chain_leaves_the_coordinator_its_role(project, tmp_pa
         assert pinned.returncode == 0, pinned.stderr
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root stats past every mode")
+@pytest.mark.parametrize("refusal", ["mode", "macOS privacy"])
+def test_a_path_steward_cannot_stat_refuses_its_comparison_never_compares_by_its_text(
+    tmp_path, monkeypatch, refusal
+):
+    # On main a stat that failed for any cause passed to the parent, so a path in a directory steward cannot
+    # search compared by its text: equal to its own name, and never holding the cwd, as a lane's worktree
+    # there (#421). Only a stat that reaches no file passes (`events.UNREACHED`, as above); any other refuses,
+    # naming the path. macOS refuses a path its privacy controls guard with EPERM, faked here.
+    hidden = tmp_path / "hidden"
+    tree = hidden / "tree"
+    tree.mkdir(parents=True)
+    if refusal == "mode":
+        hidden.chmod(0)
+    else:
+        real_stat = os.stat
+
+        def guarded(path, *args, **kwargs):
+            if Path(path).is_relative_to(hidden):
+                raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), os.fspath(path))
+            return real_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "stat", guarded)
+    try:
+        for compare in (lambda: events.same(tree, tree), lambda: events.within(tmp_path, tree)):
+            with pytest.raises(PermissionError) as refused:
+                compare()
+            assert refused.value.filename == str(tree)
+    finally:
+        hidden.chmod(0o755)
+
+
 @pytest.mark.parametrize(
     "reader", ["role", "in_terminal", "coordinator", "STEWARD_PROJECT", ".. past a chain", "registry"]
 )

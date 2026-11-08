@@ -455,7 +455,7 @@ def write_gate(root: Path, lane: str) -> tuple[dict | None, tuple[str, ...] | No
     record of it that is not retired. `doctor` reports the same refusal, so the two never differ."""
     try:
         launch = record(root, lane)
-    except Refused as error:  # an id no file may have
+    except (Refused, OSError) as error:  # an id no file may have, or a record steward cannot read (#421)
         return None, parts(error)
     if launch is None or launch.get("retired"):
         state = "retired" if launch else "no lane"
@@ -464,11 +464,19 @@ def write_gate(root: Path, lane: str) -> tuple[dict | None, tuple[str, ...] | No
 
 
 def records(root: Path) -> dict[str, dict]:
-    """Lane id → launch record, for every lane this host has one of."""
-    directory, found = state_dir(root), {}
-    for path in sorted(directory.glob("*.launch.json")) if directory.is_dir() else ():
-        lane = path.name.removesuffix(".launch.json")
-        if NAME.fullmatch(lane) and (launch := record(root, lane)) is not None:
+    """Lane id → launch record, for every lane this host has one of: none when no directory of steward's is
+    at `local/lanes/` (`events.UNREACHED`). One steward cannot list, and a record it cannot read (`record`),
+    refuse, naming it, as either may hide a lane (#421)."""
+    found = {}
+    try:
+        names = os.listdir(state_dir(root))
+    except OSError as error:
+        if error.errno not in events.UNREACHED:
+            raise
+        return found
+    for name in sorted(names):
+        lane = name.removesuffix(".launch.json")
+        if lane != name and NAME.fullmatch(lane) and (launch := record(root, lane)) is not None:
             found[lane] = launch
     return found
 

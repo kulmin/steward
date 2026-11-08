@@ -58,6 +58,12 @@ REMEDY = (
     "remove the link, not what it names, and steward makes the store, file or lock anew; steward never"
     " follows a link, so data the owner moved elsewhere on purpose must be moved back into place by hand"
 )
+# What a look answers for a path that reaches no file or directory of steward's: none there, a name below a
+# file, or a link loop or chain past the kernel's 40, as no lookup reaches through one (#222). Each is a
+# definite answer, and one a lane can make (of its own worktree, in `local/`), so a reader takes it as nothing
+# there and no lane stops a coordinator's command with it; any other failure (EACCES, EIO) refuses, as a file
+# may be there that steward cannot look at (#421).
+UNREACHED = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
 
 
 class EventError(Exception):
@@ -340,18 +346,23 @@ def _identity(path: Path | str) -> tuple[tuple[int, int], tuple[str, ...]]:
     """The device and inode of the deepest of `path`'s real path (`real`) and its parents that steward can
     stat, and the names below it, as text: a path compared before it is made or after it is gone is the same
     as another only where the names that do not exist yet, or no longer do, are the same text below one
-    directory. So it never equals a path that exists, and an unreadable one compares no looser than its
-    text did. A path that resolves now is its file's own, as the kernel follows its links at this call, with
-    no names below: what its real path's stat gives, without the walk of every name `realpath` makes in
-    Python, which every `planted` check runs (#416)."""
-    with contextlib.suppress(OSError):
+    directory. So it never equals a path that exists. A path that resolves now is its file's own, as the
+    kernel follows its links at this call, with no names below: what its real path's stat gives, without the
+    walk of every name `realpath` makes in Python, which every `planted` check runs (#416). Only a stat that
+    reaches no file (UNREACHED) passes to the parent; any other refuses."""
+    try:
         stat = os.stat(path)
         return (stat.st_dev, stat.st_ino), ()
+    except OSError as error:
+        if error.errno not in UNREACHED:
+            raise
     at = Path(real(path))
     for up in (at, *at.parents):
         try:
             stat = os.stat(up)
-        except OSError:
+        except OSError as error:
+            if error.errno not in UNREACHED:
+                raise
             continue
         return (stat.st_dev, stat.st_ino), at.parts[len(up.parts) :]
     return (0, 0), at.parts
@@ -543,13 +554,22 @@ def contents(
 
 
 def stored(path: Path, shape: object, *, top: Path) -> object:
-    """What a file steward writes under `local/` holds, or None when it holds nothing steward can use: the
-    file cannot be read (`contents`, below `top`), holds no JSON (`parsed`), or holds a value not of `shape`
-    (`fits`). A hand or a lane may write there, so a value reaches SQLite, a log line or argv only once it
-    fits."""
+    """What a file steward writes under `local/` holds, or None when it holds nothing steward can use: no
+    file of steward's is there (UNREACHED; a link or another file in place of a directory on the way,
+    `planted`; anything but a regular file at its name; one past MAX_FILE), it holds no JSON (`parsed`), or a
+    value not of `shape` (`fits`). A hand or a lane may write there, so a value reaches SQLite, a log line or
+    argv only once it fits. A read that fails for any other cause (`contents`, below `top`: EACCES, EIO)
+    refuses, naming the path, as the file may hold what its caller looks for (#421)."""
     try:
         found = parsed(contents(path, top=top))
-    except OSError:
+    except OSError as error:
+        if error.errno not in (*UNREACHED, None, errno.EFBIG):  # `planted` names no errno
+            try:
+                ours = stat.S_ISREG(os.lstat(path).st_mode)
+            except OSError:  # the read's own error stands
+                ours = True
+            if ours:
+                raise
         return None
     return found if fits(found, shape) else None
 
@@ -723,11 +743,16 @@ def _last_hlc(root: Path, path: Path) -> tuple[Hlc, int] | None:
 
 
 def host_dirs(root: Path) -> list[Path]:
-    """Every host's log directory: directories alone, never a link a hand or a lane made there (`_days`)."""
+    """Every host's log directory: directories alone, never a link a hand or a lane made there (`_days`); none
+    when the log has no directory (UNREACHED). One steward cannot list refuses, naming it (#421)."""
     directory = log_dir(root)
-    if not directory.is_dir():
+    try:
+        entries = os.scandir(directory)
+    except OSError as error:
+        if error.errno not in UNREACHED:
+            raise
         return []
-    with os.scandir(directory) as entries:
+    with entries:
         return sorted(
             directory / entry.name
             for entry in entries

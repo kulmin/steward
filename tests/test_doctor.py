@@ -4,6 +4,7 @@ import os
 import re
 import resource
 import shutil
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -504,6 +505,60 @@ def test_a_watcher_lock_doctor_cannot_read_gives_steward_s_cause_first(project, 
     cause = f"steward cannot read the lock of `steward watch {first}`, so it cannot tell whether it runs"
     told = f"{cause}{own.format(local=project / 'local')}. The system said: [Errno {code}] {STEP}"
     assert (check["status"], check["detail"]) == ("WARN", told)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root looks past every mode")
+@pytest.mark.parametrize(
+    ("unread", "named", "status"),
+    [
+        ("launch record", "lanes", "FAIL"),
+        ("lane's own record", "role", "FAIL"),
+        ("kept Runs", "inbox", "FAIL"),
+        ("lane worktree", "role", "WARN"),
+        ("terminal worktree", "orca.in_terminal", "OK"),
+        ("memory", "memory", "WARN"),
+        ("scan memo", None, None),
+    ],
+)
+def test_what_doctor_cannot_look_at_is_its_checks_line_never_a_traceback(
+    project, tmp_path, unread, named, status
+):
+    # The shared readers refuse what they cannot look at (#421): doctor names it, by its path and cause, on
+    # the line of the check that reads it, and goes on; a secret scan's memo it cannot read is scanned anew.
+    hidden, environ = tmp_path / "hidden", dict(os.environ)
+    hidden.mkdir()
+    looked = closed = hidden / "tree"
+    if unread in ("launch record", "lane's own record"):  # the lane's own, as its write gate reads it
+        lanes.write_record(project, "lane_1", {"backend": "plain", "kind": "author"})
+        looked = closed = lanes.record_path(project, "lane_1")
+        environ |= {"STEWARD_LANE": "lane_1"} if unread == "lane's own record" else {}
+    elif unread == "kept Runs":
+        inbox.keep(project, "run_1", True)
+        looked = closed = events.local_dir(project) / "monitors" / inbox.KEPT
+    elif unread == "lane worktree":
+        lanes.write_record(project, "lane_1", {"backend": "plain", "kind": "author", "worktree": str(looked)})
+        closed = hidden
+    elif unread == "terminal worktree":
+        environ |= {**IN_ORCA, "ORCA_WORKTREE_ID": f"repo::{looked}"}
+        closed = hidden
+    elif unread == "memory":
+        looked = init.claude_memory(project, environ)
+        looked.unlink()
+        looked.symlink_to(hidden / "memory")
+        closed = hidden
+    else:
+        closed = events.local_dir(project) / doctor.SCANNED
+        closed.write_text("[]")
+    mode = stat.S_IMODE(closed.stat().st_mode)
+    closed.chmod(0)
+    try:
+        report = doctor.diagnose(str(project), environ, project)
+    finally:
+        closed.chmod(mode)
+    if named:
+        (check,) = [check for check in report["checks"] if check["name"] == named]
+        assert check["status"] == status
+        assert f"[Errno 13] Permission denied: '{looked}'" in check["detail"]
 
 
 def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_path, monkeypatch):

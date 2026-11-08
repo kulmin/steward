@@ -469,9 +469,6 @@ def test_a_watcher_started_under_nohup_runs_on_through_a_hangup(project, watchin
         pytest.param('{"last_event": "\\ud800"}', 0o600, id="surrogate"),
         pytest.param('{"cursor": [1]}', 0o600, id="cursor"),
         pytest.param('{"cursor": ["\\ud800", "", ""]}', 0o600, id="cursor-surrogate"),
-        pytest.param(
-            "{}", 0, id="unreadable", marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads it")
-        ),
     ],
 )
 def test_a_watcher_file_steward_cannot_use_is_no_earlier_state(project, watching, earlier, mode):
@@ -484,6 +481,21 @@ def test_a_watcher_file_steward_cannot_use_is_no_earlier_state(project, watching
     watcher.quiet(0.5)
     watcher.stop()
     assert watcher.process.stderr.read() == b""
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads it")
+def test_a_watcher_file_steward_cannot_read_refuses_the_watchers_start_naming_it(project, watching):
+    # On main it read as no earlier state, so the watcher printed again every event it had printed, each a
+    # wake of the coordinator's (#421): the start refuses, naming the file and the cause.
+    file = cache.monitors_dir(project) / "expectations.json"
+    file.parent.mkdir(parents=True)
+    file.write_text("{}")
+    file.chmod(0)
+    try:
+        lines, errors = watching("expectations", project).rest()
+    finally:
+        file.chmod(0o600)
+    assert (lines, errors) == ([], f"steward watch expectations: [Errno 13] Permission denied: '{file}'\n")
 
 
 @pytest.mark.parametrize("unusable", ["undecodable", "directory", "fifo", "nul", "too long"])

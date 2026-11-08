@@ -214,8 +214,8 @@ def kept(root: Path) -> set[str]:
     agent is stopped (`lanecmd`), until Orca answers a pull of it with no batch or the owner drops it
     (`--drop`); nothing else (an Orca error, a refusal, no answer) changes that. Each is pulled, whether a
     live lane records it or not, so a message a lane sent before its retire is logged, however late a pull
-    reads it (#140, #143)."""
-    # None when there is none yet, or one cut off before its rename, unreachable or written by hand
+    reads it (#140, #143). A file steward cannot read refuses, naming it, as it may keep a Run (#421)."""
+    # None when there is none yet, or one cut off before its rename or written by hand
     return set(events.stored(cache.monitors_dir(root) / KEPT, [str], top=events.local_dir(root)) or ())
 
 

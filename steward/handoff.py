@@ -108,7 +108,6 @@ def run(args: argparse.Namespace) -> int:
 
 def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str]) -> None:
     project = config.load(root)
-    _readable(root)  # first, as the lease's state and every check read what it covers
     zone = zoneinfo.ZoneInfo(project.timezone)
     here = events.host_id(root, environ, create=True)
     repo = lease.arbiter(project)
@@ -198,23 +197,6 @@ def _vouching(root: Path) -> tuple[tuple[str, str], ...]:
 
 def _say(line: str) -> None:
     print(log.inert(line), flush=True)
-
-
-def _readable(root: Path) -> None:
-    """What the helpers handoff relies on read as absent when steward cannot look at it (#421) can be listed
-    or opened: the log's host directories (`events.host_dirs`), and this host's launch records
-    (`lanes.records`), each one, and the Runs kept (`inbox.kept`), which `events.stored` reads through each
-    directory from `local/` on, each opened for reading; `local/monitors/` is listed by `_stop_watchers`,
-    before anything changes. Else refused, naming the path and its cause."""
-    records = lanes.state_dir(root)
-    _listed(events.log_dir(root))
-    _listed(events.local_dir(root))
-    launches = [records / name for name in _listed(records) if name.endswith(".launch.json")]
-    for path in [*launches, cache.monitors_dir(root) / inbox.KEPT]:
-        try:
-            os.close(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
-        except OSError as error:
-            _unlooked(error)
 
 
 def _is(kind: Callable[[int], bool], path: Path, *, follow: bool = True) -> bool:

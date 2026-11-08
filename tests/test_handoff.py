@@ -416,16 +416,20 @@ def test_a_handoff_refuses_a_checkout_with_no_repository_naming_it(lab, syncthin
         "local",
         "lanes",
         "record",
+        "record, park",
         "monitors",
         "kept",
+        "kept, park",
         "status",
         "unborn",
     ],
 )
 def test_a_handoff_refuses_what_steward_cannot_look_at_naming_it_and_its_cause(lab, syncthing, capsys, probe):
-    # Each probe of handoff's, and each store of the helpers it relies on (#421), behind a mode that keeps
-    # steward from listing or searching it: never read as absent, so no unpushed or dirty checkout, needed
-    # file, conflict copy, lane or kept Run hides there. Each `closed` path takes its mode, restored after
+    # Each probe of handoff's, and each store of the helpers it relies on, behind a mode that keeps steward
+    # from listing or searching it: never read as absent, so no unpushed or dirty checkout, needed file,
+    # conflict copy, lane or kept Run hides there, with `--park` too. The helpers refuse it at the source
+    # (#421), in the system's words, which name it. Each `closed` path takes its mode, restored after
+    probe, _, park = probe.partition(", ")
     hidden, local, note = lab.tmp / "hidden", lab.root / "local", lab.root / "memory" / "topics" / "note.md"
     hidden.mkdir()
     if probe in ("walk", "file"):  # a needed file, in a directory steward cannot list, or only not search
@@ -491,7 +495,7 @@ def test_a_handoff_refuses_what_steward_cannot_look_at_naming_it_and_its_cause(l
         for path, mode in closed:
             modes.append((path, stat.S_IMODE(path.stat().st_mode)))
             path.chmod(mode)
-        said = refused(capsys, "--to", "peer")
+        said = refused(capsys, "--to", "peer", *(["--park"] if park else []))
     finally:
         for path, mode in reversed(modes):
             path.chmod(mode)
@@ -514,6 +518,10 @@ def test_a_handoff_refuses_what_steward_cannot_look_at_naming_it_and_its_cause(l
             "safe\n"
         )
         assert "remove" not in said
+    elif probe in ("link", "log", "local", "lanes", "record", "monitors", "kept"):
+        # The launch records are read first by the role every write command checks (`cli`), before handoff
+        safe = "" if probe in ("local", "lanes", "record") else "; `steward handoff` again is safe"
+        assert said == f"steward handoff: [Errno 13] Permission denied: '{looked}'{safe}\n"
     else:
         assert said == (
             f"steward handoff: steward cannot look at {looked} (Permission denied), so it cannot tell what "

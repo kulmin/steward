@@ -308,8 +308,8 @@ def _park(root: Path, live: list[str], environ: dict[str, str]) -> None:
     for lane in live:  # recorded before it is told, so a run cut off between the two tells it (below)
         lanes.update_record(root, lane, parking=True)
     # Each to park and not past: not retired, or retired by its park, cut off before its `lane.parked`; and
-    # of them each but a gate, whose done it waits for, told once: unless it settled, when the log holds no
-    # park message of root's to it yet
+    # of them each but a gate, whose done it waits for, told while it has not settled and the log holds no
+    # park message of root's to it yet, so once
     parks, told = [], []
     for lane, launch in lanes.records(root).items():
         state = lanes.read(root, lane)

@@ -46,6 +46,27 @@ Each rule is stated once, with its reason and the owner's words, in the skill th
 - **Simplicity at the source** and **test worth:** `steward-lane`.
 - **Pace GitHub writes, no AI attribution, no local paths on GitHub, never overstate:** `steward-lane` › Rules.
 - **Never rebuild state from a compaction summary:** `steward-coordinator` › Start.
+- **Never block on the owner:** below.
+
+## Never block on the owner
+
+No coordinator or lane ever puts an interactive question to the owner, which blocks every lane until the
+owner looks: steward denies Claude Code's AskUserQuestion and turns off Codex's question tools in every lane
+and in a coordinator session at the root. "That must never happen."
+
+- **Decide end to end.** Root decides everything it can and records the judgement with `steward note`. A
+  lane decides within its brief and asks root (`steward lane ask`), never the owner. "you decide everything
+  end to end"
+- **Owner-only needs become a request.** What only the owner can give (a secret steward does not hold, a
+  production write, spending money) root records, never asks:
+  `steward owner request --need <what> --why <what it unblocks> --step <the owner's exact step>`, such as
+  "put the archive bucket's credentials in the vault as entry X with `steward secret set`". A lane that
+  needs one escalates it to root (`steward lane escalate`), with the step.
+- **Keep working.** Go on with everything that does not depend on the answer, on the safe interim path when
+  there is one.
+- **Remind until resolved.** Repeat every open request (`steward now`, doctor's `owner.requests` line) in
+  each reply to the owner, and relay each `OWNER` line `steward watch expectations` prints every hour. Once
+  the owner gave it or withdrew it, run `steward owner resolve <id> --reason <how>`.
 
 ## Talking to the owner
 

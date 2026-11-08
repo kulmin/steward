@@ -168,6 +168,8 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
     assert argv[:3] == ["-p", "--permission-mode", "dontAsk"] and "bypassPermissions" not in argv
     assert argv[argv.index("--setting-sources") + 1] == ""  # a checkout's .claude/settings.json never loads
     assert argv[argv.index("--allowedTools") + 1] == "Bash,Read,Edit,Write,Glob,Grep"
+    # No interactive question to the owner (#448)
+    assert json.loads(argv[argv.index("--settings") + 1])["permissions"] == {"deny": ["AskUserQuestion"]}
     assert argv[argv.index("--session-id") + 1] == started["session"]
     assert str(uuid.UUID(started["session"], version=4)) == started["session"]  # a UUID, as Claude takes one
     mcp = argv[argv.index("--mcp-config") + 1]
@@ -3137,7 +3139,10 @@ def test_without_agent_the_lane_uses_dispatch_agent_not_the_coordinators(lab):
     lab.configure(agent="codex")
     lane = lab.started("--kind", "investigate", env={"CLAUDECODE": "1"})
     lab.wait_kind(lane, "lane.exited")
-    assert lab.call(1)["argv"][:3] == ["exec", "--json", "--ignore-user-config"]
+    argv = lab.call(1)["argv"]
+    assert argv[:3] == ["exec", "--json", "--ignore-user-config"]
+    # No interactive question to the owner: Codex's question tools are off (#448)
+    assert argv[argv.index("tools.experimental_request_user_input={enabled=false}") - 1] == "-c"
 
 
 def test_the_expectation_is_due_after_due_or_the_kinds_default(lab):

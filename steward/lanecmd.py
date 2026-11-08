@@ -498,6 +498,9 @@ def start(
                         os.close(descriptor)
             made = chosen == "plain" and tmp is not None
             lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=made)
+            # An Orca lane's agent reads its guard from its tree (`orcabackend.guard`); none in a file the
+            # repo tracks, which `lane.started` names.
+            unguarded = backend.guard(lane) if chosen != "plain" else None
             session = argv = None
             if chosen == "plain":  # Orca lanes keep Orca's own launch and MCP set until phase 1b (DESIGN §2)
                 if agent == "claude":  # a version 4 UUID, as uuid.uuid4 makes it; uuid imports platform
@@ -554,6 +557,7 @@ def start(
                 "brief": brief,
                 "rules": [{"name": name, "blob": blobs.ref(text.encode())} for name, text in rules],
                 "due_at": due_at,
+                **({"unguarded": unguarded} if unguarded else {}),
             }
             # `started`: the digest of the start a park vouches for (`digested`), which no lane can write here
             lanes.update_record(
@@ -590,6 +594,9 @@ def start(
         expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
         expectation |= {"what": "worker_done by due", "due_at": due_at}
         lanes.append(root, lane, "expect.added", expectation, environ, by="root")
+    if unguarded:
+        said = f"{repo.name} tracks {unguarded}, so this lane's agent runs without steward's guard"
+        print(log.inert(f"WARN: {said} against asking the owner"), file=sys.stderr)
     print(lane)
     return 0
 
@@ -767,6 +774,18 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         # All of HEAD's trees, which `ls-tree` reads too. A revision ends with `--`, so a top-level entry
         # named HEAD (`head` where names fold) never makes git refuse it as ambiguous.
         lane("read-tree", "HEAD", "--", index=head, remote=url)
+        tree = lane("ls-tree", "-r", "-z", "HEAD").split("\0")
+        # The guard an Orca start wrote in the tree (`orcabackend.guard`), steward's, never the lane's, while
+        # HEAD tracks nothing at its path or where its directory goes: out of what git lists, and counted only
+        # once it holds other bytes than the record's. Once HEAD tracks it (the lane rebased onto a main that
+        # does, which replaced the guard), the file is the repo's, counted as any.
+        guard = None
+        if launch.get("guard"):
+            name = dispatch.NO_ASK_FILES[launch["agent"]][0]
+            paths = (entry.partition("\t")[2] for entry in tree)
+            if not any(path == name or name.startswith(f"{path}/") for path in paths):
+                guard = (name, launch["guard"])
+        spec = ("--", ".", f":(top,exclude){guard[0]}") if guard else ()
         if not gone:
             # What the quiet `status` reads of HEAD's blobs (a symlink's, a CRLF file's, a `.gitattributes`
             # the tree lacks), when the clone lacks one, which this `rev-list` lists (`?oid`) from the trees
@@ -781,7 +800,7 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
                 tracked = ("status", "--porcelain", "-z", "--untracked-files=no", "--ignored=no")
                 lane(*tracked, "--ignore-submodules=all", index=fetching, remote=url)
             try:
-                listed = lane(*CHANGES, index=head, quiet=True)
+                listed = lane(*CHANGES, *spec, index=head, quiet=True)
             except dispatch.Warned as warned:
                 cause = (
                     f"git cannot see all of the worktree {worktree}, so it may hide work there; clear what "
@@ -796,11 +815,12 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         # extensions say of them (a cache-tree, by which git takes a directory's entries as HEAD's), against
         # HEAD's (`mode type oid TAB path`).
         staged = {entry for entry in lane("ls-files", "--stage", "-z").split("\0") if entry}
-        tree = lane("ls-tree", "-r", "-z", "HEAD").split("\0")
         held = {re.sub(r"\A(\d+) \w+ (\w+)\t", r"\1 \2 0\t", entry, count=1) for entry in tree if entry}
         found = [("uncommitted changes",)] if changed or staged != held else []
         if gone:
             return found
+        if guard and not found and _guard_changed(Path(worktree), *guard):
+            found.append(("uncommitted changes",))
         # The paths of entries named .git below the top, whether a .git directory is at it, and whether the
         # walk read all of the tree, which steward's own limits can cut short.
         dotted, top, unread = [], False, False
@@ -871,6 +891,17 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
     if hidden := sum(f"./{path}" not in kept for path in dotted):
         found.append((f"{hidden} entries named .git below the tree's top",))
     return found
+
+
+def _guard_changed(worktree: Path, name: str, text: str) -> bool:
+    """Whether the guard file `name` in a lane's tree holds other bytes than steward wrote there, or cannot be
+    read as a regular file below the tree (a link the lane put on the way counts); gone, it holds nothing."""
+    try:
+        return events.contents(worktree / name, whose="steward", top=worktree) != text.encode()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 def _work(

@@ -11,6 +11,7 @@ import abc
 import contextlib
 import errno
 import itertools
+import json
 import os
 import re
 import resource
@@ -48,6 +49,55 @@ NO_MAINTENANCE = "'maintenance.auto'='false'"
 # The names an agent's temporary root comes from, first to last: Claude Code's own, then Node's `os.tmpdir()`
 # (`agent_tmp`), which a plain lane's agent gets as its record pins them (`plain.spawn`, #427).
 TMP_NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")
+# No lane, nor a coordinator session at the root, may block on the owner with an interactive question
+# (#448, DESIGN §2): Claude Code's AskUserQuestion is denied, and Codex's question tools are off
+# (`request_user_input` and its async form, which `codex exec` offers too). A plain lane takes them as flags
+# (`plain.launch_args`); an agent Orca or the owner launches takes no flag of steward's, so it reads them
+# from its file, relative to its working directory: the lane's tree (`orcabackend.guard`) or the root
+# (`init`). Probed on Claude Code 2.1.316 and Codex 0.166.
+NO_ASK_CLAUDE = {"permissions": {"deny": ["AskUserQuestion"]}}
+NO_ASK_CODEX = "tools.experimental_request_user_input={enabled=false}"  # as Codex's `-c` takes it
+NO_ASK_FILES = {
+    "claude": (".claude/settings.local.json", json.dumps(NO_ASK_CLAUDE, indent=2) + "\n"),
+    "codex": (".codex/config.toml", "[tools]\nexperimental_request_user_input = { enabled = false }\n"),
+}
+
+
+def guarded(agent: str, held: str | None) -> str:
+    """The agent's guard file (`NO_ASK_FILES`) with its guard: `held`, what the file holds (None: no file), as
+    it is when it guards already, else with the guard beside what it holds: Claude's deny in its JSON, Codex's
+    setting as a table appended to its TOML, read back, as steward writes no TOML. ValueError when `held`
+    cannot take it: no JSON or TOML, another shape, or the tool turned on."""
+    if held is None:
+        return NO_ASK_FILES[agent][1]
+    if agent == "claude":
+        found = json.loads(held)
+        permissions = found.setdefault("permissions", {}) if isinstance(found, dict) else None
+        deny = permissions.setdefault("deny", []) if isinstance(permissions, dict) else None
+        if not isinstance(deny, list):
+            raise ValueError("its permissions.deny is no list")
+        if "AskUserQuestion" in deny:
+            return held
+        deny.append("AskUserQuestion")
+        return json.dumps(found, indent=2) + "\n"
+    if _codex_guarded(held):
+        return held
+    separator = "\n" if held and not held.endswith("\n") else ""
+    added = f"{held}{separator}[tools.experimental_request_user_input]\nenabled = false\n"
+    if not _codex_guarded(added):
+        raise ValueError("it sets Codex's question tools another way, which steward cannot add to")
+    return added
+
+
+def _codex_guarded(text: str) -> bool:
+    """Whether the Codex config `text` turns its question tools off; ValueError when it is no TOML."""
+    import tomllib  # here alone, as every command's start-up imports this module (#441)
+
+    tools = tomllib.loads(text).get("tools")
+    asks = tools.get("experimental_request_user_input") if isinstance(tools, dict) else None
+    return isinstance(asks, dict) and asks.get("enabled") is False
+
+
 # githooks(5)'s events, each of which `hook.<event>.enabled=false` turns off whole (git 2.54 and later).
 HOOKS = (
     "applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg "

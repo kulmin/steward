@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import time
+import tomllib
 from pathlib import Path
 from unittest.mock import ANY
 
@@ -983,6 +984,135 @@ def test_a_resume_that_never_launched_retires_though_its_branch_holds_commits_no
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0, retired.stderr
     assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
+
+
+@pytest.mark.parametrize(
+    ("agent", "name", "read", "guard"),
+    [
+        ("claude", ".claude/settings.local.json", json.loads, {"permissions": {"deny": ["AskUserQuestion"]}}),
+        (
+            "codex",
+            ".codex/config.toml",
+            tomllib.loads,
+            {"tools": {"experimental_request_user_input": {"enabled": False}}},
+        ),
+    ],
+)
+def test_an_orca_lanes_tree_guards_its_agent_from_asking_the_owner_and_a_retire_counts_it_only_changed(
+    lab, agent, name, read, guard
+):
+    # Orca launches the agent with flags of its own, so the agent reads the deny of its interactive question
+    # tool from its tree (#448). The file is steward's, not the lane's work: a retire removes the tree, and
+    # counts the file only once the lane changed it.
+    lab.set_behaviour("exec sleep 60")
+    kept, changed = (lab.started("--kind", "author", "--agent", agent) for _ in range(2))
+    for lane in (kept, changed):
+        tree = Path(lanes.owned(lab.root, lane)["worktree"])
+        assert read((tree / name).read_text()) == guard
+        unseen(tree)
+    altered = Path(lanes.owned(lab.root, changed)["worktree"]) / name
+    altered.write_text(altered.read_text() + "\n")
+    retired = steward("lane", "retire", kept, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    assert not Path(lanes.owned(lab.root, kept)["worktree"]).exists()
+    refused = steward("lane", "retire", changed, cwd=lab.root)
+    assert refused.returncode == 1 and "uncommitted changes" in refused.stderr
+    assert altered.exists()
+
+
+def unseen(tree):
+    """Git in the lane's tree sees nothing to stage, so a lane's `git add -A` never ships steward's guard."""
+    assert git("status", "--porcelain", cwd=tree) == ""
+    assert git("add", "--all", "--dry-run", cwd=tree) == ""
+
+
+def pushed(lab, name, text=None, link=None):
+    """Origin's main with `name` holding `text`, or a link to `link`, as a repo may own it."""
+    git("fetch", "--quiet", "origin", "main", cwd=lab.seed)
+    git("checkout", "--quiet", "--detach", "FETCH_HEAD", cwd=lab.seed)
+    path = lab.seed / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if link is None:
+        path.write_text(text)
+    else:
+        path.symlink_to(link)
+    git("add", name, cwd=lab.seed)
+    git("commit", "--quiet", "-m", f"own {name}", cwd=lab.seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+
+
+@pytest.mark.parametrize(
+    ("agent", "name", "held", "unguarded"),
+    [
+        ("codex", ".codex/config.toml", 'model = "o3"\n', True),
+        ("claude", ".claude/settings.local.json", '{"permissions": {"deny": ["AskUserQuestion"]}}\n', False),
+    ],
+)
+def test_an_orca_lane_of_a_repo_that_tracks_its_agents_guard_file_works_on_it_as_any_file_and_is_warned_of(
+    lab, agent, name, held, unguarded
+):
+    # A repo may track its own agent config where steward writes the guard: steward writes nothing into it,
+    # so the lane rebases, edits, commits and retires as with any file. Unless the repo's file denies the
+    # tool itself, the lane has no guard, which its start warns of and `lane.started` names (#448).
+    pushed(lab, name, held)
+    lab.set_behaviour("exec sleep 60")
+    started = lab.start("--kind", "author", "--agent", agent)
+    assert started.returncode == 0, started.stderr
+    lane = started.stdout.strip()
+    warned = f"WARN: app tracks {name}, so this lane's agent runs without steward's guard against asking the"
+    assert (warned in started.stderr) is unguarded
+    (logged,) = (event["data"] for event in lab.events(lane) if event["kind"] == "lane.started")
+    assert logged.get("unguarded") == (name if unguarded else None)
+    tree = Path(lanes.owned(lab.root, lane)["worktree"])
+    assert (tree / name).read_text() == held
+    # Main changes the file meanwhile: the lane rebases onto it, then edits and commits it
+    pushed(lab, name, held + "\n")
+    git("fetch", "--quiet", "origin", "main", cwd=tree)
+    git("rebase", "--quiet", "FETCH_HEAD", cwd=tree)
+    (tree / name).write_text(held + "\n\n")
+    assert git("status", "--porcelain", cwd=tree) == f"M {name}"
+    git("commit", "--quiet", "-am", "edit", cwd=tree)
+    git("push", "--quiet", "origin", "HEAD", cwd=tree)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    assert not tree.exists()
+
+
+@pytest.mark.parametrize(
+    ("agent", "name"),
+    [("claude", ".claude/settings.local.json"), ("codex", ".codex/config.toml"), ("codex", ".codex")],
+)
+def test_an_orca_lane_rebased_onto_a_main_that_starts_tracking_its_guard_file_retires_its_pushed_work(
+    lab, agent, name
+):
+    # Main starts tracking the file, or a file where its directory goes, meanwhile: the lane's rebase
+    # replaces steward's ignored guard with it (DESIGN, Known limits), and from then on the path is the
+    # repo's, so the retire takes the pushed work (#448).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--agent", agent)
+    tree = Path(lanes.owned(lab.root, lane)["worktree"])
+    pushed(lab, name, "# the repo's\n")
+    git("fetch", "--quiet", "origin", "main", cwd=tree)
+    git("rebase", "--quiet", "FETCH_HEAD", cwd=tree)
+    assert (tree / name).read_text() == "# the repo's\n"
+    git("commit", "--quiet", "--allow-empty", "-m", "work", cwd=tree)
+    git("push", "--quiet", "origin", "HEAD", cwd=tree)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    assert not tree.exists()
+
+
+def test_an_orca_start_whose_commit_holds_a_link_where_the_guard_goes_refuses_and_leaves_no_tree_or_branch(
+    lab,
+):
+    # Steward writes no guard through a link, so the start refuses, read from the commit before it makes
+    # anything: no tree, no registration and no branch is left (#448).
+    pushed(lab, ".codex", link="elsewhere")
+    refused = lab.start("--kind", "author", "--agent", "codex")
+    assert git("worktree", "list", "--porcelain", cwd=lab.source).count("worktree ") == 1
+    assert git("branch", "--list", "steward/*", cwd=lab.source) == ""
+    assert not any((lab.root / "local" / "worktrees").glob("lane_*"))
+    assert refused.returncode == 1 and "its commit holds .codex as no regular file" in refused.stderr
 
 
 def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes_it(lab):

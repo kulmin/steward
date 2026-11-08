@@ -117,7 +117,7 @@ def launch_args(
             "--setting-sources",
             "",  # no user, project or local settings: a checkout's .claude/ cannot widen the lane
             "--settings",
-            '{"disableClaudeAiConnectors":true}',
+            json.dumps({"disableClaudeAiConnectors": True, **dispatch.NO_ASK_CLAUDE}, separators=(",", ":")),
         ]
         argv += ["--model", model] if model else []
         argv += ["--effort", effort] if effort else []
@@ -137,6 +137,8 @@ def launch_args(
         *(part for directory in git_dirs for part in ("--add-dir", str(directory))),
         "-c",
         "sandbox_workspace_write.network_access=true",
+        "-c",
+        dispatch.NO_ASK_CODEX,
     ]
     return argv + list(config.codex_args)
 

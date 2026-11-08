@@ -4887,9 +4887,9 @@ def test_a_start_runs_no_git_in_another_repository_than_the_one_stewards_links_l
     dispatch.own_common(lab.source)  # as a first start makes it
     moved = f"{lab.source / '.git'} leads elsewhere than the links of {own} do: "
     remedy = (
-        "if its owner moved it, once `steward lane list` shows no lane of app that is not retired and no "
-        f"directory above {own}, from / down, is a link, delete {own} with all it holds, a link there "
-        "alone, never what it leads to; steward makes it again. It leads to: withheld"
+        "if its owner moved it, once `steward lane list` shows no lane of app that is neither retired nor "
+        f"parked and no directory above {own}, from / down, is a link, delete {own} with all it holds, a "
+        "link there alone, never what it leads to; steward makes it again. It leads to: withheld"
     )
     if place == "local/git/app/refs":
         shutil.copytree(os.path.realpath(lab.source / ".git"), other, symlinks=True)
@@ -6553,24 +6553,30 @@ def test_stewards_reads_take_the_owners_settings_from_a_file_their_config_includ
     )
 
 
-@pytest.mark.parametrize("chained", [False, True], ids=["in its config", "in a file it includes"])
-def test_a_start_refuses_an_include_the_repositorys_config_makes_by_a_condition_naming_it(tmp_path, chained):
+@pytest.mark.parametrize("held", ["in its config", "in a file it includes", "in its file by a condition"])
+def test_a_start_refuses_an_include_the_repositorys_config_makes_by_a_condition_naming_it(tmp_path, held):
     # Steward copies how git compares a tree once, for every tree of the repository (`own_common`): an
     # include of the repository's config by a condition, which may hold for some trees and not others, would
     # set what steward could not copy for them all, so the copy refuses, naming the file and the line, and
-    # makes nothing (#429). The owner's own global config may hold one: steward's git matches it per tree.
+    # makes nothing (#429); so does one whose file sets that by another include by a condition, which git
+    # follows from no tree where the first does not hold. The owner's own global config may hold one:
+    # steward's git matches it per tree.
     source = tmp_path / "src" / "app"
     git("init", "--quiet", str(source), cwd=tmp_path)
-    (tmp_path / "feature.inc").write_text("[core]\n\tfilemode = false\n")
-    file = tmp_path / "chain.inc" if chained else source / ".git" / "config"
-    if chained:
+    feature, inner = tmp_path / "feature.inc", tmp_path / "inner.inc"
+    nested = held == "in its file by a condition"
+    (inner if nested else feature).write_text("[core]\n\tfilemode = false\n")
+    if nested:  # a line git lists for no tree where the include of its file does not hold
+        feature.write_text(f'[includeIf "onbranch:feature"]\n\tpath = {inner}\n')
+    file = tmp_path / "chain.inc" if held == "in a file it includes" else source / ".git" / "config"
+    if held == "in a file it includes":
         git("config", "include.path", str(file), cwd=source)
     git(
         "config",
         "--file",
         str(file),
         "includeIf.onbranch:feature.path",
-        str(tmp_path / "feature.inc"),
+        str(feature),
         cwd=source,
     )
     with pytest.raises(dispatch.Refused) as refused:
@@ -6581,7 +6587,7 @@ def test_a_start_refuses_an_include_the_repositorys_config_makes_by_a_condition_
         "trees and not others, of a file that sets how; set that in the repository's config itself, or in a "
         "file a plain `include.path` names, or keep the `includeIf` in your global config, where steward's "
         f"git matches it for each tree as yours does; then run this again. The file: {file}. The line: "
-        f"includeif.onbranch:feature.path = {tmp_path / 'feature.inc'}"
+        f"includeif.onbranch:feature.path = {feature}"
     )
     assert not (tmp_path / "local" / "git" / "app").exists()
 

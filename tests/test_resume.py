@@ -674,6 +674,43 @@ def test_a_parked_gate_is_redispatched_as_a_gate_on_the_head_its_brief_names_alo
         stop(lab)
 
 
+def test_a_parked_lane_leaves_the_remedy_for_a_moved_repository_open_to_its_own_redispatch(lab):
+    # The owner moved app's git directory (`--separate-git-dir`) while a lane of app is parked: the
+    # redispatch refuses, as every start once steward's links lead elsewhere, with a remedy the parked lane,
+    # listed, does not block, as its park pushed its branch and removed its tree, and only the redispatch
+    # moves it on. Followed, the redispatch starts the lane at its parked head (#429).
+    lane, branch = "lane_01PARKED", "steward/parked"
+    tip = git("rev-parse", "main", cwd=lab.origin)
+    git("push", "--quiet", "origin", f"{tip}:refs/heads/{branch}", cwd=lab.seed)
+    environ = dict(os.environ)
+    started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
+    started |= {"agent": "claude", "spec": blobs.put(lab.root, b"Carry on.\n")}
+    lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
+    lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
+    lanes.append(lab.root, lane, "lane.parked", {"head": tip}, environ, by="root")
+    vouched(lab.root, started)
+    own = lab.root / "local" / "git" / "app"
+    dispatch.own_common(lab.source)  # as the lane's start made it
+    (lab.source / ".git").rename(lab.tmp / "app-git")
+    (lab.source / ".git").write_text(f"gitdir: {lab.tmp / 'app-git'}\n")
+    try:
+        said = steward("lane", "redispatch", lane, cwd=lab.root)
+        remedy = (
+            "once `steward lane list` shows no lane of app that is neither retired nor parked and no "
+            f"directory above {own}, from / down, is a link, delete {own}"
+        )
+        assert said.returncode == 1 and remedy in said.stderr, said.stderr
+        assert steward("lane", "list", cwd=lab.root).stdout.split()[:3] == [lane, "author", "parked"]
+        shutil.rmtree(own)
+        redone = steward("lane", "redispatch", lane, cwd=lab.root)
+        assert redone.returncode == 0, redone.stderr
+        call = lab.wait(lambda: lab.call(1), what="the redispatched lane's agent")
+        assert git("rev-parse", "HEAD", cwd=call["cwd"]) == tip
+        assert steward("lane", "retire", redone.stdout.strip(), cwd=lab.root).returncode == 0
+    finally:
+        stop(lab)
+
+
 def untaken(lab):
     """Nothing after the refusing step happened: origin's lease is still the lab's, and nothing is cloned."""
     return commit(lab.origin)[1][2] == f"host: {host(lab.root)}" and not (lab.taker / "src" / "app").exists()

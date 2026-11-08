@@ -642,10 +642,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   through an owner's link there a lane re-pointed (`source` on the launch record). Each path read from a link
   or a `.git` is marked as not steward's. Once none of steward's links leads where `.git` does, as when the
   owner moved the repository, every start and every git of steward's on its lanes refuses with the remedy in
-  words: once `steward lane list` shows no lane of the repo that is not retired, as a parked, stopped or
-  resumable lane still holds work there, and no directory above `local/git/<repo>`, from / down, is a link,
+  words: once `steward lane list` shows no lane of the repo that is neither retired nor parked, and no
+  directory above `local/git/<repo>`, from / down, is a link,
   delete `local/git/<repo>` with all it holds, a link there alone, never what it leads to, which the next
-  start makes again. That steward checks these paths and then runs git, in two steps, a live
+  start makes again. Every lane but a retired or a parked one counts, a stopped one too: each still has its
+  tree, which may hold work origin lacks, and a retire counts that work through `local/git/<repo>`; a park
+  pushed its lane's branch, recorded its head and removed its tree, so a parked lane has nothing there, and
+  only a redispatch, which this refusal stops too, moves it on. That steward checks these paths and then runs git, in two steps, a live
   lane may race (#214). Neither check (`planted`, `followed`) raises, on any input and any Python: each one's
   body is one boundary, so whatever it raises, from any helper (a NUL byte in a path, a chain of links Python
   3.11's `realpath` recurses through, a launch record's short path), is that check's one line of refusal,
@@ -938,8 +941,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   owner's git in `src/<repo>` resolves the repository's config, each file it includes followed and judged as
   every read of the owner's settings is (`dispatch.settings`, #429), so it sees a lane's tree as the lane's
   git does; an include there by a condition, which may hold for some trees and not others, of a file that
-  sets them, or another such include, refuses that copy, naming the file and the line, and a later change of the owner's applies once steward makes that
-  directory again, as `planted`'s remedy says) and the rest of
+  sets them, or another such include, refuses that copy, naming the file and the line, and a later change of
+  the owner's applies once steward makes that directory again, as `planted`'s remedy says; one a steward
+  before #429 made keeps what it copied then, from the repository's config file alone, no include followed,
+  so a compare setting the owner sets in an included file, as `core.filemode`, still differs there from
+  their git's, and a handoff may refuse a clean tree as changed: to have git's answer, delete
+  `local/git/<repo>` once `planted`'s remedy's condition holds, as it says, and the next start makes it
+  again) and the rest of
   that directory links to the repo's refs, objects, reflogs, shallow file and worktrees, so that git reads no
   other repo config, `config.worktree`, included file or `info/attributes` a lane may write, only the owner's
   global and system config (#132), so a query of origin goes where the owner's git sends it. The owner's

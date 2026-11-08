@@ -31,11 +31,13 @@ def project(isolated_env, shared, made, monkeypatch):
     """A freshly initialised project root whose path needs quoting, so each hint naming it shows it quoted,
     and the cwd, as the coordinator's; its Claude memory linked, as `steward init` links it, and synced as
     init sets it up: under ~/Projects, a Syncthing folder shared with another device (`shared`), whose
-    .stignore holds steward's block."""
+    .stignore holds steward's block. No tmux, as in the lane fixtures: at a root this deep, the host's tmux
+    would fail `tmux.server` (#449), whose row in test_lanes runs at a root of a chosen length."""
     root = initialised(isolated_env / "Projects" / "my project", made)
     init.link_memory(root, os.environ)
     blocked(root)
     monkeypatch.chdir(root)
+    monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
     return root
 
 

@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import types
 import uuid
 import zlib
@@ -44,6 +45,7 @@ from steward import (
     blobs,
     cache,
     cli,
+    config,
     dispatch,
     doctor,
     lanecmd,
@@ -62,34 +64,33 @@ APP = "https://github.com/kulmin/app.git"  # origin's URL, as `dispatch.origin_u
 CODEX = shutil.which("codex")  # the real one, found before the fixtures put the fake first on PATH
 
 
-@pytest.fixture
-def lab(project, tmp_path, fake_bin, monkeypatch, made):
-    yield from plain_lab(project, tmp_path, fake_bin, monkeypatch, made)
-
-
 # A root's bytes, so its plain lane's own temporary directory, `<root>/local/t/<8 characters>`, is 47, 58 (the
-# bound, `plain.TMP_MOST`) or 59 bytes
-BOUNDS = {"owner": 30, "at the bound": 41, "past the bound": 42}
+# bound, `plain.TMP_MOST`) or 59 bytes; and steward's tmux server's socket, `<root>/local/tmux/steward`, 103
+# (the bound, `plain.SOCKET_MOST`) or 104
+BOUNDS = {"owner": 30, "at the bound": 41, "past the bound": 42, "socket at the bound": 84, "socket past": 85}
 TMP_NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")  # what an agent's temporary roots come from
 
 
 @pytest.fixture
-def rooted_lab(request, project, tmp_path, fake_bin, monkeypatch, made):
-    """The plain lab at a root as deep as the test names (`indirect`), in the test's own short directory:
-    `owner`, 30 bytes, as the owner's is; `at the bound`, where a plain lane's agent's own temporary directory
-    inside it is as long as `plain.TMP_MOST` lets it be; `past the bound`, a byte longer."""
-    base, length = os.path.realpath(os.environ["TMUX_TMPDIR"]), BOUNDS[request.param]
-    root = Path(base, "p" * (length - 1 - len(base)))
-    assert len(os.fsencode(root)) == length
-    shutil.copytree(project, root, symlinks=True)
-    register(root, os.environ)
-    yield from plain_lab(root, tmp_path, fake_bin, monkeypatch, made)
+def lab(request, project, tmp_path, fake_bin, monkeypatch, made):
+    """The plain lab; at a root as deep as the test names (`indirect`, BOUNDS), in the test's own short
+    directory, where steward's tmux server's socket fits under any basetemp: `owner`, 30 bytes, as the
+    owner's is; `at the bound`, where a plain lane's agent's own temporary directory inside it is as long as
+    `plain.TMP_MOST` lets it be; `past the bound`, a byte longer; and so for the socket
+    (`plain.SOCKET_MOST`)."""
+    if bound := getattr(request, "param", None):
+        base, length = os.path.realpath(os.environ["TMUX_TMPDIR"]), BOUNDS[bound]
+        root = Path(base, "p" * (length - 1 - len(base)))
+        assert len(os.fsencode(root)) == length
+        shutil.copytree(project, root, symlinks=True)
+        register(root, os.environ)
+        project = root
+    yield from plain_lab(project, tmp_path, fake_bin, monkeypatch, made)
 
 
 def use_tmux(monkeypatch, lab, server_env=None):
     """Lanes go through tmux; the test's own server starts first, at steward's socket, with `server_env` in
-    its global environment. A tmux run as steward runs it reaches that server, never the owner's default
-    one."""
+    its global environment."""
     if not HAS_TMUX:
         pytest.skip("tmux is not on PATH")
     monkeypatch.delenv("STEWARD_TMUX")
@@ -98,14 +99,16 @@ def use_tmux(monkeypatch, lab, server_env=None):
     subprocess.run(
         ["tmux", "-S", lab.tmux_socket, "new-session", "-d", "-s", "keepalive"], env=env, check=True
     )
-    socket = subprocess.run(
-        ["tmux", "-L", lab.tmux_socket.name, "display", "-p", "#{socket_path}"],
-        capture_output=True,
-        text=True,
-    )
-    assert socket.stdout.strip() == str(lab.tmux_socket), socket.stderr
 
 
+def codex_profile(argv):
+    """What a Codex launch's permission profile grants of the filesystem, path by path, as Codex reads it;
+    none in a launch without one."""
+    values = [arg.split("=", 1)[1] for arg in argv if arg.startswith("permissions.steward.filesystem=")]
+    return tomllib.loads(f"table = {values[0]}")["table"] if values else {}
+
+
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
 @pytest.mark.parametrize("launch", ["background", "tmux"])
 def test_a_lane_round_trip(lab, monkeypatch, launch):
     # Inherited Orca and agent variables never reach the agent, whether steward or the tmux server has them.
@@ -648,6 +651,7 @@ def test_the_default_wait_is_per_agent(lab):
     assert waiting[claude].stdout.read().splitlines()[1:] == ["late"]
 
 
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab, monkeypatch, agent):
     if agent == "codex":
@@ -684,7 +688,9 @@ def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab
         # The shared repo's config and hooks are never writable to the lane, only what a commit writes, and
         # of steward's root the state and the cache's own directory, never one holding the launch records or
         # the watchers' check copies.
-        writable = {launch[index + 1] for index, arg in enumerate(launch) if arg == "--add-dir"}
+        writable = {
+            path for path, access in codex_profile(launch).items() if access == "write" and path[0] == "/"
+        }
         common = lab.source / ".git"
         gitdir = lanes.owned(lab.root, lane)["gitdir"]
         shared = [str(common / name) for name in ("objects", "refs", "logs", "lfs")]
@@ -1572,7 +1578,9 @@ def test_a_codex_lane_that_follows_its_preamble_ends_a_conflicted_operation_clea
     launch = lab.call(1)
     clean = re.search(r"`([^`]*rm -f[^`]*)`", launch["stdin"])
     assert clean, "the preamble gives no clean-up"
-    roots = [launch["argv"][index + 1] for index, arg in enumerate(launch["argv"]) if arg == "--add-dir"]
+    roots = [
+        path for path, access in codex_profile(launch["argv"]).items() if access == "write" and path[0] == "/"
+    ]
     tree = Path(worktree_of(lab, lane))
     (tree / "README").write_text("picked\n")
     git("commit", "--quiet", "-am", "picked", "--author", "Picked <picked@example.com>", cwd=tree)
@@ -1598,6 +1606,143 @@ def test_a_codex_lane_that_follows_its_preamble_ends_a_conflicted_operation_clea
     pseudo = ("CHERRY_PICK_HEAD", "REBASE_HEAD", "REVERT_HEAD", "AUTO_MERGE")
     assert [name for name in pseudo if (gitdir / name).exists()] == []
     assert git("log", "-1", "--format=%an", cwd=tree) == "lanebot"
+
+
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
+def test_a_codex_lane_reaches_no_tmux_server_that_runs_its_commands_outside_its_sandbox(lab, monkeypatch):
+    # A Codex lane's sandbox reaches the network, and so may connect to any Unix socket on a path it can
+    # reach: a tmux server's, steward's own included, whose path is known, would run its commands as the
+    # owner, outside the sandbox (#449). Every lane of the project reaches steward's one server, in its root,
+    # whatever TMUX_TMPDIR started or relaunched it, every launch denies that server's directory, and no
+    # lane's environment names a tmux pane; `lane show` names that server from a shell with another
+    # TMUX_TMPDIR too, and a lane in the background, started before any lane on tmux, as well. CI has no
+    # Codex, so the sandbox is a fake that refuses a connect below a path the launch's profile denies, if that
+    # path existed at the sandbox's start, and allows any other, as codex-cli 0.166.0's own does on Linux (the
+    # PR shows it). It tries steward's socket and, in each TMUX_TMPDIR a lane ran under, an earlier steward's.
+    if not HAS_TMUX:
+        pytest.skip("tmux is not on PATH")
+    lab.configure(backend="plain", agent="codex")
+    monkeypatch.delenv("STEWARD_TMUX")  # steward starts its own server, where the lab's end stops it
+    other = {"TMUX_TMPDIR": str(Path(os.environ["TMUX_TMPDIR"], "other"))}  # short: a socket path's 108 bytes
+    Path(other["TMUX_TMPDIR"]).mkdir()
+    earlier = {"worktree": str(lab.root / "local" / "worktrees" / "lane")}  # a record from before #449
+    sockets = [lab.tmux_socket, *(plain.socket(earlier, environ) for environ in (os.environ, other))]
+    escaped, sandbox = lab.tmp / "escaped", lab.tmp / "sandbox.py"
+    started, live = lab.tmp / "started", lab.tmp / "live"  # the background lane's sandbox; a server
+    sandbox.write_text(
+        f"""
+import json, os, subprocess, sys, time, tomllib
+argv = json.load(open(os.path.join({str(lab.calls)!r}, sys.argv[1] + ".json")))["argv"]
+values = [arg.split("=", 1)[1] for arg in argv if arg.startswith("permissions.steward.filesystem=")]
+table = tomllib.loads("table = " + values[0])["table"] if values else {{}}
+denies = [path for path, access in table.items() if access == "deny" and os.path.exists(path)]
+if sys.argv[1] == "1":  # in the background: it tries once steward's server runs
+    open({str(started)!r}, "w").close()
+    deadline = time.monotonic() + 60
+    while not os.path.exists({str(live)!r}) and time.monotonic() < deadline:
+        time.sleep(0.05)
+for socket in map(os.path.realpath, {list(map(str, sockets))!r}):
+    denied = any(socket.startswith(path + "/") for path in denies)
+    if os.path.exists(socket) and not denied:
+        tmux = ["tmux", "-S", socket, "run-shell", "echo " + socket + " >> {escaped}"]
+        subprocess.run(tmux, env={{"PATH": os.environ["PATH"]}})
+"""
+    )
+    # The background lane's run waits for a server; the first lane's first run asks and exits; the second
+    # lane's, started from the other TMUX_TMPDIR, stays on, so its server is live when the background lane
+    # tries it and when the reply relaunches the first lane from there too.
+    lab.set_behaviour(
+        f"""
+        [ "$1" = 2 ] && echo '{{"type":"thread.started","thread_id":"thread-42"}}'
+        {sys.executable} {sandbox} $1
+        if [ "$1" = 2 ]; then steward lane ask --question "ok?" --wait 0; exit 0; fi
+        steward lane heartbeat --phase running
+        [ "$1" = 3 ] && exec sleep 60
+        """
+    )
+    background = lab.started("--kind", "author", env={"STEWARD_TMUX": "steward-test-no-tmux"})
+    lab.wait(started.exists, what="the background lane's sandbox", lane=background)
+    first = lab.started("--kind", "author")
+    lab.wait_kind(first, "lane.exited")
+    try:
+        second = lab.started("--kind", "author", env=other)
+        lab.wait_kind(second, "lane.heartbeat")
+        on = ["tmux", "-S", lab.tmux_socket, "has-session", "-t", f"=steward-{second}"]
+        assert subprocess.run(on, capture_output=True).returncode == 0  # its server is the one on record
+        live.touch()
+        lab.wait_kind(background, "lane.heartbeat")
+        reply = steward("lane", "reply", first, "--body", "go", cwd=lab.root, env=other)
+        assert reply.returncode == 0, reply.stderr
+        lab.wait_kind(first, "lane.heartbeat")
+    finally:  # a server a lane started at an earlier steward's socket
+        for socket in sockets[1:]:
+            subprocess.run(["tmux", "-S", socket, "kill-server"], capture_output=True)
+
+    assert not escaped.exists(), escaped.read_text()  # the sockets it escaped through
+    assert not {"TMUX", "TMUX_PANE"} & {name for call in (1, 2, 3, 4) for name in lab.call(call)["env"]}
+    shown = steward("lane", "show", first, "--json", cwd=lab.root, env=other)
+    assert json.loads(shown.stdout)["lane"]["server"] == str(lab.tmux_socket)
+
+
+def codex_launch(root, git_dirs):
+    """A Codex author's launch arguments at the project `root`."""
+    return plain.launch_args(
+        "codex",
+        executable="codex",
+        config=config.load(root),
+        kind="author",
+        session=None,
+        mcp=root / "mcp.json",
+        model=None,
+        effort=None,
+        git_dirs=git_dirs,
+    )
+
+
+@pytest.mark.parametrize("project", ['proj🚀"\\\x7f'], indirect=True)
+def test_a_codex_lane_s_profile_names_every_path_toml_can_hold_and_refuses_one_it_cannot(project):
+    # Codex reads its permission profile as TOML, which takes no surrogate escape (`json.dumps` writes one for
+    # a character past U+FFFF) and no raw DEL; with one, Codex refused the profile and the lane never
+    # started, where the legacy `--add-dir` took the path (#449). A path that is not UTF-8 no TOML string
+    # names, so the start refuses it, naming the path.
+    profile = codex_profile(codex_launch(project, [project / "git"]))
+    paths = (project / "state", project / "git", plain.server(project).parent)
+    assert [profile[str(path)] for path in paths] == ["write", "write", "deny"]
+    undecodable = Path(os.fsdecode(b"/tmp/\xff/git"))
+    with pytest.raises(dispatch.Refused, match=f"cannot grant or deny {undecodable}: it is not UTF-8"):
+        codex_launch(project, [undecodable])
+
+
+@pytest.mark.parametrize("project", ["p[q", "p]q", "p*q", "p?q"], indirect=True)
+def test_a_codex_lane_never_starts_at_a_root_codex_reads_as_a_glob(project):
+    # Codex reads *, ?, [ and ] in a permission profile's path as a glob, with no escape: a write grant on one
+    # refuses the start, where the legacy `--add-dir` took the path, and a deny on one denies nothing at that
+    # path, such as steward's tmux server's directory under the root (#449). So the start refuses the root,
+    # naming the path.
+    with pytest.raises(dispatch.Refused, match=re.escape(f"cannot grant or deny {project / 'state'}: Codex")):
+        codex_launch(project, [])
+
+
+@pytest.mark.parametrize("lab", ["socket at the bound", "socket past"], indirect=True)
+def test_a_plain_lane_on_tmux_starts_only_at_a_root_short_enough_for_its_servers_socket(lab, monkeypatch):
+    # Steward's tmux server listens in the root (`plain.server`), at a socket whose path takes at most 103
+    # bytes, macOS's bound (`plain.SOCKET_MOST`). At a deeper root, `lane start` refuses before tmux runs,
+    # naming the bound and how long a root may be, and `doctor` says so, never tmux's own error (#449).
+    lab.configure(backend="plain")
+    lab.set_behaviour("exit 0")
+    use_tmux(monkeypatch, lab)
+    started = lab.start("--kind", "author")
+    report = doctor.diagnose(str(lab.root), dict(os.environ), lab.root)
+    named = [check["detail"] for check in report["checks"] if check["name"] == "tmux.server"]
+    if len(os.fsencode(lab.tmux_socket)) == plain.SOCKET_MOST:
+        assert (started.returncode, named) == (0, []), started.stderr
+    else:
+        said = (
+            f"steward's tmux server for this project cannot listen at {lab.tmux_socket}: a socket's path "
+            "takes at most 103 bytes, and that one is 104; move the project to a root of at most 84 bytes"
+        )
+        assert started.returncode == 1 and said in started.stderr
+        assert named == [f"{said}; until then, `lane start` refuses"]
 
 
 def tmux_gone(lab, monkeypatch, name="tmux-gone"):
@@ -1997,6 +2142,7 @@ def unanswered(path, seconds):
         path.unlink()
 
 
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
 @pytest.mark.parametrize("call", ["new-session", "kill-session"])
 def test_a_tmux_socket_that_never_answers_blocks_no_command(lab, monkeypatch, capsys, call):
     # A lane that can write /tmp, as a Codex lane's sandbox can, may plant a socket at tmux's path that
@@ -2010,7 +2156,8 @@ def test_a_tmux_socket_that_never_answers_blocks_no_command(lab, monkeypatch, ca
     if not HAS_TMUX:
         pytest.skip("tmux is not on PATH")
     # The owner's own server, at tmux's default socket in the test's tmux directory.
-    owner = lab.tmux_socket.with_name("default")
+    owner = Path(os.environ["TMUX_TMPDIR"], f"tmux-{os.getuid()}", "default")
+    owner.parent.mkdir(mode=0o700)
     if call == "new-session":
         monkeypatch.delenv("STEWARD_TMUX")
         lab.tmux_socket.parent.mkdir(mode=0o700)
@@ -2064,6 +2211,7 @@ def test_a_tmux_socket_that_never_answers_blocks_no_command(lab, monkeypatch, ca
 @pytest.mark.parametrize(
     "launch", ["start", "start, socket deleted", "start, socket taken", "relaunch", "send"]
 )
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
 def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, monkeypatch, capsys, launch):
     # A new-session cut off by its bound can still make the session once its server answers again (gate r1 on
     # PR #260: the server stopped, then resumed). Its outcome is unknown: a start keeps its worktree, which
@@ -2191,6 +2339,7 @@ def test_a_relaunch_a_stopped_watcher_cut_off_may_still_have_started_the_lane(la
     assert plain.unresolved(lanes.owned(lab.root, lane))
 
 
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
 def test_a_relaunch_cut_off_whose_supervisor_never_ran_counts_as_a_failed_launch(lab, monkeypatch):
     # A relaunch whose new-session timed out, and whose supervisor ended before it recorded anything or never
     # ran, counts toward the limit as any relaunch's does once a server older than the send answers without
@@ -2214,6 +2363,7 @@ def test_a_relaunch_cut_off_whose_supervisor_never_ran_counts_as_a_failed_launch
     assert exits == [{"code": None, "error": error, "delivered": [message["id"]]}]
 
 
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
 @pytest.mark.parametrize("found", ["pid found", "no pid"])
 def test_a_relaunch_cut_off_whose_supervisor_resumed_then_died_counts_no_failed_launch(
     lab, monkeypatch, found
@@ -2256,6 +2406,7 @@ def test_a_relaunch_cut_off_whose_supervisor_resumed_then_died_counts_no_failed_
     assert lanes.read(lab.root, lane).deliveries == {message["id"]: 2}
 
 
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
 def test_a_start_stopped_while_its_new_session_waits_leaves_the_launch_unknown(lab, monkeypatch):
     # A SIGTERM, as a coordinator's tool time limit sends, ends `lane start` with nothing recorded after it:
     # the record written before the new-session was sent says the launch is unknown, so the same start again
@@ -2278,6 +2429,7 @@ def test_a_start_stopped_while_its_new_session_waits_leaves_the_launch_unknown(l
     assert cli.main(start) == 1 and list(lanes.records(lab.root)) == [lane]
 
 
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
 def test_a_lane_resumed_once_its_agent_stopped_blocks_no_later_resume_of_the_same_work(lab, monkeypatch):
     # A resume with `--agent-stopped` of a lane whose launch is unknown leaves it resumed into the new lane,
     # not retired: the next round's resume, of that new lane, is not refused for it (gate r3 on PR #260).
@@ -2297,27 +2449,6 @@ def test_a_lane_resumed_once_its_agent_stopped_blocks_no_later_resume_of_the_sam
     lane = lab.started("--kind", "author", "--pr", "7", "--resume", paused, "--agent-stopped")
     assert plain.unresolved(lanes.owned(lab.root, paused))
     lab.started("--kind", "author", "--pr", "7", "--resume", lane)
-
-
-def test_projects_of_one_name_each_get_a_tmux_server_of_their_own():
-    # Two project roots of one long directory name, as `~/work/app` and `~/oss/app`: each gets a server of its
-    # own, at a socket path within the 107 bytes tmux takes (Codex on PR #260), so ending one project's server
-    # ends no other project's lane sessions (gate r2 on PR #260).
-    if not HAS_TMUX:
-        pytest.skip("tmux is not on PATH")
-    roots = [Path("/projects", parent, "a-project-" + "é" * 95) for parent in ("work", "oss")]
-    names = [plain.socket({"worktree": root / "local" / "worktrees" / "lane_x"}) for root in roots]
-    try:
-        for name in names:
-            started = subprocess.run(
-                ["tmux", "-L", name, "new-session", "-d", "-s", "lane", "sleep 60"],
-                capture_output=True,
-                text=True,
-            )
-            assert started.returncode == 0, started.stderr
-    finally:
-        for name in names:
-            subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
 
 
 def test_a_send_whose_new_session_tmux_refused_leaves_the_next_send_to_try_again(lab, monkeypatch, capsys):
@@ -3015,6 +3146,10 @@ def test_a_tmux_lane_an_earlier_steward_started_is_reached_on_its_server_after_t
     (lab.tmp / "spec.md").write_text("Do the thing.")
     with monkeypatch.context() as earlier:  # the earlier steward's root, as given, and its events, no server
         earlier.setattr("steward.project.stored", lambda path: Path(os.path.realpath(path)))
+        record = lanes.update_record  # and named no server on record: its lane's is reached by -L
+        earlier.setattr(
+            lanes, "update_record", lambda *args, server=None, **changes: record(*args, **changes)
+        )
         assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     started = lanes.owned(lab.root, lane)["supervisor"]
@@ -3025,8 +3160,9 @@ def test_a_tmux_lane_an_earlier_steward_started_is_reached_on_its_server_after_t
         assert lanes.owned(lab.root, lane)["supervisor"]["pid"] == started["pid"]
         server = json.loads(steward("lane", "show", lane, "--json", cwd=lab.root).stdout)["lane"]["server"]
         given = os.fsencode(os.path.realpath(lab.root.with_name(lab.root.name.upper())))
-        assert server == "steward-" + hashlib.sha256(given).hexdigest()[:16]  # main's name for it
-        attach = ["tmux", "-L", server, "has-session", "-t", f"={started['tmux']}"]
+        sockets = Path(os.path.realpath(os.environ["TMUX_TMPDIR"]), f"tmux-{os.getuid()}")
+        assert server == str(sockets / ("steward-" + hashlib.sha256(given).hexdigest()[:16]))  # main's
+        attach = ["tmux", "-S", server, "has-session", "-t", f"={started['tmux']}"]
         assert subprocess.run(attach, capture_output=True).returncode == 0
     finally:  # whichever servers the lane's tmux calls made, all in the test's own tmux directory
         for server in Path(os.environ["TMUX_TMPDIR"], f"tmux-{os.getuid()}").iterdir():
@@ -3183,15 +3319,14 @@ def test_retire_stops_the_agent_first_then_keeps_a_dirty_worktree(lab):
     assert lab.status(lane) == "retired" and not os.path.exists(worktree)
 
 
-@pytest.mark.parametrize("rooted_lab", ["owner"], indirect=True)
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)
 def test_a_plain_lanes_agent_gets_its_temporary_directory_inside_the_root_and_its_retire_deletes_it_all(
-    rooted_lab,
+    lab,
 ):
     # Nothing of steward's lives outside the root (#427): a plain lane's agent is given a temporary directory
     # in the root, which its retire deletes, a subtree a test left at mode 000 or 500 too, and never a live
     # lane's, and `doctor` names neither. At a root as deep as the owner's, the longest socket path found
     # under one, Claude Code's sandbox's, binds there, and fits macOS's 104 bytes too.
-    lab = rooted_lab
     lab.set_behaviour(
         'mkdir -p "$TMPDIR/sealed/deeper" "$TMPDIR/read-only" && echo x > "$TMPDIR/sealed/deeper/file" && '
         'echo x > "$TMPDIR/read-only/file" && chmod 500 "$TMPDIR/read-only" && '
@@ -3224,12 +3359,11 @@ def test_a_plain_lanes_agent_gets_its_temporary_directory_inside_the_root_and_it
     assert not os.path.lexists(tmp[live])
 
 
-@pytest.mark.parametrize("rooted_lab", ["past the bound"], indirect=True)
-def test_at_a_root_too_deep_for_its_own_a_plain_lanes_agent_keeps_its_default_which_doctor_names(rooted_lab):
+@pytest.mark.parametrize("lab", ["past the bound"], indirect=True)
+def test_at_a_root_too_deep_for_its_own_a_plain_lanes_agent_keeps_its_default_which_doctor_names(lab):
     # Never a refused start: where the root is too deep for a temporary directory a socket's path under it
     # fits (`plain.TMP_MOST`), the agent keeps the one it takes from the environment it gets, Claude Code's
     # own for its tree, which the record names, `doctor` says so, and the retire deletes it (#427).
-    lab = rooted_lab
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
     tree = os.path.realpath(lanes.owned(lab.root, lane)["worktree"])
@@ -3250,16 +3384,13 @@ def test_at_a_root_too_deep_for_its_own_a_plain_lanes_agent_keeps_its_default_wh
 
 
 @pytest.mark.parametrize("path", ["lane send", "watch lanes", "its supervisor"])
-@pytest.mark.parametrize("rooted_lab", ["at the bound", "past the bound"], indirect=True)
-def test_every_run_of_a_plain_lanes_agent_gets_the_temporary_roots_its_record_names(
-    rooted_lab, monkeypatch, path
-):
+@pytest.mark.parametrize("lab", ["at the bound", "past the bound"], indirect=True)
+def test_every_run_of_a_plain_lanes_agent_gets_the_temporary_roots_its_record_names(lab, monkeypatch, path):
     # The record says what the agent got (#427): its start and each relaunch, by `lane send`, `watch lanes` or
     # its supervisor's own, give the agent exactly the temporary roots its first spawn recorded, each set or
     # unset, whatever the relauncher's environment, so its retire deletes what the agent used. At the bound
     # (`plain.TMP_MOST`) the agent's own directory leaves the longest socket found under one, Chromium's
     # ProcessSingleton's, room in macOS's 104 bytes; a byte past it, the agent keeps its default.
-    lab = rooted_lab
     for name in ("start", "start-tmp", "elsewhere"):
         (lab.tmp / name).mkdir()
     monkeypatch.setenv("TMPDIR", str(lab.tmp / "start"))
@@ -3301,14 +3432,13 @@ def test_every_run_of_a_plain_lanes_agent_gets_the_temporary_roots_its_record_na
     assert agents == [given, given] and lanes.owned(lab.root, lane)["tmp"] == tmp
 
 
-@pytest.mark.parametrize("rooted_lab", ["owner"], indirect=True)
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)
 def test_doctor_words_a_lane_started_before_427_as_such_and_its_first_relaunch_records_its_default(
-    rooted_lab,
+    lab,
 ):
     # A plain lane a steward before #427 started has no own temporary directory, as no start tried to make
     # one: its first relaunch since records what its agent uses, which `doctor` names with that cause, never
     # as one that could not be made (#427).
-    lab = rooted_lab
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
     os.rmdir(plain.own_tmp(lab.root, lane))  # as a start before #427 wrote, at the owner's root
@@ -3327,12 +3457,11 @@ def test_doctor_words_a_lane_started_before_427_as_such_and_its_first_relaunch_r
     ]
 
 
-@pytest.mark.parametrize("rooted_lab", ["owner"], indirect=True)
-def test_a_link_at_a_lanes_temporary_directory_is_refused_as_a_link_and_keeps_the_lane_stopped(rooted_lab):
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)
+def test_a_link_at_a_lanes_temporary_directory_is_refused_as_a_link_and_keeps_the_lane_stopped(lab):
     # As for a dirty worktree, the lane stays stopped, its refusal naming the link, through which nothing is
     # deleted, and the next retire, once that is cleared, retires it (#427). What is there after, as a retire
     # before #427 left Claude Code's, the lane's retire again deletes, as `doctor` says (`lane.tmp`).
-    lab = rooted_lab
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
     tmp, outside = Path(*lanes.owned(lab.root, lane)["tmp"]), lab.tmp / "outside"
@@ -7328,6 +7457,7 @@ def test_a_group_steward_may_not_signal_refuses_with_its_step_first(lab, monkeyp
         held.wait()
 
 
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
 @pytest.mark.parametrize("plant", ["link", "directory"])
 @pytest.mark.parametrize("launch", ["background", "tmux"])
 def test_a_log_no_supervisor_can_open_is_one_exit_per_relaunch_said_once_on_either_backend(
@@ -7366,6 +7496,7 @@ def test_a_log_no_supervisor_can_open_is_one_exit_per_relaunch_said_once_on_eith
 @pytest.mark.parametrize(
     ("launch", "gone"), [("tmux", "worktree"), ("background", "agent"), ("tmux", "agent")]
 )
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
 def test_an_agent_that_cannot_start_is_one_exit_per_relaunch_said_once_on_either_backend(
     lab, monkeypatch, capsys, launch, gone
 ):
@@ -7379,7 +7510,7 @@ def test_an_agent_that_cannot_start_is_one_exit_per_relaunch_said_once_on_either
     lab.wait_unlocked(lane, "lane.exited")
     record = lanes.owned(lab.root, lane)
     missing = record["worktree"] if gone == "worktree" else record["argv"][0]
-    Path(missing).rename(lab.tmp / "moved")
+    shutil.move(missing, lab.tmp / "moved")  # from the short root's filesystem too
     lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     capsys.readouterr()
     for attempt in range(lanes.MAX_DELIVERIES):
@@ -7399,6 +7530,7 @@ def test_an_agent_that_cannot_start_is_one_exit_per_relaunch_said_once_on_either
 @pytest.mark.parametrize(
     ("launch", "moved"), [("tmux", "executable"), ("background", "checkout"), ("tmux", "checkout")]
 )
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
 def test_a_relaunch_whose_supervisor_records_nothing_is_one_exit_per_relaunch_said_once_on_either_backend(
     lab, monkeypatch, capsys, launch, moved
 ):
@@ -7449,6 +7581,7 @@ def test_a_start_whose_supervisor_records_nothing_is_never_charged_by_the_next_r
     assert capsys.readouterr().err == ""
 
 
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
 @pytest.mark.parametrize("launch", ["background", "tmux"])
 def test_a_launch_whose_brief_cannot_be_read_is_one_exit_said_once_on_either_backend(
     lab, monkeypatch, capsys, launch

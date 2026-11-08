@@ -14,7 +14,6 @@ import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 from helpers import CHECKOUT, ORCA_FAKES, steward, write_script
 
@@ -97,10 +96,7 @@ class Lab:
         self.calls = tmp_path / "calls"
         self.behaviour = tmp_path / "behaviour.sh"
         self.behaviour.write_text("exit 0\n")
-        # Steward's own server's for a lane started under the root as named here, in the test's tmux directory
-        # (isolated_env).
-        server = plain.socket({"worktree": root / "local" / "worktrees" / "lane"})
-        self.tmux_socket = Path(os.environ["TMUX_TMPDIR"], f"tmux-{os.getuid()}", server)
+        self.tmux_socket = plain.server(root)  # steward's own server's, which the root's lanes reach
         self.skeleton = (root / "project.toml").read_text()
         for agent in ("claude", "codex"):
             script = FAKE_AGENT.format(

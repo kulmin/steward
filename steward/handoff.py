@@ -164,8 +164,13 @@ def _checked(
     if not park:
         return _checks(root, project, to, environ, set())
     live = _live(root, environ)
-    records = lanes.records(root).items()
-    told = {lane for lane, launch in records if launch.get("parking") and not launch.get("retired")}
+    # Each an earlier run told to park and did not park yet: not retired, or retired by a park cut off before
+    # its `lane.retired` or its `lane.parked`, which `_park` records (`lanecmd._unrecorded`)
+    told = {
+        lane
+        for lane, launch in lanes.records(root).items()
+        if launch.get("parking") and (not launch.get("retired") or lanecmd._unrecorded(root, lane, launch))
+    }
     _checks(root, project, to, environ, {*live, *told})
     _park(root, live, environ)
     return _checks(root, project, to, environ, set())
@@ -292,29 +297,37 @@ def _untold(lane: str, error: Refused) -> Refusal:
 
 def _park(root: Path, live: list[str], environ: dict[str, str]) -> None:
     """Park each lane of this host's `live` names, and each one an earlier run began to (DESIGN §6.6 step 1):
-    tell each but a gate, which has nothing to push, to push its work and report done (`PARK`, once), each
-    recorded as `parking` on its launch record; wait, at most PARK_WAIT, until each lane told has settled;
-    then retire each as a park (`lanecmd._retire`), a gate as it is: its agent stopped, its tree clean and
-    its HEAD on origin's branch, it is recorded `parked` with that branch's tip and its report. Safe to make
-    again: a run again tells only the lanes not told yet, waits for those told, and parks each settled one, a
-    park cut off after its retire too; a lane told that is retired otherwise, or parked, is past. One that
-    cannot be told, one that does not settle in time, and one whose park keeps its tree, refuse by name."""
-    for lane in live:
-        if lanes.owned(root, lane)["kind"] != "gate":
-            try:
-                lanecmd._owner_backend(root, lane, environ).send(lane, PARK)
-            except Refused as error:
-                raise _untold(lane, error) from None
-            _say(f"lanes: told {lane} to park")
+    record each as `parking` on its launch record, then tell each but a gate, which has nothing to push, to
+    push its work and report done (`PARK`), once (`_told`); wait, at most PARK_WAIT, until each lane told has
+    settled; then retire each as a park (`lanecmd._retire`), a gate as it is: its agent stopped, its tree
+    clean and its HEAD on origin's branch, it is recorded `parked` with that branch's tip and its report.
+    Safe to make again: a run again tells only the lanes not told yet, waits for those told, and parks each
+    settled one, a park cut off after any of its writes too; a lane told that is retired otherwise, or
+    parked, is past. One that cannot be told, one that does not settle in time, and one whose park keeps its
+    tree, refuse by name."""
+    for lane in live:  # recorded before it is told, so a run cut off between the two tells it (below)
         lanes.update_record(root, lane, parking=True)
     # Each to park and not past: not retired, or retired by its park, cut off before its `lane.parked`; and
-    # of them each told, whose done it waits for
+    # of them each but a gate, whose done it waits for, told once: unless it settled, when the log holds no
+    # park message of root's to it yet
     parks, told = [], []
     for lane, launch in lanes.records(root).items():
         state = lanes.read(root, lane)
-        if launch.get("parking") and state and not (launch.get("retired") and not launch.get("parked")):
-            parks += [] if state.parked is not None else [lane]
-            told += [] if state.parked is not None or launch["kind"] == "gate" else [lane]
+        if not launch.get("parking") or not state or state.parked is not None:
+            continue
+        if launch.get("retired") and not launch.get("parked"):
+            continue
+        parks.append(lane)
+        if launch["kind"] == "gate":
+            continue
+        told.append(lane)
+        if state.status not in lanes.TERMINAL and not _told(root, lane):
+            try:
+                lanecmd._owner_backend(root, lane, environ).send(lane, PARK)
+            except Refused as error:  # left as it was: a run again checks it as a live lane (`_live`)
+                lanes.update_record(root, lane, parking=False)
+                raise _untold(lane, error) from None
+            _say(f"lanes: told {lane} to park")
     deadline = time.monotonic() + PARK_WAIT
     while unsettled := {
         lane: status for lane in told if (status := lanecmd._lane(root, lane).status) not in lanes.TERMINAL
@@ -340,6 +353,15 @@ def _park(root: Path, live: list[str], environ: dict[str, str]) -> None:
             expect.close_lane(root, environ, lane)
         if (state := lanecmd._lane(root, lane)).status == "parked":
             _say(f"lanes: parked {lane} at {state.parked.get('head')}")
+
+
+def _told(root: Path, lane: str) -> bool:
+    """Whether the log holds root's park message to the lane (`PARK`), as its backend's `send` writes it: one
+    of the lane's own actor tells it nothing."""
+    return any(
+        row["kind"] == "lane.message" and row["actor"] == "root" and lanes.event_data(row).get("text") == PARK
+        for row in lanes.history(root, lane)
+    )
 
 
 def _code(root: Path, project: config.Config) -> None:

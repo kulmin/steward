@@ -22,7 +22,7 @@ import zoneinfo
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, config, events, lanes, log, plain, watch
+from steward import blobs, cache, clock, config, dispatch, events, lanes, log, plain, watch
 from steward.dispatch import Refused, parts
 from steward.lanes import as_text
 from steward.project import resolve
@@ -86,8 +86,9 @@ def sections(
             reason = (events.parsed(row["retire_receipt"]) or {}).get("reason")  # a lane.stopped's data
             stopped.append(f"{row['id']}  {row['kind']}  {where(row)}: {reason}")
         elif row["status"] == "parked":  # what `steward resume` lists for its re-dispatch (§6.6 step 8)
+            # Its head only as steward writes one: a lane can write a park in root's form
             head = (state.parked or {}).get("head") if state else None
-            at = f" at {head[:12]}" if isinstance(head, str) else ""
+            at = f" at {head[:12]}" if isinstance(head, str) and dispatch.SHA.fullmatch(head) else ""
             # A command names a lane id alone: any other id is the log's text, which a lane may write
             named = lanes.NAME.fullmatch(row["id"])
             then = (

@@ -375,7 +375,10 @@ RECORD = {
     "worktree": {str, Path},
     # `parked`: origin's tip of the lane's branch, which its park checked holds its HEAD (`lanecmd._retire`)
     # `started`: the digest of its `lane.started` (`lanecmd.digested`), which a park vouches for
-    **dict.fromkeys(("session", "brief", "resumed_by", "removing", "parked", "started"), str),
+    # `redispatching`: the parked lane a redispatch started this one in place of (`lanecmd.start`)
+    **dict.fromkeys(
+        ("session", "brief", "resumed_by", "removing", "parked", "started", "redispatching"), str
+    ),
     **dict.fromkeys(("task", "dispatch", "run", "terminal"), str),
     **dict.fromkeys(("model", "effort", "resolved", "gitdir", "source"), Path),
     "tmp": [Path],
@@ -541,11 +544,17 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
         )
     elif kind == "lane.refused" and isinstance(data.get("dispatch"), str):
         connection.execute("UPDATE lanes SET dispatch_id = ? WHERE id = ?", (data["dispatch"], lane))
+    # Each id as steward writes it, else none: a lane can write either in root's form, and `lane show` prints
+    # each as the lane's report and the lane redispatched in its place
     elif kind == "lane.parked":
-        connection.execute("UPDATE lanes SET report_id = ? WHERE id = ?", (as_text(data.get("report")), lane))
+        report = as_text(data.get("report"))
+        report = report if report and events.ID.fullmatch(report) else None
+        connection.execute("UPDATE lanes SET report_id = ? WHERE id = ?", (report, lane))
     elif kind == "lane.redispatched":
+        new = as_text(data.get("as"))
         connection.execute(
-            "UPDATE lanes SET redispatched_as = ? WHERE id = ?", (as_text(data.get("as")), lane)
+            "UPDATE lanes SET redispatched_as = ? WHERE id = ?",
+            (new if new and NAME.fullmatch(new) else None, lane),
         )
     elif kind == "lane.done":
         connection.execute(

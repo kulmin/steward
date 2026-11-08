@@ -425,7 +425,9 @@ def start(
     # cannot remove, a plain `lane retire` can. `launched`: whether an agent may have run there (`start`);
     # `checked_out`: the commit the start checks out, which is no one's work while none has; `source`: the
     # source checkout's real path, which every git of steward's on the lane's repository runs in or against
-    # (`dispatch.followed`), so an owner's link there a lane re-points later is never followed.
+    # (`dispatch.followed`), so an owner's link there a lane re-points later is never followed;
+    # `redispatching`: the parked lane a redispatch starts it in place of, which a redispatch run again after
+    # this start was cut off before it used the vouch finds (`redispatch`).
     launch = {
         "backend": chosen,
         "agent": agent,
@@ -437,6 +439,7 @@ def start(
         "checked_out": target.sha,
         "launched": False,
         "source": os.path.realpath(source),
+        **({"redispatching": redispatched.lane} if redispatched else {}),
     }
     try:
         lanes.write_record(root, lane, launch)
@@ -1600,10 +1603,10 @@ def _unrecorded(root: Path, lane: str, launch: Mapping | None) -> bool:
 
 def _parked(root: Path, lane: str, environ: Mapping[str, str]) -> None:
     """Record the lane parked (`lane.parked`), once, when a park (`_retire`) recorded on this host's launch
-    record the tip it checked (`parked`): with that tip and its latest report, which a redispatch starts it
-    again from, on any machine; vouched for first, by its start's digest, in the vouch record
+    record the tip it checked (`parked`): with that tip and the latest report it opened, which a redispatch
+    starts it again from, on any machine; vouched for first, by its start's digest, in the vouch record
     (`lease.vouching`), which the release of `handoff --park` carries. The caller holds the lane's lock."""
-    from steward import report  # which imports this module
+    from steward import report  # noqa: F401 - which imports this module, and projects the reports read below
 
     launch = lanes.owned(root, lane)
     if not _unrecorded(root, lane, launch):
@@ -1612,11 +1615,15 @@ def _parked(root: Path, lane: str, environ: Mapping[str, str]) -> None:
         with lease.vouching(root) as found:
             found.setdefault(lane, (launch["started"], None))
     connection = cache.refresh(root)
-    try:
-        found = report.listed(connection, lane)
+    try:  # the latest it opened itself, as another lane may open one in its name
+        opened = connection.execute(
+            "SELECT id FROM reports JOIN events USING (id) WHERE lane = ? AND actor = ? "
+            "ORDER BY updated_at DESC, id DESC",
+            (lane, lanes.actor(lane)),
+        ).fetchone()
     finally:
         connection.close()
-    data = {"head": launch["parked"], "report": found[0]["id"] if found else None}
+    data = {"head": launch["parked"], "report": opened["id"] if opened else None}
     lanes.append(root, lane, "lane.parked", data, environ, by="root")
 
 
@@ -1673,14 +1680,33 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
     with lanes.locked(root, old):
         state, (digest, used) = _lane(root, old), lease.vouched(root).get(old, (None, None))
         if used:  # its start, which holds this lock, launched an agent or never will (`launched`)
-            new = lanes.record(root, used) or {}
+            launched = (lanes.record(root, used) or {}).get("launched", True)
+            if launched and not any(  # a start cut off before its `lane.redispatched`: logged now
+                row["kind"] == "lane.redispatched"
+                and row["actor"] == "root"
+                and lanes.event_data(row).get("as") == used
+                for row in lanes.history(root, old)
+            ):
+                lanes.append(root, old, "lane.redispatched", {"as": used}, environ, by="root")
             follow = (
-                f"its start launched no agent, so retire it with `steward lane retire {used}`, then start a "
-                "lane for its work with `steward lane start`"
-                if not new.get("launched", True)
-                else f"it carries the work, so follow it with `steward lane show {used}`"
+                f"it carries the work, so follow it with `steward lane show {used}`"
+                if launched
+                else f"its start launched no agent, so retire it with `steward lane retire {used}`, then "
+                "start a lane for its work with `steward lane start`"
             )
             raise Refused(f"lane {old} is redispatched already, as lane {used}; {follow}")
+        # A start of its redispatch cut off before it used the vouch, so before it launched an agent
+        if left := sorted(
+            (lane, launch["launched"])
+            for lane, launch in lanes.records(root).items()
+            if launch.get("redispatching") == old and not launch.get("retired")
+        ):
+            (new, launched), *_ = left
+            raise Refused(
+                f"lane {old}'s redispatch as lane {new} was cut off before it used the vouch, so before its "
+                f"agent could start (its launch record: launched {str(launched).lower()}); retire that lane "
+                f"with `steward lane retire {new}`, then redispatch lane {old} again"
+            )
         if state.status != "parked":
             follow = (
                 f"its park was cut off before it recorded it parked; `steward lane retire {old}` records "

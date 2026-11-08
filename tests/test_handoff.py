@@ -7,6 +7,7 @@ import dataclasses
 import datetime
 import json
 import os
+import re
 import shutil
 import socket
 import stat
@@ -19,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 
 import pytest
-from helpers import ORCA_FAKES, write_script
+from helpers import ORCA_FAKES, Cut, cut, write_script
 from lanefixtures import COORDINATOR, WAIT, build, git, stop
 from test_lease import OTHER, commit, host
 
@@ -1128,6 +1129,7 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
             tree.mkdir(parents=True)
             record = {"backend": "plain", "retired": True, "parking": True, "parked": "ab" * 20}
             lanes.write_record(lab.root, "lane_2", {**record, "worktree": str(tree)})
+            lanes.append(lab.root, "lane_2", "lane.parked", {"head": "ab" * 20}, environ, by="root")
         said = refused(capsys, "--park", *(["--to", "no-such-device"] if state == "device" else []))
         if len(told) == 2:  # named, with its remedy
             assert said.startswith(f"steward handoff: lane {told[1]}{BEFORE[state].format(lane=told[1])}")
@@ -1166,28 +1168,122 @@ def test_a_park_stops_a_live_gate_and_parks_it_as_it_is_never_telling_it(lab, sy
         stop(lab)
 
 
-def test_a_park_cut_off_after_its_retire_is_recorded_parked_once_by_a_run_again(lab, syncthing, capsys):
-    # As a park left it that was cut off after its `lane.retired`: retired, with the tip it checked
-    tip = git("rev-parse", "main", cwd=lab.origin)
-    record = {"backend": "plain", "kind": "author", "repo": "app", "branch": "main", "retired": True}
-    lanes.write_record(lab.root, "lane_1", record | {"parking": True, "parked": tip})
-    environ = dict(os.environ)
-    lanes.append(
-        lab.root, "lane_1", "lane.started", {"lane": "lane_1", "backend": "plain"}, environ, by="root"
-    )
-    lanes.append(lab.root, "lane_1", "lane.retired", {}, environ, by="root")
-    # A redispatch meanwhile names the retire that records the park, never a lane start, which the park
-    # recorded later would make a second run of its work
-    assert cli.main(["lane", "redispatch", "lane_1"]) == 1
-    cut = "its park was cut off before it recorded it parked; `steward lane retire lane_1` records that"
-    assert f"lane lane_1 is retired, not parked, so nothing of it waits for a redispatch; {cut}" in (
-        capsys.readouterr().err
-    )
-    for _ in range(2):
-        assert cli.main(["handoff", "--park"]) == 0
-        (parked,) = logged(lab, "lane.parked")
-        assert parked["data"] == {"head": tip, "report": None}
-    assert f"lanes: parked lane_1 at {tip}\n" in capsys.readouterr().out
+def drained(capsys):
+    """Drain the inbox and acknowledge every delivery, as the coordinator does once it processed each."""
+    assert cli.main(["inbox", "drain"]) == 0
+    for delivery in re.findall(r"^DELIVERY (\S+) ", capsys.readouterr().out, re.MULTILINE):
+        assert cli.main(["inbox", "drain", "--ack", delivery]) == 0
+    capsys.readouterr()
+
+
+def park(capsys):
+    """Run `handoff --park` until it exits 0, draining the inbox between runs, which holds the done report of
+    each lane it told, and which each run refuses on until it is drained."""
+    for _ in range(3):
+        if cli.main(["handoff", "--park"]) == 0:
+            return
+        assert "steward handoff: the inbox: " in capsys.readouterr().err
+        drained(capsys)
+    raise AssertionError("handoff --park never finished")
+
+
+# The fake agent of a lane the park cut-off rows park: once root's park message is in its log, never one of
+# its own actor's, and the park waits for it (`{go}`), it commits and pushes its work, writes its report and
+# reports done
+PARKING = (
+    "until steward lane show \"$STEWARD_LANE\" | grep -q '  root  lane.message  .*parks this lane'; do "
+    "sleep 0.05; done\n"
+    "until [ -e {go} ]; do sleep 0.05; done\n"
+    "steward lane check > /dev/null\n"
+    "git commit --quiet --allow-empty -m wip && git push --quiet origin HEAD\n"
+    'id=$(steward report write --kind investigation --title wip) && echo left | steward report append "$id"\n'
+    "steward lane done --outcome succeeded --body parked\n"
+)
+
+
+def _any(*args, **kwargs):
+    return True
+
+
+def _kind(kind):
+    return lambda root, lane, event, *args, **kwargs: event == kind
+
+
+def _field(key):
+    return lambda *args, **kwargs: key in kwargs
+
+
+# Each write of `handoff --park` for a live lane, in order, by where a row cuts the park off just after it
+# (`helpers.cut`, at the call that makes the next write): `(owner, name, when)`. Before the first, nothing
+# is written. A redispatch from where its park recorded the tip and no `lane.parked` names the retire that
+# records it (`UNRECORDED`), and from where its agent is stopped and no tip recorded, following the lane
+PARK_CUTS = {
+    "untold": (lanes, "update_record", _field("parking")),  # nothing
+    "parking": (lanecmd.BACKENDS["plain"], "send", _any),  # its record says `parking`; not told
+    "told": (lanecmd, "_lane", _any),  # told (root's `lane.message`): its done waits
+    "stopped": (lanecmd, "_remove", _any),  # its agent stopped, its tree checked
+    "removed": (lanes, "update_record", _field("parked")),  # its tree removed
+    "tipped": (lanes, "update_record", _field("retired")),  # its record holds the tip checked (`parked`)
+    "retired": (lanes, "append", _kind("lane.retired")),  # its record says retired
+    "receipted": (lease, "vouching", _any),  # root's `lane.retired`
+    "vouched": (lanes, "append", _kind("lane.parked")),  # the vouch record holds it
+    "parked": (handoff, "_stop_watchers", _any),  # root's `lane.parked`, every check made again
+    "logged": (lease, "release", _any),  # `run.ended` and `handoff`, fsynced and in the index
+    "released": (handoff, "_synced", _any),  # the release, which vouches for it
+}
+UNRECORDED = ("tipped", "retired", "receipted", "vouched")
+REDISPATCHED = ("stopped", "removed", *UNRECORDED)
+
+
+@pytest.mark.parametrize("cut_at", PARK_CUTS)
+def test_a_park_cut_off_after_any_of_its_writes_is_finished_once_by_a_run_again(
+    lab, syncthing, monkeypatch, capsys, cut_at
+):
+    go, look = lab.tmp / "go", lanecmd._lane
+    lab.set_behaviour(PARKING.format(go=go))
+    lane = lab.started("--kind", "author")
+    branch, worktree = f"steward/{lane.lower()}", Path(lanes.record(lab.root, lane)["worktree"])
+    monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
+    # The lane finishes only once a park waits for it, after it decided whom to tell: so a run again after the
+    # tell finds it live
+    monkeypatch.setattr(lanecmd, "_lane", lambda root, lane: go.touch() or look(root, lane))
+    try:
+        with monkeypatch.context() as patched:
+            cut(patched, *PARK_CUTS[cut_at])
+            with pytest.raises(Cut):
+                park(capsys)
+        if cut_at not in ("untold", "parking", "told"):  # it went on, and reported done
+            lab.wait_kind(lane, "lane.done")
+        # What a lane writes in its own name steers nothing: a park message and a park of its own actor, and a
+        # report another lane opens in its name, the latest
+        environ, own = dict(os.environ), lanes.actor(lane)
+        lanes.append(lab.root, lane, "lane.message", {"text": handoff.PARK}, environ, by=own)
+        lanes.append(lab.root, lane, "lane.parked", {"head": "ab" * 20, "report": None}, environ, by=own)
+        opened = {"kind": "investigation", "title": "not its own", "lane": lane}
+        lanes.append(lab.root, "lane_2", "report.opened", opened, environ, by="lane:lane_2")
+        if cut_at in REDISPATCHED:
+            assert cli.main(["lane", "redispatch", lane]) == 1
+            remedy = (
+                f"its park was cut off before it recorded it parked; `steward lane retire {lane}` records"
+                if cut_at in UNRECORDED
+                else f"follow it with `steward lane show {lane}`"
+            )
+            assert remedy in capsys.readouterr().err
+        park(capsys)
+        # Told once, retired and parked once, at its branch's tip, with its own report; vouched for by the
+        # release; its tree gone
+        roots = [event for event in lab.events(lane) if event["actor"] == "root"]
+        assert [event["data"] for event in roots if event["kind"] == "lane.message"] == [
+            {"text": handoff.PARK}
+        ]
+        assert [event["kind"] for event in roots].count("lane.retired") == 1
+        (parked,) = [event["data"] for event in roots if event["kind"] == "lane.parked"]
+        (report,) = [event["id"] for event in lab.events(lane) if event["kind"] == "report.opened"]
+        assert parked == {"head": git("rev-parse", branch, cwd=lab.origin), "report": report}
+        assert f"parked: {lane}:{lanes.record(lab.root, lane)['started']}" in commit(lab.origin)[1]
+        assert not os.path.lexists(worktree)
+    finally:
+        stop(lab)
 
 
 def test_a_park_of_a_lane_whose_record_names_no_repo_asks_the_origin_project_toml_names(

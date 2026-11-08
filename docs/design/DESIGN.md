@@ -1302,7 +1302,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     every Unix socket on a path it can reach, and several run commands as the owner, outside the sandbox: on
     Linux, the session bus (`systemd-run --user`) and the compositor's IPC (`niri msg action spawn`), both
     reached from the sandbox on codex-cli 0.166.0 (2026-11-08; reached, nothing run); and every tmux server
-    but steward's own (above), the owner's default one included. Its directory stays open because Codex
+    but steward's own (above), the owner's default one included, and a live pre-#449 lane's `-L` server in
+    tmux's directory, which lives until its project's last pre-#449 lane is retired. Its directory stays open because Codex
     masks a denied path that does not exist yet with a read-only file there, on the host's filesystem, for
     the whole run (codex-cli 0.166.0, 2026-11-08): denying `/tmp/tmux-<uid>` before the owner's first tmux
     since boot would keep the owner's tmux from starting while any Codex lane runs. The lane needs the bus and the ssh agent, for gh's token in the

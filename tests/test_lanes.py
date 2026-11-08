@@ -1654,6 +1654,8 @@ for socket in map(os.path.realpath, {list(map(str, sockets))!r}):
     try:
         second = lab.started("--kind", "author", env=other)
         lab.wait_kind(second, "lane.heartbeat")
+        on = ["tmux", "-S", lab.tmux_socket, "has-session", "-t", f"=steward-{second}"]
+        assert subprocess.run(on, capture_output=True).returncode == 0  # its server is the one on record
         reply = steward("lane", "reply", first, "--body", "go", cwd=lab.root, env=other)
         assert reply.returncode == 0, reply.stderr
         lab.wait_kind(first, "lane.heartbeat")

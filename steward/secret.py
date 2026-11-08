@@ -537,7 +537,8 @@ def _remember(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> 
         raise Refusal("refused: secrets.backend is secret-service, which has no agent to unlock")
     vault, found = KeePassXC(project), keyring(project)
     if found is None:
-        raise Refusal(f"refused: {NO_KEYRING}; {UNLOCK}")
+        unlock = "the owner unlocks the vault with `steward secret unlock` at their own terminal"
+        raise Refusal(f"refused: {NO_KEYRING}; {unlock}")
     found.look()  # one it cannot reach refuses before the prompt
     _openable(vault)
     _hardened()

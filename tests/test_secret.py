@@ -1420,35 +1420,51 @@ def test_on_macos_the_keychain_keeps_reads_and_forgets_the_password_off_argv(
     # On macOS the Keychain, through `security`: remember gives `security -i` its command on stdin, never in
     # argv; the item holds the password's hex, which a read turns back; a look reads no secret; exit 44 is no
     # item and 36 a locked keychain, each refused naming both remedies; forget deletes the item. An agent the
-    # keychain starts ends when /dev/console is no longer the owner's. Faked: CI runs Linux alone.
+    # keychain starts sees a login while /dev/console is the owner's, and its end once it is not. Faked: CI
+    # runs Linux alone.
     configure(project, "keepassxc")
     on_path(monkeypatch, os_keyring(project, tmp_path))
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(secret, "_hardened", lambda: None)  # this process's core limit and ptrace stay
-    monkeypatch.setattr(getpass, "getpass", lambda prompt: PASSWORD)
-    monkeypatch.setattr(os, "isatty", lambda fd: True)
-    assert cli.main(["secret", "remember"]) == 0
-    assert capfd.readouterr() == (REMEMBERED, "")
-    found, vault_path = secret.keyring(config.load(project)), project / "vault" / "agents.kdbx"
-    assert isinstance(found, secret.Keychain)
-    assert (found.look(), found.read()) == ("stored", PASSWORD.encode())
-    (tmp_path / "keyring" / "locked").touch()
-    assert found.look() == "locked"
-    with pytest.raises(secret.NoAgent) as locked:
-        found.read()
-    assert str(locked.value).startswith(
-        "refused: the vault is locked, and the OS keyring that holds its password is locked; "
-    )
-    (tmp_path / "keyring" / "locked").unlink()
-    assert cli.main(["secret", "forget"]) == 0 and found.look() == "missing"
+    console, stat = [os.getuid() + 1], os.stat
+    with monkeypatch.context() as mac:  # the fixture's look for agents after the row reads Linux's /proc
+        mac.setattr(sys, "platform", "darwin")
+        mac.setattr(secret, "_hardened", lambda: None)  # this process's core limit and ptrace stay
+        mac.setattr(getpass, "getpass", lambda prompt: PASSWORD)
+        mac.setattr(os, "isatty", lambda fd: True)
+        assert cli.main(["secret", "remember"]) == 0
+        assert capfd.readouterr() == (REMEMBERED, "")
+        found, vault_path = secret.keyring(config.load(project)), project / "vault" / "agents.kdbx"
+        assert isinstance(found, secret.Keychain)
+        assert (found.look(), found.read()) == ("stored", PASSWORD.encode())
+        (tmp_path / "keyring" / "locked").touch()
+        assert found.look() == "locked"
+        with pytest.raises(secret.NoAgent) as locked:
+            found.read()
+        assert str(locked.value).startswith(
+            "refused: the vault is locked, and the OS keyring that holds its password is locked; "
+        )
+        (tmp_path / "keyring" / "locked").unlink()
+        assert cli.main(["secret", "forget"]) == 0 and found.look() == "missing"
+        owned = os.stat_result((0o20620, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+        mac.setattr(
+            os,
+            "stat",
+            lambda path, *args, **kwargs: (
+                os.stat_result((*owned[:4], console[0], *owned[5:]))
+                if path == "/dev/console"
+                else stat(path, *args, **kwargs)
+            ),
+        )
+        assert secret._login({}) is None  # another's, as at macOS's login window
+        console[0] = os.getuid()
+        present = secret._login({})
+        assert present()
+        console[0] += 1  # the owner logged out
+        assert not present()
     find = f"security find-generic-password -s steward -a {vault_path}"
     assert (tmp_path / "keyring-argv").read_text() == (
         f"{find}\nsecurity -i\n{find}\n{find}\n{find} -w\n{find}\n{find} -w\n"
         f"security delete-generic-password -s steward -a {vault_path}\n{find}\n{find}\n"
     )
-    assert secret._login({}) is None  # /dev/console is root's here, as at macOS's login window
-    monkeypatch.setattr(os, "getuid", lambda: os.stat("/dev/console").st_uid)
-    assert secret._login({})()
     nowhere(tmp_path)
 
 

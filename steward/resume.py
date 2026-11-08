@@ -106,7 +106,7 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
         _written(init.claude_memory(root, environ), stat.S_IFLNK, lambda: init.link_memory(root, environ))
         for warning in init.memory_overrides(root, environ):
             _say(f"WARN: {warning}")
-        _secrets(root, project)
+        _secrets(root, project, environ)
         cache.refresh(root, rebuild=True).close()
         _say(f"cache: rebuilt from the logs; this host's events take clocks above {events.latest(root)[0]}")
         _run(root, project, previous, environ)
@@ -544,14 +544,14 @@ def _kept(sub: Path, sha: str) -> str | None:
     return None
 
 
-def _secrets(root: Path, project: config.Config) -> None:
+def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> None:
     """Step 5's check of the backend `[secrets] backend` names, which never prompts: none is used while
     `secrets.agent_prefix` is empty (doctor's rule). For keepassxc the key file must be here, as it never
-    syncs, and the agent the owner unlocks (#373) answer for the prefix, else a warning names `steward secret
-    unlock`, or, for an agent steward cannot ask, as its folder cannot be reached, the cause and fix
-    `secret.CAUSES` names for that step's errno; for secret-service, a lookup through the owner's desktop
-    keyring, by `secret-tool` where doctor finds it, answer, else a warning. The lookup matches no entry and
-    its output goes nowhere, so no value is read."""
+    syncs, and the agent the owner unlocks (#373), or one the OS keyring starts (#447), answer for the prefix,
+    else a warning names why none does and both remedies, or, for an agent steward cannot ask, as its folder
+    cannot be reached, the cause and fix `secret.CAUSES` names for that step's errno; for secret-service, a
+    lookup through the owner's desktop keyring, by `secret-tool` where doctor finds it, answer, else a
+    warning. The lookup matches no entry and its output goes nowhere, so no value is read."""
     prefix = project.agent_prefix
     if not prefix:
         _say("secrets: none used, as secrets.agent_prefix is empty")
@@ -564,11 +564,12 @@ def _secrets(root: Path, project: config.Config) -> None:
                 "it, out of band, mode 600"
             )
         try:  # each step that reaches the agent refuses by its errno, its cause and fix (`secret.CAUSES`)
-            secret._asked(root, {"list": prefix.rstrip("/"), "lane": None})
+            secret._asked(root, {"list": prefix.rstrip("/"), "lane": None}, environ)
         except Refusal as error:
             unlock = "the owner unlocks the vault with `steward secret unlock` at their own terminal"
             if isinstance(error, secret.NoAgent):
-                _say(f"WARN: secrets: no agent holds the vault unlocked, so no lane reads a secret; {unlock}")
+                none = "WARN: secrets: no agent holds the vault unlocked, so no lane reads a secret: "
+                _say(log.recordable(none, *parts(error)))
             else:
                 said = Marked((f"WARN: secrets: the agent does not answer for {prefix}: ", *parts(error)))
                 _say(log.recordable(*said.then(f"; {unlock}")))

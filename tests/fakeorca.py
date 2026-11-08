@@ -294,7 +294,11 @@ def discovered(path):
     30 s. Its record of a tree it found (`worktrees`) outlives git's and drops only in its `worktree rm`."""
     delay = float(os.environ.get("FAKE_ORCA_SCAN_DELAY", 0))
     for repo in repos():
-        for link in Path(repo, ".git", "worktrees").glob("*/gitdir"):
+        try:  # a repo it cannot read holds none it found, on Python 3.11 too, whose glob raises there
+            links = list(Path(repo, ".git", "worktrees").glob("*/gitdir"))
+        except OSError:
+            continue
+        for link in links:
             if (
                 Path(link.read_text().strip()).parent == Path(path)
                 and time.time() - link.stat().st_mtime >= delay

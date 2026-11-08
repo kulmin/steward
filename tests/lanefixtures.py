@@ -152,10 +152,12 @@ class Lab:
         return [event["kind"] for event in self.events(lane)]
 
     def status(self, lane):
-        """The lane's status as `steward lane show` reads it, from the refreshed cache."""
+        """The status `steward lane show` shows of `lane`, a lane id or its dispatch's, from the refreshed
+        cache."""
         connection = cache.refresh(self.root)
         try:
-            row = connection.execute("SELECT status FROM lanes WHERE id = ?", (lane,)).fetchone()
+            ident = lanes.resolve(self.root, lane, owner=False)
+            row = connection.execute("SELECT status FROM lanes WHERE id = ?", (ident,)).fetchone()
         finally:
             connection.close()
         return row and row["status"]

@@ -19,15 +19,20 @@ command line in this file against the CLI, so a renamed command or flag fails th
 2. It makes `~/Projects` a Syncthing folder of its own through Syncthing's REST API: ID `steward-projects`,
    label `Projects`, send and receive, shared with this device alone.
 
-It changes no other Syncthing folder. Where it cannot make the folder, it prints a `todo:` line with the steps
-for the owner instead:
+It changes no other Syncthing folder. Where the root would not sync correctly, or it cannot make the folder,
+it prints a `todo:` line with the cause and the owner's step instead, and makes no folder. Doctor's `sync`
+line and `steward resume` name the same causes in the same words, even once `~/Projects` is a folder:
 
-- Syncthing does not answer.
 - A folder around `~/Projects` (the home folder) may sync it. Its `.stignore` must ignore `/Projects`, as it
   does on this host.
 - A folder lies inside `~/Projects`, such as one made for a single project. Remove it in Syncthing's GUI; its
   files stay on disk.
-- Another folder already has the ID `steward-projects`.
+- A line of yours in `~/Projects/.stignore` excludes the root, or its `project.toml`, `rules/`, `state/`,
+  `memory/` or `vault/`. Remove that line.
+- Syncthing does not answer, or another folder already has the ID `steward-projects`.
+
+Init refuses before it writes the block for a project under a directory the block excludes everywhere, such
+as `target` or `dist`, as that project would never sync. Move it out of that directory.
 
 ```sh
 steward init ~/Projects/steward

@@ -362,22 +362,20 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
     ~/Projects registered and steward's block of `~/Projects/.stignore` written anew from them
     (`syncthing.planned`), so what resume makes after it, `local/` and each clone, its staging name too, is
     excluded from the synced folder before it is there: Syncthing reads `.stignore` again before each scan, on
-    Linux and macOS alike. Refused first unless the Syncthing folder that holds the root is ~/Projects itself
-    (`handoff._folder`, DESIGN §6.1), as no other folder reads that `.stignore`, and as `planned` refuses; one
-    inside ~/Projects by the fix init and doctor name too (`syncthing.nested`).
+    Linux and macOS alike. Refused first, as `planned` refuses, and unless the root syncs correctly through
+    ~/Projects (`syncthing.unsynced`, by the reason and fix init and doctor give), as no other folder reads
+    that `.stignore`; then where the folder that holds it is paused or sends nothing (`handoff._folder`).
     Each `[[repos]]` checkout is then cloned or fetched in step 4 (`_repo`)."""
     projects = syncthing.projects(environ)
-    folder = handoff._folder(root, environ)[1]
-    if inside := syncthing.nested(folder, projects, "run `steward init` at the root"):
-        raise Refused(inside)
-    shared = Path(folder["path"]).expanduser()
-    if not events.same(shared, projects):
-        elsewhere = (
-            f"the Syncthing folder that holds {root} is not {projects}, whose .stignore steward writes, so "
-            f"what resume makes there would sync; share {projects} as the folder instead"
-        )
-        raise Refusal(*Marked((elsewhere,)).marked("The folder", Written(str(shared))))
-    roots, _, text = syncthing.planned(projects, root)
+    plan = roots, _, text = syncthing.planned(projects, root)
+    try:
+        folders = syncthing.rest(environ, "/rest/config/folders")
+        reasons = syncthing.unsynced(projects, root, plan, folders, "run `steward init` at the root")
+    except syncthing.SHAPE:
+        raise syncthing.Unreachable(syncthing.UNREAD) from None
+    if reasons:
+        raise Refusal(*reasons[0])
+    handoff._folder(root, environ)
     for found in [*roots, root]:
         if _written(registry_path(environ), stat.S_IFREG, functools.partial(register, found, environ)):
             _say(f"registered: {found}")

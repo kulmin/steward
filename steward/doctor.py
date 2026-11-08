@@ -56,8 +56,6 @@ SCAN = {
     "found": str,
     "files": [Path],
 }
-# The areas of a root the next machine needs, which no line of ~/Projects/.stignore may exclude (`_sync`)
-SYNCED = ("project.toml", "rules", "state", "memory", "vault")
 # A JSON escape, which a day file, a Codex lane's log (`codex exec --json`) and a moved field's blob hold for
 # the character it stands for
 ESCAPE = re.compile(rb'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
@@ -314,58 +312,32 @@ def _root_repo(root: Path) -> tuple[str, ...]:
 
 def _sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     """Why the root syncs to no other machine, each reason as a line's parts; none when it does (DESIGN §6.3):
-    `~/Projects/.stignore` must hold steward's block as steward writes it now (`syncthing.planned`), with no
-    line, the owner's below the block too, that provably excludes the root or an area of it the next machine
-    needs (`SYNCED`), as Syncthing's first matching line decides (`syncthing.decides`); and the
-    Syncthing folder that holds the root (`handoff._folder`, which also refuses one paused or sending
-    nothing) must be ~/Projects itself, shared with another device (`handoff._peers`). Each fix is named;
+    `~/Projects/.stignore` must hold steward's block as steward writes it now (`syncthing.planned`), the root
+    must sync correctly through ~/Projects (`syncthing.unsynced`, the predicate init and resume decide by
+    too), and then the Syncthing folder that holds it (`handoff._folder`, which also refuses one paused or
+    sending nothing) must be shared with another device (`handoff._peers`). Each fix is named;
     `steward init` writes the block and makes the folder."""
     projects, init = syncthing.projects(environ), f"run `steward init {_quoted(root)}`"
     found: list[tuple[str, ...]] = []
     try:
-        roots, kept, text = syncthing.planned(projects, root)
-        if kept != text:
-            lacks = f"{projects / '.stignore'} lacks steward's block as steward writes it now; {init}"
-            found.append((lacks,))
-        # Each line as Syncthing's first match reads it, the owner's below the block too
-        lines = text.decode(errors="surrogateescape").split("\n")
-        at = next(each for each in roots if events.same(each, root)).relative_to(projects)
-        for each in (at, *(at / area for area in SYNCED)):
-            if (decided := syncthing.decides(lines, each.parts)) is not None and decided[1]:
-                # An owner's line, which the file on disk holds as it is: the lines above steward's block are
-                # its first, the ones below it its last
-                number = decided[0] + 1
-                if decided[0] > lines.index(syncthing.END.decode()):
-                    number -= text.count(b"\n") - kept.count(b"\n")
-                excludes = Marked(
+        plan = syncthing.planned(projects, root)
+        if plan[1] != plan[2]:
+            found.append(
+                (f"{projects / '.stignore'} lacks steward's block as steward writes it now; {init}",)
+            )
+        reasons = syncthing.unsynced(
+            projects, root, plan, syncthing.rest(environ, "/rest/config/folders"), init
+        )
+        found += reasons
+        if not reasons:  # so the folder that holds the root is ~/Projects
+            folder = handoff._folder(root, environ)[1]
+            if not handoff._peers(environ, folder):
+                found.append(
                     (
-                        f"{projects / '.stignore'} line {number} excludes {projects / each} from the sync, "
-                        "so it stays on this machine; remove that line",
+                        f"Syncthing folder {folder['id']} ({projects}) is shared with no other device, so it "
+                        "syncs nowhere; pair the other machine and share the folder with it",
                     )
                 )
-                found.append(excludes.marked("The line", Written(lines[decided[0]].strip())))
-                break
-    except dispatch.Refused as error:
-        found.append(dispatch.parts(error))
-    try:
-        _, folder = handoff._folder(root, environ)
-        top = Path(folder["path"]).expanduser()
-        if inside := syncthing.nested(folder, projects, init):
-            found.append((inside,))
-        elif not events.same(top, projects):
-            found.append(
-                (
-                    f"the Syncthing folder that holds {root} is {top}, not {projects}, so steward's "
-                    f".stignore is not read there; {init}, which makes {projects} a folder of its own",
-                )
-            )
-        elif not handoff._peers(environ, folder):
-            found.append(
-                (
-                    f"Syncthing folder {folder['id']} ({projects}) is shared with no other device, so it "
-                    "syncs nowhere; pair the other machine and share the folder with it",
-                )
-            )
     except syncthing.SHAPE:
         found.append((syncthing.UNREAD,))
     except dispatch.Refused as error:

@@ -48,6 +48,8 @@ CONFLICT = (
     ".sync-conflict-"  # in each conflict copy's name: `<name>.sync-conflict-<date>-<time>-<device><ext>`
 )
 STOPS = frozenset({".git", "node_modules", "src"})  # what the scan of ~/Projects never enters
+# The areas of a root the next machine needs, which no line of ~/Projects/.stignore may exclude (`unsynced`)
+SYNCED = ("project.toml", "rules", "state", "memory", "vault")
 # The lines around steward's block in ~/Projects/.stignore (DESIGN §6.3); each line outside is the owner's
 BEGIN = b"// steward: its block begins; steward writes it anew from each project.toml under ~/Projects"
 END = b"// steward: its block ends; every line outside the block is the owner's, kept as it is"
@@ -243,8 +245,10 @@ def planned(projects: Path, root: Path) -> tuple[list[Path], bytes, bytes]:
     steward's block from them (`stignore`), which init, doctor and resume read: steward's own project's block
     always, even before it is there, then each project's as its project.toml lists its repos. Refused where
     `root` is not among them, as no block would exclude what steward makes there; where a project.toml does
-    not load, naming its file and key, as its own commands would refuse it; and where a project's `src`,
-    `local` or listed `src/<repo>` is a link (`unlinked`), steward's own project too."""
+    not load, naming its file and key, as its own commands would refuse it; where a project's `src`,
+    `local` or listed `src/<repo>` is a link (`unlinked`), steward's own project too; and where the block
+    excludes a root, as one under a directory a whole-tree line names (a `target`), naming the move, so
+    steward never writes a block that keeps a project it registers on this machine."""
     if not events.within(root, projects):
         raise Refused(
             f"{root} is not under {projects}, the Syncthing folder steward sets up (DESIGN §6.1), so it "
@@ -269,6 +273,20 @@ def planned(projects: Path, root: Path) -> tuple[list[Path], bytes, bytes]:
     for at, names in blocks.items():  # each path the block excludes is the one steward writes to
         unlinked(projects / at, names)
     others = [PurePosixPath(*other.relative_to(projects).parts) for other in others]
+    lines = ignores(blocks, others).split("\n")  # the block alone, which has no include
+    for found in roots:
+        names = found.relative_to(projects).parts
+        if (decided := decides(lines, names)) is not None:  # the directory it names, on the way to the root
+            out = next(
+                projects.joinpath(*names[:n]) for n in range(1, len(names) + 1) if decides(lines, names[:n])
+            )
+            excludes = Marked(
+                (
+                    f"steward's block of {projects / '.stignore'} excludes {out}, so the project {found} "
+                    f"there would sync to no other machine; move the project out of {out}",
+                )
+            )
+            raise Refusal(*excludes.marked("The line", Written(lines[decided[0]])))
     return roots, *stignore(projects / ".stignore", blocks, others)
 
 
@@ -400,61 +418,103 @@ def rest(
         raise Unreachable(f"Syncthing answered {called} with JSON nested deeper than steward reads") from None
 
 
-def nested(folder: dict, projects: Path, init: str) -> str | None:
-    """Where Syncthing folder `folder` (as its config has it) lies inside `projects` but is not it, why that
-    keeps steward's `.stignore` from it and the fix, the one wording init (`share`), doctor and resume give,
-    with `init`, the caller's `steward init` that then makes `projects` a folder of its own; else None."""
-    top = Path(folder["path"]).expanduser()
-    if not events.within(top, projects) or events.same(top, projects):
-        return None
-    return (
-        f"Syncthing folder {folder['id']} at {top} lies inside {projects}, so it never reads "
-        f"{projects / '.stignore'}; remove it in Syncthing's GUI (steward changes no folder of yours, and "
-        f"its files stay on disk), then {init}, which makes {projects} a folder of its own"
-    )
+def unsynced(
+    projects: Path, root: Path, plan: tuple[list[Path], bytes, bytes], folders: list[dict], init: str
+) -> list[tuple[str, ...]]:
+    """Why `root` does not sync correctly through `projects` (DESIGN §6.3), each reason as a line's parts with
+    the fix that clears it; none when it does: the one predicate init (`share`), doctor and resume decide by,
+    from `folders`, Syncthing's as its config lists them, and `plan`, `planned`'s. It syncs correctly when no
+    folder lies inside `projects`, as one there never reads `projects/.stignore`; none around it may sync it
+    (`_ignored`), as that one sends what the block excludes to its own peers; `projects` is a folder of its
+    own, which `init`, the caller's `steward init`, makes; and no line of `.stignore` as steward writes it
+    provably excludes the root or an area of it the next machine needs (`SYNCED`), as Syncthing's first
+    matching line decides (`decides`). That line is the owner's, as `planned` refuses a block of steward's
+    that excludes a root, and is named by its number in the file on disk."""
+    roots, kept, text = plan
+    found: list[tuple[str, ...]] = []
+    then = f"then {init}, which makes {projects} a folder of its own"
+    real = Path(events.real(projects))
+    tops = [(Path(each["path"]).expanduser(), each) for each in folders if each.get("path")]
+    for top, each in tops:
+        if events.within(top, projects) and not events.same(top, projects):
+            found.append(
+                (
+                    f"Syncthing folder {each['id']} at {top} lies inside {projects}, so it never reads "
+                    f"{projects / '.stignore'}; remove it in Syncthing's GUI (steward changes no folder of "
+                    f"yours, and its files stay on disk), {then}",
+                )
+            )
+        elif (up := next((up for up in real.parents if events.same(up, top)), None)) and not _ignored(
+            up, real.relative_to(up).parts
+        ):
+            line = _literal(PurePosixPath(*real.relative_to(up).parts))
+            found.append(
+                (
+                    f"Syncthing folder {each['id']} at {top} may sync {projects}, and reads no "
+                    f"{projects / '.stignore'}, so it would send what steward's block excludes; add the "
+                    f"line {line} to {top / '.stignore'} (steward changes no folder of yours), {then}",
+                )
+            )
+    if not found and not any(events.same(top, projects) for top, _ in tops):
+        found.append(
+            (f"{projects} is no Syncthing folder, so none reads its .stignore; {init}, which makes it one",)
+        )
+    # Each line as Syncthing's first match reads it, the owner's below the block too
+    lines = text.decode(errors="surrogateescape").split("\n")
+    at = next(each for each in roots if events.same(each, root)).relative_to(projects)
+    for each in (at, *(at / area for area in SYNCED)):
+        if (decided := decides(lines, each.parts)) is not None and decided[1]:
+            # The file on disk holds the owner's line as it is: the lines above steward's block are its first,
+            # the ones below it its last
+            number = decided[0] + 1
+            if decided[0] > lines.index(END.decode()):
+                number -= text.count(b"\n") - kept.count(b"\n")
+            excludes = Marked(
+                (
+                    f"{projects / '.stignore'} line {number} excludes {projects / each} from the sync, so it "
+                    "stays on this machine; remove that line",
+                )
+            )
+            found.append(excludes.marked("The line", Written(lines[decided[0]].strip())))
+            break
+    return found
 
 
-def share(projects: Path, environ: Mapping[str, str]) -> tuple[str, ...]:
+def share(
+    projects: Path, root: Path, plan: tuple[list[Path], bytes, bytes], environ: Mapping[str, str]
+) -> tuple[str, ...]:
     """`projects` (~/Projects) as a Syncthing folder of its own (DESIGN §6.3), which init asks for once it has
-    written steward's block of its `.stignore`, so nothing steward excludes is ever shared: a folder there
-    already, matched by identity, is left as it is; else one is made through the REST API, labelled
-    Projects, sending and receiving, with this device alone, for the owner to share with each machine they
-    pair. Never another folder: none is made while a folder holds `FOLDER` already, as Syncthing replaces the
-    folder a POST names by its ID, nor while a folder around `projects` may sync it (`_ignored`) or one lies
-    inside it, as both would then sync its files; one inside is named even beside a `projects` folder, as
-    the deepest is the one that holds a root (`handoff._folder`). What it did, as a line's parts; where it
-    made nothing, the steps the owner takes instead, as where Syncthing cannot be asked."""
+    written steward's block of its `.stignore` (`plan`, `planned`'s), so nothing steward excludes is ever
+    shared: a folder there already, matched by identity, is left as it is; else one is made through the REST
+    API, labelled Projects, sending and receiving, with this device alone, for the owner to share with each
+    machine they pair. Never another folder, and none while the root would not sync correctly with it there
+    (`unsynced`), as another folder would then sync its files too: its first reason is the owner's step. Nor
+    while a folder holds `FOLDER` already, as Syncthing replaces the folder a POST names by its ID. What it
+    did, as a line's parts; where it made nothing, the steps the owner takes instead, as where Syncthing
+    cannot be asked."""
     steps = (
         f"in Syncthing's GUI, add the folder {projects}, labelled Projects, of type Send & Receive (its "
         "Advanced tab), and share it with the other machine once the two are paired"
     )
+    folder = {"id": FOLDER, "label": "Projects", "path": str(projects), "type": "sendreceive"}
     try:
         listed = rest(environ, "/rest/config/folders")
-        folders = [(Path(each["path"]).expanduser(), each) for each in listed if each.get("path")]
-        for _, each in folders:
-            if inside := nested(each, projects, "run `steward init` again"):
-                return (f"todo: {inside}",)
-        if held := next((each for top, each in folders if events.same(top, projects)), None):
+        tops = [(Path(each["path"]).expanduser(), each) for each in listed if each.get("path")]
+        held = next((each for top, each in tops if events.same(top, projects)), None)
+        # As if the folder steward makes were there, so it is made only where the root then syncs correctly
+        if reasons := unsynced(
+            projects, root, plan, listed if held else [*listed, folder], "run `steward init` again"
+        ):
+            first, *marked = reasons[0]
+            return (f"todo: {first}", *marked)
+        if held:
             return (f"ok: {projects} is Syncthing folder {held['id']}",)
-        at = Path(events.real(projects))
-        for top, each in folders:
-            if (up := next((up for up in at.parents if events.same(up, top)), None)) is None:
-                continue
-            if not _ignored(up, at.relative_to(up).parts):
-                line = _literal(PurePosixPath(*at.relative_to(up).parts))
-                return (
-                    f"todo: Syncthing folder {each['id']} at {top} may sync {projects}, so steward makes no "
-                    f"folder there, as both would sync its files; add the line {line} to "
-                    f"{top / '.stignore'} (steward changes no folder of yours), then run `steward init` "
-                    "again",
-                )
-        if taken := next((top for top, each in folders if each["id"] == FOLDER), None):
+        if taken := next((top for top, each in tops if each["id"] == FOLDER), None):
             return (
                 f"todo: Syncthing folder {FOLDER} is at {taken}, and Syncthing would replace it by a folder "
                 f"of that ID, so steward makes none; {steps}",
             )
         me = rest(environ, "/rest/system/status")["myID"]
-        folder = {"id": FOLDER, "label": "Projects", "path": str(projects), "type": "sendreceive"}
         rest(environ, "/rest/config/folders", post=True, body=folder | {"devices": [{"deviceID": me}]})
     except SHAPE:
         return (f"todo: {UNREAD}, so steward made no folder; {steps}",)

@@ -2223,7 +2223,7 @@ so it still syncs without its `.git`, as `syncthing.excluded` has it. Each line 
 under `~/Projects`, and Syncthing follows no link: it syncs what a link leads to by that target's own path,
 which no line excludes. So `resume` refuses, before the block is written, where any project's `src`, `local`
 or listed `src/<repo>` is a link, by lstat, steward's own project too, and `handoff` refuses so for its
-project (`handoff.unlinked`), naming the link and the fix, a directory there in its place; neither follows a
+project (`syncthing.unlinked`), naming the link and the fix, a directory there in its place; neither follows a
 link to exclude where it leads. What a project's root syncs is one definition in
 steward (`syncthing.excluded`: the whole-tree exclusions and the project's block), which this generation
 writes as lines and `handoff` checks Syncthing against (§6.6 step 6). It compares each name as Syncthing's
@@ -2841,7 +2841,7 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
 5. **Vault.** No Syncthing conflict copy of the agent vault (`agents.sync-conflict-*`) exists (§6.5, one
    writer); the owner merges one at their own terminal.
 6. **Syncthing.** First, the project's `src`, `local` and each listed `src/<repo>` is no link, by lstat, as
-   §6.3's block excludes each by its path alone (`handoff.unlinked`, resume's step 4 too); then
+   §6.3's block excludes each by its path alone (`syncthing.unlinked`, resume's step 4 too); then
    Syncthing's REST API answers (`syncthing.rest`) and can carry the state: a folder holds
    the project, matched by identity (a case-insensitive filesystem or a bind mount names it otherwise), and
    the project's path in it is found here, before any change; the folder sends this host's changes (it is

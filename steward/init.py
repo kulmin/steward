@@ -117,8 +117,8 @@ def _synced(root: Path, environ: Mapping[str, str]) -> None:
     """Steward's part of the root's sync (DESIGN §6.3), for a root under ~/Projects: every other project there
     registered, and steward's block of `~/Projects/.stignore` written anew where it differs
     (`syncthing.planned`), before any share, then ~/Projects made a Syncthing folder of its own where it is
-    none (`syncthing.share`). A root elsewhere is synced by nothing of steward's, as doctor's `sync` line
-    says."""
+    none and the root then syncs correctly (`syncthing.share`), against the file as written. A root elsewhere
+    is synced by nothing of steward's, as doctor's `sync` line says."""
     projects = syncthing.projects(environ)
     if not events.within(root, projects):
         return
@@ -132,7 +132,7 @@ def _synced(root: Path, environ: Mapping[str, str]) -> None:
     else:
         events.replace(path, text, top=projects)
         print(log.inert(f"written: steward's block of {path}"))
-    print(log.inert(log.recordable(*syncthing.share(projects, environ))))
+    print(log.inert(log.recordable(*syncthing.share(projects, root, (roots, text, text), environ))))
 
 
 def clones(project: config.Config) -> list[Path]:

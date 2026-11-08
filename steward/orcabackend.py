@@ -26,6 +26,7 @@ from pathlib import Path
 
 from steward import blobs, cache, events, lanes, log, orca, plain, scrub
 from steward.dispatch import (
+    NO_ASK_FILES,
     DispatchBackend,
     Marked,
     Refusal,
@@ -113,12 +114,24 @@ class OrcaBackend(DispatchBackend):
 
     def prepare(self, lane: str, source: Path, target: Target) -> Path:
         """The plain backend's worktree, in its repo's Orca project: a repo added to project.toml since Orca
-        last saw it is registered, and shows the worktree."""
+        last saw it is registered, and shows the worktree. Orca launches the agent with flags of its own, so
+        the new tree holds the agent's guard against interactive questions (`NO_ASK_FILES`), written before
+        any agent runs there; a checkout that holds that file already refuses, as its agent would run
+        without the guard. A retire never counts the guard as the lane's work while it holds steward's bytes
+        (`lanecmd._changed`)."""
         self._orca(orca.ensure_repo, self.root, source)
         worktree = new_tree(self.root, lane)
         resolved = os.path.realpath(worktree)  # first, as plain's
         lanes.update_record(self.root, lane, worktree=str(worktree), resolved=resolved)
         add_worktree(source, worktree, target)
+        name, text = NO_ASK_FILES[lanes.owned(self.root, lane)["agent"]]
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        try:
+            descriptor = events.regular(worktree / name, flags, whose="steward", top=worktree)
+        except FileExistsError:
+            raise Refused(f"its checkout holds {name}, where steward writes its agent's guard") from None
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(text)
         return worktree
 
     def remove(self, source: Path, launch: dict) -> list[tuple[str, ...]]:

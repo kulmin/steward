@@ -18,9 +18,11 @@ from pathlib import Path
 
 from steward import (
     blobs,
+    cache,
     dispatch,
     environment,
     events,
+    expect,
     lanecmd,
     lanes,
     log,
@@ -197,6 +199,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("inbox", *_inbox(runs, environ, reachable))
         inbox = {"chosen": "orca" if runs else "plain", "reason": checks[-1]["detail"]}
         check("watchers", *_watchers(config.root))
+        check("owner.requests", *_requests(config.root))
 
     return {
         "ok": all(check["status"] != "FAIL" for check in checks),
@@ -271,6 +274,22 @@ def _watchers(root: Path) -> tuple[str, ...]:
     if stopped:
         return "WARN", f"not running: {', '.join(stopped)}; arm each as a Monitor (`steward watch <name>`)"
     return "OK", f"{', '.join(names)} run"
+
+
+def _requests(root: Path) -> tuple[str, ...]:
+    """The owner requests root has not resolved, each to repeat to the owner until it is (#448)."""
+    try:
+        connection = cache.refresh(root)
+        try:
+            rows = expect.open_requests(connection)
+        finally:
+            connection.close()
+    except log.ERRORS as error:
+        return "WARN", *dispatch.parts(error)
+    if not rows:
+        return "OK", "none open"
+    named = "; ".join(f"{row['id']}: {row['need']}" for row in rows)
+    return "WARN", f"{len(rows)} open ({named}); relay each step to the owner until `steward owner resolve`"
 
 
 def _root_repo(root: Path) -> tuple[str, ...]:

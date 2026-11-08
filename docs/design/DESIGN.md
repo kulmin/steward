@@ -986,6 +986,29 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills
   it in phase 1b without changing the flags (Codex servers as `-c mcp_servers.<name>.…` overrides, which
   still load under `--ignore-user-config`, verified 2026-10-15).
+- **No agent steward launches, nor a coordinator session at the root, can put an interactive question to
+  the owner (#448).** Such a question blocks until the owner looks, so it is refused by what steward passes
+  or writes, never only by a skill's words (`dispatch.NO_ASK_*`). Claude Code's question tool is
+  AskUserQuestion, denied by `{"permissions":{"deny":["AskUserQuestion"]}}`; Codex has two,
+  `request_user_input` (Plan mode) and `request_user_input_async`, both offered even by `codex exec`, and
+  both off with `tools.experimental_request_user_input = { enabled = false }` (Codex's parser refuses a
+  bare `false` there). Plain lanes take them as flags: Claude's deny in its `--settings`, Codex's as a
+  `-c`. Orca launches the agent with flags of its own and passes none of steward's (Claude with
+  `--dangerously-skip-permissions`, Codex with `--dangerously-bypass-approvals-and-sandbox`), so an Orca
+  lane's new tree holds the agent's file, which it reads from its working directory: Claude's
+  `.claude/settings.local.json`, Codex's `.codex/config.toml`, written before any agent runs there; a
+  checkout that already holds that file refuses the start. It is steward's, never the lane's work: `lane
+  retire`'s check leaves it out of what git lists and counts it only once it holds other bytes. `steward
+  init` writes both files at the root for a coordinator session there; where Claude's file exists (Claude
+  Code writes its own permission grants there), it adds the deny beside what it holds, and a Codex config
+  of the owner's without the setting is left as it is, with a line naming what to add. Each channel was
+  probed with the agent against a local fake API that records the tools a request offers (Claude Code
+  2.1.316 interactive with `--dangerously-skip-permissions`, project, local, worktree and root files and
+  both flags; Codex 0.166.0, exec, with the flag and with a trusted and an untrusted project file;
+  2026-11-08); headless `claude -p` offers no AskUserQuestion at all, and gets the deny all the same. Approval
+  prompts are no question to the owner here: `codex exec` never asks, and Orca bypasses them. On a host
+  whose Claude Code stops reading a worktree's `.claude/settings.local.json` (2.1.316 still reads it, as a
+  legacy path), an Orca Claude lane loses the guard: the rows check the file, not the agent's reading of it.
 - **The agent is chosen, never guessed.** `--agent claude|codex` defaults to `dispatch.agent` in
   `project.toml` (default `claude`), never to the agent the coordinator happens to run in, so a lane started
   from a plain shell is deterministic.
@@ -1468,6 +1491,18 @@ and never repeats an unchanged state:
   one prints nothing more. A check runs as the owner, outside any lane's sandbox, so the watcher runs only
   the copy `expect add` wrote to this host's machine-local monitor state, never a command it finds in the
   log or the cache, which a Codex lane may write.
+- **Owner requests (#448): recorded, shown, reminded, resolved.** Root decides everything it can and never
+  asks the owner interactively (above). What only the owner can give, a secret steward does not hold, a
+  production write or money, root records with `steward owner request --need <what> --why <what it
+  unblocks> --step <the owner's exact step>` (`owner.requested`, inline, so one too long for an event is
+  refused), and works on meanwhile, on the safe interim path when there is one. An open request shows in
+  `steward now` (Owner requests, with why and the step) and on doctor's `owner.requests` line (WARN while
+  any is open). `steward watch expectations`, which root already arms, writes `owner.reminded` and prints
+  `OWNER <id> <need>: <step>` for each open request once every hour (`expect.REMIND`, 3,600 s) from when it
+  was recorded or last reminded of, so root repeats it to the owner without polling. `steward owner resolve
+  <id> --reason <how>` ends it, given or withdrawn (`owner.resolved`): it leaves `now` and doctor and is
+  reminded of no more. Only root's own `owner.requested` and `owner.resolved` and the watcher's
+  `owner.reminded` count, so a lane, which may write the log, never puts a step before the owner.
 - `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life for 25
   minutes, `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
   record named it, and for a lane still starting on two ticks in a row) or a plain lane is `exited`, naming
@@ -1788,7 +1823,7 @@ issues(repo_id, number, title, state, milestone, labels JSON, updated_at, PRIMAR
 milestones(repo_id, number, title, state, due_on)                                                       -- mirror
 decisions(id PK, at, source /*owner|root*/, scope /*generic|project*/, topic, quote, rule,
           status /*active|superseded|lifted|spent*/, supersedes, memory_slug, skill)
-owner_questions(id PK, asked_at, question, recommended, context, status /*open|answered|dropped*/, answer, answered_at)
+requests(id PK, need, why, step, created_at, reminded_at, state /*open|resolved*/, reason)  -- owner requests (§2)
 cases(id PK, customer, contact, opened_at, summary, status, next_step, issues JSON, prs JSON)
 pins(id PK, text, until)
 lease(epoch PK, host, taken_at, released_at, reason, event /*the take's event, its place in log order*/)
@@ -1807,7 +1842,8 @@ search USING fts5(kind, ref, text)   -- each text written and each query asked i
 - open PRs grouped by release, each with its next action (gate needed, CI red, threads open, merge
   candidate);
 - release progress (receipts PASS vs pending);
-- overdue expectations, open owner questions, active cases and active project decisions;
+- overdue expectations, open owner requests with why and the owner's step, active cases and active project
+  decisions;
 - root's pins.
 
 Each entry is one line, whatever line breaks a lane put in its text. After a compaction or a resume, root
@@ -1827,7 +1863,7 @@ prints a reply's first line as it is; both indent each line after the first.
 | --- | --- |
 | `lane start` → lane event, brief blob, a default expectation "worker_done by due" | `note`: a judgement or owner statement worth keeping |
 | inbox watcher → worker_done, question and escalation events; lane status | `decide`: an owner ruling (verbatim quote, scope, what it supersedes) |
-| `lane retire` → retired with the receipt, or stopped with the reason the worktree was kept; either, and a retire of a lane already retired, closes the lane's expectations (as does the stop of `lane start --resume`) | `ask-owner` / `answered`: open owner questions |
+| `lane retire` → retired with the receipt, or stopped with the reason the worktree was kept; either, and a retire of a lane already retired, closes the lane's expectations (as does the stop of `lane start --resume`) | `owner request` / `owner resolve`: what only the owner can give (§2) |
 | github watcher → new head, CI change, merged or closed, issue and milestone transitions; a merge auto-creates a PENDING receipt in the PR's release | `case`: customer and support case updates |
 | `gate record` (by the gate lane) and detection of a gate comment at the head | `pin` / `unpin`: current priorities |
 | expectations met or overdue; every watcher ALERT; `pr ready` results; `heavy` and lock take/drop | `release tagged`, if the watcher has not yet seen the tag |
@@ -1835,7 +1871,7 @@ prints a reply's first line as it is; both indent each line after the first.
 
 "Regularly" holds by construction. The watchers run continuously, and the coordinator loop runs the cheap
 `steward doctor` on every wake. Doctor flags a dead watcher, a settled lane not yet retired, a stopped lane
-whose kept worktree needs a decision, an overdue
+whose kept worktree needs a decision, an open owner request, an overdue
 expectation, a merged PR without a receipt, a log or memory conflict copy, and a lease this host does
 not hold: missing, released or held elsewhere (§6.2).
 
@@ -1865,7 +1901,7 @@ not hold: missing, released or held elsewhere (§6.2).
 - **PRs:** per release; head, CI, threads, and gates with verdicts and findings.
 - **Releases:** the receipt table per version, RC SHA and tag.
 - **Decisions:** owner rules with quotes, active and superseded.
-- **Questions:** open owner questions with recommended defaults.
+- **Owner requests:** the open ones, each with why and the owner's step.
 - **Cases.**
 - **Log:** filter by host, actor, kind, subject and date. Times are shown in the owner's time zone and
   stored in UTC.
@@ -2119,7 +2155,8 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   the viewer mark it, but it is never applied as current state. Every projection ignores it, which is each
   table projected from events: `lanes` (`lane.started`, `.supervisor`, `.session`, `.dispatched`,
   `.heartbeat`, `.ask`, `.reply`, `.resumed`, `.done`, `.exited`, `.stopped`, `.retired`, `.refused`),
-  `expectations` (`expect.added`, `.met`, `.overdue`, `.closed`), `pins` (`pin.added`, `.removed`), `gates`
+  `expectations` (`expect.added`, `.met`, `.overdue`, `.closed`), `requests` (`owner.requested`,
+  `.reminded`, `.resolved`), `pins` (`pin.added`, `.removed`), `gates`
   (`gate.recorded`), `reports` and `attachments` with their search rows (`report.opened`, `.appended`,
   `.attached`) and `lease` itself (`lease.taken`, `.stolen`, `.released`). So does every reader that folds
   current state from the events themselves: a lane's state (its phase, asks, replies and reads, which `now`,

@@ -20,9 +20,16 @@ other flags. A question left only in your own output never reaches anyone.
   yet. Go on with other work and run `steward lane ask --resume <id>` later, or end your turn: the reply
   reaches you when it lands.
 - When you are blocked and need the coordinator to act, run `steward lane escalate --body "<what you need>"`.
+- **Never ask the owner.** No interactive question, ever: your question goes to the coordinator, and what
+  only the owner can give (a secret, a production write, money) goes to it as an escalation naming the
+  owner's exact step, which it records as an owner request (`steward` › Never block on the owner). Go on
+  with all that does not depend on the answer meanwhile.
 - Finish with exactly one `steward lane done --outcome succeeded --body "<what you did, what you found, what
   is left>"`, or `--outcome failed` when the work is not done. Never encode a failure only in prose, and never
   exit silently. The body names the PR and its head commit when there is one, and your report's id.
+
+Orca: the `.claude/settings.local.json` or `.codex/config.toml` in your Orca lane's tree is steward's, the
+guard that keeps your agent from asking the owner. Never commit, change or delete it.
 
 ## Rules
 

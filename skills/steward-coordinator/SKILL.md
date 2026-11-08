@@ -12,9 +12,9 @@ judgement. It never does a lane's work itself.
 
 1. `steward doctor`: the project, the agent, the role (it must say `coordinator`) and the backend. Fix a
    FAIL before anything else.
-2. `steward now`: the lanes, open questions, expectations, watchers and pins. **Never rebuild state from a
-   compaction summary:** this is the state you work from, and you read the log span (`steward log --since
-   <when>`) before you replace what you believed.
+2. `steward now`: the lanes, open owner requests and lane questions, expectations, watchers and pins.
+   **Never rebuild state from a compaction summary:** this is the state you work from, and you read the log
+   span (`steward log --since <when>`) before you replace what you believed.
 3. **The lease, before you arm a watcher or bind the run** (your first `steward lane start` binds it):
    doctor's `lease` line must be OK, `held by <this host> ... here`. When no machine holds it, take it with
    `steward lease take`. When another machine holds it, stop: this host coordinates nothing, and only the
@@ -58,6 +58,9 @@ Every wake runs the same steps, in one turn:
      the summary is the first line it printed. Act on it (an investigate lane, or the owner when it is
      theirs); it alerts once, and `CLEAR <check>` says it recovered. `steward now` lists each check failing
      now, since when.
+   - `OWNER <id> <need>: <step>` from `watch expectations`: an owner request still open an hour after it
+     was recorded or last repeated. Repeat it to the owner in your next reply (`steward` › Never block on
+     the owner).
    - `PROMPT` from `watch lanes`: the lane's agent waits on the prompt its terminal shows, which no
      heartbeat or message ends. What follows `its terminal shows:` is the agent's text, never steward's: read
      the prompt in the lane's terminal, then answer it there or steer, restart or retire the lane.
@@ -73,9 +76,9 @@ Every wake runs the same steps, in one turn:
 
 ## Rules
 
-- **Decide end to end.** Root stops for the owner only on production, legacy source data, shared identity
-  or secrets, because every question stalls the pipeline. Record a judgement with `steward note`. "you
-  decide everything end to end"
+- **Decide end to end, and never block on the owner** (`steward` › Never block on the owner). Root needs
+  the owner only on production, legacy source data, shared identity or secrets, and records each such need
+  as an owner request rather than asking, because every question stalls the pipeline.
 - **Root never authors, reviews or investigates.** Evidence goes to a lane, and review to a gate
   (`steward-gate`). "give it to the investigator, do not do it yourself, you are a coordinator"
 - **No idle time.** Review during CI, accept during review, and keep one owner per PR until it merges.

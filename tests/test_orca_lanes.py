@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import time
+import tomllib
 from pathlib import Path
 from unittest.mock import ANY
 
@@ -958,6 +959,38 @@ def test_a_resume_that_never_launched_retires_though_its_branch_holds_commits_no
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0, retired.stderr
     assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
+
+
+@pytest.mark.parametrize(
+    ("agent", "name", "read", "guard"),
+    [
+        ("claude", ".claude/settings.local.json", json.loads, {"permissions": {"deny": ["AskUserQuestion"]}}),
+        (
+            "codex",
+            ".codex/config.toml",
+            tomllib.loads,
+            {"tools": {"experimental_request_user_input": {"enabled": False}}},
+        ),
+    ],
+)
+def test_an_orca_lanes_tree_guards_its_agent_from_asking_the_owner_and_a_retire_counts_it_only_changed(
+    lab, agent, name, read, guard
+):
+    # Orca launches the agent with flags of its own, so the agent reads the deny of its interactive question
+    # tool from its tree (#448). The file is steward's, not the lane's work: a retire removes the tree, and
+    # counts the file only once the lane changed it.
+    lab.set_behaviour("exec sleep 60")
+    kept, changed = (lab.started("--kind", "author", "--agent", agent) for _ in range(2))
+    for lane in (kept, changed):
+        assert read((Path(lanes.owned(lab.root, lane)["worktree"]) / name).read_text()) == guard
+    altered = Path(lanes.owned(lab.root, changed)["worktree"]) / name
+    altered.write_text(altered.read_text() + "\n")
+    retired = steward("lane", "retire", kept, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    assert not Path(lanes.owned(lab.root, kept)["worktree"]).exists()
+    refused = steward("lane", "retire", changed, cwd=lab.root)
+    assert refused.returncode == 1 and "uncommitted changes" in refused.stderr
+    assert altered.exists()
 
 
 def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes_it(lab):

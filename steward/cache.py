@@ -27,8 +27,9 @@ from steward.project import ProjectError, resolve
 # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt; 3: expectations met,
 # overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status); 5: gates projected;
 # 6: the prs mirror; 7: reports and attachments projected; 8: the lease projected, fenced events skipped;
-# 9: lane.parked (the `parked` status) and lane.redispatched projected, each only from root
-SCHEMA_VERSION = 9
+# 9: lane.parked (the `parked` status) and lane.redispatched projected, each only from root; 10: the owner's
+# requests projected
+SCHEMA_VERSION = 10
 
 SCHEMA = """
 CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);
@@ -49,6 +50,8 @@ CREATE TABLE expectations(id TEXT PRIMARY KEY, lane TEXT, what TEXT, check_cmd T
 CREATE TABLE monitors(name TEXT PRIMARY KEY, host TEXT, pid INTEGER, started_at TEXT, last_beat TEXT,
     last_event TEXT, cursor TEXT);
 CREATE TABLE pins(id TEXT PRIMARY KEY, text TEXT, until TEXT);
+CREATE TABLE requests(id TEXT PRIMARY KEY, need TEXT, why TEXT, step TEXT, created_at TEXT, reminded_at TEXT,
+    state TEXT, reason TEXT);
 CREATE TABLE gates(id TEXT PRIMARY KEY, repo_id TEXT, pr INTEGER, head TEXT, scope TEXT, since_head TEXT,
     depth INTEGER, lane TEXT, model TEXT, verdict TEXT, body_blob TEXT, comment_url TEXT, report_id TEXT,
     round INTEGER, created_at TEXT);

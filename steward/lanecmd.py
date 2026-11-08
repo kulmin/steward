@@ -764,6 +764,10 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         # Each git with its paths read as the names they are.
         lane = functools.partial(dispatch.lane_git, source, launch, errors="surrogateescape", common=common)
         head, listed, gone = os.path.join(scratch, "index"), "", not Path(worktree).is_dir()
+        # The guard an Orca start wrote in the tree (`orcabackend.prepare`), steward's, never the lane's: out
+        # of what git lists, and counted only once it holds other bytes than steward's.
+        guard = dispatch.NO_ASK_FILES.get(launch.get("agent")) if launch.get("backend") == "orca" else None
+        spec = ("--", ".", f":(top,exclude){guard[0]}") if guard else ()
         # All of HEAD's trees, which `ls-tree` reads too. A revision ends with `--`, so a top-level entry
         # named HEAD (`head` where names fold) never makes git refuse it as ambiguous.
         lane("read-tree", "HEAD", "--", index=head, remote=url)
@@ -781,7 +785,7 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
                 tracked = ("status", "--porcelain", "-z", "--untracked-files=no", "--ignored=no")
                 lane(*tracked, "--ignore-submodules=all", index=fetching, remote=url)
             try:
-                listed = lane(*CHANGES, index=head, quiet=True)
+                listed = lane(*CHANGES, *spec, index=head, quiet=True)
             except dispatch.Warned as warned:
                 cause = (
                     f"git cannot see all of the worktree {worktree}, so it may hide work there; clear what "
@@ -801,6 +805,8 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         found = [("uncommitted changes",)] if changed or staged != held else []
         if gone:
             return found
+        if guard and not found and _guard_changed(Path(worktree), *guard):
+            found.append(("uncommitted changes",))
         # The paths of entries named .git below the top, whether a .git directory is at it, and whether the
         # walk read all of the tree, which steward's own limits can cut short.
         dotted, top, unread = [], False, False
@@ -871,6 +877,17 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
     if hidden := sum(f"./{path}" not in kept for path in dotted):
         found.append((f"{hidden} entries named .git below the tree's top",))
     return found
+
+
+def _guard_changed(worktree: Path, name: str, text: str) -> bool:
+    """Whether the guard file `name` in a lane's tree holds other bytes than steward wrote there, or cannot be
+    read as a regular file below the tree (a link the lane put on the way counts); gone, it holds nothing."""
+    try:
+        return events.contents(worktree / name, whose="steward", top=worktree) != text.encode()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 def _work(

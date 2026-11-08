@@ -146,6 +146,7 @@ ONE_PER_COMMAND = [
     ["watch", "lanes"],
     ["inbox", "drain"],
     ["expect", "list"],
+    ["owner", "resolve", "x"],
     ["now"],
     ["pin", "x"],
     ["unpin", "x"],

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import threading
 import time
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,10 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
     root.mkdir()
     assert steward("init", str(root)).returncode == 0
     assert sorted(str(path.relative_to(root)) for path in root.rglob("*") if ".git" not in path.parts) == [
+        ".claude",
+        ".claude/settings.local.json",
+        ".codex",
+        ".codex/config.toml",
         ".gitignore",
         "drop",
         "local",
@@ -205,6 +210,8 @@ def test_an_init_killed_part_way_leaves_a_root_a_rerun_completes(tmp_path, fake_
     assert steward("init", str(root)).returncode == 0
     assert git("log", "--format=%s", cwd=root) == "steward init"
     assert sorted(path.name for path in root.iterdir()) == [
+        ".claude",
+        ".codex",
         ".git",
         ".gitignore",
         "drop",
@@ -330,6 +337,28 @@ def test_init_refuses_inside_a_git_working_tree(tmp_path, monkeypatch, where):
     assert registered(os.environ) == []
 
 
+def test_init_guards_a_coordinator_at_the_root_from_asking_the_owner_and_keeps_the_owners_settings(tmp_path):
+    # A coordinator session at the root reads its agent's settings there: Claude's deny of AskUserQuestion,
+    # taken beside the rules Claude Code wrote, and Codex's question tools off. A Codex config of the owner's
+    # without that setting stays as it is, and init says what to add (#448).
+    root = tmp_path / "project"
+    (root / ".claude").mkdir(parents=True)
+    (root / ".claude" / "settings.local.json").write_text('{"permissions": {"allow": ["Bash(ls:*)"]}}')
+    first = steward("init", str(root))
+    assert first.returncode == 0, first.stderr
+    settings = json.loads((root / ".claude" / "settings.local.json").read_text())
+    assert settings == {"permissions": {"allow": ["Bash(ls:*)"], "deny": ["AskUserQuestion"]}}
+    codex = tomllib.loads((root / ".codex" / "config.toml").read_text())
+    assert codex == {"tools": {"experimental_request_user_input": {"enabled": False}}}
+
+    (root / ".codex" / "config.toml").write_text('model = "o3"\n')
+    again = steward("init", str(root))
+    assert again.returncode == 0, again.stderr
+    assert json.loads((root / ".claude" / "settings.local.json").read_text()) == settings  # once
+    assert (root / ".codex" / "config.toml").read_text() == 'model = "o3"\n'
+    assert "add `experimental_request_user_input = { enabled = false }` to its [tools]" in again.stdout
+
+
 def test_init_under_an_ascii_locale_makes_and_registers_a_utf8_root_as_its_own_text(tmp_path):
     # The C locale with UTF-8 mode off, where Python reads a path and writes text as ASCII, as a Latin-1
     # locale reads them as Latin-1: project.toml (which holds a §) and the registry are UTF-8, and the root
@@ -371,6 +400,8 @@ def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     assert steward("init", str(root)).returncode == 0
     assert registered(os.environ) == [root]
     assert sorted(path.name for path in root.iterdir()) == [
+        ".claude",
+        ".codex",
         ".git",
         ".gitignore",
         "drop",

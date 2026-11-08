@@ -26,8 +26,9 @@ from steward.project import ProjectError, resolve
 
 # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt; 3: expectations met,
 # overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status); 5: gates projected;
-# 6: the prs mirror; 7: reports and attachments projected; 8: the lease projected, fenced events skipped
-SCHEMA_VERSION = 8
+# 6: the prs mirror; 7: reports and attachments projected; 8: the lease projected, fenced events skipped;
+# 9: lane.parked (the `parked` status) and lane.redispatched projected, each only from root
+SCHEMA_VERSION = 9
 
 SCHEMA = """
 CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);

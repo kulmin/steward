@@ -1,18 +1,20 @@
-"""`steward handoff [--to <device>]`: the lease holder gives up the lease and leaves nothing behind that the
-next machine needs (DESIGN §6.6).
+"""`steward handoff [--to <device>] [--park]`: the lease holder gives up the lease and leaves nothing behind
+that the next machine needs (DESIGN §6.6).
 
 Every check runs first, in DESIGN's order, against the truth at that moment (origin, Orca, Syncthing, each
 asked then), and refuses at the first that fails, with its reason and remedy, before anything is changed: the
-lanes, the code, the inbox, what is left of each lane on this host, the vault and Syncthing. Only then does
-handoff act: it stops this host's watchers, locks the vault's agent, records the coordinator's run as ended,
-writes its `handoff` event, fsyncs the log, checks that Syncthing's index holds it, releases the lease at
-that event's epoch (`lease.release`), and last waits, bounded, for Syncthing to report the project's folder
-in sync. Each step is safe to run again: every run, a run again too, makes every check against the state
-then, and then every step; only the events and the release check their own state: `run.ended` and
-`handoff` are each written once for the work this host did at the epoch before them, so a run again writes
-them again only once this host logged something else there since, as a watcher it stops again does, with a
-lease or none (`_done`); and a lease this host's own handoff released is not released again. Any other host
-refuses with the LEASE line, so nothing runs on a non-holder.
+lanes, the code, the inbox, what is left of each lane on this host, the vault and Syncthing; but `--park`,
+once every check has passed over every lane but those it parks, first parks each live lane (`_park`), for the
+next machine to redispatch, safe to make again, and then makes every check again. Only then does handoff act:
+it stops this host's watchers, locks the vault's agent, records the coordinator's run as ended, writes its
+`handoff` event, fsyncs the log, checks that Syncthing's index holds it, releases the lease at that event's
+epoch (`lease.release`), and last waits, bounded, for Syncthing to report the project's folder in sync. Each
+step is safe to run again: every run, a run again too, makes every check against the state then, and then
+every step; only the events and the release check their own state: `run.ended` and `handoff` are each written
+once for the work this host did at the epoch before them, so a run again writes them again only once this host
+logged something else there since, as a watcher it stops again does, with a lease or none (`_done`); and a
+lease this host's own handoff released is not released again. Any other host refuses with the LEASE line, so
+nothing runs on a non-holder.
 """
 
 from __future__ import annotations
@@ -35,7 +37,9 @@ from steward import (
     config,
     dispatch,
     events,
+    expect,
     inbox,
+    lanecmd,
     lanes,
     lease,
     log,
@@ -53,8 +57,15 @@ from steward.project import resolve
 STOP_WAIT = 30.0  # seconds a watcher has to end once handoff asked it to
 SCAN_WAIT = 120.0  # seconds Syncthing has to scan the project for what handoff wrote
 SYNC_WAIT = 600.0  # seconds handoff waits for the folder to be in sync toward the devices
-POLL = 1.0  # seconds between its looks at the completion
-PARK = "--park is B12's and not built yet; settle and retire every lane, then hand off"
+PARK_WAIT = 600.0  # seconds `--park` waits for the lanes it told to report done
+POLL = 1.0  # seconds between its looks at the completion, and at the lanes it told to park
+# What `--park` tells each live lane (`steward lane send`)
+PARK = (
+    "`steward handoff --park` parks this lane, so the project can move to another machine: commit your work "
+    "in progress and push it to your branch, add what you found and what is left to your report (open one "
+    "with `steward report write` if you have none), then `steward lane done`. The next machine starts a lane "
+    "on your branch from your brief and that report."
+)
 SENDS = ("sendreceive", "sendonly")  # the folder types whose local changes Syncthing sends
 OWN = ("run.ended", "handoff")  # the events handoff writes, once for the work before them (`_done`)
 SHAPE = (KeyError, TypeError, AttributeError, ValueError)  # what an answer in another shape raises
@@ -72,17 +83,19 @@ def configure(parser: argparse.ArgumentParser) -> None:
         help="the Syncthing device (its name or ID) taking over; by default every connected one sharing "
         "the project's folder",
     )
-    parser.add_argument("--park", action="store_true", help="park live lanes for re-dispatch (B12; refused)")
+    parser.add_argument(
+        "--park",
+        action="store_true",
+        help="park each live lane: tell it to push its work and report done, then record it parked, with its "
+        "branch, head, brief and report, for `steward lane redispatch` on the next machine",
+    )
 
 
 def run(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
-    if args.park:
-        print(f"steward handoff: refused: {PARK}", file=sys.stderr)
-        return 1
     try:
         root = resolve(args.project, environ, Path.cwd()).root
-        _handoff(root, args.to, environ)
+        _handoff(root, args.to, args.park, environ)
     except Left as error:
         print(log.inert(f"steward handoff: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
@@ -93,7 +106,7 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
-def _handoff(root: Path, to: str | None, environ: dict[str, str]) -> None:
+def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str]) -> None:
     project = config.load(root)
     _readable(root)  # first, as the lease's state and every check read what it covers
     zone = zoneinfo.ZoneInfo(project.timezone)
@@ -112,7 +125,7 @@ def _handoff(root: Path, to: str | None, environ: dict[str, str]) -> None:
         raise lease.refusal(held, zone)
     # Every run makes every step, whatever an earlier one did, so a watcher or an unlocked agent started after
     # the release, which takes no lease, ends again; only the events and the release check their own state
-    scan, devices = _checked(root, project, to, environ)
+    scan, devices = _checked(root, project, to, park, environ)
     cursors = _stop_watchers(root)
     _inbox(root)  # again: a watcher may have delivered an entry before it stopped
     secret._lock(root, argparse.Namespace(), environ)
@@ -134,22 +147,53 @@ def _handoff(root: Path, to: str | None, environ: dict[str, str]) -> None:
     elif released:  # once, by this host's own handoff
         _say(f"lease: {held.line(zone)}")
     else:
-        _say(lease.release(root, source, url, held, environ, zone))
+        _say(lease.release(root, source, url, held, environ, zone, _vouching(root)))
     _synced(scan, devices, to, environ)
     _say("handed off: the next machine takes over with `steward resume`")
 
 
 def _checked(
-    root: Path, project: config.Config, to: str | None, environ: dict[str, str]
+    root: Path, project: config.Config, to: str | None, park: bool, environ: dict[str, str]
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Every check, in DESIGN §6.6's order, before anything changes: each refuses at once, naming what fails
-    and the remedy. Returns what `_syncing` does."""
-    _lanes(root)
+    and the remedy; returns what `_syncing` does. To `park`, every check passes first, over every lane but
+    those to park, each live lane of this host's, whose own checks `_live` makes, and each an earlier run told
+    to park; only then does the park act (`_park`), the one step that changes anything before handoff's own,
+    and every check runs again, over every lane, on what it changed: the parked lanes' own states, and the
+    done reports they sent."""
+    if not park:
+        return _checks(root, project, to, environ, set())
+    live = _live(root, environ)
+    # Each an earlier run told to park and did not park yet: not retired, or retired by a park cut off before
+    # its `lane.retired` or its `lane.parked`, which `_park` records (`lanecmd._unrecorded`)
+    told = {
+        lane
+        for lane, launch in lanes.records(root).items()
+        if launch.get("parking") and (not launch.get("retired") or lanecmd._unrecorded(root, lane, launch))
+    }
+    _checks(root, project, to, environ, {*live, *told})
+    _park(root, live, environ)
+    return _checks(root, project, to, environ, set())
+
+
+def _checks(
+    root: Path, project: config.Config, to: str | None, environ: dict[str, str], parking: set[str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Every check, in DESIGN §6.6's order, of every lane but those `parking`."""
+    _lanes(root, parking)
     _code(root, project)
     _inbox(root)
-    _resources(root, environ)
+    _resources(root, environ, parking)
     _vault(root)
     return _syncing(root, project, to, environ)
+
+
+def _vouching(root: Path) -> tuple[tuple[str, str], ...]:
+    """What the release vouches for (DESIGN §6.6): each lane of the vouch record (`lease.vouched`) no
+    redispatch used up, with the digest of its start: this host's parks, and the lanes the lease's last
+    release vouched for, which each later release carries on until a redispatch uses it up; never by the
+    log, which a lane may write."""
+    return tuple((lane, digest) for lane, (digest, used) in sorted(lease.vouched(root).items()) if not used)
 
 
 def _say(line: str) -> None:
@@ -202,16 +246,17 @@ def _unlooked(error: OSError) -> None:
         )
 
 
-def _lanes(root: Path) -> None:
-    """Every lane is settled and retired: in the log, and on this host's launch records."""
+def _lanes(root: Path, parking: set[str]) -> None:
+    """Every lane but those `parking` is settled and retired, or parked: in the log, and on this host's launch
+    records."""
     connection = cache.refresh(root)
     try:
-        rows = connection.execute("SELECT id, status FROM lanes WHERE status IS NOT 'retired'").fetchall()
+        rows = connection.execute("SELECT id, status FROM lanes WHERE status NOT IN ('retired', 'parked')")
+        unretired = {row["id"]: row["status"] for row in rows if row["id"] not in parking}
     finally:
         connection.close()
-    unretired = {row["id"]: row["status"] for row in rows}
     for lane, launch in lanes.records(root).items():
-        if not launch.get("retired"):
+        if not launch.get("retired") and lane not in parking:
             unretired.setdefault(lane, "not retired on this host")
     if unretired:
         named = ", ".join(f"{lane} ({status})" for lane, status in sorted(unretired.items()))
@@ -220,7 +265,103 @@ def _lanes(root: Path) -> None:
             "lane retire <lane>`, then hand off"
         )
         raise Refusal(*Marked((step,)).marked("The lanes", Written(named)))
-    _say("lanes: every lane is settled and retired")
+    _say("lanes: every lane is settled and retired, or parked")
+
+
+def _live(root: Path, environ: dict[str, str]) -> list[str]:
+    """Each live lane of this host's that `--park` has not told yet, each refused, by name, unless its record
+    and the log show it can be parked: the start its record holds the digest of is in the log, with a brief
+    that can be read here (`lanecmd.briefed`), which a redispatch starts it again from, so an older steward's
+    record, which holds none, refuses; and, but for a gate, it can be told (`deliverable`)."""
+    live = []
+    for lane, launch in lanes.records(root).items():
+        state = lanes.read(root, lane)
+        if launch.get("retired") or launch.get("parking") or state is None or state.status in lanes.TERMINAL:
+            continue
+        unbriefed = "; no redispatch could start it again, so let it finish and retire it, then hand off"
+        lanecmd.briefed(root, lane, launch.get("started"), unbriefed)
+        if launch["kind"] != "gate":
+            try:
+                lanecmd._owner_backend(root, lane, environ).deliverable(lane, "lane.message")
+            except Refused as error:
+                raise _untold(lane, error) from None
+        live.append(lane)
+    return live
+
+
+def _untold(lane: str, error: Refused) -> Refusal:
+    """The refusal of a park that cannot tell the lane, by what `error`, its backend's refusal, says."""
+    cannot = Marked((f"lane {lane} cannot be told to park: ",)).then(*parts(error))
+    return Refusal(*cannot.then(f"; retire it with `steward lane retire {lane}` instead, then hand off"))
+
+
+def _park(root: Path, live: list[str], environ: dict[str, str]) -> None:
+    """Park each lane of this host's `live` names, and each one an earlier run began to (DESIGN §6.6 step 1):
+    record each as `parking` on its launch record, then tell each but a gate, which has nothing to push, to
+    push its work and report done (`PARK`), once (`_told`); wait, at most PARK_WAIT, until each lane told has
+    settled; then retire each as a park (`lanecmd._retire`), a gate as it is: its agent stopped, its tree
+    clean and its HEAD on origin's branch, it is recorded `parked` with that branch's tip and its report.
+    Safe to make again: a run again tells only the lanes not told yet, waits for those told, and parks each
+    settled one, a park cut off after any of its writes too; a lane told that is retired otherwise, or
+    parked, is past. One that cannot be told, one that does not settle in time, and one whose park keeps its
+    tree, refuse by name."""
+    for lane in live:  # recorded before it is told, so a run cut off between the two tells it (below)
+        lanes.update_record(root, lane, parking=True)
+    # Each to park and not past: not retired, or retired by its park, cut off before its `lane.parked`; and
+    # of them each but a gate, whose done it waits for, told while it has not settled and the log holds no
+    # park message of root's to it yet, so once
+    parks, told = [], []
+    for lane, launch in lanes.records(root).items():
+        state = lanes.read(root, lane)
+        if not launch.get("parking") or not state or state.parked is not None:
+            continue
+        if launch.get("retired") and not launch.get("parked"):
+            continue
+        parks.append(lane)
+        if launch["kind"] == "gate":
+            continue
+        told.append(lane)
+        if state.status not in lanes.TERMINAL and not _told(root, lane):
+            try:
+                lanecmd._owner_backend(root, lane, environ).send(lane, PARK)
+            except Refused as error:  # left as it was: a run again checks it as a live lane (`_live`)
+                lanes.update_record(root, lane, parking=False)
+                raise _untold(lane, error) from None
+            _say(f"lanes: told {lane} to park")
+    deadline = time.monotonic() + PARK_WAIT
+    while unsettled := {
+        lane: status for lane in told if (status := lanecmd._lane(root, lane).status) not in lanes.TERMINAL
+    }:
+        if time.monotonic() >= deadline:
+            late = (
+                f"lanes told to park have not reported done in {PARK_WAIT:g} s; let each finish (`steward "
+                "lane show <lane>`), or retire one that cannot (`steward lane retire <lane>`), then `steward "
+                "handoff --park` again, which waits for them again"
+            )
+            named = ", ".join(f"{lane} ({status})" for lane, status in sorted(unsettled.items()))
+            raise Refusal(*Marked((late,)).marked("The lanes", Written(named)))
+        time.sleep(POLL)
+    for lane in parks:
+        # As `lane retire` closes them; before the park, as a run again skips a lane recorded parked
+        expect.close_lane(root, environ, lane)
+        try:
+            lanecmd._retire(root, lane, False, environ, park=True)
+        except lanecmd.Kept as kept:
+            stopped = (f"lane {lane} is stopped, not parked: ", *parts(kept))
+            raise Refusal(
+                *Marked(stopped).then("; once that is cleared, `steward handoff --park` parks it")
+            ) from None
+        if (state := lanecmd._lane(root, lane)).status == "parked":
+            _say(f"lanes: parked {lane} at {state.parked.get('head')}")
+
+
+def _told(root: Path, lane: str) -> bool:
+    """Whether the log holds root's park message to the lane (`PARK`), as its backend's `send` writes it: one
+    of the lane's own actor tells it nothing."""
+    return any(
+        row["kind"] == "lane.message" and row["actor"] == "root" and lanes.event_data(row).get("text") == PARK
+        for row in lanes.history(root, lane)
+    )
 
 
 def _code(root: Path, project: config.Config) -> None:
@@ -320,11 +461,11 @@ def _inbox(root: Path) -> None:
         raise Refused(f"the inbox: deliveries not acknowledged: {', '.join(pending)}; {drain}")
 
 
-def _resources(root: Path, environ: dict[str, str]) -> None:
-    """Nothing steward records of a lane still runs on this host: a plain lane's supervisor, an Orca lane's
-    terminal, which one `terminal list` shows, however many lanes are on record (DESIGN §6.6 names what B12
-    and `heavy` add)."""
-    records = lanes.records(root)
+def _resources(root: Path, environ: dict[str, str], parking: set[str]) -> None:
+    """Nothing steward records of a lane but those `parking` still runs on this host: a plain lane's
+    supervisor, an Orca lane's terminal, which one `terminal list` shows, however many lanes are on record, a
+    parked one's too; and no parked lane's worktree is there (DESIGN §6.6 names what `heavy` adds)."""
+    records = {lane: launch for lane, launch in lanes.records(root).items() if lane not in parking}
     for lane, launch in records.items():
         if launch["backend"] == "plain" and plain.running(launch):
             pid = (launch.get("supervisor") or {}).get("pid")
@@ -334,6 +475,16 @@ def _resources(root: Path, environ: dict[str, str]) -> None:
         for lane, launch in records.items()
         if launch["backend"] == "orca" and (terminal := launch.get("terminal"))
     }
+    for lane, launch in records.items():  # each tree a park removed, once it was clean and pushed
+        if (
+            launch.get("parked")
+            and launch.get("worktree")
+            and _is(bool, Path(launch["worktree"]), follow=False)
+        ):
+            raise Refused(
+                f"lane {lane} is parked, but its worktree {launch['worktree']} is there again, which steward "
+                "does not check; push what it holds to the lane's branch, then remove it and hand off"
+            )
     if terminals:
         try:
             live = orca.terminals(environ)

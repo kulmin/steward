@@ -343,25 +343,28 @@ class PlainBackend(DispatchBackend):
             lanes.update_record(self.root, lane, launched=False)
             raise
 
+    def deliverable(self, lane: str, kind: str) -> Lane:
+        state = self._lane(lane)
+        if state.status in lanes.TERMINAL:
+            raise Refused(f"lane {lane} is {state.status}; nothing reads a {kind.removeprefix('lane.')} now")
+        record = lanes.owned(self.root, lane)
+        if unresolved(record):  # what a send that timed out recorded may still reach it: never twice
+            raise Refused(
+                f"lane {lane}'s supervisor, whose tmux new-session gave no answer, may still start, so "
+                "nothing is sent: what is recorded for it reaches its agent once it runs; wait for "
+                "`steward watch lanes`, which finds out whether it does"
+            )
+        if record.get("exited") and not resumable(record.get("session")):
+            raise Refused(f"lane {lane} exited before its agent had a session, so nothing can resume it")
+        return state
+
     def _deliver(self, lane: str, kind: str, data: dict) -> str:
         """Append a reply or message under the lane lock, and relaunch a lane whose supervisor exited."""
         with lanes.locked(self.root, lane):
-            state = self._lane(lane)
-            if state.status in lanes.TERMINAL:
-                raise Refused(
-                    f"lane {lane} is {state.status}; nothing reads a {kind.removeprefix('lane.')} now"
-                )
+            state = self.deliverable(lane, kind)
             if kind == "lane.reply" and state.reply_to(data["ask"]) is not None:
                 raise Refused(f"ask {data['ask']} of lane {lane} already has a reply")
             record = lanes.owned(self.root, lane)
-            if unresolved(record):  # what a send that timed out recorded may still reach it: never twice
-                raise Refused(
-                    f"lane {lane}'s supervisor, whose tmux new-session gave no answer, may still start, so "
-                    "nothing is sent: what is recorded for it reaches its agent once it runs; wait for "
-                    "`steward watch lanes`, which finds out whether it does"
-                )
-            if record.get("exited") and not resumable(record.get("session")):
-                raise Refused(f"lane {lane} exited before its agent had a session, so nothing can resume it")
             event = lanes.append(self.root, lane, kind, data, self.environ, by="root")
             if record.get("exited"):
                 try:

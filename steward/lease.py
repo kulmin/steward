@@ -32,7 +32,9 @@ from steward.project import resolve
 
 REF = "refs/steward/lease"
 EPOCH = re.compile(r"[1-9][0-9]{0,17}")  # below `events.MAX_EPOCH`
+DIGEST = re.compile(r"[0-9a-f]{64}")  # a parked lane's start's (`lanecmd.digested`)
 TAKE = "take it with `steward lease take`"
+VOUCHED = "parked"  # in `local/`: the vouch record (`vouched`)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -46,6 +48,9 @@ class Lease:
     taken_at: str
     released_at: str | None = None
     hlc: str | None = None  # its event's clock: none on a commit not steward's own push made
+    # Of a release by `handoff --park`: each lane parked, with its start's digest, which a redispatch on the
+    # next machine starts only from (`vouched`), as no lane writes the lease
+    parked: tuple[tuple[str, str], ...] = ()
 
     def line(self, zone: zoneinfo.ZoneInfo) -> str:
         if self.released_at:
@@ -62,6 +67,7 @@ class Lease:
             "taken_at": self.taken_at,
             "released_at": self.released_at,
             "hlc": self.hlc,
+            "parked": " ".join(f"{lane}:{digest}" for lane, digest in self.parked) or None,
         }
         lines = (f"{key}: {value}" for key, value in fields.items() if value is not None)
         return f"steward lease: epoch {self.epoch}, {state}\n\n" + "\n".join(lines) + "\n"
@@ -116,7 +122,13 @@ def _parsed(sha: str, message: str) -> Lease | None:
         return None
     if hlc is not None and Hlc.parse(hlc) is None:
         return None
-    return Lease(sha, host, int(epoch), fields.get("reason", ""), taken, fields.get("released_at"), hlc)
+    parked = tuple(tuple(entry.split(":")) for entry in fields.get("parked", "").split())
+    if not all(
+        len(pair) == 2 and lanes.NAME.fullmatch(pair[0]) and DIGEST.fullmatch(pair[1]) for pair in parked
+    ):
+        return None
+    reason, released = fields.get("reason", ""), fields.get("released_at")
+    return Lease(sha, host, int(epoch), reason, taken, released, hlc, parked)
 
 
 class _Logged(Exception):
@@ -317,6 +329,10 @@ def run(args: argparse.Namespace) -> int:
     if args.action == "take" and args.steal and not args.reason.strip():
         print("steward lease take: usage error: --steal needs --reason <why>", file=sys.stderr)
         return 2
+    # The vouch lock's module (`vouching`), loaded before a step that can run out of descriptors (#425)
+    if args.action == "take":
+        from steward import watch  # noqa: F401 - which imports this module
+
     try:
         root = resolve(args.project, environ, Path.cwd()).root
         project = config.load(root)
@@ -368,7 +384,11 @@ def take(
         return f"{lease.line(zone)}, here already", lease.epoch
     if held and not steal:
         raise refusal(lease, zone)
-    # Each take is a new lease; a steal takes one held elsewhere
+    # Each take is a new lease, which vouches for no lane an earlier one did (`resume` records what the
+    # release it took over from vouched for), emptied before the push, so a take cut off after it keeps none
+    # either; a steal takes one held elsewhere
+    with vouching(root) as found:
+        found.clear()
     reason = " ".join(reason.split()) or "take"
     # Above origin's epoch and every one the logs hold, so a ref deleted on origin, or an arbiter moved to an
     # ops repo added later, never starts the epochs again under the ones already logged
@@ -378,12 +398,48 @@ def take(
     return _change(root, source, url, kind, new, lease, environ, zone), epoch
 
 
+def vouched(root: Path) -> dict[str, tuple[str, str | None]]:
+    """The vouch record, in `local/`, which no lane writes (DESIGN §6.6): lane id → the digest of the start
+    (`lanecmd.digested`) of each parked lane a release of `handoff --park` vouched for, as `steward resume`
+    took it over, or this host's park vouched for it, and the lane `lane redispatch` started in its place once
+    one did, which uses the vouch up: never vouched for again, nor carried on. None before any."""
+    top = events.local_dir(root)
+    try:
+        text = events.contents(top / VOUCHED, whose="steward", top=top).decode()
+    except FileNotFoundError:
+        return {}
+    lines = (line.split(" ") for line in text.splitlines())
+    return {lane: (digest, (used or [None])[0]) for lane, digest, *used in lines}
+
+
+@contextlib.contextmanager
+def vouching(root: Path) -> Iterator[dict[str, tuple[str, str | None]]]:
+    """The vouch record (`vouched`) to change, under its lock: what the caller leaves in it is written back
+    whole, by rename, so a crash leaves it as it was before or after, never between."""
+    from steward import watch  # which imports this module
+
+    top = events.local_dir(root)
+    cause = "steward cannot take the lock of the record of the lanes it vouches for, so it leaves it as it is"
+    with watch.locked(top / f"{VOUCHED}.lock", top=top, cause=cause):
+        found = vouched(root)
+        yield found
+        lines = (f"{lane} {digest}{f' {used}' if used else ''}\n" for lane, (digest, used) in found.items())
+        events.replace(top / VOUCHED, "".join(sorted(lines)), top=top)
+
+
 def release(
-    root: Path, source: Path, url: str, lease: Lease, environ: dict[str, str], zone: zoneinfo.ZoneInfo
+    root: Path,
+    source: Path,
+    url: str,
+    lease: Lease,
+    environ: dict[str, str],
+    zone: zoneinfo.ZoneInfo,
+    parked: tuple[tuple[str, str], ...] = (),
 ) -> str:
     """Release `lease`, the one this host holds as origin has it now (`current`): `lease release` and
-    `handoff`, which releases the epoch its `handoff` event carries."""
-    new = dataclasses.replace(lease, commit="", released_at=clock.iso(clock.now(environ)), hlc=None)
+    `handoff`, which releases the epoch its `handoff` event carries, vouching for the lanes it `parked`."""
+    released = clock.iso(clock.now(environ))
+    new = dataclasses.replace(lease, commit="", released_at=released, hlc=None, parked=parked)
     return _change(root, source, url, "lease.released", new, lease, environ, zone)
 
 

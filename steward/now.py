@@ -2,7 +2,8 @@
 
 After a compaction or a resume, root reads `steward now`, never a summary. It shows the live lanes with their
 kind, PR, age and phase; lanes whose agent exited before it reported done, with why; settled lanes not yet
-retired; stopped lanes with the reason their worktree was kept; starts this host left unfinished before
+retired; stopped lanes with the reason their worktree was kept; lanes `handoff --park` parked, each with the
+command that starts it again; starts this host left unfinished before
 `lane.started`, with their worktree; the open PRs `steward watch github` mirrors, with their head, CI and
 gate verdict; open lane questions, marking the lanes that wait for them; overdue
 expectations; the watchers, whether each runs, with their last beat; and root's pins.
@@ -14,13 +15,14 @@ import argparse
 import contextvars
 import datetime
 import os
+import shlex
 import sqlite3
 import sys
 import zoneinfo
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, config, events, lanes, log, plain, watch
+from steward import blobs, cache, clock, config, dispatch, events, lanes, log, plain, watch
 from steward.dispatch import Refused, parts
 from steward.lanes import as_text
 from steward.project import resolve
@@ -71,7 +73,7 @@ def sections(
     ).fetchall()
     monitors = {row["name"]: row for row in connection.execute("SELECT * FROM monitors")}
     pins = connection.execute("SELECT * FROM pins ORDER BY id").fetchall()
-    live, exited, settled, stopped, questions = [], [], [], [], []
+    live, exited, settled, stopped, parked, questions = [], [], [], [], [], []
     for row in rows:
         state = states[row["id"]]
         if row["status"] in LIVE:
@@ -83,6 +85,20 @@ def sections(
         elif row["status"] == "stopped":
             reason = (events.parsed(row["retire_receipt"]) or {}).get("reason")  # a lane.stopped's data
             stopped.append(f"{row['id']}  {row['kind']}  {where(row)}: {reason}")
+        elif row["status"] == "parked":  # what `steward resume` lists for its re-dispatch (§6.6 step 8)
+            # Its head only as steward writes one: a lane can write a park in root's form
+            head = (state.parked or {}).get("head") if state else None
+            at = f" at {head[:12]}" if isinstance(head, str) and dispatch.SHA.fullmatch(head) else ""
+            # A command names a lane id alone: any other id is the log's text, which a lane may write
+            named = lanes.NAME.fullmatch(row["id"])
+            then = (
+                f"steward lane redispatch {row['id']}"
+                if named
+                else "no lane id steward writes, so no command"
+            )
+            parked.append(
+                f"{row['id'] if named else shlex.quote(row['id'])}  {row['kind']}  {where(row)}{at}: {then}"
+            )
         else:
             settled.append(f"{row['id']}  {row['kind']}  {row['status']}  {where(row)}")
         for ask, data in state.asks.items() if state and row["status"] in LIVE else ():
@@ -112,6 +128,7 @@ def sections(
         "Exited before done": exited,
         "Settled, not retired": settled,
         "Stopped, worktree kept": stopped,
+        "Parked, to re-dispatch": parked,
         "Unfinished starts": unfinished,
         "Open PRs": pr.view(root, connection, now),
         "Failing checks": checks.view(root, connection, zone),

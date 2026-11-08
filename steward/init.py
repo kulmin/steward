@@ -121,7 +121,6 @@ def _synced(root: Path, environ: Mapping[str, str]) -> None:
     says."""
     projects = syncthing.projects(environ)
     if not events.within(root, projects):
-        print(log.inert(f"not synced: {root} is not under {projects}, so steward shares nothing of it"))
         return
     roots, kept, text = syncthing.planned(projects, root)
     for found in roots:

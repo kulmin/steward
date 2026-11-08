@@ -912,7 +912,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   tmux server's socket (`<root>/local/tmux`, below) is denied, so the lane can neither list it nor connect to
   that server, which would run its commands outside the sandbox (#449). Every lane of the project reaches that
   one server, whoever starts or relaunches it and whatever `TMUX_TMPDIR` they have, so every launch denies the
-  server its lane runs on. The profile is TOML, which names only UTF-8 paths, and Codex reads `*`, `?`, `[`
+  server its lane runs on. Codex's deny holds only for a path that exists when its sandbox starts: a lane
+  reached a server in a directory made after its start (codex-cli 0.166.0, 2026-11-09). A lane in the
+  background starts no server, and a later lane on tmux may start it while that lane's agent still runs, so
+  every plain lane's start makes the directory, mode 700, before its agent starts (`spawn`).
+  The profile is TOML, which names only UTF-8 paths, and Codex reads `*`, `?`, `[`
   and `]` in a profile's path as a glob, with no escape (a write grant on one refuses Codex's start, and a
   deny on one misses the path itself), so a Codex lane's start whose root or git directory holds either is
   refused, naming the path. Its environment holds no `TMUX` or `TMUX_PANE`
@@ -1297,23 +1301,26 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     install`), which the lane runs as one of its own commands, runs the checked-out PR's lifecycle scripts.
     Today's Orca workers already run repo code under `bypassPermissions`, and PRs come only from the owner's
     own lanes on private repos. An OS sandbox is a later decision.
-  - A Codex lane's sandbox guards against an agent's mistakes, not against a hostile agent (#455). Its
-    network grant (`permissions.steward.network.enabled`, as `network_access=true` was) lets it connect to
-    every Unix socket on a path it can reach, and several run commands as the owner, outside the sandbox: on
-    Linux, the session bus (`systemd-run --user`) and the compositor's IPC (`niri msg action spawn`), both
-    reached from the sandbox on codex-cli 0.166.0 (2026-11-08; reached, nothing run); and every tmux server
-    but steward's own (above), the owner's default one included, and a live pre-#449 lane's `-L` server in
-    tmux's directory, which lives until its project's last pre-#449 lane is retired. Its directory stays open because Codex
-    masks a denied path that does not exist yet with a read-only file there, on the host's filesystem, for
-    the whole run (codex-cli 0.166.0, 2026-11-08): denying `/tmp/tmux-<uid>` before the owner's first tmux
-    since boot would keep the owner's tmux from starting while any Codex lane runs. The lane needs the bus and the ssh agent, for gh's token in the
-    keyring and the signing of its commits, so they stay open; Codex's proxy mode
-    (`features.network_proxy`) would refuse every Unix socket and break both. This puts a Codex lane on the
-    same footing as a Claude lane, which runs as the owner. On macOS, Codex's Seatbelt profile with network
-    on and no proxy allows all outbound traffic, Unix sockets included, and the profile's deny becomes a
-    deny of file reads and writes there; Codex guards its own daemon's socket directory with a separate
-    deny of `network-outbound` too (codex-rs/sandboxing at rust-v0.166.0, read, not run on a Mac). So on
-    macOS the tmux deny may not stop a connect, and a Codex lane may still reach steward's tmux server.
+  - A Codex lane's sandbox guards against an agent's mistakes, not against a hostile agent (#455). Its network
+    grant (`permissions.steward.network.enabled`, as `network_access=true` was) lets it connect to every Unix
+    socket on a path it can reach, and several run commands as the owner, outside the sandbox: on Linux, the
+    session bus (`systemd-run --user`) and the compositor's IPC (`niri msg action spawn`), both reached from
+    the sandbox on codex-cli 0.166.0 (2026-11-08; reached, nothing run); and every tmux server but its own
+    project's steward server in `<root>/local/tmux` (above). That includes the owner's default one; the `-L`
+    servers in tmux's directory of a project's lanes started before #449, while one of their sessions runs;
+    and every other registered project's steward server, in that project's root, which only that project's
+    lanes deny (a lane reached one from the sandbox on codex-cli 0.166.0, 2026-11-09). Tmux's directory stays
+    open because Codex masks a denied path that does not exist yet with a read-only file there, on the host's
+    filesystem, for the whole run (codex-cli 0.166.0, 2026-11-08): denying `/tmp/tmux-<uid>` before the
+    owner's first tmux since boot would keep the owner's tmux from starting while any Codex lane runs. The
+    lane needs the bus and the ssh agent, for gh's token in the keyring and the signing of its commits, so
+    they stay open; Codex's proxy mode (`features.network_proxy`) would refuse every Unix socket and break
+    both. This puts a Codex lane on the same footing as a Claude lane, which runs as the owner. On macOS,
+    Codex's Seatbelt profile with network on and no proxy allows all outbound traffic, Unix sockets included,
+    and the profile's deny becomes a deny of file reads and writes there; Codex guards its own daemon's socket
+    directory with a separate deny of `network-outbound` too (codex-rs/sandboxing at rust-v0.166.0, read, not
+    run on a Mac). So on macOS the tmux deny may not stop a connect, and a Codex lane may still reach
+    steward's tmux server.
   - The vault's password in the OS keyring (#447) is readable by every process of the owner's uid that
     reaches the session bus on Linux, or the login Keychain on macOS, as the owner's own `secret-tool lookup`
     is: a Claude lane, which runs as the owner, and a Codex lane too, whose network grant reaches the session

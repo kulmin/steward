@@ -555,9 +555,12 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         raise Refused(f"lane {lane}'s agent cannot start: an argument in its argv holds a NUL")
     worktree = Path(record["worktree"])
     command = tmux(environ)
-    if command and record.get("server"):  # where its server listens, which tmux -S does not make
+    # Where its server listens, which tmux -S does not make: made for a lane in the background too, before its
+    # agent starts, as a Codex sandbox denies only a path that exists at its start, and a later lane on tmux
+    # starts the server there while this agent still runs (#449)
+    if record.get("server"):
         path = Path(record["server"])
-        if why := unlistenable(path):
+        if command and (why := unlistenable(path)):
             raise Refused(why)
         try:
             path.parent.mkdir(mode=0o700, exist_ok=True)  # a socket there is the owner's alone

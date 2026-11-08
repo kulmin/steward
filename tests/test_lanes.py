@@ -1613,9 +1613,10 @@ def test_a_codex_lane_reaches_no_tmux_server_that_runs_its_commands_outside_its_
     # owner, outside the sandbox (#449). Every lane of the project reaches steward's one server, in its root,
     # whatever TMUX_TMPDIR started or relaunched it, every launch denies that server's directory, and no
     # lane's environment names a tmux pane; `lane show` names that server from a shell with another
-    # TMUX_TMPDIR too. CI has no Codex, so the sandbox is a fake that refuses a connect below a path the
-    # launch's profile denies and allows any other, as codex-cli 0.166.0's own does on Linux (the PR shows
-    # it). It tries steward's socket and, in each TMUX_TMPDIR a lane ran under, an earlier steward's.
+    # TMUX_TMPDIR too, and a lane in the background, started before any lane on tmux, as well. CI has no
+    # Codex, so the sandbox is a fake that refuses a connect below a path the launch's profile denies, if that
+    # path existed at the sandbox's start, and allows any other, as codex-cli 0.166.0's own does on Linux (the
+    # PR shows it). It tries steward's socket and, in each TMUX_TMPDIR a lane ran under, an earlier steward's.
     if not HAS_TMUX:
         pytest.skip("tmux is not on PATH")
     lab.configure(backend="plain", agent="codex")
@@ -1625,30 +1626,40 @@ def test_a_codex_lane_reaches_no_tmux_server_that_runs_its_commands_outside_its_
     earlier = {"worktree": str(lab.root / "local" / "worktrees" / "lane")}  # a record from before #449
     sockets = [lab.tmux_socket, *(plain.socket(earlier, environ) for environ in (os.environ, other))]
     escaped, sandbox = lab.tmp / "escaped", lab.tmp / "sandbox.py"
+    started, live = lab.tmp / "started", lab.tmp / "live"  # the background lane's sandbox; a server
     sandbox.write_text(
         f"""
-import json, os, subprocess, sys, tomllib
+import json, os, subprocess, sys, time, tomllib
 argv = json.load(open(os.path.join({str(lab.calls)!r}, sys.argv[1] + ".json")))["argv"]
 values = [arg.split("=", 1)[1] for arg in argv if arg.startswith("permissions.steward.filesystem=")]
 table = tomllib.loads("table = " + values[0])["table"] if values else {{}}
+denies = [path for path, access in table.items() if access == "deny" and os.path.exists(path)]
+if sys.argv[1] == "1":  # in the background: it tries once steward's server runs
+    open({str(started)!r}, "w").close()
+    deadline = time.monotonic() + 60
+    while not os.path.exists({str(live)!r}) and time.monotonic() < deadline:
+        time.sleep(0.05)
 for socket in map(os.path.realpath, {list(map(str, sockets))!r}):
-    denied = any(access == "deny" and socket.startswith(path + "/") for path, access in table.items())
+    denied = any(socket.startswith(path + "/") for path in denies)
     if os.path.exists(socket) and not denied:
         tmux = ["tmux", "-S", socket, "run-shell", "echo " + socket + " >> {escaped}"]
         subprocess.run(tmux, env={{"PATH": os.environ["PATH"]}})
 """
     )
-    # The first lane's first run asks and exits; the second lane's, started from the other TMUX_TMPDIR, stays
-    # on, so its server is live when the reply relaunches the first lane from there too.
+    # The background lane's run waits for a server; the first lane's first run asks and exits; the second
+    # lane's, started from the other TMUX_TMPDIR, stays on, so its server is live when the background lane
+    # tries it and when the reply relaunches the first lane from there too.
     lab.set_behaviour(
         f"""
-        [ "$1" = 1 ] && echo '{{"type":"thread.started","thread_id":"thread-42"}}'
+        [ "$1" = 2 ] && echo '{{"type":"thread.started","thread_id":"thread-42"}}'
         {sys.executable} {sandbox} $1
-        if [ "$1" = 1 ]; then steward lane ask --question "ok?" --wait 0; exit 0; fi
+        if [ "$1" = 2 ]; then steward lane ask --question "ok?" --wait 0; exit 0; fi
         steward lane heartbeat --phase running
-        [ "$1" = 2 ] && exec sleep 60
+        [ "$1" = 3 ] && exec sleep 60
         """
     )
+    background = lab.started("--kind", "author", env={"STEWARD_TMUX": "steward-test-no-tmux"})
+    lab.wait(started.exists, what="the background lane's sandbox", lane=background)
     first = lab.started("--kind", "author")
     lab.wait_kind(first, "lane.exited")
     try:
@@ -1656,6 +1667,8 @@ for socket in map(os.path.realpath, {list(map(str, sockets))!r}):
         lab.wait_kind(second, "lane.heartbeat")
         on = ["tmux", "-S", lab.tmux_socket, "has-session", "-t", f"=steward-{second}"]
         assert subprocess.run(on, capture_output=True).returncode == 0  # its server is the one on record
+        live.touch()
+        lab.wait_kind(background, "lane.heartbeat")
         reply = steward("lane", "reply", first, "--body", "go", cwd=lab.root, env=other)
         assert reply.returncode == 0, reply.stderr
         lab.wait_kind(first, "lane.heartbeat")
@@ -1664,7 +1677,7 @@ for socket in map(os.path.realpath, {list(map(str, sockets))!r}):
             subprocess.run(["tmux", "-S", socket, "kill-server"], capture_output=True)
 
     assert not escaped.exists(), escaped.read_text()  # the sockets it escaped through
-    assert not {"TMUX", "TMUX_PANE"} & {name for call in (1, 2, 3) for name in lab.call(call)["env"]}
+    assert not {"TMUX", "TMUX_PANE"} & {name for call in (1, 2, 3, 4) for name in lab.call(call)["env"]}
     shown = steward("lane", "show", first, "--json", cwd=lab.root, env=other)
     assert json.loads(shown.stdout)["lane"]["server"] == str(lab.tmux_socket)
 

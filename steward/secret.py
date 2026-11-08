@@ -77,10 +77,9 @@ KDBX = bytes.fromhex("03d9a29a67fb4bb5")  # every KDBX file's first bytes, a pub
 KEEPASSXC_APP = "/Applications/KeePassXC.app/Contents/MacOS"  # where KeePassXC.app keeps its CLI on macOS
 COLUMNS = ("Group", "Title", "Last Modified")  # what `secret list` reads of an export
 VAULT = Path("vault", "agents.kdbx")  # below the root
-# In `local/`, where no Codex lane writes: each file a `get --to-file` of this host made, by its path, device
-# and inode, which doctor flags while that path holds it (`left`): never a path a log names (#451)
+# In `local/`, where no Codex lane writes: the resolved path of each file a `get --to-file` of this host
+# made, which doctor flags while it names a file through no link (`left`): never a path a log names (#451)
 MADE = "secret-files.json"
-MADE_FILE = {"path": Path, "device": int, "inode": int}
 UNHELD = "refused: the request holds no descriptor, open for writing, of the file at the path it names"
 SERVICE = "steward"  # the OS keyring entry's service; the vault's path tells one project's from another's
 # Each refusal of a command that needs the vault, finds no agent and starts none from the OS keyring (#447):
@@ -406,39 +405,36 @@ def _logged(request: dict) -> tuple[str, dict]:
 
 
 def _recorded(root: Path, path: str, held: int | None) -> None:
-    """Add the file `get --to-file` made at `path` to this host's record (MADE), under its lock, dropping each
-    entry no longer there (`left`). A caller may name any path, so only `held` proves the file is the one it
-    made: a descriptor of the regular file at that absolute path, open for writing, which a lane's sandbox
-    opens only where the lane writes anyway, never the vault, project.toml or the agent's lock."""
+    """Add the file `get --to-file` made at `path` to this host's record (MADE) by that path resolved, under
+    its lock, dropping each entry no longer there (`left`). A caller may name any path, so only `held` proves
+    the file is the one it made: a descriptor of the regular file at that absolute path, open for writing,
+    which a lane's sandbox opens only where the lane writes anyway, never the vault, project.toml or the
+    agent's lock."""
     try:
         made = None if held is None else os.fstat(held)
         writable = made is not None and fcntl.fcntl(held, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY
-        there = writable and os.path.isabs(path) and os.path.samestat(made, os.lstat(path))
+        resolved = os.path.realpath(path)
+        there = writable and os.path.isabs(path) and os.path.samestat(made, os.lstat(resolved))
     except OSError:
         there = False
     if not there or not stat.S_ISREG(made.st_mode):
         raise Refusal(UNHELD)
-    local, entry = events.local_dir(root), {"path": path, "device": made.st_dev, "inode": made.st_ino}
+    local = events.local_dir(root)
     cause = "steward cannot take the lock of its record of the files `--to-file` makes, so it reads nothing"
     with watch.locked(local / f"{MADE}.lock", top=local, cause=cause):
-        kept = [each for each in left(root) if each["path"] != path]
-        events.replace(local / MADE, json.dumps([*kept, entry]), top=local)
+        kept = [each for each in left(root) if each != resolved]
+        events.replace(local / MADE, json.dumps([*kept, resolved]), top=local)
 
 
-def left(root: Path) -> list[dict]:
-    """Each entry of this host's record of the files `get --to-file` made (`_recorded`) whose path still holds
-    its file, by device and inode: what doctor flags. A hand may write the record, so an entry counts only of
-    its shape, each field set."""
-    local, found = events.local_dir(root), []
-    for each in events.stored(local / MADE, [{}], top=local) or []:
-        try:
-            shaped = events.fits(each, MADE_FILE) and None not in map(each.get, MADE_FILE)
-            status = os.lstat(each["path"]) if shaped else None
-        except OSError:
-            continue
-        if status and (status.st_dev, status.st_ino) == (each["device"], each["inode"]):
-            found.append(each)
-    return found
+def left(root: Path) -> list[str]:
+    """Each path in this host's record of the files `get --to-file` made (`_recorded`) that still resolves to
+    itself, so no part of it is a link, and names a regular file: what doctor flags. A lane may swap a
+    directory on its own path for a link to `vault/`, and a file's device and inode tell nothing then, as the
+    vault's next save may take the inode of the file the lane removed (#451). A hand may write the record, so
+    it counts only of its shape."""
+    local = events.local_dir(root)
+    paths = events.stored(local / MADE, [Path], top=local) or []
+    return [path for path in paths if os.path.realpath(path) == path and os.path.isfile(path)]
 
 
 def _set(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:

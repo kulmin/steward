@@ -541,9 +541,7 @@ def _scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     with contextlib.suppress(OSError):  # a local/ this caller cannot write scans again next time
         events.replace(local / SCANNED, json.dumps(kept), top=local)
     remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
-    found += [
-        ("WARN", *Marked((remove,)).marked("The file", Written(each["path"]))) for each in secret.left(root)
-    ]
+    found += [("WARN", *Marked((remove,)).marked("The file", Written(file))) for file in secret.left(root)]
     scanned = f"{len(logs)} day files of the log, {len(stored)} blobs and {len(printed)} lane logs"
     return found or [("OK", f"no secret-shaped string in {scanned}, and no file `secret get --to-file` left")]
 

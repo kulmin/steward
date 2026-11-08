@@ -2695,6 +2695,7 @@ FOUND = [
     "a new escape view",
     "a file left",
     "a long path",
+    "a path through a link",
 ]
 ESC = chr(0x1B)
 # What stands right before a token in a stored line, which JSON writes as an escape
@@ -2732,7 +2733,7 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     # but starts as one, or in a line cut short or behind a duplicate key; one right after a color, ESC or a
     # C1 in a stored line, as the write path refuses it; one a pattern or a view added since a scan saw the
     # file clean finds. And a file `get --to-file` of this host made while it is there, however long its
-    # path, by this host's record.
+    # path, by this host's record, which names it by the path it resolves to.
     rotate = "rotate that secret, and remove it there"
     why = "which no write of steward's makes"
     if found == "a day file":
@@ -2789,7 +2790,7 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
         lanes.write_record(project, "lane_x", {"backend": "plain", "agent": "codex"})
         printed = {"type": "item.completed", "item": {"aggregated_output": f"# deploy token\n{TOKEN}\n"}}
         path.write_text(json.dumps(printed) + "\n")
-    if found not in ("a file left", "a long path"):
+    if found not in ("a file left", "a long path", "a path through a link"):
         pattern = "new key" if found == "a new pattern" else "GitHub token"
         flagged = [("FAIL", f"{path} holds a secret-shaped string ({pattern}), {why}: {rotate}")]
         assert scanned(project) == flagged and scanned(project) == flagged
@@ -2801,7 +2802,12 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
             out /= "d" * min(200, 3900 - len(str(out)))
         out.mkdir(parents=True)
         out /= "out"
-    assert steward("secret", "get", "agents/app/api", "--to-file", str(out), cwd=project).returncode == 0
+    given = out
+    if found == "a path through a link":  # as a temp dir on macOS is, below the link /var
+        (project / "real").mkdir()
+        (project / "linked").symlink_to("real")
+        given, out = project / "linked" / "out", project / "real" / "out"
+    assert steward("secret", "get", "agents/app/api", "--to-file", str(given), cwd=project).returncode == 0
     [read] = secret_events(project)
     assert read["data"]["file"].startswith("blob:") == (found == "a long path")
     remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
@@ -2812,22 +2818,30 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
 
 @pytest.mark.parametrize(
     "forged",
-    ["a day file's lines", "a request without a descriptor", "a read-only one", "a swapped directory"],
+    [
+        "a day file's lines",
+        "a request without a descriptor",
+        "a read-only one",
+        "another file's",
+        "a reused inode behind a link",
+    ],
 )
 def test_doctor_tells_the_owner_to_remove_no_file_a_lane_names(vault, project, tmp_path, forged):
     # A lane may write this host's day file and send the agent any request, so neither a `secret.read` line
     # there nor a request naming the vault, project.toml or the agent's empty lock makes doctor tell the owner
-    # to remove them: the agent records a `--to-file` path only with a descriptor of that file open for
-    # writing, and doctor reads that record alone, in `local/`, where no lane writes (#451). Nor does a file a
-    # lane recorded at its own path once it swaps a directory on that path for a link to `vault/`: the path
-    # counts only while it holds the recorded device and inode.
+    # to remove them: the agent records a `--to-file` path only with a descriptor, open for writing, of the
+    # file at that path, and doctor reads that record alone, in `local/`, where no lane writes (#451). Nor
+    # does a path a lane recorded for its own file once it swaps a directory on that path for a link to
+    # `vault/`, even while the vault holds that file's inode, as the vault's next save may take it once the
+    # file is gone.
     kept = [project / "vault" / "agents.kdbx", project / "project.toml"]
-    if forged == "a swapped directory":
+    if forged == "a reused inode behind a link":
         own = tmp_path / "lane" / "d"
         own.mkdir(parents=True)
-        out = str(own / "agents.kdbx")
-        assert steward("secret", "get", "agents/app/api", "--to-file", out, cwd=project).returncode == 0
-        own.rename(own.with_name("e"))
+        out = own / "agents.kdbx"
+        assert steward("secret", "get", "agents/app/api", "--to-file", str(out), cwd=project).returncode == 0
+        out.replace(kept[0])
+        own.rmdir()
         own.symlink_to(project / "vault")
         assert clean(project)
         return
@@ -2842,10 +2856,10 @@ def test_doctor_tells_the_owner_to_remove_no_file_a_lane_names(vault, project, t
             lock = project / "local" / "secret" / "agent.lock"
             assert lock.stat().st_size == 0
             for path in [*kept, lock]:
-                with path.open("rb") as file:
-                    held = {"held": file.fileno()} if forged == "a read-only one" else {}
+                with path.open("rb") as file, (tmp_path / "lane-file").open("wb") as other:
+                    held = {"a read-only one": file.fileno(), "another file's": other.fileno()}.get(forged)
                     with pytest.raises(Refusal) as refused:
-                        secret._asked(project, {**READ, "file": str(path)}, None, **held)
+                        secret._asked(project, {**READ, "file": str(path)}, None, held=held)
                 assert refused.value.args == (secret.UNHELD,)
             assert clean(project)  # while the agent's lock is there
         return

@@ -96,7 +96,6 @@ def run(args: argparse.Namespace) -> int:
 
 def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> None:
     project = config.load(root)
-    handoff._readable(root)  # first, as the cache, the lanes and every check read what it covers
     zone = zoneinfo.ZoneInfo(project.timezone)
     _projects(root, environ)  # before step 1, which writes `local/`, and the arbiter's clone in step 2
     if _tool(root, environ):

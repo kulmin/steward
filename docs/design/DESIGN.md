@@ -942,12 +942,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   remote URLs that config sets and, on a call that may reach origin, the URL steward asks origin by
   (`origin_url`), never one the repository's config sets. Each of its gits that compares or writes a tree (a
   retire's and resume's count of a lane's work, the start's checkout, handoff's `status`, resume's
-  fast-forward of the tool) takes those compare settings as that tree's own git resolves them, on its
-  branch, by its git directory, each include and conditional include followed (`dispatch.compared`, #429),
-  so it sees a lane's tree as the lane's git does, whatever branch `src/<repo>` is on; from the repository's
-  config as it was when steward made its directory, before any lane ran, whose lines that set them and whose
-  include lines steward keeps there, in their order, so a setting a lane wrote since never hides its work
-  (#121). Its
+  fast-forward of the tool) takes those compare settings as that tree's own git resolves them: git itself
+  reads them in the tree's context, the repository's config where it lives and every file it includes, each
+  condition of an `includeIf` (`gitdir:`, `gitdir/i:`, `onbranch:`, `hasconfig:remote.*.url:`) and each
+  path (relative, `~`, not UTF-8) meaning what it means to the tree's own git (`dispatch.compared`, #429), so
+  it sees a lane's tree as the lane's git does, whatever branch `src/<repo>` is on. A lane may write the
+  shared repository config, and no setting a lane writes steers steward (#121): steward records that file's
+  own lines that set those settings or include a file, as git lists them, when it makes its directory,
+  before any lane ran, and each such git refuses while they differ, naming the lines that differ and the
+  recorded ones, verbatim, to set back. A directory an older steward made recorded the settings alone, in
+  its config, so there its check covers no include line. Its
   checkout leaves each LFS file as its pointer, so git-lfs asks no host, whatever a committed `.lfsconfig`
   names: a lane that needs the content fetches it itself, with the lane's own git (`git lfs pull` in the
   repo's `setup`). It never checks a submodule's content, whose git
@@ -1263,8 +1267,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     or include line git reads from a file a Codex lane writes though it cannot write that config: below
     `state/`, `local/cache`, `local/t` or a lane's tree of any project registered on the host, or in a git
     directory's store, reflogs, LFS objects or worktrees, judged by each directory of the path git names as
-    well as the file (`dispatch.settings`, #429). It reads the registry for that only where git followed an
-    include, and then refuses while it cannot read it. It follows an include into a temporary directory every
+    well as the file (`dispatch.settings`, #429). It reads the registry for that only where the config git
+    reads holds an include line, matched or not, and then refuses while it cannot read it. It follows an include into a temporary directory every
     process may write, `/tmp` or macOS's per-user `TMPDIR`, which a Codex lane's sandbox writes too: the owner
     should keep no included git config there. For it to matter, the owner's own config must point an include
     there.

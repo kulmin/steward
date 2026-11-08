@@ -1427,11 +1427,7 @@ UNSHOWN = {
         f'{EXCLUDES} "$mine" && echo notes > "$mine" && echo draft > notes',
         f"1 {IGNORED}",
     ),
-    # Settings in the shared config steward's git never reads (`dispatch.own_common`).
-    "a mode core.fileMode hides": (
-        "git config core.fileMode false && chmod +x README",
-        "uncommitted changes",
-    ),
+    # A setting in the shared config steward's git never reads (`dispatch.own_common`).
     "a file core.excludesFile hides": (
         'mine="$(git rev-parse --path-format=absolute --git-common-dir)/ignore" && echo notes > "$mine" && '
         'git config core.excludesFile "$mine" && echo draft > notes',
@@ -1460,6 +1456,40 @@ def test_what_a_lane_hides_from_git_status_counts_as_work(lab, hidden, command):
         kept = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
         said = f"lane {lane}'s worktree has {named}, which a resume would not carry"
     assert kept.returncode == 1 and said in kept.stderr and worktree.is_dir(), kept.stderr
+
+
+@pytest.mark.parametrize(
+    "plant, lines, kept",
+    [
+        (
+            "git config core.fileMode false && chmod +x README",
+            "core.filemode = false",
+            "core.filemode = true",
+        ),
+        ("git config include.path '~/hidden.inc'", "include.path = ~/hidden.inc", "none"),
+    ],
+    ids=["a value it changed", "an include it added"],
+)
+def test_a_lane_that_edits_what_steward_recorded_of_the_shared_config_stops_its_retire_by_name(
+    lab, plant, lines, kept
+):
+    # A lane may write the shared repository's config, where a line that sets how a tree compares, or one
+    # that includes a file, would hide a mode it changed: steward recorded those lines before any lane ran,
+    # and a retire refuses while they differ, naming the lines and the recorded ones to set back, so no
+    # setting a lane wrote steers it (#121, #429).
+    lab.set_behaviour(f"{plant}\nsteward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.exited")
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 1 and Path(worktree_of(lab, lane)).is_dir(), retired.stderr
+    config = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=lab.source) + "/config"
+    assert (
+        "uncommitted changes steward could not check (the repository's config sets how git compares a tree, "
+        "or includes a file, otherwise than steward recorded before any lane ran, and a lane may write it, "
+        "which never steers steward; set those lines back to the recorded ones, in their place, then run "
+        "this again)"
+    ) in retired.stderr
+    assert retired.stderr.endswith(f". The file: {config}. Its lines: {lines}. Recorded: {kept}\n")
 
 
 @pytest.mark.parametrize("named", ["by default, XDG_CONFIG_HOME ending in /", "by core.excludesFile"])
@@ -6562,7 +6592,8 @@ def test_stewards_git_writes_and_compares_a_lanes_tree_as_the_lanes_own_git_does
     # config their excludes file, for one branch alone (`includeIf "onbranch:"`), the repository's the
     # opposite directly: steward's checkout of a lane's tree on `feature`, and its count of the lane's work
     # there, go by what the lane's own git reads on that branch, never by what src/app's reads on `main`
-    # (#429). A mode the lane changed is work; a file the owner's excludes file ignores is none.
+    # (#429). A mode the lane changed is work; a file the owner's excludes file ignores is none. An include
+    # git never follows there, by a path it could not expand, fails no read of steward's, as none of git's.
     for name, value in GIT_ENV.items():
         monkeypatch.setenv(name, value)
     source = tmp_path / "src" / "app"
@@ -6580,6 +6611,7 @@ def test_stewards_git_writes_and_compares_a_lanes_tree_as_the_lanes_own_git_does
     (tmp_path / "ignore").write_text("*.log\n")
     (tmp_path / "excludes.inc").write_text(f"[core]\n\texcludesFile = {tmp_path / 'ignore'}\n")
     git("config", "--global", "includeIf.onbranch:feature.path", str(tmp_path / "excludes.inc"), cwd=source)
+    git("config", "--global", "includeIf.onbranch:nomatch.path", "~nosuchuser/config", cwd=source)
     tree = dispatch.worktrees_dir(tmp_path) / "lane_a"
     head = git("rev-parse", "HEAD", cwd=source)
     dispatch.add_worktree(source, tree, dispatch.Target(head, "feature", "main", "new-branch", APP))
@@ -6588,6 +6620,70 @@ def test_stewards_git_writes_and_compares_a_lanes_tree_as_the_lanes_own_git_does
     (tree / "x.log").write_text("built\n")
     assert git("status", "--porcelain", cwd=tree) == "M README"  # as the lane's own git counts it
     launch = {"worktree": str(tree), "gitdir": git("rev-parse", "--absolute-git-dir", cwd=tree)}
+    assert lanecmd._changed(source, launch, None) == [("uncommitted changes",)]
+
+
+HASCONFIG = pytest.mark.skipif(
+    tuple(map(int, git("--version", cwd="/").split()[2].split(".")[:2])) < (2, 36),
+    reason="git before 2.36 never matches hasconfig:",
+)
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        ("includeIf.gitdir:{common}/worktrees/.path", "{file}"),
+        ("includeIf.gitdir:./worktrees/.path", "{file}"),
+        ("includeIf.gitdir/i:{COMMON}/WORKTREES/.path", "{file}"),
+        ("includeIf.gitdir/i:./WORKTREES/.path", "{file}"),
+        ("includeIf.onbranch:feature.path", "{file}"),
+        pytest.param(
+            "includeIf.hasconfig:remote.*.url:https://github.com/**.path", "{file}", marks=HASCONFIG
+        ),
+        ("include.path", "trusted.inc"),
+        ("include.path", "~/trusted.inc"),
+        ("include.path", "{latin}"),
+    ],
+    ids=[
+        "gitdir:",
+        "gitdir: relative",
+        "gitdir/i:",
+        "gitdir/i: relative",
+        "onbranch:",
+        "hasconfig:remote.*.url:",
+        "a relative path",
+        "a path in ~",
+        "a path not UTF-8",
+    ],
+)
+def test_steward_compares_a_lanes_tree_by_the_settings_its_own_git_resolves_there(
+    tmp_path, monkeypatch, key, value
+):
+    # The repository's config sets core.filemode false directly, then true in a file it includes, by each
+    # condition git matches an include by and each form of path it names one by: the value steward applies
+    # to a lane's tree is the one the tree's own git resolves, git's own answer there, so a mode the lane
+    # changed is its work (#429).
+    for name, setting in GIT_ENV.items():
+        monkeypatch.setenv(name, setting)
+    source = tmp_path / "src" / "app"
+    git("init", "--quiet", "--initial-branch=main", str(source), cwd=tmp_path)
+    (source / "README").write_text("app\n")
+    git("add", "README", cwd=source)
+    git("commit", "--quiet", "-m", "app", cwd=source)
+    common, latin = source / ".git", os.fsencode(tmp_path) + b"/trusted-\xe9.inc"
+    for file in (tmp_path / "trusted.inc", common / "trusted.inc", Path.home() / "trusted.inc", latin):
+        Path(os.fsdecode(file)).write_text("[core]\n\tfilemode = true\n")
+    git("config", "remote.origin.url", APP, cwd=source)
+    git("config", "core.filemode", "false", cwd=source)
+    named = {"common": common, "COMMON": str(common).upper(), "file": tmp_path / "trusted.inc"}
+    git("config", key.format(**named), value.format(**named, latin=os.fsdecode(latin)), cwd=source)
+    tree = dispatch.worktrees_dir(tmp_path) / "lane_a"
+    head = git("rev-parse", "HEAD", cwd=source)
+    dispatch.add_worktree(source, tree, dispatch.Target(head, "feature", "main", "new-branch", APP))
+    os.chmod(tree / "README", 0o755)
+    launch = {"worktree": str(tree), "gitdir": git("rev-parse", "--absolute-git-dir", cwd=tree)}
+    applied = dict(setting.split("=", 1) for setting in dispatch.compared(source, tree, launch))
+    assert applied["core.filemode"] == git("config", "core.filemode", cwd=tree) == "true"
     assert lanecmd._changed(source, launch, None) == [("uncommitted changes",)]
 
 
@@ -6612,17 +6708,21 @@ def test_an_include_named_in_another_case_where_a_lane_writes_refuses_by_name(tm
     assert str(refused.value).endswith(f". The file: {tmp_path / named}. The setting: remote.origin.url")
 
 
-def test_a_start_whose_owners_config_follows_an_include_refuses_while_the_registry_cannot_be_read(lab):
-    # A file an include of the owner's names is judged against the roots of every project registered here
-    # (#429): while steward cannot read the registry, a start that reads such a config refuses, naming it,
-    # never taking it for one that lists no other project. One with no include never reads it
+def test_a_start_whose_owners_config_holds_an_include_line_refuses_while_the_registry_cannot_be_read(lab):
+    # A file an include line of the owner's names is judged against the roots of every project registered
+    # here (#429): while steward cannot read the registry, a start that reads a config holding one refuses,
+    # naming it, never taking it for one that lists no other project, though git follows no include there.
+    # One with no include line never reads it
     # (`test_a_registry_steward_cannot_read_refuses_only_what_reads_it`).
     registry = registry_path(os.environ)
     registry.write_text("[[projects]\n")
-    (lab.tmp / "owner.inc").write_text("[user]\n\tname = Owner\n")
-    git("config", "--global", "include.path", str(lab.tmp / "owner.inc"), cwd=lab.tmp)
+    git("config", "--global", "includeIf.gitdir:/nowhere/.path", str(lab.tmp / "owner.inc"), cwd=lab.tmp)
     result = lab.start("--kind", "author")
-    assert result.returncode == 1 and "cannot read the registry; correct it" in result.stderr, result.stderr
+    assert result.returncode == 1, result.stderr
+    assert (
+        f"the config git reads in {lab.source} holds an include line, whose file steward judges against the "
+        "root of every project registered on this host, and it cannot read the registry; correct it"
+    ) in result.stderr
     assert f". The error: {registry}: " in result.stderr
 
 

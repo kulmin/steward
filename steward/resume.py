@@ -590,7 +590,7 @@ def _submodules(root: Path, checkout: Path, common: Path) -> None:
         mode, sha, _ = meta.split(" ")
         if mode == "160000":  # a gitlink, which git checks out
             recorded[path] = sha
-    bools = dispatch.settings(root, checkout, r"^submodule\..+\.active$", "--type=bool-or-str")
+    bools = dispatch.settings(root, checkout, r"^submodule\..+\.active$", kind="bool-or-str")
     active = {key: value for key, value, *_ in bools}
     updates = dispatch.settings(root, checkout, r"^submodule\..+\.update$")
     modes = {key: (value or "", where) for key, value, where in updates}

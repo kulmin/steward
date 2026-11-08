@@ -714,7 +714,7 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         (common / "info" / "attributes").write_text("* -ident\n")
         # Each git with its paths read as the names they are, and comparing the tree as the tree's own git
         # does, on its branch, by its git directory (`compared`).
-        tree = dispatch.compared(source, Path(worktree), functools.partial(dispatch.lane_git, source, launch))
+        tree = dispatch.compared(source, Path(worktree), launch)
         lane = functools.partial(
             dispatch.lane_git, source, launch, errors="surrogateescape", common=common, config=tree
         )
@@ -789,7 +789,7 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         # Of the owner's global or system config, as the tree's git reads it (`dispatch.settings`), never
         # the repository's config, which a lane may write
         owners = dispatch.settings(
-            source.parent.parent, Path(worktree), r"^core\.excludesfile$", "--path", run=lane
+            source.parent.parent, Path(worktree), r"^core\.excludesfile$", kind="path", run=lane
         )
         configured = (owners[-1][1] or "") if owners else ""
         xdg, home = os.environ.get("XDG_CONFIG_HOME"), os.environ.get("HOME")

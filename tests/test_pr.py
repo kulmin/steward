@@ -200,12 +200,14 @@ def renamed(lab):
     commit(lab, "main", "rm", "--quiet", "README")
 
 
-def wide(lab):
-    """The base adds as many files as GitHub lists of a comparison, none the PR changed."""
-    git("checkout", "--quiet", "main", cwd=lab.seed)
+def wide(lab, branch):
+    """`branch` adds as many files as GitHub lists of a comparison, none the other side changed, after the
+    base moved on."""
+    commit(lab, "main", "rm", "--quiet", ".steward/mcp.json")
+    git("checkout", "--quiet", branch, cwd=lab.seed)
     for n in range(pr.FILES):
         (lab.seed / f"wide-{n}").write_text("")
-    commit(lab, "main", "add", ".")
+    commit(lab, branch, "add", ".")
 
 
 NO_VERDICT = (
@@ -248,7 +250,11 @@ BLOCKERS = {
         "the base and the PR both changed paths: update and gate it again. The paths: README",
     ),
     "a base that changed as many files as GitHub lists": (
-        wide,
+        lambda lab: wide(lab, "main"),
+        f"GitHub lists {pr.FILES} files a side changed, the most it lists: update the PR",
+    ),
+    "a PR that changed as many files as GitHub lists": (
+        lambda lab: wide(lab, "feature"),
         f"GitHub lists {pr.FILES} files a side changed, the most it lists: update the PR",
     ),
     "an unresolved thread on page 2": (

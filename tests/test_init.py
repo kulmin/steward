@@ -339,8 +339,8 @@ def test_init_refuses_inside_a_git_working_tree(tmp_path, monkeypatch, where):
 
 def test_init_guards_a_coordinator_at_the_root_from_asking_the_owner_and_keeps_the_owners_settings(tmp_path):
     # A coordinator session at the root reads its agent's settings there: Claude's deny of AskUserQuestion,
-    # taken beside the rules Claude Code wrote, and Codex's question tools off. A Codex config of the owner's
-    # without that setting stays as it is, and init says what to add (#448).
+    # taken beside the rules Claude Code wrote, and Codex's question tools off, beside the owner's own Codex
+    # settings. A root made before the guard (#448) has none: doctor says so, naming init, which adds it.
     root = tmp_path / "project"
     (root / ".claude").mkdir(parents=True)
     (root / ".claude" / "settings.local.json").write_text('{"permissions": {"allow": ["Bash(ls:*)"]}}')
@@ -350,13 +350,28 @@ def test_init_guards_a_coordinator_at_the_root_from_asking_the_owner_and_keeps_t
     assert settings == {"permissions": {"allow": ["Bash(ls:*)"], "deny": ["AskUserQuestion"]}}
     codex = tomllib.loads((root / ".codex" / "config.toml").read_text())
     assert codex == {"tools": {"experimental_request_user_input": {"enabled": False}}}
+    assert guard(root) == ("OK", "no coordinator session at the root can ask the owner interactively")
 
     (root / ".codex" / "config.toml").write_text('model = "o3"\n')
+    (root / ".claude" / "settings.local.json").write_text(
+        json.dumps({"permissions": {"allow": ["Bash(ls:*)"]}})
+    )
+    status, detail = guard(root)
+    assert status == "WARN" and f"run `steward init {root}`, which adds the guard" in detail
     again = steward("init", str(root))
     assert again.returncode == 0, again.stderr
-    assert json.loads((root / ".claude" / "settings.local.json").read_text()) == settings  # once
-    assert (root / ".codex" / "config.toml").read_text() == 'model = "o3"\n'
-    assert "add `experimental_request_user_input = { enabled = false }` to its [tools]" in again.stdout
+    assert json.loads((root / ".claude" / "settings.local.json").read_text()) == settings
+    assert tomllib.loads((root / ".codex" / "config.toml").read_text()) == {"model": "o3", **codex}
+    assert guard(root)[0] == "OK"
+
+
+def guard(root):
+    """Doctor's `root.guard` line, from the root's coordinator."""
+    report = json.loads(steward("doctor", "--json", cwd=root).stdout)
+    (line,) = (
+        (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "root.guard"
+    )
+    return line
 
 
 def test_init_under_an_ascii_locale_makes_and_registers_a_utf8_root_as_its_own_text(tmp_path):

@@ -12,7 +12,6 @@ import stat
 import string
 import sys
 import time
-import tomllib
 import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
@@ -93,8 +92,8 @@ def _init(root: Path, environ: dict[str, str]) -> int:
     link_memory(root, environ)
     for warning in memory_overrides(root, environ):
         print(log.inert(f"WARN: {warning}"))
-    for said in guard_root(root):
-        print(log.inert(said))
+    for guarded, said in guard_root(root):
+        print(log.inert(said if guarded else f"WARN: {said}"))
     # Wherever Orca runs, the root is the coordinator's Orca project and each clone a lane-source Orca repo,
     # which only the coordinator registers, from its Orca terminal at the root (#124).
     at, why = orca.coordinator(environ)
@@ -192,42 +191,37 @@ def _repository(root: Path) -> None:
     print(log.inert(f"created: {root / '.git'}, a local repository tracking {', '.join(tracked)}"))
 
 
-def guard_root(root: Path) -> list[str]:
+def guard_root(root: Path, *, write: bool = True) -> list[tuple[bool, str]]:
     """Each agent's guard against interactive questions at the root (`dispatch.NO_ASK_FILES`), which a
-    coordinator session there reads from its working directory, as a line each. A missing file is written.
-    Claude's settings, which Claude Code writes to as well, take the deny beside what they hold. A Codex
-    config, or a file steward cannot read as the agent's, stays as it is, with a warning: steward writes no
-    TOML, and never over what it cannot read."""
+    coordinator session there reads from its working directory: whether it holds, and a line that says so.
+    One missing is written, beside what the file holds (`dispatch.guarded`), unless doctor only looks
+    (`write`); a file steward cannot read as the agent's stays as it is."""
     said = []
-    for agent, (name, text) in dispatch.NO_ASK_FILES.items():
+    for agent, (name, _) in dispatch.NO_ASK_FILES.items():
         path = root / name
         try:
-            held = events.contents(path, whose="owner", top=root).decode()
-            found = json.loads(held) if agent == "claude" else tomllib.loads(held)
-            if agent == "claude":
-                deny = found.setdefault("permissions", {}).setdefault("deny", [])
-                if not isinstance(deny, list):
-                    raise ValueError("its permissions.deny is no list")
-                guarded = "AskUserQuestion" in deny
-            else:
-                guarded = found.get("tools", {}).get("experimental_request_user_input", {}).get("enabled")
-                guarded = guarded is False
-        except FileNotFoundError:
-            events.replace(path, text, top=root)
-            said.append(f"wrote: {path}, so the {agent} coordinator asks the owner nothing interactively")
-            continue
-        except (OSError, ValueError, AttributeError) as error:  # a link, not UTF-8, JSON or TOML, or no table
-            said.append(f"WARN: {path} cannot be read as {agent}'s settings ({error}); add its guard by hand")
-            continue
-        if guarded:
-            said.append(f"ok: {path} keeps the {agent} coordinator from asking the owner interactively")
-        elif agent == "claude":
-            deny.append("AskUserQuestion")
-            events.replace(path, json.dumps(found, indent=2) + "\n", top=root)
-            said.append(f"added: AskUserQuestion to the permissions.deny of {path}")
+            try:
+                held = events.contents(path, whose="owner", top=root).decode()
+            except FileNotFoundError:
+                held = None
+            text = dispatch.guarded(agent, held)
+        except (OSError, ValueError) as error:  # a link, not UTF-8, JSON or TOML, or of another shape
+            said.append(
+                (False, f"{path} cannot be read as {agent}'s settings ({error}); add its guard by hand")
+            )
         else:
-            add = "experimental_request_user_input = { enabled = false }"
-            said.append(f"WARN: {path} lets the codex coordinator ask the owner; add `{add}` to its [tools]")
+            if text == held:
+                said.append(
+                    (True, f"ok: {path} keeps the {agent} coordinator from asking the owner interactively")
+                )
+            elif not write:
+                said.append((False, f"{path} lets the {agent} coordinator ask the owner interactively"))
+            else:
+                events.replace(path, text, top=root)
+                done = "wrote" if held is None else "added the guard to"
+                said.append(
+                    (True, f"{done}: {path}, so the {agent} coordinator asks the owner nothing interactively")
+                )
     return said
 
 

@@ -133,9 +133,9 @@ def sections(
         "Open PRs": pr.view(root, connection, now),
         "Failing checks": checks.view(root, connection, zone),
         "Owner requests": [
-            f"{row['id']}  since {log.local(row['created_at'], zone)}: {row['need']}; why: {row['why']}; "
-            f"step: {row['step']}"
-            for row in expect.open_requests(connection)
+            f"{each['id']}  since {log.local(each['at'], zone)}: {each['need']}; why: {each['why']}; "
+            f"step: {each['step']}"
+            for each in expect.open_requests(root)
         ],
         "Open lane questions": questions,
         "Overdue expectations": [

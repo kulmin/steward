@@ -982,7 +982,9 @@ def test_an_orca_lanes_tree_guards_its_agent_from_asking_the_owner_and_a_retire_
     lab.set_behaviour("exec sleep 60")
     kept, changed = (lab.started("--kind", "author", "--agent", agent) for _ in range(2))
     for lane in (kept, changed):
-        assert read((Path(lanes.owned(lab.root, lane)["worktree"]) / name).read_text()) == guard
+        tree = Path(lanes.owned(lab.root, lane)["worktree"])
+        assert read((tree / name).read_text()) == guard
+        unseen(tree)
     altered = Path(lanes.owned(lab.root, changed)["worktree"]) / name
     altered.write_text(altered.read_text() + "\n")
     retired = steward("lane", "retire", kept, cwd=lab.root)
@@ -991,6 +993,76 @@ def test_an_orca_lanes_tree_guards_its_agent_from_asking_the_owner_and_a_retire_
     refused = steward("lane", "retire", changed, cwd=lab.root)
     assert refused.returncode == 1 and "uncommitted changes" in refused.stderr
     assert altered.exists()
+
+
+def unseen(tree):
+    """Git in the lane's tree sees nothing to stage, so a lane's `git add -A` never ships steward's guard."""
+    assert git("status", "--porcelain", cwd=tree) == ""
+    assert git("add", "--all", "--dry-run", cwd=tree) == ""
+
+
+def pushed(lab, name, text=None, link=None):
+    """Origin's main with `name` holding `text`, or a link to `link`, as a repo may own it."""
+    git("fetch", "--quiet", "origin", "main", cwd=lab.seed)
+    git("checkout", "--quiet", "--detach", "FETCH_HEAD", cwd=lab.seed)
+    path = lab.seed / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if link is None:
+        path.write_text(text)
+    else:
+        path.symlink_to(link)
+    git("add", name, cwd=lab.seed)
+    git("commit", "--quiet", "-m", f"own {name}", cwd=lab.seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
+
+
+@pytest.mark.parametrize(
+    ("agent", "name", "read", "held", "merged"),
+    [
+        (
+            "claude",
+            ".claude/settings.local.json",
+            json.loads,
+            '{"permissions": {"allow": ["Bash(ls:*)"]}}',
+            {"permissions": {"allow": ["Bash(ls:*)"], "deny": ["AskUserQuestion"]}},
+        ),
+        (
+            "codex",
+            ".codex/config.toml",
+            tomllib.loads,
+            'model = "o3"\n',
+            {"model": "o3", "tools": {"experimental_request_user_input": {"enabled": False}}},
+        ),
+    ],
+)
+def test_an_orca_lane_of_a_repo_that_tracks_its_agents_guard_file_starts_with_the_guard_beside_the_repos(
+    lab, agent, name, read, held, merged
+):
+    # A repo may keep its own agent config where steward writes the guard: the start never refuses over it.
+    # The lane's tree holds the repo's settings with the guard beside them, git sees no change to stage, and
+    # a retire removes the tree (#448).
+    pushed(lab, name, held)
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--agent", agent)
+    tree = Path(lanes.owned(lab.root, lane)["worktree"])
+    assert read((tree / name).read_text()) == merged
+    unseen(tree)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    assert not tree.exists()
+
+
+def test_an_orca_start_whose_commit_holds_a_link_where_the_guard_goes_refuses_and_leaves_no_tree_or_branch(
+    lab,
+):
+    # Steward writes no guard through a link, so the start refuses, read from the commit before it makes
+    # anything: no tree, no registration and no branch is left (#448).
+    pushed(lab, ".codex", link="elsewhere")
+    refused = lab.start("--kind", "author", "--agent", "codex")
+    assert refused.returncode == 1 and "its commit holds .codex as no regular file" in refused.stderr
+    assert git("worktree", "list", "--porcelain", cwd=lab.source).count("worktree ") == 1
+    assert git("branch", "--list", "steward/*", cwd=lab.source) == ""
+    assert not any((lab.root / "local" / "worktrees").glob("lane_*"))
 
 
 def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes_it(lab):

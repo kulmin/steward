@@ -764,9 +764,9 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         # Each git with its paths read as the names they are.
         lane = functools.partial(dispatch.lane_git, source, launch, errors="surrogateescape", common=common)
         head, listed, gone = os.path.join(scratch, "index"), "", not Path(worktree).is_dir()
-        # The guard an Orca start wrote in the tree (`orcabackend.prepare`), steward's, never the lane's: out
-        # of what git lists, and counted only once it holds other bytes than steward's.
-        guard = dispatch.NO_ASK_FILES.get(launch.get("agent")) if launch.get("backend") == "orca" else None
+        # The guard an Orca start wrote in the tree (`orcabackend._guard`), steward's, never the lane's: out
+        # of what git lists, and counted only once it holds other bytes than the record's.
+        guard = (dispatch.NO_ASK_FILES[launch["agent"]][0], launch["guard"]) if launch.get("guard") else None
         spec = ("--", ".", f":(top,exclude){guard[0]}") if guard else ()
         # All of HEAD's trees, which `ls-tree` reads too. A revision ends with `--`, so a top-level entry
         # named HEAD (`head` where names fold) never makes git refuse it as ambiguous.

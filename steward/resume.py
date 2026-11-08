@@ -34,6 +34,7 @@ from steward import (
     dispatch,
     environment,
     events,
+    expect,
     handoff,
     init,
     lanes,
@@ -112,6 +113,10 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
         _written(init.claude_memory(root, environ), stat.S_IFLNK, lambda: init.link_memory(root, environ))
         for warning in init.memory_overrides(root, environ):
             _say(f"WARN: {warning}")
+        for guarded, said in init.guard_root(
+            root
+        ):  # Syncthing carries no dot name, and an older root has none
+            _say(said if guarded else f"WARN: {said}")
         _secrets(root, project)
         cache.refresh(root, rebuild=True).close()
         _say(f"cache: rebuilt from the logs; this host's events take clocks above {events.latest(root)[0]}")
@@ -361,6 +366,9 @@ def _vouch(root: Path, previous: lease.Lease | None) -> None:
 
     _written(events.local_dir(root) / lease.VOUCHED, stat.S_IFREG, vouch)
     _say(f"parked: the lease's release vouches for {', '.join(lane for lane, _ in parked) or 'no lane'}")
+    if previous and previous.released_at:  # a steal takes over no request
+        taken = expect.take(root, previous.requests, previous.released_at)
+        _say(f"owner requests: the lease's release carries {', '.join(taken) or 'none this host lacks'}")
 
 
 def _projects(root: Path, environ: dict[str, str]) -> None:

@@ -7,9 +7,11 @@ projection.
 
 An owner request is what root needs that only the owner can give (a secret steward does not hold, a
 production write, money), with why and the exact step for the owner (#448). Root records it instead of
-asking, works on meanwhile, and the watcher repeats it every REMIND seconds until root resolves it; only
-root's own events count, so a lane never puts a step before the owner. The `requests` table is their
-projection.
+asking, works on meanwhile, and the watcher repeats it every REMIND seconds until root resolves it. Each
+request, its resolve and its last reminder live in machine-local state no lane may write (`REQUESTS`), the
+one record `steward now`, doctor and the watcher read: the log's `owner.*` events, which a Codex lane may
+write, are information only, so a lane never puts a step before the owner nor hides one. A lease release
+carries each open one's digest to the next machine, whose `resume` takes it from the log (`carry`, `take`).
 
 A check command runs as the owner, outside any lane's sandbox, so the watcher runs only this host's copy of
 it, which `expect add` writes to machine-local state no lane may write. The log and the cache record it too,
@@ -22,6 +24,8 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -40,6 +44,11 @@ from steward.project import resolve
 CHECK_TIMEOUT = 60  # seconds a check command may run
 REMIND = 3600  # seconds from an open owner request, or its last reminder, to its next reminder
 IDENT = re.compile(f"exp_[{events.CROCKFORD}]{{26}}")  # as `expect add` makes them: never a path
+REQUEST_ID = re.compile(f"req_[{events.CROCKFORD}]{{26}}")  # as `owner request` makes them
+# In `local/monitors/`, no lane's to write: every owner request of this host's, by `owner request`, `resolve`,
+# the reminders and `resume` (`take`), each written whole by rename under the expectations' lock
+REQUESTS = "owner.requests"
+REQUEST = dict.fromkeys(("id", "need", "why", "step", "at", "reminded_at", "state", "reason"), str)
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -208,72 +217,132 @@ def run_owner(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
         root = resolve(args.project, environ, Path.cwd()).root
-        if args.action == "request":
-            ident = "req_" + events.ulid(clock.millis(clock.now(environ)))
-            data = {"id": ident, "need": args.need, "why": args.why, "step": args.step}
-            # Inline, so a request too long for one event is refused rather than shown as a blob reference.
-            subject = f"request:{ident}"
-            events.append(
-                root,
-                "owner.requested",
-                actor="root",
-                subject=subject,
-                data=data,
-                environ=environ,
-                inline=tuple(data),
-            )
-            print(ident)
-            return 0
         with _locked(root):  # never between the watcher's look and its reminder
-            state = _request_state(root, args.id)
-            if state is None:
+            found = requests(root)
+            if args.action == "request":
+                now = clock.now(environ)
+                ident = "req_" + events.ulid(clock.millis(now))
+                data = {
+                    "id": ident,
+                    "need": args.need,
+                    "why": args.why,
+                    "step": args.step,
+                    "at": clock.iso(now),
+                }
+                # Inline, so a request too long for one event is refused, not shown as a blob reference.
+                _logged(root, "owner.requested", data, environ, inline=tuple(data))
+                _store(root, [*found, {**data, "state": "open"}])
+                print(ident)
+                return 0
+            request = next((each for each in found if each["id"] == args.id), None)
+            if request is None:
                 raise Refused(f"no owner request {args.id}")
-            if state == "open":
-                data = {"id": args.id, "reason": args.reason}
-                subject = f"request:{args.id}"
-                events.append(
-                    root, "owner.resolved", actor="root", subject=subject, data=data, environ=environ
-                )
+            if request["state"] == "open":
+                _logged(root, "owner.resolved", {"id": args.id, "reason": args.reason}, environ)
+                request |= {"state": "resolved", "reason": args.reason}
+                _store(root, found)
     except (*log.ERRORS, ValueError) as error:
         print(log.inert(f"steward owner {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
     return 0
 
 
-def _request_state(root: Path, ident: str) -> str | None:
-    connection = cache.refresh(root)
-    try:
-        row = connection.execute("SELECT state FROM requests WHERE id = ?", (ident,)).fetchone()
-    finally:
-        connection.close()
-    return row["state"] if row else None
+def _logged(root: Path, kind: str, data: dict, environ: Mapping[str, str], **how: tuple[str, ...]) -> None:
+    subject = f"request:{data['id']}"
+    events.append(root, kind, actor="root", subject=subject, data=data, environ=environ, **how)
 
 
-def open_requests(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+def requests(root: Path) -> list[dict]:
+    """Every owner request this host's record holds (`REQUESTS`), resolved ones too. A hand may write it, so
+    an entry counts only with each field of its shape, and an id `owner request` makes."""
+    found = events.stored(cache.monitors_dir(root) / REQUESTS, [{}], top=events.local_dir(root)) or []
+    return [
+        each
+        for each in found
+        if events.fits(each, REQUEST)
+        and all(isinstance(each.get(key), str) for key in ("id", "need", "why", "step", "at", "state"))
+        and REQUEST_ID.fullmatch(each["id"])
+    ]
+
+
+def open_requests(root: Path) -> list[dict]:
     """The owner requests not yet resolved, the oldest first: what `steward now`, doctor and the reminders
     show."""
-    return connection.execute(
-        "SELECT * FROM requests WHERE state = 'open' ORDER BY created_at, id"
-    ).fetchall()
+    return sorted(
+        (each for each in requests(root) if each["state"] == "open"), key=lambda r: (r["at"], r["id"])
+    )
+
+
+def _store(root: Path, found: list[dict]) -> None:
+    events.replace(cache.monitors_dir(root) / REQUESTS, json.dumps(found), top=events.local_dir(root))
+
+
+def _digest(request: Mapping) -> str:
+    """What a lease release carries of an open request (`carry`): the digest of what its event logged."""
+    fields = {key: request.get(key) for key in ("id", "need", "why", "step", "at")}
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def carry(root: Path) -> tuple[tuple[str, str], ...]:
+    """Each open owner request, with its digest, which a lease release carries to the next machine."""
+    return tuple((each["id"], _digest(each)) for each in open_requests(root))
+
+
+def take(root: Path, carried: tuple[tuple[str, str], ...], released_at: str) -> list[str]:
+    """`resume`'s take of the owner requests the release it took over from carried (`carry`), made at
+    `released_at`: each one this host's record lacks, from root's `owner.requested` in the log whose digest
+    is the carried one, as a lane may forge another; and each open here from before that release that it
+    does not carry, resolved elsewhere since, is resolved. A run again finds each as the first left it, and
+    one resolved since stays so. Returns the ids taken."""
+    wanted = dict(carried)
+    with _locked(root):
+        found = requests(root)
+        known = {each["id"] for each in found}
+        connection = cache.refresh(root)
+        try:
+            rows = [
+                row
+                for ident in wanted.keys() - known
+                for row in cache.query(
+                    connection, kind="owner.requested", subject=f"request:{ident}", actor="root"
+                )
+            ]
+        finally:
+            connection.close()
+        taken = []
+        for row in rows:
+            data = lanes.event_data(row)
+            if data.get("id") not in known and _digest(data) == wanted.get(data.get("id")):
+                found.append(
+                    {**{key: data[key] for key in ("id", "need", "why", "step", "at")}, "state": "open"}
+                )
+                known.add(data["id"])
+                taken.append(data["id"])
+        for each in found:
+            if each["state"] == "open" and each["id"] not in wanted and each["at"] <= released_at:
+                each |= {"state": "resolved", "reason": "not open at the lease's release"}
+        _store(root, found)
+    return taken
 
 
 def remind(root: Path, environ: Mapping[str, str]) -> None:
-    """A reminder of each open owner request REMIND seconds after it was recorded or last reminded of."""
-    due = clock.iso(clock.now(environ) - datetime.timedelta(seconds=REMIND))
-    connection = cache.refresh(root)
-    try:
-        rows = [row for row in open_requests(connection) if (row["reminded_at"] or row["created_at"]) <= due]
-    finally:
-        connection.close()
-    for row in rows:
-        with _locked(root):
-            if _request_state(root, row["id"]) == "open":
-                text = plain.fitted(Written(row["need"]), ": ", Written(row["step"]))
-                data = {"id": row["id"], "text": text}
-                actor, subject = "monitor:expectations", f"request:{row['id']}"
-                events.append(
-                    root, "owner.reminded", actor=actor, subject=subject, data=data, environ=environ
-                )
+    """OWNER for each open owner request REMIND seconds after it was recorded or last reminded of, printed
+    here from this host's record alone, never from the log."""
+    now = clock.now(environ)
+    due = clock.iso(now - datetime.timedelta(seconds=REMIND))
+    with _locked(root):
+        found = requests(root)
+        reminded = [
+            each
+            for each in found
+            if each["state"] == "open" and (each.get("reminded_at") or each["at"]) <= due
+        ]
+        for each in reminded:
+            text = plain.fitted(Written(each["need"]), ": ", Written(each["step"]))
+            print(log.shown(f"OWNER {each['id']} {text}"), flush=True)
+            each["reminded_at"] = clock.iso(now)
+        if reminded:
+            _store(root, found)
 
 
 def tick(root: Path, environ: Mapping[str, str]) -> None:
@@ -368,7 +437,7 @@ def _write(root: Path, environ: Mapping[str, str], kind: str, ident: str, text: 
 watch.WATCHERS["expectations"] = watch.Watcher(
     "OVERDUE once past the due time, MET when the lane reports done or the check passes, and OWNER for "
     f"each open owner request every {REMIND // 60} minutes",
-    {"expect.overdue": "OVERDUE", "expect.met": "MET", "owner.reminded": "OWNER"},
+    {"expect.overdue": "OVERDUE", "expect.met": "MET"},
     lambda root, environ, *_: tick(root, environ),
 )
 
@@ -410,30 +479,3 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
 
 for _kind in ("expect.added", "expect.met", "expect.overdue", "expect.closed"):
     cache.PROJECTIONS[_kind] = _project
-
-
-# The `requests` table, projected from root's events and the reminders of the watcher (DESIGN §3).
-def _project_request(connection: sqlite3.Connection, event: dict) -> None:
-    data = event.get("data") if isinstance(event.get("data"), dict) else {}
-    ident, kind, at = data.get("id"), event["kind"], as_text(event.get("ts"))
-    by = "monitor:expectations" if kind == "owner.reminded" else "root"
-    if event.get("actor") != by or not isinstance(ident, str) or not events.ID.fullmatch(ident):
-        return
-    if kind == "owner.requested":
-        fields = (as_text(data.get(key)) for key in ("need", "why", "step"))
-        connection.execute(
-            "INSERT OR IGNORE INTO requests(id, need, why, step, created_at, state)"
-            " VALUES (?,?,?,?,?,'open')",
-            (ident, *fields, at),
-        )
-    elif kind == "owner.reminded":
-        connection.execute("UPDATE requests SET reminded_at = ? WHERE id = ?", (at, ident))
-    else:
-        connection.execute(
-            "UPDATE requests SET state = 'resolved', reason = ? WHERE id = ?",
-            (as_text(data.get("reason")), ident),
-        )
-
-
-for _kind in ("owner.requested", "owner.reminded", "owner.resolved"):
-    cache.PROJECTIONS[_kind] = _project_request

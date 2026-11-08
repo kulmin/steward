@@ -996,12 +996,24 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `-c`. Orca launches the agent with flags of its own and passes none of steward's (Claude with
   `--dangerously-skip-permissions`, Codex with `--dangerously-bypass-approvals-and-sandbox`), so an Orca
   lane's new tree holds the agent's file, which it reads from its working directory: Claude's
-  `.claude/settings.local.json`, Codex's `.codex/config.toml`, written before any agent runs there; a
-  checkout that already holds that file refuses the start. It is steward's, never the lane's work: `lane
-  retire`'s check leaves it out of what git lists and counts it only once it holds other bytes. `steward
-  init` writes both files at the root for a coordinator session there; where Claude's file exists (Claude
-  Code writes its own permission grants there), it adds the deny beside what it holds, and a Codex config
-  of the owner's without the setting is left as it is, with a line naming what to add. Each channel was
+  `.claude/settings.local.json`, Codex's `.codex/config.toml`, written before any agent runs there and once
+  the tree's git directory is on record, so a refusal of the start removes the tree whole. A repo that
+  owns that file keeps it: the guard goes beside what it holds (`dispatch.guarded`: Claude's deny into its
+  JSON, Codex's setting appended as a table and read back, as steward writes no TOML), and one that cannot
+  take it (no JSON or TOML, another shape, the tool turned on) is replaced in that tree by steward's, so the
+  repo's settings in it do not apply to the lane; the start never refuses over it. Only a commit that holds
+  a link or a submodule there, or where its directory goes, refuses, read from the commit before anything
+  is made (`ls-tree`), so that refusal leaves no tree or registration. Git never sees the guard: a tracked
+  file's change is hidden from the lane's index (`update-index --skip-worktree`), and a new file is ignored
+  by the repository's `info/exclude` (`/<path>`, which every tree of the repo and the owner's checkout
+  share, as git has no exclude per tree), so a lane's `git add -A` stages neither. It is steward's, never
+  the lane's work: the launch record holds what the start wrote (`guard`), and `lane retire`'s check leaves
+  the file out of what git lists and counts it only once it holds other bytes. `steward init` writes both
+  files at the root for a coordinator session there, beside what each holds (Claude Code writes its own
+  permission grants into Claude's), on a new root and an existing one; a file it cannot read as the agent's
+  stays as it is, with a line naming what to add. `steward resume` writes them the same way, as Syncthing
+  carries no dot name, and doctor's `root.guard` line is a WARN, naming `steward init`, while either is
+  missing or does not deny the tool, as on a root made before #448. Each channel was
   probed with the agent against a local fake API that records the tools a request offers (Claude Code
   2.1.316 interactive with `--dangerously-skip-permissions`, project, local, worktree and root files and
   both flags; Codex 0.166.0, exec, with the flag and with a trusted and an untrusted project file;
@@ -1497,12 +1509,24 @@ and never repeats an unchanged state:
   unblocks> --step <the owner's exact step>` (`owner.requested`, inline, so one too long for an event is
   refused), and works on meanwhile, on the safe interim path when there is one. An open request shows in
   `steward now` (Owner requests, with why and the step) and on doctor's `owner.requests` line (WARN while
-  any is open). `steward watch expectations`, which root already arms, writes `owner.reminded` and prints
-  `OWNER <id> <need>: <step>` for each open request once every hour (`expect.REMIND`, 3,600 s) from when it
-  was recorded or last reminded of, so root repeats it to the owner without polling. `steward owner resolve
-  <id> --reason <how>` ends it, given or withdrawn (`owner.resolved`): it leaves `now` and doctor and is
-  reminded of no more. Only root's own `owner.requested` and `owner.resolved` and the watcher's
-  `owner.reminded` count, so a lane, which may write the log, never puts a step before the owner.
+  any is open). `steward watch expectations`, which root already arms, prints `OWNER <id> <need>: <step>`
+  for each open request once every hour (`expect.REMIND`, 3,600 s) from when it was recorded or last
+  reminded of, so root repeats it to the owner without polling. `steward owner resolve <id> --reason <how>`
+  ends it, given or withdrawn (`owner.resolved`): it leaves `now` and doctor and is reminded of no more.
+  Each request, its resolve and its last reminder live in this host's machine-local monitor state
+  (`local/monitors/owner.requests`, written whole by rename under the expectations' lock), which no lane
+  may write, as `expect add`'s check commands do; `now`, doctor and the watcher read that record alone, and
+  check each entry's every field, skipping one of another shape, so no entry stops the watcher's MET and
+  OVERDUE. The log's `owner.requested` and `owner.resolved` are information only, as a Codex lane may write
+  the log and the cache in root's form: a lane that writes one there neither puts a step before the owner
+  nor hides, resolves or silences a request, and the OWNER lines come from the record, never from the log.
+  The requests move with the lease (§6.6): every release (`lease release`, `handoff`) carries each request
+  open on its host as `<id>:<digest>` (`requests`, the digest of what its `owner.requested` logged, §6.2),
+  and `steward resume`'s step 3 takes over from the release it took over from each one its record lacks,
+  from root's `owner.requested` in the synced log whose digest is the carried one, and resolves each open
+  in its record from before that release that the release does not carry (resolved on another machine
+  since). A run again finds each as the first left it. A steal carries none: root records again what the
+  owner still has to give. `lease take` takes over none either, as it vouches for no parked lane.
 - `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life for 25
   minutes, `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
   record named it, and for a lane still starting on two ticks in a row) or a plain lane is `exited`, naming
@@ -1823,7 +1847,6 @@ issues(repo_id, number, title, state, milestone, labels JSON, updated_at, PRIMAR
 milestones(repo_id, number, title, state, due_on)                                                       -- mirror
 decisions(id PK, at, source /*owner|root*/, scope /*generic|project*/, topic, quote, rule,
           status /*active|superseded|lifted|spent*/, supersedes, memory_slug, skill)
-requests(id PK, need, why, step, created_at, reminded_at, state /*open|resolved*/, reason)  -- owner requests (§2)
 cases(id PK, customer, contact, opened_at, summary, status, next_step, issues JSON, prs JSON)
 pins(id PK, text, until)
 lease(epoch PK, host, taken_at, released_at, reason, event /*the take's event, its place in log order*/)
@@ -2066,8 +2089,9 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   - A lease is a commit, with the empty tree, whose message records host (the host id, §3), epoch, reason
     and `taken_at`, one `key: value` line each, and `hlc`, the clock of its event; a release is a commit
     after it that records `released_at` too, and a release by `handoff` `parked` too: each lane still parked,
-    as `<lane id>:<digest of its start>`, which a redispatch on the next machine starts only from (§2). They
-    are unsigned, as no key prompt may stop a take.
+    as `<lane id>:<digest of its start>`, which a redispatch on the next machine starts only from (§2). Every
+    release records `requests` too: each owner request open on its host, as `<id>:<digest>`, which `resume`
+    takes over (§2). They are unsigned, as no key prompt may stop a take.
   - Each take is a new lease, which empties this host's vouch record first (§2), one epoch above both origin's
     lease and the highest epoch the logs hold, so
     epochs only grow, through a ref deleted on origin or an arbiter moved to an ops repo added later; a
@@ -2155,8 +2179,7 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   the viewer mark it, but it is never applied as current state. Every projection ignores it, which is each
   table projected from events: `lanes` (`lane.started`, `.supervisor`, `.session`, `.dispatched`,
   `.heartbeat`, `.ask`, `.reply`, `.resumed`, `.done`, `.exited`, `.stopped`, `.retired`, `.refused`),
-  `expectations` (`expect.added`, `.met`, `.overdue`, `.closed`), `requests` (`owner.requested`,
-  `.reminded`, `.resolved`), `pins` (`pin.added`, `.removed`), `gates`
+  `expectations` (`expect.added`, `.met`, `.overdue`, `.closed`), `pins` (`pin.added`, `.removed`), `gates`
   (`gate.recorded`), `reports` and `attachments` with their search rows (`report.opened`, `.appended`,
   `.attached`) and `lease` itself (`lease.taken`, `.stolen`, `.released`). So does every reader that folds
   current state from the events themselves: a lane's state (its phase, asks, replies and reads, which `now`,
@@ -2813,7 +2836,9 @@ Only then does it act, each step safe to run again:
 11. **Lease.** The lease is released (CAS on the ref) by `lease release`'s own path, at the epoch of the
     `handoff` event, vouching for each lane the vouch record holds unused (`parked`, §6.2, §2): this host's
     parks, by the digest of each one's start, and those the lease's last release vouched for, as `resume`
-    recorded them, until a redispatch uses one; never by the log's status, which a lane may write. `run.ended` and `handoff` are each written once for the work this host did at the
+    recorded them, until a redispatch uses one; never by the log's status, which a lane may write. It also
+    carries each owner request open in this host's record (`requests`, §2), which the next machine's resume
+    takes over. `run.ended` and `handoff` are each written once for the work this host did at the
     epoch before them, with no lease (epoch 0) too: a run again writes neither while this host has logged nothing else since, but the release and the clock
     floor its push reserves (`log.reserved`); once this host released the lease, so at the release: its own
     handoff released it only with nothing else of this host's between them, whatever it logged since (a
@@ -2900,7 +2925,8 @@ epoch, and that the owner corrects the cause on this machine.
    record, which the take emptied, the parked lanes and starts that the lease change it took over from
    vouched for (§2), read from that commit, the one the CAS expected; none after a change that is no release
    of `handoff`'s. A run again adds each one the record lacks, from the same commit, never one a redispatch
-   used since.
+   used since. Then, from a release (never a steal), it takes over the owner requests the release carries
+   into this host's record of them (§2).
 4. **Code.** Register every project found under `~/Projects` and regenerate steward's block of `.stignore`
    (§6.3) first, before step 1, refused where a project's `src`, `local` or listed `src/<repo>` is a link
    (§6.3), then make the root's own local repository where it is not here, as
@@ -2931,7 +2957,8 @@ epoch, and that the owner corrects the cause on this machine.
    and the file git reads it from, `git config --show-origin`'s (the repository's config, an include's, the
    owner's global one), else the holding checkout's `.gitmodules` by its path; never who wrote it, the owner
    or git's `--init` copy, which git does not record.
-5. **Memory and secrets.** Create the memory symlink, then check the backend `[secrets] backend` names
+5. **Memory and secrets.** Create the memory symlink, write each agent's guard at the root where it is
+   missing (`init.guard_root`, §2), then check the backend `[secrets] backend` names
    (§6.5); resume never prompts. For `keepassxc`, fail fast if the key file is missing, and check that the
    owner-started broker (#373) answers for the agent prefix, or warn and name `steward secret unlock`; a
    broker steward cannot ask, as its folder cannot be reached, is warned of with the cause and fix §6.5's

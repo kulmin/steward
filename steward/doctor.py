@@ -18,7 +18,6 @@ from pathlib import Path
 
 from steward import (
     blobs,
-    cache,
     dispatch,
     environment,
     events,
@@ -36,7 +35,15 @@ from steward import (
 from steward.config import Config, ConfigError, load
 from steward.dispatch import Marked, Written
 from steward.inbox import cannot_pull, coordinates, kept
-from steward.init import UNMERGED, claude_memory, clones, made_by_steward, memory_overrides, root_git
+from steward.init import (
+    UNMERGED,
+    claude_memory,
+    clones,
+    guard_root,
+    made_by_steward,
+    memory_overrides,
+    root_git,
+)
 from steward.orcabackend import said
 from steward.project import ProjectError, registered, registry_path, resolve
 
@@ -151,6 +158,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if config and role != "lane":  # the root's memory, which only the coordinator writes (DESIGN §6.4)
         for status, detail in _memory(config.root, environ):
             check("memory", status, detail)
+        check("root.guard", *_root_guard(config.root))
     if config:
         check("local", *_local(config.root))
     if coordinator:  # an owner-side command, so it makes the host id where it is missing
@@ -278,18 +286,10 @@ def _watchers(root: Path) -> tuple[str, ...]:
 
 def _requests(root: Path) -> tuple[str, ...]:
     """The owner requests root has not resolved, each to repeat to the owner until it is (#448)."""
-    try:
-        connection = cache.refresh(root)
-        try:
-            rows = expect.open_requests(connection)
-        finally:
-            connection.close()
-    except log.ERRORS as error:
-        return "WARN", *dispatch.parts(error)
-    if not rows:
+    if not (found := expect.open_requests(root)):
         return "OK", "none open"
-    named = "; ".join(f"{row['id']}: {row['need']}" for row in rows)
-    return "WARN", f"{len(rows)} open ({named}); relay each step to the owner until `steward owner resolve`"
+    named = "; ".join(f"{each['id']}: {each['need']}" for each in found)
+    return "WARN", f"{len(found)} open ({named}); relay each step to the owner until `steward owner resolve`"
 
 
 def _root_repo(root: Path) -> tuple[str, ...]:
@@ -320,6 +320,15 @@ def _root_repo(root: Path) -> tuple[str, ...]:
     if problems:
         return "WARN", *lanecmd._joined(problems)
     return "OK", f"{root} is a local git repository: steward's commit, no remote, its .git unsynced"
+
+
+def _root_guard(root: Path) -> tuple[str, ...]:
+    """Whether a coordinator session at the root, of either agent, is kept from asking the owner
+    interactively (`init.guard_root`, #448): a root made before that holds no guard until init or resume
+    writes it."""
+    if unguarded := [said for guarded, said in guard_root(root, write=False) if not guarded]:
+        return "WARN", f"{'; '.join(unguarded)}; run `steward init {_quoted(root)}`, which adds the guard"
+    return "OK", "no coordinator session at the root can ask the owner interactively"
 
 
 def _memory(root: Path, environ: dict[str, str]) -> list[tuple[str, str]]:

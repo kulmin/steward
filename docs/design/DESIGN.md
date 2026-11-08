@@ -1326,8 +1326,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     or include line git reads from a file a Codex lane writes though it cannot write that config: below
     `state/`, `local/cache`, `local/t` or a lane's tree of any project registered on the host, or in a git
     directory's store, reflogs, LFS objects or worktrees, judged by each directory of the path git names as
-    well as the file (`dispatch.settings`, #429). It reads the registry for that only where the config git
-    reads holds an include line, matched or not, and then refuses while it cannot read it. It follows an
+    well as the file (`dispatch.settings`, #429); a place of these steward cannot stat, as another project's
+    root below a directory at mode 000, holds no file git read, so it stops no read (#421). It reads the
+    registry for that only where the config git reads holds an include line, matched or not, and then refuses
+    while it cannot read it. It follows an
     include into a temporary directory every process may write, `/tmp` or macOS's per-user `TMPDIR`, which a
     Codex lane's sandbox writes too: the owner should keep no included git config there. And its gits that
     compare or write a tree read the owner's global and system config as every git of theirs does, each

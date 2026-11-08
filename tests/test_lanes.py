@@ -6684,22 +6684,37 @@ def test_an_include_named_in_another_case_where_a_lane_writes_refuses_by_name(tm
     assert str(refused.value).endswith(f". The file: {tmp_path / named}. The setting: remote.origin.url")
 
 
-def test_a_start_whose_owners_config_holds_an_include_line_refuses_while_the_registry_cannot_be_read(lab):
+@pytest.mark.parametrize("unread", ["its text", "a link"])
+def test_a_start_whose_owners_config_holds_an_include_line_refuses_while_the_registry_cannot_be_read(
+    lab, unread
+):
     # A file an include line of the owner's names is judged against the roots of every project registered
     # here (#429): while steward cannot read the registry, a start that reads a config holding one refuses,
     # naming it, never taking it for one that lists no other project, though git follows no include there.
     # One with no include line never reads it
-    # (`test_a_registry_steward_cannot_read_refuses_only_what_reads_it`).
+    # (`test_a_registry_steward_cannot_read_refuses_only_what_reads_it`). The step to correct it comes for
+    # its text alone: a link keeps its own remedy, as rewriting the registry clears no link nor mode (#421).
     registry = registry_path(os.environ)
-    registry.write_text("[[projects]\n")
+    if unread == "a link":
+        (lab.tmp / "elsewhere.toml").write_bytes(registry.read_bytes())
+        registry.unlink()
+        registry.symlink_to(lab.tmp / "elsewhere.toml")
+    else:
+        registry.write_text("[[projects]\n")
     git("config", "--global", "includeIf.gitdir:/nowhere/.path", str(lab.tmp / "owner.inc"), cwd=lab.tmp)
     result = lab.start("--kind", "author")
     assert result.returncode == 1, result.stderr
-    assert (
+    said = (
         f"the config git reads in {lab.source} holds an include line, whose file steward judges against the "
-        "root of every project registered on this host, and it cannot read the registry; correct it"
-    ) in result.stderr
-    assert f". The error: {registry}: " in result.stderr
+        "root of every project registered on this host, and it cannot read the registry"
+    )
+    if unread == "a link":
+        assert f"{said}. The error: {registry} is a link, so steward does not use it: remove the link" in (
+            result.stderr
+        )
+    else:
+        assert f"{said}; correct it" in result.stderr
+        assert f". The error: {registry}: " in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -6717,6 +6732,7 @@ def test_a_start_whose_owners_config_holds_an_include_line_refuses_while_the_reg
         ("a link in state", "--global"),
         ("a link to a directory in state", "--global"),
         ("a compare setting, at the copy", "--local"),
+        ("a link in a tree's git directory", "--global"),
     ],
 )
 def test_an_include_that_leads_where_a_lane_writes_refuses_by_name(tmp_path, planted, level):
@@ -6725,6 +6741,8 @@ def test_an_include_that_leads_where_a_lane_writes_refuses_by_name(tmp_path, pla
     # Steward follows none, by the file's real path, nor one such a file includes, nor one whose path as git
     # names it passes a directory a lane writes, where the lane may swap the file, or a directory on its way,
     # for a link to one of the owner's once git read it; and refuses, naming the file and the setting (#429).
+    # A name there steward cannot stat, as a link a lane made in its tree's git directory, leaves the walk to
+    # the grant above it, never an errno (#421).
     source = tmp_path / "src" / "app"
     git("init", "--quiet", str(source), cwd=tmp_path)
     url = '[remote "origin"]\n\turl = https://github.com/kulmin/app.git\n'
@@ -6734,6 +6752,7 @@ def test_an_include_that_leads_where_a_lane_writes_refuses_by_name(tmp_path, pla
         "a plain lane's temporary directory": tmp_path / "local" / "t" / "1qea359" / "owner.inc",
         "the repository's refs": source / ".git" / "refs" / "owner.inc",
         "another project's state": tmp_path / "other" / "state" / "owner.inc",
+        "a link in a tree's git directory": source / ".git" / "worktrees" / "a" / "owner.inc",
     }.get(planted, tmp_path / "state" / "owner.inc")
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(url)
@@ -6751,6 +6770,10 @@ def test_an_include_that_leads_where_a_lane_writes_refuses_by_name(tmp_path, pla
         (tmp_path / "owners" / "owner.inc").write_text(url)
         (tmp_path / "state" / "d").symlink_to(tmp_path / "owners")
         included = tmp_path / "state" / "d" / "owner.inc"
+    elif planted.endswith("git directory"):  # one by its look, a grant's name there steward cannot stat
+        (file.parent / "objects").mkdir()
+        (file.parent / "HEAD").write_text("ref: refs/heads/main\n")
+        (file.parent / "refs").symlink_to("n" * 256)  # past NAME_MAX: ENAMETOOLONG, as EACCES past a mode
     elif planted.endswith("at the copy"):  # as the copy of how git compares a tree reads it (`own_common`)
         file.write_text("[core]\n\tfilemode = false\n")
         key = "core.filemode"
@@ -6771,6 +6794,25 @@ def test_an_include_that_leads_where_a_lane_writes_refuses_by_name(tmp_path, pla
         "steward; unset it in that file, and point no include of yours where a lane writes. The file: "
         f"{included}. The setting: {key}"
     )
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root stats past every mode")
+def test_a_registered_root_steward_cannot_stat_holds_no_file_an_include_of_the_owners_names(tmp_path):
+    # The registry holds other projects' roots, each judged for the file an include names (#429): one below a
+    # directory at mode 000 holds no file git read (`events.names`), so it never stops this project's read of
+    # the owner's settings with an errno (#421).
+    source = tmp_path / "src" / "app"
+    git("init", "--quiet", str(source), cwd=tmp_path)
+    (tmp_path / "owner.inc").write_text('[remote "origin"]\n\turl = https://github.com/kulmin/app.git\n')
+    git("config", "--local", "include.path", str(tmp_path / "owner.inc"), cwd=source)
+    hidden = tmp_path / "hidden"
+    register(hidden / "other", os.environ)
+    hidden.mkdir()
+    hidden.chmod(0)
+    try:
+        assert dispatch.origin_url(source, "kulmin/app") == "https://github.com/kulmin/app.git"
+    finally:
+        hidden.chmod(0o755)
 
 
 @pytest.mark.parametrize(

@@ -338,11 +338,12 @@ def same(one: Path | str, other: Path | str) -> bool:
 
 def names(row: Path | str, path: Path | str) -> bool:
     """Whether `row`, a path of a list that holds other projects' paths too (Orca's repos and worktrees, the
-    registry's roots), names `path`, this project's (`same`). A row steward cannot stat (a directory on its
-    way at mode 000, a dead mount) does not: no process of the owner's reaches a file by that name, and a lane
-    makes one with what it writes (its tree's `gitdir` file rewritten to a path below a directory it closes,
-    which git and so Orca then list), so it never stops this project's command (#421). `path`'s own stat
-    failing refuses, as `same`'s."""
+    registry's roots, so the places of theirs `dispatch.lane_written` checks), names `path`, this project's
+    (`same`). A row steward cannot stat (a directory on its way at mode 000, a dead mount) does not: no
+    process of the owner's reaches a file by that name, and a lane makes one with what it writes (its tree's
+    `gitdir` file rewritten to a path below a directory it closes, which git and so Orca then list; a link at
+    a grant's name in that tree's git directory), so it never stops this project's command (#421). `path`'s
+    own stat failing refuses, as `same`'s."""
     key = _identity(path)
     try:
         return _identity(row) == key

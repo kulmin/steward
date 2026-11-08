@@ -921,12 +921,16 @@ def settings(
         try:
             roots += registered(os.environ)
         except ProjectError as error:
+            # The step for what it holds alone: a mode, a link or a failing disk keeps the system's words, or
+            # the link's remedy (`events.planted`), as rewriting the registry clears none of them (#421)
+            step = "; correct it, so it lists each project's root as `steward init` writes it"
+            if isinstance(error.__cause__, OSError):
+                step = ""
             unread = Marked(
                 (
                     f"the config git reads in {at} holds an include line, whose file steward judges against "
-                    "the root of every project registered on this host, and it cannot read the registry; "
-                    "correct it, so it "
-                    "lists each project's root as `steward init` writes it",
+                    "the root of every project registered on this host, and it cannot read the "
+                    f"registry{step}",
                 )
             )
             raise Refusal(*unread.marked("The error", Written(str(error)))) from None
@@ -957,7 +961,9 @@ def lane_written(roots: Iterable[Path], path: Path) -> bool:
     `state/`, `local/cache`, every lane's tree and a plain lane's temporary directory (`local/t`); or, of any
     git directory, all `git_dirs` grants there (`GIT_WRITTEN`). Not /tmp nor the TMPDIR it writes too, which
     every process of the host may write, nor a link of the owner's whose target a lane swaps once git read
-    it (DESIGN, known limits)."""
+    it (DESIGN, known limits). A place steward cannot stat (another project's root below a directory at mode
+    000, a link a lane made at a grant's name in its tree's git directory) holds no file git read
+    (`events.names`), so it never stops the read, where the walk goes on to the grant above (#421)."""
     tops = [
         top
         for project in roots
@@ -966,9 +972,10 @@ def lane_written(roots: Iterable[Path], path: Path) -> bool:
     ]
     for named in (path, *path.parents):
         real = Path(events.real(named))
-        if any(events.within(real, top) for top in tops) or any(
-            os.path.isdir(up / "objects") and os.path.lexists(up / "HEAD") and events.same(below, up / name)
-            for below, up in zip((real, *real.parents), real.parents, strict=False)
+        ups = (real, *real.parents)
+        if any(events.names(top, up) for top in tops for up in ups) or any(
+            os.path.isdir(up / "objects") and os.path.lexists(up / "HEAD") and events.names(up / name, below)
+            for below, up in zip(ups, real.parents, strict=False)
             for name in GIT_WRITTEN
         ):
             return True

@@ -2811,14 +2811,26 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
 
 
 @pytest.mark.parametrize(
-    "forged", ["a day file's lines", "a request without a descriptor", "a read-only one"]
+    "forged",
+    ["a day file's lines", "a request without a descriptor", "a read-only one", "a swapped directory"],
 )
 def test_doctor_tells_the_owner_to_remove_no_file_a_lane_names(vault, project, tmp_path, forged):
     # A lane may write this host's day file and send the agent any request, so neither a `secret.read` line
     # there nor a request naming the vault, project.toml or the agent's empty lock makes doctor tell the owner
     # to remove them: the agent records a `--to-file` path only with a descriptor of that file open for
-    # writing, and doctor reads that record alone, in `local/`, where no lane writes (#451).
+    # writing, and doctor reads that record alone, in `local/`, where no lane writes (#451). Nor does a file a
+    # lane recorded at its own path once it swaps a directory on that path for a link to `vault/`: the path
+    # counts only while it holds the recorded device and inode.
     kept = [project / "vault" / "agents.kdbx", project / "project.toml"]
+    if forged == "a swapped directory":
+        own = tmp_path / "lane" / "d"
+        own.mkdir(parents=True)
+        out = str(own / "agents.kdbx")
+        assert steward("secret", "get", "agents/app/api", "--to-file", out, cwd=project).returncode == 0
+        own.rename(own.with_name("e"))
+        own.symlink_to(project / "vault")
+        assert clean(project)
+        return
     if forged == "a day file's lines":
         own = events.log_dir(project) / events.host_id(project, os.environ, create=True) / "2026-11-06.jsonl"
         own.parent.mkdir(parents=True, exist_ok=True)

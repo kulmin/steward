@@ -1333,7 +1333,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     contract still forbids asking the owner. A plain lane takes the deny as a flag either way. When main
     starts tracking the file while an Orca lane runs, the lane's rebase replaces steward's ignored guard
     with it, so the deny is gone for the rest of that run with no WARN; from then on the file is the
-    repo's, which the retire counts as any file.
+    repo's, which the retire counts as any file. When main stops tracking a file that held the deny, the
+    lane's rebase deletes it, and the deny is gone for the rest of that run with no WARN too.
   - Orca lanes keep the user-global MCP set until §7's launch path lands in phase 1b, as today's Orca
     workers do, so a phase 1 Orca gate can reach every server the owner's global config lists.
   - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a

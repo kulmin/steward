@@ -8,7 +8,6 @@ import stat
 import subprocess
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass
 from pathlib import Path
 
 from steward import process
@@ -24,15 +23,13 @@ class ProjectError(Exception):
     """No project resolves, or the source that should name one does not."""
 
 
-@dataclass(frozen=True)
 class Resolution:
-    root: Path
-    source: str  # "--project", "STEWARD_PROJECT", "cwd" or "git remote"
-
-    def __post_init__(self) -> None:
+    def __init__(self, root: Path, source: str) -> None:
         from steward.events import real  # which imports this module
 
-        utf8(Path(real(self.root)))  # whatever the source, a registered root that links to such a path too
+        utf8(Path(real(root)))  # whatever the source, a registered root that links to such a path too
+        self.root = root
+        self.source = source  # "--project", "STEWARD_PROJECT", "cwd" or "git remote"
 
 
 def utf8(root: Path) -> Path:

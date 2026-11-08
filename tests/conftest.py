@@ -9,11 +9,10 @@ import warnings
 from pathlib import Path
 
 import pytest
-from helpers import ORCA_FAKES, steward, write_script
+from helpers import ORCA_FAKES, initialised, write_script
 from lanefixtures import Watching, orca_lab, plain_lab
 
 from steward import orca, process
-from steward.project import register
 
 
 @pytest.fixture(autouse=True)
@@ -117,15 +116,7 @@ def made(tmp_path_factory):
 def project(request, tmp_path, made):
     """A freshly initialised project root, `project` or the name a test passes (`indirect`): the worker's
     first `steward init` of that name, copied and registered in the test's HOME."""
-    name = getattr(request, "param", "project")
-    root, template = tmp_path / name, made / "project" / name
-    if template.exists():
-        shutil.copytree(template, root, symlinks=True)
-        register(root, os.environ)
-    else:
-        assert steward("init", str(root)).returncode == 0
-        shutil.copytree(root, template, symlinks=True)
-    return root
+    return initialised(tmp_path / getattr(request, "param", "project"), made)
 
 
 @pytest.fixture(params=["plain", "orca"])

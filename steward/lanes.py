@@ -19,7 +19,6 @@ import re
 import sqlite3
 import sys
 from collections.abc import Collection, Iterator, Mapping
-from dataclasses import dataclass, field
 from pathlib import Path
 
 from steward import cache, clock, events
@@ -64,34 +63,36 @@ def append(
     return events.append(root, kind, actor=by, subject=subject(lane), data=data, environ=environ, **options)
 
 
-@dataclass
 class Lane:
-    id: str
-    started: dict
-    status: str = "starting"
-    outcome: str | None = None
-    pid: int | None = None
-    pid_start: str | None = None
-    tmux: str | None = None
-    session: str | None = None
-    dispatch: str | None = None  # Orca: lane.dispatched's task, dispatch, Run and the worker's terminal
-    task: str | None = None
-    run: str | None = None
-    terminal: str | None = None
-    exited: str | None = None  # why, while the lane is `exited`: nothing runs the agent now
-    # The latest launch's exit, its event id and why, when its agent could not start (`plain.unstarted`).
-    unstarted: tuple[str, str] | None = None
-    # Whether the latest launch is a relaunch whose supervisor recorded neither `lane.resumed` nor
-    # `lane.exited` yet: one that ended so counts as one whose agent could not start (`watch._relaunch`).
-    relaunching: bool = False
-    phase: str | None = None  # the last heartbeat's
-    parked: dict | None = None  # its `lane.parked` data: what `steward lane redispatch` starts again
-    # Ids are the event's own, or under Orca the Orca message id the event names in `message`.
-    asks: dict[str, dict] = field(default_factory=dict)  # ask id → its lane.ask data
-    messages: dict[str, dict] = field(default_factory=dict)  # lane.reply / lane.message id → event
-    read: set[str] = field(default_factory=set)
-    seen: set[str] = field(default_factory=set)  # Orca message ids some event of the lane already records
-    deliveries: dict[str, int] = field(default_factory=dict)  # message id → relaunches that delivered it
+    """A lane as its events left it, from its `lane.started` (`started`) on."""
+
+    def __init__(self, id: str, started: dict) -> None:
+        self.id, self.started = id, started
+        self.status = "starting"
+        self.outcome: str | None = None
+        self.pid: int | None = None
+        self.pid_start: str | None = None
+        self.tmux: str | None = None
+        self.session: str | None = None
+        # Orca: lane.dispatched's task, dispatch, Run and the worker's terminal
+        self.dispatch: str | None = None
+        self.task: str | None = None
+        self.run: str | None = None
+        self.terminal: str | None = None
+        self.exited: str | None = None  # why, while the lane is `exited`: nothing runs the agent now
+        # The latest launch's exit, its event id and why, when its agent could not start (`plain.unstarted`).
+        self.unstarted: tuple[str, str] | None = None
+        # Whether the latest launch is a relaunch whose supervisor recorded neither `lane.resumed` nor
+        # `lane.exited` yet: one that ended so counts as one whose agent could not start (`watch._relaunch`).
+        self.relaunching = False
+        self.phase: str | None = None  # the last heartbeat's
+        self.parked: dict | None = None  # its `lane.parked` data: what `steward lane redispatch` starts again
+        # Ids are the event's own, or under Orca the Orca message id the event names in `message`.
+        self.asks: dict[str, dict] = {}  # ask id → its lane.ask data
+        self.messages: dict[str, dict] = {}  # lane.reply / lane.message id → event
+        self.read: set[str] = set()
+        self.seen: set[str] = set()  # Orca message ids some event of the lane already records
+        self.deliveries: dict[str, int] = {}  # message id → relaunches that delivered it
 
     def unread(self) -> list[dict]:
         """Replies and messages the agent has not read yet, oldest first."""

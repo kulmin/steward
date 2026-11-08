@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import dataclasses
 import os
 import re
 import sqlite3
@@ -24,6 +23,7 @@ import sys
 import zoneinfo
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import NamedTuple
 
 from steward import cache, clock, config, dispatch, events, lanes, log, scrub
 from steward.clock import Hlc
@@ -37,8 +37,7 @@ TAKE = "take it with `steward lease take`"
 VOUCHED = "parked"  # in `local/`: the vouch record (`vouched`)
 
 
-@dataclasses.dataclass(frozen=True)
-class Lease:
+class Lease(NamedTuple):
     """A lease commit on origin: `commit` is its SHA, empty for one not pushed yet."""
 
     commit: str
@@ -439,7 +438,7 @@ def release(
     """Release `lease`, the one this host holds as origin has it now (`current`): `lease release` and
     `handoff`, which releases the epoch its `handoff` event carries, vouching for the lanes it `parked`."""
     released = clock.iso(clock.now(environ))
-    new = dataclasses.replace(lease, commit="", released_at=released, hlc=None, parked=parked)
+    new = lease._replace(commit="", released_at=released, hlc=None, parked=parked)
     return _change(root, source, url, "lease.released", new, lease, environ, zone)
 
 
@@ -463,7 +462,7 @@ def _change(
     # read's reconcile logs it, once (`_once`)
     after = Hlc.parse(lease.hlc) if lease else None
     reserved = _log(root, kind, new, environ, after=after, reserve=lease.epoch if lease else 0)
-    new = dataclasses.replace(new, hlc=reserved["hlc"])
+    new = new._replace(hlc=reserved["hlc"])
     _push(root, source, url, new, lease, environ, zone)
     try:
         _once(root, kind, new, environ)

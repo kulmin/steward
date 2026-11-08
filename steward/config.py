@@ -7,8 +7,8 @@ import re
 import tomllib
 import zoneinfo
 from collections.abc import Iterable
-from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 LANE_KINDS = ("author", "gate", "accept", "investigate")
 BACKENDS = ("auto", "orca", "plain")
@@ -40,8 +40,7 @@ class ConfigError(Exception):
     """`project.toml` cannot be read or holds an invalid value; the message names the file and the key."""
 
 
-@dataclass(frozen=True)
-class Repo:
+class Repo(NamedTuple):
     name: str
     slug: str
     role: str
@@ -52,8 +51,7 @@ class Repo:
     checks_settle: int  # seconds no check may appear or complete before CI with no `checks` has passed
 
 
-@dataclass(frozen=True)
-class Check:
+class Check(NamedTuple):
     """A project's own health check (`[[checks]]`), which `steward watch checks <group>` runs."""
 
     name: str
@@ -63,8 +61,7 @@ class Check:
     timeout: int  # seconds a run may take before its process group is killed
 
 
-@dataclass(frozen=True)
-class Config:
+class Config(NamedTuple):
     root: Path
     timezone: str
     repos: tuple[Repo, ...]

@@ -21,8 +21,8 @@ import stat
 import sys
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from steward import blobs, cache, clock, config, dispatch, events, lanecmd, lanes, log, plain, process
 from steward.dispatch import Denied, Marked, Refusal, Refused, Written
@@ -44,8 +44,7 @@ _UNSHOWN: set[str] = set()  # and those whose terminal Orca last could not show,
 _UNSTAMPED: dict[str, tuple[str, str]] = {}  # and each one's unstamped wait: its sign of life, its key
 
 
-@dataclass(frozen=True)
-class Watcher:
+class Watcher(NamedTuple):
     help: str
     tags: dict[str, str]  # the kind of each event the watcher writes → the tag of its line
     # Write the events of what changed, given the interval, which a tick that waits for a change scales, and

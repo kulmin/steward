@@ -9,7 +9,7 @@ import pytest
 from helpers import bounded_call, fed_after, steward
 
 from steward import dispatch
-from steward.project import ProjectError, Resolution, register, registered, registry_path, resolve, stored
+from steward.project import ProjectError, register, registered, registry_path, resolve, stored
 
 SOURCES = ["--project", "STEWARD_PROJECT", "cwd", "git remote"]
 
@@ -138,7 +138,8 @@ def test_a_remote_registered_by_two_projects_resolves_only_by_its_clone_even_wit
     )
     worktree = tmp_path / "lane"
     subprocess.run(["git", "-C", str(source), "worktree", "add", "-q", str(worktree)], check=True)
-    assert resolve(None, os.environ, worktree) == Resolution(two, "git remote")
+    resolved = resolve(None, os.environ, worktree)
+    assert (resolved.root, resolved.source) == (two, "git remote")
     result = steward("now", cwd=worktree)  # the project's own command names its config error
     assert result.returncode == 1
     assert "timezone is not a known time zone" in result.stderr

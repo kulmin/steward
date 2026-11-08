@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import types
+import uuid
 import zlib
 from pathlib import Path
 
@@ -168,6 +169,7 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
     assert argv[argv.index("--setting-sources") + 1] == ""  # a checkout's .claude/settings.json never loads
     assert argv[argv.index("--allowedTools") + 1] == "Bash,Read,Edit,Write,Glob,Grep"
     assert argv[argv.index("--session-id") + 1] == started["session"]
+    assert str(uuid.UUID(started["session"], version=4)) == started["session"]  # a UUID, as Claude takes one
     mcp = argv[argv.index("--mcp-config") + 1]
     assert "--strict-mcp-config" in argv and json.loads(Path(mcp).read_text()) == {"mcpServers": {}}
     assert git("status", "--porcelain", cwd=worktree) == ""  # the repo's own .steward/mcp.json untouched

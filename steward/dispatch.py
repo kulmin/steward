@@ -22,9 +22,8 @@ import tempfile
 import threading
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from steward import events, process
 from steward.config import Config, Repo
@@ -863,8 +862,7 @@ def source_git(
     )
 
 
-@dataclass(frozen=True)
-class Target:
+class Target(NamedTuple):
     """What a lane's worktree checks out: `sha`, on `branch` unless detached (a gate)."""
 
     sha: str

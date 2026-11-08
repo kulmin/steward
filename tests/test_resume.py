@@ -732,6 +732,25 @@ class Execed(Exception):
     """`os.execv`'s stand-in: the argv a resume ran itself again with, in place of this test's process."""
 
 
+def test_a_resume_on_a_fresh_machine_runs_the_tools_own_install_past_its_doctor_s_fail_to_the_end(
+    lab, taker, capfd
+):
+    # The tool's real `install` (#454): a fresh machine has never installed it for the project, so step 1 runs
+    # it, and the doctor it ends with FAILs here until step 3 takes the lease. Its exit is install's own, so
+    # resume goes on to the end
+    (lab.tool_seed / "install").unlink()
+    (lab.tool_seed / "install").symlink_to(CHECKOUT / "install")
+    git("commit", "--quiet", "-am", "the real install", cwd=lab.tool_seed)
+    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.tool_seed)
+    git("pull", "--quiet", "--ff-only", cwd=lab.tool)  # the tool as the owner cloned it, so no run again
+    said = resume(capfd)
+    assert "\nFAIL  lease " in said.out  # the doctor `install` ran, before step 3
+    head = git("rev-parse", "HEAD", cwd=lab.tool)
+    assert (taker / "local" / "installed").read_text() == f"{head}\n"
+    assert said.out.endswith("resumed: this machine coordinates the project now\n")
+    assert commit(lab.origin)[1][2:4] == [f"host: {TAKER}", "epoch: 2"]
+
+
 @pytest.mark.parametrize("state", ["detached", "unknown", "diverged", "install", "pulled", "tagged", "tail"])
 def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
     lab, taker, capsys, monkeypatch, state

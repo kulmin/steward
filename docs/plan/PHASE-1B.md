@@ -44,7 +44,7 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 | Spike (DESIGN §9) | State | What is left |
 | --- | --- | --- |
 | Claude memory through a symlink | Link built (#376) | The coordinator's live check; recall on a second machine in phase 4b. |
-| KeePassXC as Secret Service, with the existing `secret-tool` attributes | Answered by B6 (#390): the lookups keep working; DESIGN §6.5 records the order of two matches, `Path`, exposure and the locked case | Phase 4b (DESIGN §6.5): KeePassXC's settings, one item per attribute set and path, and the property that KeePassXC alone serves Secret Service for the owner's session and nothing else starts or owns it, through a switch phase 4b designs and verifies. The time bound is #410. Where desktop apps' secrets go waits on the owner (Open questions). |
+| KeePassXC as Secret Service, with the existing `secret-tool` attributes | Answered by B6 (#390): the lookups keep working; DESIGN §6.5 records the order of two matches, `Path`, exposure and the locked case | Nothing: the owner closed it (#447). KeePassXC never serves Secret Service, so no switch is made, and agents.kdbx is reached only through steward's own agent. |
 | Cache rebuild time on 100,000 events | Answered in phase 1 (S3): under 4 s (DESIGN §3) | Nothing. |
 | `--strict-mcp-config` against claude.ai connectors | Open | B3. |
 | Orca dispatch into a pre-launched agent terminal | Open | B3. |
@@ -119,8 +119,8 @@ that Orca lanes inherit the user-global MCP set.
 ### B6. Spike: KeePassXC as the Secret Service provider
 
 Steward knows whether today's `secret-tool lookup` calls by attribute keep working when KeePassXC, not
-gnome-keyring, serves Secret Service, before phase 4b switches the provider on the owner's go. It runs on a
-private session bus with a scratch vault, never the owner's; Linux only.
+gnome-keyring, serves Secret Service, before phase 4b would switch the provider (the owner later decided
+against it, #447). It runs on a private session bus with a scratch vault, never the owner's; Linux only.
 - Depends on: #372.
 - DESIGN: §6.5; decision 15.
 
@@ -181,11 +181,6 @@ A project's own health checks run as a steward watcher, each throttled to its ow
   and steward lanes share this host. The owner's root rule allows nothing of steward outside a root, and
   per-root slots would not bound the host. The owner decides between the two. The PHASE-1 "Later" note on
   Codex writable roots for heavy slots waits for the same answer.
-- **Where desktop apps' secrets go once KeePassXC serves Secret Service (for the owner, before phase 4b's
-  switch).** With only `agents` exposed, the `default` alias is the agents collection, so any app's
-  `secret-tool store` lands in agents.kdbx, which agents read (DESIGN §6.5; B6's gate saw it). No remedy was
-  observed, and the personal vault is never exposed. Phase 4b does not switch the provider until the owner
-  decides.
 
 ## Later
 

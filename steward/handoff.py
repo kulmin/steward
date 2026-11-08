@@ -114,7 +114,7 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str]) ->
     if repo is not None:
         source, url = lease.origin(root, repo)
         held = lease.current(root, source, url, here, environ)
-    epoch = held.epoch if held else events.latest(root)[1]
+    epoch = held.epoch if held else events.latest(root, environ)[1]
     released = bool(held and held.host == here and held.released_at)
     done = _done(root, here, epoch, released)
     if repo is not None and not (

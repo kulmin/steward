@@ -24,6 +24,7 @@ from helpers import CHECKOUT, STEP, on_host, steward, write_script
 from lanefixtures import git, orca_lab, plain_lab
 
 from steward import blobs, cache, events, inbox, init, lanecmd, lanes, process, watch
+from steward.clock import Hlc
 from steward.dispatch import RESTORE, Refusal, Written
 from steward.expect import close_lane as expectations_close
 from steward.expect import tick as expectations_tick
@@ -434,7 +435,7 @@ def test_expectations_are_overdue_once_met_by_a_check_or_a_lane_and_silent_once_
     assert watcher.line() == f'MET {checked} "a file": its check passed'
     report(project, "lane_1", "lane.done", {"outcome": "succeeded", "body": "ok"})
     assert watcher.line() == f'MET {by_lane} "lane_1 done": its lane reported done'
-    assert steward("expect", "close", late, "--reason", "not needed", cwd=project).returncode == 0
+    assert steward("expect", "close", late, "--reason", "not needed", cwd=project, env=LATER).returncode == 0
     (project / "closed-flag").touch()
     watcher.quiet()  # closed: its check passing prints nothing
     assert not (project / "ran").exists()
@@ -690,6 +691,36 @@ def test_a_reader_gone_mid_tick_leaves_only_the_unprinted_line_to_print_again(pr
     assert rearmed.line() == f'OVERDUE {lost} "lost" was due 2026-10-16T10:01:01.000Z'
 
 
+def test_a_watcher_line_without_a_subject_is_skipped_with_a_warning(project, capsys):
+    # A lane can write this host's log: one line of the watcher's own kind with a null subject killed the
+    # watcher with an AttributeError, and again on every restart, as its cursor never passed it (#452).
+    host = events.host_id(project, os.environ, create=False)
+    line = {
+        "v": 1,
+        "id": "01NULL",
+        "ts": "2026-10-16T00:00:00.000Z",
+        "hlc": "1792097240990-0000",
+        "host": host,
+    }
+    line |= {
+        "epoch": 0,
+        "actor": "monitor:expectations",
+        "kind": "expect.overdue",
+        "subject": None,
+        "data": {},
+    }
+    day = events.log_dir(project) / host / "2026-10-16.jsonl"
+    day.parent.mkdir(parents=True, exist_ok=True)
+    day.write_text(json.dumps(line) + "\n")
+    monitor, file = {"host": host, "cursor": None}, cache.monitors_dir(project) / "expectations.json"
+    watch._emit(project, watch.WATCHERS["expectations"], "monitor:expectations", None, monitor, file)
+    printed = capsys.readouterr()
+    assert (printed.out, printed.err) == (
+        "",
+        f"steward: skipped an invalid line in {day}, line 1 after byte 0\n",
+    )
+
+
 def test_a_watcher_file_whose_cursor_id_holds_a_nul_resumes_from_it(project, watching):
     # The cache takes any id, one holding a NUL too, and the watcher copies the id it printed into its file.
     expect(project, "--what", "printed", "--due", "1m")
@@ -761,7 +792,10 @@ FORGED, FORGED_INERT = "x\x1b]0;pwned\x07\t\u202e", r"x\x1b]0;pwned\x07\t\u202e"
             ("log",),
             [f"steward: skipped an invalid line in {{}}/otherhost-{FORGED_INERT}/2026-10-16.jsonl, line 1 "],
         ),
-        ((), [f"steward watch lanes: lane_{FORGED_INERT}: "]),
+        (
+            (),
+            [f"steward: skipped an invalid line in {{}}/otherhost-{FORGED_INERT}/2026-10-16.jsonl, line 1 "],
+        ),
     ],
     ids=["log", "watch"],
 )
@@ -778,13 +812,13 @@ def test_ids_a_synced_log_forges_show_inert_on_stderr_and_the_watcher_start_line
     lane = f"lane:lane_{FORGED}"
     lines = [
         line(0, lane, "lane.started", lane, {"lane": f"lane_{FORGED}"}),
-        line(1, lane, "lane.resumed", lane, {"delivered": 5}),
         line(2, "monitor:inbox", "monitor.started", "monitor:inbox", {}),
     ]
     (other / "2026-10-16.jsonl").write_text("".join(f"{json.dumps(line)}\n" for line in ["torn", *lines]))
     if surface:
         errors = steward(*surface, cwd=project, timeout=20).stderr
-    else:  # the lanes watcher fails on the forged lane each tick, and starts from a cursor a forged line set
+    else:  # the lanes watcher warns of the torn line as it refreshes, and starts from a cursor a forged
+        # line set
         monitor = {"last_event": f"ev_{FORGED}", "cursor": None}
         directory = cache.monitors_dir(project)
         directory.mkdir(parents=True, exist_ok=True)
@@ -849,9 +883,9 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
     naive |= {"subject": "lane:lane_naive", "data": {"lane": "lane_naive", **started}}
     (other / "2026-10-16.jsonl").write_text(json.dumps(naive) + "\n")
     overdue = expect(project, "--what", "the verdict", "--due", "1h")
-    pin = steward("pin", "ship", "S6", "first", cwd=project).stdout.strip()
-    dropped = steward("pin", "dropped", cwd=project).stdout.strip()
-    assert steward("unpin", dropped, cwd=project).returncode == 0
+    pin = steward("pin", "ship", "S6", "first", cwd=project, env=at).stdout.strip()
+    dropped = steward("pin", "dropped", cwd=project, env=at).stdout.strip()
+    assert steward("unpin", dropped, cwd=project, env=at).returncode == 0
     watcher = watching("expectations", project, at)
     assert watcher.line() == "START expectations -"
     assert watcher.line().startswith(f"OVERDUE {overdue} ")
@@ -1133,7 +1167,7 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
     }
     watcher.quiet()  # each once; the lane waiting for its reply is neither stalled nor dead
 
-    assert steward("lane", "reply", asks, "--body", "yes", cwd=lab.root).returncode == 0
+    assert steward("lane", "reply", asks, "--body", "yes", cwd=lab.root, env=LATER).returncode == 0
     lab.wait_kind(asks, "lane.done")  # relaunched by the watcher, since no supervisor runs it
     assert subprocess.run(["pgrep", "-g", str(orphaned["pid"])], capture_output=True).returncode == 1
     calls = [lab.call(number) for number in range(1, 9)]
@@ -1338,7 +1372,8 @@ def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(
     # first tick stops it and relaunches over it, never judging the lane DEAD before any relaunch.
     lab = plain
     lab.set_behaviour("exit 0")
-    lane = lab.started("--kind", "author")
+    at = {**os.environ, "STEWARD_CLOCK": T0}  # an hour before the ticks', as this host's clock then read
+    lane = lab.started("--kind", "author", env=at)
     lab.wait_unlocked(lane, "lane.exited")
     sleeping = [sys.executable, "-c", "import time; time.sleep(60)", "lane", "supervise", lane]
     ending = subprocess.Popen(sleeping, start_new_session=True)
@@ -1347,7 +1382,7 @@ def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(
         found = json.loads(written.read_text())
         supervisor = found["supervisor"] | {"pid": ending.pid, "pid_start": process.start_time(ending.pid)}
         written.write_text(json.dumps(found | {"argv": [*found["argv"], "--x\0"], "supervisor": supervisor}))
-        lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+        lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, at, by="root")
         capsys.readouterr()
         for _ in range(lanes.MAX_DELIVERIES):
             watch._tick_lanes(lab.root, {**os.environ, **LATER})
@@ -1436,10 +1471,10 @@ def test_an_expectation_a_lane_forged_under_a_real_id_never_rewrites_it(project)
 
 def forge(root, kind, *forged):
     """`kind` lines of lane_1 a peer host's log holds after every line this host wrote, as a lane may write
-    them: each `(ts, data)`."""
-    lines = []
+    them: each `(ts, data)`, at a clock a minute past this host's, within the day it may run ahead."""
+    lines, hlc = [], str(Hlc(int(time.time() * 1000) + 60_000, 0))
     for ts, data in forged:
-        line = {"v": 1, "id": events.ulid(0), "ts": ts, "hlc": "1799999999999-0000", "host": "peer-0001"}
+        line = {"v": 1, "id": events.ulid(0), "ts": ts, "hlc": hlc, "host": "peer-0001"}
         line |= {"epoch": 0, "actor": "lane:lane_1", "kind": kind, "subject": "lane:lane_1"}
         lines.append(json.dumps({**line, "data": data}) + "\n")
     (peer := root / "state" / "log" / "peer-0001").mkdir()

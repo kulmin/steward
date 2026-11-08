@@ -521,6 +521,32 @@ def test_a_synced_line_the_cache_cannot_hold_is_skipped_with_a_warning(project, 
     assert "skipped an invalid line" in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("kind", "fields"),
+    [
+        ("lane.exited", {"data": {"code": None, "delivered": 5}}),
+        ("lane.exited", {"data": {"code": None, "delivered": None}}),
+        ("lane.read", {"data": {"ids": 5}}),
+        ("lane.resumed", {"data": {"delivered": 5}}),
+    ],
+    ids=["exited-delivered", "exited-delivered-null", "read-ids", "resumed-delivered"],
+)
+def test_a_line_of_a_shape_no_reader_takes_is_skipped_naming_its_file_and_line(project, kind, fields):
+    # One lane-written line crashed every refresh (a lane.exited, which the cache projects by folding the
+    # lane), or every `now`, with a TypeError, and each refresh rolled back to fail again (#452). A field
+    # steward may leave out, null, reads as missing.
+    started = foreign_line("01A", "1792097240990-0000", "lane.started", subject="lane:lane_x", data={})
+    other = other_host_file(project)
+    other.write_bytes(
+        started + foreign_line("01B", "1792097240991-0000", kind, **{"subject": "lane:lane_x", **fields})
+    )
+    result = steward("now", cwd=project)
+    assert result.returncode == 0, result.stderr
+    assert "Traceback" not in result.stderr
+    skipped = f"steward: skipped an invalid line in {other}, line 2 after byte 0\n"
+    assert result.stderr == ("" if fields["data"].get("delivered", 5) is None else skipped)
+
+
 def test_a_refresh_that_rebuilds_midway_warns_of_each_invalid_line_once(project, capsys):
     vanishing = other_host_file(project)
     vanishing.write_bytes(foreign_line("01A", "1792097240990-0000"))

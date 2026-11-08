@@ -274,7 +274,10 @@ BACKENDS = {"plain": plain.PlainBackend, "orca": orcabackend.OrcaBackend}
 
 def _backend(root: Path, lane: str, environ: Mapping[str, str]) -> dispatch.DispatchBackend:
     """The lane's own side: the backend recorded on its `lane.started`, which it keeps for its whole life."""
-    return BACKENDS[_lane(root, lane).started.get("backend") or "plain"](root, environ)
+    name = _lane(root, lane).started.get("backend") or "plain"
+    if name not in BACKENDS:  # a newer steward's, or a forged start's
+        raise Refusal(f"lane {lane}'s start names a backend this steward does not have: ", Written(name))
+    return BACKENDS[name](root, environ)
 
 
 def _owner_backend(root: Path, lane: str, environ: Mapping[str, str]) -> dispatch.DispatchBackend:
@@ -2043,7 +2046,9 @@ def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         options = [option.strip() for option in (args.options or "").split(",") if option.strip()]
         ask_id = backend.ask(lane, args.question, options)
         print(log.inert(ask_id), flush=True)  # before any wait: a kill during the wait never loses the id
-    wait = args.wait if args.wait is not None else config.load(root).ask_wait[state.started["agent"]]
+    # An agent this steward has no wait for, a newer steward's or a forged start's, waits for no reply here
+    agent = state.started.get("agent")
+    wait = args.wait if args.wait is not None else config.load(root).ask_wait.get(agent, 0)
     deadline = time.monotonic() + wait
     while True:
         reply = backend.answer(lane, ask_id, max(0.0, deadline - time.monotonic()))

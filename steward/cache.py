@@ -20,15 +20,16 @@ import urllib.parse
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from steward import events
+from steward import clock, events
 from steward.dispatch import Parted, Written
 from steward.project import ProjectError, resolve
 
 # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt; 3: expectations met,
 # overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status); 5: gates projected;
 # 6: the prs mirror; 7: reports and attachments projected; 8: the lease projected, fenced events skipped;
-# 9: lane.parked (the `parked` status) and lane.redispatched projected, each only from root
-SCHEMA_VERSION = 9
+# 9: lane.parked (the `parked` status) and lane.redispatched projected, each only from root; 10: lines of a
+# shape no reader takes, or a clock far ahead, skipped (`events.accepted`)
+SCHEMA_VERSION = 10
 
 SCHEMA = """
 CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);
@@ -375,7 +376,7 @@ def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str
     """Read the bytes each file gained since the last refresh, adding a warning per line skipped, as a
     refusal's parts. False when a rebuild is needed instead."""
     known = {row["path"]: (row["offset"], row["size"]) for row in connection.execute("SELECT * FROM files")}
-    log = events.log_dir(root)
+    log, physical = events.log_dir(root), clock.millis(clock.now(os.environ))
     seen, new = set(), []
     for file in events.log_files(root):
         name = file.relative_to(log).as_posix()
@@ -391,7 +392,7 @@ def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str
             end = after
             if line is not None and not line.strip():
                 continue
-            row = _row(line)
+            row = _row(line, physical)
             if row is None:
                 first, skipped = first or position, skipped + 1
                 continue
@@ -435,15 +436,12 @@ def _last_projected(connection: sqlite3.Connection, new: set[str]) -> tuple:
     return next((tuple(row) for row in rows if row[2] not in new), ())
 
 
-def _row(line: bytes | None) -> tuple | None:
-    """The `events` row for a log line, or None when it is not one (or None, a line past the bound), as an
-    event whose id steward never makes is not (`events.ID`). Other hosts' lines are foreign input."""
-    event = events.parsed(line)
-    if not isinstance(event, dict) or not all(
-        isinstance(event.get(key), str) for key in ("id", "hlc", "host", "kind")
-    ):
-        return None
-    if not events.ID.fullmatch(event["id"]):  # steward's own events list ids: a relaunch's, a delivery's
+def _row(line: bytes | None, physical: int) -> tuple | None:
+    """The `events` row for a log line, or None when it is not one (or None, a line past the bound): an
+    invalid line (`events.accepted` at this host's wall clock, `physical`), or one SQLite cannot hold. Other
+    hosts' lines are foreign input."""
+    event = events.accepted(line, physical)
+    if event is None:
         return None
     data = event.get("data")
     text = data.get("text") if isinstance(data, dict) else None

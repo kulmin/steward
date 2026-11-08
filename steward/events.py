@@ -209,16 +209,22 @@ def append(
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         physical = clock.millis(clock.now(environ))  # read under the lock: waiting for it took time
-        hlc, known = latest(root)
+        hlc, known, where = latest(root, environ)
         event["epoch"] = known if epoch is None else epoch
         own = _newest(directory)
         end = _tail(root, own) if own is not None else None
         # Every clock and every file first, so a clock that cannot advance or a file that cannot be written
         # refuses before any write changes anything.
-        hlc = max(filter(None, (hlc, after)), default=None)
-        clocks = [hlc.tick(physical) if hlc else Hlc(physical, 0)]
-        if end is not None:
-            clocks.append(clocks[0].tick(physical))
+        if after is not None and (hlc is None or after > hlc):
+            hlc, where = after, None
+        try:
+            clocks = [hlc.tick(physical) if hlc else Hlc(physical, 0)]
+            if end is not None:
+                clocks.append(clocks[0].tick(physical))
+        except ValueError as error:  # only near 2286 now: no valid line runs past clock.AHEAD (#452)
+            lease = "the lease change on origin that this event follows"
+            source = f"line {line_number(root, *where)} of {where[0]}" if where else lease
+            raise ValueError(f"{error}; it is the clock of {source}") from None
         files = [directory / f"{hlc.date()}.jsonl" for hlc in clocks]
         if at is not None:  # into the newest file, so `latest` reads its epoch, or its clock's when newer
             clocks[-1], files[-1] = at, max(filter(None, (own, directory / f"{at.date()}.jsonl")))
@@ -299,6 +305,25 @@ def parsed(text: str | bytes | None) -> object:
         return json.loads(text.decode() if isinstance(text, bytes) else text)
     except (TypeError, ValueError, RecursionError):
         return None
+
+
+def accepted(line: bytes | None, physical: int) -> dict | None:
+    """The event a log line holds, or None when it is invalid: no JSON object; an id, clock, host, kind, actor
+    or subject that is no text; an id of a shape steward never makes (`ID`); no clock, or one more than
+    clock.AHEAD past `physical`, this host's wall clock in milliseconds; or data its kind's readers cannot
+    take (`SHAPES`). The cache takes only these, and the clock counts only these (`latest`), so no line a lane
+    writes stops a reader or every write (#452)."""
+    event = parsed(line)
+    if not isinstance(event, dict) or not all(
+        isinstance(event.get(key), str) for key in ("id", "hlc", "host", "kind", "actor", "subject")
+    ):
+        return None
+    hlc = Hlc.parse(event["hlc"])
+    if hlc is None or hlc.wall > physical + clock.AHEAD:
+        return None
+    shape = SHAPES.get(event["kind"])
+    valid = ID.fullmatch(event["id"]) and (shape is None or fits(event.get("data"), shape))
+    return event if valid else None
 
 
 def real(path: Path | str) -> str:
@@ -579,6 +604,24 @@ def replace(path: Path, text: str | bytes, *, top: Path) -> None:
 # one into an agent's argument, and `plain.spawn` refuses it before `Popen` meets it.
 ARGUMENT = object()
 
+# Each kind's data fields that a reader uses as it finds them (`fits`), from a cache row or a projection's
+# event, rather than as text alone (`lanes.as_text`, `log`): a line whose data has another shape is invalid
+# (`accepted`). A kind not here, a newer steward's too, may hold any data.
+SHAPES = {
+    "lane.started": {"backend": str, "agent": str},  # names of a newer steward's too, so text alone
+    "lane.supervisor": {"pid": int, "pid_start": str, "tmux": str},
+    "lane.session": {"session": str},
+    "lane.dispatched": dict.fromkeys(("task", "dispatch", "run", "terminal"), str),  # Orca's argv
+    "lane.resumed": {"delivered": [str]},
+    "lane.exited": {"delivered": [str]},
+    "lane.read": {"ids": [str]},
+    "lane.unpushed": {"head": str},
+    "github.head": {"head": str},
+    "github.review": {"review": str},
+    "run.started": {"run": str, "backend": str},
+    "run.ended": {"run": str, "host": str, "epoch": int},
+}
+
 
 def fits(value: object, shape: object) -> bool:
     """Whether `value` is of `shape`: a type, exactly (a bool is no int), that SQLite can store (`bindable`);
@@ -656,6 +699,11 @@ def _fit(event: dict, inline: tuple[str, ...]) -> dict[str, bytes]:
     return moved
 
 
+def line_number(root: Path, path: Path, offset: int) -> int:
+    """The number of the line of the day file `path` that starts at byte `offset`."""
+    return 1 + sum(end <= offset for _, end in complete_lines(root, path, 0))
+
+
 def _write(descriptor: int, data: bytes) -> None:
     view = memoryview(data)
     while view:
@@ -680,44 +728,53 @@ def _newest(directory: Path) -> Path | None:
     return None
 
 
-def latest(root: Path) -> tuple[Hlc | None, int]:
-    """The highest clock and the highest lease epoch in the logs of every host. Each host's clock and epoch
+def latest(
+    root: Path, environ: Mapping[str, str], *, bounded: bool = True
+) -> tuple[Hlc | None, int, tuple[Path, int] | None]:
+    """The highest clock and the highest lease epoch in the logs of every host, of the lines the cache takes
+    (`accepted`), or with `bounded` false of those it would take but for a clock past this host's wall clock
+    (`doctor`), and the file and byte offset of the line that holds that clock. Each host's clock and epoch
     only rise and its day files follow its clock, but for a lease change logged at its commit's clock (`at`),
-    which goes into the newest one: so the highest are on the last whole lines of the host's newest file that
-    has a clock (`_last_hlc`)."""
-    best, epoch = None, 0
+    which goes into the newest one: so the highest are on the last valid lines of the host's newest file that
+    has one (`_last_hlc`)."""
+    # No clock runs past the largest, so no line is too far ahead of it
+    physical = clock.millis(clock.now(environ)) if bounded else clock.MAX_WALL
+    best, epoch, where = None, 0, None
     for host in host_dirs(root):
         for name in reversed(_days(host)):
-            found = _last_hlc(root, host / name)
+            found = _last_hlc(root, host / name, physical)
             if found is not None:
-                best = max(best, found[0]) if best else found[0]
+                if best is None or found[0] > best:
+                    best, where = found[0], (host / name, found[2])
                 epoch = max(epoch, found[1])
                 break
-    return best, epoch
+    return best, epoch, where
 
 
-def _last_hlc(root: Path, path: Path) -> tuple[Hlc, int] | None:
-    """The highest clock and epoch (0 for none steward writes) of the file's last whole line that has a
-    clock and of the lease events after it, within its last 2 * MAX_READ bytes, which hold a whole line of
-    any length a reader takes: so no file's size, sparse or not, slows an append. Only a lease event comes
-    after a higher clock, logged at its commit's own (`at`)."""
+def _last_hlc(root: Path, path: Path, physical: int) -> tuple[Hlc, int, int] | None:
+    """The highest clock and epoch (0 for none steward writes) of the file's last valid line (`accepted`) and
+    of the lease events after it, within its last 2 * MAX_READ bytes, which hold a whole line of any length a
+    reader takes: so no file's size, sparse or not, slows an append; and the byte offset of the line with that
+    clock. Only a lease event comes after a higher clock, logged at its commit's own (`at`)."""
     with _opened(path, top=root) as file:
         size = file.seek(0, os.SEEK_END)
         start = file.seek(max(0, size - 2 * MAX_READ))
         lines = file.read(size - start).split(b"\n")
     # The first piece, cut, is no line. The last follows the last newline, and counts once it is whole: a
     # dead writer's event that lacks only its newline is ended in place (`append`), and so read.
-    best = None
-    for line in reversed(lines[1 if start else 0 :]):
-        event = parsed(line)
-        found = Hlc.parse(event.get("hlc")) if isinstance(event, dict) else None
-        if found is not None:
-            epoch = event.get("epoch")
-            epoch = epoch if type(epoch) is int and 0 <= epoch <= MAX_EPOCH else 0
-            best = (max(best[0], found), max(best[1], epoch)) if best else (found, epoch)
-            if not str(event.get("kind")).startswith("lease."):
-                break
-    return best
+    best, epoch, where, begin = None, 0, 0, size + 1
+    for line in reversed(lines):
+        begin -= len(line) + 1  # where the line starts
+        event = accepted(line, physical) if begin > start or not start else None
+        if event is None:
+            continue
+        found, own = Hlc.parse(event["hlc"]), event.get("epoch")
+        epoch = max(epoch, own if type(own) is int and 0 <= own <= MAX_EPOCH else 0)
+        if best is None or found > best:
+            best, where = found, begin
+        if not event["kind"].startswith("lease."):
+            break
+    return (best, epoch, where) if best else None
 
 
 def host_dirs(root: Path) -> list[Path]:

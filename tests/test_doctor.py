@@ -12,7 +12,20 @@ import pytest
 from helpers import FIXTURES, GITHUB_TOKEN, ME, ORCA_FAKES, STEP, WITHHELD, initialised, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import dispatch, doctor, environment, events, inbox, init, lanes, orca, plain, syncthing, watch
+from steward import (
+    clock,
+    dispatch,
+    doctor,
+    environment,
+    events,
+    inbox,
+    init,
+    lanes,
+    orca,
+    plain,
+    syncthing,
+    watch,
+)
 from steward.dispatch import RESTORE
 from steward.project import register, registry_path
 
@@ -652,6 +665,29 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
     ]
     missing = [check["detail"] for check in report["checks"] if check["name"] == "lane.worktree"]
     assert [detail.split("'")[0] for detail in missing] == ["lane_01L"], missing
+
+
+def test_doctor_warns_when_the_logs_run_more_than_a_day_past_this_hosts_clock(project):
+    # Steward skips such a line (#452), so a host whose clock is behind would read none of the logs silently:
+    # doctor names the line, the likely cause and the remedy.
+    def clock_checks(environ):
+        report = doctor.diagnose(str(project), environ, project)
+        return [(check["status"], check["detail"]) for check in report["checks"] if check["name"] == "clock"]
+
+    written = events.append(project, "note", actor="root", data={"text": "x"}, environ=os.environ)
+    assert clock_checks(dict(os.environ)) == []
+    behind = {**os.environ, "STEWARD_CLOCK": "2026-01-01T00:00:00Z"}
+    day = events.log_dir(project) / written["host"] / f"{clock.Hlc.parse(written['hlc']).date()}.jsonl"
+    number = len(day.read_text().splitlines())
+    assert clock_checks(behind) == [
+        (
+            "WARN",
+            f"line {number} of {day} has the clock {written['hlc']}, more than a day past this host's"
+            " 2026-01-01T00:00:00.000Z, so steward skips it and every line as far ahead: this host's clock"
+            " is most likely behind, so sync it (NTP, for example `timedatectl set-ntp true`); if it is"
+            " right, no host wrote that line, so remove it",
+        )
+    ]
 
 
 def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(project, tmp_path):

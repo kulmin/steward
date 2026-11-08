@@ -3,6 +3,7 @@ origins for the project's repo and the tool's, the fake Syncthing REST API on lo
 fake Orca and stand-ins for the secret tools, never GitHub, a real device, the owner's Syncthing, keyring or
 Orca. Every run makes every step, and each refusal names what fails and its remedy, before what follows."""
 
+import datetime
 import errno
 import json
 import os
@@ -19,7 +20,21 @@ from lanefixtures import COORDINATOR, WAIT, build, git, stop
 from test_handoff import FakeSyncthing, drained, linked
 from test_lease import OTHER, SINCE, commit, host
 
-from steward import blobs, cache, cli, dispatch, events, expect, handoff, init, lanecmd, lanes, lease, project
+from steward import (
+    blobs,
+    cache,
+    cli,
+    clock,
+    dispatch,
+    events,
+    expect,
+    handoff,
+    init,
+    lanecmd,
+    lanes,
+    lease,
+    project,
+)
 from steward import resume as resume_module
 from steward.syncthing import BEGIN, END, TREE, ignores
 
@@ -169,8 +184,10 @@ def test_a_resume_takes_over_a_root_handed_off_on_another_and_runs_again_safely(
         )
     )
     monkeypatch.chdir(lab.taker)
-    # The taker's clock runs behind the logs it gets, and it runs in its Orca coordinator terminal
-    monkeypatch.setenv("STEWARD_CLOCK", "2026-01-01T00:00:00Z")
+    # The taker's clock runs an hour behind the logs it gets, within the day a clock may run ahead of this
+    # host's (`clock.AHEAD`), and it runs in its Orca coordinator terminal
+    behind = clock.now(os.environ) - datetime.timedelta(hours=1)
+    monkeypatch.setenv("STEWARD_CLOCK", clock.iso(behind))
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     for name, value in {
         "FAKE_ORCA_STATE": lab.tmp / "orca",
@@ -1142,16 +1159,13 @@ def test_a_resume_reads_each_value_of_a_synced_or_owners_file_by_its_type(lab, t
         )
         assert not (lab.projects / ".stignore").exists()
         return
-    # The last holder's run.started at the epoch it held, synced here, whose run is a list: no run event,
+    # The last holder's run.started at the epoch it held, synced here, whose run is a list: an invalid line,
     # named, so the run.ended resume writes of that run holds nothing of it
     data = {"run": ["x"], "backend": "plain"}
     started = events.append(lab.root, "run.started", actor="root", data=data, environ=os.environ, epoch=1)
     sync(lab)
-    log = events.log_dir(taker) / host(lab.root)
-    assert (
-        f"WARN: run: the run.started event {started['id']} in {log} holds a run that is a list, which "
-        "steward never writes, so it counts as no run event\n"
-    ) in resume(capsys).out
+    day = events.log_dir(taker) / host(lab.root) / f"{events.Hlc.parse(started['hlc']).date()}.jsonl"
+    assert f"steward: skipped an invalid line in {day}, line " in resume(capsys).err
     assert [event["data"] for event in logged(taker, "run.ended")] == [
         {"run": None, "host": host(lab.root), "epoch": 1}
     ]

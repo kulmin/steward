@@ -185,7 +185,7 @@ def _seen(root: Path, lease: Lease | None, here: str, environ: dict[str, str]) -
     another host's change, by a read or by a push it lost to it, carries that change's epoch and sorts after
     it, and is never fenced by it once its event syncs here (DESIGN §6.2). A lease of this host's own never
     fences its events (`cache.UNDER`)."""
-    if lease is None or lease.host == here or lease.epoch <= events.latest(root)[1]:
+    if lease is None or lease.host == here or lease.epoch <= events.latest(root, environ)[1]:
         return
     after = Hlc.parse(lease.hlc)
     subject = f"lease:{lease.epoch}"
@@ -402,7 +402,7 @@ def take(
     reason = " ".join(reason.split()) or "take"
     # Above origin's epoch and every one the logs hold, so a ref deleted on origin, or an arbiter moved to an
     # ops repo added later, never starts the epochs again under the ones already logged
-    epoch = max(lease.epoch if lease else 0, events.latest(root)[1]) + 1
+    epoch = max(lease.epoch if lease else 0, events.latest(root, environ)[1]) + 1
     new = Lease("", here, epoch, reason, clock.iso(clock.now(environ)))
     kind = "lease.stolen" if held else "lease.taken"
     return _change(root, source, url, kind, new, lease, environ, zone), epoch

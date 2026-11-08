@@ -58,8 +58,6 @@ PAGE = 1000  # files of Syncthing's need list in one answer
 AGAIN = "; `steward resume` again is safe"
 STEAL = "only with the owner's explicit OK, `steward resume --steal --reason \"<the owner's words>\"`"
 WITHOUT = "taken over without it, by --steal"  # the warning of what the owner's steal goes on without
-# The types of the data keys of a `run.started` and a `run.ended` that steward reads (`_run`)
-SHAPES = {"run": (str, type(None)), "backend": (str,), "host": (str,), "epoch": (int,)}
 _say = handoff._say
 T = TypeVar("T")
 
@@ -112,7 +110,8 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
             _say(said if guarded else f"WARN: {said}")
         _secrets(root, project, environ)
         cache.refresh(root, rebuild=True).close()
-        _say(f"cache: rebuilt from the logs; this host's events take clocks above {events.latest(root)[0]}")
+        above = events.latest(root, environ)[0]
+        _say(f"cache: rebuilt from the logs; this host's events take clocks above {above}")
         _run(root, project, previous, environ)
         _report(root, zone, environ)
     except watch.ERRORS as error:
@@ -614,9 +613,10 @@ def _run(root: Path, project: config.Config, previous: lease.Lease | None, envir
     run again while that terminal is still bound to it. The old run, the previous holder's at its epoch, is
     recorded ended (`run.ended`), unless a `run.ended` of it is in the log: its own handoff's, or a resume's
     of it. A run of this host's that a `run.ended` after its start ended is never kept: a new one starts. A
-    run event whose data holds a key of a type steward never writes there (`SHAPES`), which the synced logs
-    may hold, is no run event, named in a warning, so nothing of it reaches what resume writes."""
-    here, epoch = events.host_id(root, environ, create=True), events.latest(root)[1]
+    run event whose data holds a key of a type steward never writes there, which the synced logs may hold, is
+    an invalid line the cache skips with a warning (`events.SHAPES`), so nothing of it reaches what resume
+    writes."""
+    here, epoch = events.host_id(root, environ, create=True), events.latest(root, environ)[1]
     connection = cache.refresh(root)
     try:
         rows = connection.execute(
@@ -625,19 +625,7 @@ def _run(root: Path, project: config.Config, previous: lease.Lease | None, envir
         ).fetchall()
     finally:
         connection.close()
-    runs = []
-    for row in rows:
-        data = lanes.event_data(row)
-        if wrong := next(
-            (key for key, kinds in SHAPES.items() if key in data and type(data[key]) not in kinds), None
-        ):
-            log_of = events.log_dir(root) / row["host"]
-            _say(
-                f"WARN: run: the {row['kind']} event {row['id']} in {log_of} holds a {wrong} that is a "
-                f"{type(data[wrong]).__name__}, which steward never writes, so it counts as no run event"
-            )
-            continue
-        runs.append((row["host"], row["epoch"], row["kind"], data))
+    runs = [(row["host"], row["epoch"], row["kind"], lanes.event_data(row)) for row in rows]
 
     def ends(event: tuple, of: tuple) -> bool:  # a `run.ended` of the run at `of`, (host, epoch)
         # The run its data names, as a resume's names the one it took over from; else its own host's, as a

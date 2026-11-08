@@ -81,7 +81,9 @@ def test_a_fifo_named_like_a_day_file_holds_no_lines_and_blocks_no_append(projec
 
 
 @pytest.mark.parametrize("unusable", ["link", "fifo", "fifo a lane holds open"])
-def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(project, tmp_path, unusable):
+def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(
+    project, tmp_path, monkeypatch, unusable
+):
     # The readers skip such a day file, so a line written there is never read back: 1f4f751's append exited 0
     # and wrote through a link to its target, or into a FIFO a lane holds open. One no reader holds must
     # refuse at once, not wait for a reader (#206). A link's first hop may read as steward's own day file
@@ -90,6 +92,7 @@ def test_an_append_to_a_day_file_that_is_no_regular_file_refuses_in_one_line(pro
     day = events.log_dir(project) / events.host_id(project, os.environ, create=False) / "2099-01-01.jsonl"
     day.parent.mkdir(parents=True, exist_ok=True)
     target, reader, clock = tmp_path / "outside", None, {"STEWARD_CLOCK": "2099-01-01T12:00:00Z"}
+    monkeypatch.setenv("STEWARD_CLOCK", clock["STEWARD_CLOCK"])  # this process's cache reads at it too
     target.touch()
     if unusable == "link":
         hop = tmp_path / "x" / day.relative_to(project)
@@ -151,7 +154,7 @@ def test_a_link_names_its_target_with_the_link_remedy_and_nothing_is_stated_thro
     ],
 )
 def test_a_file_with_another_name_refuses_in_one_line_with_a_remedy_that_recovers_it_with_nothing_lost(
-    project, tmp_path, kind, case
+    project, tmp_path, monkeypatch, kind, case
 ):
     # b0f5b3a wrote through a second name, to whatever file it named (#238), and each later remedy failed in
     # one case: removing a day file whose second name a lane's `ln` or the owner's `cp -al` made lost its
@@ -160,6 +163,7 @@ def test_a_file_with_another_name_refuses_in_one_line_with_a_remedy_that_recover
     # opened the cache again, and none named a remedy.
     day = "2099-01-02" if (kind, case) == ("data", "planted") else "2099-01-01"  # a day file not there yet
     clock = {"STEWARD_CLOCK": f"{day}T12:00:00Z"}
+    monkeypatch.setenv("STEWARD_CLOCK", clock["STEWARD_CLOCK"])  # this process's cache reads at it too
     assert steward("note", "kept", cwd=project, env={"STEWARD_CLOCK": "2099-01-01T12:00:00Z"}).returncode == 0
     if kind == "data":
         name, command = (
@@ -836,10 +840,11 @@ def test_a_host_an_hour_behind_orders_its_new_events_after_what_it_has_read(proj
 
 
 @pytest.mark.parametrize("whole", [False, True], ids=["partial", "an event but its newline"])
-def test_an_appender_ends_a_dead_writers_fragment_in_place(project, whole):
+def test_an_appender_ends_a_dead_writers_fragment_in_place(project, monkeypatch, whole):
     # Ended, never cut, so no failed append can lose it (#213); a whole event becomes a line, and the clocks
     # after it rise past its own.
     clock = {"STEWARD_CLOCK": "2099-01-01T12:00:00Z"}
+    monkeypatch.setenv("STEWARD_CLOCK", clock["STEWARD_CLOCK"])  # this process's cache reads at it too
     assert steward("note", "first", "--project", str(project), env=clock).returncode == 0
     if whole:
         assert steward("note", "dead", "--project", str(project), env=clock).returncode == 0
@@ -1056,6 +1061,7 @@ def test_a_failed_append_leaves_every_reader_on_a_line_boundary(project, monkeyp
     with own.open("ab") as file:
         file.write(b'{"partial')
     later = {**env, "STEWARD_CLOCK": f"{day}T12:00:00Z"}
+    monkeypatch.setenv("STEWARD_CLOCK", later["STEWARD_CLOCK"])  # this process's cache reads at it too
     write, passed = events._write, {}
 
     def failing(descriptor, data):
@@ -1088,6 +1094,7 @@ def test_an_append_interrupted_at_its_first_write_hides_no_fragment(project, mon
     with own.open("ab") as file:
         file.write(b'{"partial')
     later = {**env, "STEWARD_CLOCK": "2099-01-02T12:00:00Z"}
+    monkeypatch.setenv("STEWARD_CLOCK", later["STEWARD_CLOCK"])  # this process's cache reads at it too
 
     def interrupted(descriptor, data):
         raise KeyboardInterrupt
@@ -1145,9 +1152,29 @@ def test_a_clock_the_event_clock_cannot_encode_is_refused_before_writing(project
     assert events.log_files(project) == []
 
 
+@pytest.mark.parametrize("line", ["bare", "event"])
+def test_a_clock_far_ahead_of_this_hosts_stops_no_write(project, line):
+    # One lane-written line at the largest clock refused every write of every host it synced to (#452): a
+    # clock more than a day ahead is an invalid line, which the cache skips, naming it, and the clock passes.
+    planted = events.log_dir(project) / "host-planted" / "2026-11-08.jsonl"
+    planted.parent.mkdir(parents=True)
+    far = {"hlc": "9999999999999-9999"}
+    if line == "event":
+        far |= {"v": 1, "id": "01FAR", "ts": "2026-11-08T00:00:00.000Z", "host": "host-planted", "epoch": 0}
+        far |= {"actor": "root", "kind": "note", "subject": "", "data": {"text": "far"}}
+    planted.write_text(json.dumps(far) + "\n")
+    noted = steward("note", "after", "--project", str(project))
+    assert noted.returncode == 0, noted.stderr
+    logged = steward("log", "--json", "--project", str(project))
+    notes = [json.loads(entry) for entry in logged.stdout.splitlines()]
+    assert [entry["data"]["text"] for entry in notes if entry["kind"] == "note"] == ["after"]
+    assert f"skipped an invalid line in {planted}, line 1 after byte 0" in logged.stderr
+
+
 def test_a_clock_at_its_largest_value_refuses_to_advance_before_changing_anything(project):
-    # A synced log can end at the largest clock; one past it would be 14 digits and sort before it. A dead
-    # writer's fragment stays where it is, since its log.fragment event could not be written either.
+    # A synced log can end at the largest clock, within a day of it; one past it would be 14 digits and sort
+    # before it. A dead writer's fragment stays where it is, since its log.fragment event could not be written
+    # either, and the refusal names the line that holds that clock (#452).
     assert steward("note", "first", "--project", str(project)).returncode == 0
     (own,) = events.log_files(project)
     with own.open("ab") as file:
@@ -1155,9 +1182,18 @@ def test_a_clock_at_its_largest_value_refuses_to_advance_before_changing_anythin
     before = own.read_bytes()
     other = events.log_dir(project) / "other-0000"
     other.mkdir()
-    (other / "2286-11-20.jsonl").write_bytes(b'{"id":"01A","hlc":"9999999999999-9999"}\n')
-    with pytest.raises(ValueError, match="cannot advance"):
-        events.append(project, "note", actor="root", environ=os.environ)
+    largest = {
+        "id": "01A",
+        "hlc": "9999999999999-9999",
+        "host": "other-0000",
+        "actor": "root",
+        "kind": "note",
+    }
+    (other / "2286-11-20.jsonl").write_text('{"id":"01Z"}\n' + json.dumps({**largest, "subject": ""}) + "\n")
+    late = {**os.environ, "STEWARD_CLOCK": "2286-11-20T00:00:00Z"}
+    with pytest.raises(ValueError, match="cannot advance") as refused:
+        events.append(project, "note", actor="root", environ=late)
+    assert str(refused.value).endswith(f"; it is the clock of line 2 of {other / '2286-11-20.jsonl'}")
     assert own.read_bytes() == before
     assert sorted(events.log_files(project)) == sorted([own, other / "2286-11-20.jsonl"])
     assert not list((project / "state" / "blobs").rglob("*"))

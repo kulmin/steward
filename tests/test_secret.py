@@ -1,6 +1,7 @@
 import contextlib
 import ctypes
 import errno
+import fcntl
 import getpass
 import json
 import os
@@ -239,7 +240,8 @@ signal.pause()
 """
 # `steward` as bin/steward runs it, with the row's settings: a shorter IDLE, WAIT or MARGIN, another uid for
 # the agent's own, a prompt that fails the row, steward leading a session of its own (no terminal's then),
-# closed descriptors, a working directory of the row's, the system's default path (the OS keyring's fakes), a
+# a lock of the caller's held on a descriptor above 2 (as flock(1) holds one), closed descriptors, a working
+# directory of the row's, the system's default path (the OS keyring's fakes), a
 # send of descriptors that the system refuses with the errno given or that meets the open-file limit, lowered
 # at its call to the descriptors open then, or a chdir into the path given that a sandbox's rule refuses
 # (EPERM). Its argv holds the row's tmp_path, by which
@@ -260,6 +262,9 @@ if not settings.get("prompt", True):
     getpass.getpass = prompted
 if settings.get("lead"):
     os.setsid()
+if "flocked" in settings:
+    import fcntl
+    fcntl.flock(os.open(settings["flocked"], os.O_RDWR | os.O_CREAT), fcntl.LOCK_EX)
 for fd in settings.get("closed", []):
     os.close(fd)
 if "unsent" in settings:
@@ -1205,11 +1210,13 @@ def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, 
 # steward never finds the host's own: `secret-tool` and `gdbus` for Secret Service, `security` for the
 # macOS Keychain. Each logs its argv in `keyring-argv` and its environment in `keyring-env`; what it keeps is
 # in `keyring/`: `stored`, the secret as printf's octal escapes, never its bytes; `item`, the Keychain item's
-# data (the password's hex); `locked` and `unreachable`, a keyring locked or not answering.
+# data (the password's hex); `locked` and `unreachable`, a keyring locked or not answering; `reader`, the
+# owner of the environ of the process a lookup gives the password to: 0 for one that is not dumpable.
 SECRET_TOOL = r"""echo "secret-tool $*" >> "@log"; env > "@env"; K="@keyring"
 case "$1" in
 store) od -An -vto1 | xargs printf '\\%s' > "$K/stored";;
-lookup) [ -f "$K/stored" ] && [ ! -f "$K/locked" ] || exit 1; printf "$(cat "$K/stored")";;
+lookup) stat -c %u "/proc/$PPID/environ" >> "$K/reader"
+    [ -f "$K/stored" ] && [ ! -f "$K/locked" ] || exit 1; printf "$(cat "$K/stored")";;
 clear) [ -f "$K/stored" ] && [ ! -f "$K/locked" ] || exit 1; rm "$K/stored";;
 *) exit 2;;
 esac"""
@@ -1229,9 +1236,9 @@ delete-generic-password) [ -f "$K/item" ] || exit 44; rm "$K/item";;
 esac"""
 
 
-def os_keyring(project, tmp_path, *state):
+def os_keyring(project, tmp_path, *state, password=PASSWORD):
     """The OS keyring's fake tools in the row's `system/`, `state` (`stored`, `locked`, `unreachable`) set in
-    `keyring/`: the folder a row makes the system's default path. `stored` holds PASSWORD as `secret-tool
+    `keyring/`: the folder a row makes the system's default path. `stored` holds `password` as `secret-tool
     store` would keep it."""
     system, kept = tmp_path / "system", tmp_path / "keyring"
     system.mkdir(exist_ok=True)
@@ -1243,7 +1250,7 @@ def os_keyring(project, tmp_path, *state):
             body = body.replace(name, str(value))
         write_script(system / tool, body)
     for name in state:
-        text = "".join(f"\\{byte:03o}" for byte in PASSWORD.encode()) if name == "stored" else ""
+        text = "".join(f"\\{byte:03o}" for byte in password.encode()) if name == "stored" else ""
         (kept / name).write_text(text)
     return system
 
@@ -1277,7 +1284,8 @@ def test_a_command_that_needs_the_vault_starts_the_agent_from_the_os_keyring_wit
     # a command in a fresh shell, with no terminal, finds no agent and starts one from the keyring with no
     # prompt. The agent is tied to no terminal: it outlives that command's session and serves the next
     # caller, until a lock or the end of the owner's login (their runtime directory gone). The password went
-    # only through the tools' stdin and stdout: never argv, an environment, a log, an event or any output.
+    # only through the tools' stdin and stdout: never argv, an environment, a log, an event or any output;
+    # and only the agent, not dumpable, read it from the keyring, never the command that started it.
     configure(project, "keepassxc")
     system, runtime = os_keyring(project, tmp_path), tmp_path / "run"
     runtime.mkdir(mode=0o700)
@@ -1291,6 +1299,7 @@ def test_a_command_that_needs_the_vault_starts_the_agent_from_the_os_keyring_wit
     with terminal(project, tmp_path, *argv, tty=False, prompt=False, system=str(system)) as session:
         said = session.done()
     assert said == (0, "", "") and (tmp_path / "got").read_text() == VALUE
+    assert (tmp_path / "keyring" / "reader").read_text() == "0\n"
     [pid] = agents(tmp_path)
     running = pid, process.start_time(pid)
     try:
@@ -1366,6 +1375,72 @@ def test_with_no_agent_and_no_password_from_the_os_keyring_a_read_refuses_naming
     logged = (tmp_path / "keyring-argv").read_text() if calls else ""
     assert logged == (looked(project) if calls else "")
     assert not vault.exists() and not agents(tmp_path) and not secret_events(project)
+
+
+def test_a_password_the_os_keyring_holds_that_no_longer_opens_the_vault_names_remember_and_forget(
+    vault, project, tmp_path, monkeypatch
+):
+    # The owner changed the vault's password on another machine and the vault synced: the agent the keyring
+    # starts checks the old one, keepassxc-cli refuses it, and the command refuses naming the keyring's
+    # remedies; no agent stays.
+    configure(project, "keepassxc")
+    system = os_keyring(project, tmp_path, "stored", password="old-" + PASSWORD)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    argv = ["secret", "run", "--env", "T=agents/app/api", "--", "true"]
+    with terminal(project, tmp_path, *argv, tty=False, prompt=False, system=str(system)) as session:
+        assert session.done() == (
+            1,
+            "",
+            "steward secret run: refused: the vault is locked, and the password the OS keyring holds does "
+            "not open it, as when it was changed on another machine (keepassxc-cli exit 1); the owner "
+            "unlocks it with `steward secret unlock` at their own terminal, or keeps the new one there with "
+            "`steward secret remember` at that terminal, or removes the old one with `steward secret "
+            "forget`\n",
+        )
+    assert not agents(tmp_path)
+
+
+@pytest.mark.parametrize("start", ["keyring", "unlock"])
+def test_an_agent_holds_no_descriptor_of_its_starter_s_caller_and_starts_with_0_to_2_closed(
+    vault, project, tmp_path, monkeypatch, start
+):
+    # A command run as cron runs one under flock(1): a lock of its caller's on a descriptor above 2 and,
+    # for the keyring's start, fds 0-2 closed (unlock reads its terminal on 0). The agent starts and holds
+    # the vault's lock; the caller's lock is free once the command ended, though the agent runs on.
+    configure(project, "keepassxc")
+    job, folder = tmp_path / "job.lock", project / "local" / "secret"
+    if start == "keyring":
+        system = os_keyring(project, tmp_path, "stored")
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        got = tmp_path / "got"
+        script = f'printf %s "$T" > "{got}"'
+        argv = ["secret", "run", "--env", "T=agents/app/api", "--", "sh", "-c", script]
+        settings = {"system": str(system), "closed": [0, 1, 2], "flocked": str(job)}
+        with terminal(project, tmp_path, *argv, tty=False, prompt=False, **settings) as session:
+            assert session.done() == (0, "", "")
+        assert got.read_text() == VALUE
+    else:
+        with terminal(project, tmp_path, "secret", "unlock", flocked=str(job)) as session:
+            session.type(PASSWORD)
+            assert session.done() == (0, UNLOCKED, "")
+    [pid] = agents(tmp_path)
+    running = pid, process.start_time(pid)
+    try:
+        assert watch.held(folder / secret.LOCK, top=folder.parent, cause="")
+
+        def free():
+            with open(job, "rb") as file:
+                try:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+            return True
+
+        assert soon(free), "the agent holds its starter's caller's lock"
+        assert process.alive(*running)
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        assert soon(lambda: not process.alive(*running)), "the agent outlived a SIGKILL"
 
 
 @pytest.mark.parametrize("case", ["agent markers", "no terminal", "unreachable", "wrong password"])
@@ -1471,10 +1546,12 @@ def test_on_macos_the_keychain_keeps_reads_and_forgets_the_password_off_argv(
 def test_doctor_shows_whether_the_agent_starts_from_the_os_keyring_without_reading_it(
     vault, project, tmp_path, monkeypatch
 ):
-    # The `secret.keyring` line, by the look alone: no secret-tool runs, so no password is read.
+    # The `secret.keyring` line, by the login and the look alone: no secret-tool runs, so no password is
+    # read; with no login, never `on`, as no command starts the agent then.
     configure(project, "keepassxc")
     system = os_keyring(project, tmp_path)
     on_path(monkeypatch, system)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
 
     def line():
         report = doctor.diagnose(None, dict(os.environ), project)
@@ -1490,6 +1567,9 @@ def test_doctor_shows_whether_the_agent_starts_from_the_os_keyring_without_readi
         "OK",
         "on: the OS keyring holds the vault's password, so the agent starts with no prompt",
     )
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    assert line() == ("OK", f"off: {secret.NO_LOGIN}")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     (tmp_path / "keyring" / "locked").touch()
     assert line() == (
         "WARN",

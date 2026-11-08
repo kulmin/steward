@@ -2599,9 +2599,18 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     then is the password read, and only by the agent's own process: a grandchild of the command, so no
     command steward execs has it as a child to reap. It hardens itself as `unlock` does, reads the password
     from the keyring tool's stdout, checks it with `ls`, binds and listens, and only then tells the command
-    over a pipe that it listens, or its refusal, which the command gives as its own. While another holds the
-    vault's lock, an agent starting or an unlock at its prompt, a command waits up to 60 seconds for an agent
-    to listen.
+    over a pipe that it listens, or its refusal, which the command gives as its own. A password `ls` refuses,
+    as when the owner changed the vault's on another machine and the vault synced, refuses as `the password
+    the OS keyring holds does not open it`, whose remedies are `steward secret remember` again or `steward
+    secret forget`. Any other failure of the start refuses too, never a traceback, so `resume` warns: a file
+    planted at the lock's or the socket's name with its own remedy, a pipe or a fork the system refuses with
+    the terminal's unlock. While another holds the vault's lock, an agent starting or an unlock at its
+    prompt, a command waits up to 60 seconds for an agent to listen.
+  - **Its descriptors.** A command that starts an agent, from the keyring or by `unlock`, first puts
+    `/dev/null` on each of fds 0-2 that is closed, so the vault's lock, the socket and the pipe land above 2,
+    where the agent's own `/dev/null` on 0-2 never closes them. The agent then closes every descriptor above
+    2 it inherited but its socket, the vault's lock and its pipe to the command, so no lock or pipe the
+    command's caller holds, a `flock(1)` wrapper's or a watcher's, stays held for the agent's life.
   - **Its life.** An agent the keyring started is tied to no terminal: it outlives the command that started
     it and that command's session. It ends on `steward secret lock`, after the idle hour, or at the owner's
     logout, whichever comes first, each through the agent's one exit as above. Logout is, on Linux, the
@@ -2614,9 +2623,9 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
   - **Never exposed.** The password goes from `remember`'s prompt onto the keyring tool's stdin, and from that
     tool's stdout into the agent and onto `keepassxc-cli`'s stdin: never argv, the environment, a log, an
     event or a report. The command that starts the agent never holds it.
-  - **Doctor's `secret.keyring` line** shows whether this works here, by the look alone: `on` with the entry
-    there and its keyring unlocked; `off` and why (no keyring, no entry, one that does not answer); WARN for
-    an entry in a locked keyring; unused unless the backend is `keepassxc` and `agent_prefix` is set.
+  - **Doctor's `secret.keyring` line** shows whether this works here, by the login and the look alone, as
+    a command decides: `on` with a login, the entry there and its keyring unlocked; `off` and why (no login,
+    no keyring, no entry, one that does not answer); WARN for an entry in a locked keyring; unused unless the backend is `keepassxc` and `agent_prefix` is set.
 - **One writer and merging.** Only the lease holder writes the vault. If Syncthing still produces
   `agents.sync-conflict-*.kdbx`, `handoff`, `resume` and `doctor` stop and name the copy. They never merge
   it themselves, since only the owner's own process holds the vault password (#373): the owner runs

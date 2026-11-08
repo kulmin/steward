@@ -570,11 +570,14 @@ def _forget(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     return 0
 
 
-def autonomy(project: Config) -> tuple[str, ...]:
+def autonomy(project: Config, environ: dict[str, str]) -> tuple[str, ...]:
     """Doctor's `secret.keyring` line: whether a command that needs the vault starts the agent from the OS
-    keyring with no prompt (#447), by the keyring's look, which reads no password."""
+    keyring with no prompt (#447), as `_remembered` decides: the owner's login in `environ` first, then the
+    keyring's look, which reads no password."""
     if project.secret_backend != "keepassxc" or not project.agent_prefix:
         return "OK", "unused: only keepassxc's agent unlocks from it, while secrets.agent_prefix is set"
+    if _login(environ) is None:
+        return "OK", f"off: {NO_LOGIN}"
     found = keyring(project)
     if found is None:
         return "OK", f"off: {NO_KEYRING}"
@@ -727,7 +730,9 @@ def _remembered(root: Path, environ: dict[str, str]) -> None:
     write the folder, refuses before any read. The password is read only in the agent's own process
     (`_agent`), whose word this one waits for: a grandchild, so no command steward execs has it as a child to
     reap. While another holds the vault's lock, an agent starting or an unlock at its prompt, it waits WAIT
-    seconds at most for an agent to listen."""
+    seconds at most for an agent to listen. Every failure is a refusal with its remedy, so resume's step 5
+    warns: a file planted at the lock's or the socket's name with its own (`events.planted`); a pipe or a
+    fork the system refuses, or a word cut short, with the terminal's unlock."""
     project = config.load(root)
     present, found = _login(environ), keyring(project)
     if present is None:
@@ -742,51 +747,70 @@ def _remembered(root: Path, environ: dict[str, str]) -> None:
         raise _unremembered(*KEPT[state])
     vault, folder, by = KeePassXC(project), _folder(root), time.monotonic() + WAIT
     cause = "steward cannot take the vault's lock, so it starts no agent"
-    while True:
-        with (
-            watch.locked(
-                folder / LOCK, top=events.local_dir(root), cause=cause, timeout=watch.PROBED
-            ) as held,
-            socket.socket(socket.AF_UNIX) as listener,
-        ):
-            if held:
-                with _within(folder):
-                    _unplanted(folder)
-                    _openable(vault)
-                    reading, writing = os.pipe()
-                    if not (child := os.fork()):
-                        try:
-                            os.close(reading)
-                            if not os.fork():
-                                _agent(listener, vault, found, present, writing)
-                        finally:
-                            os._exit(0)
-                    os.close(writing)
-                    os.waitpid(child, 0)
-                    with open(reading, "rb") as word:
-                        said = word.read()
-                if said != b"{}":  # its refusal, or nothing from an agent that ended first
-                    refused = json.loads(said)["refused"] if said else [(False, "refused: the agent ended")]
-                    raise NoAgent(*(Written(text) if written else text for written, text in refused))
+    _stdio()
+    try:
+        while True:
+            with (
+                watch.locked(
+                    folder / LOCK, top=events.local_dir(root), cause=cause, timeout=watch.PROBED
+                ) as held,
+                socket.socket(socket.AF_UNIX) as listener,
+            ):
+                if held:
+                    with _within(folder):
+                        _unplanted(folder)
+                        _openable(vault)
+                        reading, writing = os.pipe()
+                        if not (child := os.fork()):
+                            try:
+                                os.close(reading)
+                                if not os.fork():
+                                    _agent(listener, vault, found, present, writing)
+                            finally:
+                                os._exit(0)
+                        os.close(writing)
+                        os.waitpid(child, 0)
+                        with open(reading, "rb") as word:
+                            said = word.read()
+                    if said != b"{}":  # its refusal, or nothing from an agent that ended first
+                        ended = [(False, "refused: the agent ended")]
+                        refused = json.loads(said)["refused"] if said else ended
+                        raise NoAgent(*(Written(text) if written else text for written, text in refused))
+                    return
+            with contextlib.suppress(NoAgent):
+                _connected(root).close()
                 return
-        with contextlib.suppress(NoAgent):
-            _connected(root).close()
-            return
-        if time.monotonic() >= by:
-            raise NoAgent(LOCKED)
+            if time.monotonic() >= by:
+                raise NoAgent(LOCKED)
+    except (OSError, ValueError, KeyError) as error:
+        if isinstance(error, OSError) and error.errno is None:  # steward's own, a planted file's (`planted`)
+            raise Refusal(*parts(error)) from None
+        refused = Marked(parts(_unremembered("steward could not start the agent")))
+        raise NoAgent(*refused.marked("The system said", Written(str(error)))) from None
 
 
 def _agent(
     listener: socket.socket, vault: KeePassXC, found: Keyring, present: Callable[[], bool], word: int
 ) -> NoReturn:
-    """The agent the OS keyring starts, in a process of its own: not dumpable (`_hardened`), the password
-    read from the keyring and checked, the socket bound and listening (`_listening`), then its `word` to its
-    starter, `{}` or its refusal's parts, and its loop until the owner's logout (`present`), a lock or the
-    idle hour (`_serve`)."""
+    """The agent the OS keyring starts, in a process of its own: not dumpable (`_hardened`), holding none of
+    its starter's descriptors (`_unheld`), the password read from the keyring and checked, the socket bound
+    and listening (`_listening`), then its `word` to its starter, `{}` or its refusal's parts, and its loop
+    until the owner's logout (`present`), a lock or the idle hour (`_serve`). A password keepassxc-cli does
+    not open the vault with, as when the owner changed it on another machine, refuses naming the keyring's
+    remedies."""
     try:
         _hardened()
+        _unheld(listener.fileno(), word)
         vault.password = found.read() + b"\n"
-        bound = _listening(listener, vault)
+        try:
+            bound = _listening(listener, vault)
+        except Exited as error:
+            raise _unremembered(
+                "the password the OS keyring holds does not open it, as when it was changed on another "
+                f"machine (keepassxc-cli exit {error.code})",
+                "keeps the new one there with `steward secret remember` at that terminal, or removes the old "
+                "one with `steward secret forget`",
+            ) from None
     except Exception as error:  # its starter refuses with it
         os.write(
             word,
@@ -1043,11 +1067,8 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     if project.secret_backend != "keepassxc":
         raise Refusal("refused: secrets.backend is secret-service, which the desktop session unlocks")
     vault, folder = KeePassXC(project), _folder(root)
-    # /dev/null on each closed fd of 0-2, which the lock or the socket would take and the agent's dup2 close
-    while (null := os.open(os.devnull, os.O_RDWR)) <= 2:
-        pass
-    os.close(null)
     cause = "steward cannot take the vault's lock, so it starts no agent"
+    _stdio()
     with (  # retried as long as a caller's look at it (`_connected`) holds it
         watch.locked(folder / LOCK, top=events.local_dir(root), cause=cause, timeout=watch.PROBED) as held,
         socket.socket(socket.AF_UNIX) as listener,
@@ -1066,12 +1087,33 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
             leader = os.getsid(0)  # the terminal's shell, whose session's end ends the agent
             started = process.start_time(leader)
             if not os.fork():
+                with contextlib.suppress(OSError):  # the agent serves as well with one it could not close
+                    _unheld(listener.fileno())
                 _serve(listener, vault, bound, lambda: process.alive(leader, started))
     print(
         "unlocked: the agent holds the vault until `steward secret lock`, an hour without a request, or the "
         "end of this terminal's session"
     )
     return 0
+
+
+def _stdio() -> None:
+    """/dev/null on each closed descriptor of 0-2, before an agent's start opens the vault's lock, its socket
+    and a pipe: one of them there, the agent's dup2 onto 0-2 (`_serve`) would close."""
+    while (null := os.open(os.devnull, os.O_RDWR)) <= 2:
+        pass
+    os.close(null)
+
+
+def _unheld(*kept: int) -> None:
+    """In an agent just forked, in its folder: each descriptor above 2 closed but `kept` and the vault's lock
+    (found by its file), so no lock, pipe or file its starter's caller holds, a flock(1) wrapper's lock or a
+    watcher's pipe, stays held for the agent's life. `/dev/fd` lists them on Linux and macOS alike."""
+    lock = os.stat(LOCK)
+    for fd in map(int, os.listdir("/dev/fd")):
+        with contextlib.suppress(OSError):  # the listing's own descriptor, closed by now
+            if fd > 2 and fd not in kept and not os.path.samestat(os.fstat(fd), lock):
+                os.close(fd)
 
 
 def _unplanted(folder: Path) -> None:

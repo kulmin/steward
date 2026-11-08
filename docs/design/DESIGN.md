@@ -1005,8 +1005,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   refusal leaves no tree or registration. Git never sees steward's guard: the new file is ignored by the
   repository's `info/exclude` (`/<path>`, which every tree of the repo and the owner's checkout share, as git
   has no exclude per tree), so a lane's `git add -A` stages none of it. It is steward's, never
-  the lane's work: the launch record holds what the start wrote (`guard`), and `lane retire`'s check leaves
-  the file out of what git lists and counts it only once it holds other bytes. `steward init` writes both
+  the lane's work: the launch record holds what the start wrote (`guard`), and `lane retire`'s check, while
+  HEAD tracks nothing at the file's path or where its directory goes, leaves the file out of what git lists
+  and counts it only once it holds other bytes; once HEAD does, the path is the repo's, checked as any
+  (Known limits). `steward init` writes both
   files at the root for a coordinator session there, beside what each holds (Claude Code writes its own
   permission grants into Claude's), on a new root and an existing one; a file it cannot read as the agent's
   stays as it is, with a line naming what to add. `steward resume` writes them the same way, as Syncthing
@@ -1328,7 +1330,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     Codex's `.codex/config.toml`) runs that agent on Orca without the deny of its question tools, unless the
     file denies them itself: steward writes nothing into a tracked file, as a change git must not see breaks
     the lane's rebase, its own edits to the file and its retire. The start warns of it, and the lane
-    contract still forbids asking the owner. A plain lane takes the deny as a flag either way.
+    contract still forbids asking the owner. A plain lane takes the deny as a flag either way. When main
+    starts tracking the file while an Orca lane runs, the lane's rebase replaces steward's ignored guard
+    with it, so the deny is gone for the rest of that run with no WARN; from then on the file is the
+    repo's, which the retire counts as any file.
   - Orca lanes keep the user-global MCP set until §7's launch path lands in phase 1b, as today's Orca
     workers do, so a phase 1 Orca gate can reach every server the owner's global config lists.
   - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a

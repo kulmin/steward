@@ -771,13 +771,21 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         # Each git with its paths read as the names they are.
         lane = functools.partial(dispatch.lane_git, source, launch, errors="surrogateescape", common=common)
         head, listed, gone = os.path.join(scratch, "index"), "", not Path(worktree).is_dir()
-        # The guard an Orca start wrote in the tree (`orcabackend.guard`), steward's, never the lane's: out
-        # of what git lists, and counted only once it holds other bytes than the record's.
-        guard = (dispatch.NO_ASK_FILES[launch["agent"]][0], launch["guard"]) if launch.get("guard") else None
-        spec = ("--", ".", f":(top,exclude){guard[0]}") if guard else ()
         # All of HEAD's trees, which `ls-tree` reads too. A revision ends with `--`, so a top-level entry
         # named HEAD (`head` where names fold) never makes git refuse it as ambiguous.
         lane("read-tree", "HEAD", "--", index=head, remote=url)
+        tree = lane("ls-tree", "-r", "-z", "HEAD").split("\0")
+        # The guard an Orca start wrote in the tree (`orcabackend.guard`), steward's, never the lane's, while
+        # HEAD tracks nothing at its path or where its directory goes: out of what git lists, and counted only
+        # once it holds other bytes than the record's. Once HEAD tracks it (the lane rebased onto a main that
+        # does, which replaced the guard), the file is the repo's, counted as any.
+        guard = None
+        if launch.get("guard"):
+            name = dispatch.NO_ASK_FILES[launch["agent"]][0]
+            paths = (entry.partition("\t")[2] for entry in tree)
+            if not any(path == name or name.startswith(f"{path}/") for path in paths):
+                guard = (name, launch["guard"])
+        spec = ("--", ".", f":(top,exclude){guard[0]}") if guard else ()
         if not gone:
             # What the quiet `status` reads of HEAD's blobs (a symlink's, a CRLF file's, a `.gitattributes`
             # the tree lacks), when the clone lacks one, which this `rev-list` lists (`?oid`) from the trees
@@ -807,7 +815,6 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         # extensions say of them (a cache-tree, by which git takes a directory's entries as HEAD's), against
         # HEAD's (`mode type oid TAB path`).
         staged = {entry for entry in lane("ls-files", "--stage", "-z").split("\0") if entry}
-        tree = lane("ls-tree", "-r", "-z", "HEAD").split("\0")
         held = {re.sub(r"\A(\d+) \w+ (\w+)\t", r"\1 \2 0\t", entry, count=1) for entry in tree if entry}
         found = [("uncommitted changes",)] if changed or staged != held else []
         if gone:

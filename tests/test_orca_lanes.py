@@ -1078,6 +1078,30 @@ def test_an_orca_lane_of_a_repo_that_tracks_its_agents_guard_file_works_on_it_as
     assert not tree.exists()
 
 
+@pytest.mark.parametrize(
+    ("agent", "name"),
+    [("claude", ".claude/settings.local.json"), ("codex", ".codex/config.toml"), ("codex", ".codex")],
+)
+def test_an_orca_lane_rebased_onto_a_main_that_starts_tracking_its_guard_file_retires_its_pushed_work(
+    lab, agent, name
+):
+    # Main starts tracking the file, or a file where its directory goes, meanwhile: the lane's rebase
+    # replaces steward's ignored guard with it (DESIGN, Known limits), and from then on the path is the
+    # repo's, so the retire takes the pushed work (#448).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--agent", agent)
+    tree = Path(lanes.owned(lab.root, lane)["worktree"])
+    pushed(lab, name, "# the repo's\n")
+    git("fetch", "--quiet", "origin", "main", cwd=tree)
+    git("rebase", "--quiet", "FETCH_HEAD", cwd=tree)
+    assert (tree / name).read_text() == "# the repo's\n"
+    git("commit", "--quiet", "--allow-empty", "-m", "work", cwd=tree)
+    git("push", "--quiet", "origin", "HEAD", cwd=tree)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    assert not tree.exists()
+
+
 def test_an_orca_start_whose_commit_holds_a_link_where_the_guard_goes_refuses_and_leaves_no_tree_or_branch(
     lab,
 ):

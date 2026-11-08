@@ -113,9 +113,8 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
         _written(init.claude_memory(root, environ), stat.S_IFLNK, lambda: init.link_memory(root, environ))
         for warning in init.memory_overrides(root, environ):
             _say(f"WARN: {warning}")
-        for guarded, said in init.guard_root(
-            root
-        ):  # Syncthing carries no dot name, and an older root has none
+        # Each agent's guard at the root: Syncthing carries no dot name, and a root made before #448 has none
+        for guarded, said in init.guard_root(root):
             _say(said if guarded else f"WARN: {said}")
         _secrets(root, project)
         cache.refresh(root, rebuild=True).close()

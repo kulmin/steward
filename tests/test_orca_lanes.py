@@ -1059,10 +1059,10 @@ def test_an_orca_start_whose_commit_holds_a_link_where_the_guard_goes_refuses_an
     # anything: no tree, no registration and no branch is left (#448).
     pushed(lab, ".codex", link="elsewhere")
     refused = lab.start("--kind", "author", "--agent", "codex")
-    assert refused.returncode == 1 and "its commit holds .codex as no regular file" in refused.stderr
     assert git("worktree", "list", "--porcelain", cwd=lab.source).count("worktree ") == 1
     assert git("branch", "--list", "steward/*", cwd=lab.source) == ""
     assert not any((lab.root / "local" / "worktrees").glob("lane_*"))
+    assert refused.returncode == 1 and "its commit holds .codex as no regular file" in refused.stderr
 
 
 def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes_it(lab):

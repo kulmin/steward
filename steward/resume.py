@@ -157,7 +157,7 @@ def _tool(root: Path, environ: dict[str, str]) -> bool:
         raise Refusal(*unknown.marked("Its branch", Written(branch)))
     git(*dispatch.FETCH, url, tip, remote=url, grows=common)
     started = git("rev-parse", "HEAD")
-    tree = dispatch.compared(tool, tool)  # writing its files as the owner's git there does
+    tree = dispatch.compared(tool)  # writing its files as the owner's git there does
     try:
         git("merge", "--ff-only", "--quiet", tip, writes=[ref], config=tree)
     except dispatch.Failed as failed:

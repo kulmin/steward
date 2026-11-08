@@ -239,7 +239,7 @@ def _code(root: Path, project: config.Config) -> None:
             continue
         dispatch.common_dir(path)  # first: a checkout with no repository refuses, named
         git = functools.partial(dispatch.source_git, path, registrations=True)
-        tree = dispatch.compared(path, path)  # as the owner's own git there compares it, on its branch
+        tree = dispatch.compared(path)  # as the owner's own git there compares it, on its branch
         try:  # git reads a directory it cannot open as one holding nothing, and only warns
             changed = git("status", "--porcelain", "-z", "--untracked-files=normal", quiet=True, config=tree)
         except dispatch.Warned as warned:

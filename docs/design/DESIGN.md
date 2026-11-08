@@ -642,9 +642,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   through an owner's link there a lane re-pointed (`source` on the launch record). Each path read from a link
   or a `.git` is marked as not steward's. Once none of steward's links leads where `.git` does, as when the
   owner moved the repository, every start and every git of steward's on its lanes refuses with the remedy in
-  words: check that no lane of the repo is live and that no directory above `local/git/<repo>`, from / down,
-  is a link, then delete `local/git/<repo>` with all it holds, a link there alone, never what it leads to,
-  which the next start makes again. That steward checks these paths and then runs git, in two steps, a live
+  words (`dispatch.remade`, the one source of these words): once `steward lane list` shows no lane of the
+  repo, as no tree uses that directory before its lane's retire, and no directory above `local/git/<repo>`,
+  from / down, is a link, delete `local/git/<repo>` with all it holds, a link there alone, never what it leads
+  to, which the next start makes again. That steward checks these paths and then runs git, in two steps, a live
   lane may race (#214). Neither check (`planted`, `followed`) raises, on any input and any Python: each one's
   body is one boundary, so whatever it raises, from any helper (a NUL byte in a path, a chain of links Python
   3.11's `realpath` recurses through, a launch record's short path), is that check's one line of refusal,
@@ -947,11 +948,21 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   condition of an `includeIf` (`gitdir:`, `gitdir/i:`, `onbranch:`, `hasconfig:remote.*.url:`) and each
   path (relative, `~`, not UTF-8) meaning what it means to the tree's own git (`dispatch.compared`, #429), so
   it sees a lane's tree as the lane's git does, whatever branch `src/<repo>` is on. A lane may write the
-  shared repository config, and no setting a lane writes steers steward (#121): steward records that file's
-  own lines that set those settings or include a file, as git lists them, when it makes its directory,
-  before any lane ran, and each such git refuses while they differ, naming the lines that differ and the
-  recorded ones, verbatim, to set back. A directory an older steward made recorded the settings alone, in
-  its config, so there its check covers no include line. Its
+  shared repository config, and `src/<repo>`'s `config.worktree` beside it, which git reads once
+  `extensions.worktreeConfig` is set, as a lane may set it, and no setting a lane writes steers steward (#121): steward records the lines
+  of both files that set those settings, include a file or name a remote's URL (which a
+  `hasconfig:remote.*.url:` include matches on), as git lists them, when it makes its directory, before any
+  lane ran, and each such git refuses while they differ, naming the file, the lines that differ and the
+  recorded ones, verbatim, to set back, or, for a change of the owner's own, the words that have steward
+  record them again (`dispatch.remade`). A remote's URL counts only where git reads a `hasconfig:` include,
+  so a remote a lane adds stops nothing elsewhere. Those two files, and the lane's own `config.worktree`,
+  must also stay as they were from before git's read until after steward's own, by device, inode and ctime,
+  which no lane can set back, or the git refuses as changed meanwhile; and a setting, include line or
+  remote's URL git reads from the lane's own `config.worktree`, which a Codex lane writes, refuses by name
+  (`dispatch.settings`), its remedy to unset it there. A directory an older steward made recorded none of
+  this, so there steward reads none of the repository's config: git compares by steward's own copy of the
+  settings and the owner's global and system config, as before #429, following no include of the
+  repository's config until the owner has steward make that directory again. Its
   checkout leaves each LFS file as its pointer, so git-lfs asks no host, whatever a committed `.lfsconfig`
   names: a lane that needs the content fetches it itself, with the lane's own git (`git lfs pull` in the
   repo's `setup`). It never checks a submodule's content, whose git
@@ -1284,7 +1295,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     or a directory on its path, for a link once git read it, which is closed where that path passes a
     directory a lane writes (`dispatch.lane_written` judges each), but not for a link of the owner's that
     leads into one: a lane may swap the file it leads to, or a directory on the way there, for a link to
-    one of the owner's once git read the lane's, and the check then finds only the owner's.
+    one of the owner's once git read the lane's, and the check then finds only the owner's. Nor, where git
+    reads a `hasconfig:` include, for a file an owner's include names where a lane writes, which a lane
+    gives a remote's URL while git looks for the URLs that include matches on, and takes it out again before
+    git lists that file's lines, a step later in the same git.
   - On a host that refuses git's heap bound (macOS), nothing bounds the memory of steward's gits (#229): a
     file a lane wrote that git reads whole, such as a sparse loose ref or tree's HEAD, or a commit-graph or
     multi-pack-index chain, and a loose object or pack entry a lane wrote whose content inflates past memory,

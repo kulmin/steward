@@ -714,7 +714,7 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         (common / "info" / "attributes").write_text("* -ident\n")
         # Each git with its paths read as the names they are, and comparing the tree as the tree's own git
         # does, on its branch, by its git directory (`compared`).
-        tree = dispatch.compared(source, Path(worktree), launch)
+        tree = dispatch.compared(source, launch)
         lane = functools.partial(
             dispatch.lane_git, source, launch, errors="surrogateescape", common=common, config=tree
         )

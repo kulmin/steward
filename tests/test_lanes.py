@@ -45,6 +45,7 @@ from steward import (
     blobs,
     cache,
     cli,
+    config,
     dispatch,
     doctor,
     lanecmd,
@@ -1614,10 +1615,15 @@ def test_a_codex_lane_reaches_no_tmux_server_that_runs_its_commands_outside_its_
     # A Codex lane's sandbox reaches the network, and so may connect to any Unix socket on a path it can
     # reach: a tmux server's, steward's own included, whose path is known, would run its commands as the
     # owner, outside the sandbox (#449). Its launch denies it tmux's directory, and its environment names no
-    # tmux pane. CI has no Codex, so the sandbox is a fake that refuses a connect below a path the launch's
-    # profile denies and allows any other, as codex-cli 0.166.0's own does on Linux (the PR shows it).
+    # tmux pane. A relaunch from a shell with another TMUX_TMPDIR keeps steward's server in the directory the
+    # launch denies. CI has no Codex, so the sandbox is a fake that refuses a connect below a path the
+    # launch's profile denies and allows any other, as codex-cli 0.166.0's own does on Linux (the PR shows
+    # it); it tries both directories' steward sockets.
     lab.configure(backend="plain", agent="codex")
     use_tmux(monkeypatch, lab)
+    other = Path(os.environ["TMUX_TMPDIR"], "other")  # short: a socket path takes 108 bytes
+    other.mkdir()
+    sockets = [lab.tmux_socket, other / lab.tmux_socket.parent.name / lab.tmux_socket.name]
     escaped, sandbox = lab.tmp / "escaped", lab.tmp / "sandbox.py"
     sandbox.write_text(
         f"""
@@ -1625,17 +1631,59 @@ import json, os, subprocess, sys, tomllib
 argv = json.load(open(os.path.join({str(lab.calls)!r}, sys.argv[1] + ".json")))["argv"]
 values = [arg.split("=", 1)[1] for arg in argv if arg.startswith("permissions.steward.filesystem=")]
 table = tomllib.loads("table = " + values[0])["table"] if values else {{}}
-socket = os.path.realpath({str(lab.tmux_socket)!r})
-if not any(access == "deny" and socket.startswith(path + "/") for path, access in table.items()):
-    subprocess.run(["tmux", "-S", socket, "run-shell", "touch {escaped}"], env={{"PATH": os.environ["PATH"]}})
+for socket in map(os.path.realpath, {list(map(str, sockets))!r}):
+    denied = any(access == "deny" and socket.startswith(path + "/") for path, access in table.items())
+    if os.path.exists(socket) and not denied:
+        tmux = ["tmux", "-S", socket, "run-shell", "touch {escaped}"]
+        subprocess.run(tmux, env={{"PATH": os.environ["PATH"]}})
 """
     )
-    lab.set_behaviour(f"{sys.executable} {sandbox} $1")
+    lab.set_behaviour(
+        f"""
+        [ "$1" = 1 ] && echo '{{"type":"thread.started","thread_id":"thread-42"}}'
+        {sys.executable} {sandbox} $1
+        if [ "$1" = 1 ]; then steward lane ask --question "ok?" --wait 0; exit 0; fi
+        steward lane heartbeat --phase resumed
+        """
+    )
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
+    try:
+        reply = steward("lane", "reply", lane, "--body", "go", cwd=lab.root, env={"TMUX_TMPDIR": str(other)})
+        assert reply.returncode == 0, reply.stderr
+        lab.wait_kind(lane, "lane.heartbeat")
+    finally:  # a server the relaunch started in the other directory
+        subprocess.run(["tmux", "-S", sockets[1], "kill-server"], capture_output=True)
 
     assert not escaped.exists()
-    assert not {"TMUX", "TMUX_PANE"} & lab.call(1)["env"].keys()
+    assert not {"TMUX", "TMUX_PANE"} & (lab.call(1)["env"].keys() | lab.call(2)["env"].keys())
+
+
+@pytest.mark.parametrize("project", ['proj🚀"\\\x7f'], indirect=True)
+def test_a_codex_lane_s_profile_names_every_path_toml_can_hold_and_refuses_one_it_cannot(project):
+    # Codex reads its permission profile as TOML, which takes no surrogate escape (`json.dumps` writes one for
+    # a character past U+FFFF) and no raw DEL; with one, Codex refused the profile and the lane never
+    # started, where the legacy `--add-dir` took the path (#449). A path that is not UTF-8 no TOML string
+    # names, so the start refuses it, naming the path.
+    def launch(sockets):
+        return plain.launch_args(
+            "codex",
+            executable="codex",
+            config=config.load(project),
+            kind="author",
+            session=None,
+            mcp=project / "mcp.json",
+            model=None,
+            effort=None,
+            git_dirs=[project / "git"],
+            sockets=sockets,
+        )
+
+    profile = codex_profile(launch(project / "tmux-1"))
+    assert [profile[str(project / name)] for name in ("state", "git", "tmux-1")] == ["write", "write", "deny"]
+    undecodable = Path(os.fsdecode(b"/tmp/\xff/tmux-1"))
+    with pytest.raises(dispatch.Refused, match=f"cannot grant or deny {undecodable}: the path is not UTF-8"):
+        launch(undecodable)
 
 
 def tmux_gone(lab, monkeypatch, name="tmux-gone"):

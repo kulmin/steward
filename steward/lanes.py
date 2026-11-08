@@ -382,6 +382,7 @@ RECORD = {
     ),
     **dict.fromkeys(("task", "dispatch", "run", "terminal"), str),
     **dict.fromkeys(("model", "effort", "resolved", "gitdir", "source"), Path),
+    "tmux_dir": Path,  # tmux's directory of steward's server's socket, the start's (`plain.tmux_dir`)
     "tmp": [Path],
     # What a plain lane's agent's temporary roots are, set or unset (`plain.spawn`)
     "tmp_env": dict.fromkeys(TMP_NAMES, Path),

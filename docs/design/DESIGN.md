@@ -910,7 +910,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `-s workspace-write` sandbox did, with network access, and can also deny: tmux's directory of the owner's
   sockets (`$TMUX_TMPDIR`, else `/tmp`, then `tmux-<uid>`, by its real path, `plain.tmux_dir`) is denied, so
   the lane can neither list it nor connect to a tmux server there, steward's own or the owner's default one,
-  which would run its commands outside the sandbox (#449). Its environment holds no `TMUX` or `TMUX_PANE`
+  which would run its commands outside the sandbox (#449). The start records that directory, and every tmux
+  call of steward's for the lane runs there, whatever `TMUX_TMPDIR` a later relaunch (`lane reply`, `lane
+  send`, `watch lanes`) has, so steward's server stays where every launch denies it. The profile is TOML,
+  which names only UTF-8 paths, so a Codex lane's start whose git directory or tmux directory is not UTF-8
+  is refused, naming it. Its environment holds no `TMUX` or `TMUX_PANE`
   either (`dispatch.lane_env`), though a supervisor in tmux runs in a pane. What the network grant still
   reaches is a known limit (below, #455). Neither inherits the user-global MCP servers: Claude launches with
   a generated per-role `--mcp-config <worktree>.mcp.json --strict-mcp-config` (next to

@@ -129,11 +129,9 @@ def launch_args(
         return argv + list(config.claude_args)
     model = model or config.codex_model
     writable = [":slash_tmp", ":tmpdir", config.root / "state", cache.path(config.root).parent, *git_dirs]
-    # The socket directory by its real path, which the sandbox matches. As TOML: a JSON string is a TOML
-    # basic string.
-    paths = [*((directory, "write") for directory in writable), (os.path.realpath(sockets), "deny")]
+    paths = [*((directory, "write") for directory in writable), (sockets, "deny")]
     entries = ['":root"={"."="read"}', '":workspace_roots"={"."="write"}']
-    entries += [f"{json.dumps(str(path))}={json.dumps(access)}" for path, access in paths]
+    entries += [f'{_toml(path)}="{access}"' for path, access in paths]
     argv = [executable, "exec", "--json", "--ignore-user-config"]
     argv += ["-m", model] if model else []
     argv += [
@@ -147,6 +145,24 @@ def launch_args(
         "permissions.steward.network.enabled=true",
     ]
     return argv + list(config.codex_args)
+
+
+def _toml(path: object) -> str:
+    """`path` as a TOML basic string, a quote, a backslash or a control character as its `\\u` escape: TOML
+    takes no surrogate escape, which `json.dumps` writes for a character past U+FFFF (#449). Refused for a
+    path that is not UTF-8 (surrogate escapes), which no TOML string names, so no lane starts with a
+    profile Codex refuses."""
+    text = str(path)
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        raise Refused(
+            f"a Codex lane's sandbox cannot grant or deny {text}: the path is not UTF-8, and Codex reads its "
+            "permission profile as TOML, which names only UTF-8 paths; rename it, or set TMUX_TMPDIR to one "
+            "that is, if it is tmux's"
+        ) from None
+    escaped = (char if char >= " " and char not in '"\\\x7f' else f"\\u{ord(char):04x}" for char in text)
+    return f'"{"".join(escaped)}"'
 
 
 def resumable(session: object) -> bool:
@@ -219,9 +235,9 @@ def tmux(environ: Mapping[str, str]) -> str | None:
 
 
 def tmux_dir(environ: Mapping[str, str]) -> Path:
-    """tmux's directory of this user's sockets, as tmux names it from `environ`: steward's own server's
-    (`socket`) and, by default, the owner's."""
-    return Path(environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}")
+    """tmux's directory of this user's sockets, as tmux names it from `environ`, by its real path, which
+    Codex's sandbox matches: steward's own server's (`socket`) and, by default, the owner's."""
+    return Path(os.path.realpath(environ.get("TMUX_TMPDIR") or "/tmp"), f"tmux-{os.getuid()}")
 
 
 def socket(record: dict) -> str:
@@ -246,14 +262,19 @@ def _run_tmux(record: dict, environ: Mapping[str, str], *command: str) -> tuple[
     process group of its own that ends with the call (`process.group`), refused in one line once TMUX_WAIT
     seconds pass (`Unanswered`) or when it cannot run. Returns its exit code, stdout and stderr."""
     argv = [tmux(environ) or "tmux", "-L", socket(record), *command]
+    # In the tmux directory the lane started with (`lanecmd.start`), whoever calls: its sandbox denies that
+    # one (`launch_args`), so a relaunch from a shell with another TMUX_TMPDIR never starts steward's server
+    # where the lane can reach it (#449). A record from before #449 names none.
+    sockets = Path(record.get("tmux_dir") or tmux_dir(environ))
+    env = {**environ, "TMUX_TMPDIR": str(sockets.parent)}
     try:
         with process.group(
-            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(environ)
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
         ) as child:
             try:
                 out, err = child.communicate(timeout=TMUX_WAIT)
             except subprocess.TimeoutExpired:
-                path = tmux_dir(environ) / argv[2]
+                path = sockets / argv[2]
                 again = TMUX_AGAIN.get(command[0], "; then try again")
                 said = f"tmux {command[0]} gave no answer in {TMUX_WAIT} s{TMUX_FIX.format(path=path)}{again}"
                 raise Unanswered(said) from None

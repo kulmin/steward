@@ -497,7 +497,8 @@ def start(
                     finally:
                         os.close(descriptor)
             made = chosen == "plain" and tmp is not None
-            lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=made)
+            sockets = plain.tmux_dir(environ)  # steward's server's for every tmux call for the lane (#449)
+            lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=made, tmux_dir=str(sockets))
             session = argv = None
             if chosen == "plain":  # Orca lanes keep Orca's own launch and MCP set until phase 1b (DESIGN §2)
                 if agent == "claude":  # a version 4 UUID, as uuid.uuid4 makes it; uuid imports platform
@@ -514,7 +515,7 @@ def start(
                     model=args.model,
                     effort=args.effort,
                     git_dirs=dispatch.git_dirs(gitdir),
-                    sockets=plain.tmux_dir(environ),
+                    sockets=sockets,
                 )
             preamble = dispatch.preamble(
                 project,

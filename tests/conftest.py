@@ -139,30 +139,3 @@ def watching():
         if watcher.process.poll() is None:  # stopped, which ends its Orca call too, where a kill orphans it
             watcher.process.terminate()
             watcher.process.wait(timeout=20)
-
-
-def pytest_sessionfinish(session):  # DIAGNOSTIC (#441)
-    if os.environ.get("DIAG_T") and os.environ.get("PYTEST_XDIST_WORKER"):
-        t = os.times()
-        with open(os.environ["DIAG_T"], "a") as f:
-            f.write(f"worker {t.user:.3f} {t.system:.3f} {t.children_user:.3f} {t.children_system:.3f} x\n")
-
-
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_protocol(item, nextitem):  # DIAGNOSTIC (#441)
-    if not os.environ.get("DIAG_T"):
-        yield
-        return
-    import resource
-
-    def cpu(who):
-        usage = resource.getrusage(who)
-        return usage.ru_utime + usage.ru_stime
-
-    began, own, children = time.monotonic(), cpu(resource.RUSAGE_SELF), cpu(resource.RUSAGE_CHILDREN)
-    yield
-    with open(os.environ["DIAG_T"], "a") as f:
-        f.write(
-            f"row {time.monotonic() - began:.3f} {cpu(resource.RUSAGE_SELF) - own:.3f} "
-            f"{cpu(resource.RUSAGE_CHILDREN) - children:.3f} 0 {item.nodeid.replace(' ', '_')}\n"
-        )

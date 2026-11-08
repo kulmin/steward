@@ -53,14 +53,19 @@ says WARN instead of OK while that is so: the memory it links to syncs nowhere.
 
 ## 2. Pair the machines in Syncthing (the owner, once)
 
-1. On the Mac, make sure `~/Projects` does not exist or is empty: the share lands there, and anything already
+1. On the Linux host, check what the share will send: everything under `~/Projects` that steward's block
+   does not exclude. That is every directory that is neither a git checkout nor an excluded part of a
+   project, such as a migration folder or scratch data, and it syncs whole. Move what must not leave this
+   machine out of `~/Projects`, or exclude it with lines of your own below steward's block in
+   `~/Projects/.stignore`.
+2. On the Mac, make sure `~/Projects` does not exist or is empty: the share lands there, and anything already
    in it would sync to the Linux host.
-2. In the Mac's GUI: Actions, Show ID. Copy the device ID.
-3. In the Linux host's GUI: Add Remote Device, paste the Mac's ID and name it (`mac` below). On its Sharing
+3. In the Mac's GUI: Actions, Show ID. Copy the device ID.
+4. In the Linux host's GUI: Add Remote Device, paste the Mac's ID and name it (`mac` below). On its Sharing
    tab, tick the `Projects` folder. Save.
-4. In the Mac's GUI: accept the Linux device, then accept the `Projects` share, with `~/Projects` as its folder
+5. In the Mac's GUI: accept the Linux device, then accept the `Projects` share, with `~/Projects` as its folder
    path.
-5. Wait until both GUIs show the folder Up to Date. On the Linux host, doctor's `sync` line now says OK.
+6. Wait until both GUIs show the folder Up to Date. On the Linux host, doctor's `sync` line now says OK.
 
 ## 3. Give the Mac steward, the first time (unverified on a Mac)
 

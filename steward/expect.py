@@ -1,8 +1,17 @@
-"""`steward expect add|close|list` and `steward watch expectations`: what root expects, and by when.
+"""`steward expect add|close|list`, `steward owner request|resolve` and `steward watch expectations`: what
+root expects, and by when, and what only the owner can give.
 
 An expectation is met when its lane reports done or its check command succeeds, and overdue once its due time
 passes before that; `lane start` opens one per lane ("worker_done by due"). The `expectations` table is their
 projection.
+
+An owner request is what root needs that only the owner can give (a secret steward does not hold, a
+production write, money), with why and the exact step for the owner (#448). Root records it instead of
+asking, works on meanwhile, and the watcher repeats it every REMIND seconds until root resolves it. Each
+request, its resolve and its last reminder live in machine-local state no lane may write (`REQUESTS`), the
+one record `steward now`, doctor and the watcher read: the log's `owner.*` events, which a Codex lane may
+write, are information only, so a lane never puts a step before the owner nor hides one. A lease release
+carries each open one's digest to the next machine, whose `resume` takes it from the log (`carry`, `take`).
 
 A check command runs as the owner, outside any lane's sandbox, so the watcher runs only this host's copy of
 it, which `expect add` writes to machine-local state no lane may write. The log and the cache record it too,
@@ -15,6 +24,8 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -31,7 +42,14 @@ from steward.lanes import as_text
 from steward.project import resolve
 
 CHECK_TIMEOUT = 60  # seconds a check command may run
+REMIND = 3600  # seconds from an open owner request, or its last reminder, to its next reminder
 IDENT = re.compile(f"exp_[{events.CROCKFORD}]{{26}}")  # as `expect add` makes them: never a path
+REQUEST_ID = re.compile(f"req_[{events.CROCKFORD}]{{26}}")  # as `owner request` makes them
+# In `local/monitors/`, no lane's to write: every owner request of this host's, by `owner request`, `resolve`,
+# the reminders and `resume` (`take`), each written whole by rename under the expectations' lock
+REQUESTS = "owner.requests"
+REQUEST = dict.fromkeys(("id", "need", "why", "step", "at", "reminded_at", "state", "reason"), str)
+LOGGED = ("id", "need", "why", "step", "at")  # what `owner.requested` logs of a request
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -166,6 +184,174 @@ def list_open(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> 
 ACTIONS = {"add": add, "close": close, "list": list_open}
 
 
+def configure_owner(parser: argparse.ArgumentParser) -> None:
+    from steward.cli import global_options
+
+    actions = parser.add_subparsers(title="actions", dest="action", metavar="<action>", required=True)
+    request = actions.add_parser(
+        "request",
+        parents=[global_options()],
+        help="record what only the owner can give; prints its id",
+        description="Record what only the owner can give, instead of asking them. `steward now` and doctor "
+        f"show it, and `steward watch expectations` repeats it every {REMIND // 60} minutes until it is "
+        "resolved.",
+    )
+    request.add_argument("--need", required=True, help="what only the owner can give")
+    request.add_argument("--why", required=True, help="what it unblocks")
+    request.add_argument(
+        "--step",
+        required=True,
+        help="the exact step for the owner, for example \"put the bucket's key in the vault as entry X with "
+        '`steward secret set`"',
+    )
+    resolved = actions.add_parser(
+        "resolve",
+        parents=[global_options()],
+        help="resolve an owner request, given or withdrawn",
+        description="Resolve an owner request: the owner gave it, or withdrew it.",
+    )
+    resolved.add_argument("id", help="the request's id, as `steward owner request` printed it")
+    resolved.add_argument("--reason", default="", help="how, for the log")
+
+
+def run_owner(args: argparse.Namespace) -> int:
+    environ = dict(os.environ)
+    try:
+        root = resolve(args.project, environ, Path.cwd()).root
+        with _locked(root):  # never between the watcher's look and its reminder
+            found = requests(root)
+            if args.action == "request":
+                now = clock.now(environ)
+                ident = "req_" + events.ulid(clock.millis(now))
+                data = {
+                    "id": ident,
+                    "need": args.need,
+                    "why": args.why,
+                    "step": args.step,
+                    "at": clock.iso(now),
+                }
+                # Inline, so a request too long for one event is refused, not shown as a blob reference.
+                _logged(root, "owner.requested", data, environ, inline=tuple(data))
+                _store(root, [*found, {**data, "state": "open"}])
+                print(ident)
+                return 0
+            request = next((each for each in found if each["id"] == args.id), None)
+            if request is None:
+                raise Refused(f"no owner request {args.id}")
+            if request["state"] == "open":
+                _logged(root, "owner.resolved", {"id": args.id, "reason": args.reason}, environ)
+                request |= {"state": "resolved", "reason": args.reason}
+                _store(root, found)
+    except (*log.ERRORS, ValueError) as error:
+        print(log.inert(f"steward owner {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
+        return 1
+    return 0
+
+
+def _logged(root: Path, kind: str, data: dict, environ: Mapping[str, str], **how: tuple[str, ...]) -> None:
+    subject = f"request:{data['id']}"
+    events.append(root, kind, actor="root", subject=subject, data=data, environ=environ, **how)
+
+
+def requests(root: Path) -> list[dict]:
+    """Every owner request this host's record holds (`REQUESTS`), resolved ones too. A hand may write it, so
+    an entry counts only with each field of its shape, and an id `owner request` makes."""
+    found = events.stored(cache.monitors_dir(root) / REQUESTS, [{}], top=events.local_dir(root)) or []
+    return [each for each in found if _shaped(each)]
+
+
+def _shaped(each: object) -> bool:
+    """Whether `each` is an owner request of its shape: each field a string, its id one `owner request`
+    makes."""
+    return (
+        events.fits(each, REQUEST)
+        and all(isinstance(each.get(key), str) for key in (*LOGGED, "state"))
+        and REQUEST_ID.fullmatch(each["id"]) is not None
+    )
+
+
+def open_requests(root: Path) -> list[dict]:
+    """The owner requests not yet resolved, the oldest first: what `steward now`, doctor and the reminders
+    show."""
+    return sorted(
+        (each for each in requests(root) if each["state"] == "open"), key=lambda r: (r["at"], r["id"])
+    )
+
+
+def _store(root: Path, found: list[dict]) -> None:
+    events.replace(cache.monitors_dir(root) / REQUESTS, json.dumps(found), top=events.local_dir(root))
+
+
+def _digest(request: Mapping) -> str:
+    """What a lease release carries of an open request (`carry`): the digest of what its event logged."""
+    fields = {key: request.get(key) for key in LOGGED}
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def carry(root: Path) -> tuple[tuple[str, str], ...]:
+    """Each open owner request, with its digest, which a lease release carries to the next machine."""
+    return tuple((each["id"], _digest(each)) for each in open_requests(root))
+
+
+def take(root: Path, carried: tuple[tuple[str, str], ...], released_at: str) -> tuple[list[str], list[str]]:
+    """`resume`'s take of the owner requests the release it took over from carried (`carry`), made at
+    `released_at`: each one this host's record lacks, from root's `owner.requested` in the log whose digest
+    is the carried one, as a lane may forge another; and each open here from before that release that it
+    does not carry, resolved elsewhere since, is resolved. A run again finds each as the first left it, and
+    one resolved since stays so. Returns the ids taken, and each id under which it skipped an event of
+    another shape."""
+    wanted = dict(carried)
+    with _locked(root):
+        found = requests(root)
+        known = {each["id"] for each in found}
+        connection = cache.refresh(root)
+        try:
+            rows = [
+                (ident, row)
+                for ident in wanted.keys() - known
+                for row in cache.query(
+                    connection, kind="owner.requested", subject=f"request:{ident}", actor="root"
+                )
+            ]
+        finally:
+            connection.close()
+        taken, skipped = [], []
+        for ident, row in rows:
+            data = lanes.event_data(row)
+            entry = {**{key: data.get(key) for key in LOGGED}, "state": "open"}
+            if not _shaped(entry):
+                skipped.append(ident)
+            elif entry["id"] not in known and _digest(entry) == wanted.get(entry["id"]):
+                found.append(entry)
+                known.add(entry["id"])
+                taken.append(entry["id"])
+        for each in found:
+            if each["state"] == "open" and each["id"] not in wanted and each["at"] <= released_at:
+                each |= {"state": "resolved", "reason": "not open at the lease's release"}
+        _store(root, found)
+    return taken, skipped
+
+
+def remind(root: Path, environ: Mapping[str, str]) -> None:
+    """OWNER for each open owner request REMIND seconds after it was recorded or last reminded of, printed
+    here from this host's record alone, never from the log."""
+    now = clock.now(environ)
+    due = clock.iso(now - datetime.timedelta(seconds=REMIND))
+    with _locked(root):
+        found = requests(root)
+        reminded = [
+            each
+            for each in found
+            if each["state"] == "open" and (each.get("reminded_at") or each["at"]) <= due
+        ]
+        for each in reminded:
+            text = plain.fitted(Written(each["need"]), ": ", Written(each["step"]))
+            print(log.shown(f"OWNER {each['id']} {text}"), flush=True)
+            each["reminded_at"] = clock.iso(now)
+        if reminded:
+            _store(root, found)
+
+
 def tick(root: Path, environ: Mapping[str, str]) -> None:
     """MET for an open or overdue expectation whose lane reported done or whose check passes, else OVERDUE
     once for an open one past its due time."""
@@ -206,6 +392,7 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
             raise  # the cache's, not the expectation's: every other one would wait for it too
         except Exception as error:
             watch.say(row["id"], error, "expectations")
+    remind(root, environ)
 
 
 def _check_path(root: Path, ident: str) -> Path | None:
@@ -255,7 +442,8 @@ def _write(root: Path, environ: Mapping[str, str], kind: str, ident: str, text: 
 
 
 watch.WATCHERS["expectations"] = watch.Watcher(
-    "OVERDUE once past the due time, MET when the lane reports done or the check passes",
+    "OVERDUE once past the due time, MET when the lane reports done or the check passes, and OWNER for "
+    f"each open owner request every {REMIND // 60} minutes",
     {"expect.overdue": "OVERDUE", "expect.met": "MET"},
     lambda root, environ, *_: tick(root, environ),
 )

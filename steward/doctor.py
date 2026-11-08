@@ -21,6 +21,7 @@ from steward import (
     dispatch,
     environment,
     events,
+    expect,
     handoff,
     lanecmd,
     lanes,
@@ -35,7 +36,15 @@ from steward import (
 from steward.config import Config, ConfigError, load
 from steward.dispatch import Marked, Written
 from steward.inbox import cannot_pull, coordinates, kept
-from steward.init import UNMERGED, claude_memory, clones, made_by_steward, memory_overrides, root_git
+from steward.init import (
+    UNMERGED,
+    claude_memory,
+    clones,
+    guard_root,
+    made_by_steward,
+    memory_overrides,
+    root_git,
+)
 from steward.orcabackend import said
 from steward.project import ProjectError, registered, registry_path, resolve
 
@@ -156,6 +165,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("sync", "OK", f"{config.root} syncs through {syncthing.projects(environ)}")
         for status, detail in _memory(config.root, environ, synced=not unsynced):
             check("memory", status, detail)
+        check("root.guard", *_root_guard(config.root))
     if config:
         check("local", *_local(config.root))
     if coordinator:  # an owner-side command, so it makes the host id where it is missing
@@ -204,6 +214,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("inbox", *_inbox(runs, environ, reachable))
         inbox = {"chosen": "orca" if runs else "plain", "reason": checks[-1]["detail"]}
         check("watchers", *_watchers(config.root))
+        check("owner.requests", *_requests(config.root))
 
     return {
         "ok": all(check["status"] != "FAIL" for check in checks),
@@ -280,6 +291,14 @@ def _watchers(root: Path) -> tuple[str, ...]:
     return "OK", f"{', '.join(names)} run"
 
 
+def _requests(root: Path) -> tuple[str, ...]:
+    """The owner requests root has not resolved, each to repeat to the owner until it is (#448)."""
+    if not (found := expect.open_requests(root)):
+        return "OK", "none open"
+    named = "; ".join(f"{each['id']}: {each['need']}" for each in found)
+    return "WARN", f"{len(found)} open ({named}); relay each step to the owner until `steward owner resolve`"
+
+
 def _root_repo(root: Path) -> tuple[str, ...]:
     """Whether the project root is the local git repository Orca hosts the coordinator in (decision 22): a
     repository of its own that `steward init` made, so it holds no code and has a commit for Orca to check
@@ -343,6 +362,15 @@ def _sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     except dispatch.Refused as error:
         found.append(dispatch.parts(error))
     return found
+
+
+def _root_guard(root: Path) -> tuple[str, ...]:
+    """Whether a coordinator session at the root, of either agent, is kept from asking the owner
+    interactively (`init.guard_root`, #448): a root made before that holds no guard until init or resume
+    writes it."""
+    if unguarded := [said for guarded, said in guard_root(root, write=False) if not guarded]:
+        return "WARN", f"{'; '.join(unguarded)}; run `steward init {_quoted(root)}`, which adds the guard"
+    return "OK", "no coordinator session at the root can ask the owner interactively"
 
 
 def _memory(root: Path, environ: dict[str, str], synced: bool) -> list[tuple[str, str]]:

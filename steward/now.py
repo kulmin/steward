@@ -3,10 +3,10 @@
 After a compaction or a resume, root reads `steward now`, never a summary. It shows the live lanes with their
 kind, PR, age and phase; lanes whose agent exited before it reported done, with why; settled lanes not yet
 retired; stopped lanes with the reason their worktree was kept; lanes `handoff --park` parked, each with the
-command that starts it again; starts this host left unfinished before
-`lane.started`, with their worktree; the open PRs `steward watch github` mirrors, with their head, CI and
-gate verdict; open lane questions, marking the lanes that wait for them; overdue
-expectations; the watchers, whether each runs, with their last beat; and root's pins.
+command that starts it again; starts this host left unfinished before `lane.started`, with their worktree;
+the open PRs `steward watch github` mirrors, with their head, CI and gate verdict; root's open owner
+requests, each with why and the owner's step; open lane questions, marking the lanes that wait for them;
+overdue expectations; the watchers, whether each runs, with their last beat; and root's pins.
 """
 
 from __future__ import annotations
@@ -113,7 +113,7 @@ def sections(
         for lane, record in lanes.records(root).items()
         if lane not in started and not record.get("retired")
     ]
-    from steward import checks, lease, pr  # which import this module
+    from steward import checks, expect, lease, pr  # which import this module
 
     watchers = []
     # Every one, as doctor names them: one that never ran here has no file (#174).
@@ -132,6 +132,11 @@ def sections(
         "Unfinished starts": unfinished,
         "Open PRs": pr.view(root, connection, now),
         "Failing checks": checks.view(root, connection, zone),
+        "Owner requests": [
+            f"{each['id']}  since {log.local(each['at'], zone)}: {each['need']}; why: {each['why']}; "
+            f"step: {each['step']}"
+            for each in expect.open_requests(root)
+        ],
         "Open lane questions": questions,
         "Overdue expectations": [
             f"{row['id']}  {row['lane'] or '-'}  due {log.local(row['due_at'], zone)}: {row['what']}"

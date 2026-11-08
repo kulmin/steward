@@ -9,8 +9,8 @@ import os
 import signal
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from steward import __version__, environment, lanes, log, process
 from steward.dispatch import Refused, Written, parts
@@ -19,8 +19,7 @@ from steward.project import ProjectError, resolve, stored
 READ, WRITE, LANE = "read", "write", "lane"
 
 
-@dataclass(frozen=True)
-class Command:
+class Command(NamedTuple):
     """One subcommand, run by its `module` of steward: the module's function `configure` adds its arguments
     (none when None), `run` executes it and returns the exit code. Only the module of the command dispatched
     is imported, so a command never pays for another's imports, such as the viewer's web stack.

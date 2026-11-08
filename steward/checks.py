@@ -22,9 +22,8 @@ import threading
 import time
 import zoneinfo
 from contextlib import closing
-from dataclasses import dataclass
 from pathlib import Path
-from typing import IO
+from typing import IO, NamedTuple
 
 from steward import cache, config, events, log, plain, process, watch
 from steward.dispatch import Refusal, Written
@@ -74,8 +73,7 @@ class _Reader(threading.Thread):
         return text if log.unrecordable(text) else line
 
 
-@dataclass
-class _Run:
+class _Run(NamedTuple):
     check: config.Check
     stack: contextlib.ExitStack  # holds its process group, which closing kills whole, its leader reaped
     child: process.Leader

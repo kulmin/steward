@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from typing import NamedTuple
 
 HLC_PATTERN = re.compile(r"(\d{13})-(\d{4})")
 MAX_COUNTER = 9999
@@ -58,8 +58,7 @@ def iso(moment: datetime.datetime) -> str:
     )
 
 
-@dataclass(frozen=True, order=True)
-class Hlc:
+class Hlc(NamedTuple):
     """A hybrid logical clock value: wall milliseconds, then a counter for events within one millisecond.
 
     Its text form `<13-digit ms>-<4-digit counter>` sorts as the value does.

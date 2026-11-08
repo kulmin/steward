@@ -1,5 +1,4 @@
 import argparse
-import dataclasses
 import os
 import subprocess
 import sys
@@ -181,7 +180,7 @@ def test_a_write_whose_gate_fails_without_a_message_still_refuses(frobnicate, mo
     def unresolvable(*args):
         raise RuntimeError()
 
-    monkeypatch.setattr(cli, "COMMANDS", [dataclasses.replace(cli.COMMANDS[0], access=cli.WRITE)])
+    monkeypatch.setattr(cli, "COMMANDS", [cli.COMMANDS[0]._replace(access=cli.WRITE)])
     monkeypatch.setattr(cli, "resolve", unresolvable)
     assert cli.main(["frobnicate"]) == 1
     assert frobnicate == [] and capsys.readouterr().err == "steward frobnicate: \n"

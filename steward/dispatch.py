@@ -920,17 +920,11 @@ def settings(
     if any(re.fullmatch(INCLUDES, key) for _, key, _, _ in entries):
         try:
             roots += registered(os.environ)
-        except ProjectError as error:
-            # The step for what it holds alone: a mode, a link or a failing disk keeps the system's words, or
-            # the link's remedy (`events.planted`), as rewriting the registry clears none of them (#421)
-            step = "; correct it, so it lists each project's root as `steward init` writes it"
-            if isinstance(error.__cause__, OSError):
-                step = ""
+        except ProjectError as error:  # its remedy, which lists every root again, is its own (`registered`)
             unread = Marked(
                 (
                     f"the config git reads in {at} holds an include line, whose file steward judges against "
-                    "the root of every project registered on this host, and it cannot read the "
-                    f"registry{step}",
+                    "the root of every project registered on this host, and it cannot read the registry",
                 )
             )
             raise Refusal(*unread.marked("The error", Written(str(error)))) from None

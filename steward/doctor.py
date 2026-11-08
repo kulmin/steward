@@ -42,12 +42,13 @@ from steward.project import ProjectError, registered, registry_path, resolve
 # project discovery reads `rev-parse --path-format=absolute` (git 2.31).
 MIN_GIT = (2, 32)
 # What the secret scan found in each file, in `local/`, which a file whose size, mtime and inode are unchanged
-# reuses while the scrub's patterns are too: a rescan of every log and blob takes seconds once they hold some
-# tens of MiB
+# reuses while the scrub's patterns and the views it was read in are too: a rescan of every log and blob takes
+# seconds once they hold some tens of MiB
 SCANNED = "secret-scan.json"
 SCAN = {
     "path": str,
     "own": bool,
+    "decoded": bool,  # None for a blob's, told by its first byte (`_scanned`)
     "size": int,
     "mtime": int,
     "inode": int,
@@ -89,7 +90,13 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("git.heap", *_heap())
 
     project = config = root = None
-    launches: dict[str, dict] = {}  # read once: the role, its worktree, the Runs and the worktree checks
+    launches: dict[str, dict] = {}  # read once: the role, the Runs, the scan and the worktree checks
+    unread: tuple[str, ...] = ()  # why steward cannot read them, which each check they feed says (#421)
+
+    def unknown(what: str) -> tuple[str, ...]:
+        """Why a check cannot tell `what`, which only the launch records name."""
+        return (f"steward cannot read the launch records, which name {what}: ", *unread)
+
     try:
         resolution = resolve(flag, environ, cwd)
         root = resolution.root
@@ -105,25 +112,31 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     try:
         launches = lanes.records(root) if root else {}
     except OSError as error:
-        check("lanes", "FAIL", *dispatch.parts(error))
+        unread = dispatch.parts(error)
+        check("lanes", "FAIL", *unread)
     try:
         role, lane, why = environment.role(environ, cwd, root, launches)
     except OSError as error:
         role, lane, why = "unknown", None, dispatch.parts(error)
-    # Where this process's Orca terminal must be: its lane's recorded worktree, else the project root.
-    at = lanes.worktrees(launches).get(lane) if role == "lane" else config.root if config else None
+    if unread and role == "unknown":  # the cwd may be in a lane's worktree, which only the records name
+        why = (*why, "; ", *unknown("each lane's worktree"))
+    # Where this process's Orca terminal must be: the project root, or its lane's recorded worktree, by its
+    # own record, as its write gate reads it, whatever the others hold
+    refused, at = None, config.root if config else None
+    if role == "lane":
+        launch, refused = lanes.write_gate(root, lane) if root else (None, None)
+        at = lanes.worktrees({lane: launch}).get(lane) if launch else None
+    looked = "OK"
     try:
         in_terminal, terminal = orca.in_terminal(environ, at)
     except OSError as error:  # the worktree ORCA_WORKTREE_ID names, which steward cannot look at
-        in_terminal, terminal = False, dispatch.parts(error)
+        in_terminal, terminal, looked = False, dispatch.parts(error), "WARN"
     # Doctor checks what this caller's own commands use. A lane's use the backend it started on, which its
     # launch record holds (read without the cache, as the role is), whatever dispatch.backend says now, and
     # write nothing once it is retired or without a record, as the write gate refuses them then; only the
     # coordinator starts lanes and pulls the inbox, which reads the Run its live Orca lanes report to, under
     # any backend. A caller of unknown role does neither, and none of its commands use Orca.
-    refused = None
     if role == "lane":
-        launch, refused = lanes.write_gate(root, lane) if root else (None, None)
         chosen, reason = (
             (launch["backend"], (Written(lane), " started on it"))
             if launch
@@ -136,25 +149,36 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     try:
         runs = lanes.orca_runs(launches, kept(root)) if coordinator else {}
     except OSError as error:
-        runs, unkept = {}, dispatch.parts(error)
+        runs, unkept = {}, ("steward cannot read the Runs the inbox keeps: ", *dispatch.parts(error))
+    if coordinator and unread:  # the Runs its Orca lanes report to
+        unkept = unknown("the Runs the inbox pulls")
     uses = chosen == "orca" and role != "unknown" and not refused
     needs_orca = uses or bool(runs)
+    maybe = ("; the inbox may need it: ", *unkept) if unkept and not needs_orca else ()  # Runs unknown
+
+    def needed(have: object, shown: str) -> tuple[str, ...]:
+        """What Orca's `have` (its CLI, an answer) is, `shown`: FAIL while missing and needed, WARN while
+        missing and maybe needed."""
+        if have or not (needs_orca or maybe):
+            return "OK", shown
+        return ("FAIL", shown) if needs_orca else ("WARN", shown, *maybe)
+
     cli = orca.cli(environ)
     workers = orca.probe(environ)
     reachable = workers is not None
-    check("orca.cli", "FAIL" if needs_orca and not cli else "OK", Written(cli) if cli else "not found")
-    check("orca.reachable", "FAIL" if needs_orca and not reachable else "OK", "yes" if reachable else "no")
-    check("orca.in_terminal", "OK", f"{'yes' if in_terminal else 'no'} (", *terminal, ")")
+    check("orca.cli", *needed(cli, Written(cli) if cli else "not found"))
+    check("orca.reachable", *needed(reachable, "yes" if reachable else "no"))
+    check("orca.in_terminal", looked, f"{'yes' if in_terminal else 'no'} (", *terminal, ")")
     if reachable:
         status, *detail = _contract(workers, environ if in_terminal else None)
-        check("orca.contract", "WARN" if status == "FAIL" and not needs_orca else status, *detail)
+        check("orca.contract", "WARN" if status == "FAIL" and not (needs_orca or maybe) else status, *detail)
     if coordinator and chosen == "orca" and reachable:  # the Run `lane start` binds; a lane has its own
         check("orca.run", *_orca_run(environ))
     agent = environment.agent(environ)
     check("agent", "OK", agent)
     if config:
         check("secret", *_secret(config))
-        for status, *detail in _scan(config.root, environ, launches):
+        for status, *detail in _scan(config.root, environ, launches, unread):
             check("secret.scan", status, *detail)
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"
     check("role", status, f"{role} (", *why, ")", *(("; ", *refused) if refused else ()))
@@ -174,6 +198,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if coordinator:  # what the coordinator's dispatch, merge checks and watchers need (DESIGN §6.2)
         check("lease", *_lease(config, environ))
     if coordinator:  # every lane's worktree, and the Orca registrations, which only the coordinator writes
+        if unread:
+            check("lane.worktree", "WARN", *unknown("each lane's worktree"))
+            check("lane.tmp", "WARN", *unknown("each lane's temporary directories"))
         for missing in _missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)
         for left in _agent_leftovers(config.root, launches, environ):
@@ -193,11 +220,14 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         then = "Orca answers" if reachable else f"Orca does not answer, so {fails}"
     elif runs:
         then = "`lane start` does not need Orca, the inbox does"
+    elif maybe:
+        then = "`lane start` does not need Orca"
     else:
         idle = "it writes nothing" if refused else "this caller starts no lane"
         then = (f"{idle}, so " if chosen == "orca" else "") + "Orca is not needed"
         then += ", though it answers" if reachable else ""
-    check("backend", "FAIL" if uses and not reachable else "OK", f"{chosen} (", *reason, f"); {then}")
+    status = "FAIL" if uses and not reachable else "WARN" if maybe else "OK"
+    check("backend", status, f"{chosen} (", *reason, f"); {then}", *maybe)
     if needs_orca:  # what steward cannot bound (DESIGN §2, known limits), as `git.heap` says for macOS
         # A plain start never waits for Orca to find its tree: there, only the Orca lanes' retires can refuse.
         refuse = "lane starts and retires" if uses else "the Orca lanes' retires"
@@ -438,7 +468,9 @@ def _secret(config: Config) -> tuple[str, ...]:
     return "FAIL", named + missing
 
 
-def _scan(root: Path, environ: dict[str, str], launches: dict[str, dict]) -> list[tuple[str, ...]]:
+def _scan(
+    root: Path, environ: dict[str, str], launches: dict[str, dict], unread: tuple[str, ...]
+) -> list[tuple[str, ...]]:
     """Each stored text that holds a secret-shaped string, by its path and the pattern alone, read as its
     writer's scrub read it (`_scanned`): each day file of the event log and each blob, which every write of
     steward's refuses one in (`scrub.check`), so it came from outside steward; and each lane's `<lane>.log`,
@@ -446,7 +478,9 @@ def _scan(root: Path, environ: dict[str, str], launches: dict[str, dict]) -> lis
     there, by the path its event names. A file is read again only once it or the scrub's patterns changed
     since the last scan (SCANNED), whose entries are untrusted: one without every key is dropped, and its file
     read again. A place that cannot be read is a WARN by its path, and so is a blob that holds such a file's
-    path and cannot be read, which hides no other finding."""
+    path and cannot be read, which hides no other finding. While the launch records cannot be read (`unread`
+    says why), every lane log is read as a Codex lane's too, so none is scanned in fewer views than its own
+    (#421), and a WARN says so."""
     try:
         own = events.log_dir(root) / events.host_id(root, environ, create=False)
     except (events.EventError, OSError):  # no host id, so no event of this host's
@@ -479,12 +513,12 @@ def _scan(root: Path, environ: dict[str, str], launches: dict[str, dict]) -> lis
     files = [
         *((day, made, True) for day in logs),
         *((blob, made, None) for blob in stored),
-        *((tee, agents, tee.name in codex) for tee in printed),
+        *((tee, agents, bool(unread) or tee.name in codex) for tee in printed),
     ]
     for path, why, decoded in files:
         try:
             status = os.lstat(path)  # before the read, so a write after it is read at the next scan
-            key = {"path": str(path), "own": path.parent == own, "size": status.st_size}
+            key = {"path": str(path), "own": path.parent == own, "decoded": decoded, "size": status.st_size}
             key.update(mtime=status.st_mtime_ns, inode=status.st_ino, scrub=version)
             entry = memo.get(str(path), {})
             if any(entry.get(name) != value for name, value in key.items()):
@@ -514,7 +548,13 @@ def _scan(root: Path, environ: dict[str, str], launches: dict[str, dict]) -> lis
     remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
     found += [("WARN", *Marked((remove,)).marked("The file", Written(file))) for file in left]
     scanned = f"{len(logs)} day files of the log, {len(stored)} blobs and {len(printed)} lane logs"
-    return found or [("OK", f"no secret-shaped string in {scanned}, and no file `secret get --to-file` left")]
+    every = (
+        "steward cannot read the launch records, which name each Codex lane, so it reads every lane log as"
+    )
+    views = [("WARN", f"{every} JSON too: ", *unread)] if unread else []
+    return views + (
+        found or [("OK", f"no secret-shaped string in {scanned}, and no file `secret get --to-file` left")]
+    )
 
 
 def _scanned(content: bytes, decoded: bool | None, own: bool) -> dict:
@@ -588,7 +628,8 @@ def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, s
     once a spawn recorded that; and
     each lane this host retired, or stopped once a removal of steward's took its worktree (`removing`), whose
     agent's temporary directory (`dispatch.agent_tmp`) is still there, as a retire before #427 or one that
-    could not delete all of it left it, with the retire that removes it."""
+    could not delete all of it left it, with the retire that removes it. One steward cannot look at is named
+    with its cause, never read as gone (#421)."""
     found = []
     for lane, launch in launches.items():
         gone = launch.get("retired") or (launch.get("removing") and not os.path.lexists(launch["worktree"]))
@@ -608,12 +649,17 @@ def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, s
                 f"it uses its default{uses}"
             )
         for tmp in dispatch.agent_tmp(launch, environ) if gone else ():
-            if os.path.lexists(tmp):
-                state = "retired" if launch.get("retired") else "stopped, its worktree removed"
-                found.append(
-                    f"{lane} is {state}, but its agent's temporary directory {tmp} is still there: make it "
-                    f"deletable, then run `steward lane retire {lane}`, which removes it"
-                )
+            try:
+                os.lstat(tmp)
+            except OSError as error:
+                if error.errno not in events.UNREACHED:
+                    found.append(f"steward cannot tell whether {lane}'s agent left {tmp}: {error}")
+                continue
+            state = "retired" if launch.get("retired") else "stopped, its worktree removed"
+            found.append(
+                f"{lane} is {state}, but its agent's temporary directory {tmp} is still there: make it "
+                f"deletable, then run `steward lane retire {lane}`, which removes it"
+            )
     return found
 
 

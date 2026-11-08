@@ -6692,8 +6692,8 @@ def test_a_start_whose_owners_config_holds_an_include_line_refuses_while_the_reg
     # here (#429): while steward cannot read the registry, a start that reads a config holding one refuses,
     # naming it, never taking it for one that lists no other project, though git follows no include there.
     # One with no include line never reads it
-    # (`test_a_registry_steward_cannot_read_refuses_only_what_reads_it`). The step to correct it comes for
-    # its text alone: a link keeps its own remedy, as rewriting the registry clears no link nor mode (#421).
+    # (`test_a_registry_steward_cannot_read_refuses_only_what_reads_it`). Its remedy is the registry's own,
+    # and lists every root again: steward makes a removed one anew with the next init's root alone (#421).
     registry = registry_path(os.environ)
     if unread == "a link":
         (lab.tmp / "elsewhere.toml").write_bytes(registry.read_bytes())
@@ -6708,13 +6708,17 @@ def test_a_start_whose_owners_config_holds_an_include_line_refuses_while_the_reg
         f"the config git reads in {lab.source} holds an include line, whose file steward judges against the "
         "root of every project registered on this host, and it cannot read the registry"
     )
+    roots = "so it lists each project's root as `steward init` writes it"
     if unread == "a link":
         assert f"{said}. The error: {registry} is a link, so steward does not use it: remove the link" in (
             result.stderr
         )
+        assert f"so then write it {roots}, or run `steward init <root>` again for each. It leads to: " in (
+            result.stderr
+        )
     else:
-        assert f"{said}; correct it" in result.stderr
-        assert f". The error: {registry}: " in result.stderr
+        assert f"{said}. The error: {registry}: " in result.stderr
+        assert f"; correct it, {roots}\n" in result.stderr
 
 
 @pytest.mark.parametrize(

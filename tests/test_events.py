@@ -568,7 +568,8 @@ def test_a_file_planted_where_steward_only_reads_neither_hangs_nor_is_read_throu
     # a4d8378 opened each plainly: a FIFO hung every command that read the registry, the host id, the
     # project's config or a rule snippet, and through a link, a hard one too, each read what it named, or
     # probed its lock (#225). Each refuses in one line with its remedy (the owner's own file at a name only
-    # the owner writes), whose secret-shaped target alone is withheld (#261). A planted link at a lock, which
+    # the owner writes), whose secret-shaped target alone is withheld (#261). The registry's lists every root
+    # again, as steward makes it anew with the next init's alone (#421). A planted link at a lock, which
     # no watcher can hold (`watch.locked` refuses it), reads as free, so `now`, `doctor` and the viewer still
     # finish (#206): never as the lock of what it names, held here. A held lock with a second name is held:
     # b2e2a15 read it as free, so `inbox drain` and `lane retire` pulled beside the live inbox watcher, and
@@ -631,15 +632,20 @@ def test_a_file_planted_where_steward_only_reads_neither_hangs_nor_is_read_throu
         f"replace it with the project's own {path.name} as a regular file; steward never follows a link there"
         " or reads anything but a regular file"
     )
+    roots = (
+        "; steward makes it anew with the next init's root alone, so then write it so it lists each project's"
+        " root as `steward init` writes it, or run `steward init <root>` again for each"
+    )
+    anew = roots if reader == "registry" else ""
     if planted == "hard link":
         line = str(events.linked(path, "data" if whose == "steward" else "owner"))
     elif planted == "fifo":
         line = f"{path} is a link, a FIFO or another file steward did not make: " + (
-            "remove it, and steward makes it anew" if whose == "steward" else remedy
+            f"remove it, and steward makes it anew{anew}" if whose == "steward" else remedy
         )
     else:
         line = f"{path} is a link, so steward does not use it: " + (
-            events.REMEDY if whose == "steward" else remedy
+            f"{events.REMEDY}{anew}" if whose == "steward" else remedy
         )
         line += f". It leads to: {'withheld' if secret else outside}"
     if reader == "rule snippet":

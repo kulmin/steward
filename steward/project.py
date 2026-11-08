@@ -59,26 +59,39 @@ def registry_path(environ: Mapping[str, str]) -> Path:
 def registered(environ: Mapping[str, str]) -> list[Path]:
     """The project roots `steward init` registered on this machine. A link, a FIFO or any other file a lane
     planted at the registry's name refuses (`events.planted`), as does a file with another name too
-    (`events.linked`), so no command hangs on it or reads through it."""
-    from steward.events import contents  # which imports this module
+    (`events.linked`), so no command hangs on it or reads through it. Each refusal's remedy, for every reader,
+    leaves the registry listing every root again: steward makes a removed one anew with the root of the next
+    `steward init` alone, so the step to list them comes with it (#421). A mode or a failing disk keeps the
+    system's words, as no rewrite clears it, and a file with another name too keeps its copy's remedy, which
+    keeps the roots."""
+    from steward.dispatch import Marked, Planted
+    from steward.events import Linked, contents  # which imports this module
 
-    path = registry_path(environ)
+    path, roots = registry_path(environ), "so it lists each project's root as `steward init` writes it"
     try:
         data = tomllib.loads(contents(path, whose="steward").decode())
     except FileNotFoundError:
         return []
     except OSError as error:  # planted's line names the path itself and keeps its parts (`dispatch.parts`)
+        if error.errno is None and not isinstance(error, Linked):  # planted, whose remedy removes it
+            step = f"{roots}, or run `steward init <root>` again for each"
+            error = Planted(
+                *Marked(error.args).then(
+                    f"; steward makes it anew with the next init's root alone, so then write it {step}"
+                )
+            )
         raise ProjectError(f"{path}: {error}" if error.strerror else str(error)) from error
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        raise ProjectError(f"{path}: {error}") from error
+        raise ProjectError(f"{path}: {error}; correct it, {roots}") from error
     try:
-        roots = [Path(entry["root"]) for entry in data.get("projects", [])]
+        listed = [Path(entry["root"]) for entry in data.get("projects", [])]
     except (KeyError, TypeError):
-        roots = None
+        listed = None
     # a NUL, which TOML can escape, makes every path call raise ValueError
-    if roots is None or any("\0" in str(root) for root in roots):
-        raise ProjectError(f"{path}: not a list of [[projects]] tables, each with a root path")
-    return roots
+    if listed is None or any("\0" in str(root) for root in listed):
+        shape = "not a list of [[projects]] tables, each with a root path"
+        raise ProjectError(f"{path}: {shape}; correct it, {roots}")
+    return listed
 
 
 def register(root: Path, environ: Mapping[str, str]) -> bool:

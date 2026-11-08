@@ -515,17 +515,18 @@ def test_a_watcher_lock_doctor_cannot_read_gives_steward_s_cause_first(project, 
         ("lane's own record", "role", "FAIL"),
         ("kept Runs", "inbox", "FAIL"),
         ("lane worktree", "role", "WARN"),
-        ("terminal worktree", "orca.in_terminal", "OK"),
+        ("terminal worktree", "orca.in_terminal", "WARN"),
         ("memory", "memory", "WARN"),
         ("scan memo", "secret.scan", "FAIL"),
+        ("agent's temporary directory", "lane.tmp", "WARN"),
     ],
 )
 def test_what_doctor_cannot_look_at_is_its_checks_line_never_a_traceback(
     project, tmp_path, unread, named, status
 ):
     # The shared readers refuse what they cannot look at (#421): doctor names it, by its path and cause, on
-    # the line of the check that reads it, and goes on; with a secret scan's memo it cannot read, each file is
-    # scanned anew, so a lane's log that holds a secret is still found.
+    # the line of the check that reads it, never passing on it, and goes on; with a secret scan's memo it
+    # cannot read, each file is scanned anew, so a lane's log that holds a secret is still found.
     hidden, environ = tmp_path / "hidden", dict(os.environ)
     hidden.mkdir()
     looked = closed = hidden / "tree"
@@ -541,6 +542,10 @@ def test_what_doctor_cannot_look_at_is_its_checks_line_never_a_traceback(
         closed = hidden
     elif unread == "terminal worktree":
         environ |= {**IN_ORCA, "ORCA_WORKTREE_ID": f"repo::{looked}"}
+        closed = hidden
+    elif unread == "agent's temporary directory":  # a retired lane's, which its retire may have left
+        record = {"backend": "plain", "kind": "author", "retired": True, "tmp": [str(looked)]}
+        lanes.write_record(project, "lane_1", record)
         closed = hidden
     elif unread == "memory":
         looked = init.claude_memory(project, environ)
@@ -565,6 +570,76 @@ def test_what_doctor_cannot_look_at_is_its_checks_line_never_a_traceback(
         assert check["detail"].startswith(f"{looked} holds a secret-shaped string (GitHub token)")
     else:
         assert f"[Errno 13] Permission denied: '{looked}'" in check["detail"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root looks past every mode")
+def test_a_launch_record_steward_cannot_read_is_named_by_each_check_it_feeds_none_passing_on_less(project):
+    # Records steward cannot read are never no lanes (#421): each check that needs them says it cannot tell,
+    # by the record's path and cause, and none passes on less. Whether the inbox needs Orca is unknown, every
+    # lane log is scanned as a Codex lane's JSON too (the next row), and a cwd under local/ may be a lane's.
+    # A lane's own terminal check reads its own record, which it can.
+    tree = dispatch.worktrees_dir(project) / "lane_1"
+    tree.mkdir(parents=True)
+    lanes.write_record(project, "lane_1", {"backend": "plain", "kind": "author", "worktree": str(tree)})
+    lanes.write_record(project, "lane_2", {"backend": "plain", "kind": "author"})
+    closed = lanes.record_path(project, "lane_2")
+    closed.chmod(0)
+    try:
+        coordinator = doctor.diagnose(str(project), dict(os.environ), project)
+        below = doctor.diagnose(str(project), dict(os.environ), events.local_dir(project))
+        lane = doctor.diagnose(
+            str(project), {**os.environ, **IN_ORCA, "ORCA_WORKTREE_ID": f"r::{tree}"}, tree
+        )
+    finally:
+        closed.chmod(0o644)
+    cause = f"[Errno 13] Permission denied: '{closed}'"
+    assert {
+        (check["name"], check["status"]) for check in coordinator["checks"] if cause in check["detail"]
+    } == {
+        ("lanes", "FAIL"),
+        ("orca.reachable", "WARN"),
+        ("secret.scan", "WARN"),
+        ("lane.worktree", "WARN"),
+        ("lane.tmp", "WARN"),
+        ("backend", "WARN"),
+        ("inbox", "FAIL"),
+    }
+    (role,) = [check for check in below["checks"] if check["name"] == "role"]
+    assert role["status"] == "WARN" and cause in role["detail"], role
+    (terminal,) = [check for check in lane["checks"] if check["name"] == "orca.in_terminal"]
+    assert terminal["detail"] == f"yes (term_1 at {tree})"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root looks past every mode")
+@pytest.mark.parametrize("record", ["another's unread", "its own unusable"])
+def test_a_codex_lanes_escaped_secret_is_found_once_its_record_says_codex_whatever_the_scan_before(
+    project, record
+):
+    # A Codex lane's log is JSON, whose escapes its scrub read (`_scanned`). With a launch record steward
+    # cannot read, which may be any lane's, every lane log is scanned as JSON too; and the memo never serves
+    # a scan read in another view, as one made while the lane's own record read as none (garbled), once it
+    # says Codex again (#421). 0b0e877 read both as no Codex lane, and its memo kept the miss.
+    lanes.write_record(project, "lane_1", {"backend": "plain", "kind": "author", "agent": "codex"})
+    log = dispatch.worktrees_dir(project) / "lane_1.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text('{"text": "\\u0067' + GITHUB_TOKEN[1:] + '"}\n')
+    lanes.write_record(project, "lane_2", {"backend": "plain", "kind": "author"})
+    hidden = lanes.record_path(project, "lane_2" if record == "another's unread" else "lane_1")
+    kept = hidden.read_bytes()
+    if record == "another's unread":
+        hidden.chmod(0)
+    else:
+        hidden.write_text("{")
+
+    def found():
+        report = doctor.diagnose(str(project), dict(os.environ), project)
+        held = f"{log} holds a secret-shaped string (GitHub token)"
+        return any(check["detail"].startswith(held) for check in report["checks"])
+
+    first = found()
+    hidden.chmod(0o644)
+    hidden.write_bytes(kept)
+    assert (first, found()) == (record == "another's unread", True)
 
 
 def test_doctor_checks_the_root_is_a_local_repository_orca_can_use(project, tmp_path, monkeypatch):

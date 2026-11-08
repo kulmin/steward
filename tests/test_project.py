@@ -265,3 +265,25 @@ def test_an_undecodable_registry_is_reported_not_a_traceback(tmp_path):
     registry_path(os.environ).write_bytes(b"\xff\xfe")
     with pytest.raises(ProjectError, match=r"projects\.toml: "):
         resolve(None, os.environ, clone(tmp_path / "worktree", "git@github.com:o/app.git"))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads past every mode")
+@pytest.mark.parametrize("cause", ["its shape", "a mode"])
+def test_a_registry_steward_cannot_use_gives_the_step_that_lists_every_root_where_a_rewrite_clears_it(cause):
+    # The registry's own remedy, which every reader gives (#421): a shape steward never writes is corrected to
+    # list every root; a mode keeps the system's words, as the owner's bits back clear it and no rewrite does.
+    path = registry_path(os.environ)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[[projects]]\npath = '/x'\n" if cause == "its shape" else "")
+    path.chmod(0o644 if cause == "its shape" else 0)
+    try:
+        with pytest.raises(ProjectError) as refused:
+            registered(os.environ)
+    finally:
+        path.chmod(0o644)
+    assert str(refused.value) == (
+        f"{path}: not a list of [[projects]] tables, each with a root path; correct it, so it lists each "
+        "project's root as `steward init` writes it"
+        if cause == "its shape"
+        else f"{path}: [Errno 13] Permission denied: '{path}'"
+    )

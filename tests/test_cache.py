@@ -373,6 +373,22 @@ def test_a_cache_from_another_schema_version_or_with_another_schema_is_rebuilt(p
     assert [row["text"] for row in cached(project)] == ["kept", "new"]
 
 
+def test_a_cache_an_older_steward_refreshed_after_a_park_shows_the_lane_parked(project):
+    # A steward before schema 9 ingested a lane.parked and left the lane retired, as a machine still on it
+    # refreshes when Syncthing brings the park; an event ingested once is never projected again, so only the
+    # rebuild that a new version starts makes `steward now` and resume's step 8 list the lane (#396)
+    for kind in ("lane.started", "lane.retired", "lane.parked"):
+        lanes.append(project, "lane_parked", kind, {"lane": "lane_parked"}, os.environ, by="root")
+    cached(project)
+    with contextlib.closing(sqlite3.connect(cache.path(project))) as connection, connection:
+        connection.execute("UPDATE lanes SET status = 'retired'")
+        connection.execute("PRAGMA user_version = 8")
+    with contextlib.closing(cache.refresh(project)) as connection:
+        assert [tuple(row) for row in connection.execute("SELECT id, status FROM lanes")] == [
+            ("lane_parked", "parked")
+        ]
+
+
 @pytest.mark.parametrize(
     "foreign",
     [

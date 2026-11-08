@@ -6,9 +6,11 @@ import argparse
 import contextlib
 import datetime
 import functools
+import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import sys
@@ -18,6 +20,7 @@ import uuid
 import zlib
 from collections.abc import Mapping
 from pathlib import Path
+from typing import NamedTuple
 
 from steward import (
     blobs,
@@ -207,6 +210,23 @@ def configure(parser: argparse.ArgumentParser) -> None:
         help="for a lane with no launch record here: you stopped it and removed its worktree; only record it",
     )
 
+    redispatch = action(
+        "redispatch",
+        "start a lane parked by `handoff --park` again, here (coordinator)",
+        "Start a fresh lane in place of one `steward handoff --park` parked, on this machine: from the "
+        "brief, kind, repo, PR, agent, model and effort its start recorded, after a preamble that has it "
+        "read the parked lane's report, on its pushed branch at the head its park recorded, in a fresh "
+        "worktree, as `lane start` starts one; a gate on the head its brief names. It refuses a lane that is "
+        "not parked or is redispatched already, and a branch whose head moved since, unless --head names the "
+        "new one. It prints the new lane's id.",
+    )
+    redispatch.add_argument("lane", help=LANE_HELP)
+    redispatch.add_argument(
+        "--head", help="the branch's head now, when it moved since the park (not for a gate)"
+    )
+    redispatch.add_argument("--model", help="the agent's model (default: the parked lane's)")
+    redispatch.add_argument("--effort", help="the agent's reasoning effort (default: the parked lane's)")
+
     done = action("done", "report the lane's outcome, once, at the end (lane)")
     done.add_argument("--outcome", required=True, choices=("succeeded", "failed"))
     done.add_argument("--body", required=True, metavar="<text>|-", help="what you did, found, and left")
@@ -263,7 +283,11 @@ def _owner_backend(root: Path, lane: str, environ: Mapping[str, str]) -> dispatc
     return BACKENDS[lanes.owned(root, lane)["backend"]](root, environ)
 
 
-def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+def start(
+    root: Path, args: argparse.Namespace, environ: dict[str, str], redispatched: Redispatch | None = None
+) -> int:
+    """`lane start`; or, `redispatched`, the lane `lane redispatch` starts in place of a parked one, which it
+    records on that lane."""
     project = config.load(root)
     if args.kind == "gate" and (args.pr is None or args.head is None):
         raise UsageError("a gate needs both --pr and --head, so it reviews an exact head")
@@ -288,9 +312,12 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         raise UsageError(f"--due: {error}") from None
     repo = _repo(project, args.repo)
     # UTF-8 under any locale; a byte that is not stays a surrogate escape, which `scrub.check` refuses
-    spec = (sys.stdin.buffer.read() if args.spec == "-" else Path(args.spec).read_bytes()).decode(
-        errors="surrogateescape"
-    )
+    if redispatched:
+        spec = redispatched.spec
+    else:
+        spec = (sys.stdin.buffer.read() if args.spec == "-" else Path(args.spec).read_bytes()).decode(
+            errors="surrogateescape"
+        )
     if not spec.strip():
         raise Refused("the brief (--spec) is empty")
     rules = dispatch.snippets(project, args.kind)
@@ -333,6 +360,11 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     agent = args.agent or project.agent
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":
+        if args.effort and not args.model and redispatched:
+            raise Refused(
+                f"lane {redispatched.lane} has an effort but no model, and the orca backend needs a model "
+                f"with an effort; name one with `steward lane redispatch {redispatched.lane} --model <m>`"
+            )
         if args.effort and not args.model:
             raise UsageError("--effort needs --model on the orca backend")
         orcabackend.require(environ, reason)  # never falls back to plain
@@ -384,6 +416,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             base=args.base,
             branch=branch,
             adopt=adopt,
+            at=redispatched.head if redispatched else None,
         )
     except Refused as error:
         raise refuse(*_denied(source, error)) from None
@@ -392,7 +425,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     # cannot remove, a plain `lane retire` can. `launched`: whether an agent may have run there (`start`);
     # `checked_out`: the commit the start checks out, which is no one's work while none has; `source`: the
     # source checkout's real path, which every git of steward's on the lane's repository runs in or against
-    # (`dispatch.followed`), so an owner's link there a lane re-points later is never followed.
+    # (`dispatch.followed`), so an owner's link there a lane re-points later is never followed;
+    # `redispatching`: the parked lane a redispatch starts it in place of, which a redispatch run again after
+    # this start was cut off before it used the vouch finds (`redispatch`).
     launch = {
         "backend": chosen,
         "agent": agent,
@@ -404,6 +439,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         "checked_out": target.sha,
         "launched": False,
         "source": os.path.realpath(source),
+        **({"redispatching": redispatched.lane} if redispatched else {}),
     }
     try:
         lanes.write_record(root, lane, launch)
@@ -488,8 +524,36 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                 pr=args.pr,
                 sandboxed=chosen == "plain" and agent == "codex",
             )
-            parts = (preamble, dispatch.contract(args.kind), spec, *(text for _, text in rules))
+            # A redispatched lane's brief is the parked one's after one redispatch preamble, and its
+            # lane.started records that brief alone, so a lane parked again gets one preamble too
+            redone = (redispatched.preamble,) if redispatched else ()
+            parts = (preamble, dispatch.contract(args.kind), *redone, spec, *(text for _, text in rules))
             brief = blobs.put(root, dispatch.compose(*parts).encode())
+            due_at = clock.iso(clock.now(environ) + datetime.timedelta(seconds=due))
+            # Named by their hash and stored by the append once the event fits, so a refused one leaves none
+            # of them behind (#379).
+            contents = (*([json.dumps(argv).encode()] if argv else []), spec.encode())
+            contents += tuple(text.encode() for _, text in rules)
+            started = {
+                "lane": lane,
+                **refs,
+                "slug": repo.slug,
+                "head": target.sha,
+                "base": target.base,
+                "branch": target.branch,
+                "worktree": str(worktree),
+                "backend": chosen,
+                "agent": agent,
+                "model": args.model,
+                "effort": args.effort,
+                "session": session,
+                **({"argv": blobs.ref(contents[0])} if argv else {}),
+                "spec": blobs.ref(spec.encode()),
+                "brief": brief,
+                "rules": [{"name": name, "blob": blobs.ref(text.encode())} for name, text in rules],
+                "due_at": due_at,
+            }
+            # `started`: the digest of the start a park vouches for (`digested`), which no lane can write here
             lanes.update_record(
                 root,
                 lane,
@@ -498,43 +562,26 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                 session=session,
                 argv=argv,
                 brief=brief,
+                started=digested(started),
             )
-            due_at = clock.iso(clock.now(environ) + datetime.timedelta(seconds=due))
-            # Named by their hash and stored by the append once the event fits, so a refused one leaves none
-            # of them behind (#379).
-            contents = (*([json.dumps(argv).encode()] if argv else []), spec.encode())
-            contents += tuple(text.encode() for _, text in rules)
             lanes.append(
                 root,
                 lane,
                 "lane.started",
-                {
-                    "lane": lane,
-                    **refs,
-                    "slug": repo.slug,
-                    "head": target.sha,
-                    "base": target.base,
-                    "branch": target.branch,
-                    "worktree": str(worktree),
-                    "backend": chosen,
-                    "agent": agent,
-                    "model": args.model,
-                    "effort": args.effort,
-                    "session": session,
-                    **({"argv": blobs.ref(contents[0])} if argv else {}),
-                    "spec": blobs.ref(spec.encode()),
-                    "brief": brief,
-                    "rules": [{"name": name, "blob": blobs.ref(text.encode())} for name, text in rules],
-                    "due_at": due_at,
-                },
+                started,
                 environ,
                 by="root",
                 inline=STARTED_INLINE,  # too long even with fields in blobs: refused, nothing runs without it
                 contents=contents,
             )
+            if redispatched:  # its vouch used up first: a start cut off after this leaves it used, so none
+                with lease.vouching(root) as found:
+                    found[redispatched.lane] = (redispatched.digest, lane)
             backend.start(lane)
             if resumed:  # its commits are on this lane's branch now, so `lane retire` may remove its worktree
                 lanes.update_record(root, resumed, resumed_by=lane)
+            if redispatched:  # for every machine's view of the log alone, which a lane may write
+                lanes.append(root, redispatched.lane, "lane.redispatched", {"as": lane}, environ, by="root")
         except ERRORS as error:
             raise abandon(error) from None
         # Outside the `try`: a failed append leaves a launched lane, which is the retire's to stop.
@@ -1312,29 +1359,49 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
     from steward import expect  # which imports this module
 
     lane = lanes.resolve(root, args.lane)
-    code = _retire(root, lane, args, environ)
+    try:
+        print(_retire(root, lane, args.agent_stopped, environ, by_hand=args.by_hand))
+        code = 0
+    except Kept as kept:
+        said = recordable(*dispatch.parts(kept))
+        print(log.inert(f"steward lane retire: stopped {lane}, not retired: {said}"), file=sys.stderr)
+        code = 1
     # On every return, "already retired" too: a lane retired before retire closed them, or a retire cut off
     # after its event, would otherwise keep its expectations open and OVERDUE for good.
     expect.close_lane(root, environ, lane)
     return code
 
 
-def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, str]) -> int:
+class Kept(Refusal):
+    """A retire that stopped the lane and kept its worktree (`_retire`): its parts say why."""
+
+
+def _retire(
+    root: Path,
+    lane: str,
+    agent_stopped: bool,
+    environ: Mapping[str, str],
+    *,
+    by_hand: bool = False,
+    park: bool = False,
+) -> str:
+    """Retire the lane: stop its agent, then remove its worktree unless it holds work, and record it retired;
+    returns what to print, or raises Kept, the lane stopped, naming what is kept. To `park` it (`handoff
+    --park`), origin's branch must also hold its HEAD, whose tip it records as parked with its brief and
+    report (`_parked`)."""
     # What is stopped and removed is this host's launch record's: a lane may forge its lane.started's worktree
     # and repo, its supervisor's pid and its dispatch, and even a lane.retired that would skip the stop.
     launch = lanes.record(root, lane)
     if launch is None:
         if _lane(root, lane).status == "retired":
-            print(f"{lane} is already retired")
-            return 0
-        if not args.by_hand:
+            return f"{lane} is already retired"
+        if not by_hand:
             raise Refused(
                 lanes.LEGACY.format(lane=lane) + f"; stop its agent and remove its worktree yourself, then "
                 f"`steward lane retire {lane} --by-hand`"
             )
         lanes.append(root, lane, "lane.retired", {"by_hand": True}, environ, by="root")
-        print(f"retired {lane} (by hand: nothing stopped or removed)")
-        return 0
+        return f"retired {lane} (by hand: nothing stopped or removed)"
     backend = BACKENDS[launch["backend"]](root, environ)
     with lanes.locked(root, lane):
         # As it is now: a start in flight, or another retire, records under this lock.
@@ -1346,12 +1413,12 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                 row["kind"] == "lane.retired" and row["actor"] == "root" for row in lanes.history(root, lane)
             ):
                 _retired(root, lane, environ)
+            _parked(root, lane, environ)  # and a park cut off between the two, to its event
             # What a retire before #427 left of its agent's, which `doctor` names (`lane.tmp`)
             if left := _agent_tmp(launch, environ):
                 raise Refused(f"{lane} is retired, but could not remove {recordable(*left[0])}")
-            print(f"{lane} is already retired")
-            return 0
-        kept = _stop(backend, lane, launch, args.agent_stopped)
+            return f"{lane} is already retired"
+        kept = _stop(backend, lane, launch, agent_stopped)
         reasons: list[tuple[str, ...]] = [kept] if kept else []
         head = launch.get("removing")  # what is left of a removal that took the link keeps its receipt
         worktree = Path(launch["worktree"]) if launch.get("worktree") else None
@@ -1400,17 +1467,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
             elif not head:
                 try:
                     # Work is what its removal deletes (`_work`); a tree with submodules is refused first.
-                    # The repo the lane started on, whatever project.toml says now; an older steward's
-                    # record names none, so project.toml's for its repo, while it still has one.
-                    slug = launch.get("slug")
-                    try:
-                        slug = slug or _repo(config.load(root), launch["repo"]).slug
-                    except (UsageError, ConfigError) as error:
-                        raise Refusal(
-                            f"lane {lane}'s record names no GitHub repo, and project.toml has none for "
-                            f"{launch['repo']}: ",
-                            *dispatch.parts(error),
-                        ) from None
+                    slug = _slug(root, lane, launch)
                     source = root / "src" / launch["repo"]
                     _no_submodules(source, lane, launch, slug)
                     head, work, said = _work(source, launch, slug)
@@ -1426,15 +1483,20 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
                         reasons.append((f"the worktree {worktree}{says}", *_by_hand(launch, work, said)))
                 except Refused as error:
                     reasons.append(dispatch.parts(error))
+        tip = None
+        if park and not reasons:  # after every check of the tree: its HEAD is the one checked
+            tip, unparked = _on_branch(root, lane, launch, head)
+            reasons += [unparked] if unparked else []
         if not reasons:
             reasons = [("could not remove ", *what) for what in _remove(root, lane, backend, launch, head)]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
             reason = _joined(reasons)
             lanes.append(root, lane, "lane.stopped", {"reason": plain.fitted(*reason)}, environ, by="root")
-            said = recordable(*reason)
-            print(log.inert(f"steward lane retire: stopped {lane}, not retired: {said}"), file=sys.stderr)
-            return 1
+            raise Kept(*reason)
+        if tip:  # before the retire, so one cut off after it is recorded parked again (above)
+            lanes.update_record(root, lane, parked=tip)
         run = _retired(root, lane, environ)
+        _parked(root, lane, environ)
     from steward import expect, inbox, watch  # which import this module
 
     # Once the lane's lock is free, as the pull may log its messages; the watcher, the mailbox's one
@@ -1447,8 +1509,7 @@ def _retire(root: Path, lane: str, args: argparse.Namespace, environ: dict[str, 
             why = ("its pull failed, so it stays kept for the next one: ", *dispatch.parts(error))
         if why:
             print(log.shown(f"steward lane retire: Orca's Run {run}: {recordable(*why)}"), file=sys.stderr)
-    print(f"retired {lane}")
-    return 0
+    return f"retired {lane}"
 
 
 def _retired(root: Path, lane: str, environ: Mapping[str, str]) -> str | None:
@@ -1474,6 +1535,266 @@ def _retired(root: Path, lane: str, environ: Mapping[str, str]) -> str | None:
     }
     lanes.append(root, lane, "lane.retired", receipt, environ, by="root")
     return run
+
+
+def _slug(root: Path, lane: str, launch: dict) -> str:
+    """The GitHub repo the lane started on, whatever project.toml says now; an older steward's record names
+    none (#125), so project.toml's for its repo, while it still has one. Else refused, naming the lane."""
+    try:
+        return launch.get("slug") or _repo(config.load(root), launch["repo"]).slug
+    except (UsageError, ConfigError) as error:
+        raise Refusal(
+            f"lane {lane}'s record names no GitHub repo, and project.toml has none for {launch['repo']}: ",
+            *dispatch.parts(error),
+        ) from None
+
+
+def _on_branch(
+    root: Path, lane: str, launch: dict, head: str | None
+) -> tuple[str | None, tuple[str, ...] | None]:
+    """What a park (`_retire`) records of the lane, its agent stopped and its tree checked, at its HEAD as
+    checked, `head`: origin's tip of its branch, by the exact ref, fetched from its repo (`_slug`) as a start
+    fetches it, once that tip holds `head`; a gate's `head`, which it gates detached. Else None, and why the
+    park refuses."""
+    if head is None:
+        unread = f"steward cannot read lane {lane}'s HEAD, so it cannot tell whether origin holds it; "
+        return None, (
+            unread,
+            f"retire the lane with `steward lane retire {lane}` instead of parking it",
+        )
+    if not (branch := launch.get("branch")):
+        return head, None
+    must, name = f"origin's branch of lane {lane} must hold its HEAD for a park: ", Written(branch)
+    source = root / "src" / launch["repo"]
+    try:
+        url = dispatch.origin_url(dispatch.common_dir(source), _slug(root, lane, launch))
+        dispatch._fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
+        tip = dispatch.source_git(source, "rev-parse", ("refs/remotes/origin/", name))
+        held = dispatch._contains(source, tip, head)
+    except Refused as error:
+        return None, (must, *dispatch.parts(error))
+    if not held:
+        push = f"it does not; push its HEAD there from its worktree {launch['worktree']}, then park it again"
+        unpushed = Marked((must, f"{push} with `steward handoff --park`"))
+        return None, unpushed.marked("The branch", name).marked("Its HEAD", Written(head))
+    return tip, None
+
+
+# What a `lane.parked` holds, each also None, as `_parked` writes it: the commit origin's branch of the lane
+# was at, which its park checked holds its HEAD, and its report. All else a redispatch starts the lane from is
+# its root `lane.started`'s (`briefed`).
+PARKED = {"head": str, "report": str}
+# What `redispatch` reads of a root `lane.started`, each also None, as `start` writes it
+STARTED = {
+    **dict.fromkeys(("repo", "branch", "base", "head", "model", "effort"), str),
+    "pr": int,
+    "issue": int,
+}
+
+
+def digested(started: Mapping) -> str:
+    """The digest of what a redispatch starts a lane from, of all its `lane.started` holds (DESIGN §2): its
+    kind, agent and brief, and each field of STARTED, as canonical JSON. `start` records it on the launch
+    record, and the release of `handoff --park` carries it to the next machine in the lease
+    (`lease.Lease`)."""
+    fields = {key: started.get(key) for key in ("kind", "agent", "spec", *STARTED)}
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _unrecorded(root: Path, lane: str, launch: Mapping | None) -> bool:
+    """Whether a park (`_retire`) recorded on this host's launch record, `launch`, the tip it checked, and
+    the log holds no `lane.parked` of root's for the lane yet: a park cut off before its event, which
+    `_parked` records."""
+    return bool(launch and launch.get("parked")) and not any(
+        row["kind"] == "lane.parked" and row["actor"] == "root" for row in lanes.history(root, lane)
+    )
+
+
+def _parked(root: Path, lane: str, environ: Mapping[str, str]) -> None:
+    """Record the lane parked (`lane.parked`), once, when a park (`_retire`) recorded on this host's launch
+    record the tip it checked (`parked`): with that tip and the latest report it opened, which a redispatch
+    starts it again from, on any machine; vouched for first, by its start's digest, in the vouch record
+    (`lease.vouching`), which the release of `handoff --park` carries. The caller holds the lane's lock."""
+    launch = lanes.owned(root, lane)
+    if not _unrecorded(root, lane, launch):
+        return
+    if launch.get("started"):  # an older steward's record holds none, so nothing vouches for it
+        with lease.vouching(root) as found:
+            found.setdefault(lane, (launch["started"], None))
+    connection = cache.refresh(root)
+    try:  # the latest it opened itself, as another lane may open one in its name
+        opened = connection.execute(
+            "SELECT id FROM reports JOIN events USING (id) WHERE lane = ? AND actor = ? "
+            "ORDER BY updated_at DESC, id DESC",
+            (lane, lanes.actor(lane)),
+        ).fetchone()
+    finally:
+        connection.close()
+    data = {"head": launch["parked"], "report": opened["id"] if opened else None}
+    lanes.append(root, lane, "lane.parked", data, environ, by="root")
+
+
+class Redispatch(NamedTuple):
+    """What `redispatch` gives `start` of the parked lane it starts a lane in place of."""
+
+    lane: str  # the parked lane, whose vouch the start uses up (`lease.vouching`)
+    digest: str  # the digest of its start the vouch carries
+    spec: str  # its brief, as its root `lane.started` names it, which the new lane's records as its own
+    preamble: str  # the redispatch preamble, which the new lane's brief holds before `spec`
+    head: str  # the commit its branch, or a gate's PR, must be at on origin (`resolve_target`'s `at`)
+
+
+def briefed(root: Path, lane: str, digest: str | None, remedy: str) -> tuple[dict, str]:
+    """The lane's `lane.started` whose `digested` is `digest`, the one its start wrote, and the brief it
+    names, read from its blob, whose content the store checks against its hash: what a redispatch starts the
+    lane again from, never what a lane wrote, which may be a start of root's in form, backdated (DESIGN §2).
+    Refused, naming the lane, then `remedy`, when there is no such event or its brief cannot be read here."""
+    rows = lanes.history(root, lane)
+    started = next(
+        (
+            data
+            for row in rows
+            if row["kind"] == "lane.started" and digested(data := lanes.event_data(row)) == digest
+        ),
+        None,
+    )
+    try:
+        if started is None or not isinstance(started.get("spec"), str):
+            raise Refused("no `lane.started` in the log here is the start steward recorded of it")
+        return started, blobs.get(root, started["spec"]).decode(errors="surrogateescape")
+    except (Refused, blobs.BlobError) as error:
+        unread = Marked((f"lane {lane}'s brief cannot be read here: ",)).then(*dispatch.parts(error))
+        raise Refusal(*unread.then(remedy)) from None
+
+
+def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    """Start a fresh lane in place of a parked one, on this machine, from what root recorded of it in the log
+    (DESIGN §2): its kind, repo, PR, issue, agent, model, effort and brief, from its `lane.started`, the model
+    and effort unless `--model` and `--effort` name others; after the redispatch preamble, which names the
+    report its `lane.parked` records; on its branch, from its base, a PR's read from origin (`pr_branch`), at
+    exactly the head that event records, or the one `--head` names; a gate on the head its brief names, which
+    `--head` cannot change; in a fresh worktree (`start`). Only a lane the vouch record vouches for
+    (`lease.vouched`), from the start whose digest it carries, as a lane may write the log, and only once:
+    the start uses the vouch up before it starts the agent, recording the new lane on it; a start cut off
+    before that refuses, by the new lane's record (`redispatching`), until that lane is retired. Under its
+    lock, so one redispatch of it runs at a time here; the lease lets one machine at a time start lanes."""
+    if args.head is not None and not dispatch.SHA.fullmatch(args.head):
+        raise UsageError(f"--head must be a full commit SHA, not {args.head!r}")
+    old = lanes.resolve(root, args.lane, owner=False)
+    if not lanes.NAME.fullmatch(old):  # before its lock, a file of its name, and any line that names it
+        lists = "; name one that `steward now` lists"
+        named = Marked((f"steward redispatches only a lane id it writes, which this is not{lists}",))
+        raise Refusal(*named.marked("The id", Written(shlex.quote(old))))
+    with lanes.locked(root, old):
+        state, (digest, used) = _lane(root, old), lease.vouched(root).get(old, (None, None))
+        if used:  # its start, which holds this lock, launched an agent or never will (`launched`)
+            launched = (lanes.record(root, used) or {}).get("launched", True)
+            if launched and not any(  # a start cut off before its `lane.redispatched`: logged now
+                row["kind"] == "lane.redispatched"
+                and row["actor"] == "root"
+                and lanes.event_data(row).get("as") == used
+                for row in lanes.history(root, old)
+            ):
+                lanes.append(root, old, "lane.redispatched", {"as": used}, environ, by="root")
+            follow = (
+                f"it carries the work, so follow it with `steward lane show {used}`"
+                if launched
+                else f"its start launched no agent, so retire it with `steward lane retire {used}`, then "
+                "start a lane for its work with `steward lane start`"
+            )
+            raise Refused(f"lane {old} is redispatched already, as lane {used}; {follow}")
+        # A start of its redispatch cut off before it used the vouch, so before it launched an agent
+        if left := sorted(
+            (lane, launch["launched"])
+            for lane, launch in lanes.records(root).items()
+            if launch.get("redispatching") == old and not launch.get("retired")
+        ):
+            (new, launched), *_ = left
+            raise Refused(
+                f"lane {old}'s redispatch as lane {new} was cut off before it used the vouch, so before its "
+                f"agent could start (its launch record: launched {str(launched).lower()}); retire that lane "
+                f"with `steward lane retire {new}`, then redispatch lane {old} again"
+            )
+        if state.status != "parked":
+            follow = (
+                f"its park was cut off before it recorded it parked; `steward lane retire {old}` records "
+                "that, then redispatch it again"
+                if _unrecorded(root, old, lanes.record(root, old))
+                else f"follow it with `steward lane show {old}`, which shows the lane redispatched in its "
+                "place too, and, for a lane parked on another machine, its park once Syncthing has brought it"
+            )
+            raise Refused(
+                f"lane {old} is {state.status}, not parked, so nothing of it waits for a redispatch; {follow}"
+            )
+        if digest is None:  # `steward resume` records it from the release it takes the lease over from
+            raise Refused(
+                f"lane {old} is no lane this host's vouch record holds, which `steward resume` fills from "
+                "the release it takes the lease over from, so steward starts nothing from it; run `steward "
+                "resume` here until it finishes, which is safe again, then redispatch the lane again; if "
+                "that still refuses, no release vouched for it: start a lane for its work with `steward lane "
+                "start`"
+            )
+        started, spec = briefed(
+            root, old, digest, "; once Syncthing has brought it, redispatch the lane again"
+        )
+        parked, kind = state.parked, started.get("kind")
+        # As steward writes each: the agent, which a plain start runs, one of steward's own. The vouch
+        # carries the start, so one this steward cannot run waits for one that can, never a `lane start`
+        # while a release may carry the vouch on to a redispatch elsewhere
+        if not (
+            events.fits(started, STARTED)
+            and kind in config.LANE_KINDS
+            and started.get("agent") in config.AGENTS
+        ):
+            raise Refused(
+                f"lane {old}'s start in the log names what this steward does not start, so steward starts "
+                "nothing from it; redispatch it with a steward that starts that kind and agent"
+            )
+        gate, pr = kind == "gate", started.get("pr")
+        if gate and args.head is not None:
+            raise UsageError(
+                f"--head is not for a gate: lane {old}'s brief names the head it gates; to gate another "
+                "head, start a gate with a brief of its own (`steward lane start --kind gate`)"
+            )
+        # A park steward never writes is a lane's, in root's form: no head or report is taken from it
+        if not (
+            events.fits(parked, PARKED)
+            and dispatch.SHA.fullmatch(parked.get("head") or "")
+            and (parked.get("report") is None or events.ID.fullmatch(parked["report"]))
+        ):
+            if not gate and args.head is None:
+                raise Refused(
+                    f"lane {old}'s park in the log is not one steward writes, so steward takes no head "
+                    "from it; redispatch it with `--head <its branch's head>` once you have checked what "
+                    "that holds"
+                )
+            parked = {}
+        head, report = started.get("head") if gate else args.head or parked["head"], parked.get("report")
+        read = f"its report first (`steward report show {report}`)" if report else "what it found (no report)"
+        resumed = (
+            f"# Redispatch of lane {old}\n\nThis lane carries on with the work of lane {old}, which `steward "
+            "handoff --park` parked once it had pushed its work in progress, so the project could move to "
+            f"another machine. Your worktree is at {head}, where it stopped. Read {read} and its done report "
+            f"(`steward lane show {old}`); then go on from there with its brief, below, in a report of your "
+            "own."
+        )
+        options = {"kind": kind, "repo": started.get("repo"), "issue": started.get("issue"), "pr": pr}
+        options |= {"head": head if gate else None, "branch": None if gate or pr else started.get("branch")}
+        options |= {
+            "agent": started["agent"],
+            "model": args.model or started.get("model"),
+            "effort": args.effort or started.get("effort"),
+        }
+        options |= {
+            "base": started.get("base"),
+            "resume": None,
+            "agent_stopped": False,
+            "due": None,
+            "spec": None,
+        }
+        return start(
+            root, argparse.Namespace(**options), environ, Redispatch(old, digest, spec, resumed, head)
+        )
 
 
 def _stop(
@@ -1753,6 +2074,7 @@ ACTIONS = {
     "send": send,
     "reply": reply,
     "retire": retire,
+    "redispatch": redispatch,
     "done": done,
     "heartbeat": heartbeat,
     "escalate": escalate,

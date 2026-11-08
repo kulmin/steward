@@ -38,6 +38,7 @@ LANE_GROUPS = {
     "Exited": ("exited",),
     "Settled": ("done", "failed"),
     "Stopped": ("stopped",),
+    "Parked": ("parked",),
     "Retired": ("retired",),
 }
 LOG_FILTERS = ("host", "actor", "kind", "subject", "since")

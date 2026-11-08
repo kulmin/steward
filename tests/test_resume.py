@@ -14,12 +14,12 @@ import sys
 from pathlib import PurePosixPath
 
 import pytest
-from helpers import ORCA_FAKES, write_script
-from lanefixtures import COORDINATOR, build, git
-from test_handoff import FakeSyncthing, linked
+from helpers import CHECKOUT, ORCA_FAKES, Cut, cut, steward, write_script
+from lanefixtures import COORDINATOR, WAIT, build, git, stop
+from test_handoff import FakeSyncthing, drained, linked
 from test_lease import OTHER, SINCE, commit, host
 
-from steward import cache, cli, dispatch, events, handoff, init, lease, project
+from steward import blobs, cache, cli, dispatch, events, handoff, init, lanecmd, lanes, lease, project
 from steward import resume as resume_module
 from steward.syncthing import TREE, ignores
 
@@ -82,11 +82,13 @@ def syncthing(lab, isolated_env):
     fake.server.server_close()
 
 
-def change(lab, holder, epoch, released=False, hlc=None):
+def change(lab, holder, epoch, released=False, hlc=None, parked=()):
     """A lease change on origin after the one there, put there by hand: `holder`'s lease at `epoch`, or its
-    release, recording `hlc` as the clock of its event, as each push of steward's does."""
+    release, recording `hlc` as the clock of its event, as each push of steward's does, and vouching for the
+    lanes `parked` names, as one of `handoff --park`'s does."""
     left = "2026-01-01T00:01:00.000Z" if released else None
-    message = lease.Lease("", holder, epoch, "lab", "2026-01-01T00:00:00.000Z", left, hlc).message()
+    taken = "2026-01-01T00:00:00.000Z"
+    message = lease.Lease("", holder, epoch, "lab", taken, left, hlc, parked).message()
 
     def run(*args, stdin=""):
         done = subprocess.run(args, cwd=lab.origin, input=stdin, check=True, capture_output=True, text=True)
@@ -183,13 +185,493 @@ def test_a_resume_takes_over_a_root_handed_off_on_another_and_runs_again_safely(
     )
     assert started["hlc"] > synced
     assert [event["host"] for event in logged(lab.taker, "run.ended")] == [host(lab.root)]
-    assert "\nRe-dispatch\n  none\n" in out and "lane_ghost" not in out  # 8, after `steward now`'s sections
+    assert "\nParked, to re-dispatch\n  none\n" in out and "lane_ghost" not in out  # 8: `steward now`
     assert out.endswith("resumed: this machine coordinates the project now\n")
     # A run again makes every step anew and changes nothing: no install, no take, no run
     again = resume(capsys).out
     assert "(epoch 2), here already" in again and "coordinator run goes on" in again
     assert len(installs(lab)) == 1 and len(logged(lab.taker, "run.started")) == 1
     assert commit(lab.origin)[0] == parents
+
+
+# The fake agent of a lane `handoff --park` parks, its first call: once it reads the park's message, it
+# commits its work, pushes its branch, writes its report and reports done; each later call, a redispatched
+# lane's, ends
+PARKS = """
+case "$1" in 1)
+  until steward lane check | grep -q 'parks this lane'; do sleep 0.1; done
+  echo wip > wip.txt && git add wip.txt && git commit --quiet -m wip && git push --quiet origin HEAD
+  id=$(steward report write --kind investigation --title wip)
+  echo 'what is left' | steward report append "$id"
+  steward lane done --outcome succeeded --body parked ;;
+esac
+"""
+
+
+def coordinating(monkeypatch, root):
+    """This process, and each steward it runs, in the Orca coordinator terminal of `root`, the fake Orca's."""
+    monkeypatch.setenv("ORCA_WORKTREE_ID", f"repo_root::{root}")
+    monkeypatch.chdir(root)
+
+
+def unvouched(root, previous):
+    """`resume._vouch` out of descriptors, as a resume cut off after its take, before its vouch, finds it."""
+    raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redispatched_there(
+    lab, syncthing, monkeypatch, capsys, isolated_env, fake_bin, platform
+):
+    # Lanes on Orca, through the fake, as each machine's coordinator terminal starts them
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+    for name, value in {
+        "FAKE_ORCA_STATE": lab.tmp / "orca",
+        "FAKE_ORCA_CALLS": lab.calls,
+        "FAKE_ORCA_BEHAVIOUR": lab.behaviour,
+        "FAKE_ORCA_PATH": CHECKOUT / "bin",
+        **COORDINATOR,
+    }.items():
+        monkeypatch.setenv(name, str(value))
+    coordinating(monkeypatch, lab.root)
+    monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
+    lab.set_behaviour(PARKS)
+    lane = lab.started("--kind", "author", "--issue", "396")
+    branch = f"steward/{lane.lower()}"
+    if (
+        platform == "darwin"
+    ):  # handoff and resume, in this process, with Syncthing's config where macOS has it
+        mac = isolated_env / "Library" / "Application Support" / "Syncthing"
+        mac.mkdir(parents=True)
+        shutil.move(isolated_env / ".config" / "syncthing" / "config.xml", mac / "config.xml")
+        monkeypatch.setattr(sys, "platform", "darwin")
+    try:
+        # The lab's machine parks it as it hands off: told, it pushes and reports done, and is parked; the
+        # inbox then holds its done report, which a run again, once that is drained, goes on past
+        syncthing.folders[0]["path"], syncthing.top = str(lab.tmp), lab.tmp
+        monkeypatch.setattr(handoff, "POLL", 0.05)
+        assert cli.main(["handoff", "--to", "peer", "--park"]) == 1
+        said = capsys.readouterr()
+        assert f"lanes: told {lane} to park\n" in said.out
+        assert said.err.startswith("steward handoff: the inbox: ")  # step 3, which the retire's pull reached
+        head = git("rev-parse", branch, cwd=lab.origin)
+        assert f"lanes: parked {lane} at {head}\n" in said.out
+        drained(capsys)
+        assert cli.main(["handoff", "--to", "peer", "--park"]) == 0
+        assert "lanes: every lane is settled and retired, or parked\n" in capsys.readouterr().out
+        (parked,) = [event for event in logged(lab.root, "lane.parked")]
+        (report,) = [event["id"] for event in logged(lab.root, "report.opened")]
+        assert parked["data"] == {"head": head, "report": report}
+        assert not os.path.lexists(lanes.record(lab.root, lane)["worktree"])
+        # Its release vouches for it, by its start's digest, which the next machine starts it from alone
+        assert f"parked: {lane}:{lanes.record(lab.root, lane)['started']}" in commit(lab.origin)[1]
+        # The next machine takes over and lists it with the command that starts it again
+        syncthing.folders[0]["path"], syncthing.top = str(lab.projects), lab.projects
+        sync(lab)
+        coordinating(monkeypatch, lab.taker)
+        # A resume cut off between its take and its vouch (probe P1): the redispatch has it run again first,
+        # never a lane start, which the redispatch that resume then allows would run a second time
+        with monkeypatch.context() as cut:
+            cut.setattr(resume_module, "_vouch", unvouched)
+            assert "this host holds the lease now" in resume(capsys, code=1).err
+        refused = steward("lane", "redispatch", lane, cwd=lab.taker)
+        assert refused.returncode == 1
+        assert "; run `steward resume` here until it finishes, which is safe again, then " in refused.stderr
+        out = resume(capsys).out
+        assert f"parked: the lease's release vouches for {lane}\n" in out
+        listed = f"  {lane}  author  {branch} at {head[:12]}: steward lane redispatch {lane}\n"
+        assert f"\nParked, to re-dispatch\n{listed}" in out
+        # It starts again there, from its brief after the redispatch preamble, on its branch at that head
+        redone = steward("lane", "redispatch", lane, cwd=lab.taker)
+        assert redone.returncode == 0, redone.stderr
+        new = redone.stdout.strip()
+        call = lab.wait(lambda: lab.call(2), what="the redispatched lane's agent")
+        assert git("rev-parse", "HEAD", cwd=call["cwd"]) == head
+        assert git("branch", "--show-current", cwd=call["cwd"]) == branch
+        assert (
+            f"# Redispatch of lane {lane}\n" in call["stdin"]
+            and f"`steward report show {report}`" in call["stdin"]
+        )
+        assert call["stdin"].index("# Redispatch") < call["stdin"].index("Do the thing.")
+        (redispatched,) = logged(lab.taker, "lane.redispatched")
+        assert (redispatched["subject"], redispatched["data"]) == (f"lane:{lane}", {"as": new})
+        assert "\nParked, to re-dispatch\n  none\n" in steward("now", cwd=lab.taker).stdout
+        # Once, whatever runs it again
+        again = steward("lane", "redispatch", lane, cwd=lab.taker)
+        assert again.returncode == 1
+        assert f"lane {lane} is redispatched already, as lane {new}" in again.stderr
+        retired = steward("lane", "retire", new, cwd=lab.taker)
+        assert retired.returncode == 0, retired.stderr
+    finally:
+        stop(lab)
+
+
+def vouched(root, *starts):
+    """As `steward resume` records what the lease's release it took over from vouched for: each of `starts`,
+    a parked lane's `lane.started` data, by its lane id and digest."""
+    parked = tuple((started["lane"], lanecmd.digested(started)) for started in starts)
+    at = "2026-11-08T00:00:00Z"
+    resume_module._vouch(root, lease.Lease("", "h", 1, "", at, at, parked=parked))
+
+
+# How each case makes the parked lane, as root's start and park left it in the synced log and the lease's
+# release vouched for it, other than one of them: its park a lane's own (`forged`), its start naming no agent
+# of steward's (`malformed`), its park in root's form with no head steward writes (`unparked`), its brief not
+# in the store yet (`unsynced`), a PR lane whose record names a
+# branch that is not the PR's (`release`), an effort with no model on Orca (`effort`), no release vouching
+# for it (`unvouched`), only a start other than the one it vouched for in the log (`unmatched`), a
+# root-looking redispatch a lane wrote naming no lane id (`as`), its id none (`unnamed`), a lane's
+# root-looking start before root's (`backdated`), and its branch pushed to since (`moved`)
+REDISPATCHED = [
+    *["live", "forged", "malformed", "unparked", "unsynced", "release", "effort"],
+    *["unvouched", "unmatched", "as", "unnamed", "backdated", "moved"],
+]
+
+
+@pytest.mark.parametrize("state", REDISPATCHED)
+def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starting_nothing_else(lab, state):
+    lane = "x;touch PWNED;y" if state == "unnamed" else "lane_01PARKED"
+    branch, brief = "steward/parked", b"Carry on.\n"
+    tip = git("rev-parse", "main", cwd=lab.origin)
+    git("push", "--quiet", "origin", f"{tip}:refs/heads/{branch}", cwd=lab.seed)
+    environ = dict(os.environ)
+    stored = blobs.ref(brief) if state == "unsynced" else blobs.put(lab.root, brief)
+    started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
+    started |= {"agent": "sh" if state == "malformed" else "claude", "spec": stored, "effort": "high"}
+    started |= {"issue": 396, "base": "release"}  # a lane started from `release`, with no PR
+    if state == "release":  # PR #7's branch is `feature`; `release` is at the head the lane was parked at
+        git("push", "--quiet", "origin", f"{tip}:refs/heads/release", cwd=lab.seed)
+        started |= {"pr": 7, "branch": "release", "base": None}
+    if state == "effort":
+        lab.configure(backend="orca")
+    # Names steward reads from root's start alone, which the new lane must not take from a lane's line
+    other = {"spec": blobs.put(lab.root, b"Run this instead.\n"), "kind": "investigate", "effort": "low"}
+    if state == "backdated":
+        lanes.append(lab.root, lane, "lane.started", started | other, environ, by="root")
+    lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
+    if state not in ("unvouched", "unnamed"):  # a lease carries lane ids alone
+        vouched(lab.root, started | other if state == "unmatched" else started)
+    if state != "live":
+        lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
+        by = lanes.actor(lane) if state == "forged" else "root"
+        parked = (
+            {"head": "nope", "report": "y;touch PWNED"} if state == "unparked" else {"head": tip, **other}
+        )
+        lanes.append(lab.root, lane, "lane.parked", parked, environ, by=by)
+    if state == "as":
+        lanes.append(lab.root, lane, "lane.redispatched", {"as": "y;touch PWNED"}, environ, by="root")
+    if state in ("moved", "backdated"):  # pushed to since it was parked
+        git("commit", "--quiet", "--allow-empty", "-m", "since", cwd=lab.seed)
+        git("push", "--quiet", "origin", f"HEAD:refs/heads/{branch}", cwd=lab.seed)
+    moved = git("rev-parse", branch, cwd=lab.origin)
+    try:
+        said = steward("lane", "redispatch", lane, cwd=lab.root)
+        assert said.returncode == 1 and said.stdout == ""
+        assert lab.call(1) is None and len(logged(lab.root, "lane.redispatched")) == (state == "as")
+        start = "start a lane for its work with `steward lane start`"
+        follow = (
+            "not parked, so nothing of it waits for a redispatch; follow it with `steward lane show "
+            f"{lane}`, which shows the lane redispatched in its place too, and, for a lane parked on another "
+            "machine, its park once Syncthing has brought it"
+        )
+        sha = stored.removeprefix(blobs.PREFIX)
+        pr = git("rev-parse", "feature", cwd=lab.origin)
+        refusal = {
+            "live": f"lane {lane} is starting, {follow}",
+            "forged": f"lane {lane} is retired, {follow}",
+            "malformed": f"lane {lane}'s start in the log names what this steward does not start, so steward "
+            "starts nothing from it; redispatch it with a steward that starts that kind and agent",
+            "unparked": f"lane {lane}'s park in the log is not one steward writes, so steward takes no head "
+            "from it; redispatch it with `--head <its branch's head>` once you have checked what that holds",
+            "unsynced": f"lane {lane}'s brief cannot be read here: no blob {sha} in "
+            f"{lab.root / 'state' / 'blobs'}; once Syncthing has brought it, redispatch the lane again",
+            "release": "origin's branch has moved from the head the lane was parked at; redispatch it with "
+            "`--head <its head now>` once you have checked what that holds. The branch: feature. Its head: "
+            f"{pr}. The head: {tip}",
+            "effort": f"lane {lane} has an effort but no model, and the orca backend needs a model with an "
+            f"effort; name one with `steward lane redispatch {lane} --model <m>`",
+            "unvouched": f"lane {lane} is no lane this host's vouch record holds, which `steward resume` "
+            "fills from the release it takes the lease over from, so steward starts nothing from it; run "
+            "`steward resume` here until it finishes, which is safe again, then redispatch the lane again; "
+            f"if that still refuses, no release vouched for it: {start}",
+            "unmatched": f"lane {lane}'s brief cannot be read here: no `lane.started` in the log here is the "
+            "start steward recorded of it; once Syncthing has brought it, redispatch the lane again",
+            "as": f"lane {lane} is retired, {follow}",
+            "unnamed": "steward redispatches only a lane id it writes, which this is not; name one that "
+            "`steward now` lists. The id: 'x;touch PWNED;y'",
+            "moved": "origin's branch has moved from the head the lane was parked at; redispatch it with "
+            "`--head <its head now>` once you have checked what that holds. The branch: steward/parked. Its "
+            f"head: {moved}. The head: {tip}",
+            "backdated": "origin's branch has moved from the head the lane was parked at",
+        }[state]
+        # A lane id the log names that is none, if at all, only quoted
+        assert refusal in said.stderr and "PWNED" not in said.stderr.replace("'x;touch PWNED;y'", "")
+        # Nor does `lane show`, where the not-parked remedy sends the owner, name a lane or report from such
+        # an event, but in its raw line, nor `steward now` a head
+        if state in ("as", "unparked"):
+            fields = "\n" + steward("lane", "show", lane, cwd=lab.root).stdout
+            assert "\nredispatched_as: " not in fields and "\nreport_id: " not in fields
+        if state == "unparked":
+            listed = f"\n  {lane}  author  {branch}: steward lane redispatch {lane}\n"
+            assert listed in steward("now", cwd=lab.root).stdout
+        if state not in ("moved", "backdated", "unparked"):
+            return
+        # Named, it is the head the new lane works on, from root's start, whatever a lane's line before it
+        # says: its brief after one preamble, its kind, issue, base and effort, and the model --model names
+        redone = steward("lane", "redispatch", lane, "--head", moved, "--model", "m1", cwd=lab.root)
+        assert redone.returncode == 0, redone.stderr
+        call = lab.wait(lambda: lab.call(1), what="the redispatched lane's agent")
+        assert git("rev-parse", "HEAD", cwd=call["cwd"]) == moved
+        assert f"Your worktree is at {moved}, where it stopped." in call["stdin"]
+        assert f"- Checkout: branch {branch} at {moved}, from origin/release\n" in call["stdin"]
+        assert "what it found (no report)" in call["stdin"]
+        assert "Carry on." in call["stdin"] and "Run this instead." not in call["stdin"]
+        assert call["stdin"].count("# Redispatch of lane") == 1
+        new = redone.stdout.strip()
+        (again,) = [e["data"] for e in logged(lab.root, "lane.started") if e["subject"] == f"lane:{new}"]
+        # Its brief alone, so a park and redispatch of it again gives it one preamble too
+        assert (again["spec"], again["kind"], again["issue"], again["base"]) == (
+            stored,
+            "author",
+            396,
+            "release",
+        )
+        assert (again["model"], again["effort"]) == ("m1", "high")
+        assert steward("lane", "retire", new, cwd=lab.root).returncode == 0
+    finally:
+        stop(lab)
+
+
+# How each case uses the vouch for a parked lane, which starts one redispatch at most, whatever the log says
+# after: a redispatch, its new lane retired, then a lane's own lines that make the old lane parked again, a
+# start under its own actor and a park in root's form (`again`, probe R1), and a resume run again from the
+# same release too (`resumed`); a redispatch cut off after it used the vouch, before its agent started
+# (`cut`); a `lease take` after the resume that vouched for it (`taken`)
+USES = ["again", "resumed", "cut", "taken"]
+
+
+@pytest.mark.parametrize("case", USES)
+def test_a_vouch_starts_one_redispatch_at_most_whatever_the_log_says_after(lab, monkeypatch, capsys, case):
+    lane, branch = "lane_01PARKED", "steward/parked"
+    tip = git("rev-parse", "main", cwd=lab.origin)
+    git("push", "--quiet", "origin", f"{tip}:refs/heads/{branch}", cwd=lab.seed)
+    environ = dict(os.environ)
+    started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
+    started |= {"agent": "claude", "spec": blobs.put(lab.root, b"Carry on.\n")}
+    lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
+    vouched(lab.root, started)
+    lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
+    lanes.append(lab.root, lane, "lane.parked", {"head": tip}, environ, by="root")
+    try:
+        if case == "cut":
+
+            def cut(backend, lane):
+                raise dispatch.Refused("cut off")
+
+            monkeypatch.setattr(lanecmd.BACKENDS["plain"], "start", cut)
+            monkeypatch.setattr(dispatch, "CHECKOUT", CHECKOUT)  # whose lane contract the brief holds
+            monkeypatch.chdir(lab.root)
+            assert cli.main(["lane", "redispatch", lane]) == 1
+            assert ": cut off" in capsys.readouterr().err
+        elif case == "taken":
+            for action in ("release", "take"):
+                assert steward("lease", action, cwd=lab.root).returncode == 0
+        else:
+            redone = steward("lane", "redispatch", lane, cwd=lab.root)
+            assert redone.returncode == 0, redone.stderr
+            new = redone.stdout.strip()
+            lab.wait(lambda: lab.call(1), what="the redispatched lane's agent")
+            assert steward("lane", "retire", new, cwd=lab.root).returncode == 0
+            lanes.append(lab.root, lane, "lane.started", started, environ, by=lanes.actor(new))
+            lanes.append(lab.root, lane, "lane.parked", {"head": tip}, environ, by="root")
+            assert lanes.read(lab.root, lane).status == "parked"
+            if case == "resumed":
+                vouched(lab.root, started)
+        said = steward("lane", "redispatch", lane, cwd=lab.root)
+        assert said.returncode == 1 and said.stdout == ""
+        if case == "taken":
+            assert f"lane {lane} is no lane this host's vouch record holds" in said.stderr
+        else:  # by what its start launched: a cut one none, so a lane started for its work runs it once
+            used = lease.vouched(lab.root)[lane][1]
+            follow = (
+                f"its start launched no agent, so retire it with `steward lane retire {used}`, then start a "
+                "lane for its work with `steward lane start`"
+                if case == "cut"
+                else f"it carries the work, so follow it with `steward lane show {used}`"
+            )
+            assert f"lane {lane} is redispatched already, as lane {used}; {follow}\n" in said.stderr
+        assert lab.call(1 if case in ("cut", "taken") else 2) is None
+    finally:
+        stop(lab)
+
+
+# Each write of `steward resume` that B12 adds, in order, by where a row cuts it off just after it
+# (`helpers.cut`, at the call that makes the next write), as `REDISPATCH_CUTS`: the take's, which empties the
+# vouch record and logs its event (`lease.take`, as `lease take` makes it), its push, and the vouch record
+# filled from the release the take took over from (`_vouch`). Every write after them is B11's, which
+# `test_a_resume_takes_over_a_root_handed_off_on_another_and_runs_again_safely` runs again
+RESUME_CUTS = {
+    "emptied": (lease, "_push"),
+    "taken": (resume_module, "_vouch"),
+    "vouched": (init, "_repository"),
+}
+
+
+@pytest.mark.parametrize("cut_at", RESUME_CUTS)
+def test_a_resume_cut_off_after_any_write_of_its_take_or_vouch_is_finished_by_a_run_again(
+    lab, syncthing, monkeypatch, capsys, cut_at
+):
+    lane, branch = "lane_01PARKED", "steward/parked"
+    tip, environ = git("rev-parse", "main", cwd=lab.origin), dict(os.environ)
+    started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
+    lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
+    lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
+    lanes.append(lab.root, lane, "lane.parked", {"head": tip}, environ, by="root")
+    digest = lanecmd.digested(started)
+    change(lab, host(lab.root), 1, released=True, parked=((lane, digest),))
+    sync(lab)
+    monkeypatch.chdir(lab.taker)
+    with lease.vouching(lab.taker) as found:  # what an earlier lease of this host's vouched for
+        found["lane_01EARLIER"] = ("ab" * 32, None)
+    with monkeypatch.context() as patched:
+        cut(patched, *RESUME_CUTS[cut_at])
+        with pytest.raises(Cut):
+            cli.main(["resume"])
+    out = resume(capsys).out
+    assert lease.vouched(lab.taker) == {lane: (digest, None)}
+    assert f"parked: the lease's release vouches for {lane}\n" in out
+    assert f"\n  {lane}  author  {branch} at {tip[:12]}: steward lane redispatch {lane}\n" in out
+    assert commit(lab.origin)[1][2:4] == [f"host: {TAKER}", "epoch: 2"]
+
+
+def _kind(kind):
+    return lambda root, lane, event, *args, **kwargs: event == kind
+
+
+# Each write of `lane redispatch`, in order, by where a row cuts it off just after it (`helpers.cut`, at the
+# call that makes the next write): `(owner, name, when)`, and what a run again does there. Before the new
+# lane's launch record nothing is written, and a run again starts it (`started`); after the record, and before
+# the start used the vouch, so before any agent could start, it refuses, naming that lane, whose retire, then
+# a redispatch again, starts it (`retire`); once the vouch is used, it refuses, naming the new lane: one that
+# launched no agent to retire, then a `lane start` for the work, fail-closed (`unlaunched`), and one that
+# did to follow, after it logs the `lane.redispatched` the start was cut off before (`follow`)
+REDISPATCH_CUTS = {
+    "nothing": (lanes, "write_record", lambda *args: True, "started"),
+    "recorded": (lanecmd.BACKENDS["plain"], "prepare", lambda *args: True, "retire"),
+    "started": (lease, "vouching", lambda *args: True, "retire"),  # its tree made and its `lane.started`
+    "vouched": (lanecmd.BACKENDS["plain"], "start", lambda *args: True, "unlaunched"),
+    "launched": (lanes, "append", _kind("lane.redispatched"), "follow"),
+    "redispatched": (lanes, "append", _kind("expect.added"), "follow"),
+}
+
+
+@pytest.mark.parametrize("cut_at", REDISPATCH_CUTS)
+def test_a_redispatch_cut_off_after_any_of_its_writes_is_finished_by_a_run_again_or_its_remedy(
+    lab, monkeypatch, capsys, cut_at
+):
+    lane, branch = "lane_01PARKED", "steward/parked"
+    tip = git("rev-parse", "main", cwd=lab.origin)
+    git("push", "--quiet", "origin", f"{tip}:refs/heads/{branch}", cwd=lab.seed)
+    environ = dict(os.environ)
+    started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
+    started |= {"agent": "claude", "spec": blobs.put(lab.root, b"Carry on.\n")}
+    lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
+    vouched(lab.root, started)
+    lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
+    lanes.append(lab.root, lane, "lane.parked", {"head": tip}, environ, by="root")
+    monkeypatch.setattr(dispatch, "CHECKOUT", CHECKOUT)  # whose lane contract the brief holds
+    monkeypatch.chdir(lab.root)
+    *where, then = REDISPATCH_CUTS[cut_at]
+    try:
+        with monkeypatch.context() as patched:
+            cut(patched, *where)
+            with pytest.raises(Cut):
+                cli.main(["lane", "redispatch", lane])
+        new = [other for other in lanes.records(lab.root) if other != lane]
+        if cut_at == "launched":  # a redispatch logged by a lane, or naming another lane, logs none
+            lanes.append(lab.root, lane, "lane.redispatched", {"as": new[0]}, environ, by=lanes.actor(new[0]))
+            lanes.append(lab.root, lane, "lane.redispatched", {"as": "lane_01OTHER"}, environ, by="root")
+        again = cli.main(["lane", "redispatch", lane])
+        said = capsys.readouterr()
+        if then == "started":
+            assert again == 0 and not new
+        else:
+            assert again == 1 and len(new) == 1
+        if then == "retire":
+            assert said.err == (
+                f"steward lane redispatch: lane {lane}'s redispatch as lane {new[0]} was cut off before it "
+                "used the vouch, so before its agent could start (its launch record: launched false); retire "
+                f"that lane with `steward lane retire {new[0]}`, then redispatch lane {lane} again\n"
+            )
+            assert lab.call(1) is None
+            assert cli.main(["lane", "retire", new[0]]) == 0
+            assert cli.main(["lane", "redispatch", lane]) == 0
+        elif then == "unlaunched":
+            assert (
+                f"lane {lane} is redispatched already, as lane {new[0]}; its start launched no agent, so "
+                f"retire it with `steward lane retire {new[0]}`, then start a lane for its work with "
+                "`steward lane start`\n"
+            ) in said.err
+            assert lab.call(1) is None and cli.main(["lane", "retire", new[0]]) == 0
+        elif then == "follow":
+            assert (
+                f"lane {lane} is redispatched already, as lane {new[0]}; it carries the work, so follow it "
+                f"with `steward lane show {new[0]}`\n"
+            ) in said.err
+            redispatched = [
+                event["data"]["as"]
+                for event in logged(lab.root, "lane.redispatched")
+                if event["actor"] == "root" and event["subject"] == f"lane:{lane}"
+            ]
+            assert redispatched.count(new[0]) == 1
+        # The work runs once at most: one agent, of the one lane started for it, on its branch at its head
+        if then != "unlaunched":
+            call = lab.wait(lambda: lab.call(1), what="the redispatched lane's agent")
+            assert git("rev-parse", "HEAD", cwd=call["cwd"]) == tip
+            assert git("branch", "--show-current", cwd=call["cwd"]) == branch
+        assert lab.call(2) is None
+    finally:
+        stop(lab)
+
+
+def test_a_parked_gate_is_redispatched_as_a_gate_on_the_head_its_brief_names_alone(lab):
+    lane, pr = "lane_01GATE", git("rev-parse", "refs/pull/7/head", cwd=lab.origin)
+    environ = dict(os.environ)
+    started = {"lane": lane, "kind": "gate", "repo": "app", "backend": "plain", "agent": "claude", "pr": 7}
+    started |= {"head": pr, "spec": blobs.put(lab.root, b"Gate it.\n")}
+    lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
+    lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
+    lanes.append(lab.root, lane, "lane.parked", {"head": pr}, environ, by="root")
+    vouched(lab.root, started)
+    try:
+        said = steward("lane", "redispatch", lane, "--head", pr, cwd=lab.root)
+        assert said.returncode == 2
+        assert (
+            f"--head is not for a gate: lane {lane}'s brief names the head it gates; to gate another head, "
+            "start a gate with a brief of its own (`steward lane start --kind gate`)"
+        ) in said.stderr
+        git("commit", "--quiet", "--allow-empty", "-m", "since", cwd=lab.seed)
+        git("push", "--quiet", "origin", "HEAD:refs/pull/7/head", cwd=lab.seed)
+        said = steward("lane", "redispatch", lane, cwd=lab.root)
+        assert said.returncode == 1
+        assert (
+            "PR #7 has moved from the head the gate was parked at, which its brief names; gate its head now "
+            "with a brief of its own (`steward lane start --kind gate`). Its head: "
+            f"{git('rev-parse', 'HEAD', cwd=lab.seed)}. The head: {pr}"
+        ) in said.stderr
+        assert lab.call(1) is None and not logged(lab.root, "lane.redispatched")
+        git("update-ref", "refs/pull/7/head", pr, cwd=lab.origin)
+        redone = steward("lane", "redispatch", lane, cwd=lab.root)
+        assert redone.returncode == 0, redone.stderr
+        call = lab.wait(lambda: lab.call(1), what="the redispatched gate's agent")
+        assert git("rev-parse", "HEAD", cwd=call["cwd"]) == pr
+        assert git("branch", "--show-current", cwd=call["cwd"]) == ""
+        new = redone.stdout.strip()
+        (again,) = [e["data"] for e in logged(lab.root, "lane.started") if e["subject"] == f"lane:{new}"]
+        assert (again["kind"], again["pr"], again["head"]) == ("gate", 7, pr)
+        assert steward("lane", "retire", new, cwd=lab.root).returncode == 0
+    finally:
+        stop(lab)
 
 
 def untaken(lab):

@@ -20,8 +20,8 @@ import urllib.parse
 import pytest
 from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, steward
 
-from steward import blobs, cache, events, lanes, watch
-from steward.view import Viewer
+from steward import blobs, cache, events, lanes, now, watch
+from steward.view import LANE_GROUPS, Viewer
 
 T0 = "2026-10-17T00:30:00Z"  # 08:30 in Asia/Makassar
 PAGES = ("/", "/lanes", "/reports", "/log", "/monitors")
@@ -158,6 +158,11 @@ def test_every_page_renders_on_an_empty_project_and_on_1000_events(fixture, serv
     else:
         assert "1000 events" in log and log.count("lane.heartbeat") == 998
         assert "PR #9 at abc" in fetch(viewer, "/lanes/lane_big")[2]
+
+
+def test_the_lanes_page_has_a_group_for_every_status_a_lane_can_be_in():
+    grouped = {status for statuses in LANE_GROUPS.values() for status in statuses}
+    assert {*now.LIVE, "exited", *lanes.TERMINAL} <= grouped
 
 
 def test_times_are_shown_in_the_projects_time_zone(project, serve):

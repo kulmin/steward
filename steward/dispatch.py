@@ -26,11 +26,14 @@ import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from steward import events, process
 from steward.config import Config, Repo
 from steward.project import GITHUB_REMOTE, ProjectError, registered
+
+if TYPE_CHECKING:  # which imports this module
+    from steward.lanes import Lane
 
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # A fetch that writes no ref but those its refspecs name: no tag, no FETCH_HEAD, no submodule's
@@ -274,6 +277,12 @@ class DispatchBackend(abc.ABC):
         agent, and clears it only on a refusal that confirms nothing started; while it is set, the worktree
         may hold the agent's work. A `lane retire` meanwhile waits for the dispatch or supervisor it must
         stop, never finding none and removing a tree an agent uses."""
+
+    @abc.abstractmethod
+    def deliverable(self, lane: str, kind: str) -> Lane:
+        """The lane's state, refused as `send` and `reply` refuse before they send anything when nothing
+        could reach it with a `kind` (`lane.message`, `lane.reply`), by what its record and the log show; so
+        `handoff --park` asks it of every lane before it tells any. The caller may hold the lane's lock."""
 
     @abc.abstractmethod
     def send(self, lane: str, text: str) -> str:
@@ -867,7 +876,7 @@ class Target:
     sha: str
     branch: str | None
     base: str | None  # the remote branch a new branch starts from
-    mode: str  # "detached" (gate), "pr-branch" (a fix round) or "new-branch"
+    mode: str  # "detached" (gate), "pr-branch" (a fix round, or a parked lane's branch) or "new-branch"
     url: str  # origin's (`origin_url`), whence the checkout fetches what a partial clone lacks
     local: str | None = None  # the existing branch's tip as checked, which the fast-forward must still find
 
@@ -1094,26 +1103,47 @@ def resolve_target(
     base: str | None,
     branch: str,
     adopt: tuple[str, str] | None = None,
+    at: str | None = None,
 ) -> Target:
     """Fetch what the lane needs from origin, at `url` (`origin_url`), and decide its checkout, refusing what
     would be wrong: a gate's PR head that is not `head`, and a PR branch or `branch` that another worktree
     holds or that holds commits the remote branch lacks. Any other lane with `pr` works on `branch`, the PR's
     (`pr_branch`). `adopt`: the branch and tip a stopped lane left (`lane start --resume`), which a fix round
-    takes over as they are, once the PR's branch is that branch and the tip holds all of `origin`'s. Nothing
-    in the source checkout's branches changes here."""
+    takes over as they are, once the PR's branch is that branch and the tip holds all of `origin`'s. `at`: the
+    commit a parked lane's `branch`, or a parked gate's PR, is at on origin (`lane redispatch`), with or
+    without `pr`, refused unless the fetched tip, the one checked out, is exactly it; one without `pr` keeps
+    the `base` it started from. Nothing in the source checkout's branches changes here."""
     if kind == "gate":
         ref = f"refs/remotes/origin/pr/{pr}"
         _fetch(source, url, (f"refs/pull/{pr}/head",), (ref,))
         sha = source_git(source, "rev-parse", f"{ref}^{{commit}}")
+        if at is not None and sha != at:
+            moved = Marked(
+                (
+                    f"PR #{pr} has moved from the head the gate was parked at, which its brief names; gate "
+                    "its head now with a brief of its own (`steward lane start --kind gate`)",
+                )
+            )
+            raise Refusal(*moved.marked("Its head", Written(sha)).marked("The head", Written(at)))
         if sha != head:
             raise Refusal(f"PR #{pr}'s head is ", Written(sha), ", not --head ", Written(head))
         return Target(sha, None, None, "detached", url)
-    if pr is not None:
+    if pr is not None or at is not None:
         name = Written(branch)
         _fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
         remote = source_git(source, "rev-parse", ("refs/remotes/origin/", name))
+        if at is not None and remote != at:
+            moved = Marked(
+                (
+                    "origin's branch has moved from the head the lane was parked at; redispatch it with "
+                    "`--head <its head now>` once you have checked what that holds",
+                )
+            )
+            moved = moved.marked("The branch", name).marked("Its head", Written(remote))
+            raise Refusal(*moved.marked("The head", Written(at)))
         if adopt is None:
-            return Target(remote, branch, None, "pr-branch", url, _local(source, branch, branch))
+            kept = base if pr is None else None  # a parked lane's, which a PR has in its own
+            return Target(remote, branch, kept, "pr-branch", url, _local(source, branch, branch))
         stopped, tip = adopt
         if stopped != branch:
             refusal = Marked((f"PR #{pr}'s branch is not the branch of the lane it resumes",))
@@ -2028,7 +2058,8 @@ def preamble(
     if target.mode == "detached":
         checkout = f"{target.sha} (detached: the exact head under review)"
     elif target.mode == "pr-branch":
-        checkout = f"branch {target.branch} at {target.sha}; `git push` updates the PR"
+        checkout = f"branch {target.branch} at {target.sha}" + ("; `git push` updates the PR" if pr else "")
+        checkout += f", from origin/{target.base}" if target.base else ""
     else:
         checkout = f"new branch {target.branch} at origin/{target.base} ({target.sha})"
     lines = [

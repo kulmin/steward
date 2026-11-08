@@ -173,3 +173,20 @@ def bounded_call(call, *args):
     )
     assert child.returncode == 0 and child.stderr == "", child.stderr
     return child.stdout
+
+
+class Cut(BaseException):
+    """A command cut off, by a crash or a kill, just before one of its writes: no handler of the command's
+    catches it, so nothing after the cut runs, as nothing does after a kill."""
+
+
+def cut(monkeypatch, owner, name, when=lambda *args, **kwargs: True):
+    """Cut the command off at `owner`'s `name`, a write, at the first call of it that `when` holds for."""
+    real = getattr(owner, name)
+
+    def cutting(*args, **kwargs):
+        if when(*args, **kwargs):
+            raise Cut(name)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, cutting)

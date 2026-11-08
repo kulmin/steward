@@ -12,7 +12,7 @@ import subprocess
 import threading
 
 import pytest
-from helpers import CHECKOUT, on_host, steward, write_script
+from helpers import CHECKOUT, limited, on_host, steward, write_script
 from lanefixtures import build, git, hold
 
 from steward import cache, checks, config, dispatch, doctor, events, expect, inbox, lease, pr, watch
@@ -102,6 +102,17 @@ def test_a_take_shows_and_releases_the_lease_as_commits_on_origin_each_after_the
         f"Lease\n  held by {here} since {SINCE} \\(epoch 3\\)\n", shown.split("Live lanes")[0]
     )
     assert shown.split("Pins\n")[1].split()[1] == "after"
+
+
+def test_at_the_open_file_limit_a_take_refuses_with_its_vouch_lock_s_own_words(lab):
+    # What the vouch lock needs is loaded before the take's first step, so at a limit that leaves no
+    # descriptor for the lock, the take refuses as the lock does, never on an import (#425)
+    done = limited("call", "steward.lease.vouching", "lease", "take", cwd=lab.root)
+    said = (
+        "steward lease take: steward cannot take the lock of the record of the lanes it vouches for, so it"
+        f" leaves it as it is. The system said: [Errno 24] Too many open files: '{lab.root}/local'\n"
+    )
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", said)
 
 
 def test_of_two_machines_taking_the_lease_at_once_exactly_one_wins_and_the_other_refuses(lab):

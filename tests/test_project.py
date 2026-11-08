@@ -9,7 +9,7 @@ import pytest
 from helpers import bounded_call, fed_after, steward
 
 from steward import dispatch
-from steward.project import ProjectError, Resolution, registered, registry_path, resolve, stored
+from steward.project import ProjectError, Resolution, register, registered, registry_path, resolve, stored
 
 SOURCES = ["--project", "STEWARD_PROJECT", "cwd", "git remote"]
 
@@ -156,6 +156,23 @@ def test_a_root_an_earlier_steward_registered_in_another_case_stays_one_root(tmp
     assert again.returncode == 0 and again.stdout.startswith(f"ok: {root} is registered\n"), again.stdout
     assert registered(os.environ) == legacy
     assert resolve(None, os.environ, clone(tmp_path / "worktree", "git@github.com:o/app.git")).root == root
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root stats past every mode")
+def test_a_registered_root_steward_cannot_stat_is_not_the_root_an_init_registers(tmp_path):
+    # The registry holds other projects' roots: one below a directory at mode 000, or on a dead mount, is not
+    # this root (`events.names`), so it never stops this project's init, where `events.same` raised (#421).
+    other, root = tmp_path / "hidden" / "other", tmp_path / "project"
+    other.mkdir(parents=True)
+    root.mkdir()
+    registry_path(os.environ).parent.mkdir(parents=True, exist_ok=True)
+    registry_path(os.environ).write_text(f'[[projects]]\nroot = "{other}"\n')
+    other.parent.chmod(0)
+    try:
+        assert register(root, os.environ)
+    finally:
+        other.parent.chmod(0o755)
+    assert registered(os.environ) == [other, root]
 
 
 @pytest.mark.folding

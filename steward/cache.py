@@ -346,9 +346,7 @@ def _read_monitors(connection: sqlite3.Connection, root: Path) -> None:
         if error.errno not in events.UNREACHED:
             raise
         names = []
-    for file in sorted(
-        monitors_dir(root) / name for name in names if name.endswith(".json") and name[0] != "."
-    ):
+    for file in sorted(monitors_dir(root) / name for name in names if name.endswith(".json")):
         monitor = events.stored(file, MONITOR, top=events.local_dir(root))
         if monitor is not None:  # else removed since the listing, or written by hand: no row
             connection.execute(

@@ -517,14 +517,15 @@ def test_a_watcher_lock_doctor_cannot_read_gives_steward_s_cause_first(project, 
         ("lane worktree", "role", "WARN"),
         ("terminal worktree", "orca.in_terminal", "OK"),
         ("memory", "memory", "WARN"),
-        ("scan memo", None, None),
+        ("scan memo", "secret.scan", "FAIL"),
     ],
 )
 def test_what_doctor_cannot_look_at_is_its_checks_line_never_a_traceback(
     project, tmp_path, unread, named, status
 ):
     # The shared readers refuse what they cannot look at (#421): doctor names it, by its path and cause, on
-    # the line of the check that reads it, and goes on; a secret scan's memo it cannot read is scanned anew.
+    # the line of the check that reads it, and goes on; with a secret scan's memo it cannot read, each file is
+    # scanned anew, so a lane's log that holds a secret is still found.
     hidden, environ = tmp_path / "hidden", dict(os.environ)
     hidden.mkdir()
     looked = closed = hidden / "tree"
@@ -549,15 +550,20 @@ def test_what_doctor_cannot_look_at_is_its_checks_line_never_a_traceback(
     else:
         closed = events.local_dir(project) / doctor.SCANNED
         closed.write_text("[]")
+        looked = dispatch.worktrees_dir(project) / "lane_1.log"
+        looked.parent.mkdir(parents=True, exist_ok=True)
+        looked.write_text(f"token {GITHUB_TOKEN}\n")
     mode = stat.S_IMODE(closed.stat().st_mode)
     closed.chmod(0)
     try:
         report = doctor.diagnose(str(project), environ, project)
     finally:
         closed.chmod(mode)
-    if named:
-        (check,) = [check for check in report["checks"] if check["name"] == named]
-        assert check["status"] == status
+    (check,) = [check for check in report["checks"] if check["name"] == named]
+    assert check["status"] == status
+    if unread == "scan memo":
+        assert check["detail"].startswith(f"{looked} holds a secret-shaped string (GitHub token)")
+    else:
         assert f"[Errno 13] Permission denied: '{looked}'" in check["detail"]
 
 

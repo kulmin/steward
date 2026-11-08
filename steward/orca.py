@@ -380,13 +380,13 @@ def ensure_repo(environ: Mapping[str, str], root: Path, path: Path, *, show: boo
 
 
 def _held(environ: Mapping[str, str], path: Path) -> tuple[dict | None, str]:
-    """Orca's row of the repo at `path`, by identity (`events.same`), and the text that selects it: the row's
+    """Orca's row of the repo at `path`, by identity (`events.names`), and the text that selects it: the row's
     path, which an owner may have added in another case, else `path`'s. Orca's `path:` selector of a repo
     compares text, NFC-normalized, case and all, on Linux and macOS (orca-ide 1.4.245), so each selector of
     a repo steward sends (`repo set`, `worktree list --repo`) names it by this one text (#228)."""
     verb = "repo list"
     for index, row in enumerate(_get(call(environ, "repo", "list"), "repos", list, verb)):
-        if events.same(held := _get(row, "path", str, f"{verb}: repos[{index}]"), path):
+        if events.names(held := _get(row, "path", str, f"{verb}: repos[{index}]"), path):
             return row, held
     return None, str(path)
 
@@ -421,7 +421,7 @@ def removing(environ: Mapping[str, str], repo: Path, path: Path) -> bool:
     removal failed, as git still does (orca-ide 1.4.223)."""
     verb, (_, held) = "worktree list", _held(environ, repo)
     rows = _get(call(environ, "worktree", "list", "--repo", f"path:{held}"), "worktrees", list, verb)
-    return not any(events.same(_get(row, "path", str, f"{verb}: worktrees[]"), path) for row in rows)
+    return not any(events.names(_get(row, "path", str, f"{verb}: worktrees[]"), path) for row in rows)
 
 
 # The coordinator's Run, which `task-create` needs bound (`run_required` otherwise).

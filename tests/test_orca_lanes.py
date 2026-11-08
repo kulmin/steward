@@ -1118,6 +1118,32 @@ def test_orcas_late_removal_is_awaited_in_a_repo_orca_holds_by_another_name(lab,
     assert not Path(launch["worktree"]).exists()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root stats past every mode")
+@pytest.mark.parametrize("row", ["repo", "worktree"])
+def test_a_row_of_orcas_steward_cannot_stat_is_not_the_lanes_so_the_retire_waits_out_orcas_removal(
+    lab, monkeypatch, row
+):
+    # Orca's lists hold other projects' paths too, and git's worktrees, which Orca lists (`ensure_repo`): a
+    # lane makes one steward cannot stat with what it writes, a worktree it adds below a directory it then
+    # closes. Such a row is not the lane's tree nor its repo (`events.names`), so it never stops the retire
+    # after Orca's `worktree rm`, where `events.same` raised on it (#421).
+    monkeypatch.setenv("FAKE_ORCA_AWAIT", "rm")  # late: only once steward saw it removing (#431)
+    lab.set_behaviour("exec sleep 60")
+    launch = lanes.owned(lab.root, lab.started("--kind", "author"))
+    hidden = lab.tmp / "hidden"
+    if row == "repo":  # another project's, listed before the clone
+        (hidden / "other").mkdir(parents=True)
+        monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(hidden / "other")]))
+    else:
+        git("worktree", "add", "--quiet", "--detach", str(hidden / "nested"), cwd=Path(launch["worktree"]))
+    hidden.chmod(0)
+    try:
+        assert OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch) == []
+    finally:
+        hidden.chmod(0o755)
+    assert not Path(launch["worktree"]).exists()
+
+
 def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_drain_refuses(
     lab, monkeypatch, capsys
 ):

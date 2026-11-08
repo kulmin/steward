@@ -964,6 +964,29 @@ def test_a_symlink_loop_or_chain_leaves_the_coordinator_its_role(project, tmp_pa
         assert pinned.returncode == 0, pinned.stderr
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists past every mode")
+@pytest.mark.parametrize("unlisted", ["log", "host"])
+def test_a_log_directory_steward_cannot_list_refuses_naming_it_then_the_step_that_clears_it(
+    project, unlisted
+):
+    # A lane writes `state/`, so it may take a bit off the log's directory, which on main read as no log, or a
+    # host's, which refused in the system's words (#421): either refuses by its path, then the step that
+    # clears it, which only gives the owner's own access back.
+    host = events.log_dir(project) / "otherhost"
+    host.mkdir(parents=True)
+    closed, named = (project / "state", host.parent) if unlisted == "log" else (host, host)
+    closed.chmod(0o600 if unlisted == "log" else 0o300)
+    try:
+        with pytest.raises(OSError) as refused:
+            events.log_files(project)
+    finally:
+        closed.chmod(0o755)
+    assert str(refused.value) == (
+        f"steward cannot list {named} (Permission denied); make it and each directory above it in the root "
+        "readable and searchable by you (u+rwx)"
+    )
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root stats past every mode")
 @pytest.mark.parametrize("refusal", ["mode", "macOS privacy"])
 def test_a_path_steward_cannot_stat_refuses_its_comparison_never_compares_by_its_text(

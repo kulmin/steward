@@ -83,11 +83,12 @@ def registered(environ: Mapping[str, str]) -> list[Path]:
 
 def register(root: Path, environ: Mapping[str, str]) -> bool:
     """Record `root` in the registry; False when it was already recorded, in any name for it (`events.same`),
-    as an earlier steward recorded a root in the case it was given."""
-    from steward.events import replace, same  # which imports this module
+    as an earlier steward recorded a root in the case it was given; a root steward cannot stat is not `root`
+    (`events.names`)."""
+    from steward.events import names, replace  # which imports this module
 
     projects = registered(environ)
-    if any(same(root, project) for project in projects):
+    if any(names(project, root) for project in projects):
         return False
     path = registry_path(environ)
     lines = ["# Machine-local: the project roots `steward init` registered here.\n"]

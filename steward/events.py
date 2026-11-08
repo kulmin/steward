@@ -74,6 +74,18 @@ class Linked(OSError):
     """A regular file with another name too where steward makes its own or reads the owner's (`linked`)."""
 
 
+class Unlisted(OSError):
+    """A log directory steward cannot list (`_listing`), worded by its path, then the step that clears it,
+    which only gives the owner their own access back and so is safe in every state: a lane may take a bit
+    off what it writes in `state/` (#421)."""
+
+    def __str__(self) -> str:
+        return (
+            f"steward cannot list {self.filename} ({self.strerror}); make it and each directory above it in"
+            " the root readable and searchable by you (u+rwx)"
+        )
+
+
 def log_dir(root: Path) -> Path:
     return root / "state" / "log"
 
@@ -334,6 +346,19 @@ def same(one: Path | str, other: Path | str) -> bool:
     names it in the case its first lookup used, which a later lookup may change, and macOS's APFS opens a
     name given in NFC for one stored in NFD; git and Orca each name it as they found it (#228)."""
     return _identity(one) == _identity(other)
+
+
+def names(row: Path | str, path: Path | str) -> bool:
+    """Whether `row`, a path of a list that holds other projects' paths too (Orca's repos and worktrees, the
+    registry's roots), names `path`, this project's (`same`). A row steward cannot stat (a directory on its
+    way at mode 000, a dead mount) does not: no process of the owner's reaches a file by that name, and a lane
+    makes one with what it writes (a worktree it adds, then a directory above it at mode 000), so it never
+    stops this project's command (#421). `path`'s own stat failing refuses, as `same`'s."""
+    key = _identity(path)
+    try:
+        return _identity(row) == key
+    except OSError:
+        return False
 
 
 def within(path: Path | str, top: Path | str) -> bool:
@@ -744,10 +769,10 @@ def _last_hlc(root: Path, path: Path) -> tuple[Hlc, int] | None:
 
 def host_dirs(root: Path) -> list[Path]:
     """Every host's log directory: directories alone, never a link a hand or a lane made there (`_days`); none
-    when the log has no directory (UNREACHED). One steward cannot list refuses, naming it (#421)."""
+    when the log has no directory (UNREACHED). One steward cannot list refuses (`_listing`, #421)."""
     directory = log_dir(root)
     try:
-        entries = os.scandir(directory)
+        entries = _listing(directory)
     except OSError as error:
         if error.errno not in UNREACHED:
             raise
@@ -763,12 +788,23 @@ def host_dirs(root: Path) -> list[Path]:
 def _days(host: Path) -> list[str]:
     """The names of a host directory's day files, oldest first: regular files alone, as `_opened` reads, never
     a link, a FIFO or a device a hand or a lane made there."""
-    with os.scandir(host) as entries:
+    with _listing(host) as entries:
         return sorted(
             entry.name
             for entry in entries
             if LOG_FILE.fullmatch(entry.name) and entry.is_file(follow_symlinks=False)
         )
+
+
+def _listing(directory: Path) -> Iterator[os.DirEntry]:
+    """`os.scandir` of a log directory, refusing one steward cannot list for any cause but UNREACHED by
+    `Unlisted`, the one wording of that refusal."""
+    try:
+        return os.scandir(directory)
+    except OSError as error:
+        if error.errno in UNREACHED:
+            raise
+        raise Unlisted(error.errno, error.strerror, error.filename) from None
 
 
 def log_files(root: Path) -> list[Path]:

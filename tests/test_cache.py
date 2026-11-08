@@ -137,6 +137,20 @@ def test_a_socket_at_a_launch_records_name_reads_as_none_as_macos_refuses_its_op
     assert lanes.records(project) == {}
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches past every mode")
+def test_a_launch_record_steward_can_neither_open_nor_lstat_refuses_naming_it(project):
+    # `local/lanes/` listable but not searchable: the record's open and its lstat both meet EACCES, so
+    # steward never looked at what is there, and the read's own error stands (#421).
+    lanes.write_record(project, "lane_1", {"backend": "plain", "kind": "author"})
+    lanes.state_dir(project).chmod(0o600)
+    try:
+        with pytest.raises(PermissionError) as refused:
+            lanes.records(project)
+    finally:
+        lanes.state_dir(project).chmod(0o755)
+    assert refused.value.filename == str(lanes.record_path(project, "lane_1"))
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads past every mode")
 @pytest.mark.parametrize("unread", ["launch record", "watcher file"])
 def test_a_local_file_steward_cannot_read_refuses_the_command_naming_it(project, unread):

@@ -2548,7 +2548,8 @@ def test_set_refuses_before_it_asks_the_agent(vault, project, tmp_path, backend,
 @pytest.mark.parametrize("backend", ["secret-service", "keepassxc"])
 def test_get_writes_a_new_file_of_mode_600_and_logs_its_path(vault, project, tmp_path, backend):
     # The value alone lands in the file, which the read's event names by its absolute path beside the entry,
-    # so doctor can flag it while it is left; no record holds the value.
+    # and this host's record holds, by the agent for keepassxc, so doctor flags it while it is left; no record
+    # holds the value.
     configure(project, backend)
     given(tmp_path)
     with unlocked(project, tmp_path) if backend == "keepassxc" else contextlib.nullcontext():
@@ -2562,6 +2563,8 @@ def test_get_writes_a_new_file_of_mode_600_and_logs_its_path(vault, project, tmp
         {"reads": [{"entry": "agents/app/api", "field": "password"}], "file": str(out)},
     )
     assert SHAPED.encode() not in logged(project)
+    remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
+    assert scanned(project) == [("WARN", f"{remove}. The file: {out}")]
 
 
 @pytest.mark.parametrize("case", ["a file", "a link", "a read that refuses"])
@@ -2728,8 +2731,8 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     # Codex lane's JSON lines; one in a moved list's blob, in a blob of JSON lines, which is no one JSON value
     # but starts as one, or in a line cut short or behind a duplicate key; one right after a color, ESC or a
     # C1 in a stored line, as the write path refuses it; one a pattern or a view added since a scan saw the
-    # file clean finds. And a file `get --to-file` of this host wrote while it is there, however long its
-    # path, not one another host's event names.
+    # file clean finds. And a file `get --to-file` of this host made while it is there, however long its
+    # path, by this host's record.
     rotate = "rotate that secret, and remove it there"
     why = "which no write of steward's makes"
     if found == "a day file":
@@ -2791,7 +2794,7 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
         flagged = [("FAIL", f"{path} holds a secret-shaped string ({pattern}), {why}: {rotate}")]
         assert scanned(project) == flagged and scanned(project) == flagged
         return
-    theirs, out = project / "theirs", project / "out"
+    out = project / "out"
     if found == "a long path":  # past MAX_LINE once in the event, which then holds it in a blob
         out = project
         while len(str(out)) < 3900:  # at most 3901 bytes, under PATH_MAX however long the basetemp
@@ -2801,13 +2804,39 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     assert steward("secret", "get", "agents/app/api", "--to-file", str(out), cwd=project).returncode == 0
     [read] = secret_events(project)
     assert read["data"]["file"].startswith("blob:") == (found == "a long path")
-    theirs.write_text("")
-    other = events.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
-    other.parent.mkdir(parents=True)
-    other.write_text(json.dumps({"kind": "secret.read", "data": {"reads": [], "file": str(theirs)}}) + "\n")
     remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
     assert scanned(project) == [("WARN", f"{remove}. The file: {out}")] == scanned(project)
     out.unlink()
+    assert clean(project)
+
+
+@pytest.mark.parametrize(
+    "forged", ["a day file's lines", "a request without a descriptor", "a read-only one"]
+)
+def test_doctor_tells_the_owner_to_remove_no_file_a_lane_names(vault, project, tmp_path, forged):
+    # A lane may write this host's day file and send the agent any request, so neither a `secret.read` line
+    # there nor a request naming the vault, project.toml or the agent's empty lock makes doctor tell the owner
+    # to remove them: the agent records a `--to-file` path only with a descriptor of that file open for
+    # writing, and doctor reads that record alone, in `local/`, where no lane writes (#451).
+    kept = [project / "vault" / "agents.kdbx", project / "project.toml"]
+    if forged == "a day file's lines":
+        own = events.log_dir(project) / events.host_id(project, os.environ, create=True) / "2026-11-06.jsonl"
+        own.parent.mkdir(parents=True, exist_ok=True)
+        lines = [{"kind": "secret.read", "data": {"reads": [], "file": str(path)}} for path in kept]
+        own.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    else:
+        configure(project, "keepassxc")
+        with unlocked(project, tmp_path):
+            lock = project / "local" / "secret" / "agent.lock"
+            assert lock.stat().st_size == 0
+            for path in [*kept, lock]:
+                with path.open("rb") as file:
+                    held = {"held": file.fileno()} if forged == "a read-only one" else {}
+                    with pytest.raises(Refusal) as refused:
+                        secret._asked(project, {**READ, "file": str(path)}, None, **held)
+                assert refused.value.args == (secret.UNHELD,)
+            assert clean(project)  # while the agent's lock is there
+        return
     assert clean(project)
 
 
@@ -2827,11 +2856,8 @@ def test_doctor_reads_json_a_claude_lane_or_a_text_blob_quotes_as_it_is(vault, p
 @pytest.mark.parametrize(
     "case",
     [
-        "a kind-less line",
-        "a deep line",
         "a lone surrogate",
         "a malformed memo",
-        "an unreadable path blob",
         "a fan-out",
         "a host's log",
     ],
@@ -2839,22 +2865,15 @@ def test_doctor_reads_json_a_claude_lane_or_a_text_blob_quotes_as_it_is(vault, p
 def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read(
     vault, project, tmp_path, case
 ):
-    # A line of this host's without a kind is no read's, though it is scanned; one nested deeper than Python
-    # recurses, or with a lone surrogate's escape, is scanned past; a memo entry without every key is dropped
-    # and its file read again; a blob that holds a `--to-file` path and cannot be read is one WARN,
-    # beside the file's other findings; a directory doctor cannot read is a WARN by its path. None stops
-    # doctor.
+    # A line with a lone surrogate's escape is scanned past; a memo entry without every key is dropped and its
+    # file read again; a directory doctor cannot read is a WARN by its path. None stops doctor.
     own = events.log_dir(project) / events.host_id(project, os.environ, create=True) / "2026-11-06.jsonl"
     own.parent.mkdir(parents=True, exist_ok=True)
     why = "which no write of steward's makes: rotate that secret, and remove it there"
     flagged = ("FAIL", f"{own} holds a secret-shaped string (GitHub token), {why}")
-    if case == "a kind-less line":
-        own.write_text(json.dumps({"data": {"text": "secret.read", "file": TOKEN}}) + "\n")
-        assert scanned(project) == [flagged]
-        return
-    if case in ("a deep line", "a lone surrogate"):
-        line = "[" * 1500 + '"secret.read"' + "]" * 1500 if case == "a deep line" else json.dumps(chr(0xD800))
-        own.write_text(line + "\n" + json.dumps({"kind": "note", "data": {"text": TOKEN}}) + "\n")
+    if case == "a lone surrogate":
+        lines = [chr(0xD800), {"kind": "note", "data": {"text": TOKEN}}]
+        own.write_text("".join(json.dumps(line) + "\n" for line in lines))
         assert scanned(project) == [flagged]
         return
     if case == "a malformed memo":
@@ -2862,22 +2881,8 @@ def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read
         assert scanned(project) == [flagged]
         memo = project / "local" / doctor.SCANNED
         [entry] = json.loads(memo.read_text())
-        memo.write_text(json.dumps([{}, {key: entry[key] for key in entry if key not in ("found", "files")}]))
+        memo.write_text(json.dumps([{}, {key: entry[key] for key in entry if key != "found"}]))
         assert scanned(project) == [flagged]
-        return
-    if case == "an unreadable path blob":
-        out, missing = tmp_path / "out", "blob:" + "0" * 64
-        out.write_text("")
-        lines = [{"kind": "secret.read", "data": {"file": file}} for file in (missing, str(out))]
-        lines.append({"kind": "note", "data": {"text": TOKEN}})
-        own.write_text("".join(json.dumps(line) + "\n" for line in lines))
-        unread = f"{own} names a file `secret get --to-file` wrote by a blob doctor cannot read, so it cannot"
-        remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is"
-        assert scanned(project) == [
-            flagged,
-            ("WARN", f"{unread} tell whether that file is left: check that blob. The blob: {missing}"),
-            ("WARN", f"{remove} done. The file: {out}"),
-        ]
         return
     if os.geteuid() == 0:
         pytest.skip("root reads a mode-000 directory")

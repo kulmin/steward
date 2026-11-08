@@ -78,7 +78,8 @@ def test_one_rule_under_two_kinds_and_a_repo_named_like_a_rule_load(tmp_path):
     assert (loaded.rules["author"], loaded.rules["gate"]) == (("style", "App"), ("style",))
 
 
-def test_unknown_keys_from_a_newer_steward_warn_without_failing_doctor(project):
+def test_unknown_keys_from_a_newer_steward_warn_without_failing_doctor(project, monkeypatch):
+    monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")  # host tmux fails tmux.server (#449)
     (project / "project.toml").write_text('ci_jobs = ["check"]\n[dispatch]\nlease = true\n')
     report = doctor.diagnose(str(project), dict(os.environ), project)
     # Only its sync fails: a root outside ~/Projects syncs to no other machine (test_doctor's rows)

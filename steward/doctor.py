@@ -178,6 +178,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("lane.worktree", "FAIL", missing)
         for left in _agent_leftovers(config.root, launches, environ):
             check("lane.tmp", "WARN", left)
+        why = plain.unlistenable(plain.server(config.root))
+        if why and chosen == "plain" and plain.tmux(environ):  # what `plain.spawn` refuses
+            check("tmux.server", "FAIL", why, "; until then, `lane start` refuses")
     if coordinator and reachable:
         init = f"run `steward init {_quoted(config.root)}`"
         check("orca.project", *_orca_repo(config.root, config.root, environ, init))

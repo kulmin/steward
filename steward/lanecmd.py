@@ -497,7 +497,9 @@ def start(
                     finally:
                         os.close(descriptor)
             made = chosen == "plain" and tmp is not None
-            lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=made)
+            # Where every tmux call of steward's for the lane reaches its server, whoever calls (#449)
+            server = str(plain.server(root)) if chosen == "plain" else None
+            lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=made, server=server)
             # An Orca lane's agent reads its guard from its tree (`orcabackend.guard`); none in a file the
             # repo tracks, which `lane.started` names.
             unguarded = backend.guard(lane) if chosen != "plain" else None
@@ -1351,7 +1353,7 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = dict(row) if row else {"id": ident}
     launch = lanes.record(root, ident) or {}
     if (launch.get("supervisor") or {}).get("tmux"):  # its server, an earlier steward's lane's too (#228)
-        lane["server"] = plain.socket(launch)
+        lane["server"] = str(plain.socket(launch, environ))
     # Each fenced event marked (`cache.FENCED`), as `steward log` and the viewer mark it: never applied
     if args.json:
         shown = [{**events.parsed(event["line"]), "fenced": bool(event["fenced"])} for event in history]

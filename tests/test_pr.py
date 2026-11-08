@@ -6,8 +6,9 @@ import datetime
 import json
 import os
 import re
-import shutil
 import sys
+import zlib
+from pathlib import Path
 
 import pytest
 from helpers import GITHUB_TOKEN, WITHHELD, old_host_id, steward, write_script
@@ -21,14 +22,20 @@ from steward import blobs, cache, config, events, lanes, pr, watch
 # one repo it names, each PR it asks for by number too, the first 100 checks on each head and the last 100
 # reviews of each PR, as GitHub answers: a number `pulls` lacks is an error beside the rest, which fails gh,
 # and a string fails it all. The checks on a head and the reviews of a PR are paged too, and a check or a
-# review that is a string fails that read with it. Every call is logged, one
-# line each, in $FAKE_GH.calls. Any other call, such as a write, fails.
+# review that is a string fails that read with it. The base's ref and each comparison are answered from the
+# lab's origin repository, $FAKE_ORIGIN, as GitHub answers them: the three-dot diff, renames detected, at most
+# 300 files. Every call is logged, one line each, in $FAKE_GH.calls. Any other call, such as a write, fails.
 FAKE_GH = f"""#!{sys.executable}
-import json, os, re, sys
+import json, os, re, subprocess, sys, urllib.parse
 args, served = sys.argv[1:], json.load(open(os.environ["FAKE_GH"]))
 with open(os.environ["FAKE_GH"] + ".calls", "a") as calls:
     calls.write(" ".join(args[:2]) + "\\n")
 UNRESOLVED = "Could not resolve to a PullRequest with the number of"
+def origin(*command):
+    done = subprocess.run(["git", "-C", os.environ["FAKE_ORIGIN"], *command], capture_output=True, text=True)
+    if done.returncode:
+        sys.exit("gh: Not Found (HTTP 404)")
+    return done.stdout
 def first(pull):
     pull = json.loads(json.dumps(pull))
     rollup = pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
@@ -71,6 +78,20 @@ elif args[:2] == ["pr", "view"]:
     print(json.dumps(served["view"]))
 elif args == ["api", "user", "--jq", ".login"]:
     print(served["login"])
+elif args[0] == "api" and "/git/ref/heads/" in args[1]:
+    name = "refs/heads/" + urllib.parse.unquote(args[1].split("/git/ref/heads/", 1)[1])
+    print(json.dumps({{"ref": name, "object": {{"sha": origin("rev-parse", "--verify", name).strip()}}}}))
+elif args[0] == "api" and "/compare/" in args[1]:
+    since, tip = args[1].split("/compare/", 1)[1].split("?")[0].split("...")
+    merge_base = origin("merge-base", since, tip).strip()
+    listed = origin("diff", "-z", "--name-status", "-M", merge_base, tip).split("\\0")[:-1]
+    files = []
+    while listed:
+        status = listed.pop(0)
+        names = [listed.pop(0) for _ in range(2 if status[0] in "RC" else 1)]
+        renamed = {{"previous_filename": names[0]}} if len(names) == 2 else {{}}
+        files.append({{"filename": names[-1], "status": status, **renamed}})
+    print(json.dumps({{"merge_base_commit": {{"sha": merge_base}}, "files": files[:300]}}))
 elif args[0] == "api" and "-X" not in args and "--method" not in args:
     path = next(arg for arg in args[1:] if not arg.startswith("-"))
     pages = served[path.split("?")[0].rsplit("/", 1)[-1]]
@@ -126,6 +147,7 @@ def lab(project, tmp_path, fake_bin, monkeypatch, made):
     write_script(fake_bin / "gh", "").write_text(FAKE_GH)
     lab.gh = tmp_path / "gh.json"
     monkeypatch.setenv("FAKE_GH", str(lab.gh))
+    monkeypatch.setenv("FAKE_ORIGIN", str(lab.origin))
     lab.head = git("rev-parse", "feature", cwd=lab.seed)
     lab.served = served(lab.head)
     return lab
@@ -172,37 +194,20 @@ def test_a_pr_behind_a_base_that_changed_only_other_paths_is_ready(lab):
     assert result.returncode == 0 and f"its base at {base}." in result.stdout, result.stdout + result.stderr
 
 
-def test_a_pr_in_a_treeless_clone_that_lacks_its_bases_trees_is_ready(lab):
-    # The owner's own fetch brought the base's new commit without its trees, so the conflict check's diff
-    # fetches them from origin at steward's URL (#144).
-    git("config", "uploadpack.allowFilter", "true", cwd=lab.origin)
-    shutil.rmtree(lab.source)
-    git("clone", "--quiet", "--filter=tree:0", f"file://{lab.origin}", str(lab.source), cwd=lab.tmp)
-    git("remote", "set-url", "origin", "https://github.com/kulmin/app.git", cwd=lab.source)
-    commit(lab, "main", "rm", "--quiet", ".steward/mcp.json")
-    git("fetch", "--quiet", "origin", cwd=lab.source)
-    assert "?" in git("rev-list", "--objects", "--missing=print", "origin/main", cwd=lab.source)
-    result = ready(lab)
-    base = git("rev-parse", "main", cwd=lab.seed)
-    assert result.returncode == 0 and f"its base at {base}." in result.stdout, result.stdout + result.stderr
-
-
 def renamed(lab):
     """The PR renames README, which the base deletes."""
     commit(lab, "feature", "mv", "README", "README.md")
     commit(lab, "main", "rm", "--quiet", "README")
 
 
-def renamed_on_pr_7(lab):
-    """As `renamed`, with the base on origin as pr/7, which the PR's own head is fetched as too."""
-    renamed(lab)
-    git("push", "--quiet", "origin", "main:pr/7", cwd=lab.seed)
-    lab.served["view"]["baseRefName"] = "pr/7"
-
-
-def moved(lab):
-    """GitHub names a head that origin's PR ref is not."""
-    lab.served = served("c" * 40)
+def wide(lab, branch):
+    """`branch` adds as many files as GitHub lists of a comparison, none the other side changed, after the
+    base moved on."""
+    commit(lab, "main", "rm", "--quiet", ".steward/mcp.json")
+    git("checkout", "--quiet", branch, cwd=lab.seed)
+    for n in range(pr.FILES):
+        (lab.seed / f"wide-{n}").write_text("")
+    commit(lab, branch, "add", ".")
 
 
 NO_VERDICT = (
@@ -244,13 +249,13 @@ BLOCKERS = {
         renamed,
         "the base and the PR both changed paths: update and gate it again. The paths: README",
     ),
-    "a shared path on a base named pr/7": (
-        renamed_on_pr_7,
-        "the base and the PR both changed paths: update and gate it again. The paths: README",
+    "a base that changed as many files as GitHub lists": (
+        lambda lab: wide(lab, "main"),
+        f"GitHub lists {pr.FILES} files a side changed, the most it lists: update the PR",
     ),
-    "a moved head": (
-        moved,
-        "the head moved while steward checked it: run it again. Origin's head: {head}",
+    "a PR that changed as many files as GitHub lists": (
+        lambda lab: wide(lab, "feature"),
+        f"GitHub lists {pr.FILES} files a side changed, the most it lists: update the PR",
     ),
     "an unresolved thread on page 2": (
         lambda lab: lab.served["graphql"].append(threads(False)),
@@ -298,6 +303,23 @@ def test_a_pr_that_fails_one_check_is_blocked_by_it_alone(lab, case):
     head = lab.served["view"]["headRefOid"]
     expected = f"BLOCKED: PR #7 at {head}: {blocker.format(head=lab.head)}\n"
     assert (result.returncode, result.stdout) == (1, expected), result.stdout + result.stderr
+
+
+def test_a_commit_a_lane_forges_in_the_checkout_hides_no_shared_path(lab):
+    # A lane writes the shared repository's objects (`dispatch.git_dirs`), and git reads a loose object under
+    # any SHA unchecked, as it reads a commit-graph: a commit forged under the PR head's SHA, whose parent is
+    # the base's tip, would make the base look merged into the PR, and a fetch by that SHA keeps it (#450).
+    renamed(lab)
+    base = git("rev-parse", "main", cwd=lab.seed)
+    tree = git("rev-parse", "main^{tree}", cwd=lab.seed)
+    forged = f"tree {tree}\nparent {base}\nauthor A <a@a> 0 +0000\ncommitter A <a@a> 0 +0000\n\nforged\n"
+    objects = Path(git("rev-parse", "--path-format=absolute", "--git-path", "objects", cwd=lab.source))
+    loose = objects / lab.head[:2] / lab.head[2:]
+    loose.parent.mkdir(exist_ok=True)
+    loose.write_bytes(zlib.compress(f"commit {len(forged)}\0{forged}".encode()))
+    result = ready(lab)
+    shared = "the base and the PR both changed paths: update and gate it again. The paths: README"
+    assert (result.returncode, result.stdout) == (1, f"BLOCKED: PR #7 at {lab.head}: {shared}\n")
 
 
 def gate_lane(lab, kind="gate", pr=7, head=None):
@@ -478,20 +500,6 @@ def test_a_repo_project_toml_does_not_name_is_a_usage_error(lab):
     assert (result.returncode, result.stdout, result.stderr) == (2, "", refusal)
 
 
-@pytest.mark.folding
-def test_a_ref_of_another_case_is_refused_and_left_as_it_is(lab, folding):
-    """On a filesystem that folds case, a loose origin/PR/7 is the file origin/pr/7 opens: the fetch of the
-    PR's head would move it, a ref steward never named."""
-    base = git("rev-parse", "main", cwd=lab.seed)
-    git("update-ref", "refs/remotes/origin/PR/7", base, cwd=lab.source)
-    result = ready(lab)
-    assert result.returncode == 1 and result.stdout == "", result.stdout + result.stderr
-    assert result.stderr.startswith("steward pr ready: a ref or reflog steward needs opens another's"), (
-        result.stderr
-    )
-    assert git("rev-parse", "refs/remotes/origin/PR/7", cwd=lab.source) == base
-
-
 MINUS = chr(0x2212)
 
 
@@ -612,7 +620,7 @@ def watched(project, fake_bin, tmp_path, monkeypatch, made):
 
 @contextlib.contextmanager
 def github_runs(root):
-    """As a running `steward watch github` holds its lock, which `pr wait` and `pr ready` read."""
+    """As a running `steward watch github` holds its lock, which `pr wait` reads."""
     with watch.locked(cache.monitors_dir(root) / "github.lock", top=events.local_dir(root), cause="held"):
         yield
 
@@ -918,29 +926,28 @@ def test_pr_ready_and_pr_wait_judge_ci_alike_from_gh_and_from_the_cache(lab, cas
         direct.stdout + direct.stderr
     )
     pr._tick(lab.root, {**os.environ, **env}, 10.0)
-    lab.served["check-runs"] = ["HTTP 502: Bad Gateway"]  # GitHub's REST read fails: only the cache can tell
     with github_runs(lab.root):
-        assert ready(lab, env).stdout == direct.stdout
         waited = steward("pr", "wait", "7", "--head", lab.head, "--timeout", "1s", cwd=lab.root, env=env)
     assert waited.returncode == code, waited.stdout + waited.stderr
 
 
 # Each row: how the mirror stands beside GitHub, where `test` failed on the head: the head the watcher saw
 # `test` pass on and when that check ran, the watcher's interval, the seconds after T0 both commands read at,
-# whether the repo stays watched and whether the watcher runs; then what `pr ready` blocks on and `pr wait`'s
-# exit code.
+# whether the repo stays watched and whether the watcher runs; then `pr wait`'s exit code. `pr ready` blocks
+# on GitHub's failed `test` in every row: the mirror is in the cache, which a lane may write (#450).
 TRUSTED = {
-    "a stale snapshot": (None, OLD, 10, 30, True, True, FAILED.format("test"), 8),
-    "a snapshot within its settle window": (None, at(1), 60, 60, True, True, "checks_settle", 8),
-    "an unwatched repo": (None, OLD, 10, 0, False, True, FAILED.format("test"), 1),
-    "no watcher": (None, OLD, 10, 0, True, False, FAILED.format("test"), 1),
-    "an older head": ("c" * 40, OLD, 10, 0, True, True, FAILED.format("test"), 8),
+    "a fresh snapshot of the head, as a lane may forge it": (None, OLD, 10, 0, True, True, 0),
+    "a stale snapshot": (None, OLD, 10, 30, True, True, 8),
+    "a snapshot within its settle window": (None, at(1), 60, 60, True, True, 8),
+    "an unwatched repo": (None, OLD, 10, 0, False, True, 1),
+    "no watcher": (None, OLD, 10, 0, True, False, 1),
+    "an older head": ("c" * 40, OLD, 10, 0, True, True, 8),
 }
 
 
 @pytest.mark.parametrize("case", TRUSTED)
-def test_pr_ready_and_pr_wait_trust_only_a_fresh_mirror_of_the_head_judged_as_of_its_snapshot(lab, case):
-    head, ran, interval, later, stays, runs, said, code = TRUSTED[case]
+def test_pr_ready_reads_ci_from_github_and_pr_wait_trusts_only_a_fresh_mirror_of_the_head(lab, case):
+    head, ran, interval, later, stays, runs, code = TRUSTED[case]
     toml = lab.root / "project.toml"
     watched = toml.read_text().replace('slug = "kulmin/app"\n', 'slug = "kulmin/app"\nwatch = true\n')
     toml.write_text(watched)
@@ -957,5 +964,7 @@ def test_pr_ready_and_pr_wait_trust_only_a_fresh_mirror_of_the_head_judged_as_of
     with github_runs(lab.root) if runs else contextlib.nullcontext():
         result = ready(lab, env)
         waited = steward("pr", "wait", "7", "--head", lab.head, "--timeout", "1s", cwd=lab.root, env=env)
-    assert result.stdout.startswith("BLOCKED") and said in result.stdout, result.stdout + result.stderr
+    assert result.stdout == f"BLOCKED: PR #7 at {lab.head}: {FAILED.format('test')}\n", (
+        result.stdout + result.stderr
+    )
     assert waited.returncode == code, waited.stdout + waited.stderr

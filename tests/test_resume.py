@@ -1739,8 +1739,8 @@ def test_a_resume_counts_any_change_of_a_git_directory_as_progress(lab, taker, c
     assert git("rev-parse", "refs/remotes/origin/main", cwd=taker / "src" / "app") == main
 
 
-@pytest.mark.parametrize("state", ["nokey", "unreached", "noagent", "answers", "unanswered"])
-def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsys, state):
+@pytest.mark.parametrize("state", ["nokey", "unreached", "noagent", "planted", "answers", "unanswered"])
+def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsys, monkeypatch, state):
     toml(lab, 'agent_prefix = ""', 'agent_prefix = "agents/project/"')
     key, sockets = taker / "local" / "keys" / "agents.keyx", taker / "local" / "secret"
     if state != "nokey":
@@ -1748,6 +1748,17 @@ def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsy
         key.write_bytes(b"key")
     if state == "unreached":  # listed, never searched: steward cannot tell whether an agent is there
         sockets.mkdir(mode=0o600)
+    if state == "planted":  # a file at the socket's name, where the OS keyring would start the agent
+        sockets.mkdir(mode=0o700)
+        (sockets / "agent.sock").write_text("")
+        system = lab.tmp / "system"
+        system.mkdir()
+        write_script(system / "gdbus", "echo \"([objectpath '/item'], @ao [])\"")
+        for tool in ("secret-tool", "keepassxc-cli"):
+            write_script(system / tool, "exit 1")
+        confstr = os.confstr
+        monkeypatch.setattr(os, "confstr", lambda name: str(system) if name == "CS_PATH" else confstr(name))
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(lab.tmp))
     if state in ("answers", "unanswered"):  # secret-tool where project.toml names it, never the real one
         said = "echo 'Cannot autolaunch D-Bus' >&2; " if state == "unanswered" else ""
         tool = write_script(lab.tmp / "secret-tool", f'{said}echo "$@" >> "{lab.tmp}/looked"; exit 1')
@@ -1772,14 +1783,20 @@ def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsy
         ) in said.out
         return
     assert {
-        "noagent": "WARN: secrets: no agent holds the vault unlocked, so no lane reads a secret; the owner "
-        "unlocks the vault with `steward secret unlock` at their own terminal\n",
+        "noagent": "WARN: secrets: no agent holds the vault unlocked, so no lane reads a secret: refused: "
+        "the vault is locked, and steward sees no login of the owner's here to end an agent with (no "
+        "XDG_RUNTIME_DIR, or on macOS a /dev/console that is not theirs), so it starts none from the OS "
+        "keyring; the owner unlocks it with `steward secret unlock` at their own terminal\n",
+        "planted": "WARN: secrets: the agent does not answer for agents/project/: "
+        f"{sockets / 'agent.sock'} is a link, a FIFO or another file steward did not make: remove it, and "
+        "steward makes it anew; the owner unlocks the vault with `steward secret unlock` at their own "
+        "terminal\n",
         "answers": f"secrets: secret-service: the desktop keyring answers, through {lab.tmp}/secret-tool\n",
         "unanswered": "WARN: secrets: the desktop keyring gave secret-tool no answer. It said: Cannot "
         "autolaunch "
         "D-Bus\n",
     }[state] in said.out
-    if state != "noagent":  # a lookup that matches no entry: no value is read
+    if state not in ("noagent", "planted"):  # a lookup that matches no entry: no value is read
         assert (lab.tmp / "looked").read_text() == "lookup steward-resume probe\n"
 
 

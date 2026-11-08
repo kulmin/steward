@@ -140,13 +140,18 @@ COMMANDS: list[Command] = [
         configure="configure_gate",
         run="run_gate",
     ),
-    # LANE: each read is logged; WRITE: the owner writes and unlocks at the root; READ: a lock writes nothing
+    # LANE: each read is logged; WRITE: the owner writes, unlocks and keeps or removes the vault's password in
+    # the OS keyring at the root; READ: a lock writes nothing
     Command(
         "secret",
-        "run a command with vault entries in its environment, read, write or list them, or unlock or lock the"
-        " vault",
+        "run a command with vault entries in its environment, read, write or list them, unlock or lock the"
+        " vault, or keep its password in the OS keyring or forget it",
         "secret",
-        {**dict.fromkeys(("run", "get", "show", "list"), LANE), "set": WRITE, "unlock": WRITE, "lock": READ},
+        {
+            **dict.fromkeys(("run", "get", "show", "list"), LANE),
+            **dict.fromkeys(("set", "unlock", "remember", "forget"), WRITE),
+            "lock": READ,
+        },
     ),
     Command(  # LANE: a lane writes its own reports, root any
         "report",

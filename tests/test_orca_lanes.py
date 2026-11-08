@@ -494,6 +494,7 @@ def test_a_reply_sent_with_orca_after_the_ask_timed_out_reaches_the_lanes_check(
 def raw(*argv):
     result = subprocess.run(["orca-ide", *argv, "--json"], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(result.stdout)["result"]
 
 
 def test_only_the_coordinator_changes_the_owners_orca(lab, monkeypatch):
@@ -890,6 +891,30 @@ def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypat
     order = commands(lab)
     assert order.count("repo add") == order.count("repo set") == order.count("orchestration run-create") == 1
     assert not (isolated_env / ".local").exists() and not (isolated_env / ".cache").exists()
+
+
+@pytest.mark.parametrize("case", ["new", "old default", "owner's", "refused", "root"])
+def test_orca_names_a_clone_by_its_project_and_repo_once_and_keeps_the_owners_name(lab, monkeypatch, case):
+    # Orca names a repo by its folder alone, which every project's `app` shares (#443). Steward names a clone
+    # it adds, and one it added before, still under that name, `<project>/<repo>`, once; the owner's own name
+    # stays, and so does the root's. A refused rename still registers the clone and shows its worktrees, and
+    # the next check tries again.
+    path = lab.root if case == "root" else lab.source
+    if case in ("old default", "owner's"):
+        monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(path)]))
+    if case == "owner's":
+        (repo,) = raw("repo", "list")["repos"]
+        raw("project", "setup-update", "--setup", repo["id"], "--display-name", "mine")
+    if case == "refused":
+        monkeypatch.setenv("FAKE_ORCA_FAILS", "project setup-update")
+    for _ in range(2):
+        orca.ensure_repo(dict(os.environ), lab.root, path)
+    (repo,) = raw("repo", "list")["repos"]
+    names = {"owner's": "mine", "refused": "app", "root": lab.root.name}
+    assert repo["displayName"] == names.get(case, f"{lab.root.name}/app")
+    if case == "refused":
+        assert repo["externalWorktreeVisibility"] == "show"
+    assert commands(lab).count("project setup-update") == {"refused": 2, "root": 0}.get(case, 1)
 
 
 @pytest.mark.parametrize("removal", ["refused start", "retire"])

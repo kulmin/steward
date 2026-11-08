@@ -16,7 +16,6 @@ import stat
 import sys
 import tempfile
 import time
-import uuid
 import zlib
 from collections.abc import Mapping
 from pathlib import Path
@@ -501,7 +500,10 @@ def start(
             lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=made)
             session = argv = None
             if chosen == "plain":  # Orca lanes keep Orca's own launch and MCP set until phase 1b (DESIGN §2)
-                session = str(uuid.uuid4()) if agent == "claude" else None
+                if agent == "claude":  # a version 4 UUID, as uuid.uuid4 makes it; uuid imports platform
+                    digits = os.urandom(16).hex()
+                    digits = f"{digits[:12]}4{digits[13:16]}{'89ab'[int(digits[16], 16) % 4]}{digits[17:]}"
+                    session = f"{digits[:8]}-{digits[8:12]}-{digits[12:16]}-{digits[16:20]}-{digits[20:]}"
                 argv = plain.launch_args(
                     agent,
                     executable=executable,

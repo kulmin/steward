@@ -1082,7 +1082,8 @@ def _submodule_work(
     them, the one the tree records too, counts; and each it cannot check. Each branch tip GitHub lists that
     the clone lacks, as its branches gain commits after the lane's setup cloned it, is fetched first, bounded
     by progress (`dispatch.git`'s `grows`), so what it holds counts as pushed; a tag tip never is, as a
-    shallow clone lacks its history, which may be long, and one the clone holds is subtracted all the same.
+    shallow clone lacks its history, which may be long, and one whose commit the clone holds subtracts all
+    the same, the tag itself held or not.
     Apart, what made a check fail, whole behind a marker, as its words may name the submodule's path, which a
     lane chose. Every git reads the submodule's git directory through a common directory of steward's
     (`_scratch`), so none reads its config or hooks, and none writes there."""
@@ -1119,8 +1120,9 @@ def _submodule_work(
     else:
         try:
             url = dispatch.origin_url(source, sub.slug)
-            # Its branches and tags, what "on its remote" means and what its clone holds, never a PR's head
-            # or merge, which a repo of many PRs holds by the thousand
+            # Its branches and tags, what "on its remote" means, never a PR's head or merge, which a repo of
+            # many PRs holds by the thousand; only the branch tips are fetched, and a tag subtracts only when
+            # its commit is in the store
             heads = ("ls-remote", "--heads", "--tags", Written(url))
             listed = dispatch.source_git(source, *heads, remote=url).split("\n")
             refs = [line.partition("\t") for line in listed if line]

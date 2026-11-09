@@ -580,10 +580,11 @@ def _create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     writes at either path: the vault and its key file are made, groups included, in a folder of this run's
     own beside each, then linked in, key file first, as a link never replaces a name. So a vault or a key
     file put there meanwhile, by Syncthing or a second create, refuses and stays as it was; a key file this
-    run linked in before its vault's link refused is removed. A failure, or a SIGINT, SIGTERM or SIGHUP while
-    the tool runs, which ends the tool, then removes this run's folders and only then acts, leaves neither
-    path made, so a rerun goes ahead; one after the last call lets both be linked in first. Only a SIGKILL
-    or a power loss leaves this run's folders, under dot-names no rerun reads."""
+    run linked in before its vault's link failed, by a refusal or any other error, is removed. A failure, or
+    a SIGINT, SIGTERM or SIGHUP while the tool runs, which ends the tool, then removes this run's folders and
+    only then acts, leaves neither path made, so a rerun goes ahead; one after the last call lets both be
+    linked in first. Only a signal steward does not catch, as SIGKILL or SIGQUIT, or a power loss leaves this
+    run's folders, under dot-names no rerun reads."""
     owners = "refused: the owner makes the vault at a terminal of their own, outside Orca and any agent"
     _unmarked(environ, owners)
     if not os.isatty(0):
@@ -651,7 +652,7 @@ def _create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
             _placed(vault.key_file, key, "key file")
             try:
                 _placed(vault.vault, kdbx, "vault")
-            except Refusal:  # the key file placed is this run's, unless another was put in its place since
+            except BaseException:  # any error: the key file placed is this run's, unless one took its name
                 with contextlib.suppress(FileNotFoundError):
                     if os.path.samestat(os.lstat(key), os.lstat(vault.key_file)):
                         key.unlink()

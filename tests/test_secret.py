@@ -254,9 +254,9 @@ signal.pause()
 # a lock of the caller's held on a descriptor above 2 (as flock(1) holds one), closed descriptors, a working
 # directory of the row's, the system's default path (the OS keyring's fakes), a
 # send of descriptors that the system refuses with the errno given or that meets the open-file limit, lowered
-# at its call to the descriptors open then, or a chdir into the path given that a sandbox's rule refuses
-# (EPERM). Its argv holds the row's tmp_path, by which
-# the vault fixture finds an agent.
+# at its call to the descriptors open then, a chdir into the path given that a sandbox's rule refuses
+# (EPERM), or a link made at the path given that fails with the errno given. Its argv holds the row's
+# tmp_path, by which the vault fixture finds an agent.
 OWNER = """
 import getpass, json, os, sys
 settings = json.loads(sys.argv.pop(1))
@@ -303,6 +303,13 @@ if "unreached" in settings:
             raise PermissionError(1, os.strerror(1), str(path))
         chdir(path)
     os.chdir = unreached
+if "unlinked" in settings:
+    link, (at, number) = os.link, settings["unlinked"]
+    def unlinked(source, path):
+        if str(path) == at:
+            raise OSError(number, os.strerror(number), str(path))
+        link(source, path)
+    os.link = unlinked
 sys.exit(cli.main(sys.argv[1:]))
 """
 
@@ -1595,16 +1602,19 @@ def test_create_refuses_before_its_prompt_and_makes_nothing(vault, project, tmp_
 
 
 @pytest.mark.parametrize(
-    "case", ["passwords differ", "a group fails", "a vault arrives", "a key file arrives"]
+    "case",
+    ["passwords differ", "a group fails", "a vault arrives", "a key file arrives", "the vault's link fails"],
 )
 def test_create_leaves_no_vault_or_key_file_when_it_fails_after_its_prompt(vault, project, tmp_path, case):
     # Two passwords that differ make nothing; a vault whose group fails is never placed. A vault or a key file
     # put at its path during the prompt, by Syncthing or a second create, refuses and stays as it was, never
-    # removed, replaced or reused. Either way no name of the run's is left, so the owner can run it again.
+    # removed, replaced or reused. A vault's link that fails otherwise (EIO) takes back the key file linked
+    # before it. Either way no name of the run's is left, so the owner can run it again.
     configure(project, "keepassxc", "agents/bad/" if case == "a group fails" else "agents/app/")
     kdbx, key = created(project)
     planted = {"a vault arrives": kdbx, "a key file arrives": key}.get(case)
-    with terminal(project, tmp_path, "secret", "create") as session:
+    failing = {"unlinked": [str(kdbx), errno.EIO]} if case == "the vault's link fails" else {}
+    with terminal(project, tmp_path, "secret", "create", **failing) as session:
         session.type(PASSWORD, b"New password for ")
         session.asked(b"Repeat the password for ")
         if planted:
@@ -1618,6 +1628,7 @@ def test_create_leaves_no_vault_or_key_file_when_it_fails_after_its_prompt(vault
         "a group fails": "refused: keepassxc-cli could not write it (exit 1). The group: agents/bad",
         "a vault arrives": arrived.format("vault", kdbx),
         "a key file arrives": arrived.format("key file", key),
+        "the vault's link fails": f"[Errno 5] Input/output error: '{kdbx}'",
     }[case] + "\n"
     assert left(kdbx, key) == ([kdbx.name] if planted == kdbx else [], [key.name] if planted == key else [])
     if planted:

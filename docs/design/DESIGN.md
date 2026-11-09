@@ -2474,12 +2474,13 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     makes beside its path (`vault/.agents.kdbx.<random>/`, `local/keys/.agents.keyx.<random>/`), then
     linked in, key file first, with `link`, which never replaces a name. A name already there refuses
     (`refused: a vault was put at <path> meanwhile, and steward never replaces one; it kept nothing it
-    made`) and stays as it was; a key file this run linked in before its vault's link refused is removed,
-    unless another has taken its name since. A failure, or a SIGINT, SIGTERM or SIGHUP while the tool runs
+    made`) and stays as it was; a key file this run linked in before its vault's link failed, by that
+    refusal or any other error (EIO, ENOSPC, a folder that takes no link), is removed, unless another has
+    taken its name since. A failure, or a SIGINT, SIGTERM or SIGHUP while the tool runs
     (the owner closing the terminal, an ssh session that drops), removes only this run's folders: a signal
     there ends the tool's group, and steward ends by that signal once the folders are gone. So neither path
     is made, and a rerun goes ahead. A signal after the last call lets both be linked in first. Only a
-    SIGKILL or a power loss leaves this run's folders, under dot-names no command reads; the one in
+    signal steward does not catch (SIGKILL, SIGQUIT) or a power loss leaves this run's folders, under dot-names no command reads; the one in
     `vault/` syncs until the owner removes it.
   - **The next step is the backend's.** On `keepassxc`, the success line and the refusal for a vault already
     there name `steward secret remember` and `steward secret unlock`; on `secret-service`, where both refuse,

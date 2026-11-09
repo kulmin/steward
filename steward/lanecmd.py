@@ -37,7 +37,7 @@ from steward import (
     plain,
     scrub,
 )
-from steward.config import ConfigError, parse_duration
+from steward.config import SLUG, ConfigError, parse_duration
 from steward.dispatch import Marked, Refusal, Refused, Written
 from steward.log import ERRORS, recordable
 from steward.project import GITHUB_REMOTE, resolve
@@ -105,8 +105,6 @@ SUBMODULE_CLEAN = re.compile(
     r"|fsmonitor--daemon\.ipc|config|description|packed-refs|shallow|(hooks|info|objects)/.+"
     r"|(logs/)?refs/remotes/.+"
 )
-# The GitHub repo a submodule's URL names (`_submodules`), as GitHub names one.
-SLUG = re.compile(r"(?!\.)[\w.-]+/(?!\.)[\w.-]+", re.ASCII)
 # The refs a tree's own ref store keeps, whatever the format: HEAD, ORIG_HEAD, AUTO_MERGE (the tree a merge, a
 # rebase or a stash pop wrote out), REBASE_HEAD, which a rebase that stopped leaves once continued or skipped,
 # and refs/worktree, refs/bisect and refs/rewritten, each by a name git's `check_refname_format` takes, as git
@@ -770,16 +768,24 @@ def _scratch(source: Path, store: Path | None = None) -> Iterator[Path]:
     """A common directory of a check's own, in a scratch directory outside every lane's sandbox, reached with
     no link on the way (`events.beneath`; what follows goes by path after the walk, DESIGN §2), which holds
     the check's own index too and goes with it: steward's config (`own_common`), all else git reads there
-    linked to `store`, steward's own common directory by default, or a submodule's git directory, and an
-    `info/attributes` that unsets `ident`, the one conversion by which git takes other text for HEAD's
-    (`$Id: … $` for `$Id$`), so no attribute the tree or HEAD sets hides an edit there."""
+    linked to `store`, steward's own common directory by default, or a submodule's git directory, whose
+    objects a store of the scratch's own borrows instead (`objects/info/alternates`, by a fixed path through a
+    link of steward's, so no name a lane chose is written there), which holds what a check fetches
+    (`_submodule_work`); and an `info/attributes` that unsets `ident`, the one conversion by which git takes
+    other text for HEAD's (`$Id: … $` for `$Id$`), so no attribute the tree or HEAD sets hides an edit
+    there."""
     own = dispatch.own_common(source)
     os.close(events.beneath(events.local_dir(source.parent.parent), own.parent))
     with tempfile.TemporaryDirectory(prefix=".index.", dir=own.parent) as scratch:
         common = Path(scratch, "common")
         (common / "info").mkdir(parents=True)
         for name in ("config", *dispatch.LINKED.split()):
-            (common / name).symlink_to((own if name == "config" or store is None else store) / name)
+            if name == "objects" and store is not None:
+                (common / "borrowed").symlink_to(store / name)
+                (common / name / "info").mkdir(parents=True)
+                (common / name / "info" / "alternates").write_text("../borrowed\n")  # from `objects`
+            else:
+                (common / name).symlink_to((own if name == "config" or store is None else store) / name)
         (common / "info" / "attributes").write_text("* -ident\n")
         yield common
 
@@ -1067,10 +1073,12 @@ def _submodule_work(
     cannot see all of it), what its git directory holds beyond a clean submodule's (`SUBMODULE_CLEAN`), and
     the commits its HEAD, refs and reflogs hold (`SUBMODULE_REFS`) that its GitHub repo `sub.slug` holds at
     none of its refs, asked of GitHub by steward's own URL (`origin_url`), as `_work` asks the tree's origin,
-    so a commit at none of them, the one the tree records too, counts; and each it cannot check. Apart, what
-    made a check fail, whole behind a marker, as its words may name the submodule's path, which a lane chose.
-    Every git reads the submodule's git directory through a common directory of steward's (`_scratch`), so
-    none reads its config or hooks."""
+    so a commit at none of them, the one the tree records too, counts; and each it cannot check. Each tip
+    GitHub lists that the clone lacks, as its branches gain commits after the lane's setup cloned it, is
+    fetched first, so what it holds counts as pushed. Apart, what made a check fail, whole behind a marker,
+    as its words may name the submodule's path, which a lane chose. Every git reads the submodule's git
+    directory through a common directory of steward's (`_scratch`), so none reads its config or hooks, and
+    none writes there."""
     work: list[tuple[str, ...]] = []
     said: list[tuple[str, ...]] = []
     gitdir = Path(sub.launch["gitdir"])
@@ -1087,22 +1095,10 @@ def _submodule_work(
         unchecked("uncommitted changes", error)
     ids: set[str] = set()
     try:
-        beyond = set()
-        for at, _, entries, error, _ in dispatch.directories(
-            str(gitdir), dispatch.GIT_DIR_ENTRIES, dispatch.DEEPEST
-        ):
-            if error:
-                raise error
-            below = os.path.relpath(at(), gitdir)
-            for entry in entries:
-                path = os.path.normpath(os.path.join(below, entry.name))
-                if entry.is_dir(follow_symlinks=False):
-                    continue
-                if SUBMODULE_REFS.fullmatch(path):
-                    ids.update(oid.decode() for oid in re.findall(rb"[0-9a-fA-F]{40,}", _read(gitdir / path)))
-                elif not SUBMODULE_CLEAN.fullmatch(path):
-                    beyond.add(path)
-        if beyond:
+        files = _files(gitdir)
+        refs = {path for path in files if SUBMODULE_REFS.fullmatch(path)}
+        ids = _ids(gitdir, refs)
+        if beyond := {path for path in files - refs if not SUBMODULE_CLEAN.fullmatch(path)}:
             work.append(("what its git directory holds beyond a clean submodule's",))
             said.append(
                 Marked(()).marked("Beyond a clean submodule's, its git directory holds", _shown(beyond))
@@ -1128,9 +1124,21 @@ def _submodule_work(
             )
             revisions = "\n".join(["HEAD", *sorted(ids), *(f"^{tip}" for tip in tips)])
             with _scratch(source, gitdir) as common:
-                unpushed = int(
-                    dispatch.lane_git(source, sub.launch, *counted, common=common, stdin=revisions)
-                )
+                lane = functools.partial(dispatch.lane_git, source, sub.launch, common=common)
+                # By id, so no ref and no FETCH_HEAD is written, into the scratch's own store; no git runs in
+                # the submodule's git directory for the refs of the store it borrows, which would read its
+                # config (`core.alternateRefsCommand`), nor in a submodule of its own.
+                if tips:
+                    fetch = (
+                        "fetch",
+                        "--no-write-fetch-head",
+                        "--no-tags",
+                        "--no-recurse-submodules",
+                        "--stdin",
+                    )
+                    off = ("-c", "core.alternateRefsCommand=true")
+                    lane(*off, *fetch, Written(url), remote=url, stdin="\n".join(tips))
+                unpushed = int(lane(*counted, stdin=revisions))
             if unpushed:
                 work.append((f"{unpushed} commits not pushed",))
         except Refused as error:
@@ -1155,24 +1163,14 @@ def _unclean(source: Path, launch: dict) -> tuple[set[str], set[str]]:
     read as its file or record holds it, every object id in it, a reflog's old ones too, never through git,
     whose count reads no pseudo-ref. Empty directories hold nothing. Any error raises, for `_work` to count
     as work."""
-    gitdir, files = launch["gitdir"], set[str]()
-    for at, _, entries, error, _ in dispatch.directories(gitdir, dispatch.GIT_DIR_ENTRIES, dispatch.DEEPEST):
-        if error:
-            raise error
-        below = os.path.relpath(at(), gitdir)
-        files.update(
-            os.path.normpath(os.path.join(below, entry.name))
-            for entry in entries
-            if not entry.is_dir(follow_symlinks=False)
-        )
-    files = {path for path in files if not CLEAN.fullmatch(path)}
+    gitdir = launch["gitdir"]
+    files = {path for path in _files(gitdir) if not CLEAN.fullmatch(path)}
     storage = dispatch.lane_git(
         source, launch, "config", "--local", "--get", "extensions.refstorage", ok=(0, 1)
     ).strip()
     if storage in ("", "files"):  # a ref, or its reflog, as a file below `logs`
         own = {path for path in files if OWN_REF.fullmatch(path.removeprefix("logs/"))}
-        named = {oid for path in own for oid in re.findall(rb"[0-9a-fA-F]{40,}", _read(Path(gitdir, path)))}
-        return files - own, {oid.decode() for oid in named}
+        return files - own, _ids(gitdir, own)
     if storage != "reftable":
         raise Refusal("a ref format steward does not read")
     # The tables the list names, read as git reads it: a line each, and a list git would refuse, or read
@@ -1194,6 +1192,32 @@ def _unclean(source: Path, launch: dict) -> tuple[set[str], set[str]]:
     # `worktrees/<tree>/…`, which git never reads back.
     own |= {oid for ids in logs.values() if ids for oid in ids}
     return held, own
+
+
+def _files(gitdir: str | Path) -> set[str]:
+    """Each file below the git directory `gitdir`, by its path there, found by a walk that follows no link and
+    stops at steward's bounds (`dispatch.directories`); empty directories hold none. Any error raises."""
+    files = set()
+    for at, _, entries, error, _ in dispatch.directories(
+        str(gitdir), dispatch.GIT_DIR_ENTRIES, dispatch.DEEPEST
+    ):
+        if error:
+            raise error
+        below = os.path.relpath(at(), gitdir)
+        files.update(
+            os.path.normpath(os.path.join(below, entry.name))
+            for entry in entries
+            if not entry.is_dir(follow_symlinks=False)
+        )
+    return files
+
+
+def _ids(gitdir: str | Path, paths: Iterable[str]) -> set[str]:
+    """Every object id the files `paths` below `gitdir` hold, a reflog's old ones too, as the files hold them,
+    never through git."""
+    return {
+        oid.decode() for path in paths for oid in re.findall(rb"[0-9a-fA-F]{40,}", _read(Path(gitdir, path)))
+    }
 
 
 def _table(table: Path) -> tuple[dict[str, str | None], dict[tuple[str, bytes], tuple[str, str] | None]]:

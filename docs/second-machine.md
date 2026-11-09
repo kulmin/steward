@@ -39,6 +39,18 @@ steward init ~/Projects/steward
 steward doctor --project ~/Projects/steward
 ```
 
+A project that exists on no machine yet starts with `steward init --new`, which writes its skeleton
+`project.toml` and then does all that `steward init` does:
+
+```sh
+steward init --new ~/Projects/acme
+```
+
+Plain `steward init` of a root under `~/Projects` with no `project.toml` refuses: on a second machine that
+project is still syncing in, so wait for the first sync. Its refusal names the `--new` step for the other
+case. Never run `--new` on a machine waiting for a project another machine has: it would write a second
+`project.toml`. `--new` refuses a root that has one already.
+
 Doctor's `sync` line FAILs, naming why, until `~/Projects` is shared with another device. Its `memory` line
 says WARN instead of OK while that is so: the memory it links to syncs nowhere.
 
@@ -103,8 +115,10 @@ until `install` writes one, so pause the folder while the checkout is made:
    ```
 
    `install` links `steward` and the skills, then runs `steward init ~/Projects/steward`. Init finds the
-   synced `project.toml`, so it writes no new one. It then:
-   - makes the root's own local git repository, which never syncs;
+   synced `project.toml`, so it writes no new one. If it has not arrived yet, init refuses and says to wait
+   for the first sync: wait, then run `install` again, never `steward init --new`. It then:
+   - makes `state/log`, `state/blobs` and `rules/` where the sync has not brought them yet;
+   - makes the root's own local git repository, on branch `main`, which never syncs;
    - links Claude's memory path for the root to `memory/`;
    - writes steward's block of `~/Projects/.stignore`;
    - says `ok: … is Syncthing folder steward-projects`.

@@ -14,7 +14,7 @@ import pytest
 from helpers import ME, ORCA_FAKES, fed_after, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import dispatch, doctor, events, init, log, plain, project, syncthing
+from steward import config, dispatch, doctor, events, init, log, plain, project, syncthing
 from steward.project import registered
 
 
@@ -287,7 +287,7 @@ def test_the_machines_git_config_changes_nothing_init_and_doctor_do_at_the_root(
     machine.mkdir(parents=True)
     (machine / "config").write_text(
         f"[core]\n\thooksPath = {hooks}\n[i18n]\n\tlogOutputEncoding = UTF-16\n"
-        '[remote "machine"]\n\turl = git@github.com:o/r\n'
+        '[remote "machine"]\n\turl = git@github.com:o/r\n[init]\n\tdefaultBranch = trunk\n'
     )
     (machine / "attributes").write_text("project.toml working-tree-encoding=UTF-16\n")
     (machine / "ignore").write_text("*.md\n")
@@ -302,6 +302,14 @@ def test_the_machines_git_config_changes_nothing_init_and_doctor_do_at_the_root(
     assert check["status"] == "OK"
     assert steward("init", str(root)).returncode == 0
     assert "rules/review.md" in git("--git-dir", str(root / ".git"), "ls-files", cwd=root).split()
+    # A new root starts on main; one an older init made on git's default master stays there, and is steward's
+    head = ("--git-dir", str(root / ".git"), "symbolic-ref", "HEAD")
+    assert git(*head, cwd=root) == "refs/heads/main"
+    git("--git-dir", str(root / ".git"), "branch", "-m", "master", cwd=root)
+    assert steward("init", str(root)).returncode == 0
+    assert git(*head, cwd=root) == "refs/heads/master"
+    report = doctor.diagnose(str(root), dict(os.environ), root)
+    assert [check["status"] for check in report["checks"] if check["name"] == "root.repo"] == ["OK"]
 
 
 def test_no_config_turns_on_detached_maintenance_in_stewards_git_or_a_lanes(tmp_path, monkeypatch):
@@ -405,12 +413,14 @@ def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     root.mkdir()
     result = steward("init", str(root))
     assert result.returncode == 1
-    assert "first sync" in result.stderr
+    assert "wait for the first sync" in result.stderr
+    assert f"for a project on no other machine yet, run `steward init --new {root}`" in result.stderr
     assert list(root.iterdir()) == []
     assert registered(os.environ) == []
 
     # The other machine's project.toml arrives by sync; init registers it and adds only the local repository,
-    # drop/, local/ with this host's id and memory/, which the notes that sync later fill.
+    # drop/, local/ with this host's id, memory/, which the notes that sync later fill, and the directories
+    # steward writes to, whichever of them the other machine had yet to fill.
     (root / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
     assert steward("init", str(root)).returncode == 0
     assert registered(os.environ) == [root]
@@ -423,7 +433,93 @@ def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
         "local",
         "memory",
         "project.toml",
+        "rules",
+        "state",
     ]
+    assert all((root / path).is_dir() for path in init.LAYOUT)
+
+
+def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(shared, isolated_env):
+    # ~/Projects is the Syncthing folder steward makes it, where plain init waits for a project.toml to sync
+    # in: `--new` is the one step that starts a project there, all of it in one run (#465).
+    projects = isolated_env / "Projects"
+    (projects / ".stfolder").mkdir()
+    (projects / "clients").mkdir()
+    root = projects / "clients" / "claims"
+    made = steward("init", "--new", str(root))
+    assert made.returncode == 0, made.stderr
+    assert (root / "project.toml").read_text() == config.skeleton()
+    assert all((root / path).is_dir() for path in init.LAYOUT)
+    assert git("symbolic-ref", "HEAD", cwd=root) == "refs/heads/main"
+    assert git("ls-files", cwd=root).split() == [".gitignore", "project.toml"]
+    assert registered(os.environ) == [root]
+    assert b"\n/clients/claims/local\n" in (projects / ".stignore").read_bytes()
+    assert f"ok: {projects} is Syncthing folder projects" in made.stdout.splitlines()
+    # Once it has a project.toml, it is no new project: `--new` refuses, naming plain init, which finishes it
+    again = steward("init", "--new", str(root))
+    assert again.returncode == 1
+    assert (
+        f"{root} has a project.toml already, so it is no new project; run `steward init {root}`"
+        in again.stderr
+    )
+    assert steward("init", str(root)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("under", "refusal", "held"),
+    [
+        ("clients/src/acme", "steward's scan of {projects} does not reach {root}", ""),
+        ("acme/sub", "steward's scan of {projects} does not reach {root}", ""),
+        ("", "{root} is the Syncthing folder that holds every project, so it is none itself", ""),
+        ("claims", "{projects}/acme/src is a link", ""),
+        ("clients", "{root} holds the project {root}/acme", "acme/project.toml"),
+        ("clients", "{root} holds the git checkout {root}/deep/app", "deep/app/.git/HEAD"),
+    ],
+)
+def test_init_new_writes_nothing_in_the_synced_folder_for_a_root_its_sync_refuses(
+    shared, isolated_env, tmp_path, under, refusal, held
+):
+    # The head wrote the skeleton, the layout and drop/ there first, which synced to every peer, and only
+    # then did the sync refuse: a root under src/ or inside another project, where the scan of ~/Projects
+    # never looks, and any root while another project there has a link the sync refuses. ~/Projects itself
+    # it made a project, inside whose working tree no other project could init. A root around a project or
+    # a checkout (`held`) it made too, and the scan, which stops at a root, dropped their lines (#465).
+    projects = isolated_env / "Projects"
+    (projects / ".stfolder").mkdir()
+    (projects / "acme").mkdir()
+    (projects / "acme" / "project.toml").write_text(config.skeleton())
+    if held:  # with no link the sync refuses, so the head made the root and exited 0
+        (projects / under / held).parent.mkdir(parents=True)
+        (projects / under / held).write_text(config.skeleton())
+    else:
+        (projects / "acme" / "src").symlink_to(tmp_path / "acme-src")
+    root = projects / under if under else projects
+    before = sorted(projects.rglob("*"))
+    result = steward("init", "--new", str(root))
+    assert result.returncode == 1 and len(result.stderr.splitlines()) == 1, result.stderr
+    assert refusal.format(projects=projects, root=root) in result.stderr
+    assert sorted(projects.rglob("*")) == before
+    assert registered(os.environ) == []
+
+
+def test_init_makes_its_directories_through_no_link_and_leaves_a_link_at_their_names(tmp_path):
+    # Init makes the layout on every run, so a root that synced in gets it: a `rules` link to shared rules
+    # not cloned here yet is left as it is, where the head failed init on it with a bare EEXIST, and a
+    # `state` link a lane planted refuses, where the head made log/ and blobs/ in its target (#208, #227).
+    root, outside = tmp_path / "project", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (root / "project.toml").write_text(config.skeleton())
+    (root / "rules").symlink_to(root / "src" / "rules")
+    made = steward("init", str(root))
+    assert made.returncode == 0, made.stderr
+    assert os.readlink(root / "rules") == str(root / "src" / "rules")
+    shutil.rmtree(root / "state")
+    (root / "state").symlink_to(outside)
+    refused = steward("init", str(root))
+    assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
+    assert str(root / "state") in refused.stderr
+    assert list(outside.iterdir()) == []
 
 
 def test_two_inits_at_once_register_both_roots(tmp_path, monkeypatch):

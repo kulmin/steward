@@ -29,6 +29,10 @@ line and `steward resume` name the same causes in the same words, even once `~/P
   files stay on disk.
 - A line of yours in `~/Projects/.stignore` excludes the root, or its `project.toml`, `rules/`, `state/`,
   `memory/` or `vault/`. Remove that line.
+- A name under `~/Projects` differs only by case from a project's, or from a name another device has in the
+  folder, such as `FreightClaims/` beside the root `freightclaims`. A case-insensitive disk, as a Mac's,
+  holds the two as one directory, where Syncthing brings neither beside the other and reports a case
+  conflict in its GUI alone. Rename or move the one that is no project, on the machine that has it.
 - Syncthing does not answer, or another folder already has the ID `steward-projects`.
 
 Init refuses before it writes the block for a project under a directory the block excludes everywhere, such
@@ -46,10 +50,11 @@ A project that exists on no machine yet starts with `steward init --new`, which 
 steward init --new ~/Projects/acme
 ```
 
-Plain `steward init` of a root under `~/Projects` with no `project.toml` refuses: on a second machine that
-project is still syncing in, so wait for the first sync. Its refusal names the `--new` step for the other
-case. Never run `--new` on a machine waiting for a project another machine has: it would write a second
-`project.toml`. `--new` refuses a root that has one already.
+Plain `steward init` of a root under `~/Projects` with no `project.toml` writes steward's block of
+`~/Projects/.stignore` and then refuses: on a second machine that project is still to sync in, so wait for
+the first sync. Its refusal names the `--new` step for the other case. Never run `--new` on a machine
+waiting for a project another machine has: it would write a second `project.toml`. `--new` refuses a root
+that has one already.
 
 Doctor's `sync` line FAILs, naming why, until `~/Projects` is shared with another device. Its `memory` line
 says WARN instead of OK while that is so: the memory it links to syncs nowhere.
@@ -85,51 +90,47 @@ of the prefix. It refuses where a vault or a key file is already there, and repl
   mode 600.
 - `~/.local/bin` on `PATH` (for zsh, in `~/.zprofile`), where `install` links `steward`.
 
-## 2. Pair the machines in Syncthing (the owner, once)
+## 2. Give the Mac steward, before it joins the folder (unverified on a Mac)
+
+Syncthing never syncs `.stignore`: each machine has its own. Until steward has written the Mac's block, the
+Mac's `~/Projects` ignores nothing, and would send each checkout of its own whole, `.git` and all, and keep
+nothing out of the roots it receives. So the Mac gets steward, and its block, before it accepts the share.
+The tool's checkout (`steward/src/steward`) never syncs, so the Mac clones it:
+
+```sh
+git clone https://github.com/kulmin/steward.git ~/Projects/steward/src/steward
+~/Projects/steward/src/steward/install
+```
+
+`install` links `steward` and the skills, then runs `steward init ~/Projects/steward`. The root has no
+`project.toml` yet, so init writes steward's block of `~/Projects/.stignore` (`written: steward's block of
+…`), which excludes the tool's clone, the root's `local/` and `.git`, and every git checkout already in the
+Mac's `~/Projects`, whole. Then it refuses, saying to wait for the first sync: never run `steward init --new`
+here. The doctor run that ends `install` FAILs, as the project has not arrived. These are a report: `install`
+exits 0 once its links are made.
+
+## 3. Pair the machines in Syncthing (the owner, once)
 
 1. On the Linux host, check what the share will send: everything under `~/Projects` that steward's block
    does not exclude. That is every directory that is neither a git checkout nor an excluded part of a
    project, such as a migration folder or scratch data, and it syncs whole. Move what must not leave this
    machine out of `~/Projects`, or exclude it with lines of your own below steward's block in
    `~/Projects/.stignore`.
-2. On the Mac, make sure `~/Projects` does not exist or is empty: the share lands there, and anything already
-   in it would sync to the Linux host.
-3. In the Mac's GUI: Actions, Show ID. Copy the device ID.
-4. In the Linux host's GUI: Add Remote Device, paste the Mac's ID and name it (`mac` below). On its Sharing
+2. On the Mac, check `~/Projects` the same way: what is there and no git checkout, such as a folder of
+   notes, syncs to the Linux host. Move what must not leave the Mac out of `~/Projects`.
+3. On the Mac, rename or move each folder under `~/Projects` whose name differs only by case from a project
+   root on the Linux host (each directory there that holds a `project.toml`), such as `FreightClaims/` beside
+   the root `freightclaims`. The Mac's disk holds the two as one directory, where Syncthing brings neither
+   beside the other. Once the share is accepted, doctor's `sync` line, `steward init` and `steward resume`
+   on the Mac name any such folder that is left.
+4. In the Mac's GUI: Actions, Show ID. Copy the device ID.
+5. In the Linux host's GUI: Add Remote Device, paste the Mac's ID and name it (`mac` below). On its Sharing
    tab, tick the `Projects` folder. Save.
-5. In the Mac's GUI: accept the Linux device, then accept the `Projects` share, with `~/Projects` as its folder
-   path.
-6. Wait until both GUIs show the folder Up to Date. On the Linux host, doctor's `sync` line now says OK.
-
-## 3. Give the Mac steward, the first time (unverified on a Mac)
-
-The tool's checkout (`steward/src/steward`) never syncs, so the Mac clones it. The Mac has no `.stignore`
-until `install` writes one, so pause the folder while the checkout is made:
-
-1. In the Mac's GUI: pause the `Projects` folder.
-2. Clone and install:
-
-   ```sh
-   git clone https://github.com/kulmin/steward.git ~/Projects/steward/src/steward
-   ~/Projects/steward/src/steward/install
-   ```
-
-   `install` links `steward` and the skills, then runs `steward init ~/Projects/steward`. Init finds the
-   synced `project.toml`, so it writes no new one. If it has not arrived yet, init refuses and says to wait
-   for the first sync: wait, then run `install` again, never `steward init --new`. It then:
-   - makes `state/log`, `state/blobs` and `rules/` where the sync has not brought them yet;
-   - makes the root's own local git repository, on branch `main`, which never syncs;
-   - links Claude's memory path for the root to `memory/`;
-   - writes steward's block of `~/Projects/.stignore`;
-   - says `ok: … is Syncthing folder steward-projects`.
-
-   The doctor run that ends `install` FAILs on the `lease` line: the Linux host holds the lease until step 4,
-   and `steward resume` takes it in step 5. While the folder is paused, its `sync` line FAILs too (`is
-   paused, so it syncs nothing`) and its `memory` line WARNs. These are a report: `install` exits 0 once its
-   links are made, so `steward resume`, which runs `install` again on this machine, goes on past them.
-3. Resume the `Projects` folder in the Mac's GUI.
-4. If the project has a vault, copy its key file now (step 1).
-5. If the project has a vault, keep its password in the Mac's login Keychain, so that after a restart or a
+6. In the Mac's GUI: accept the Linux device, then accept the `Projects` share, with `~/Projects` as its folder
+   path. Syncthing reads the `.stignore` that step 2 wrote there.
+7. Wait until both GUIs show the folder Up to Date. On the Linux host, doctor's `sync` line now says OK.
+8. If the project has a vault, copy its key file now (step 1).
+9. If the project has a vault, keep its password in the Mac's login Keychain, so that after a restart or a
    logout the coordinator unlocks the vault with no prompt. A keyring entry is the machine's own and never
    syncs, so the Linux host's does not carry over. Run this once, in a terminal of your own outside Orca
    (Terminal.app), as `remember` refuses in Orca's or an agent's:
@@ -177,8 +178,12 @@ steward init
 steward resume
 ```
 
-`steward init` in Orca's terminal at the root registers the root and each clone in Orca. Then
-`steward resume`, in order:
+`steward init` finds the synced `project.toml`, so it writes no new one. It makes `state/log`,
+`state/blobs` and `rules/` where the sync has not brought them yet, the root's own local git repository on
+branch `main`, which never syncs, and the link from Claude's memory path for the root to `memory/`; it
+writes steward's block of `~/Projects/.stignore` anew from the projects now there, says `ok: … is Syncthing
+folder steward-projects`, and, in Orca's terminal at the root, registers the root and each clone in Orca.
+Then `steward resume`, in order:
 
 1. fast-forwards the tool's checkout, and reinstalls when it changed;
 2. checks that Syncthing has brought everything the Linux host wrote, with no conflict copies, and that its
@@ -221,7 +226,8 @@ yet been run on a Mac:
 
 - the Homebrew packages, and `python3` resolving to Homebrew's Python;
 - Syncthing reading and answering from `~/Library/Application Support/Syncthing`;
-- the share accepted at `~/Projects`, and a paused folder while the tool is cloned;
+- the share accepted at `~/Projects`, reading the `.stignore` steward wrote there before it, and Syncthing's
+  case-conflict report for a name that differs only by case;
 - Claude Code's memory path for a `/Users/<user>/Projects/steward` root, and recall through the link;
 - Orca on macOS: adding the root, and `steward init` registering it from an Orca terminal;
 - `keepassxc-cli` from `KeePassXC.app`, and `steward secret unlock` with the copied key file;

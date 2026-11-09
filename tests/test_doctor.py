@@ -746,6 +746,9 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
         "no other device",
         "not answering",
         "outside ~/Projects",
+        "a Mac's name in another case",
+        "a project's name in another case",
+        "another device's name in another case",
     ],
 )
 def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
@@ -785,9 +788,25 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
     elif case == "outside ~/Projects":
         root = initialised(tmp_path / "project", made)
         init.link_memory(root, os.environ)
+    elif case.endswith("in another case"):  # one directory on a case-insensitive disk, as a Mac's (#471)
+        if case != "another device's name in another case":  # a folder of the owner's, no checkout
+            (projects / "FreightClaims").mkdir()
+            (projects / "FreightClaims" / ".mcp.json").write_text("{}\n")
+        if case == "a project's name in another case":  # beside it here, as a case-sensitive disk holds them
+            (projects / "freightclaims").mkdir()
+            (projects / "freightclaims" / "project.toml").write_text("")
+            blocked(root)
+        else:  # the folder's index, which holds another device's names too
+            theirs = "freightclaims" if case == "a Mac's name in another case" else "My Project"
+            shared.browsed = json.dumps([{"name": name} for name in (theirs, "my project")]).encode()
     report = doctor.diagnose(str(root), dict(os.environ), root)
     found = [(check["status"], check["detail"]) for check in report["checks"] if check["name"] == "sync"]
     memory = next(check for check in report["checks"] if check["name"] == "memory")
+    upper, lower = projects / "FreightClaims", projects / "freightclaims"
+    clash = (
+        ", and a case-insensitive disk, as a Mac's, holds the two as one directory, where Syncthing brings "
+        "neither beside the other and reports a case conflict; "
+    )
     nowhere = {
         "no block": [lacks],
         "a stale block": [lacks],
@@ -825,6 +844,17 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         "outside ~/Projects": [
             f"{root} is not under {projects}, the Syncthing folder steward sets up (DESIGN §6.1), so it "
             "syncs to no other machine; move the project there",
+        ],
+        "a Mac's name in another case": [
+            f"{upper} differs from {lower}, which another device has in the folder, only by case"
+            f"{clash}rename or move {upper} out of {projects}"
+        ],
+        "a project's name in another case": [
+            f"{upper} differs from {lower} only by case{clash}rename or move {upper} out of {projects}"
+        ],
+        "another device's name in another case": [
+            f"{projects / 'My Project'}, which another device has in the folder, differs from {root} only by "
+            f"case{clash}on the device that has it, rename or move it out of the folder"
         ],
     }.get(case)
     if nowhere is None:

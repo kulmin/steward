@@ -898,7 +898,7 @@ def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
     "state",
     [
         *("vault", "copy", "needed", "stolen", "unneeded", "release", "steal", "offline", "unlooked"),
-        *("paused", "own", "home", "home beside"),
+        *("paused", "own", "home", "home beside", "case"),
     ],
 )
 def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
@@ -932,6 +932,9 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
         syncthing.folders[0]["path"] = str(lab.projects.parent)
     elif state == "home beside":  # the same beside a ~/Projects folder, as the remedy once led to (#454)
         syncthing.folders.append({**syncthing.folders[0], "id": "home", "path": str(lab.projects.parent)})
+    elif state == "case":  # a Mac's folder of the owner's, one directory with another device's root (#471)
+        (lab.projects / "FreightClaims").mkdir()
+        syncthing.browsed = json.dumps([{"name": "freightclaims"}, {"name": "project"}]).encode()
     else:
         syncthing.folders[0]["paused"] = True
     try:
@@ -978,6 +981,11 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
         f"never reads {lab.projects / '.stignore'}; remove it in Syncthing's GUI (steward changes no folder "
         f"of yours, and its files stay on disk), then run `steward init` at the root, which makes "
         f"{lab.projects} a folder of its own{again}\n",
+        "case": f"steward resume: {lab.projects / 'FreightClaims'} differs from "
+        f"{lab.projects / 'freightclaims'}, which another device has in the folder, only by case, and a "
+        "case-insensitive disk, as a Mac's, holds the two as one directory, where Syncthing brings neither "
+        f"beside the other and reports a case conflict; rename or move {lab.projects / 'FreightClaims'} out "
+        f"of {lab.projects}{again}\n",
     }.get(state) or (
         f"steward resume: Syncthing folder {'home' if state == 'home beside' else 'projects'} at "
         f"{lab.projects.parent} may sync {lab.projects}, and reads no {lab.projects / '.stignore'}, so it "
@@ -988,7 +996,7 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
     )
     assert said.err == expected
     assert untaken(lab) or state == "release"
-    if state in ("own", "home", "home beside"):  # before anything is made
+    if state in ("own", "home", "home beside", "case"):  # before anything is made
         assert not (lab.projects / ".stignore").exists() and not (taker / "local" / "installed").exists()
 
 

@@ -378,7 +378,8 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
     plan = roots, _, text = syncthing.planned(projects, root)
     try:
         folders = syncthing.rest(environ, "/rest/config/folders")
-        reasons = syncthing.unsynced(projects, root, plan, folders, "run `steward init` at the root")
+        index = syncthing.indexed(environ, projects, folders)
+        reasons = syncthing.unsynced(projects, root, plan, folders, index, "run `steward init` at the root")
     except syncthing.SHAPE:
         raise syncthing.Unreachable(syncthing.UNREAD) from None
     if reasons:

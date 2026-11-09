@@ -444,7 +444,8 @@ def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(s
     # in: `--new` is the one step that starts a project there, all of it in one run (#465).
     projects = isolated_env / "Projects"
     (projects / ".stfolder").mkdir()
-    root = projects / "claims"
+    (projects / "clients").mkdir()
+    root = projects / "clients" / "claims"
     made = steward("init", "--new", str(root))
     assert made.returncode == 0, made.stderr
     assert (root / "project.toml").read_text() == config.skeleton()
@@ -452,7 +453,7 @@ def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(s
     assert git("symbolic-ref", "HEAD", cwd=root) == "refs/heads/main"
     assert git("ls-files", cwd=root).split() == [".gitignore", "project.toml"]
     assert registered(os.environ) == [root]
-    assert b"\n/claims/local\n" in (projects / ".stignore").read_bytes()
+    assert b"\n/clients/claims/local\n" in (projects / ".stignore").read_bytes()
     assert f"ok: {projects} is Syncthing folder projects" in made.stdout.splitlines()
     # Once it has a project.toml, it is no new project: `--new` refuses, naming plain init, which finishes it
     again = steward("init", "--new", str(root))
@@ -462,6 +463,56 @@ def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(s
         in again.stderr
     )
     assert steward("init", str(root)).returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("under", "refusal"),
+    [
+        ("clients/src/acme", "steward's scan of {projects} does not reach {root}"),
+        ("acme/sub", "steward's scan of {projects} does not reach {root}"),
+        ("", "{root} is the Syncthing folder that holds every project, so it is none itself"),
+        ("claims", "{projects}/acme/src is a link"),
+    ],
+)
+def test_init_new_writes_nothing_in_the_synced_folder_for_a_root_its_sync_refuses(
+    shared, isolated_env, tmp_path, under, refusal
+):
+    # The head wrote the skeleton, the layout and drop/ there first, which synced to every peer, and only
+    # then did the sync refuse: a root under src/ or inside another project, where the scan of ~/Projects
+    # never looks, and any root while another project there has a link the sync refuses. ~/Projects itself
+    # it made a project, inside whose working tree no other project could init (#465).
+    projects = isolated_env / "Projects"
+    (projects / ".stfolder").mkdir()
+    (projects / "acme").mkdir()
+    (projects / "acme" / "project.toml").write_text(config.skeleton())
+    (projects / "acme" / "src").symlink_to(tmp_path / "acme-src")
+    root = projects / under if under else projects
+    before = sorted(projects.rglob("*"))
+    result = steward("init", "--new", str(root))
+    assert result.returncode == 1 and len(result.stderr.splitlines()) == 1, result.stderr
+    assert refusal.format(projects=projects, root=root) in result.stderr
+    assert sorted(projects.rglob("*")) == before
+    assert registered(os.environ) == []
+
+
+def test_init_makes_its_directories_through_no_link_and_leaves_a_link_at_their_names(tmp_path):
+    # Init makes the layout on every run, so a root that synced in gets it: a `rules` link to shared rules
+    # not cloned here yet is left as it is, where the head failed init on it with a bare EEXIST, and a
+    # `state` link a lane planted refuses, where the head made log/ and blobs/ in its target (#208, #227).
+    root, outside = tmp_path / "project", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (root / "project.toml").write_text(config.skeleton())
+    (root / "rules").symlink_to(root / "src" / "rules")
+    made = steward("init", str(root))
+    assert made.returncode == 0, made.stderr
+    assert os.readlink(root / "rules") == str(root / "src" / "rules")
+    shutil.rmtree(root / "state")
+    (root / "state").symlink_to(outside)
+    refused = steward("init", str(root))
+    assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
+    assert str(root / "state") in refused.stderr
+    assert list(outside.iterdir()) == []
 
 
 def test_two_inits_at_once_register_both_roots(tmp_path, monkeypatch):

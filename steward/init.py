@@ -86,13 +86,18 @@ def _init(root: Path, environ: dict[str, str], new: bool) -> int:
                 " instead of writing a second one, or, for a project on no other machine yet, run"
                 f" `steward init --new {quoted(root)}`"
             )
+        projects = syncthing.projects(environ)
+        if events.within(root, projects):  # each refusal of its sync before anything is written there
+            syncthing.planned(projects, root, new=True)
         root.mkdir(parents=True, exist_ok=True)
         with toml.open("x", encoding="utf-8") as file:
             file.write(config.skeleton())
         print(log.inert(f"created: {toml}"))
-    made = [path for path in LAYOUT if not (root / path).is_dir()]
-    for path in made:  # every directory steward writes to, on a new root and on one that synced in
-        (root / path).mkdir(parents=True, exist_ok=True)
+    # Every directory steward writes to, on a new root and on one that synced in, where nothing is: a link
+    # there, `rules` one to shared rules too, is left as it is, and one on the way refuses (#208, #227).
+    made = [path for path in LAYOUT if not os.path.lexists(root / path)]
+    for path in made:
+        os.close(events.beneath(root, root / path, make=True))
     if made:
         print(log.inert(f"created: {', '.join(f'{root / path}/' for path in made)}"))
     try:  # the owner's own folder for files between machines; one there already is left as it is

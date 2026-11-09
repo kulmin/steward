@@ -157,9 +157,14 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
    second machine never creates a competing `project.toml` (phase 4b); `install` reports the refusal and goes
    on. The refusal names the one step that starts a project on no other machine yet: `steward init --new
    <root>`, which writes the skeleton there, synced or not, and does all the rest of `init`; it refuses a root
-   that has a `project.toml` already, naming plain `init`, so it never writes over one (#465). On every run,
-   `init` makes the directories steward writes to where they are missing: `state/log`, `state/blobs` and
-   `rules/`, on a new root and on one whose `project.toml` synced in alike; a second run changes nothing.
+   that has a `project.toml` already, naming plain `init`, so it never writes over one (#465). Before `init`
+   writes a skeleton under `~/Projects`, it makes every check of that folder's sync (§6.3) as if the root
+   were a project already, so a root the sync would refuse (`~/Projects` itself, one its scan does not
+   reach, or any while another project there is refused) leaves nothing in the folder. On every run, `init`
+   makes the directories steward writes to where nothing is at their names: `state/log`, `state/blobs` and
+   `rules/`, on a new root and on one whose `project.toml` synced in alike; a second run changes nothing. A
+   link at one of those names is left as it is, a `rules` link to shared rules among them, and a link on the
+   way refuses, so none leads the directories out of the root (#208, #227).
    `init` also makes the root its local git repository when it has no `.git` yet (§5), and in an Orca
    terminal at the root, when Orca answers, it registers the root as an Orca repo (`repo add`) unless Orca has
    it already (§2).

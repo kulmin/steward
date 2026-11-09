@@ -146,26 +146,34 @@ def _literal(path: PurePosixPath) -> str:
     return "".join(f"\\{char}" if char in WILDCARDS else char for char in anchored)
 
 
-def scan(projects: Path) -> tuple[list[Path], list[Path]]:
+def scan(projects: Path, new: Path | None = None) -> tuple[list[Path], list[Path]]:
     """The project roots under `projects` (each directory that holds a project.toml) and the other git
     checkouts there (each that holds a `.git` and no project.toml), by one walk, bounded: it enters neither,
     since a project's root holds its own (§5) and a checkout is excluded whole, nor a `.git`, a `node_modules`
     or a `src/` anywhere (`STOPS`), nor Syncthing's own (`own`), whose `.stversions` keeps old
     copies of projects. A directory steward cannot list refuses (`dispatch.unlooked`), and so does
     a project or a checkout with a line break in a name of its path under `projects`, an ancestor's too, as
-    no `.stignore` line can hold one."""
-    roots, others = [], []
+    no `.stignore` line can hold one. `new`, a path under `projects` init is about to make a root, is one
+    where the walk reaches it: there already, or, below the deepest directory on its way the walk enters, not
+    there yet, with no name the walk would not enter."""
+    roots, others, deepest = [], [], projects
     for top, directories, files in dispatch.walk(projects, onerror=dispatch.unlooked):
         at = Path(top)
-        if "project.toml" in files and dispatch.probe(stat.S_ISREG, at / "project.toml"):
+        if at == new or ("project.toml" in files and dispatch.probe(stat.S_ISREG, at / "project.toml")):
             roots.append(at)
         elif ".git" in (*directories, *files) and at != projects:
             others.append(at)
         else:
             directories[:] = sorted(n for n in directories if n not in STOPS and not own(n))
+            if new is not None and new.is_relative_to(at):
+                deepest = at
             continue
         directories[:] = []
-        # Each name of its path under ~/Projects is in its .stignore line, an ancestor's too
+    if new is not None and new not in roots:
+        rest = new.relative_to(deepest).parts
+        if not os.path.lexists(deepest / rest[0]) and not any(n in STOPS or own(n) for n in rest):
+            roots.append(new)
+    for at in (*roots, *others):  # each name of its path under ~/Projects is in its .stignore line
         names = at.relative_to(projects).parts
         if broken := next((n for n, name in enumerate(names, 1) if any(c in name for c in "\r\n")), None):
             named = projects.joinpath(*names[:broken])
@@ -240,7 +248,7 @@ def projects(environ: Mapping[str, str]) -> Path:
     return Path(environ.get("HOME") or Path.home()) / "Projects"
 
 
-def planned(projects: Path, root: Path) -> tuple[list[Path], bytes, bytes]:
+def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path], bytes, bytes]:
     """The project roots under `projects` (`scan`), and what `projects/.stignore` holds and is to hold, with
     steward's block from them (`stignore`), which init, doctor and resume read: steward's own project's block
     always, even before it is there, then each project's as its project.toml lists its repos. Refused where
@@ -249,13 +257,24 @@ def planned(projects: Path, root: Path) -> tuple[list[Path], bytes, bytes]:
     `local` or listed `src/<repo>` is a link (`unlinked`), steward's own project too; and where the block
     excludes a root, as one under a directory a whole-tree line names (a `target`, a `Target` too, as a
     macOS peer reads every line ignoring case), naming the move, so steward never writes a block that keeps a
-    project it registers on this machine."""
+    project it registers on this machine. Refused, too, where `root` is `projects` itself, which holds every
+    project. With `new`, `root` is one init is about to write the skeleton project.toml in, a project that
+    lists no repo, so each refusal comes before init writes anything in the folder."""
     if not events.within(root, projects):
         raise Refused(
             f"{root} is not under {projects}, the Syncthing folder steward sets up (DESIGN §6.1), so it "
             "syncs to no other machine; move the project there"
         )
-    roots, others = scan(projects)
+    if events.same(root, projects):
+        raise Refused(
+            f"{root} is the Syncthing folder that holds every project, so it is none itself; make the "
+            "project in a directory under it"
+        )
+    named = None
+    if new:  # by its path under `projects`, as the walk names each directory
+        real = Path(events.real(root))
+        named = projects / real.relative_to(next(up for up in real.parents if events.same(up, projects)))
+    roots, others = scan(projects, named)
     if not any(events.same(found, root) for found in roots):
         raise Refused(
             f"steward's scan of {projects} does not reach {root}, as it enters no project, checkout, .git, "
@@ -265,7 +284,7 @@ def planned(projects: Path, root: Path) -> tuple[list[Path], bytes, bytes]:
     blocks: dict[PurePosixPath, set[str]] = {PurePosixPath("steward"): {"steward"}}
     for found in roots:
         try:
-            names = {repo.name for repo in config.load(found).repos}
+            names = set() if found == named else {repo.name for repo in config.load(found).repos}
         except ConfigError as error:
             raise Refusal(
                 f"steward cannot read the repos of {found / 'project.toml'}: ", *dispatch.parts(error)

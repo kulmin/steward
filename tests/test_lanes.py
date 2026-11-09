@@ -6121,8 +6121,9 @@ def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_on
     git("add", ".", cwd=work_tree)
     git("update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},vendor/x", cwd=work_tree)
     git("commit", "--quiet", "-m", "lib", cwd=work_tree)
-    # A release tag on a commit no branch reaches, which the clone holds as its GitHub repo does
-    released = git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "release", cwd=work_tree).strip()
+    # A release tag on a root commit no branch reaches, which the clone holds as its GitHub repo does; it
+    # reaches no commit of main, so once main moves past the clone, only a fetch of its tip shows `lib` pushed
+    released = git("commit-tree", "HEAD^{tree}", "-m", "release", cwd=work_tree).strip()
     git("tag", "--annotate", "-m", "v1", "v1", released, cwd=work_tree)
     git("push", "--quiet", "origin", "HEAD:main", "v1", cwd=work_tree)
     add = ("-c", "protocol.file.allow=always", "submodule", "add", "--quiet")

@@ -1519,6 +1519,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     ref, a directory) follows links, and a lane can plant one at `refs/`, `logs/`, `packed-refs` or any
     directory under them, before the refusal or after it, so a repair would change another repository or a
     file outside this one, as a removal of a tree by name would through a link on its way (#176).
+  - A retire or resume of a lane whose setup checked out a submodule shallow or single-branch (`shallow =
+    true`, `--depth`, `--single-branch`) fetches, each time, the whole history of every branch of its GitHub
+    repo the clone lacks, down to the root, before it counts the submodule's commits (#464): 5.2 MB in a probe
+    whose one other branch held a 5 MiB file. The verdict is the same, and a full clone, which holds every
+    branch, fetches only the commits its branches gained since the setup.
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.

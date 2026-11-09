@@ -576,8 +576,14 @@ def _create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     As for `unlock`, a lane's process never asks: agent markers or no terminal refuse; and every check that
     needs no password comes before the prompt: the tool, the prefix, and no vault or key file already there,
     a link included. The password goes onto the tool's stdin alone. Everything it makes is the owner's alone
-    from the start (umask 077); keepassxc-cli makes the key file mode 400, set to 600 after. A failure once
-    the tool ran removes the vault and the key file, so the owner can run it again."""
+    from the start (umask 077); keepassxc-cli makes the key file mode 400, set to 600 after. The tool never
+    writes at either path: the vault and its key file are made, groups included, in a folder of this run's
+    own beside each, then linked in, key file first, as a link never replaces a name. So a vault or a key
+    file put there meanwhile, by Syncthing or a second create, refuses and stays as it was; a key file this
+    run linked in before its vault's link refused is removed. A failure, or a SIGINT, SIGTERM or SIGHUP while
+    the tool runs, which ends the tool, then removes this run's folders and only then acts, leaves neither
+    path made, so a rerun goes ahead; one after the last call lets both be linked in first. Only a SIGKILL
+    or a power loss leaves this run's folders, under dot-names no rerun reads."""
     owners = "refused: the owner makes the vault at a terminal of their own, outside Orca and any agent"
     _unmarked(environ, owners)
     if not os.isatty(0):
@@ -589,47 +595,92 @@ def _create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
             "refused: secrets.agent_prefix is empty, so agents could read no group of the vault; set it in "
             'project.toml first, for example "agents/<project>/"'
         )
-    if os.path.lexists(vault.vault):
+    then = (  # the next step: none on secret-service, where remember and unlock refuse
+        "; `steward secret remember` keeps the vault's password in the OS keyring, or `steward secret "
+        "unlock` opens it"
+        if project.secret_backend == "keepassxc"
+        else ""
+    )
+    kdbx, key = vault.vault, vault.key_file
+    if os.path.lexists(kdbx):
+        raise Refusal(f"refused: a vault is already at {kdbx}{then}")
+    if os.path.lexists(key):
         raise Refusal(
-            f"refused: a vault is already at {vault.vault}; `steward secret remember` keeps its password in "
-            "the OS keyring, or `steward secret unlock` opens it"
-        )
-    if os.path.lexists(vault.key_file):
-        raise Refusal(
-            f"refused: a key file is already at {vault.key_file}, and a new vault gets a new one; move it "
-            "away first"
+            f"refused: a key file is already at {key}, and a new vault gets a new one; move it away first"
         )
     mask = os.umask(0o077)
     try:
-        vault.vault.parent.mkdir(exist_ok=True)
-        vault.key_file.parent.mkdir(exist_ok=True)
+        kdbx.parent.mkdir(exist_ok=True)
+        key.parent.mkdir(exist_ok=True)
         _hardened()
-        typed = _typed(vault.vault, "New password for")
-        if _typed(vault.vault, "Repeat the password for") != typed:
+        typed = _typed(kdbx, "New password for")
+        if _typed(kdbx, "Repeat the password for") != typed:
             raise Refusal("refused: the two passwords typed differ; nothing was made")
         vault.password = os.fsencode(typed) + b"\n"
-        made = [vault.path, "db-create", "-q", "--set-key-file", str(vault.key_file), "-p", str(vault.vault)]
-        by, levels = time.monotonic() + WAIT, project.agent_prefix.rstrip("/").split("/")
-        try:  # db-create reads the password twice, as typed and repeated
-            _called(vault.name, made, vault.password * 2, "vault", str(vault.vault), by, "write")
+        stops: list[int] = []
+
+        def stop(number: int, frame: object) -> None:  # the run's folders go first, then the signal acts
+            stops.append(number)
+            process.cancel()
+
+        signals = {
+            number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        }
+        process.catch(stop, *signals)
+        folders: list[Path] = []
+        try:
+            for path in (kdbx, key):
+                folders.append(Path(tempfile.mkdtemp(prefix=f".{path.name}.", dir=path.parent)))
+            vault.vault, vault.key_file = folders[0] / kdbx.name, folders[1] / key.name
+            made = [
+                vault.path,
+                "db-create",
+                "-q",
+                "--set-key-file",
+                str(vault.key_file),
+                "-p",
+                str(vault.vault),
+            ]
+            by, levels = time.monotonic() + WAIT, project.agent_prefix.rstrip("/").split("/")
+            # db-create reads the password twice, as typed and repeated
+            _called(vault.name, made, vault.password * 2, "vault", str(kdbx), by, "write")
             os.chmod(vault.key_file, 0o600)
             for depth in range(1, len(levels) + 1):
                 group = "/".join(levels[:depth])
                 vault.call(["mkdir"], [group], "group", group, by)
-        except BaseException:
-            for path in (vault.vault, vault.key_file):
+            _placed(vault.key_file, key, "key file")
+            try:
+                _placed(vault.vault, kdbx, "vault")
+            except Refusal:  # the key file placed is this run's, unless another was put in its place since
                 with contextlib.suppress(FileNotFoundError):
-                    path.unlink()
-            raise
+                    if os.path.samestat(os.lstat(key), os.lstat(vault.key_file)):
+                        key.unlink()
+                raise
+        finally:
+            for folder in folders:
+                shutil.rmtree(folder)
+            for number, handler in signals.items():
+                signal.signal(number, handler)
+            if stops:
+                process.leave(stops[0], None)
     finally:
         os.umask(mask)
     print(
-        f"created: the vault at {vault.vault}, with the group {project.agent_prefix}, and its key file at "
-        f"{vault.key_file}, mode 600, which never syncs: copy it to each other machine by hand. "
-        "`steward secret remember` keeps the vault's password in the OS keyring, or `steward secret unlock` "
-        "opens it"
+        f"created: the vault at {kdbx}, with the group {project.agent_prefix}, and its key file at {key}, "
+        f"mode 600, which never syncs: copy it to each other machine by hand{then}"
     )
     return 0
+
+
+def _placed(made: Path, path: Path, what: str) -> None:
+    """`made` linked in at `path`, which a link never replaces: a name already there refuses."""
+    try:
+        os.link(made, path)
+    except FileExistsError:
+        raise Refusal(
+            f"refused: a {what} was put at {path} meanwhile, and steward never replaces one; it kept nothing "
+            "it made"
+        ) from None
 
 
 def _remember(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:

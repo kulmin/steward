@@ -2462,14 +2462,28 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
   group for each level of `secrets.agent_prefix` with `keepassxc-cli mkdir`, one call per level (`agents`, then
   `agents/freightclaims`), as `mkdir` needs the parent group to exist. It refuses as `unlock` does under agent
   markers or without a terminal on stdin. Then, before its prompt, it refuses a `keepassxc-cli` it does not
-  find, an empty `agent_prefix`, and a vault or a key file already at its path, a link to nothing included: it
-  never replaces either, and the refusal for a vault names `remember` and `unlock`. Two passwords that differ
-  make nothing. The password goes onto the tool's stdin alone, twice for `db-create` (typed and repeated) and
-  once for each `mkdir`, never argv, the environment or a log. All it makes is the owner's alone from the start
-  (umask 077); `keepassxc-cli` 2.8 makes the key file mode 400, which steward then sets to 600. A failure once
-  the tool ran removes the vault and the key file, so the owner can run it again. On success it names
-  `steward secret remember` and `steward secret unlock` as the next step. It is a WRITE command, which no lane
-  runs.
+  find, an empty `agent_prefix`, and a vault or a key file already at its path, a link to nothing included.
+  Two passwords that differ make nothing. The password goes onto the tool's stdin alone, twice for
+  `db-create` (typed and repeated) and once for each `mkdir`, never argv, the environment or a log. All it
+  makes is the owner's alone from the start (umask 077); `keepassxc-cli` 2.8 makes the key file mode 400,
+  which steward then sets to 600. It is a WRITE command, which no lane runs.
+  - **It never touches a vault or key file it did not make.** The prompt takes as long as the owner likes,
+    and Syncthing may deliver a vault meanwhile, or a second `create` finish: `db-create` 2.8 refuses a vault
+    already there and reuses a key file already there. So the tool never writes at either path. The vault
+    and its key file are made, groups included, under names of this run's own, each in a folder `mkdtemp`
+    makes beside its path (`vault/.agents.kdbx.<random>/`, `local/keys/.agents.keyx.<random>/`), then
+    linked in, key file first, with `link`, which never replaces a name. A name already there refuses
+    (`refused: a vault was put at <path> meanwhile, and steward never replaces one; it kept nothing it
+    made`) and stays as it was; a key file this run linked in before its vault's link refused is removed,
+    unless another has taken its name since. A failure, or a SIGINT, SIGTERM or SIGHUP while the tool runs
+    (the owner closing the terminal, an ssh session that drops), removes only this run's folders: a signal
+    there ends the tool's group, and steward ends by that signal once the folders are gone. So neither path
+    is made, and a rerun goes ahead. A signal after the last call lets both be linked in first. Only a
+    SIGKILL or a power loss leaves this run's folders, under dot-names no command reads; the one in
+    `vault/` syncs until the owner removes it.
+  - **The next step is the backend's.** On `keepassxc`, the success line and the refusal for a vault already
+    there name `steward secret remember` and `steward secret unlock`; on `secret-service`, where both refuse,
+    they name none.
 - **The OS keyring stays the desktop's own (the owner, #447).** KeePassXC never becomes the desktop's
   Secret Service provider: gnome-keyring keeps `org.freedesktop.secrets` on Linux, and the login Keychain
   stays macOS's. The OS keyring holds desktop apps' secrets and, where the owner keeps it there, the vault's

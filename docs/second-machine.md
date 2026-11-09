@@ -53,8 +53,9 @@ steward secret create
 
 It asks twice for the vault's new password (its own, never one used elsewhere), then makes
 `vault/agents.kdbx`, its key file `local/keys/agents.keyx` (mode 600, never synced) and a group for each level
-of the prefix. It refuses where a vault or a key file is already there. Then keep the password in the OS
-keyring with `steward secret remember`, or run `steward secret unlock` after each restart instead.
+of the prefix. It refuses where a vault or a key file is already there, and replaces neither. Then, with
+`secrets.backend = "keepassxc"` (the default), keep the password in the OS keyring with
+`steward secret remember`, or run `steward secret unlock` after each restart instead.
 
 ## 1. Install on the Mac (unverified on a Mac)
 

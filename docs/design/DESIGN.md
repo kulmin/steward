@@ -147,15 +147,16 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
    found under `~/Projects`, plus steward's own block, and make `~/Projects` a Syncthing folder of its own
    (§6.3, #454), before the root's local repository is made and before anything is shared.
 5. Registers projects: `steward init ~/Projects/steward`, plus every other `project.toml` found under
-   `~/Projects`. `init` registers an existing `project.toml` and writes a skeleton only when there is none
-   **and** no Syncthing folder syncs the directory. A Syncthing folder holds a `.stfolder` marker in the
+   `~/Projects`. `init` registers an existing `project.toml` and writes a skeleton only when there is none,
+   the root is not under `~/Projects`, **and** no Syncthing folder syncs the directory. A Syncthing folder holds a `.stfolder` marker in the
    directory or an ancestor, and it counts as not syncing the directory only when its `.stignore` provably
    excludes it: a literal `/a/b` line naming the directory or an ancestor, or a literal single-name line
    matching one of its path components, with no `!` include that could reach back in and no `#include`.
-   (Once `~/Projects` is a Syncthing folder of its own, step 4, every root under it is synced.) Inside a
-   synced folder with no `project.toml` yet, plain `init` refuses and says to wait for the first sync, so a
-   second machine never creates a competing `project.toml` (phase 4b); `install` reports the refusal and goes
-   on. The refusal names the one step that starts a project on no other machine yet: `steward init --new
+   Under `~/Projects`, or inside a synced folder, with no `project.toml` yet, plain `init` refuses and says to
+   wait for the first sync, so a second machine never creates a competing `project.toml` (phase 4b);
+   `install` reports the refusal and goes on. Under `~/Projects` it first writes steward's block of its
+   `.stignore` (step 4), so a second machine has its block before it accepts the share: Syncthing never
+   syncs `.stignore`, and a `~/Projects` without one would send each of its checkouts whole (#471). The refusal names the one step that starts a project on no other machine yet: `steward init --new
    <root>`, which writes the skeleton there, synced or not, and does all the rest of `init`; it refuses a root
    that has a `project.toml` already, naming plain `init`, so it never writes over one (#465). Before `init`
    writes a skeleton under `~/Projects`, it makes every check of that folder's sync (§6.3) as if the root
@@ -2379,7 +2380,7 @@ include, so **every whole-tree exclusion comes first and the nested `!` includes
 /CargoClaimSolutions/freightclaims/src/.github
 /CargoClaimSolutions/freightclaims/src/ops
 /CargoClaimSolutions/freightclaims/local
-// every other git checkout under ~/Projects that is no project, whole
+// every git checkout under ~/Projects outside a project, at any depth, whole
 /<other checkout>
 // steward: its block ends; every line outside the block is the owner's, kept as it is
 // 2. nested includes LAST: the owner's own lines, if any
@@ -2405,19 +2406,19 @@ drop the `src` folders inside the synced reference code. The file is never synce
 machine-local, so `init` (which `install` runs) and `resume` register every `project.toml` found under
 `~/Projects` and regenerate the blocks before anything is cloned (`syncthing.planned`, the one generation both
 write and doctor checks); steward's own block is always written, even before its project exists. The scan that finds them
-is one walk of `~/Projects` per run, bounded: it enters no project's root and no checkout, nor a `.git`, a
-`node_modules` or a `src/` anywhere, nor Syncthing's own (`.stfolder`, `.stversions`, a conflict copy, a
+is one walk of `~/Projects` per run, bounded: it enters no project's root and no checkout, nor a `.git` or a
+`node_modules` anywhere, but it does enter a `src/` outside a project, nor Syncthing's own (`.stfolder`, `.stversions`, a conflict copy, a
 `.syncthing.*.tmp`: `syncthing.own`, the one definition the needed set reads too), so a `project.toml` inside a
-project, a checkout or a `src/` is not another project, nor is the old copy Syncthing's versioning keeps of one
+project or a checkout is not another project, nor is the old copy Syncthing's versioning keeps of one
 under `.stversions/`, and a directory it cannot list refuses, never read as empty. Each `project.toml` it
 finds is read by `config.load`, so each of its values is checked for its type and form as that project's own
 commands check it, and one that fails refuses, naming its file and key. A project or a checkout with a
 line break in any name of its path under `~/Projects`, an ancestor's too, refuses, as no `.stignore` line can
-hold it. On a machine whose `~/Projects` already syncs, the tool's own clone comes before
-`install`, so the folder is paused (or `/steward/src/steward` added to `.stignore` by hand) before that
-one clone (`docs/second-machine.md`, step 3). A git checkout under `~/Projects` that is not a registered project (another repo the owner
-keeps there) gets its own exclusion too: the generator excludes every directory, at any depth, that holds a
-`.git` and no `project.toml`. Inside a registered project, whose block excludes only its root `.git` and the `.git.partial` that `init`
+hold it. A second machine clones the tool and runs `install` before it accepts the share, so its block,
+which excludes that clone and each of its own checkouts, is there first (`docs/second-machine.md`, step 2,
+#471). A git checkout under `~/Projects` that is not a registered project (another repo the owner
+keeps there) gets its own exclusion too: the generator excludes every directory outside a registered project, at any depth and under a
+`src/` too, that holds a `.git` and no `project.toml`; the root `init` is about to make counts as registered for its own `src/`, where §5 moves a project's code. Inside a registered project, whose block excludes only its root `.git` and the `.git.partial` that `init`
 makes it in, its listed `src/<repo>` clones, each with the dot-name `src/.<repo>.clone` it is cloned in, and `local`, the whole-tree `**/.git` excludes the `.git` of each other nested
 checkout at any depth (`src/legacy/*/.git`, `src/knowledgebase/.git`), with no walk of the reference code,
 so it still syncs without its `.git`, as `syncthing.excluded` has it. Each line excludes a path by its name
@@ -2456,7 +2457,17 @@ all decide by, each reason with the one fix that clears it, in the same words:
   `project.toml`, `rules/`, `state/`, `memory/` or `vault/`, as Syncthing's first matching line decides
   (`syncthing.decides`), named by its number in the file as it is on disk. Such a line is always the
   owner's: `planned` refuses a block that excludes a root it registers (one under a directory a whole-tree
-  line names, a `target`, say), naming the move, so steward never writes one, nor names its own line.
+  line names, a `target`, say), naming the move, so steward never writes one, nor names its own line;
+- no name on this disk under `~/Projects` differs only by case, folded as a macOS peer folds it
+  (`syncthing.folded`), from one the folder holds: each project here and each directory on its way, and each
+  name at the top of the folder's index (`syncthing.indexed`, `/rest/db/browse`), which holds the names of
+  every device that shares it, unless the folder is paused (#471). A case-insensitive disk, as a Mac's,
+  holds the two as one entry. Syncthing then brings neither beside the other: a remote file that would
+  clash with a local one "cannot be synchronized to such a system and will be reported as a case conflict",
+  in its GUI alone (Syncthing docs, Understanding Synchronization, case sensitivity). So a Mac's
+  `FreightClaims/` beside the Linux root `freightclaims` keeps that root off the Mac, with nothing in steward
+  to say so. The owner renames or moves the one that is no project here, on the machine that has it; the
+  runbook does so before the share is accepted.
 
 `init` makes the folder only where the root would then sync correctly; else it prints the first reason
 (`todo:`). It prints the owner's steps instead where Syncthing cannot be asked, or another folder has the ID
@@ -3185,7 +3196,7 @@ Nothing resume makes sits in the synced folder before its exclusion is in effect
 `.stignore` block come first, before step 1, which writes `local/`, and the arbiter's clone in step 2. Before
 anything is written, resume refuses unless the root syncs correctly through `~/Projects` (§6.1, §6.3's
 predicate, `syncthing.unsynced`), as no other folder reads that `.stignore`; it refuses where the folder
-that holds it (handoff's lookup) is paused or sends nothing, refuses a root its bounded scan does not reach (one under a `src/`, say), which no block would exclude, and reads the whole `.stignore` it is
+that holds it (handoff's lookup) is paused or sends nothing, refuses a root its bounded scan does not reach (one inside another project, say), which no block would exclude, and reads the whole `.stignore` it is
 about to write as Syncthing's first matching line reads it, against one probe of each exclusion §6.3
 requires: each whole-tree name wherever it is, each suffix's class of names (`*.db-wal`), which only a
 line that excludes every name of it proves, never one that names one of them, each project's block and each

@@ -347,9 +347,9 @@ def _sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
             found.append(
                 (f"{projects / '.stignore'} lacks steward's block as steward writes it now; {init}",)
             )
-        reasons = syncthing.unsynced(
-            projects, root, plan, syncthing.rest(environ, "/rest/config/folders"), init
-        )
+        folders = syncthing.rest(environ, "/rest/config/folders")
+        index = syncthing.indexed(environ, projects, folders)
+        reasons = syncthing.unsynced(projects, root, plan, folders, index, init)
         found += reasons
         if not reasons:  # so the folder that holds the root is ~/Projects
             folder = handoff._folder(root, environ)[1]

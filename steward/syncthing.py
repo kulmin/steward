@@ -47,7 +47,7 @@ GO_LOWER = {0x130: "i"}  # where Go's `unicode.ToLower` lowers a character other
 CONFLICT = (
     ".sync-conflict-"  # in each conflict copy's name: `<name>.sync-conflict-<date>-<time>-<device><ext>`
 )
-STOPS = frozenset({".git", "node_modules", "src"})  # what the scan of ~/Projects never enters
+STOPS = frozenset({".git", "node_modules"})  # what the scan of ~/Projects never enters
 # The areas of a root the next machine needs, which no line of ~/Projects/.stignore may exclude (`unsynced`)
 SYNCED = ("project.toml", "rules", "state", "memory", "vault")
 # The lines around steward's block in ~/Projects/.stignore (DESIGN §6.3); each line outside is the owner's
@@ -149,33 +149,27 @@ def _literal(path: PurePosixPath) -> str:
 
 def scan(projects: Path, new: Path | None = None) -> tuple[list[Path], list[Path]]:
     """The project roots under `projects` (each directory that holds a project.toml) and the other git
-    checkouts there (each that holds a `.git` and no project.toml), by one walk, bounded: it enters neither,
-    since a project's root holds its own (§5) and a checkout is excluded whole, nor a `.git`, a `node_modules`
-    or a `src/` anywhere (`STOPS`), nor Syncthing's own (`own`), whose `.stversions` keeps old
-    copies of projects. A directory steward cannot list refuses (`dispatch.unlooked`), and so does
-    a project or a checkout with a line break in a name of its path under `projects`, an ancestor's too, as
-    no `.stignore` line can hold one. `new`, a path under `projects` init is about to make a root, is one
-    where the walk reaches it: there already, or, below the deepest directory on its way the walk enters, not
-    there yet, with no name the walk would not enter. The walk enters `new`, and a project or a checkout
-    below it refuses, naming it, as each later walk stops at the new root, so `.stignore` would lose its
-    lines and what they exclude would sync."""
+    checkouts there (each that holds a `.git` and no project.toml), at any depth, under a `src/` too, by one
+    walk, bounded: it enters neither, since a project's root holds its own (§5) and a checkout is excluded
+    whole, nor a `.git` or a `node_modules` anywhere (`STOPS`), nor Syncthing's own (`own`), whose
+    `.stversions` keeps old copies of projects. A directory steward cannot list refuses
+    (`dispatch.unlooked`), and so does a project or a checkout with a line break in a name of its path under
+    `projects`, an ancestor's too, as no `.stignore` line can hold one. `new`, a path under `projects` init is
+    about to make a root, is one where the walk reaches it: there already, or, below the deepest directory
+    on its way the walk enters, not there yet, with no name the walk would not enter. The walk enters `new`,
+    so what is below it is found (`planned` refuses it), but for its own `src/`, the place of a project's code
+    (§5), where a checkout syncs as the reference code it is once the root exists (§6.3)."""
     roots, others, deepest = [], [], projects
     for top, directories, files in dispatch.walk(projects, onerror=dispatch.unlooked):
         at = Path(top)
         root = "project.toml" in files and dispatch.probe(stat.S_ISREG, at / "project.toml")
         if at != new and (root or (".git" in (*directories, *files) and at != projects)):
-            what = "project" if root else "git checkout"
-            if new is not None and at.is_relative_to(new):
-                raise Refused(
-                    f"{new} holds the {what} {at}, and steward's scan of {projects} stops at a project, so "
-                    "with one around it .stignore would lose its lines and what they exclude would sync; "
-                    "make the new project elsewhere"
-                )
             (roots if root else others).append(at)
             directories[:] = []
             continue
         if at == new:
             roots.append(at)
+            directories[:] = [n for n in directories if n != "src"]
         directories[:] = sorted(n for n in directories if n not in STOPS and not own(n))
         if new is not None and new.is_relative_to(at):
             deepest = at
@@ -264,7 +258,9 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
     always, even before it is there, then each project's as its project.toml lists its repos. Refused where
     `root` is not among them, as no block would exclude what steward makes there; where a project.toml does
     not load, naming its file and key, as its own commands would refuse it; where a project's `src`,
-    `local` or listed `src/<repo>` is a link (`unlinked`), steward's own project too; and where the block
+    `local` or listed `src/<repo>` is a link (`unlinked`), steward's own project too; where `new`'s root holds
+    a project or a checkout outside its own `src/`, as each later walk stops at the new root, so `.stignore`
+    would lose their lines and what they exclude would sync; and where the block
     excludes a root, as one under a directory a whole-tree line names (a `target`, a `Target` too, as a
     macOS peer reads every line ignoring case), naming the move, so steward never writes a block that keeps a
     project it registers on this machine. Refused, too, where `root` is `projects` itself, which holds every
@@ -287,8 +283,8 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
     roots, others = scan(projects, named)
     if not any(events.same(found, root) for found in roots):
         raise Refused(
-            f"steward's scan of {projects} does not reach {root}, as it enters no project, checkout, .git, "
-            "node_modules or src/ on its way, so no block of .stignore would exclude what steward makes "
+            f"steward's scan of {projects} does not reach {root}, as it enters no project, checkout, .git "
+            "or node_modules on its way, so no block of .stignore would exclude what steward makes "
             "there; move the project where the scan reaches it"
         )
     blocks: dict[PurePosixPath, set[str]] = {PurePosixPath("steward"): {"steward"}}
@@ -302,7 +298,19 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
         blocks.setdefault(PurePosixPath(*found.relative_to(projects).parts), set()).update(names)
     for at, names in blocks.items():  # each path the block excludes is the one steward writes to
         unlinked(projects / at, names)
-    others = [PurePosixPath(*other.relative_to(projects).parts) for other in others]
+    listed = set(blocked(blocks))  # a clone a project lists has its line there, `steward`'s before it syncs
+    others = [
+        path for other in others if (path := PurePosixPath(*other.relative_to(projects).parts)) not in listed
+    ]
+    if named is not None:
+        new_root = PurePosixPath(*named.relative_to(projects).parts)
+        for what, paths in (("project", sorted(blocks)), ("git checkout", others)):
+            if held := next((path for path in paths if new_root in path.parents), None):
+                raise Refused(
+                    f"{named} holds the {what} {projects / held}, and steward's scan of {projects} stops "
+                    "at a project, so with one around it .stignore would lose its lines and what they "
+                    "exclude would sync; make the new project elsewhere"
+                )
     lines = ignores(blocks, others).split("\n")  # the block alone, which has no include
     for found in roots:
         names = found.relative_to(projects).parts
@@ -453,17 +461,27 @@ def rest(
 
 
 def unsynced(
-    projects: Path, root: Path, plan: tuple[list[Path], bytes, bytes], folders: list[dict], init: str
+    projects: Path,
+    root: Path,
+    plan: tuple[list[Path], bytes, bytes],
+    folders: list[dict],
+    index: Collection[str],
+    init: str,
 ) -> list[tuple[str, ...]]:
     """Why `root` does not sync correctly through `projects` (DESIGN §6.3), each reason as a line's parts with
     the fix that clears it; none when it does: the one predicate init (`share`), doctor and resume decide by,
-    from `folders`, Syncthing's as its config lists them, and `plan`, `planned`'s. It syncs correctly when no
+    from `folders`, Syncthing's as its config lists them, `index`, the names at the top of the folder's index
+    (`indexed`), and `plan`, `planned`'s. It syncs correctly when no
     folder lies inside `projects`, as one there never reads `projects/.stignore`; none around it may sync it
     (`_ignored`), as that one sends what the block excludes to its own peers; `projects` is a folder of its
-    own, which `init`, the caller's `steward init`, makes; and no line of `.stignore` as steward writes it
+    own, which `init`, the caller's `steward init`, makes; no line of `.stignore` as steward writes it
     provably excludes the root or an area of it the next machine needs (`SYNCED`), as Syncthing's first
     matching line decides (`decides`). That line is the owner's, as `planned` refuses a block of steward's
-    that excludes a root, and is named by its number in the file on disk."""
+    that excludes a root, and is named by its number in the file on disk. Nor may a name on this disk differ
+    only by case, as a macOS peer folds it (`folded`), from one the folder holds: each project here and each
+    directory on its way, and each name at the top of its index, another device's too (#471). A
+    case-insensitive disk holds the two as one entry, where Syncthing brings neither beside the other
+    and reports a case conflict in its GUI alone. The one to rename is the name that is no project here."""
     roots, kept, text = plan
     found: list[tuple[str, ...]] = []
     then = f"then {init}, which makes {projects} a folder of its own"
@@ -511,7 +529,47 @@ def unsynced(
             )
             found.append(excludes.marked("The line", Written(lines[decided[0]].strip())))
             break
+    here = [PurePosixPath(*each.relative_to(projects).parts) for each in roots]
+    ours = {up for path in here for up in (path, *path.parents) if up.parts}  # each project, each on its way
+    seen: set[PurePosixPath] = set()  # each name on this disk the check lists
+    clashes: dict[frozenset[PurePosixPath], tuple[PurePosixPath, PurePosixPath]] = {}  # each pair once
+    for known in sorted({*ours, *map(PurePosixPath, index)}):  # each parent one the scan walked
+        for name in os.listdir(projects / known.parent):
+            seen.add(disk := known.parent / name)
+            if name != known.name and folded(name, True) == folded(known.name, True):
+                clashes.setdefault(frozenset((disk, known)), (disk, known))
+    for disk, known in sorted(clashes.values()):
+        stray, kept = (known, disk) if disk in ours else (disk, known)  # the one that is no project here
+        named = [
+            f"{projects / each}{'' if each in seen else ', which another device has in the folder,'}"
+            for each in (stray, kept)
+        ]
+        step = (
+            f"rename or move {projects / stray} out of {projects}"
+            if stray in seen
+            else "on the device that has it, rename or move it out of the folder"
+        )
+        found.append(
+            (
+                f"{named[0]} differs from {named[1]} only by case, and a case-insensitive disk, as a Mac's, "
+                "holds the two as one entry, where Syncthing brings neither beside the other and reports "
+                f"a case conflict; {step}",
+            )
+        )
     return found
+
+
+def indexed(environ: Mapping[str, str], projects: Path, folders: list[dict]) -> list[str]:
+    """The names at the top of Syncthing's index of the folder at `projects` (`/rest/db/browse`), each
+    device's that shares it, which `unsynced` compares by case with this disk's: none while no folder in
+    `folders` is there, or while it is paused, as Syncthing then keeps no index of it."""
+    for each in folders:
+        if each.get("path") and events.same(Path(each["path"]).expanduser(), projects):
+            if each.get("paused"):
+                return []
+            tree = rest(environ, "/rest/db/browse", folder=each["id"], levels="0")
+            return [str(entry["name"]) for entry in tree]
+    return []
 
 
 def share(
@@ -536,8 +594,12 @@ def share(
         tops = [(Path(each["path"]).expanduser(), each) for each in listed if each.get("path")]
         held = next((each for top, each in tops if events.same(top, projects)), None)
         # As if the folder steward makes were there, so it is made only where the root then syncs correctly
+        try:
+            index = indexed(environ, projects, listed)
+        except (Unreachable, *SHAPE):  # doctor's `sync` line names this; the folder is there all the same
+            index = []
         if reasons := unsynced(
-            projects, root, plan, listed if held else [*listed, folder], "run `steward init` again"
+            projects, root, plan, listed if held else [*listed, folder], index, "run `steward init` again"
         ):
             first, *marked = reasons[0]
             return (f"todo: {first}", *marked)

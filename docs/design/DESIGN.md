@@ -152,9 +152,14 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
    directory or an ancestor, and it counts as not syncing the directory only when its `.stignore` provably
    excludes it: a literal `/a/b` line naming the directory or an ancestor, or a literal single-name line
    matching one of its path components, with no `!` include that could reach back in and no `#include`.
-   (This host's home folder excludes `/Projects` that way, so `~/Projects/steward` is not synced.) Inside
-   a synced folder with no `project.toml` yet, it refuses and says to wait for the first sync, so a second
-   machine never creates a competing `project.toml` (phase 4b); `install` reports the refusal and goes on.
+   (Once `~/Projects` is a Syncthing folder of its own, step 4, every root under it is synced.) Inside a
+   synced folder with no `project.toml` yet, plain `init` refuses and says to wait for the first sync, so a
+   second machine never creates a competing `project.toml` (phase 4b); `install` reports the refusal and goes
+   on. The refusal names the one step that starts a project on no other machine yet: `steward init --new
+   <root>`, which writes the skeleton there, synced or not, and does all the rest of `init`; it refuses a root
+   that has a `project.toml` already, naming plain `init`, so it never writes over one (#465). On every run,
+   `init` makes the directories steward writes to where they are missing: `state/log`, `state/blobs` and
+   `rules/`, on a new root and on one whose `project.toml` synced in alike; a second run changes nothing.
    `init` also makes the root its local git repository when it has no `.git` yet (§5), and in an Orca
    terminal at the root, when Orca answers, it registers the root as an Orca repo (`repo add`) unless Orca has
    it already (§2).
@@ -2035,7 +2040,9 @@ demand"*. So:
 - **The root is a local git repository that holds no code.** `steward init` creates it when the root has no
   `.git` yet: it tracks only `project.toml`, `rules/` and its `.gitignore`, an allow-list that ignores
   everything else in the root: `src/` (the code repos are their own clones), `state/` (the log and blobs sync
-  by Syncthing), `memory/`, `local/`, `archive/` and `drop/`. It gets one commit so that Orca has a HEAD to
+  by Syncthing), `memory/`, `local/`, `archive/` and `drop/`. Its branch is `main` on every machine, whatever
+  git's own default or the user's config says; a root an older `init` made on `master` keeps it, and `doctor`
+  accepts either, as it reads `HEAD` (#465). It gets one commit so that Orca has a HEAD to
   check out: steward's own (its identity, unsigned, no hooks), and the `.git` appears only once that commit
   exists, so an `init` that stops part way leaves a root the next `init` completes. It never gets a remote and
   is never pushed, and its `.git` stays on each machine (§6.3). A second `init` changes nothing, and `init`
@@ -2111,7 +2118,8 @@ change is ON HOLD):
      - `knowledgebase` and the ops repo → `…/freightclaims/src/`;
      - `~/legacy-prod-dump` → `local/dumps/`, keeping mode 700.
   3. Before any Claude session runs in `freightclaims/`, **rename the Claude memory directory** to the new
-     path-derived slug in `~/.claude/projects/`. Then `steward init` there (its local repository and its Orca
+     path-derived slug in `~/.claude/projects/`. Then `steward init --new` there (its skeleton
+     `project.toml`, as no other machine has the project yet, its local repository and its Orca
      project) moves it into `freightclaims/memory/` and links its path there (§6.4). Re-register each `src/`
      checkout as its own Orca repo, re-point the Codex project trust entries and verify recall.
   4. Keep `/Projects` excluded from the existing home folder so the two never overlap; `steward init`

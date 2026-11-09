@@ -135,12 +135,12 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str], st
     # Every run makes every step, whatever an earlier one did, so a watcher or an unlocked agent started after
     # the release, which takes no lease, ends again; only the events and the release check their own state
     scan, devices = _checked(root, project, to, park, environ, staying)
-    if staying and (folders := syncthing.pause(root, environ)):  # before the move, and all of handoff's own
-        _say(f"sync: Syncthing folders {', '.join(folders)} stay paused until `steward init` at the new path")
     cursors = _stop_watchers(root)
     _inbox(root)  # again: a watcher may have delivered an entry before it stopped
     secret._lock(root, argparse.Namespace(), environ)
     _say("vault: no conflict copy, and no agent holds it unlocked")
+    if staying and (folders := syncthing.pause(root, environ)):  # the last that can refuse: none left paused
+        _say(f"sync: Syncthing folders {', '.join(folders)} stay paused until `steward init` at the new path")
     if "run.ended" not in done:
         runs = [launch["run"] for launch in lanes.records(root).values() if launch.get("run")]
         data = {"run": runs[-1] if runs else None}
@@ -202,13 +202,17 @@ def _checks(
     staying: bool,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Every check, in DESIGN §6.6's order, of every lane but those `parking`; but the sync's, when the
-    project is `staying` on this machine, as nothing need reach another."""
+    project is `staying` on this machine, as nothing need reach another: then only that Syncthing can be
+    paused for the move (`syncthing.pause`)."""
     _lanes(root, parking)
     _code(root, project)
     _inbox(root)
     _resources(root, environ, parking)
     _vault(root)
-    return ({}, {}) if staying else _syncing(root, project, to, environ)
+    if not staying:
+        return _syncing(root, project, to, environ)
+    syncthing.pause(root, environ, check=True)
+    return {}, {}
 
 
 def _vouching(root: Path) -> tuple[tuple[str, str], ...]:

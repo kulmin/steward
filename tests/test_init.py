@@ -253,10 +253,12 @@ def test_the_process_check_reads_lsof_off_linux_and_never_takes_a_failed_list_fo
     (root / "drop").mkdir(parents=True)
     other = subprocess.Popen(["sleep", "60"], cwd=root / "drop")
     rows = f"p{os.getpid()}\nfcwd\nn/\np{other.pid}\nfcwd\nn{root / 'drop'}\n"
-    if lsof == "lists":
-        write_script(fake_bin / "lsof", f"printf '{rows}'")
-    elif lsof == "exits non-zero":
-        write_script(fake_bin / "lsof", "echo no such thing >&2\nexit 1")
+    if lsof == "lists":  # lsof lists itself too, as run from the root as init's caller is
+        monkeypatch.chdir(root)
+        itself = "printf 'p%s\\nfcwd\\nn%s\\n' $$ \"$PWD\""
+        write_script(fake_bin / "lsof", f"printf '{rows}'\n{itself}")
+    elif lsof == "exits non-zero":  # its rows say this process is listed, so only the status tells
+        write_script(fake_bin / "lsof", f"printf '{rows}'\necho no such thing >&2\nexit 1")
     elif lsof == "empty":
         write_script(fake_bin / "lsof", "exit 0")
     else:
@@ -306,8 +308,7 @@ def test_init_keeps_a_folder_paused_that_would_send_what_the_block_excludes(isol
     # the root's local/ and its clones to that folder's peers, whatever `_synced` wrote.
     other = isolated_env / "Projects" / "Other"
     root = other / "Moved"
-    root.mkdir(parents=True)
-    assert steward("init", str(root)).returncode == 0
+    assert steward("init", "--new", str(root)).returncode == 0
     (root / "local" / syncthing.PAUSED).write_text("projects\nother")
     shared.folders[0]["paused"] = True
     inner = {"id": "other", "path": str(other), "type": "sendreceive", "paused": True}
@@ -318,6 +319,50 @@ def test_init_keeps_a_folder_paused_that_would_send_what_the_block_excludes(isol
     assert f"todo: Syncthing folders other stay paused: each holds {root}" in done.stdout
     assert shared.folders[0]["paused"] is False and inner["paused"] is True
     assert (root / "local" / syncthing.PAUSED).read_text() == "other"
+    # The step init printed: a line in that folder's own .stignore excluding the root
+    (other / ".stignore").write_text("/Moved\n")
+    done = steward("init", str(root))
+    assert done.returncode == 0 and "resumed: Syncthing folders other" in done.stdout
+    assert inner["paused"] is False and not (root / "local" / syncthing.PAUSED).exists()
+
+
+def test_init_with_syncthing_down_keeps_the_pause_and_says_so(isolated_env, shared):
+    root = isolated_env / "Projects" / "project"
+    assert steward("init", "--new", str(root)).returncode == 0
+    (root / "local" / syncthing.PAUSED).write_text("projects")
+    shared.folders[0]["paused"] = True
+    shared.configure(isolated_env, "127.0.0.1:1")  # no Syncthing answers there
+    done = steward("init", str(root))
+    assert done.returncode == 0, done.stderr
+    assert "todo: Syncthing folders stay paused for the move; start Syncthing" in done.stdout
+    assert (root / "local" / syncthing.PAUSED).read_text() == "projects"
+
+
+@pytest.mark.parametrize(
+    "was, new, said",
+    [
+        ("Projects/foo", "Elsewhere/Foo", "is not under"),  # out of ~/Projects
+        (
+            "Projects/foo",
+            "Projects/held/Foo",
+            "does not reach",
+        ),  # inside another project, where the scan stops
+        ("Elsewhere/foo", "Projects/held/Foo", "does not reach"),  # and into one from outside
+    ],
+)
+def test_init_refuses_a_move_that_cannot_finish_before_it_changes_anything(isolated_env, was, new, said):
+    # Refused once the Claude directories moved, the old path would be left in the block, with no step
+    (isolated_env / "Projects" / "held").mkdir(parents=True)
+    (isolated_env / "Projects" / "held" / "project.toml").touch()
+    old, root = isolated_env / was, isolated_env / new
+    assert steward("init", "--new", str(old)).returncode == 0
+    (old / "local" / init.MOVED).write_text(str(old))
+    root.parent.mkdir(parents=True, exist_ok=True)
+    gone = init.claude_memory(old, os.environ).parent
+    os.rename(old, root)
+    done = steward("init", str(root))
+    assert done.returncode == 1 and said in done.stderr
+    assert gone.is_dir() and old in registered(os.environ) and root not in registered(os.environ)
 
 
 def test_a_root_whose_old_name_still_opens_it_moved(tmp_path):

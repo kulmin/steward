@@ -12,6 +12,10 @@ Linux and macOS alike: init knows it by the same directory answering to both nam
 case. `tests/test_skills.py` parses every `steward` command line in this file against the CLI, and
 `tests/test_resume.py` runs these steps on a temporary root.
 
+Move one root at a time: run every step below for one before you start the next. A second `steward handoff
+--here` refuses while another root's move holds Syncthing paused, as the init that ends that move resumes every
+folder it paused.
+
 ## 1. Hand off to stay on this machine
 
 In the coordinator's terminal at the root:
@@ -48,7 +52,9 @@ itself included. Only the shell that runs init is exempt, so run it from a plain
 mv ~/Projects/freightclaims ~/Projects/FreightClaims
 ```
 
-Run it from a directory outside the root, such as your home.
+Run it from a directory outside the root, such as your home. A root under `~/Projects` stays under it: at a
+path outside, or anywhere else steward's sync cannot reach it, `steward init` refuses before it changes
+anything, and you move the root again.
 
 ## 3. At the new path
 

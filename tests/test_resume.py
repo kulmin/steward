@@ -15,7 +15,7 @@ import sys
 from pathlib import Path, PurePosixPath
 
 import pytest
-from helpers import CHECKOUT, ORCA_FAKES, Cut, cut, steward, write_script
+from helpers import CHECKOUT, ME, ORCA_FAKES, PEER, Cut, cut, steward, write_script
 from lanefixtures import COORDINATOR, WAIT, build, git, stop
 from test_handoff import FakeSyncthing, drained, linked
 from test_lease import OTHER, SINCE, commit, host
@@ -484,6 +484,53 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
         assert "/freightclaims/" not in held(lab.projects / ".stignore")
     finally:
         stop(lab)
+
+
+# The owner's first use: Syncthing running, `~/Projects` not shared yet, so nothing is on record for the first
+@pytest.mark.parametrize("project", ["home/Projects/freightclaims"], indirect=True)
+def test_the_owners_two_renames_one_after_the_other_leave_doctor_clean(
+    lab, syncthing, monkeypatch, capsys, fake_bin
+):
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+    for name, value in {
+        "FAKE_ORCA_STATE": lab.tmp / "orca",
+        "FAKE_ORCA_CALLS": lab.calls,
+        "FAKE_ORCA_BEHAVIOUR": lab.behaviour,
+        "FAKE_ORCA_PATH": CHECKOUT / "bin",
+        **COORDINATOR,
+    }.items():
+        monkeypatch.setenv(name, str(value))
+    claims, check = lab.root, lab.projects / "freightcheck"
+    assert steward("init", "--new", str(check)).returncode == 0
+    for root in (claims, check):
+        coordinating(monkeypatch, root)
+        assert cli.main(["init"]) == 0
+    syncthing.folders.clear()
+    state = lab.tmp / "orca" / "state.json"
+
+    def moved(old, new):
+        coordinating(monkeypatch, old)
+        assert cli.main(["handoff", "--here"]) == 0
+        os.rename(old, new)
+        coordinating(monkeypatch, new)
+        assert cli.main(["init"]) == 0
+        lab.root, lab.source = new, new / "src" / "app"
+        data = json.loads(state.read_text())  # the owner's step, in Orca's window
+        data["repos"] = [path for path in data["repos"] if not Path(path).is_relative_to(old)]
+        state.write_text(json.dumps(data))
+        for folder in syncthing.folders:  # and the one the first init made, once the other machine is paired
+            folder["devices"] = [{"deviceID": ME}, {"deviceID": PEER}]
+        return doctor.diagnose(None, dict(os.environ), new)
+
+    for old, new in ((claims, lab.projects / "FreightClaims"), (check, lab.projects / "FreightCheck")):
+        report = moved(old, new)
+        assert report["ok"], [each for each in report["checks"] if each["status"] == "FAIL"]
+        (line,) = [each for each in report["checks"] if each["name"] == "moved"]
+        assert (line["status"], line["detail"]) == ("OK", f"{new} moved from {old}; nothing here leads there")
+    assert [row[:2] for row in syncthing.patched] == [("steward-projects", True), ("steward-projects", False)]
+    ignores = (lab.projects / ".stignore").read_text()
+    assert "/FreightClaims/local\n" in ignores and "/FreightCheck/local\n" in ignores
+    assert "/freightclaims/" not in ignores and "/freightcheck/" not in ignores
 
 
 def test_resume_resolves_each_owner_request_its_release_does_not_carry_and_revives_none_resolved_since(

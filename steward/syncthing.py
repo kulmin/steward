@@ -20,6 +20,7 @@ from pathlib import Path, PurePosixPath
 from steward import config, dispatch, events
 from steward.config import ConfigError
 from steward.dispatch import Marked, Refusal, Refused, Written
+from steward.project import registered
 
 WILDCARDS = frozenset("*?[]{}\\")
 TIMEOUT = 5.0  # seconds a REST call may take, so a Syncthing that hangs never hangs steward
@@ -622,19 +623,29 @@ def share(
     )
 
 
-def pause(root: Path, environ: Mapping[str, str]) -> list[str]:
+def pause(root: Path, environ: Mapping[str, str], *, check: bool = False) -> list[str]:
     """Pause each Syncthing folder this machine runs before `root` moves (`handoff --here`), every one, as
     steward's `.stignore` lines name the old path alone and the new path may be in any folder: until
     `unpause`, no scan reads the moved root's machine-local files and no peer writes the old path again.
     Syncthing keeps a pause across a restart. Each is recorded before it is paused, so none is left paused
     with no record; one the owner paused is neither touched nor recorded, and a run again keeps the record.
     The folders recorded; none where Syncthing has no config here and no folder holds the root. Refused,
-    with its step, where Syncthing cannot be asked, as it may scan once it runs."""
+    with its step, where Syncthing cannot be asked, as it may scan once it runs, and while another root's
+    move holds folders paused (`_moving`), as the init that ends it resumes them with this root still on its
+    way. With `check`, each refusal and no pause, so handoff refuses before it changes anything."""
+    if (other := _moving(root, environ)) is not None:
+        raise Refused(
+            f"{other} holds Syncthing paused for its own move, and one root moves at a time, as the init "
+            "that ends that move resumes every folder it paused; finish it with `steward init` there, then "
+            "hand off"
+        )
     if _config_file(environ) is None and not synced(root):
         return []
     local = events.local_dir(root)
     try:
         running = [str(each["id"]) for each in rest(environ, "/rest/config/folders") if not each["paused"]]
+        if check:
+            return []
         held = sorted({*paused(root), *running})
         events.replace(local / PAUSED, "\n".join(held), top=local)
         for folder in running:
@@ -651,9 +662,16 @@ def paused(root: Path) -> list[str]:
     """The folders `pause` paused for a move of `root` that `unpause` has not resumed."""
     local = events.local_dir(root)
     try:
-        return events.contents(local / PAUSED, whose="steward", top=local).decode().split("\n")
+        return events.contents(local / PAUSED, whose="steward", top=local).decode().splitlines()
     except FileNotFoundError:
         return []
+
+
+def _moving(root: Path, environ: Mapping[str, str]) -> Path | None:
+    """Another root whose move still holds folders paused (`paused`): of those registered and those on disk
+    under ~/Projects, as a root moved, and not yet at its init, is registered at its old path alone."""
+    others = (*registered(environ), *scan(projects(environ))[0])
+    return next((at for at in others if not events.same(at, root) and paused(at)), None)
 
 
 def unpause(root: Path, environ: Mapping[str, str]) -> tuple[list[str], list[str]]:

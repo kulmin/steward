@@ -88,9 +88,9 @@ def _cwds() -> dict[int, str]:
                 with contextlib.suppress(OSError):  # gone since, or another user's
                     found[int(name)] = os.readlink(f"/proc/{name}/cwd")
         return found
-    try:
+    try:  # from `/`, as lsof lists itself too, with the working directory it inherits
         listed = subprocess.run(
-            ["lsof", "-d", "cwd", "-Fn"], capture_output=True, text=True, errors="replace"
+            ["lsof", "-d", "cwd", "-Fn"], capture_output=True, text=True, errors="replace", cwd="/"
         )
     except OSError as error:
         raise Unlisted(f"lsof cannot run: {error}") from None

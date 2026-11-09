@@ -279,7 +279,7 @@ class FakeSyncthing:
                     folder = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                     ignores = Path(folder["path"]) / ".stignore"
                     fake.posted.append((folder, ignores.read_bytes() if ignores.exists() else None))
-                    fake.folders.append(folder)
+                    fake.folders.append({"paused": False, **folder})
                     return self.send(200, b"")
                 if path == "/rest/db/need":  # Syncthing's pages: progress, queued, rest, in that order
                     asked = dict(urllib.parse.parse_qsl(query))

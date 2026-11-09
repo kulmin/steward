@@ -203,7 +203,11 @@ def _move(root: Path, old: Path, project: config.Config, environ: Mapping[str, s
     in the root, as a Claude session started at the old path keeps writing to the old directory; the old
     path's registration; and steward's own git directories that lead into it (`own_gits`), which steward
     makes again at their first use. Orca's repos at the old path, which Orca's CLI cannot remove, are named
-    once the root's are registered."""
+    once the root's are registered. Before any of it, each refusal `_synced` would make of the new path, a
+    move out of ~/Projects too, so a move that cannot finish changes nothing."""
+    projects = syncthing.projects(environ)
+    if events.within(old, projects) or events.within(root, projects):
+        syncthing.planned(projects, root)
     pairs = claude_dirs(old, root, project, environ)
     for gone, new in pairs:
         if os.path.lexists(new):

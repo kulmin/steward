@@ -1499,6 +1499,7 @@ def lane_git(
     stdin: str = "",
     quiet: bool = False,
     remote: str | None = None,
+    grows: Path | None = None,
 ) -> str:
     """Run git in the worktree of the lane whose launch record is `launch`, from the coordinator's side: the
     one way every git of steward's in a lane's tree goes, on every backend, save the start's own two, which
@@ -1522,7 +1523,8 @@ def lane_git(
     directory is gone, git runs in the git directory as its work tree too, for what needs none (`update-ref`
     on its HEAD), whatever is left of the worktree's path. An `index` file steward made stands in for the
     lane's own index, whole in that file: no split index, whose shared part git writes into, and reads from,
-    the lane's git directory. A `common` directory steward made, linked to its own, stands in for that one."""
+    the lane's git directory. A `common` directory steward made, linked to its own, stands in for that one.
+    With `grows`, bounded by its growth, not by `GIT_WAIT` (`git`)."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     if cause := followed(launch):
         raise Refusal(f"the worktree {worktree}: ", *cause)
@@ -1539,7 +1541,8 @@ def lane_git(
             "GIT_CONFIG_KEY_0": "core.splitIndex",
             "GIT_CONFIG_VALUE_0": "false",
         }
-    return git(*args, cwd=tree, env=pinned, errors=errors, stdin=stdin, ok=ok, quiet=quiet, remote=remote)
+    out = {"errors": errors, "stdin": stdin, "ok": ok, "quiet": quiet}
+    return git(*args, cwd=tree, env=pinned, remote=remote, grows=grows, **out)
 
 
 def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | None:

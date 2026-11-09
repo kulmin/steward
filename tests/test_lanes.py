@@ -6063,6 +6063,17 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         subprocess.run(["chmod", "-R", "u+rwx", lab.tmp])
 
 
+# 200 open PRs on the submodule's GitHub repo, each a head and a merge ref at a commit on no branch
+PULLS = """main=$(git -C "$SEED" rev-parse HEAD); n=1
+while [ $n -le 200 ]; do
+  printf 'commit refs/pull/%s/head\nmark :%s\ncommitter t <t@t> 0 +0000\ndata 0\nfrom %s\n' $n $n $main
+  printf 'M 644 inline pr.txt\ndata 7\n%06d\n\n' $n
+  printf 'commit refs/pull/%s/merge\ncommitter t <t@t> 0 +0000\ndata 0\nfrom %s\nmerge :%s\n\n' $n $main $n
+  n=$((n + 1))
+done | git -C "$SEED" fast-import --quiet
+git -C "$SEED" push --quiet origin 'refs/pull/*:refs/pull/*'"""
+
+
 @pytest.mark.parametrize("system", ["linux", "darwin"])
 @pytest.mark.parametrize(
     ("work", "held"),
@@ -6083,8 +6094,11 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         ("echo edit > deps/lib/lib.txt", "uncommitted changes"),
         ("echo new > deps/lib/new.txt", "uncommitted changes"),
         ("git -C deps/lib commit --quiet --allow-empty -m mine", "1 commits not pushed"),
+        # A file in its own gitlink path, which no `status` lists
+        ("echo draft > deps/lib/vendor/x/irreplaceable.txt", "gitlink paths that are not empty directories"),
+        (PULLS, None),
     ],
-    ids=["clean", "remote moved", "dirty", "untracked", "unpushed"],
+    ids=["clean", "remote moved", "dirty", "untracked", "unpushed", "nested gitlink", "many pull refs"],
 )
 def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_one_that_holds_work(
     lab, monkeypatch, capsys, system, work, held
@@ -6093,14 +6107,17 @@ def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_on
     # the tree's with it, and nothing is left; one that holds work keeps the tree, the refusal naming the
     # submodule and what it holds. On macOS, which has no O_PATH, the removal takes its other way. The
     # submodule, at deps/lib on the PR branch, is at the tip of main of its own GitHub repo kulmin/lib, by a
-    # URL relative to the app's, which the test HOME's git config sends to a local bare repo.
+    # URL relative to the app's, which the test HOME's git config sends to a local bare repo. It has a
+    # submodule of its own at vendor/x, which the setup leaves uninitialised, an empty directory.
     remote, work_tree = lab.tmp / "lib.git", lab.tmp / "lib-seed"
     git("init", "--quiet", "--bare", "--initial-branch=main", str(remote), cwd=lab.tmp)
     rewrite = f"url.{remote.with_suffix('')}.insteadOf"
     git("config", "--global", rewrite, "https://github.com/kulmin/lib", cwd=lab.tmp)
     git("clone", "--quiet", str(remote), str(work_tree), cwd=lab.tmp)
     (work_tree / "lib.txt").write_text("lib\n")
+    (work_tree / ".gitmodules").write_text('[submodule "x"]\n\tpath = vendor/x\n\turl = ../x.git\n')
     git("add", ".", cwd=work_tree)
+    git("update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},vendor/x", cwd=work_tree)
     git("commit", "--quiet", "-m", "lib", cwd=work_tree)
     git("push", "--quiet", "origin", "HEAD:main", cwd=work_tree)
     add = ("-c", "protocol.file.allow=always", "submodule", "add", "--quiet")
@@ -6115,13 +6132,19 @@ def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_on
     worktree, gitdir = Path(worktree_of(lab, lane)), Path(lanes.record(lab.root, lane)["gitdir"])
     modules = gitdir / "modules" / "deps" / "lib"
     assert (worktree / "deps" / "lib" / ".git").is_file() and (modules / "HEAD").is_file()
-    marker = lab.tmp / "filtered"
+    assert not any((worktree / "deps" / "lib" / "vendor" / "x").iterdir())
+    marker, wants = lab.tmp / "filtered", lab.tmp / "wants"
     subprocess.run(
         ["sh", "-ec", work],
         cwd=worktree,
         check=True,
         env={**os.environ, "SEED": str(work_tree), "MARK": str(marker)},
     )
+    # What the retire's fetch asks lib's repo for, as its pack-objects reads it
+    hook = lab.tmp / "pack-objects"
+    hook.write_text(f'#!/bin/sh\ntee -a "{wants}" | "$@"\n')
+    hook.chmod(0o755)
+    git("config", "--global", "uploadpack.packObjectsHook", str(hook), cwd=lab.tmp)
     if system == "darwin":
         monkeypatch.setattr(sys, "platform", "darwin")
         monkeypatch.delattr(os, "O_PATH", raising=False)
@@ -6141,8 +6164,13 @@ def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_on
             and f"work in a submodule ({held})" in stderr
             and stderr.endswith(". The submodule: deps/lib\n")
         ), stderr
+        assert "gitlink" not in held or ". The gitlink paths: vendor/x. " in stderr, stderr
         assert (worktree / "deps" / "lib" / ".git").is_file() and (modules / "HEAD").is_file()
     assert not marker.exists(), "a git of steward's ran a filter the submodule's config sets"
+    # Only its branches decide what is pushed: no PR's commits are fetched
+    pulls = git("for-each-ref", "--format=%(objectname)", "refs/pull", cwd=remote).split()
+    asked = wants.read_text() if wants.exists() else ""
+    assert not any(oid in asked for oid in pulls), "the retire fetched commits of the repo's PRs"
 
 
 def test_a_reason_whose_secret_is_in_stewards_own_text_is_withheld_whole():

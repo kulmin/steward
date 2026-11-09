@@ -862,17 +862,20 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   steward's (`own_common`), all else linked into the submodule's git directory, which git then takes as the
   repository, but its objects: a store of the scratch's own borrows the submodule's
   (`objects/info/alternates`), so what steward fetches stays there (`lanecmd._scratch`). Its uncommitted changes and new and ignored files count as the tree's do,
-  against an index of its HEAD's tree; what its git directory holds counts beyond an allowlist of what a
+  against an index of its HEAD's tree, and so does each of its own gitlink paths that is not an empty
+  directory, whose files no `git status` of steward's lists (`--ignore-submodules=all`); what its git directory holds counts beyond an allowlist of what a
   clone, a fetch, a commit, a reset and a gc leave (its config, description, hooks, info, objects, refs,
   reflogs, packed refs, index and the pseudo-refs a clean tree keeps), so a pending operation's state, a
   nested submodule's git directory, a worktree of its own, LFS objects, rerere's resolutions or a
   `commondir` count; and so does every commit its HEAD, its refs and reflogs but the remote-tracking ones
   (which hold what a remote had, and may have dropped since) and its pseudo-refs name, each read from its
-  file for every object id in it, that its GitHub repo holds at none of its refs, asked of GitHub by
-  steward's own URL as the tree's origin is (`origin_url`): the repo its URL in HEAD's `.gitmodules` names,
-  absolute or relative to the tree's own, as git resolves `../name.git`. Each tip GitHub lists that the clone
-  lacks, as GitHub's branches gain commits after the lane's setup cloned it, is fetched first, by its id, into
-  that scratch store, so the fetch writes no ref and no `FETCH_HEAD`, and nothing in the submodule's git
+  file for every object id in it, that its GitHub repo holds on none of its branches (`refs/heads/*`, what
+  "on its remote" means, never a PR's head or merge ref), asked of GitHub by steward's own URL as the tree's
+  origin is (`origin_url`): the repo its URL in HEAD's `.gitmodules` names,
+  absolute or relative to the tree's own, as git resolves `../name.git`. Each branch tip GitHub lists that the
+  clone lacks, as GitHub's branches gain commits after the lane's setup cloned it, is fetched first, by its
+  id, into that scratch store, bounded by that store's progress as resume's fetches are, never by a total
+  time; being by id, it writes no ref and no `FETCH_HEAD`, and nothing in the submodule's git
   directory, and runs no git there for the borrowed store's refs (`core.alternateRefsCommand`), which would
   read its config. So a submodule at the commit the tree records, or at any other commit its GitHub repo
   holds, however far its branches moved since, with nothing else in it, goes; one at a commit

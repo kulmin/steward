@@ -882,6 +882,12 @@ def _changed(
             return found
         if guard and not found and _guard_changed(Path(worktree), *guard):
             found.append(("uncommitted changes",))
+        # A submodule's own gitlink paths, whose files no `status` lists (`--ignore-submodules=all`): clear
+        # only as empty directories, as the tree's are (`_submodules`)
+        gitlinks = (entry.partition("\t")[2] for entry in tree if entry.startswith("160000 "))
+        if sub and (nested := {path for path in gitlinks if _reached(inside, path) is not False}):
+            unclear = Marked(("gitlink paths that are not empty directories",))
+            found.append(unclear.marked("The gitlink paths", _shown(nested)))
         # The paths of entries named .git below the top, whether a .git directory is at it, and whether the
         # walk read all of the tree, which steward's own limits can cut short.
         dotted, top, unread = [], False, False
@@ -1071,14 +1077,14 @@ def _submodule_work(
     as one refusal's parts in steward's words, none when there is none, the submodule named behind a marker
     of its own: its uncommitted changes, as `_work` reads the tree's (`_changed`, refused first while git
     cannot see all of it), what its git directory holds beyond a clean submodule's (`SUBMODULE_CLEAN`), and
-    the commits its HEAD, refs and reflogs hold (`SUBMODULE_REFS`) that its GitHub repo `sub.slug` holds at
-    none of its refs, asked of GitHub by steward's own URL (`origin_url`), as `_work` asks the tree's origin,
-    so a commit at none of them, the one the tree records too, counts; and each it cannot check. Each tip
-    GitHub lists that the clone lacks, as its branches gain commits after the lane's setup cloned it, is
-    fetched first, so what it holds counts as pushed. Apart, what made a check fail, whole behind a marker,
-    as its words may name the submodule's path, which a lane chose. Every git reads the submodule's git
-    directory through a common directory of steward's (`_scratch`), so none reads its config or hooks, and
-    none writes there."""
+    the commits its HEAD, refs and reflogs hold (`SUBMODULE_REFS`) that its GitHub repo `sub.slug` holds on
+    none of its branches, asked of GitHub by steward's own URL (`origin_url`), so a commit on none of them,
+    the one the tree records too, counts; and each it cannot check. Each branch tip GitHub lists that the
+    clone lacks, as its branches gain commits after the lane's setup cloned it, is fetched first, bounded by
+    progress (`dispatch.git`'s `grows`), so what it holds counts as pushed. Apart, what made a check fail,
+    whole behind a marker, as its words may name the submodule's path, which a lane chose. Every git reads the
+    submodule's git directory through a common directory of steward's (`_scratch`), so none reads its config
+    or hooks, and none writes there."""
     work: list[tuple[str, ...]] = []
     said: list[tuple[str, ...]] = []
     gitdir = Path(sub.launch["gitdir"])
@@ -1112,7 +1118,10 @@ def _submodule_work(
     else:
         try:
             url = dispatch.origin_url(source, sub.slug)
-            listed = dispatch.source_git(source, "ls-remote", Written(url), remote=url).split("\n")
+            # Its branches alone, what "on its remote" means, never a PR's head or merge, which a repo of many
+            # PRs holds by the thousand
+            heads = ("ls-remote", "--heads", Written(url))
+            listed = dispatch.source_git(source, *heads, remote=url).split("\n")
             tips = sorted({line.partition("\t")[0] for line in listed if line})
             counted = (
                 "rev-list",
@@ -1125,9 +1134,10 @@ def _submodule_work(
             revisions = "\n".join(["HEAD", *sorted(ids), *(f"^{tip}" for tip in tips)])
             with _scratch(source, gitdir) as common:
                 lane = functools.partial(dispatch.lane_git, source, sub.launch, common=common)
-                # By id, so no ref and no FETCH_HEAD is written, into the scratch's own store; no git runs in
-                # the submodule's git directory for the refs of the store it borrows, which would read its
-                # config (`core.alternateRefsCommand`), nor in a submodule of its own.
+                # By id, so no ref and no FETCH_HEAD is written, into the scratch's own store, bounded by its
+                # growth, so a long fetch that progresses ends; no git runs in the submodule's git directory
+                # for the refs of the store it borrows, which would read its config
+                # (`core.alternateRefsCommand`), nor in a submodule of its own.
                 if tips:
                     fetch = (
                         "fetch",
@@ -1137,7 +1147,7 @@ def _submodule_work(
                         "--stdin",
                     )
                     off = ("-c", "core.alternateRefsCommand=true")
-                    lane(*off, *fetch, Written(url), remote=url, stdin="\n".join(tips))
+                    lane(*off, *fetch, Written(url), remote=url, stdin="\n".join(tips), grows=common)
                 unpushed = int(lane(*counted, stdin=revisions))
             if unpushed:
                 work.append((f"{unpushed} commits not pushed",))
@@ -1145,7 +1155,8 @@ def _submodule_work(
             unchecked("commits", error)
     if not work:
         return [], said
-    held = Marked(("work in a submodule (", *_joined(work, "; "), ")"))
+    own, marked = _joined(work, "; ").split()  # its nested gitlink paths behind a marker of their own
+    held = Marked(("work in a submodule (", *own, ")", *marked))
     return [held.marked("The submodule", Written(sub.path))], said
 
 
@@ -2149,31 +2160,10 @@ def _submodules(source: Path, lane: str, launch: dict, slug: str) -> list[Submod
         unlisted, quoted = _unchecked(f"steward cannot list lane {lane}'s worktree {worktree}", error)
         raise Refusal(*there(by_hand(unlisted, quoted), "Also there")) from None
 
-    def reached(path: str) -> bool | None:
-        """Whether a gitlink path is a directory inside the tree that holds a `.git` file, as a checked-out
-        submodule's (True), or nothing (False, clear); None when it is neither."""
-        if ".." in path.split("/"):  # out of the tree, never looked up
-            return None
-        fd = None
-        try:
-            fd = os.open(worktree, os.O_RDONLY | os.O_DIRECTORY)
-            for name in path.split("/"):  # an empty name, as in an absolute path, is never found
-                fd, parent = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd), fd
-                os.close(parent)
-            with os.scandir(fd) as entries:
-                if next(entries, None) is None:
-                    return False
-            return stat.S_ISREG(os.stat(".git", dir_fd=fd, follow_symlinks=False).st_mode) or None
-        except OSError:
-            return None
-        finally:
-            if fd is not None:
-                os.close(fd)
-
     checked = []
     for entry in listed.split("\0") if worktree.exists() else ():
         info, _, path = entry.partition("\t")
-        if not info.startswith("160000 ") or (state := reached(path)) is False:
+        if not info.startswith("160000 ") or (state := _reached(worktree, path)) is False:
             continue
         if state:
             checked.append(path)
@@ -2253,6 +2243,29 @@ def _submodules(source: Path, lane: str, launch: dict, slug: str) -> list[Submod
         f"lane {lane}'s worktree {worktree} holds {modules}, which {trouble}, and steward does not check "
         f"submodules; {step}"
     )
+
+
+def _reached(top: str | Path, path: str) -> bool | None:
+    """Whether the gitlink path `path` is a directory inside the tree at `top` that holds a `.git` file, as a
+    checked-out submodule's (True), or nothing (False, clear); None when it is neither. Reached one component
+    at a time, each opened in the one before, none of them a symlink, which is never followed."""
+    if ".." in path.split("/"):  # out of the tree, never looked up
+        return None
+    fd = None
+    try:
+        fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+        for name in path.split("/"):  # an empty name, as in an absolute path, is never found
+            fd, parent = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd), fd
+            os.close(parent)
+        with os.scandir(fd) as entries:
+            if next(entries, None) is None:
+                return False
+        return stat.S_ISREG(os.stat(".git", dir_fd=fd, follow_symlinks=False).st_mode) or None
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def _directory(path: Path) -> bool:

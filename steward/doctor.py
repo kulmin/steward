@@ -35,12 +35,17 @@ from steward.config import Config, ConfigError, load
 from steward.dispatch import Marked, Written
 from steward.inbox import cannot_pull, coordinates, kept
 from steward.init import (
+    MOVED,
+    ORCA_REMOVE,
     UNMERGED,
+    claude_dirs,
     claude_memory,
     clones,
     guard_root,
     made_by_steward,
     memory_overrides,
+    moved_from,
+    own_gits,
     quoted,
     root_git,
 )
@@ -183,6 +188,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
                     config.root, source, environ, "once that is fixed, `steward doctor` registers it"
                 ),
             )
+    if coordinator:
+        for status, *detail in _moved(config, environ, reachable):
+            check("moved", status, *detail)
     if uses:
         fails = "its own commands fail" if role == "lane" else "`lane start` refuses (never plain)"
         then = "Orca answers" if reachable else f"Orca does not answer, so {fails}"
@@ -677,6 +685,40 @@ def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tup
         shows = f"`steward init {quoted(root)}` shows them"
         return "WARN", f"{path} hides its lane worktrees in Orca; {shows}"
     return "OK", f"{path}, registered now" if outcome == "added" else str(path)
+
+
+def _moved(project: Config, environ: dict[str, str], reachable: bool) -> list[tuple[str, ...]]:
+    """What still leads to the path the root moved from (`moved_from`), each with the step that clears it:
+    its registration, Claude's project directory of the root or of a clone there, and a git directory of
+    steward's that leads into it, which `steward init` clears (`init._move`); and each Orca repo there,
+    which only the owner can remove."""
+    root = project.root
+    try:
+        old = moved_from(root)
+    except OSError as error:
+        return [("FAIL", f"{events.local_dir(root) / MOVED} cannot be read: ", *dispatch.parts(error))]
+    if old is None:
+        return []
+    init = f"run `steward init {quoted(root)}`"
+    registers = any(events.real(at) == events.real(old) for at in registered(environ))
+    left = [f"{old} is still registered; {init}"] if registers else []
+    left += [
+        f"Claude's project directory {gone} is still keyed by {old}; {init}, which moves it to {new}"
+        for gone, new in claude_dirs(old, root, project, environ)
+        if os.path.lexists(gone)
+    ]
+    left += [f"{own} leads into {old}; {init}, which removes it" for own in own_gits(root, old)]
+    try:
+        orca_left = orca.repos_under(environ, old) if reachable else []
+    except orca.OrcaError as error:
+        return [
+            *(("FAIL", detail) for detail in left),
+            ("WARN", *said(error).then(f"; so Orca may still have a repo of {old}")),
+        ]
+    left += [f"Orca still has {path}, of {old}, where the root was; {ORCA_REMOVE}" for path in orca_left]
+    return [("FAIL", detail) for detail in left] or [
+        ("OK", f"{root} moved from {old}; nothing here leads there")
+    ]
 
 
 def _orca_run(environ: dict[str, str]) -> tuple[str, ...]:

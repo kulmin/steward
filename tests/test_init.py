@@ -155,6 +155,44 @@ def test_a_second_machine_only_links_the_notes_that_arrived_by_sync(tmp_path):
     assert (init.claude_memory(root, os.environ) / "synced.md").read_text() == "from the laptop"
 
 
+@pytest.mark.parametrize("refusal", ["there", "working"])
+def test_init_at_a_moved_roots_path_moves_claudes_directory_whole_never_into_one_there_or_under_a_process(
+    tmp_path, refusal
+):
+    # Claude's project directory of the path the root moved from, its sessions and its link to the old
+    # memory/, moves by one rename or not at all: never into one at the new path, which would merge them, nor
+    # while another process works in the root, as a Claude session started at the old path writes there still
+    root, old = tmp_path / "Project", tmp_path / "project"
+    assert steward("init", str(root)).returncode == 0
+    (root / "local" / init.MOVED).write_text(str(old))
+    gone, new = (init.claude_memory(at, os.environ).parent for at in (old, root))
+    gone.mkdir(parents=True)
+    (gone / "memory").symlink_to(old / "memory")
+    (gone / "session.jsonl").write_text("a session\n")
+    blocker = None
+    if refusal == "there":  # as init left it at the new path
+        said = f"Claude's project directory {new} is there already"
+    else:
+        shutil.rmtree(new)
+        blocker = subprocess.Popen(["sleep", "60"], cwd=root / "drop")
+        said = f"process {blocker.pid} (sleep 60) works in {root}"
+    try:
+        refused = steward("init", str(root))
+        assert refused.returncode == 1 and said in refused.stderr
+        assert (gone / "session.jsonl").is_file()
+    finally:
+        if blocker:
+            blocker.terminate()
+            blocker.wait()
+    if refusal == "there":
+        shutil.rmtree(new)
+    moved = steward("init", str(root))
+    assert moved.returncode == 0, moved.stderr
+    assert f"moved: {gone} to {new}\n" in moved.stdout
+    assert not os.path.lexists(gone) and (new / "session.jsonl").is_file()
+    assert events.same(new / "memory", root / "memory")
+
+
 def test_init_warns_that_an_override_of_claudes_memory_directory_leaves_it_unshared(tmp_path, isolated_env):
     root, settings = tmp_path / "project", isolated_env / ".claude" / "settings.json"
     settings.parent.mkdir()

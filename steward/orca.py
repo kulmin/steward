@@ -392,6 +392,15 @@ def ensure_repo(environ: Mapping[str, str], root: Path, path: Path, *, show: boo
     return outcome
 
 
+def repos_under(environ: Mapping[str, str], top: Path) -> list[str]:
+    """The paths of Orca's repos at `top` or below it, by their text, as a root that moved away is no longer
+    there to compare by identity."""
+    verb = "repo list"
+    rows = _get(call(environ, "repo", "list"), "repos", list, verb)
+    paths = [_get(row, "path", str, f"{verb}: repos[{index}]") for index, row in enumerate(rows)]
+    return [path for path in paths if Path(path).is_relative_to(top)]
+
+
 def _held(environ: Mapping[str, str], path: Path) -> tuple[dict | None, str]:
     """Orca's row of the repo at `path`, by identity (`events.same`), and the text that selects it: the row's
     path, which an owner may have added in another case, else `path`'s. Orca's `path:` selector of a repo

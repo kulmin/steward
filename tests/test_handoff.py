@@ -817,6 +817,9 @@ def test_a_handoff_whose_release_fails_runs_again_writing_each_event_once(lab, s
     hook.unlink()
     assert cli.main(["handoff"]) == 0
     assert [len(logged(lab, kind)) for kind in ("handoff", "run.ended", "lease.released")] == [1, 1, 1]
+    # No root moves on this machine after that release: `--here` stays only with a lease held here
+    assert "LEASE: released by" in refused(capsys, "--here")
+    assert not (lab.root / "local" / "moved-from").exists()
 
 
 def test_a_handoff_whose_release_failed_refuses_after_new_work_and_a_release_by_hand(lab, syncthing, capsys):

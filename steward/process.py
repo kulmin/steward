@@ -60,6 +60,34 @@ def command(pid: int) -> str | None:
     return _ps("-o", "command=", "-p", str(pid)).strip() or None
 
 
+def inside(top: str) -> list[tuple[int, str]]:
+    """Each process whose working directory is the real path `top` or below it, by its PID and command line,
+    but this one and those it runs under (the shell that ran steward): as far as Linux's /proc shows them, so
+    none of another user's, and none off Linux."""
+    if not sys.platform.startswith("linux"):
+        return []
+    mine, pid = set(), os.getpid()
+    while pid > 0 and pid not in mine:
+        mine.add(pid)
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as file:
+                stat = file.read()
+        except OSError:
+            break
+        pid = int(stat[stat.rfind(b")") + 2 :].split()[1])  # field 4, the parent's PID
+    found = []
+    for name in sorted(os.listdir("/proc"), key=lambda name: (len(name), name)):
+        if not name.isdigit() or int(name) in mine:
+            continue
+        try:
+            cwd = os.readlink(f"/proc/{name}/cwd")
+        except OSError:
+            continue
+        if cwd == top or cwd.startswith(top.rstrip("/") + "/"):
+            found.append((int(name), command(int(name)) or "?"))
+    return found
+
+
 def alive(pid: int | None, started: str | None) -> bool:
     """Whether the process recorded as (`pid`, `started`) still runs: same PID and same start time."""
     return bool(pid and started) and start_time(pid) == started

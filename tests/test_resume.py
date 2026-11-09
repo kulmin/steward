@@ -12,7 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 import pytest
 from helpers import CHECKOUT, ORCA_FAKES, Cut, cut, steward, write_script
@@ -26,6 +26,7 @@ from steward import (
     cli,
     clock,
     dispatch,
+    doctor,
     events,
     expect,
     handoff,
@@ -359,6 +360,122 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
         assert f"lane {lane} is redispatched already, as lane {new}" in again.stderr
         retired = steward("lane", "retire", new, cwd=lab.taker)
         assert retired.returncode == 0, retired.stderr
+    finally:
+        stop(lab)
+
+
+# The case rename of #472: a root of the test's `~/Projects`, as `init` makes one there
+@pytest.mark.parametrize("project", ["home/Projects/freightclaims"], indirect=True)
+def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_and_nothing_leads_to_the_old(
+    lab, syncthing, monkeypatch, capsys, fake_bin
+):
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+    for name, value in {
+        "FAKE_ORCA_STATE": lab.tmp / "orca",
+        "FAKE_ORCA_CALLS": lab.calls,
+        "FAKE_ORCA_BEHAVIOUR": lab.behaviour,
+        "FAKE_ORCA_PATH": CHECKOUT / "bin",
+        **COORDINATOR,
+    }.items():
+        monkeypatch.setenv(name, str(value))
+    old, new = lab.root, lab.projects / "FreightClaims"
+    # What init made at the old path, in its Orca terminal: the Orca repos, the memory link and steward's
+    # block of `.stignore`; a note in the root's memory, and one in the clone's, which Claude keys by its path
+    coordinating(monkeypatch, old)
+    assert cli.main(["init"]) == 0
+    (old / "memory" / "note.md").write_text("the root's\n")
+    clone = init.claude_memory(old / "src" / "app", os.environ)
+    clone.mkdir(parents=True)
+    (clone / "note.md").write_text("the clone's\n")
+    assert "/freightclaims/local\n" in (lab.projects / ".stignore").read_text()
+    monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
+    lab.set_behaviour(PARKS)
+    lane = lab.started("--kind", "author", "--issue", "472")
+    branch = f"steward/{lane.lower()}"
+    try:
+        # Handed off to stay here: the lane parked, with no device to sync to, and the lease kept
+        syncthing.connected = False
+        assert cli.main(["handoff", "--here", "--park"]) == 1  # the inbox holds its done report
+        drained(capsys)
+        assert cli.main(["handoff", "--here", "--park"]) == 0
+        out = capsys.readouterr().out
+        assert "lease: kept by this host, as the project stays on this machine\n" in out
+        head = git("rev-parse", branch, cwd=lab.origin)
+        os.rename(old, new)
+        lab.root, lab.source = new, new / "src" / "app"
+        coordinating(monkeypatch, new)
+
+        def moved():
+            checks = doctor.diagnose(None, dict(os.environ), new)["checks"]
+            return [(each["status"], each["detail"]) for each in checks if each["name"] == "moved"]
+
+        # At the new path, in its Orca terminal, doctor names what still leads to the old one, each with its
+        # step; init then moves or removes each but the Orca repos, which only the owner can remove
+        step = f"run `steward init {init.quoted(new)}`"
+        gone, root_dir, clone_dir = (
+            init.claude_memory(at, os.environ).parent for at in (old, new, new / "src" / "app")
+        )
+        own = new / "local" / "git" / "app"
+        in_orca = [
+            f"Orca still has {path}, of {old}, where the root was; {init.ORCA_REMOVE}"
+            for path in (old, old / "src" / "app")
+        ]
+        assert moved() == [
+            ("FAIL", detail)
+            for detail in [
+                f"{old} is still registered; {step}",
+                *(
+                    f"Claude's project directory {at} is still keyed by {old}; {step}, which moves it to {to}"
+                    for at, to in [(gone, root_dir), (clone.parent, clone_dir)]
+                ),
+                f"{own} leads into {old}; {step}, which removes it",
+                *in_orca,
+            ]
+        ]
+        assert cli.main(["init"]) == 0
+        out = capsys.readouterr().out
+        for line in [
+            f"moved: {gone} to {root_dir}",
+            f"moved: {clone.parent} to {clone_dir}",
+            f"unregistered: {old}",
+            f"removed: {own}, which led into {old}; steward makes it again",
+            *(f"todo: {detail}" for detail in in_orca),
+        ]:
+            assert f"{line}\n" in out
+        syncthing.connected = True
+        resume(capsys)
+        assert moved() == [("FAIL", detail) for detail in in_orca]
+        # The owner removes them in Orca's window
+        state = lab.tmp / "orca" / "state.json"
+        data = json.loads(state.read_text())
+        data["repos"] = [path for path in data["repos"] if not Path(path).is_relative_to(old)]
+        state.write_text(json.dumps(data))
+        report = doctor.diagnose(None, dict(os.environ), new)
+        assert report["ok"], [each for each in report["checks"] if each["status"] == "FAIL"]
+        assert moved() == [("OK", f"{new} moved from {old}; nothing here leads there")]
+        # The parked lane starts again at the new path
+        redone = steward("lane", "redispatch", lane, cwd=new)
+        assert redone.returncode == 0, redone.stderr
+        call = lab.wait(lambda: lab.call(2), what="the redispatched lane's agent")
+        assert Path(call["cwd"]).is_relative_to(new / "local" / "worktrees")
+        assert git("rev-parse", "HEAD", cwd=call["cwd"]) == head
+        assert str(old) not in call["stdin"]
+        # The memory at the new keys; Orca has the root once, at its new path; and nothing of this machine's
+        # leads to the old path: no file, link or name outside the projects (the registry, Claude's,
+        # Syncthing's config), nor steward's block of `.stignore` or its git directories in the root, but its
+        # history (the log, the parked lane's records and its brief)
+        assert (root_dir / "memory" / "note.md").read_text() == "the root's\n"
+        assert (clone_dir / "memory" / "note.md").read_text() == "the clone's\n"
+        assert [path for path in json.loads(state.read_text())["repos"] if Path(path) == new] == [str(new)]
+        home = Path(os.environ["HOME"])
+        machine = [path for path in home.rglob("*") if not path.is_relative_to(lab.projects)]
+        machine += [lab.projects / ".stignore", *(new / "local" / "git").rglob("*")]
+
+        def held(path):
+            return os.readlink(path) if path.is_symlink() else path.read_text() if path.is_file() else ""
+
+        assert not [path for path in machine if str(old) in f"{path}\n{held(path)}"]
+        assert "/freightclaims/" not in held(lab.projects / ".stignore")
     finally:
         stop(lab)
 

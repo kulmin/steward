@@ -870,15 +870,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `commondir` count; and so does every commit its HEAD, its refs and reflogs but the remote-tracking ones
   (which hold what a remote had, and may have dropped since) and its pseudo-refs name, each read from its
   file for every object id in it, that its GitHub repo holds on none of its branches and tags (`refs/heads/*`
-  and `refs/tags/*`, what "on its remote" means and what its clone holds, never a PR's head or merge ref), asked of GitHub by steward's own URL as the tree's
+  and `refs/tags/*`, what "on its remote" means, never a PR's head or merge ref), asked of GitHub by steward's own URL as the tree's
   origin is (`origin_url`): the repo its URL in HEAD's `.gitmodules` names,
   absolute or relative to the tree's own, as git resolves `../name.git`. Each branch tip GitHub lists that the
   clone lacks, as GitHub's branches gain commits after the lane's setup cloned it, is fetched first (a tag
-  tip never is, as a shallow clone lacks its history, which may be long), by its id, into that scratch store,
+  tip never is, as a shallow clone lacks its history, which may be long, so a tag the clone lacks subtracts
+  nothing), by its id, into that scratch store,
   bounded by that store's progress as resume's fetches are, never by a total time; being by id, it writes no
   ref and no `FETCH_HEAD`, and nothing in the submodule's git directory, and runs no git there for the borrowed store's refs (`core.alternateRefsCommand`), which would
-  read its config. So a submodule at the commit the tree records, or at any other commit its GitHub repo
-  holds, however far its branches moved since, with nothing else in it, goes; one at a commit
+  read its config. So a submodule at the commit the tree records, or at any other commit a branch of its
+  GitHub repo or a tag its clone holds reaches, however far its branches moved since, with nothing else in
+  it, goes; one at a commit only a tag its clone lacks reaches keeps the tree (Known limits); one at a commit
   only it holds keeps the tree, the recorded one too. One whose URL names no GitHub repo counts commits
   steward could not check, so it keeps the tree until the owner removes it. A submodule whose object or ref
   format differs from the tree's fails steward's reading, which reads it by the tree's format, and so
@@ -1519,13 +1521,21 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     ref, a directory) follows links, and a lane can plant one at `refs/`, `logs/`, `packed-refs` or any
     directory under them, before the refusal or after it, so a repair would change another repository or a
     file outside this one, as a removal of a tree by name would through a link on its way (#176).
-  - A retire or resume of a lane with a checked-out submodule fetches, into a store it then discards, every
-    commit of its GitHub repo's branches that the clone lacks, before it counts the submodule's commits (#464),
-    and so fetches them again on every retire and resume. For a clone of full depth, `--single-branch` too,
-    that is what the branches gained since the setup and the own commits of other branches, a branch created
-    on GitHub after the setup included. For a shallow clone (`shallow = true`, `--depth`), a branch that forks
-    below the clone's depth boundary brings its whole history, down to the root: 5.2 MB in a probe whose one
-    other branch held a 5 MiB file. The verdict is the same as a full clone's.
+  - A retire or resume of a lane with a checked-out submodule fetches, into a store it then discards, each
+    branch tip of its GitHub repo that the clone lacks, with its history down to the commits the clone holds,
+    before it counts the submodule's commits (#464), and so fetches it again on every retire and resume. A
+    clone of every branch at full depth fetches only what the branches gained since the setup, a branch
+    created on GitHub after the setup included, and nothing while they are unchanged; a `--single-branch`
+    clone also fetches the other branches' own commits. A shallow clone (`shallow = true`, `--depth`) never
+    fetches its own branch's history below its depth boundary, but a branch that forks below that boundary
+    brings its whole history, down to the root: 5.5 MB (5,530,463 bytes) in a probe whose one other branch
+    held a 5 MiB file.
+  - A clean checked-out submodule at a commit that only a tag its clone lacks reaches is refused, as
+    "N commits not pushed" (#464): the check lists every tag of its GitHub repo but fetches none, so a tag
+    the clone lacks subtracts nothing. A shallow or `--single-branch` clone lacks a tag beyond the
+    history it fetched, and any clone lacks one made on GitHub after the setup; a tag on the commit itself, or
+    one the clone holds, still counts it as pushed. No work is lost, and a submodule whose repo has no tags is
+    unaffected. The owner pushes a branch that contains the commit, or retires the lane by hand.
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.

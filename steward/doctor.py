@@ -5,12 +5,10 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
-import itertools
 import json
 import os
 import platform
 import re
-import shlex
 import shutil
 import subprocess
 import zoneinfo
@@ -43,6 +41,7 @@ from steward.init import (
     guard_root,
     made_by_steward,
     memory_overrides,
+    quoted,
     root_git,
 )
 from steward.orcabackend import said
@@ -175,7 +174,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         if why and chosen == "plain" and plain.tmux(environ):  # what `plain.spawn` refuses
             check("tmux.server", "FAIL", why, "; until then, `lane start` refuses")
     if coordinator and reachable:
-        init = f"run `steward init {_quoted(config.root)}`"
+        init = f"run `steward init {quoted(config.root)}`"
         check("orca.project", *_orca_repo(config.root, config.root, environ, init))
         for source in clones(config):
             check(
@@ -301,7 +300,7 @@ def _root_repo(root: Path) -> tuple[str, ...]:
     out, with no remote and a `.git` no Syncthing folder syncs, since it stays on this machine (§6.3). A
     remote's remedy is words, never a command: git writes a config through a link, a `.git` file or a
     `commondir`, which a lane may have made (§6.5), and a name may hold what no printed command can."""
-    init = f"run `steward init {_quoted(root)}`"
+    init = f"run `steward init {quoted(root)}`"
     if not (root / ".git").exists():  # none at all, or the working tree of a directory above
         return "WARN", f"not a git repository of its own, so Orca cannot host the coordinator here; {init}"
     if not made_by_steward(root):  # a code checkout's, none for Orca to check out, or one git cannot read
@@ -332,7 +331,7 @@ def _sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     too), and then the Syncthing folder that holds it (`handoff._folder`, which also refuses one paused or
     sending nothing) must be shared with another device (`handoff._peers`). Each fix is named;
     `steward init` writes the block and makes the folder."""
-    projects, init = syncthing.projects(environ), f"run `steward init {_quoted(root)}`"
+    projects, init = syncthing.projects(environ), f"run `steward init {quoted(root)}`"
     found: list[tuple[str, ...]] = []
     try:
         plan = syncthing.planned(projects, root)
@@ -365,7 +364,7 @@ def _root_guard(root: Path) -> tuple[str, ...]:
     interactively (`init.guard_root`, #448): a root made before that holds no guard until init or resume
     writes it."""
     if unguarded := [said for guarded, said in guard_root(root, write=False) if not guarded]:
-        return "WARN", f"{'; '.join(unguarded)}; run `steward init {_quoted(root)}`, which adds the guard"
+        return "WARN", f"{'; '.join(unguarded)}; run `steward init {quoted(root)}`, which adds the guard"
     return "OK", "no coordinator session at the root can ask the owner interactively"
 
 
@@ -375,7 +374,7 @@ def _memory(root: Path, environ: dict[str, str], synced: bool) -> list[tuple[str
     from that path, so it is not shared, each folder of a machine's own notes that init moved into `memory/`,
     and each Syncthing conflict copy there (§6.3)."""
     shared, link = root / "memory", claude_memory(root, environ)
-    init, path = f"run `steward init {_quoted(root)}`", f"Claude's memory path {link}"
+    init, path = f"run `steward init {quoted(root)}`", f"Claude's memory path {link}"
     overrides = [("WARN", warning) for warning in memory_overrides(root, environ)]
     unmerged = re.compile(UNMERGED.format(host=events.HOST_ID.pattern, day=r"\d{4}-\d{2}-\d{2}"))
     if events.same(link, shared) and shared.is_dir() and not synced:
@@ -675,7 +674,7 @@ def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tup
     except (dispatch.Refusal, OSError) as error:  # the lock it takes (`orca._alone`), steward's cause first
         return "WARN", *dispatch.parts(error)
     if outcome == "hidden":
-        shows = f"`steward init {_quoted(root)}` shows them"
+        shows = f"`steward init {quoted(root)}` shows them"
         return "WARN", f"{path} hides its lane worktrees in Orca; {shows}"
     return "OK", f"{path}, registered now" if outcome == "added" else str(path)
 
@@ -727,29 +726,6 @@ def _heap() -> tuple[str, ...]:
             "can take all of its memory (#229)",
         )
     return "OK", f"at most {dispatch.heap()[0] >> 20} MiB of heap for each git of steward's (RLIMIT_DATA)"
-
-
-def _quoted(root: Path) -> str:
-    """`root` as one shell word that any POSIX shell reads back as that directory and a terminal shows as it
-    is, so a command naming it runs as printed (#175): single-quoted, with each run of characters that do not
-    print as themselves (a tab, a control or zero-width character, a byte that is not UTF-8) written by
-    printf in octal. A command substitution drops the newlines that end it, so the character after a newline
-    joins its run, and a root that ends in one gets a slash, which names the same directory. A root whose
-    own text holds a secret stays as it is, so `log.recordable` withholds the line, as it does the
-    `project` line: an octal run could split the secret out of the scrub's sight."""
-    if log.unrecordable(str(root)):
-        return str(root)
-    path = str(root) + ("/" if str(root).endswith("\n") else "")
-    words = []
-    after = itertools.pairwise(" " + path)  # each character of path, with the one before it
-    for printf, pairs in itertools.groupby(after, lambda pair: pair[0] == "\n" or not pair[1].isprintable()):
-        run = "".join(char for _, char in pairs)
-        if printf:
-            octal = "".join(f"\\{byte:03o}" for byte in os.fsencode(run))
-            words.append(f"\"$(printf '{octal}')\"")
-        else:
-            words.append(shlex.quote(run))
-    return "".join(words)
 
 
 def _git_version() -> str | None:

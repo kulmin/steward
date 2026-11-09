@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
+import itertools
 import json
 import os
+import shlex
 import shutil
 import stat
 import string
@@ -36,27 +38,33 @@ UNMERGED = "unmerged-{host}-{day}"
 
 def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("dir", nargs="?", help="the project root (default: --project, else the cwd)")
+    parser.add_argument(
+        "--new",
+        action="store_true",
+        help="start a project that exists on no other machine yet: write its skeleton project.toml, even in a"
+        " Syncthing folder",
+    )
 
 
 def run(args: argparse.Namespace) -> int:
     try:
         root = utf8(Path(args.project))  # as `cli` resolved it
-        return init(root, dict(os.environ))
+        return init(root, dict(os.environ), new=args.new)
     except (ConfigError, ProjectError, OSError, events.EventError, dispatch.Refused, orca.OrcaError) as error:
         print(log.inert(f"steward init: {log.recordable(*dispatch.parts(error))}"), file=sys.stderr)
         return 1
 
 
-def init(root: Path, environ: dict[str, str]) -> int:
+def init(root: Path, environ: dict[str, str], *, new: bool = False) -> int:
     # One at a time on this host: two inits of one root would each take the other's `.git.partial` for one an
     # init left, and two of any roots would each write the registry without the other's root.
     registry = registry_path(environ)
     cause = "steward cannot take its init lock, so it initialises no project"
     with watch.locked(registry.with_name("init.lock"), top=registry.parent, cause=cause):
-        return _init(root, environ)
+        return _init(root, environ, new)
 
 
-def _init(root: Path, environ: dict[str, str]) -> int:
+def _init(root: Path, environ: dict[str, str], new: bool) -> int:
     registered(environ)  # a registry it cannot read refuses the init before anything is written
     # A project root holds no code (decision 22): its code lives in src/<repo> checkouts, and its own
     # repository is the local one below, never a code checkout around it or in it.
@@ -66,17 +74,32 @@ def _init(root: Path, environ: dict[str, str]) -> int:
     if (root / ".git").exists() and not made_by_steward(root):
         raise ProjectError(f"{root} is a git working tree with no `{COMMIT}` commit git can read")
     toml = root / "project.toml"
+    if toml.exists() and new:
+        raise ProjectError(
+            f"{root} has a project.toml already, so it is no new project; run `steward init {quoted(root)}`"
+        )
     if not toml.exists():
-        if syncthing.synced(root):
+        # Only `--new` writes one in a Syncthing folder: a second machine waits for the one that syncs in.
+        if not new and syncthing.synced(root):
             raise ProjectError(
                 f"{root} is in a Syncthing folder and has no project.toml yet; wait for the first sync"
-                " instead of writing a second one"
+                " instead of writing a second one, or, for a project on no other machine yet, run"
+                f" `steward init --new {quoted(root)}`"
             )
-        for path in LAYOUT:
-            (root / path).mkdir(parents=True, exist_ok=True)
+        projects = syncthing.projects(environ)
+        if events.within(root, projects):  # each refusal of its sync before anything is written there
+            syncthing.planned(projects, root, new=True)
+        root.mkdir(parents=True, exist_ok=True)
         with toml.open("x", encoding="utf-8") as file:
             file.write(config.skeleton())
-        print(log.inert(f"created: {toml}, {', '.join(f'{path}/' for path in LAYOUT)}"))
+        print(log.inert(f"created: {toml}"))
+    # Every directory steward writes to, on a new root and on one that synced in, where nothing is: a link
+    # there, `rules` one to shared rules too, is left as it is, and one on the way refuses (#208, #227).
+    made = [path for path in LAYOUT if not os.path.lexists(root / path)]
+    for path in made:
+        os.close(events.beneath(root, root / path, make=True))
+    if made:
+        print(log.inert(f"created: {', '.join(f'{root / path}/' for path in made)}"))
     try:  # the owner's own folder for files between machines; one there already is left as it is
         (root / "drop").mkdir(mode=0o700)
         print(log.inert(f"created: {root / 'drop'}/"))
@@ -206,12 +229,36 @@ def _repository(root: Path) -> None:
     tracked = [name for name in ("project.toml", "rules", ".gitignore") if (root / name).exists()]
     pinned = ("--git-dir", str(partial), "--work-tree", str(root))
     own = ("-c", "user.name=steward", "-c", "user.email=steward@localhost")  # root_git leaves git no identity
-    root_git(root, *pinned, "init", "--quiet", "--template=")  # no template: no hooks, config or excludes
+    # No template: no hooks, config or excludes; and `main`, whatever git's own default is
+    root_git(root, *pinned, "init", "--quiet", "--template=", "--initial-branch=main")
     root_git(root, *pinned, "add", "--", *tracked)
     root_git(root, *pinned, *own, "commit", "--quiet", "-m", COMMIT)
     root_git(root, *pinned, "config", "--unset", "core.worktree")  # as .git, it finds its root itself
     partial.rename(root / ".git")
     print(log.inert(f"created: {root / '.git'}, a local repository tracking {', '.join(tracked)}"))
+
+
+def quoted(root: Path) -> str:
+    """`root` as one shell word that any POSIX shell reads back as that directory and a terminal shows as it
+    is, so a command naming it runs as printed (#175): single-quoted, with each run of characters that do not
+    print as themselves (a tab, a control or zero-width character, a byte that is not UTF-8) written by
+    printf in octal. A command substitution drops the newlines that end it, so the character after a newline
+    joins its run, and a root that ends in one gets a slash, which names the same directory. A root whose
+    own text holds a secret stays as it is, so `log.recordable` withholds the line, as it does the
+    `project` line: an octal run could split the secret out of the scrub's sight."""
+    if log.unrecordable(str(root)):
+        return str(root)
+    path = str(root) + ("/" if str(root).endswith("\n") else "")
+    words = []
+    after = itertools.pairwise(" " + path)  # each character of path, with the one before it
+    for printf, pairs in itertools.groupby(after, lambda pair: pair[0] == "\n" or not pair[1].isprintable()):
+        run = "".join(char for _, char in pairs)
+        if printf:
+            octal = "".join(f"\\{byte:03o}" for byte in os.fsencode(run))
+            words.append(f"\"$(printf '{octal}')\"")
+        else:
+            words.append(shlex.quote(run))
+    return "".join(words)
 
 
 def guard_root(root: Path, *, write: bool = True) -> list[tuple[bool, str]]:

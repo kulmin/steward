@@ -39,7 +39,8 @@ alone; one you paused stays paused. Steward's block of `.stignore` names the old
 a scan after the move would send `local/` and the clones' working trees to every peer, and a later exclusion
 does not recall them; the new path may be in any folder. If Syncthing is configured here but cannot be asked,
 the handoff refuses: start Syncthing and run it again. Until init, `steward doctor`'s `moved` line names the
-paused folders, a move you abandon too: run `steward init` at the root to resume them.
+paused folders. Do the `mv` before any init, as init resumes them and, before the `mv`, the block still names
+the old path. Only to abandon the move, run `steward init` at the root while it is still there.
 
 Then end the coordinator's Claude Code session, and close every terminal whose directory is in the root,
 Orca's too. A Claude session started at the old path keeps writing to the old path's project directory, so
@@ -78,7 +79,10 @@ Init finds the old path in `local/moved-from` and, before anything else:
 - removes steward's own git directories of the clones (`local/git/`), whose links lead into the old path;
   steward makes them again the next time it uses them;
 - writes steward's block of `~/Projects/.stignore` from the roots on disk, which names the new path only, and
-  only then resumes the Syncthing folders the handoff paused. A folder other than `~/Projects` that holds the
+  only then resumes the Syncthing folders the handoff paused, and waits up to two minutes on a scan of each,
+  as until a scan ends Syncthing's index holds the old name, which `steward resume` would refuse on as another
+  device's. A scan that does not end prints a `todo:` line: once Syncthing's GUI shows the folder Up to Date,
+  run `steward resume`. A folder other than `~/Projects` that holds the
   new path reads no block of steward's, so it stays paused until a line in its own `.stignore` excludes the
   root or the root moves out of it; init prints that step, and doctor's `moved` line names the folder;
 - registers the new root and its clones in Orca, and prints a `todo:` line for each Orca repo still at the old
@@ -87,6 +91,15 @@ Init finds the old path in `local/moved-from` and, before anything else:
 Orca's CLI cannot remove a repo, so remove each one the `todo:` lines name in Orca's window (Remove Project).
 Resume then keeps the lease, fetches every repo, rebuilds the cache, starts a coordinator run and prints
 `steward now`.
+
+A vault password remembered in the OS keyring is keyed by the root's absolute path, so at the new path it no
+longer starts the vault's agent, and lanes read no secret. If this machine had one remembered, remember it
+again at the new path, in a terminal outside Orca, as the command refuses inside it:
+
+```sh
+cd ~/Projects/FreightClaims
+steward secret remember
+```
 
 ## 4. Check, and start the lanes again
 

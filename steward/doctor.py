@@ -44,6 +44,7 @@ from steward.init import (
     guard_root,
     made_by_steward,
     memory_overrides,
+    move_record,
     moved_from,
     own_gits,
     quoted,
@@ -689,17 +690,21 @@ def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tup
 
 def _moved(project: Config, environ: dict[str, str], reachable: bool) -> list[tuple[str, ...]]:
     """What still leads to the path the root moved from (`moved_from`), each with the step that clears it:
-    the Syncthing folders paused for the move, which stay so until `steward init` (a move that never came
-    too); its registration, Claude's project directory of the root or of a clone there, and a git directory
+    the Syncthing folders paused for the move, which stay so until `steward init`, run only after the `mv`
+    but to abandon the move, as it resumes them with the block on the old path; its registration, Claude's
+    project directory of the root or of a clone there, and a git directory
     of steward's that leads into it, which `steward init` clears (`init._move`); and each Orca repo there,
     which only the owner can remove. One that cannot be looked at is named, never read as nothing left."""
     root = project.root
     init = f"run `steward init {quoted(root)}`"
     try:
-        old, folders = moved_from(root), syncthing.paused(root)
+        old, recorded, folders = moved_from(root), move_record(root), syncthing.paused(root)
     except OSError as error:
         return [("FAIL", f"{events.local_dir(root) / MOVED} cannot be read: ", *dispatch.parts(error))]
-    left = [f"Syncthing folders {', '.join(folders)} are paused for the move; {init}"] if folders else []
+    finish = init
+    if recorded == root:  # not moved yet: an init now resumes them with the block on this path
+        finish = f"do the `mv` first, then run `steward init` at the new path; only to abandon it, {init}"
+    left = [f"Syncthing folders {', '.join(folders)} are paused for the move; {finish}"] if folders else []
     if old is None:
         return [("FAIL", detail) for detail in left]
     try:

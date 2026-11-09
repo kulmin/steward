@@ -58,7 +58,6 @@ from steward.orcabackend import said
 from steward.project import resolve
 
 STOP_WAIT = 30.0  # seconds a watcher has to end once handoff asked it to
-SCAN_WAIT = 120.0  # seconds Syncthing has to scan the project for what handoff wrote
 SYNC_WAIT = 600.0  # seconds handoff waits for the folder to be in sync toward the devices
 PARK_WAIT = 600.0  # seconds `--park` waits for the lanes it told to report done
 POLL = 1.0  # seconds between its looks at the completion, and at the lanes it told to park
@@ -605,7 +604,7 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
     unless, once it has scanned the project (`scan`), its index holds the file at its size and time here, not
     ignored, nor only another device's copy. One listing per area, however many files: of the root itself, its
     own entries alone."""
-    syncthing.rest(environ, "/rest/db/scan", post=True, timeout=SCAN_WAIT, **scan)
+    syncthing.rest(environ, "/rest/db/scan", post=True, timeout=syncthing.SCAN_WAIT, **scan)
     try:
         for area, files in areas.items():
             if not files:
@@ -735,7 +734,7 @@ def _synced(scan: dict[str, str], devices: dict[str, str], to: str | None, envir
     names = ", ".join(sorted(devices.values()))
     behind: dict[str, str] = {}
     try:
-        syncthing.rest(environ, "/rest/db/scan", post=True, timeout=SCAN_WAIT, **scan)
+        syncthing.rest(environ, "/rest/db/scan", post=True, timeout=syncthing.SCAN_WAIT, **scan)
         deadline = time.monotonic() + SYNC_WAIT
         while True:
             behind = {}

@@ -159,15 +159,21 @@ def moving(root: Path) -> None:
     events.replace(local / MOVED, str(root), top=local)
 
 
+def move_record(root: Path) -> Path | None:
+    """The path the root was at as `handoff --here` handed it off to move (`moving`); None where none did."""
+    local = events.local_dir(root)
+    try:
+        return Path(events.contents(local / MOVED, whose="steward", top=local).decode())
+    except FileNotFoundError:
+        return None
+
+
 def moved_from(root: Path) -> Path | None:
     """The path the root moved from (`moving`), while nothing is there but the root itself under another
     name, as after a case-only rename where the filesystem folds case: None where it never moved, where the
     move never came (that path is the root's still), or where something else is at that path again, as then
     what leads there is no longer the root's."""
-    local = events.local_dir(root)
-    try:
-        old = Path(events.contents(local / MOVED, whose="steward", top=local).decode())
-    except FileNotFoundError:
+    if (old := move_record(root)) is None:
         return None
     return old if not os.path.lexists(old) or (old != root and events.same(old, root)) else None
 
@@ -276,7 +282,9 @@ def _resume_sync(root: Path, environ: Mapping[str, str]) -> None:
     """Resume the Syncthing folders `handoff --here` paused for the move (`syncthing.pause`), once `_synced`
     has written the block, but one that would send what steward excludes of the root, which stays paused
     with the step that clears it. A Syncthing that cannot be asked keeps them paused and the record, for an
-    init again that finds it answering: doctor's `moved` line names them."""
+    init again that finds it answering: doctor's `moved` line names them. Then waits, SCAN_WAIT at most, on a
+    scan of each one resumed: until its scan ends Syncthing's index holds the root's old name, which resume
+    and doctor would take for another device's (`syncthing.unsynced`); one that does not end has its step."""
     try:
         resumed, kept = syncthing.unpause(root, environ)
         if resumed:
@@ -296,6 +304,17 @@ def _resume_sync(root: Path, environ: Mapping[str, str]) -> None:
             "todo: Syncthing folders stay paused for the move; start Syncthing, then run `steward init`: ",
         )
         print(log.inert(log.recordable(*said, *dispatch.parts(error))))
+        return
+    for folder in resumed:
+        try:
+            syncthing.rest(environ, "/rest/db/scan", post=True, timeout=syncthing.SCAN_WAIT, folder=folder)
+        except syncthing.Unreachable as error:
+            said = (
+                f"todo: Syncthing did not finish scanning folder {folder}, so `steward resume` may refuse on "
+                "the root's old name as another device's; once Syncthing's GUI shows that folder Up to Date, "
+                "run `steward resume`: ",
+            )
+            print(log.inert(log.recordable(*said, *dispatch.parts(error))))
 
 
 def clones(project: config.Config) -> list[Path]:

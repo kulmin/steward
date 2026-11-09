@@ -338,6 +338,19 @@ def test_init_with_syncthing_down_keeps_the_pause_and_says_so(isolated_env, shar
     assert (root / "local" / syncthing.PAUSED).read_text() == "projects"
 
 
+def test_init_names_the_step_when_a_folder_it_resumed_does_not_finish_its_scan(isolated_env, shared):
+    root = isolated_env / "Projects" / "project"
+    assert steward("init", "--new", str(root)).returncode == 0
+    (root / "local" / syncthing.PAUSED).write_text("projects")
+    shared.folders[0]["paused"] = True
+    shared.scan_fails = True
+    done = steward("init", str(root))
+    assert done.returncode == 0, done.stderr
+    assert "todo: Syncthing did not finish scanning folder projects" in done.stdout
+    assert "run `steward resume`" in done.stdout
+    assert shared.folders[0]["paused"] is False and not (root / "local" / syncthing.PAUSED).exists()
+
+
 @pytest.mark.parametrize(
     "was, new, said",
     [

@@ -405,6 +405,8 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
         os.rename(old, new)
         lab.root, lab.source = new, new / "src" / "app"
         coordinating(monkeypatch, new)
+        # The index the folder kept across the pause, which holds the old name until its first scan ends
+        syncthing.unscanned = json.dumps([{"name": old.name}]).encode()
 
         def moved():
             checks = doctor.diagnose(None, dict(os.environ), new)["checks"]

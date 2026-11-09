@@ -24,6 +24,7 @@ from steward.project import registered
 
 WILDCARDS = frozenset("*?[]{}\\")
 TIMEOUT = 5.0  # seconds a REST call may take, so a Syncthing that hangs never hangs steward
+SCAN_WAIT = 120.0  # seconds a scan, the one REST call that waits on the folder's files, may take
 # A GUI that listens on every address is asked at its loopback one
 UNSPECIFIED = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}
 # §6.3's whole-tree exclusions, which `.stignore` writes first: each name at any depth (`(?d)**/<name>`), and

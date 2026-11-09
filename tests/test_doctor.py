@@ -107,7 +107,10 @@ def test_the_moved_line_names_a_registry_it_cannot_read(project, tmp_path):
 def test_the_moved_line_names_syncthing_folders_left_paused_though_the_move_never_came(project):
     (project / "local" / "moved-from").write_text(str(project))
     (project / "local" / syncthing.PAUSED).write_text("projects")
-    step = f"run `steward init {init.quoted(project)}`"
+    step = (
+        "do the `mv` first, then run `steward init` at the new path; only to abandon it, "
+        f"run `steward init {init.quoted(project)}`"
+    )
     assert moved(project, False, PATH="") == [
         ("FAIL", f"Syncthing folders projects are paused for the move; {step}")
     ]

@@ -77,7 +77,10 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     `agents/app/api`, `agents/other/key`, `agents/app/held` (once a row writes the FIFO `held`) and the
     export, each entry's value VALUE or the one a row gives (`given`); both know `agents/app/db/main`,
     whose value is OTHER; it edits `agents/app/api` and adds
-    `agents/app/new`, keeping the line after the password in `written`; impostors of both first on PATH,
+    `agents/app/new`, keeping the line after the password in `written`; on `db-create`, with the password
+    repeated on the next line, it makes a vault with KDBX's signature and a key file, keeping the key file's
+    mode at its making in `made-mode` and then leaving it 400, as keepassxc-cli does; it makes any group
+    but `agents/bad`; impostors of both first on PATH,
     which keep what they are given in `impostor` and must never run;
     and a password prompt that fails the row if steward asks in-process; a vault with KDBX's signature and a
     key file, neither a real one, where unlock looks for them. A session bus is set, which says nothing of
@@ -115,7 +118,11 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         f'"show agents/app/held") cat "{tmp_path / "held"}" > /dev/null; cat "{value}"; echo;;\n'
         f'"show agents/app/db/main") echo {OTHER};;\n'
         f'"edit agents/app/api"|"add agents/app/new") IFS= read -r line; printf %s "$line" > "{written}";;\n'
-        f'show*|edit*|add*) exit 1;; export*) cat "{tmp_path / "export.csv"}";; esac',
+        f'show*|edit*|add*) exit 1;; export*) cat "{tmp_path / "export.csv"}";;\n'
+        f'db-create*) IFS= read -r again; [ "$again" = "$typed" ] || exit 1; printf key > "$4"\n'
+        f'stat -c %a "$4" > "{tmp_path / "made-mode"}"; chmod 400 "$4"\n'
+        "printf '\\003\\331\\242\\232\\147\\373\\113\\265' > \"$last\";;\n"
+        '"mkdir agents/bad") exit 1;; esac',
     )
 
     def prompted(prompt):
@@ -1487,6 +1494,100 @@ def test_forget_removes_the_password_and_a_locked_keyring_keeps_it(
     assert cli.main(["secret", "forget"]) == 0 and cli.main(["secret", "forget"]) == 0
     assert capfd.readouterr() == ("", "")
     assert not (tmp_path / "keyring" / "stored").exists()
+
+
+def created(project):
+    """The vault and the key file `secret create` makes, both removed: the vault fixture puts fakes there."""
+    made = project / "vault" / "agents.kdbx", project / "local" / "keys" / "agents.keyx"
+    for path in made:
+        path.unlink()
+    return made
+
+
+def test_create_makes_the_vault_its_key_file_and_groups_with_the_password_on_stdin_alone(
+    vault, project, tmp_path
+):
+    # The owner types the new password twice at their own terminal; keepassxc-cli gets it on its stdin alone,
+    # never in argv or its environment, and makes the vault and its key file, the owner's alone from their
+    # making (umask 077, here over the suite's 022) and the key file mode 600 after; then a group for each
+    # level of the prefix.
+    configure(project, "keepassxc")
+    kdbx, key = created(project)
+    mask = os.umask(0o022)
+    try:
+        with terminal(project, tmp_path, "secret", "create") as session:
+            session.type(PASSWORD, b"New password for ")
+            session.type(PASSWORD, b"Repeat the password for ")
+            status, out, err = session.done()
+    finally:
+        os.umask(mask)
+    assert (status, err) == (0, "") and out == (
+        f"created: the vault at {kdbx}, with the group agents/app/, and its key file at {key}, mode 600, "
+        "which never syncs: copy it to each other machine by hand. `steward secret remember` keeps the "
+        "vault's password in the OS keyring, or `steward secret unlock` opens it\n"
+    )
+    assert vault.read_text() == (
+        f"keepassxc-cli db-create -q --set-key-file {key} -p {kdbx}\n"
+        + keepassxc(project, "mkdir", "agents")
+        + keepassxc(project, "mkdir", "agents/app")
+    )
+    assert kdbx.read_bytes() == secret.KDBX
+    assert (tmp_path / "made-mode").read_text() == "600\n" and stat.S_IMODE(key.stat().st_mode) == 0o600
+    assert PASSWORD.encode() not in session.shown, "the password was echoed"
+    nowhere(tmp_path, out, err)
+
+
+@pytest.mark.parametrize("case", ["agent markers", "no terminal", "no prefix", "vault", "link", "key file"])
+def test_create_refuses_before_its_prompt_and_makes_nothing(vault, project, tmp_path, monkeypatch, case):
+    # Only the owner, at a terminal of their own, is asked, and never for a refusal: a prefix that names no
+    # group, or a vault or a key file already there, a link to nothing included, refuses first.
+    configure(project, "keepassxc", "" if case == "no prefix" else "agents/app/")
+    kdbx, key = project / "vault" / "agents.kdbx", project / "local" / "keys" / "agents.keyx"
+    if case != "vault":
+        kdbx.unlink()
+    if case != "key file":
+        key.unlink()
+    if case == "link":
+        kdbx.symlink_to(tmp_path / "nothing")
+    if case == "agent markers":
+        monkeypatch.setenv("CLAUDECODE", "1")
+    there = sorted([*kdbx.parent.iterdir(), *key.parent.iterdir()])
+    with terminal(project, tmp_path, "secret", "create", tty=case != "no terminal", prompt=False) as session:
+        status, out, err = session.done()
+    owners = "refused: the owner makes the vault at a terminal of their own, outside Orca and any agent"
+    exists = (
+        f"refused: a vault is already at {kdbx}; `steward secret remember` keeps its password in the OS "
+        "keyring, or `steward secret unlock` opens it"
+    )
+    assert (status, out) == (1, "") and err == "steward secret create: " + {
+        "agent markers": f"{owners}. Agent markers: CLAUDECODE",
+        "no terminal": f"{owners}, and stdin is no terminal",
+        "no prefix": "refused: secrets.agent_prefix is empty, so agents could read no group of the vault; "
+        'set it in project.toml first, for example "agents/<project>/"',
+        "vault": exists,
+        "link": exists,
+        "key file": f"refused: a key file is already at {key}, and a new vault gets a new one; move it away "
+        "first",
+    }[case] + "\n"
+    assert not vault.exists() and sorted([*kdbx.parent.iterdir(), *key.parent.iterdir()]) == there
+
+
+@pytest.mark.parametrize("case", ["passwords differ", "a group fails"])
+def test_create_leaves_no_vault_or_key_file_when_it_fails_after_its_prompt(vault, project, tmp_path, case):
+    # Two passwords that differ make nothing; a vault keepassxc-cli made, whose group then fails, is removed
+    # with its key file, so the owner can run it again.
+    configure(project, "keepassxc", "agents/bad/" if case == "a group fails" else "agents/app/")
+    kdbx, key = created(project)
+    with terminal(project, tmp_path, "secret", "create") as session:
+        session.type(PASSWORD, b"New password for ")
+        session.type(("not-" if case == "passwords differ" else "") + PASSWORD, b"Repeat the password for ")
+        status, out, err = session.done()
+    assert (status, out) == (1, "") and err == "steward secret create: " + {
+        "passwords differ": "refused: the two passwords typed differ; nothing was made",
+        "a group fails": "refused: keepassxc-cli could not write it (exit 1). The group: agents/bad",
+    }[case] + "\n"
+    assert not (os.path.lexists(kdbx) or os.path.lexists(key))
+    assert vault.exists() == (case == "a group fails")
 
 
 def test_on_macos_the_keychain_keeps_reads_and_forgets_the_password_off_argv(

@@ -42,6 +42,20 @@ steward doctor --project ~/Projects/steward
 Doctor's `sync` line FAILs, naming why, until `~/Projects` is shared with another device. Its `memory` line
 says WARN instead of OK while that is so: the memory it links to syncs nowhere.
 
+A new project has no vault yet. Once `secrets.agent_prefix` in its `project.toml` names its group, such as
+`agents/<project>/`, make the vault once, on this host, in a terminal of your own outside Orca, as `create`
+refuses in Orca's or an agent's:
+
+```sh
+cd ~/Projects/steward
+steward secret create
+```
+
+It asks twice for the vault's new password (its own, never one used elsewhere), then makes
+`vault/agents.kdbx`, its key file `local/keys/agents.keyx` (mode 600, never synced) and a group for each level
+of the prefix. It refuses where a vault or a key file is already there. Then keep the password in the OS
+keyring with `steward secret remember`, or run `steward secret unlock` after each restart instead.
+
 ## 1. Install on the Mac (unverified on a Mac)
 
 - **Homebrew**, then `brew install python git gh syncthing`. Steward needs Python 3.11.5 or later as

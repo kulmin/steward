@@ -239,6 +239,13 @@ def configure(parser: argparse.ArgumentParser) -> None:
     )
     actions.add_parser("lock", parents=[global_options()], help="end the agent that holds the vault")
     actions.add_parser(
+        "create",
+        parents=[global_options()],
+        help="make the project's vault and its key file, at your own terminal",
+        description="Ask twice for a new password and make the vault with keepassxc-cli, a new key file of "
+        "mode 600 under local/keys/ and a group for each level of secrets.agent_prefix.",
+    )
+    actions.add_parser(
         "remember",
         parents=[global_options()],
         help="keep the vault's password in the OS keyring, at your own terminal",
@@ -299,6 +306,7 @@ def run(args: argparse.Namespace) -> int:
             "list": _list,
             "unlock": _unlock,
             "lock": _lock,
+            "create": _create,
             "remember": _remember,
             "forget": _forget,
         }
@@ -559,6 +567,68 @@ def _lock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
                 "refused: the agent did not end, or an unlock is still at its prompt; ending the session "
                 "it was unlocked in ends it"
             )
+    return 0
+
+
+def _create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    """Make the project's vault with `keepassxc-cli db-create`, protected by a password the owner types twice
+    at their own terminal and a new key file, then a group for each level of `secrets.agent_prefix` (#466).
+    As for `unlock`, a lane's process never asks: agent markers or no terminal refuse; and every check that
+    needs no password comes before the prompt: the tool, the prefix, and no vault or key file already there,
+    a link included. The password goes onto the tool's stdin alone. Everything it makes is the owner's alone
+    from the start (umask 077); keepassxc-cli makes the key file mode 400, set to 600 after. A failure once
+    the tool ran removes the vault and the key file, so the owner can run it again."""
+    owners = "refused: the owner makes the vault at a terminal of their own, outside Orca and any agent"
+    _unmarked(environ, owners)
+    if not os.isatty(0):
+        raise Refusal(f"{owners}, and stdin is no terminal")
+    project = config.load(root)
+    vault = KeePassXC(project)
+    if not project.agent_prefix:
+        raise Refusal(
+            "refused: secrets.agent_prefix is empty, so agents could read no group of the vault; set it in "
+            'project.toml first, for example "agents/<project>/"'
+        )
+    if os.path.lexists(vault.vault):
+        raise Refusal(
+            f"refused: a vault is already at {vault.vault}; `steward secret remember` keeps its password in "
+            "the OS keyring, or `steward secret unlock` opens it"
+        )
+    if os.path.lexists(vault.key_file):
+        raise Refusal(
+            f"refused: a key file is already at {vault.key_file}, and a new vault gets a new one; move it "
+            "away first"
+        )
+    mask = os.umask(0o077)
+    try:
+        vault.vault.parent.mkdir(exist_ok=True)
+        vault.key_file.parent.mkdir(exist_ok=True)
+        _hardened()
+        typed = _typed(vault.vault, "New password for")
+        if _typed(vault.vault, "Repeat the password for") != typed:
+            raise Refusal("refused: the two passwords typed differ; nothing was made")
+        vault.password = os.fsencode(typed) + b"\n"
+        made = [vault.path, "db-create", "-q", "--set-key-file", str(vault.key_file), "-p", str(vault.vault)]
+        by, levels = time.monotonic() + WAIT, project.agent_prefix.rstrip("/").split("/")
+        try:  # db-create reads the password twice, as typed and repeated
+            _called(vault.name, made, vault.password * 2, "vault", str(vault.vault), by, "write")
+            os.chmod(vault.key_file, 0o600)
+            for depth in range(1, len(levels) + 1):
+                group = "/".join(levels[:depth])
+                vault.call(["mkdir"], [group], "group", group, by)
+        except BaseException:
+            for path in (vault.vault, vault.key_file):
+                with contextlib.suppress(FileNotFoundError):
+                    path.unlink()
+            raise
+    finally:
+        os.umask(mask)
+    print(
+        f"created: the vault at {vault.vault}, with the group {project.agent_prefix}, and its key file at "
+        f"{vault.key_file}, mode 600, which never syncs: copy it to each other machine by hand. "
+        "`steward secret remember` keeps the vault's password in the OS keyring, or `steward secret unlock` "
+        "opens it"
+    )
     return 0
 
 
@@ -1244,12 +1314,12 @@ def _hardened() -> None:
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0) failed")
 
 
-def _typed(vault: Path) -> str:
-    """The vault's password, typed at the terminal without echo; refused where there is none."""
+def _typed(vault: Path, asked: str = "Password for") -> str:
+    """The vault's password, typed at the terminal without echo after `asked`; refused where there is none."""
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
         try:
-            return getpass.getpass(f"Password for {vault}: ")
+            return getpass.getpass(f"{asked} {vault}: ")
         except getpass.GetPassWarning:
             raise Refusal("refused: the password is typed at a terminal, and there is none") from None
         except EOFError:  # Ctrl-D at the prompt
@@ -1471,7 +1541,7 @@ class KeePassXC:
         """What `keepassxc-cli <command> -q -k <key file> … <vault> <after>` printed by `by`, the password on
         its stdin and then what is `entered`, the value `edit` and `add` write (`_called`)."""
         argv = [self.path, command[0], "-q", "-k", str(self.key_file), *command[1:], str(self.vault), *after]
-        verb = "write" if command[0] in ("edit", "add") else "read"
+        verb = "write" if command[0] in ("edit", "add", "mkdir") else "read"
         return _called(self.name, argv, self.password + entered, what, name, by, verb)
 
 

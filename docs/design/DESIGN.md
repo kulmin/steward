@@ -869,11 +869,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   nested submodule's git directory, a worktree of its own, LFS objects, rerere's resolutions or a
   `commondir` count; and so does every commit its HEAD, its refs and reflogs but the remote-tracking ones
   (which hold what a remote had, and may have dropped since) and its pseudo-refs name, each read from its
-  file for every object id in it, that its GitHub repo holds on none of its branches (`refs/heads/*`, what
-  "on its remote" means, never a PR's head or merge ref), asked of GitHub by steward's own URL as the tree's
+  file for every object id in it, that its GitHub repo holds on none of its branches and tags (`refs/heads/*`
+  and `refs/tags/*`, what "on its remote" means and what its clone holds, never a PR's head or merge ref), asked of GitHub by steward's own URL as the tree's
   origin is (`origin_url`): the repo its URL in HEAD's `.gitmodules` names,
-  absolute or relative to the tree's own, as git resolves `../name.git`. Each branch tip GitHub lists that the
-  clone lacks, as GitHub's branches gain commits after the lane's setup cloned it, is fetched first, by its
+  absolute or relative to the tree's own, as git resolves `../name.git`. Each branch or tag tip GitHub lists that
+  the clone lacks, as GitHub's branches gain commits after the lane's setup cloned it, is fetched first, by its
   id, into that scratch store, bounded by that store's progress as resume's fetches are, never by a total
   time; being by id, it writes no ref and no `FETCH_HEAD`, and nothing in the submodule's git
   directory, and runs no git there for the borrowed store's refs (`core.alternateRefsCommand`), which would

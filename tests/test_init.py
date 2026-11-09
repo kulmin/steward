@@ -462,6 +462,13 @@ def test_init_on_a_second_machine_writes_the_stignore_block_before_the_share_the
     assert lines.count("/steward/src/steward") == 1  # the root's line alone
     assert "/reference/src/legacy" not in lines  # reference code, which syncs without its .git (DESIGN §6.3)
     assert sorted(path.name for path in root.iterdir()) == ["src"] and registered(os.environ) == []
+    # A root's own src/ is where its code goes (DESIGN §5), so a checkout there takes no refusal and the block
+    # is written; the walk now reaches steward's clone, whose project's block lists it, so it stays one line
+    plain = steward("init", str(projects / "TheBannonReport"))
+    assert plain.returncode == 1 and "wait for the first sync" in plain.stderr
+    assert plain.stdout == f"written: steward's block of {projects / '.stignore'}\n"
+    lines = (projects / ".stignore").read_text().splitlines()
+    assert "/TheBannonReport/local" in lines and lines.count("/steward/src/steward") == 1
 
 
 def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(shared, isolated_env):
@@ -483,6 +490,10 @@ def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(s
     nested = projects / "clients" / "src" / "acme"  # the scan finds a root under a src/ of no project
     assert steward("init", "--new", str(nested)).returncode == 0
     assert b"\n/clients/src/acme/local\n" in (projects / ".stignore").read_bytes()
+    moved = projects / "migrated"  # DESIGN §5's migration: the checkouts move into src/, then init --new
+    (moved / "src" / "app" / ".git").mkdir(parents=True)
+    accepted = steward("init", "--new", str(moved))
+    assert accepted.returncode == 0, accepted.stderr
     # Once it has a project.toml, it is no new project: `--new` refuses, naming plain init, which finishes it
     again = steward("init", "--new", str(root))
     assert again.returncode == 1
@@ -502,7 +513,6 @@ def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(s
         ("claims", "{projects}/acme/src is a link", ""),
         ("clients", "{root} holds the project {root}/acme", "acme/project.toml"),
         ("clients", "{root} holds the git checkout {root}/deep/app", "deep/app/.git/HEAD"),
-        ("clients", "{root} holds the git checkout {root}/src/app", "src/app/.git/HEAD"),
     ],
 )
 def test_init_new_writes_nothing_in_the_synced_folder_for_a_root_its_sync_refuses(

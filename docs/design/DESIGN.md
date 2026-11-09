@@ -2418,7 +2418,7 @@ hold it. A second machine clones the tool and runs `install` before it accepts t
 which excludes that clone and each of its own checkouts, is there first (`docs/second-machine.md`, step 2,
 #471). A git checkout under `~/Projects` that is not a registered project (another repo the owner
 keeps there) gets its own exclusion too: the generator excludes every directory outside a registered project, at any depth and under a
-`src/` too, that holds a `.git` and no `project.toml`. Inside a registered project, whose block excludes only its root `.git` and the `.git.partial` that `init`
+`src/` too, that holds a `.git` and no `project.toml`; the root `init` is about to make counts as registered for its own `src/`, where §5 moves a project's code. Inside a registered project, whose block excludes only its root `.git` and the `.git.partial` that `init`
 makes it in, its listed `src/<repo>` clones, each with the dot-name `src/.<repo>.clone` it is cloned in, and `local`, the whole-tree `**/.git` excludes the `.git` of each other nested
 checkout at any depth (`src/legacy/*/.git`, `src/knowledgebase/.git`), with no walk of the reference code,
 so it still syncs without its `.git`, as `syncthing.excluded` has it. Each line excludes a path by its name

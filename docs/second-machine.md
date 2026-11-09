@@ -114,6 +114,9 @@ stands when init runs, so `~/Projects` is settled first.
      other. Doctor's `sync` line, `steward init` and `steward resume` name such a pair on the Mac once the
      share is accepted, but nothing names an exact match.
 
+   A git checkout on the way to one of those paths, exactly or by case only, such as a `clients/` for the root
+   `clients/acme`, moves out first too, as the block excludes it whole and the root below it never arrives.
+
    A checkout you want to keep in `~/Projects` may instead take a name no root has.
 
    For example, a Mac `FreightClaims/` that holds only a `.mcp.json`, beside the Linux root `freightclaims`

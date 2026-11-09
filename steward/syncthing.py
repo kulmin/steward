@@ -156,7 +156,8 @@ def scan(projects: Path, new: Path | None = None) -> tuple[list[Path], list[Path
     `projects`, an ancestor's too, as no `.stignore` line can hold one. `new`, a path under `projects` init is
     about to make a root, is one where the walk reaches it: there already, or, below the deepest directory
     on its way the walk enters, not there yet, with no name the walk would not enter. The walk enters `new`,
-    so what is below it is found (`planned` refuses it)."""
+    so what is below it is found (`planned` refuses it), but for its own `src/`, the place of a project's code
+    (§5), where a checkout syncs as the reference code it is once the root exists (§6.3)."""
     roots, others, deepest = [], [], projects
     for top, directories, files in dispatch.walk(projects, onerror=dispatch.unlooked):
         at = Path(top)
@@ -167,6 +168,7 @@ def scan(projects: Path, new: Path | None = None) -> tuple[list[Path], list[Path
             continue
         if at == new:
             roots.append(at)
+            directories[:] = [n for n in directories if n != "src"]
         directories[:] = sorted(n for n in directories if n not in STOPS and not own(n))
         if new is not None and new.is_relative_to(at):
             deepest = at
@@ -256,8 +258,8 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
     `root` is not among them, as no block would exclude what steward makes there; where a project.toml does
     not load, naming its file and key, as its own commands would refuse it; where a project's `src`,
     `local` or listed `src/<repo>` is a link (`unlinked`), steward's own project too; where `new`'s root holds
-    a project or a checkout, as each later walk stops at the new root, so `.stignore` would lose their lines
-    and what they exclude would sync; and where the block
+    a project or a checkout outside its own `src/`, as each later walk stops at the new root, so `.stignore`
+    would lose their lines and what they exclude would sync; and where the block
     excludes a root, as one under a directory a whole-tree line names (a `target`, a `Target` too, as a
     macOS peer reads every line ignoring case), naming the move, so steward never writes a block that keeps a
     project it registers on this machine. Refused, too, where `root` is `projects` itself, which holds every

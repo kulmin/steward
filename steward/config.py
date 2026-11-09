@@ -32,7 +32,9 @@ DEFAULT_CHECK_TIMEOUT = 30  # seconds one run of it may take
 
 # A repo or rule name becomes a path component (`src/<name>`, `rules/<name>.md`), so it can never climb out.
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
-SLUG = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
+# A GitHub repo, `owner/name`, as GitHub names one, never `.` nor `..` for a name: a project's repo, and a
+# submodule's that a URL relative to it names (`lanecmd._github`).
+SLUG = re.compile(r"[A-Za-z0-9-]+/(?!\.\.?\Z)[A-Za-z0-9._-]+")
 DURATION = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
 
 

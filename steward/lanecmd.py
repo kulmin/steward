@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 import zlib
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -37,10 +37,10 @@ from steward import (
     plain,
     scrub,
 )
-from steward.config import ConfigError, parse_duration
+from steward.config import SLUG, ConfigError, parse_duration
 from steward.dispatch import Marked, Refusal, Refused, Written
 from steward.log import ERRORS, recordable
-from steward.project import resolve
+from steward.project import GITHUB_REMOTE, resolve
 
 # Fields of lane.started that readers use as they are, so they never move to a blob.
 STARTED_INLINE = (
@@ -58,11 +58,11 @@ STARTED_INLINE = (
 )
 LANE_HELP = "the lane id, or its Orca dispatch id"
 # A tree's uncommitted changes but what its index stages (`_changed`), read without a submodule's git, which
-# reads what a lane wrote (`_no_submodules`), against an index of HEAD's tree: what differs from HEAD or is
-# new, whatever `status.showUntrackedFiles` says, and each ignored file or directory a pattern matches, listed
-# apart (`!!`), for `_changed` to ask what rule ignores it. It reads the same whatever ignore setting a lane
-# writes in `.gitmodules` or its git config, which steward's git never reads (`dispatch.own_common`); the
-# ignore files a lane can write, `_changed` counts past.
+# reads what a lane wrote (a checked-out submodule is checked apart, `_submodules`), against an index of
+# HEAD's tree: what differs from HEAD or is new, whatever `status.showUntrackedFiles` says, and each ignored
+# file or directory a pattern matches, listed apart (`!!`), for `_changed` to ask what rule ignores it. It
+# reads the same whatever ignore setting a lane writes in `.gitmodules` or its git config, which steward's git
+# never reads (`dispatch.own_common`); the ignore files a lane can write, `_changed` counts past.
 CHANGES = (
     "status",
     "--porcelain",
@@ -83,11 +83,27 @@ NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --res
 # `fsmonitor--daemon.ipc` the socket of the core.fsmonitor daemon, which outlives the lane's agent, and the
 # rest is git's bookkeeping. And what steward refuses on apart: the lock of a tree git keeps (`locked`,
 # `_remove`) and a stale index.lock, which no git reads, a detach naming it (`orcabackend`); and all below
-# `modules` (`_no_submodules`).
+# `modules` (`_submodules`).
 CLEAN = re.compile(
     r"FETCH_HEAD|COMMIT_EDITMSG|MERGE_RR|EDIT_DESCRIPTION|REPLACE_EDITOBJ|gc\.log(\.lock)?"
     r"|info/sparse-checkout|index|commondir|gitdir|config\.worktree|sharedindex\.([0-9a-f]{40}|[0-9a-f]{64})"
     r"|fsmonitor--daemon\.ipc|locked|index\.lock|modules/.+"
+)
+# The files of a checked-out submodule's git directory that hold its commits (`_submodule_work`), read for
+# every object id in them, a reflog's old ones too: HEAD and the pseudo-refs a clean tree keeps (`OWN_REF`),
+# and every ref and reflog but a remote-tracking one, which holds what a remote had and may have dropped
+# since. And all else a clean submodule's git directory holds, as a clone, a fetch, a commit, a reset and a
+# gc leave it, an allowlist as `CLEAN` is: its config, description and hooks, which no git of steward's
+# reads, its info, its objects and its remote-tracking refs; never a pending operation's state, a stash's
+# aside from its ref, a nested submodule's git directory (`modules`), a worktree of its own, LFS objects or
+# rerere's resolutions, nor another `commondir` for its refs.
+SUBMODULE_REFS = re.compile(
+    r"HEAD|ORIG_HEAD|AUTO_MERGE|REBASE_HEAD|(logs/)?(?!refs/remotes/)refs/.+|logs/HEAD"
+)
+SUBMODULE_CLEAN = re.compile(
+    r"FETCH_HEAD|COMMIT_EDITMSG|gc\.log(\.lock)?|index|sharedindex\.([0-9a-f]{40}|[0-9a-f]{64})"
+    r"|fsmonitor--daemon\.ipc|config|description|packed-refs|shallow|(hooks|info|objects)/.+"
+    r"|(logs/)?refs/remotes/.+"
 )
 # The refs a tree's own ref store keeps, whatever the format: HEAD, ORIG_HEAD, AUTO_MERGE (the tree a merge, a
 # rebase or a stash pop wrote out), REBASE_HEAD, which a rebase that stopped leaves once continued or skipped,
@@ -187,9 +203,11 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "retire",
         "stop a lane's agent, then remove its worktree unless it is dirty or unpushed (coordinator)",
         "Stop the lane's agent first, so nothing writes after the check. A worktree with uncommitted "
-        "changes or unpushed commits is kept, launched or not, and the lane is stopped (exit 1) until you "
-        "push or discard that work; one that holds submodules, which steward never checks, until you "
-        "remove them yourself; otherwise the worktree is removed and the lane retired. A lane whose "
+        "changes or unpushed commits, in a checked-out submodule too, is kept, launched or not, and the "
+        "lane is stopped (exit 1) until you push or discard that work; one that holds a submodule steward "
+        "cannot check (one git did not check out, or whose URL names no GitHub repo), until you remove it "
+        "yourself; otherwise the worktree is removed, its clean submodules with it, and the lane retired. "
+        "A lane whose "
         "start may have launched an agent that nothing on record here names is refused, and one whose "
         "agent steward could not stop (tmux or Orca failed, or Orca kept its terminal with none on record "
         "here) is stopped, until you stop that agent yourself and pass --agent-stopped. A lane with no "
@@ -659,7 +677,7 @@ def _hand_over(
                 raise Refusal(*kept)
             # No git of the resume's runs through a lane's link (`lane_git`), the checkout writing the tree
             # and its reflog line there (#183), nor on what of the shared store its agent made unreadable as
-            # it stopped, which the walk before the stop missed (#104): refused here, before `_no_submodules`
+            # it stopped, which the walk before the stop missed (#104): refused here, before `_submodules`
             # reads the tree, so the refusal names its remedy.
             branch, source = launch["branch"], root / "src" / repo.name
             if cause := dispatch.followed(launch) or dispatch.unreadable_store(source):
@@ -668,13 +686,17 @@ def _hand_over(
             # in the git directory as its tree (#314).
             if not worktree.is_dir():
                 raise Refusal(f"lane {lane} has no worktree whose commits a lane could take over")
-            _no_submodules(source, lane, launch, launch.get("slug") or repo.slug)  # as `lane retire`
-            if changed := _changed(source, launch, url):  # as `_work`
-                raise Refusal(
-                    f"lane {lane}'s worktree has ",
-                    *_joined(changed, ", "),
-                    ", which a resume would not carry",
-                )
+            slug = launch.get("slug") or repo.slug
+            subs = _submodules(source, lane, launch, slug)  # as `lane retire`
+            # as `_work`, and all work in a submodule, whose commits a resume carries neither
+            changed, said = _changed(source, launch, url, subs), []
+            for sub in subs:
+                held, quoted = _submodule_work(source, launch, sub)
+                changed += held
+                said += quoted
+            if changed:
+                refusal = Marked((f"lane {lane}'s worktree has ", *_joined([*changed, *said], ", ")))
+                raise Refusal(*refusal.then(", which a resume would not carry"))
             head = Written(dispatch.lane_git(source, launch, "rev-parse", "HEAD"))
             ref = ("refs/heads/", Written(branch))
             tip = Written(dispatch.source_git(source, "rev-parse", "--verify", "--quiet", ref))
@@ -730,7 +752,47 @@ class Unseen(Refusal):
     it, never counted as work a check could not make, whose step deletes the tree with what it hides."""
 
 
-def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...]]:
+class Submodule(NamedTuple):
+    """A submodule checked out in a lane's tree, which steward checks (`_submodules`): its path in the tree,
+    as the index names it, which a lane chose; a launch record of its own for `lane_git`, its directory in
+    the tree and its git directory in the tree's; and the GitHub repo its URL in HEAD's `.gitmodules` names,
+    or None."""
+
+    path: str
+    launch: dict
+    slug: str | None
+
+
+@contextlib.contextmanager
+def _scratch(source: Path, store: Path | None = None) -> Iterator[Path]:
+    """A common directory of a check's own, in a scratch directory outside every lane's sandbox, reached with
+    no link on the way (`events.beneath`; what follows goes by path after the walk, DESIGN §2), which holds
+    the check's own index too and goes with it: steward's config (`own_common`), all else git reads there
+    linked to `store`, steward's own common directory by default, or a submodule's git directory, whose
+    objects a store of the scratch's own borrows instead (`objects/info/alternates`, by a fixed path through a
+    link of steward's, so no name a lane chose is written there), which holds what a check fetches
+    (`_submodule_work`); and an `info/attributes` that unsets `ident`, the one conversion by which git takes
+    other text for HEAD's (`$Id: … $` for `$Id$`), so no attribute the tree or HEAD sets hides an edit
+    there."""
+    own = dispatch.own_common(source)
+    os.close(events.beneath(events.local_dir(source.parent.parent), own.parent))
+    with tempfile.TemporaryDirectory(prefix=".index.", dir=own.parent) as scratch:
+        common = Path(scratch, "common")
+        (common / "info").mkdir(parents=True)
+        for name in ("config", *dispatch.LINKED.split()):
+            if name == "objects" and store is not None:
+                (common / "borrowed").symlink_to(store / name)
+                (common / name / "info").mkdir(parents=True)
+                (common / name / "info" / "alternates").write_text("../borrowed\n")  # from `objects`
+            else:
+                (common / name).symlink_to((own if name == "config" or store is None else store) / name)
+        (common / "info" / "attributes").write_text("* -ident\n")
+        yield common
+
+
+def _changed(
+    source: Path, launch: dict, url: str | None, subs: Iterable[Submodule] = (), sub: Submodule | None = None
+) -> list[tuple[str, ...]]:
     """The uncommitted changes in a lane's tree, each as a refusal's parts in steward's words, none when there
     are none, decided from what a lane cannot forge, HEAD's tree, the files themselves and the rules the owner
     trusts, so whatever git cannot answer, or answers in a form steward does not read, counts (#121): what git
@@ -746,7 +808,7 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
     could not read.
     Refused (`Unseen`) while git cannot see all of the tree, whatever the reason, before any other check can
     answer, so a staged change never answers first and sends the owner to a step that deletes what git cannot
-    see (#310). Run once `_no_submodules` found every directory and file of the tree readable by the owner
+    see (#310). Run once `_submodules` found every directory and file of the tree readable by the owner
     (`dispatch.unreadable`), of which git only warns, listing nothing in a directory it cannot open. So here
     whatever `git status` warns of (`quiet`), such as a path past PATH_MAX, a chain deeper than its open files
     reach, a ref named HEAD or an excludes file it cannot read: quoted whole, in git's words, with no path
@@ -758,24 +820,18 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
     (`origin_url`), as no git of steward's without one can (#144), before any other git reads them; the rest
     have no transport, so what a lazy fetch says (a renamed repository's redirect) never reads as a warning of
     git's own, and a blob of HEAD's that could not be fetched refuses, as git's failure or, on a git whose
-    failed lazy fetch does not stop it (2.32), as an uncommitted change, never as clean."""
-    worktree, own = launch["worktree"], dispatch.own_common(source)
-    # An index of HEAD's tree, outside every lane's sandbox, in place of the lane's, whose stat data, flags
-    # and extensions a lane writes: git hashes each file it compares (#121). Its directory is reached with no
-    # link on the way (`events.beneath`); what follows goes by path after the walk (DESIGN §2).
-    os.close(events.beneath(events.local_dir(source.parent.parent), own.parent))
-    with tempfile.TemporaryDirectory(prefix=".index.", dir=own.parent) as scratch:
-        # And a common directory of the check's own, beside it: steward's, linked, with an `info/attributes`
-        # that unsets `ident`, the one conversion by which git takes other text for HEAD's (`$Id: … $` for
-        # `$Id$`), so no attribute the tree or HEAD sets hides an edit there.
-        common = Path(scratch, "common")
-        (common / "info").mkdir(parents=True)
-        for name in ("config", *dispatch.LINKED.split()):
-            (common / name).symlink_to(own / name)
-        (common / "info" / "attributes").write_text("* -ident\n")
+    failed lazy fetch does not stop it (2.32), as an uncommitted change, never as clean.
+    Given `sub`, the changes in that checked-out submodule of the tree instead, by its own git directory and
+    HEAD, read as the tree's are and named as the tree's, with no guard; else the tree's own, each of `subs`
+    checked apart, so the `.git` file git writes at its top is none of the tree's entries named .git."""
+    worktree = launch["worktree"]  # what steward names, never a submodule's path, which a lane chose
+    checked = sub.launch if sub else launch
+    inside = checked["worktree"]
+    with _scratch(source, Path(sub.launch["gitdir"]) if sub else None) as common:
+        scratch = common.parent
         # Each git with its paths read as the names they are.
-        lane = functools.partial(dispatch.lane_git, source, launch, errors="surrogateescape", common=common)
-        head, listed, gone = os.path.join(scratch, "index"), "", not Path(worktree).is_dir()
+        lane = functools.partial(dispatch.lane_git, source, checked, errors="surrogateescape", common=common)
+        head, listed, gone = os.path.join(scratch, "index"), "", not Path(inside).is_dir()
         # All of HEAD's trees, which `ls-tree` reads too. A revision ends with `--`, so a top-level entry
         # named HEAD (`head` where names fold) never makes git refuse it as ambiguous.
         lane("read-tree", "HEAD", "--", index=head, remote=url)
@@ -785,7 +841,7 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         # once it holds other bytes than the record's. Once HEAD tracks it (the lane rebased onto a main that
         # does, which replaced the guard), the file is the repo's, counted as any.
         guard = None
-        if launch.get("guard"):
+        if launch.get("guard") and not sub:
             name = dispatch.NO_ASK_FILES[launch["agent"]][0]
             paths = (entry.partition("\t")[2] for entry in tree)
             if not any(path == name or name.startswith(f"{path}/") for path in paths):
@@ -826,18 +882,25 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
             return found
         if guard and not found and _guard_changed(Path(worktree), *guard):
             found.append(("uncommitted changes",))
+        # A submodule's own gitlink paths, whose files no `status` lists (`--ignore-submodules=all`): clear
+        # only as empty directories, as the tree's are (`_submodules`)
+        gitlinks = (entry.partition("\t")[2] for entry in tree if entry.startswith("160000 "))
+        if sub and (nested := {path for path in gitlinks if _reached(inside, path) is not False}):
+            unclear = Marked(("gitlink paths that are not empty directories",))
+            found.append(unclear.marked("The gitlink paths", _shown(nested)))
         # The paths of entries named .git below the top, whether a .git directory is at it, and whether the
         # walk read all of the tree, which steward's own limits can cut short.
         dotted, top, unread = [], False, False
-        for at, _, listing, error, _ in dispatch.directories(worktree, None, dispatch.DEEPEST):
+        links = {f"{each.path}/.git" for each in subs}
+        for at, _, listing, error, _ in dispatch.directories(inside, None, dispatch.DEEPEST):
             unread = unread or error is not None
             for entry in listing:
                 if entry.name.lower() == ".git":
-                    path = os.path.relpath(os.path.join(at(), entry.name), worktree)
-                    if path != ".git":
+                    path = os.path.relpath(os.path.join(at(), entry.name), inside)
+                    if path == ".git":
+                        top = top or entry.is_dir(follow_symlinks=False)
+                    elif path not in links:
                         dotted.append(path)
-                    elif entry.is_dir(follow_symlinks=False):
-                        top = True
         if top:
             found.append(("a .git directory in place of the tree's git link",))
         if unread:
@@ -859,7 +922,7 @@ def _changed(source: Path, launch: dict, url: str | None) -> list[tuple[str, ...
         # Of the owner's global or system config, as the tree's git reads it (`dispatch.settings`), never
         # the repository's config, which a lane may write
         owners = dispatch.settings(
-            source.parent.parent, Path(worktree), r"^core\.excludesfile$", kind="path", run=lane
+            source.parent.parent, Path(inside), r"^core\.excludesfile$", kind="path", run=lane
         )
         configured = (owners[-1][1] or "") if owners else ""
         xdg, home = os.environ.get("XDG_CONFIG_HOME"), os.environ.get("HOME")
@@ -910,7 +973,7 @@ def _guard_changed(worktree: Path, name: str, text: str) -> bool:
 
 
 def _work(
-    source: Path, launch: dict, slug: str
+    source: Path, launch: dict, slug: str, subs: Iterable[Submodule] = ()
 ) -> tuple[str | None, list[tuple[str, ...]], list[tuple[str, ...]]]:
     """What removing a lane's tree and its git directory deletes that a retire refuses to: its HEAD, None when
     git cannot read it, its work, each as a refusal's parts in steward's words: uncommitted changes
@@ -920,8 +983,9 @@ def _work(
     refs and reflogs private to the tree hold, and each of those git cannot check (`_unchecked`); and, apart,
     what git said of each it cannot, which a lane's files can make say anything (a line it writes in the
     shared repository's `shallow`), for `_by_hand` to quote after its step. Read through the launch record's
-    git directory, never the tree's own `.git` nor a submodule's git, so it reads the same whether the tree
-    holds submodules, lost its git link or lost its directory, which leaves only what the index stages."""
+    git directory, never the tree's own `.git`, so it reads the same whether the tree lost its git link or
+    lost its directory, which leaves only what the index stages; and the work in each of its checked-out
+    submodules `subs` (`_submodule_work`), named with the submodule, behind a marker of its own."""
     gitdir = Path(launch["gitdir"])
     work: list[tuple[str, ...]] = []
     said: list[tuple[str, ...]] = []
@@ -929,7 +993,7 @@ def _work(
     with contextlib.suppress(Refused):
         url = dispatch.origin_url(source, slug)
     try:
-        work.extend(_changed(source, launch, url))
+        work.extend(_changed(source, launch, url, subs))
     except Unseen:
         raise
     except Refused as error:
@@ -948,6 +1012,10 @@ def _work(
         )
         work.append(unchecked)
         said.append(quoted)
+    for sub in subs:
+        held, quoted = _submodule_work(source, launch, sub)
+        work += held
+        said += quoted
     try:
         # What origin holds at any ref, a fork PR's head at refs/pull/<n>/head too, asked of origin itself: a
         # lane may write any remote-tracking ref, and the shared config that names origin's URL and rewrites
@@ -1002,6 +1070,101 @@ def _work(
     return head, work, said
 
 
+def _submodule_work(
+    source: Path, launch: dict, sub: Submodule
+) -> tuple[list[tuple[str, ...]], list[tuple[str, ...]]]:
+    """What removing the tree of `launch` deletes of its checked-out submodule `sub` that a retire refuses to,
+    as one refusal's parts in steward's words, none when there is none, the submodule named behind a marker
+    of its own: its uncommitted changes, as `_work` reads the tree's (`_changed`, refused first while git
+    cannot see all of it), what its git directory holds beyond a clean submodule's (`SUBMODULE_CLEAN`), and
+    the commits its HEAD, refs and reflogs hold (`SUBMODULE_REFS`) that its GitHub repo `sub.slug` holds on
+    none of its branches or tags, asked of GitHub by steward's own URL (`origin_url`), so a commit on none of
+    them, the one the tree records too, counts; and each it cannot check. Each branch tip GitHub lists that
+    the clone lacks, as its branches gain commits after the lane's setup cloned it, is fetched first, bounded
+    by progress (`dispatch.git`'s `grows`), so what it holds counts as pushed; a tag tip never is, as a
+    shallow clone lacks its history, which may be long, and one whose commit the clone holds subtracts all
+    the same, the tag itself held or not.
+    Apart, what made a check fail, whole behind a marker, as its words may name the submodule's path, which a
+    lane chose. Every git reads the submodule's git directory through a common directory of steward's
+    (`_scratch`), so none reads its config or hooks, and none writes there."""
+    work: list[tuple[str, ...]] = []
+    said: list[tuple[str, ...]] = []
+    gitdir = Path(sub.launch["gitdir"])
+
+    def unchecked(what: str, error: Exception) -> None:
+        work.append((f"{what} steward could not check",))
+        said.append(Marked(()).marked("Checking it failed", Written(str(error))))
+
+    try:
+        work.extend(_changed(source, launch, None, sub=sub))
+    except Unseen:
+        raise
+    except Refused as error:
+        unchecked("uncommitted changes", error)
+    ids: set[str] = set()
+    try:
+        files = _files(gitdir)
+        refs = {path for path in files if SUBMODULE_REFS.fullmatch(path)}
+        ids = _ids(gitdir, refs)
+        if beyond := {path for path in files - refs if not SUBMODULE_CLEAN.fullmatch(path)}:
+            work.append(("what its git directory holds beyond a clean submodule's",))
+            said.append(
+                Marked(()).marked("Beyond a clean submodule's, its git directory holds", _shown(beyond))
+            )
+    except Exception as error:  # any, as `_work` counts the tree's
+        unchecked("what its git directory holds", error)
+    if sub.slug is None:
+        work.append(
+            ("commits steward could not check, as its URL in HEAD's .gitmodules names no GitHub repo",)
+        )
+    else:
+        try:
+            url = dispatch.origin_url(source, sub.slug)
+            # Its branches and tags, what "on its remote" means, never a PR's head or merge, which a repo of
+            # many PRs holds by the thousand; only the branch tips are fetched, and a tag subtracts only when
+            # its commit is in the store
+            heads = ("ls-remote", "--heads", "--tags", Written(url))
+            listed = dispatch.source_git(source, *heads, remote=url).split("\n")
+            refs = [line.partition("\t") for line in listed if line]
+            tips = sorted({oid for oid, _, _ in refs})
+            branches = sorted({oid for oid, _, name in refs if name.startswith("refs/heads/")})
+            counted = (
+                "rev-list",
+                "--count",
+                "--ignore-missing",
+                "--exclude=refs/remotes/*",
+                "--all",
+                "--stdin",
+            )
+            revisions = "\n".join(["HEAD", *sorted(ids), *(f"^{tip}" for tip in tips)])
+            with _scratch(source, gitdir) as common:
+                lane = functools.partial(dispatch.lane_git, source, sub.launch, common=common)
+                # By id, so no ref and no FETCH_HEAD is written, into the scratch's own store, bounded by its
+                # growth, so a long fetch that progresses ends; no git runs in the submodule's git directory
+                # for the refs of the store it borrows, which would read its config
+                # (`core.alternateRefsCommand`), nor in a submodule of its own.
+                if branches:
+                    fetch = (
+                        "fetch",
+                        "--no-write-fetch-head",
+                        "--no-tags",
+                        "--no-recurse-submodules",
+                        "--stdin",
+                    )
+                    off = ("-c", "core.alternateRefsCommand=true")
+                    lane(*off, *fetch, Written(url), remote=url, stdin="\n".join(branches), grows=common)
+                unpushed = int(lane(*counted, stdin=revisions))
+            if unpushed:
+                work.append((f"{unpushed} commits not pushed",))
+        except Refused as error:
+            unchecked("commits", error)
+    if not work:
+        return [], said
+    own, marked = _joined(work, "; ").split()  # its nested gitlink paths behind a marker of their own
+    held = Marked(("work in a submodule (", *own, ")", *marked))
+    return [held.marked("The submodule", Written(sub.path))], said
+
+
 def _unclean(source: Path, launch: dict) -> tuple[set[str], set[str]]:
     """What the git directory of a lane's tree holds beyond a clean tree's, which `git status` never shows and
     the removal deletes (#334): a pending operation's state, a rebase's or merge's autostash, an am's patches,
@@ -1016,24 +1179,14 @@ def _unclean(source: Path, launch: dict) -> tuple[set[str], set[str]]:
     read as its file or record holds it, every object id in it, a reflog's old ones too, never through git,
     whose count reads no pseudo-ref. Empty directories hold nothing. Any error raises, for `_work` to count
     as work."""
-    gitdir, files = launch["gitdir"], set[str]()
-    for at, _, entries, error, _ in dispatch.directories(gitdir, dispatch.GIT_DIR_ENTRIES, dispatch.DEEPEST):
-        if error:
-            raise error
-        below = os.path.relpath(at(), gitdir)
-        files.update(
-            os.path.normpath(os.path.join(below, entry.name))
-            for entry in entries
-            if not entry.is_dir(follow_symlinks=False)
-        )
-    files = {path for path in files if not CLEAN.fullmatch(path)}
+    gitdir = launch["gitdir"]
+    files = {path for path in _files(gitdir) if not CLEAN.fullmatch(path)}
     storage = dispatch.lane_git(
         source, launch, "config", "--local", "--get", "extensions.refstorage", ok=(0, 1)
     ).strip()
     if storage in ("", "files"):  # a ref, or its reflog, as a file below `logs`
         own = {path for path in files if OWN_REF.fullmatch(path.removeprefix("logs/"))}
-        named = {oid for path in own for oid in re.findall(rb"[0-9a-fA-F]{40,}", _read(Path(gitdir, path)))}
-        return files - own, {oid.decode() for oid in named}
+        return files - own, _ids(gitdir, own)
     if storage != "reftable":
         raise Refusal("a ref format steward does not read")
     # The tables the list names, read as git reads it: a line each, and a list git would refuse, or read
@@ -1055,6 +1208,32 @@ def _unclean(source: Path, launch: dict) -> tuple[set[str], set[str]]:
     # `worktrees/<tree>/…`, which git never reads back.
     own |= {oid for ids in logs.values() if ids for oid in ids}
     return held, own
+
+
+def _files(gitdir: str | Path) -> set[str]:
+    """Each file below the git directory `gitdir`, by its path there, found by a walk that follows no link and
+    stops at steward's bounds (`dispatch.directories`); empty directories hold none. Any error raises."""
+    files = set()
+    for at, _, entries, error, _ in dispatch.directories(
+        str(gitdir), dispatch.GIT_DIR_ENTRIES, dispatch.DEEPEST
+    ):
+        if error:
+            raise error
+        below = os.path.relpath(at(), gitdir)
+        files.update(
+            os.path.normpath(os.path.join(below, entry.name))
+            for entry in entries
+            if not entry.is_dir(follow_symlinks=False)
+        )
+    return files
+
+
+def _ids(gitdir: str | Path, paths: Iterable[str]) -> set[str]:
+    """Every object id the files `paths` below `gitdir` hold, a reflog's old ones too, as the files hold them,
+    never through git."""
+    return {
+        oid.decode() for path in paths for oid in re.findall(rb"[0-9a-fA-F]{40,}", _read(Path(gitdir, path)))
+    }
 
 
 def _table(table: Path) -> tuple[dict[str, str | None], dict[tuple[str, bytes], tuple[str, str] | None]]:
@@ -1204,9 +1383,10 @@ def _by_hand(launch: dict, work: list[tuple[str, ...]], said: list[tuple[str, ..
     retire finds no tree to check and removes what git still lists, and only then, behind a fixed marker,
     `said`, what git said (`Marked`, #314). Removing the directory alone leaves the git directory, whose
     HEAD, index and `modules` that retire checks."""
-    named = ("its removal deletes the work there (", *_joined(work, ", "), "); ") if work else ()
+    own, marked = _joined(work, ", ").split()  # a submodule's work, its path behind a marker of its own
+    named = ("its removal deletes the work there (", *own, "); ") if work else ()
     step = f"keep what you need; {_removal(dispatch.resolved(launch))}; then retire the lane"
-    return Marked((*named, step, *_joined(said)))
+    return Marked((*named, step, *marked, *_joined(said)))
 
 
 def _removal(paths: list[Path]) -> str:
@@ -1500,11 +1680,12 @@ def _retire(
                 )
             elif not head:
                 try:
-                    # Work is what its removal deletes (`_work`); a tree with submodules is refused first.
+                    # Work is what its removal deletes (`_work`), its checked-out submodules' too; a tree with
+                    # submodules steward cannot check is refused first.
                     slug = _slug(root, lane, launch)
                     source = root / "src" / launch["repo"]
-                    _no_submodules(source, lane, launch, slug)
-                    head, work, said = _work(source, launch, slug)
+                    subs = _submodules(source, lane, launch, slug)
+                    head, work, said = _work(source, launch, slug, subs)
                     if not linked:
                         says = " lost its git link, though no removal of steward's took it; "
                     elif not work:
@@ -1901,24 +2082,30 @@ def _shown(names: set[str]) -> Written:
     return Written(", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else ""))
 
 
-def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
-    """Refuse a lane's tree that holds submodules, which steward never checks: a submodule's git would read
-    the config and hooks a lane wrote in its git directory, and those go with the tree. Read as the index's
-    paths and what the filesystem reports, never as git config or options, nor by comparing names, which no
-    rule makes agree with every filesystem: a gitlink path is clear only as an empty directory the tree's
-    filesystem reaches one component at a time, each opened in the one before, none of them a symlink, which
-    is never followed; and the tree's `modules` (a deinit'd submodule's git directory too) only when it holds
-    nothing. Nothing outside the tree is looked up, and what cannot be read counts as held. Paths stay the
-    bytes they are, UTF-8 or not (surrogate escapes), and so does the refusal, at most ten of a kind, which
-    `recordable` shows readably, withholding only what steward did not write (`Written`): the names, and what
-    git said. A held gitlink path, or a tree git cannot list, goes to the owner, who removes the tree and its
-    git directory (`_by_hand`) once the refusal named the work that removal deletes (`_work`); only `modules`
-    gets a step of its own, its words naming only the launch record's paths, never a lane's, and the lane's
-    own retire or resume then checks and removes the rest, through its backend. So does what git reads there
-    and the owner cannot, in all of the tree (#310) or what its git directory holds (`dispatch.unreadable`,
-    as for the shared store, `dispatch.unreadable_store`), refused before any git runs: its step, the chmod
-    that gives the owner back their bits, keeps the lane, where the tree's removal would end one a resume
-    takes over (#104).
+def _submodules(source: Path, lane: str, launch: dict, slug: str) -> list[Submodule]:
+    """The submodules checked out in a lane's tree, for `_work` to check (`_submodule_work`); and refused,
+    as steward never checks it, all else a gitlink path or the tree's `modules` holds. Read as the index's
+    paths, what the filesystem reports and HEAD's `.gitmodules`, never as git config or options, nor by
+    comparing names, which no rule makes agree with every filesystem: a gitlink path is clear only as an empty
+    directory the tree's filesystem reaches one component at a time, each opened in the one before, none of
+    them a symlink, which is never followed; checked out only as such a directory that holds a `.git` file, as
+    git's checkout writes one, of the one submodule HEAD's `.gitmodules` names at that path, by a name git
+    takes (no empty, `.` or `..` part), whose git directory is that name in the tree's `modules`, as git puts
+    a linked tree's; and `modules` (a deinit'd submodule's git directory too) holds nothing else than those
+    and the directories on their way. Each submodule's GitHub repo is the one its URL there names, absolute,
+    or relative to the tree's `slug` as git resolves it (`_github`). Nothing outside the tree is looked up,
+    and what cannot be read counts as held. Paths stay the bytes they are, UTF-8 or not (surrogate escapes),
+    and so does the refusal, at most ten of a kind, which `recordable` shows readably, withholding only what
+    steward did not write (`Written`): the names, and what git said. A held gitlink path, a tree git cannot
+    list, or a `modules` that holds more beside a submodule steward checks, goes to the owner, who removes the
+    tree and its git directory (`_by_hand`) once the refusal named the work that removal deletes (`_work`);
+    only a `modules` that holds no submodule steward checks gets a step of its own, its words naming only the
+    launch record's paths, never a lane's, and the lane's own retire or resume then checks and removes the
+    rest, through its backend. So does what git reads there and the owner cannot, in all of the tree (#310)
+    or what its git directory holds (`dispatch.unreadable`, as for the shared store,
+    `dispatch.unreadable_store`), `modules` too once a submodule there is checked, refused before any git
+    reads it: its step, the chmod that gives the owner back their bits, keeps the lane, where the tree's
+    removal would end one a resume takes over (#104).
     Each refusal takes the one form (`Marked`): steward's cause and whole step, what steward found wrong with
     `modules` too, first, and only then, behind a fixed marker, the names a lane chose and what git said, so
     none of it reads as a step of steward's, nor steward's finding as theirs (#311, #314). Whatever else
@@ -1928,6 +2115,7 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
     gitlink paths, and only `modules` is checked."""
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     held, named, modules, trouble = set(), set(), gitdir / "modules", None
+    subs: list[Submodule] = []
     try:
         if stat.S_ISDIR(os.lstat(modules).st_mode):  # a link there is never followed, only removed
             named = set(os.listdir(modules))  # git directories, by submodule name
@@ -1950,7 +2138,7 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
         `quoted` and what git said checking that work, behind `_by_hand`'s marker; or, while git cannot see
         all of the tree, that refusal (`Unseen`), naming what `found` names too."""
         try:
-            _, work, said = _work(source, launch, slug)
+            _, work, said = _work(source, launch, slug, subs)
         except Unseen as unseen:
             raise Unseen(*there(Marked(unseen.args), "Also there")) from None
         clears = "; no step short of the tree's removal clears that; "
@@ -1958,8 +2146,8 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
 
     # What git reads that the owner cannot, before any git: all of the tree, git only warning of a directory
     # it cannot open and listing nothing in it (#310), then the git directory but `modules`, which no git of
-    # steward's reads. The shared store's part the retire or resume refused already. A git directory the
-    # owner cannot search says nothing of `modules`, which its walk then names.
+    # steward's reads but a checked submodule's, below. The shared store's part the retire or resume refused
+    # already. A git directory the owner cannot search says nothing of `modules`, which its walk then names.
     searchable = os.access(gitdir, os.X_OK)
 
     def denied(what: str, cause: dispatch.Denied) -> Refusal:
@@ -1977,35 +2165,81 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
         unlisted, quoted = _unchecked(f"steward cannot list lane {lane}'s worktree {worktree}", error)
         raise Refusal(*there(by_hand(unlisted, quoted), "Also there")) from None
 
-    def clear(path: str) -> bool:
-        """Whether a gitlink path is an empty directory inside the tree."""
-        if ".." in path.split("/"):  # out of the tree, never looked up
-            return False
-        fd = None
-        try:
-            fd = os.open(worktree, os.O_RDONLY | os.O_DIRECTORY)
-            for name in path.split("/"):  # an empty name, as in an absolute path, is never found
-                fd, parent = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd), fd
-                os.close(parent)
-            with os.scandir(fd) as entries:
-                return next(entries, None) is None
-        except OSError:
-            return False
-        finally:
-            if fd is not None:
-                os.close(fd)
-
-    present = worktree.exists()
-    for entry in listed.split("\0"):
+    checked = []
+    for entry in listed.split("\0") if worktree.exists() else ():
         info, _, path = entry.partition("\t")
-        if info.startswith("160000 ") and present and not clear(path):
+        if not info.startswith("160000 ") or (state := _reached(worktree, path)) is False:
+            continue
+        if state:
+            checked.append(path)
+        else:
             held.add(path)
+    # Each by the one name HEAD's `.gitmodules` gives its path, and that name's URL, each a key set once; a
+    # `.gitmodules` git cannot read names none. Every key, as a pattern's `.` may match no byte of a name
+    # that is not UTF-8.
+    keys: dict[str, list[str]] = {}
+    if checked:
+        query = ("config", "--blob", "HEAD:.gitmodules", "-z", "--get-regexp", r"^submodule\.")
+        with contextlib.suppress(Refused):
+            declared = dispatch.lane_git(source, launch, *query, ok=(0, 1), errors="surrogateescape")
+            for each in declared.split("\0"):
+                key, _, value = each.partition("\n")
+                keys.setdefault(key, []).append(value)
+    paths: dict[str, list[str]] = {}
+    for key, values in keys.items():
+        if key.endswith(".path") and len(values) == 1:
+            paths.setdefault(values[0], []).append(key.removeprefix("submodule.").removesuffix(".path"))
+    for path in checked:
+        [name, *more] = paths.get(path) or [""]
+        if (
+            more
+            or not all(part not in ("", ".", "..") for part in name.split("/"))
+            or not _directory(modules / name)
+        ):
+            held.add(path)
+            continue
+        url = keys.get(f"submodule.{name}.url", [])
+        tree = {"worktree": str(worktree / path), "resolved": str(dispatch.resolved(launch)[0] / path)}
+        repo = _github(url[0], slug) if len(url) == 1 else None
+        subs.append(Submodule(path, {**tree, "gitdir": str(modules / name)}, repo))
+    if subs and (cause := dispatch.unreadable(str(modules), dispatch.GIT_DIR_ENTRIES)):
+        raise denied(
+            f"git cannot read the submodules' git directories of lane {lane}'s worktree {worktree}: ", cause
+        )
+    gitdirs = {Path(sub.launch["gitdir"]) for sub in subs}
+
+    def strays(at: Path) -> set[str]:
+        """What `modules` holds at `at` that is neither a checked submodule's git directory nor a directory on
+        the way to one, by its name below `modules`."""
+        left = set()
+        for entry in os.listdir(at):
+            if (path := at / entry) in gitdirs:
+                continue
+            if any(each.is_relative_to(path) for each in gitdirs) and _directory(path):
+                left |= strays(path)
+            else:
+                left.add(os.path.relpath(path, modules))
+        return left
+
+    if subs and named:
+        try:
+            named = strays(modules)
+        except OSError as error:
+            trouble = f"cannot be read ({error.strerror})"
+        found[:] = [(f"submodules' git directories in {modules} (", _shown(named), ")")] if named else []
     if held:
-        found.insert(0, ("gitlink paths that are not readable, empty directories (", _shown(held), ")"))
+        found.insert(
+            0,
+            (
+                "gitlink paths that are neither submodules steward checks nor readable, empty directories (",
+                _shown(held),
+                ")",
+            ),
+        )
     if not (found or trouble):
-        return
-    holds = f"lane {lane}'s worktree {worktree} holds submodules, which steward does not check"
-    if held:
+        return subs
+    holds = f"lane {lane}'s worktree {worktree} holds submodules that steward cannot check"
+    if held or subs:
         raise Refusal(*there(by_hand((holds,)), "It holds"))
     step = f"inspect them and keep what you need; {_removal([modules])}; then retire or resume the lane again"
     if named:
@@ -2014,6 +2248,55 @@ def _no_submodules(source: Path, lane: str, launch: dict, slug: str) -> None:
         f"lane {lane}'s worktree {worktree} holds {modules}, which {trouble}, and steward does not check "
         f"submodules; {step}"
     )
+
+
+def _reached(top: str | Path, path: str) -> bool | None:
+    """Whether the gitlink path `path` is a directory inside the tree at `top` that holds a `.git` file, as a
+    checked-out submodule's (True), or nothing (False, clear); None when it is neither. Reached one component
+    at a time, each opened in the one before, none of them a symlink, which is never followed."""
+    if ".." in path.split("/"):  # out of the tree, never looked up
+        return None
+    fd = None
+    try:
+        fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+        for name in path.split("/"):  # an empty name, as in an absolute path, is never found
+            fd, parent = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd), fd
+            os.close(parent)
+        with os.scandir(fd) as entries:
+            if next(entries, None) is None:
+                return False
+        return stat.S_ISREG(os.stat(".git", dir_fd=fd, follow_symlinks=False).st_mode) or None
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _directory(path: Path) -> bool:
+    """Whether `path` is a directory, never through a link at it; one steward cannot look at is none."""
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _github(url: str, slug: str) -> str | None:
+    """The GitHub repo a submodule's URL `url` names, as `owner/name`: one GitHub's own URL names, or, for a
+    URL relative to the superproject's (`./`, `../`), the one git resolves it to against GitHub's repo `slug`,
+    each `../` dropping a part of it; None for any other."""
+    if url.startswith(("./", "../")):
+        base, rest = slug.split("/"), url
+        while rest.startswith(("./", "../")):
+            dots, _, rest = rest.partition("/")
+            if dots == "..":
+                if not base:
+                    return None
+                base.pop()
+        named = "/".join([*base, rest]).removesuffix(".git")
+    else:
+        named = match[1] if (match := GITHUB_REMOTE.fullmatch(url)) else ""
+    return named if SLUG.fullmatch(named) else None
 
 
 def done(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:

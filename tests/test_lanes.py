@@ -5873,16 +5873,22 @@ DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m m
 @pytest.mark.parametrize(
     ("stop", "path", "checkout", "work", "named"),
     [
-        ("retire", "lib", True, "echo edit > lib/lib.txt", "empty directories (lib)"),
+        # checked, but its commits cannot be: its URL names no GitHub repo
+        (
+            "retire",
+            "lib",
+            True,
+            "echo edit > lib/lib.txt",
+            "work in a submodule (uncommitted changes; commits steward could not check",
+        ),
         # what the step deletes besides, named first: a commit only its HEAD holds, and a new file
         (
             "retire",
             "lib",
             True,
             DETACHED,
-            # the submodule's own .git too, which git never looks into (#121)
-            "the work there (uncommitted changes, 1 entries named .git below the tree's top, 1 commits not "
-            "pushed, at HEAD ",
+            "the work there (uncommitted changes, work in a submodule (commits steward could not check, as "
+            "its URL in HEAD's .gitmodules names no GitHub repo), 1 commits not pushed, at HEAD ",
         ),
         (
             "retire",
@@ -5926,7 +5932,7 @@ DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m m
         ),
         ("retire", "xy/lib", False, FORGED + "../e; mkdir ../e e", "empty directories (../e)"),
         # Latin-1's é, not valid UTF-8: named readably, never lost to a decoding or crashing the event log
-        ("retire", "l\udce9b", True, "true", "empty directories (l\\xe9b)"),
+        ("retire", "l\udce9b", True, "true", "lane. The submodule: l\\xe9b"),
         ("retire", "l\udce9b", False, 'echo edit > "$SUB/notes.txt"', "empty directories (l\\xe9b)"),
         ("retire", TOKEN, True, "true", "withheld"),
         # withheld, its git directory still named, with the step that keeps what it holds
@@ -5964,9 +5970,7 @@ DETACHED = "git checkout --quiet --detach; git commit --quiet --allow-empty -m m
             "lib",
             True,
             DETACHED,
-            # the submodule's own .git too, which git never looks into (#121)
-            "the work there (uncommitted changes, 1 entries named .git below the tree's top, 1 commits not "
-            "pushed, at HEAD ",
+            "worktree has uncommitted changes, work in a submodule (commits steward could not check",
         ),
     ],
     ids=[
@@ -6035,9 +6039,14 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         assert GOOGLE not in shown and AWS not in shown, shown
         stopped = [event["data"]["reason"] for event in lab.events(lane) if event["kind"] == "lane.stopped"]
         assert not any(scrub.found(log.shown(text)) for text in [kept.stderr, *stopped]), kept.stderr
-        # what the retire would remove with the git directory, the refusal names
+        # what the retire would remove with the git directory, the refusal names, or the work a submodule
+        # steward checks holds there
         modules = Path(lanes.record(lab.root, lane)["gitdir"]) / "modules"
-        assert not os.path.lexists(modules) or all(str(modules) in text for text in [kept.stderr, *stopped])
+        named_all = all(str(modules) in text for text in [kept.stderr, *stopped])
+        assert not os.path.lexists(modules) or named_all or "work in a submodule (" in kept.stderr
+        if "which a resume would not carry" in kept.stderr:  # the owner retires the lane instead
+            kept = steward("lane", "retire", lane, cwd=lab.root)
+            assert kept.returncode == 1 and "work in a submodule (" in kept.stderr, kept.stderr
         # The owner kept what they need, then takes the step, and only that, as its words say
         if kept.stderr.endswith(
             f". The link: {modules}\n"
@@ -6052,6 +6061,122 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         assert retired.returncode == 0 and (outside / "lib" / "f").exists(), retired.stderr
     finally:  # a mode-000 directory left behind fails every later run's cleanup of the same basetemp
         subprocess.run(["chmod", "-R", "u+rwx", lab.tmp])
+
+
+# 200 open PRs on the submodule's GitHub repo, each a head and a merge ref at a commit on no branch
+PULLS = """main=$(git -C "$SEED" rev-parse HEAD); n=1
+while [ $n -le 200 ]; do
+  printf 'commit refs/pull/%s/head\nmark :%s\ncommitter t <t@t> 0 +0000\ndata 0\nfrom %s\n' $n $n $main
+  printf 'M 644 inline pr.txt\ndata 7\n%06d\n\n' $n
+  printf 'commit refs/pull/%s/merge\ncommitter t <t@t> 0 +0000\ndata 0\nfrom %s\nmerge :%s\n\n' $n $main $n
+  n=$((n + 1))
+done | git -C "$SEED" fast-import --quiet
+git -C "$SEED" push --quiet origin 'refs/pull/*:refs/pull/*'"""
+
+
+@pytest.mark.parametrize("system", ["linux", "darwin"])
+@pytest.mark.parametrize(
+    ("work", "held"),
+    [
+        # A filter its own config sets for every file, which no git of steward's runs
+        (
+            'echo "* filter=mark" > "$MARK.attributes"; '
+            'git -C deps/lib config core.attributesFile "$MARK.attributes"; '
+            'git -C deps/lib config filter.mark.clean "touch $MARK; cat"',
+            None,
+        ),
+        # Its GitHub repo gained commits after the clone, which the submodule's git directory lacks, and a tag
+        # on a commit of its own, which counts as pushed though the check never fetches its history
+        (
+            'git -C "$SEED" commit --quiet --allow-empty -m more; '
+            'git -C "$SEED" tag later "$(git -C "$SEED" commit-tree -p HEAD -m later "HEAD^{tree}")"; '
+            'git -C "$SEED" push --quiet origin HEAD:main later',
+            None,
+        ),
+        ("echo edit > deps/lib/lib.txt", "uncommitted changes"),
+        ("echo new > deps/lib/new.txt", "uncommitted changes"),
+        ("git -C deps/lib commit --quiet --allow-empty -m mine", "1 commits not pushed"),
+        # A file in its own gitlink path, which no `status` lists
+        ("echo draft > deps/lib/vendor/x/irreplaceable.txt", "gitlink paths that are not empty directories"),
+        (PULLS, None),
+    ],
+    ids=["clean", "remote moved", "dirty", "untracked", "unpushed", "nested gitlink", "many pull refs"],
+)
+def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_one_that_holds_work(
+    lab, monkeypatch, capsys, system, work, held
+):
+    # A lane whose setup checked out a submodule (#464): a clean one goes with the tree, its git directory in
+    # the tree's with it, and nothing is left; one that holds work keeps the tree, the refusal naming the
+    # submodule and what it holds. On macOS, which has no O_PATH, the removal takes its other way. The
+    # submodule, at deps/lib on the PR branch, is at the tip of main of its own GitHub repo kulmin/lib, by a
+    # URL relative to the app's, which the test HOME's git config sends to a local bare repo. It has a
+    # submodule of its own at vendor/x, which the setup leaves uninitialised, an empty directory.
+    remote, work_tree = lab.tmp / "lib.git", lab.tmp / "lib-seed"
+    git("init", "--quiet", "--bare", "--initial-branch=main", str(remote), cwd=lab.tmp)
+    rewrite = f"url.{remote.with_suffix('')}.insteadOf"
+    git("config", "--global", rewrite, "https://github.com/kulmin/lib", cwd=lab.tmp)
+    git("clone", "--quiet", str(remote), str(work_tree), cwd=lab.tmp)
+    (work_tree / "lib.txt").write_text("lib\n")
+    (work_tree / ".gitmodules").write_text('[submodule "x"]\n\tpath = vendor/x\n\turl = ../x.git\n')
+    git("add", ".", cwd=work_tree)
+    git("update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},vendor/x", cwd=work_tree)
+    git("commit", "--quiet", "-m", "lib", cwd=work_tree)
+    # A release tag on a root commit no branch reaches, which the clone holds as its GitHub repo does; it
+    # reaches no commit of main, so once main moves past the clone, only a fetch of its tip shows `lib` pushed
+    released = git("commit-tree", "HEAD^{tree}", "-m", "release", cwd=work_tree).strip()
+    git("tag", "--annotate", "-m", "v1", "v1", released, cwd=work_tree)
+    git("push", "--quiet", "origin", "HEAD:main", "v1", cwd=work_tree)
+    add = ("-c", "protocol.file.allow=always", "submodule", "add", "--quiet")
+    git(*add, "../lib.git", "deps/lib", cwd=lab.seed)
+    git("commit", "--quiet", "-m", "lib", cwd=lab.seed)
+    git("push", "--quiet", "origin", "feature", "feature:refs/pull/7/head", cwd=lab.seed)
+    # Checked out as a project's setup checks out a submodule it needs, with no write to the shared config,
+    # which a Codex lane cannot make
+    lab.set_behaviour("git -c protocol.file.allow=always -c submodule.active=. submodule update --quiet")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.exited")
+    worktree, gitdir = Path(worktree_of(lab, lane)), Path(lanes.record(lab.root, lane)["gitdir"])
+    modules = gitdir / "modules" / "deps" / "lib"
+    assert (worktree / "deps" / "lib" / ".git").is_file() and (modules / "HEAD").is_file()
+    assert not any((worktree / "deps" / "lib" / "vendor" / "x").iterdir())
+    marker, wants = lab.tmp / "filtered", lab.tmp / "wants"
+    subprocess.run(
+        ["sh", "-ec", work],
+        cwd=worktree,
+        check=True,
+        env={**os.environ, "SEED": str(work_tree), "MARK": str(marker)},
+    )
+    # What the retire's fetch asks lib's repo for, as its pack-objects reads it
+    hook = lab.tmp / "pack-objects"
+    hook.write_text(f'#!/bin/sh\ntee -a "{wants}" | "$@"\n')
+    hook.chmod(0o755)
+    git("config", "--global", "uploadpack.packObjectsHook", str(hook), cwd=lab.tmp)
+    if system == "darwin":
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.delattr(os, "O_PATH", raising=False)
+        monkeypatch.setattr(os, "O_NOFOLLOW_ANY", 0, raising=False)  # Linux has none; the paths are real
+        monkeypatch.chdir(lab.root)
+        code, stderr = cli.main(["lane", "retire", lane]), capsys.readouterr().err
+    else:
+        retired = steward("lane", "retire", lane, cwd=lab.root)
+        code, stderr = retired.returncode, retired.stderr
+    if held is None:
+        assert code == 0, stderr
+        assert not any(map(os.path.lexists, (worktree, gitdir))), "the retire left part of the tree"
+        assert "lane.retired" in lab.kinds(lane)
+    else:
+        assert (
+            code == 1
+            and f"work in a submodule ({held})" in stderr
+            and stderr.endswith(". The submodule: deps/lib\n")
+        ), stderr
+        assert "gitlink" not in held or ". The gitlink paths: vendor/x. " in stderr, stderr
+        assert (worktree / "deps" / "lib" / ".git").is_file() and (modules / "HEAD").is_file()
+    assert not marker.exists(), "a git of steward's ran a filter the submodule's config sets"
+    # Only its branches are fetched: no PR's commits, nor those of a tag the clone lacks
+    lacked = git("for-each-ref", "--format=%(objectname)", "refs/pull", "refs/tags/later", cwd=remote).split()
+    asked = wants.read_text() if wants.exists() else ""
+    assert not any(oid in asked for oid in lacked), "the retire fetched commits of the repo's PRs or tags"
 
 
 def test_a_reason_whose_secret_is_in_stewards_own_text_is_withheld_whole():
@@ -6093,7 +6218,7 @@ for path; do git -C t update-index --add --cacheinfo "160000,$(git -C src/r rev-
 for path; do mkdir -p "t/$path"; done
 exec "$PYTHON" -c 'from pathlib import Path; from steward import lanecmd
 tree = {"gitdir": str(Path("src/r/.git/worktrees/t").absolute()), "worktree": Path("t").absolute()}
-lanecmd._no_submodules(Path("src/r").absolute(), "lane_X", tree, "o/r")'"""
+lanecmd._submodules(Path("src/r").absolute(), "lane_X", tree, "o/r")'"""
     env = {**os.environ, "PYTHON": sys.executable, "PYTHONPATH": str(CHECKOUT)}
     checked = subprocess.run(
         ["sh", "-ec", tree, "sh", *gitlinks],
@@ -6106,7 +6231,10 @@ lanecmd._no_submodules(Path("src/r").absolute(), "lane_X", tree, "o/r")'"""
     if held is None:
         assert checked.returncode == 0, checked.stderr
     else:
-        assert f"It holds: gitlink paths that are not readable, empty directories {held}" in checked.stderr
+        assert (
+            "It holds: gitlink paths that are neither submodules steward checks nor readable, empty "
+            f"directories {held}" in checked.stderr
+        )
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads and searches any directory")
@@ -6129,7 +6257,7 @@ def test_a_directory_git_cannot_read_refuses_naming_what_modules_holds_after_the
     at.chmod(0)
     try:
         with pytest.raises(dispatch.Refusal) as refused:
-            lanecmd._no_submodules(tmp_path, "lane_X", {"worktree": worktree, "gitdir": gitdir}, "o/r")
+            lanecmd._submodules(tmp_path, "lane_X", {"worktree": worktree, "gitdir": gitdir}, "o/r")
     finally:
         at.chmod(0o700)
     top = worktree if what == "tree" else gitdir
@@ -6178,7 +6306,10 @@ def test_a_submodule_refusal_names_what_a_lane_chose_only_after_stewards_step(tm
         head = git("rev-parse", "HEAD", cwd=repo)
         git("update-index", "--add", "--cacheinfo", f"160000,{head},{AS_STEP}", cwd=tree)
         (tree / AS_STEP / "d").mkdir(parents=True)
-        ends = f"{marker}gitlink paths that are not readable, empty directories ({AS_STEP})"
+        ends = (
+            f"{marker}gitlink paths that are neither submodules steward checks nor readable, empty "
+            f"directories ({AS_STEP})"
+        )
     elif refusal == "planted":
         modules.write_text("a file\n")
         ends = (
@@ -6201,7 +6332,7 @@ def test_a_submodule_refusal_names_what_a_lane_chose_only_after_stewards_step(tm
     if planted:
         modules.write_text("a file\n")
     with pytest.raises(dispatch.Refusal) as refused:
-        lanecmd._no_submodules(repo, "lane_X", {"gitdir": str(gitdir), "worktree": tree}, "o/r")
+        lanecmd._submodules(repo, "lane_X", {"gitdir": str(gitdir), "worktree": tree}, "o/r")
     told = str(refused.value)
     first = min((told.find(m) for m in (". Git said: ", marker) if m in told), default=len(told))
     step = "then retire " + ("the lane" if refusal in ("held", "unlisted") else "or resume the lane again")
@@ -6230,7 +6361,7 @@ def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkey
     status = time.monotonic() - start
     start = time.monotonic()
     with pytest.raises(dispatch.Refused):
-        lanecmd._no_submodules(
+        lanecmd._submodules(
             repo, "lane_X", {"gitdir": str(repo / ".git" / "worktrees" / "tree"), "worktree": tree}, "o/r"
         )
     assert time.monotonic() - start < 5 * status + 1, status

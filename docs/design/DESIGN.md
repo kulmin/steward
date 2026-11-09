@@ -488,8 +488,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   which writes the worktree and, of the repo's git directory, only what `git_dirs` names (its objects,
   refs, reflogs and LFS store, so `git lfs pull` works, and the lane's own git directory), and which the
   preamble names to that lane: there a setup that writes the repo's shared `config` (`git submodule update
-  --init`, whose submodules `lane retire` refuses anyway) or under HOME (a package manager's store or
-  cache, as pnpm's or npm's) fails, so such a repo points its store at a path in the worktree that it
+  --init`; a setup checks out the submodules it needs without it, below) or under HOME (a package manager's
+  store or cache, as pnpm's or npm's) fails, so such a repo points its store at a path in the worktree that it
   ignores, as steward's own setup's `.venv` is. A setup that fails is the lane's `lane done --outcome
   failed`, and a gate whose setup changed a tracked file or moved `HEAD` reports it so (`steward-gate` step 1), since its tree would no longer be `<sha>`. Under Orca
   the agent is dispatched into the worktree afterwards (`worker-start --worktree path:<p>`), so Orca never
@@ -845,20 +845,57 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`.venv/`). Unless the repository's tracked `.gitignore` lists them, every retire and resume of a lane that
   ran such a tool, or whose setup made such a venv, refuses until the owner deletes them; steward's own lists
   `.pytest_cache/`, `.ruff_cache/` and `.venv/` (it runs no mypy). A sparse checkout's absent files count as
-  deleted, and a `.git` in a checked-out submodule as an entry named `.git`, after the submodule refusal
-  below. Every file `ident` applies to, which a checkout expands, reads as changed, so a repository whose
-  `.gitattributes` sets it refuses every retire and resume; a `.gitignore` a checkout converts (`eol=crlf`,
+  deleted. A checked-out submodule is checked apart (below), so the `.git` file git writes at its top is
+  none of the tree's entries named `.git`. Every file `ident` applies to, which a checkout expands, reads as
+  changed, so a repository whose `.gitattributes` sets it refuses every retire and resume; a `.gitignore` a
+  checkout converts (`eol=crlf`,
   an encoding) keeps nothing out; and a change of line endings alone under `text` does not count, as git
   would not commit it either, nor does a file re-spelled as other bytes of the same text under a
-  `working-tree-encoding` (a UTF-16 file's byte order flipped with its BOM), whose text is HEAD's. A tree
-  that holds submodules is refused first, since
-  steward never checks inside one (below): a gitlink path that is anything
-  but a readable, empty directory reached inside the tree (a checked-out submodule, files written there, a
-  file or pipe in its place, or nothing), a gitlink path that leads out of the tree (absolute or through
-  `..`, as written, or through a symlink at any component, which steward never follows), or anything in the
-  tree's `modules` (a deinit'd submodule's git directory too), which go with the tree; what steward cannot
-  read counts as held. Nothing forces past those checks: the only way to remove a tree that holds work is the
-  owner's own, to commit and push that work or keep what they need and discard it, then retire the lane, as the
+  `working-tree-encoding` (a UTF-16 file's byte order flipped with its BOM), whose text is HEAD's.
+  A checked-out submodule goes with the tree when it holds no work, and its work counts as the tree's (#464),
+  named with the submodule's path behind `The submodule:`: a gitlink path that is a readable directory
+  reached inside the tree, one component at a time and through no symlink, holding a `.git` file, of the one
+  submodule HEAD's `.gitmodules` names at that path, by a name git takes (no empty, `.` or `..` part), whose
+  git directory is that name in the tree's `modules` (`<gitdir>/modules/<name>`, where git puts a linked
+  tree's). Steward checks it as it checks the tree, with no git reading the config or hooks a lane wrote in
+  its git directory: each git runs on a common directory steward makes in its own scratch, its config
+  steward's (`own_common`), all else linked into the submodule's git directory, which git then takes as the
+  repository, but its objects: a store of the scratch's own borrows the submodule's
+  (`objects/info/alternates`), so what steward fetches stays there (`lanecmd._scratch`). Its uncommitted changes and new and ignored files count as the tree's do,
+  against an index of its HEAD's tree, and so does each of its own gitlink paths that is not an empty
+  directory, whose files no `git status` of steward's lists (`--ignore-submodules=all`); what its git directory holds counts beyond an allowlist of what a
+  clone, a fetch, a commit, a reset and a gc leave (its config, description, hooks, info, objects, refs,
+  reflogs, packed refs, index and the pseudo-refs a clean tree keeps), so a pending operation's state, a
+  nested submodule's git directory, a worktree of its own, LFS objects, rerere's resolutions or a
+  `commondir` count; and so does every commit its HEAD, its refs and reflogs but the remote-tracking ones
+  (which hold what a remote had, and may have dropped since) and its pseudo-refs name, each read from its
+  file for every object id in it, that its GitHub repo holds on none of its branches and tags (`refs/heads/*`
+  and `refs/tags/*`, what "on its remote" means, never a PR's head or merge ref), asked of GitHub by steward's own URL as the tree's
+  origin is (`origin_url`): the repo its URL in HEAD's `.gitmodules` names,
+  absolute or relative to the tree's own, as git resolves `../name.git`. Each branch tip GitHub lists that the
+  clone lacks, as GitHub's branches gain commits after the lane's setup cloned it, is fetched first (a tag
+  tip never is, as a shallow clone lacks its history, which may be long; a tag subtracts by its commit, so
+  one whose commit the clone holds subtracts, the tag itself held or not, and one whose commit the clone
+  lacks, and so the tag too, subtracts nothing), by its id, into that scratch store,
+  bounded by that store's progress as resume's fetches are, never by a total time; being by id, it writes no
+  ref and no `FETCH_HEAD`, and nothing in the submodule's git directory, and runs no git there for the borrowed store's refs (`core.alternateRefsCommand`), which would
+  read its config. So a submodule at the commit the tree records, or at any other commit a branch of its
+  GitHub repo or a tag whose commit its clone holds reaches, however far its branches moved since, with
+  nothing else in it, goes; one at a commit only tags reach whose tag and commit its clone both lack keeps the
+  tree (Known limits); one at a commit
+  only it holds keeps the tree, the recorded one too. One whose URL names no GitHub repo counts commits
+  steward could not check, so it keeps the tree until the owner removes it. A submodule whose object or ref
+  format differs from the tree's fails steward's reading, which reads it by the tree's format, and so
+  counts as work it could not check; and a submodule's own checked-out submodule counts as its work (its
+  git directory in the submodule's, its `.git` an entry named `.git`), so it keeps the tree.
+  A tree that holds any other submodule is refused first, since steward never checks one: a gitlink path
+  that is anything but a readable, empty directory reached inside the tree or such a checked-out submodule
+  (files written there, a `.git` directory, a file or pipe in its place, or nothing), a gitlink path that
+  leads out of the tree (absolute or through `..`, as written, or through a symlink at any component, which
+  steward never follows), or anything else in the tree's `modules` (a deinit'd submodule's git directory
+  too), which go with the tree; what steward cannot read counts as held. Nothing forces past those checks:
+  the only way to remove a tree that holds work is the owner's own, to commit and push that work or keep
+  what they need and discard it, then retire the lane, as the
   refusal says; for one with submodules, to inspect them and keep what they need. To discard it, every refusal
   of a tree says, in words and no command, how to remove the tree's directory and its git directory, whichever
   of them is still there: check that no directory above them, from / down, is a link, the check steward's
@@ -983,11 +1020,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`origin_url`), never one the repository's config sets. Its
   checkout leaves each LFS file as its pointer, so git-lfs asks no host, whatever a committed `.lfsconfig`
   names: a lane that needs the content fetches it itself, with the lane's own git (`git lfs pull` in the
-  repo's `setup`). It never checks a submodule's content, whose git
-  reads the config and hooks a lane wrote in the submodule's git directory, and finds submodules
-  only as the index's paths and directory listings, never parsing a byte a lane wrote into a git option,
-  config or environment variable, so `lane retire` and `lane start --resume` refuse a tree that holds any; and
-  fsmonitor and hooks are off. No git steward runs waits on anything for long, a file a lane made neither (a
+  repo's `setup`). It never runs a submodule's own git, which reads the config and hooks a lane wrote in the
+  submodule's git directory: it checks a checked-out submodule against a common directory of its own
+  (`lane retire`, above), and finds submodules only as the index's paths, directory listings and HEAD's
+  `.gitmodules` read as data, never parsing a byte a lane wrote into a git option, config or environment
+  variable, so `lane retire` and `lane start --resume` refuse a tree that holds any other; and fsmonitor
+  and hooks are off. No git steward runs waits on anything for long, a file a lane made neither (a
   FIFO that a lane-written `include.path`, its index, a `.gitattributes` or a tree's registration names,
   which git blocks on reading): each runs in a session of its own and refuses in one line once its bound
   passes, 60 s (`GIT_WAIT`), save the checkout of a lane's tree, which writes all of it and so gets an hour
@@ -1485,6 +1523,24 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     ref, a directory) follows links, and a lane can plant one at `refs/`, `logs/`, `packed-refs` or any
     directory under them, before the refusal or after it, so a repair would change another repository or a
     file outside this one, as a removal of a tree by name would through a link on its way (#176).
+  - A retire or resume of a lane with a checked-out submodule fetches, into a store it then discards, each
+    branch tip of its GitHub repo that the clone lacks, with its history down to the commits the clone holds,
+    before it counts the submodule's commits (#464), and so fetches it again on every retire and resume. A
+    clone of every branch at full depth fetches only what the branches gained since the setup, a branch
+    created on GitHub after the setup included, and nothing while they are unchanged; a `--single-branch`
+    clone also fetches the other branches' own commits. A shallow clone (`shallow = true`, `--depth`) never
+    fetches its own branch's history below its depth boundary, but a branch that forks below that boundary
+    brings its whole history, down to the root: 5.5 MB (5,530,463 bytes) in a probe whose one other branch
+    held a 5 MiB file.
+  - A clean checked-out submodule at a commit that only tags reach whose tag and commit its clone both lack
+    is refused, as "N commits not pushed" (#464): the check lists every tag of its GitHub repo but fetches
+    none, and subtracts a tag by its commit, so a tag whose commit the clone lacks subtracts nothing, while
+    one whose commit it holds counts the commits below as pushed, the tag itself held or not. A shallow or
+    `--single-branch` clone lacks a tag's commit beyond the history it fetched, and any clone lacks a commit
+    pushed to GitHub after the setup, and so a tag on it; a tag on the commit itself still counts it as
+    pushed. No work is lost, and a submodule whose repo has no tags is unaffected. The owner pushes a branch
+    that contains the commit, or, as the refusal says, removes the tree's directory and its git directory by
+    hand, then retires the lane.
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.
@@ -2109,9 +2165,13 @@ change is ON HOLD):
   `watch=true` repo in one GraphQL batch, and PR keys are `(repo, number)`. Receipts may span repos: an
   auth fix ships in a platform release through the submodule bump. Each repo's `setup` command (for
   example `pnpm install --store-dir .pnpm-store`, the store a path the repo ignores) is the lane's first
-  step, on lane start and on resume. A lane initialises no submodule: `lane retire` refuses a tree that
-  holds one, and a Codex lane cannot write the shared `config` that `git submodule update --init` writes
-  (§2).
+  step, on lane start and on resume. A repo whose lanes need a submodule checks it out in that `setup`,
+  with no key of `project.toml`: `git -c submodule.active=. submodule update -- <path>` (for FreightClaims'
+  platform, `deps/freightclaims-auth`), which clones it by the URL `.gitmodules` names into the lane's own
+  git directory and writes no shared `config`, which `--init` would and a Codex lane cannot (§2); an
+  owner's `submodule.<name>.active = false` still keeps one out. `lane retire` removes a clean one with the
+  tree and keeps a tree whose submodule holds work (§2, `lane retire`). The clone asks GitHub as the lane's
+  own git does, so a Codex lane needs network access for it.
 - **Customer data stays machine-local.** The legacy production dump's MANIFEST says the data must never
   leave the machine, so it goes under `local/`, which is never synced (decision 13).
 - **Migration plan for FreightClaims, for when the owner says go:**

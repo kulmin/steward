@@ -554,7 +554,8 @@ def test_a_handoff_here_pauses_each_running_folder_and_init_resumes_only_those(l
         assert cli.main(["handoff", "--here"]) == 0
         assert paused(lab.root) == ["projects"]
     assert syncthing.folders[0]["paused"] is True
-    assert unpause(lab.root, os.environ) == ["projects"]
+    syncthing.folders[0]["path"] = str(lab.tmp / "theirs")  # one that holds not the root: nothing to guard
+    assert unpause(lab.root, os.environ) == (["projects"], [])
     assert syncthing.folders[0]["paused"] is False and theirs["paused"] is True
     assert paused(lab.root) == []
 

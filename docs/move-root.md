@@ -72,7 +72,9 @@ Init finds the old path in `local/moved-from` and, before anything else:
 - removes steward's own git directories of the clones (`local/git/`), whose links lead into the old path;
   steward makes them again the next time it uses them;
 - writes steward's block of `~/Projects/.stignore` from the roots on disk, which names the new path only, and
-  only then resumes the Syncthing folders the handoff paused;
+  only then resumes the Syncthing folders the handoff paused. A folder other than `~/Projects` that holds the
+  new path reads no block of steward's, so it stays paused until a line in its own `.stignore` excludes the
+  root or the root moves out of it; init prints that step, and doctor's `moved` line names the folder;
 - registers the new root and its clones in Orca, and prints a `todo:` line for each Orca repo still at the old
   path, or one saying Orca was not asked.
 

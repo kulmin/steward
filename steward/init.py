@@ -262,11 +262,23 @@ def _synced(root: Path, environ: Mapping[str, str]) -> None:
 
 def _resume_sync(root: Path, environ: Mapping[str, str]) -> None:
     """Resume the Syncthing folders `handoff --here` paused for the move (`syncthing.pause`), once `_synced`
-    has written the block. A Syncthing that cannot be asked keeps them paused and the record, for an init
-    again that finds it answering: doctor's `moved` line names them."""
+    has written the block, but one that would send what steward excludes of the root, which stays paused
+    with the step that clears it. A Syncthing that cannot be asked keeps them paused and the record, for an
+    init again that finds it answering: doctor's `moved` line names them."""
     try:
-        if resumed := syncthing.unpause(root, environ):
+        resumed, kept = syncthing.unpause(root, environ)
+        if resumed:
             print(log.inert(f"resumed: Syncthing folders {', '.join(resumed)}, paused for the move"))
+        if kept:
+            holds = (
+                f"Syncthing folders {', '.join(kept)} stay paused: each holds {root} and reads no block of"
+            )
+            print(
+                log.inert(
+                    f"todo: {holds} steward's, so it would send the root's own files; add a line excluding"
+                    " the root to its .stignore, or move the root out of it, then run `steward init`"
+                )
+            )
     except syncthing.Unreachable as error:
         said = (
             "todo: Syncthing folders stay paused for the move; start Syncthing, then run `steward init`: ",

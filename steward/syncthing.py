@@ -594,24 +594,44 @@ def paused(root: Path) -> list[str]:
         return []
 
 
-def unpause(root: Path, environ: Mapping[str, str]) -> list[str]:
+def unpause(root: Path, environ: Mapping[str, str]) -> tuple[list[str], list[str]]:
     """Resume each folder `pause` paused and is paused still, once `.stignore` names the root's path as it is
-    now, and forget the record: what it resumed. A folder removed since needs nothing."""
+    now, but one that would send what steward excludes of the root (`_exposes`), which stays paused and
+    recorded: those it resumed, and those it kept. A folder removed since needs nothing."""
     held = paused(root)
     if not held:
-        return []
+        return [], []
     try:
-        waiting = [
-            str(each["id"])
+        folders = [
+            each
             for each in rest(environ, "/rest/config/folders")
             if str(each["id"]) in held and each["paused"]
         ]
+        kept = [str(each["id"]) for each in folders if _exposes(each, root, environ)]
     except SHAPE:
         raise Unreachable(UNREAD) from None
-    for folder in waiting:
+    resumed = [str(each["id"]) for each in folders if str(each["id"]) not in kept]
+    for folder in resumed:
         _paused(environ, folder, False)
-    (events.local_dir(root) / PAUSED).unlink()
-    return waiting
+    local = events.local_dir(root)
+    if kept:
+        events.replace(local / PAUSED, "\n".join(kept), top=local)
+    else:
+        (local / PAUSED).unlink()
+    return resumed, kept
+
+
+def _exposes(folder: dict, root: Path, environ: Mapping[str, str]) -> bool:
+    """Whether the Syncthing `folder` (as its config lists it) would send what steward excludes of `root`: it
+    holds the root, is not ~/Projects, the one folder whose `.stignore` init writes the root's block in, and
+    does not provably ignore the root."""
+    at, top = Path(events.real(root)), Path(folder["path"]).expanduser()
+    up = next((up for up in (at, *at.parents) if events.same(up, top)), None)
+    return (
+        up is not None
+        and not events.same(top, projects(environ))
+        and not _ignored(up, at.relative_to(up).parts)
+    )
 
 
 def _paused(environ: Mapping[str, str], folder: str, on: bool) -> None:

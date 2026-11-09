@@ -301,6 +301,25 @@ def test_a_move_that_never_came_is_none_and_init_there_only_resumes_syncthing(tm
     assert shared.folders[0]["paused"] is False and not (root / "local" / syncthing.PAUSED).exists()
 
 
+def test_init_keeps_a_folder_paused_that_would_send_what_the_block_excludes(isolated_env, shared):
+    # Moved into a folder inside ~/Projects, which never reads ~/Projects/.stignore: resuming it would send
+    # the root's local/ and its clones to that folder's peers, whatever `_synced` wrote.
+    other = isolated_env / "Projects" / "Other"
+    root = other / "Moved"
+    root.mkdir(parents=True)
+    assert steward("init", str(root)).returncode == 0
+    (root / "local" / syncthing.PAUSED).write_text("projects\nother")
+    shared.folders[0]["paused"] = True
+    inner = {"id": "other", "path": str(other), "type": "sendreceive", "paused": True}
+    shared.folders.append(inner)
+    done = steward("init", str(root))
+    assert done.returncode == 0, done.stderr
+    assert "resumed: Syncthing folders projects" in done.stdout
+    assert f"todo: Syncthing folders other stay paused: each holds {root}" in done.stdout
+    assert shared.folders[0]["paused"] is False and inner["paused"] is True
+    assert (root / "local" / syncthing.PAUSED).read_text() == "other"
+
+
 def test_a_root_whose_old_name_still_opens_it_moved(tmp_path):
     # As a filesystem that folds case opens a root by its old name: a link does the same on any filesystem.
     root, old = tmp_path / "Project", tmp_path / "project"

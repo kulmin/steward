@@ -1,5 +1,7 @@
-"""`steward handoff [--to <device>] [--park]`: the lease holder gives up the lease and leaves nothing behind
-that the next machine needs (DESIGN §6.6).
+"""`steward handoff [--to <device> | --here] [--park]`: the lease holder gives up the lease and leaves nothing
+behind that the next machine needs (DESIGN §6.6); with `--here`, for a root about to move to another directory
+of this machine (docs/move-root.md), it keeps the lease, skips the sync's checks and wait, pauses Syncthing
+(`syncthing.pause`) and records the root's path for init at the new one (`init.moving`).
 
 Every check runs first, in DESIGN's order, against the truth at that moment (origin, Orca, Syncthing, each
 asked then), and refuses at the first that fails, with its reason and remedy, before anything is changed: the
@@ -39,6 +41,7 @@ from steward import (
     events,
     expect,
     inbox,
+    init,
     lanecmd,
     lanes,
     lease,
@@ -55,7 +58,6 @@ from steward.orcabackend import said
 from steward.project import resolve
 
 STOP_WAIT = 30.0  # seconds a watcher has to end once handoff asked it to
-SCAN_WAIT = 120.0  # seconds Syncthing has to scan the project for what handoff wrote
 SYNC_WAIT = 600.0  # seconds handoff waits for the folder to be in sync toward the devices
 PARK_WAIT = 600.0  # seconds `--park` waits for the lanes it told to report done
 POLL = 1.0  # seconds between its looks at the completion, and at the lanes it told to park
@@ -75,11 +77,19 @@ class Left(Refusal):
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
+    where = parser.add_mutually_exclusive_group()
+    where.add_argument(
         "--to",
         metavar="<device>",
         help="the Syncthing device (its name or ID) taking over; by default every connected one sharing "
         "the project's folder",
+    )
+    where.add_argument(
+        "--here",
+        action="store_true",
+        help="the project stays on this machine, its root about to move to another directory "
+        "(docs/move-root.md): this host keeps the lease, no Syncthing device is checked or waited for, and "
+        "Syncthing stays paused until `steward init` at the new path",
     )
     parser.add_argument(
         "--park",
@@ -93,7 +103,7 @@ def run(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
         root = resolve(args.project, environ, Path.cwd()).root
-        _handoff(root, args.to, args.park, environ)
+        _handoff(root, args.to, args.park, environ, args.here)
     except Left as error:
         print(log.inert(f"steward handoff: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
@@ -104,7 +114,7 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
-def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str]) -> None:
+def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str], staying: bool) -> None:
     project = config.load(root)
     _readable(root)  # first, as the lease's state and every check read what it covers
     zone = zoneinfo.ZoneInfo(project.timezone)
@@ -118,16 +128,18 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str]) ->
     released = bool(held and held.host == here and held.released_at)
     done = _done(root, here, epoch, released)
     if repo is not None and not (
-        held is not None and held.host == here and (not released or "handoff" in done)
+        held is not None and held.host == here and (not released or ("handoff" in done and not staying))
     ):
         raise lease.refusal(held, zone)
     # Every run makes every step, whatever an earlier one did, so a watcher or an unlocked agent started after
     # the release, which takes no lease, ends again; only the events and the release check their own state
-    scan, devices = _checked(root, project, to, park, environ)
+    scan, devices = _checked(root, project, to, park, environ, staying)
     cursors = _stop_watchers(root)
     _inbox(root)  # again: a watcher may have delivered an entry before it stopped
     secret._lock(root, argparse.Namespace(), environ)
     _say("vault: no conflict copy, and no agent holds it unlocked")
+    if staying and (folders := syncthing.pause(root, environ)):  # the last that can refuse: none left paused
+        _say(f"sync: Syncthing folders {', '.join(folders)} stay paused until `steward init` at the new path")
     if "run.ended" not in done:
         runs = [launch["run"] for launch in lanes.records(root).values() if launch.get("run")]
         data = {"run": runs[-1] if runs else None}
@@ -137,6 +149,12 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str]) ->
         data = {"epoch": epoch, "to": to, "cursors": cursors}
         events.append(root, "handoff", actor="root", data=data, environ=environ, epoch=epoch)
     _fsync(root, here)  # before the release, so no power loss after it loses the event
+    if staying:
+        init.moving(root)
+        _say(f"log: the handoff is logged at epoch {epoch} and fsynced")
+        _say("lease: kept by this host, as the project stays on this machine")
+        _say("handed off: move the root, then run `steward init` and `steward resume` at its new path")
+        return
     log_area = events.log_dir(root) / here  # and what it wrote is in Syncthing's index, so a peer gets it
     _held(root, scan, environ, {log_area: _days(log_area)})
     _say(f"log: the handoff is logged at epoch {epoch}, fsynced and in Syncthing's index")
@@ -151,7 +169,7 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str]) ->
 
 
 def _checked(
-    root: Path, project: config.Config, to: str | None, park: bool, environ: dict[str, str]
+    root: Path, project: config.Config, to: str | None, park: bool, environ: dict[str, str], staying: bool
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Every check, in DESIGN §6.6's order, before anything changes: each refuses at once, naming what fails
     and the remedy; returns what `_syncing` does. To `park`, every check passes first, over every lane but
@@ -160,7 +178,7 @@ def _checked(
     and every check runs again, over every lane, on what it changed: the parked lanes' own states, and the
     done reports they sent."""
     if not park:
-        return _checks(root, project, to, environ, set())
+        return _checks(root, project, to, environ, set(), staying)
     live = _live(root, environ)
     # Each an earlier run told to park and did not park yet: not retired, or retired by a park cut off before
     # its `lane.retired` or its `lane.parked`, which `_park` records (`lanecmd._unrecorded`)
@@ -169,21 +187,31 @@ def _checked(
         for lane, launch in lanes.records(root).items()
         if launch.get("parking") and (not launch.get("retired") or lanecmd._unrecorded(root, lane, launch))
     }
-    _checks(root, project, to, environ, {*live, *told})
+    _checks(root, project, to, environ, {*live, *told}, staying)
     _park(root, live, environ)
-    return _checks(root, project, to, environ, set())
+    return _checks(root, project, to, environ, set(), staying)
 
 
 def _checks(
-    root: Path, project: config.Config, to: str | None, environ: dict[str, str], parking: set[str]
+    root: Path,
+    project: config.Config,
+    to: str | None,
+    environ: dict[str, str],
+    parking: set[str],
+    staying: bool,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Every check, in DESIGN §6.6's order, of every lane but those `parking`."""
+    """Every check, in DESIGN §6.6's order, of every lane but those `parking`; but the sync's, when the
+    project is `staying` on this machine, as nothing need reach another: then only that Syncthing can be
+    paused for the move (`syncthing.pause`)."""
     _lanes(root, parking)
     _code(root, project)
     _inbox(root)
     _resources(root, environ, parking)
     _vault(root)
-    return _syncing(root, project, to, environ)
+    if not staying:
+        return _syncing(root, project, to, environ)
+    syncthing.pause(root, environ, check=True)
+    return {}, {}
 
 
 def _vouching(root: Path) -> tuple[tuple[str, str], ...]:
@@ -576,7 +604,7 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
     unless, once it has scanned the project (`scan`), its index holds the file at its size and time here, not
     ignored, nor only another device's copy. One listing per area, however many files: of the root itself, its
     own entries alone."""
-    syncthing.rest(environ, "/rest/db/scan", post=True, timeout=SCAN_WAIT, **scan)
+    syncthing.rest(environ, "/rest/db/scan", post=True, timeout=syncthing.SCAN_WAIT, **scan)
     try:
         for area, files in areas.items():
             if not files:
@@ -706,7 +734,7 @@ def _synced(scan: dict[str, str], devices: dict[str, str], to: str | None, envir
     names = ", ".join(sorted(devices.values()))
     behind: dict[str, str] = {}
     try:
-        syncthing.rest(environ, "/rest/db/scan", post=True, timeout=SCAN_WAIT, **scan)
+        syncthing.rest(environ, "/rest/db/scan", post=True, timeout=syncthing.SCAN_WAIT, **scan)
         deadline = time.monotonic() + SYNC_WAIT
         while True:
             behind = {}

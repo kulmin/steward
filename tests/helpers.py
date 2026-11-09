@@ -226,12 +226,16 @@ class FakeSyncthing:
     shares the folder back as `remote` says (`remoteState`). `completion` is what each look at the completion
     after a scan answers in turn, its percentage and the items left, the last one again. `need` names, by path
     in the folder, what this device has yet to get from its peers, as `/rest/db/need` lists it, by pages.
-    `browsed`, when set, is what each `/rest/db/browse` answers, as it is. A folder POSTed is added to
-    `folders`, and to `posted` with what its `.stignore` held then (None for none)."""
+    `browsed`, when set, is what each `/rest/db/browse` answers, as it is; `unscanned` the same until a scan
+    ends, as a folder resumed answers from the index it kept across the pause. With `scan_fails` a scan
+    answers HTTP 500. A folder POSTed is added to
+    `folders`, and to `posted` with what its `.stignore` held then (None for none). A PATCH sets a folder's
+    fields, by its ID, and adds to `patched` its ID, its `paused` and what the `.stignore` held then."""
 
     def __init__(self, home, folder):
         self.top, self.requests, self.completion, self.files, self.posted = folder, [], [(100.0, 0)], {}, []
-        self.connected, self.remote, self.need, self.browsed = True, "valid", [], None
+        self.connected, self.remote, self.need, self.browsed, self.patched = True, "valid", [], None, []
+        self.unscanned, self.scan_fails = None, False
         self.folders = [
             {
                 "id": "projects",
@@ -254,20 +258,31 @@ class FakeSyncthing:
             def do_POST(self):
                 self.answer()
 
+            def do_PATCH(self):
+                self.answer()
+
             def answer(self):
                 path, _, query = self.path.partition("?")
                 fake.requests.append((self.command, path, dict(urllib.parse.parse_qsl(query))))
                 if self.headers.get("X-API-Key") != KEY:
                     return self.send(403, b"forbidden")
+                if self.command == "PATCH":  # one field of one folder, as Syncthing's `PATCH .../:id` does
+                    id, fields = path.rpartition("/")[2], self.rfile.read(int(self.headers["Content-Length"]))
+                    folder = next(f for f in fake.folders if f["id"] == urllib.parse.unquote(id))
+                    folder.update(json.loads(fields))
+                    ignores = Path(folder["path"]) / ".stignore"
+                    held = ignores.read_text() if ignores.exists() else None
+                    fake.patched.append((folder["id"], folder["paused"], held))
+                    return self.send(200, b"")
                 if path == "/rest/db/browse":
                     asked = dict(urllib.parse.parse_qsl(query))
                     tree = fake.tree(asked.get("prefix", ""), int(asked.get("levels", -1)))
-                    return self.send(200, fake.browsed or json.dumps(tree).encode())
+                    return self.send(200, fake.unscanned or fake.browsed or json.dumps(tree).encode())
                 if path == "/rest/config/folders" and self.command == "POST":  # adds one, as Syncthing does
                     folder = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                     ignores = Path(folder["path"]) / ".stignore"
                     fake.posted.append((folder, ignores.read_bytes() if ignores.exists() else None))
-                    fake.folders.append(folder)
+                    fake.folders.append({"paused": False, **folder})
                     return self.send(200, b"")
                 if path == "/rest/db/need":  # Syncthing's pages: progress, queued, rest, in that order
                     asked = dict(urllib.parse.parse_qsl(query))
@@ -275,6 +290,10 @@ class FakeSyncthing:
                     shown = [{"name": name} for name in fake.need[(page - 1) * per : page * per]]
                     body = {"progress": shown[:1], "queued": shown[1:2], "rest": shown[2:], "page": page}
                     return self.send(200, json.dumps(body | {"perpage": per}).encode())
+                if path == "/rest/db/scan":
+                    if fake.scan_fails:
+                        return self.send(500, b"folder error")
+                    fake.unscanned = None
                 body = {
                     "/rest/system/status": {"myID": ME},
                     "/rest/config/folders": fake.folders,

@@ -26,6 +26,7 @@ from steward import (
     syncthing,
     watch,
 )
+from steward.config import load
 from steward.dispatch import RESTORE
 from steward.project import register, registry_path
 
@@ -71,6 +72,48 @@ def remedy(root):
         f"remove that remote's section from the git config of {root} by hand, after checking that git does "
         "not reach its git directory or config through a link"
     )
+
+
+def moved(project, reachable, **environ):
+    return doctor._moved(load(project), {**os.environ, **environ}, reachable)
+
+
+def test_the_moved_line_says_orca_went_unasked_and_init_too(project, fake_bin, tmp_path):
+    # Orca's CLI is here and does not answer: the old repos may be there still, so it is never OK.
+    old = tmp_path / "gone"
+    (project / "local" / "moved-from").write_text(str(old))
+    assert moved(project, False) == [
+        ("WARN", f"Orca does not answer, so Orca may still have a repo of {old}; run this again once it does")
+    ]
+    done = steward("init", cwd=project)
+    assert (
+        done.returncode == 0
+        and f"todo: Orca was not asked, so it may still have a repo of {old}" in done.stdout
+    )
+    assert moved(project, False, PATH="")[0][0] == "OK"  # with no Orca here, none to ask
+
+
+def test_the_moved_line_names_a_registry_it_cannot_read(project, tmp_path):
+    (project / "local" / "moved-from").write_text(str(tmp_path / "gone"))
+    registry_path(os.environ).write_text("not [ toml")
+    (status, said, *detail) = moved(project, False, PATH="")[0]
+    assert (
+        status == "FAIL"
+        and "cannot tell whether" in said
+        and str(registry_path(os.environ)) in "".join(detail)
+    )
+
+
+def test_the_moved_line_names_syncthing_folders_left_paused_though_the_move_never_came(project):
+    (project / "local" / "moved-from").write_text(str(project))
+    (project / "local" / syncthing.PAUSED).write_text("projects")
+    step = (
+        "do the `mv` first, then run `steward init` at the new path; only to abandon it, "
+        f"run `steward init {init.quoted(project)}`"
+    )
+    assert moved(project, False, PATH="") == [
+        ("FAIL", f"Syncthing folders projects are paused for the move; {step}")
+    ]
 
 
 def test_doctor_passes_on_a_fresh_project_and_reports_the_environment(project, fake_bin):

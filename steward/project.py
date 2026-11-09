@@ -81,17 +81,35 @@ def registered(environ: Mapping[str, str]) -> list[Path]:
 def register(root: Path, environ: Mapping[str, str]) -> bool:
     """Record `root` in the registry; False when it was already recorded, in any name for it (`events.same`),
     as an earlier steward recorded a root in the case it was given."""
-    from steward.events import replace, same  # which imports this module
+    from steward.events import same  # which imports this module
 
     projects = registered(environ)
     if any(same(root, project) for project in projects):
         return False
+    _write(environ, {*projects, root})
+    return True
+
+
+def unregister(root: Path, environ: Mapping[str, str]) -> bool:
+    """Drop `root` from the registry, by its real path's text, as a root that moved away is no longer there to
+    compare by identity; False when it was not recorded."""
+    from steward.events import real  # which imports this module
+
+    projects = registered(environ)
+    if not (gone := {project for project in projects if real(project) == real(root)}):
+        return False
+    _write(environ, set(projects) - gone)
+    return True
+
+
+def _write(environ: Mapping[str, str], roots: set[Path]) -> None:
+    from steward.events import replace  # which imports this module
+
     path = registry_path(environ)
     lines = ["# Machine-local: the project roots `steward init` registered here.\n"]
-    for project_root in sorted({*projects, root}):
+    for project_root in sorted(roots):
         lines.append(f"\n[[projects]]\nroot = {_string(str(project_root))}\n")
     replace(path, "".join(lines), top=path.parent)  # steward's config directory, which it makes
-    return True
 
 
 def _string(text: str) -> str:

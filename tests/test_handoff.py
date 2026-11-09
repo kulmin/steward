@@ -36,7 +36,8 @@ from steward import (
     secret,
     watch,
 )
-from steward.syncthing import Unreachable, excluded, rest, synced
+from steward.project import register
+from steward.syncthing import PAUSED, Unreachable, _paused, excluded, paused, rest, synced, unpause
 
 
 @pytest.fixture
@@ -545,6 +546,75 @@ def test_a_handoff_refuses_before_any_change_when_syncthing_cannot_be_asked(
     assert unchanged(lab)
 
 
+def test_a_handoff_here_pauses_each_running_folder_and_init_resumes_only_those(lab, syncthing):
+    # The new path may be in any folder, so each that runs is paused; one the owner paused is theirs.
+    theirs = {"id": "theirs", "path": str(lab.tmp / "theirs"), "type": "sendreceive", "paused": True}
+    (lab.tmp / "theirs").mkdir()
+    syncthing.folders.append(theirs)
+    for _ in range(2):  # a run again keeps what the first paused
+        assert cli.main(["handoff", "--here"]) == 0
+        assert paused(lab.root) == ["projects"]
+    assert syncthing.folders[0]["paused"] is True
+    syncthing.folders[0]["path"] = str(lab.tmp / "theirs")  # one that holds not the root: nothing to guard
+    assert unpause(lab.root, os.environ) == (["projects"], [])
+    assert syncthing.folders[0]["paused"] is False and theirs["paused"] is True
+    assert paused(lab.root) == []
+
+
+def test_a_handoff_here_refuses_before_any_change_when_it_cannot_pause_syncthing(
+    lab, syncthing, isolated_env, capsys
+):
+    syncthing.configure(isolated_env, "127.0.0.1:1")  # no Syncthing answers there
+    said = refused(capsys, "--here")
+    assert "steward cannot pause Syncthing" in said and "start Syncthing, then hand off" in said
+    assert unchanged(lab) and not (lab.root / "local" / "moved-from").exists()
+
+
+def test_a_handoff_here_records_each_folder_before_it_pauses_any(lab, syncthing, monkeypatch, capsys):
+    # Syncthing fails part way: what it did pause is on record, so init resumes it.
+    (lab.tmp / "theirs").mkdir()
+    syncthing.folders.append({"id": "theirs", "path": str(lab.tmp / "theirs"), "paused": False})
+
+    def fails_on_the_second(environ, folder, on):
+        if folder == "theirs":
+            raise Unreachable("Syncthing stopped")
+        _paused(environ, folder, on)
+
+    monkeypatch.setattr("steward.syncthing._paused", fails_on_the_second)
+    assert "steward cannot pause Syncthing" in refused(capsys, "--here")
+    assert syncthing.folders[0]["paused"] is True and paused(lab.root) == ["projects", "theirs"]
+
+
+def test_a_handoff_here_with_no_running_folder_records_none(lab, syncthing):
+    # The owner's state, `~/Projects` not shared yet: an empty record is no folder named empty.
+    syncthing.folders.clear()
+    assert cli.main(["handoff", "--here"]) == 0
+    assert paused(lab.root) == []
+
+
+def test_a_handoff_here_pauses_nothing_when_a_later_step_refuses(lab, syncthing, monkeypatch, capsys):
+    def unlocked(*args):
+        raise dispatch.Refused("the vault's agent stays unlocked")
+
+    monkeypatch.setattr(handoff.secret, "_lock", unlocked)
+    assert "the vault's agent stays unlocked" in refused(capsys, "--here")
+    assert not syncthing.patched and paused(lab.root) == []
+
+
+@pytest.mark.parametrize("in_a_folder", [False, True])
+def test_a_handoff_here_with_no_syncthing_config_passes_only_outside_every_folder(
+    lab, syncthing, isolated_env, capsys, in_a_folder
+):
+    shutil.rmtree(isolated_env / ".config" / "syncthing")
+    if in_a_folder:
+        (lab.tmp / ".stfolder").mkdir()
+        assert "Syncthing's config.xml is not found" in refused(capsys, "--here")
+        assert unchanged(lab)
+    else:
+        assert cli.main(["handoff", "--here"]) == 0
+        assert paused(lab.root) == []
+
+
 def test_a_handoff_refuses_before_any_change_on_a_linked_local_which_the_stignore_excludes_by_its_path(
     lab, syncthing, capsys
 ):
@@ -817,6 +887,9 @@ def test_a_handoff_whose_release_fails_runs_again_writing_each_event_once(lab, s
     hook.unlink()
     assert cli.main(["handoff"]) == 0
     assert [len(logged(lab, kind)) for kind in ("handoff", "run.ended", "lease.released")] == [1, 1, 1]
+    # No root moves on this machine after that release: `--here` stays only with a lease held here
+    assert "LEASE: released by" in refused(capsys, "--here")
+    assert not (lab.root / "local" / "moved-from").exists()
 
 
 def test_a_handoff_whose_release_failed_refuses_after_new_work_and_a_release_by_hand(lab, syncthing, capsys):
@@ -930,6 +1003,9 @@ BEFORE = {
     "code": "has changes git has not committed",
     "vault": "a Syncthing conflict copy of the vault is there",
     "device": "no device of that name or ID shares the Syncthing folder that holds",
+    "unpausable": "steward cannot pause Syncthing",
+    "moving": " holds Syncthing paused for its own move",  # another root, at the path it is registered at
+    "moved": " holds Syncthing paused for its own move",  # and one moved, registered at its old path alone
     "unbriefed": "'s brief cannot be read here: no blob ",
     "unrecorded": "'s brief cannot be read here: no `lane.started` in the log here is the start steward "
     "recorded of it",
@@ -943,11 +1019,12 @@ BEFORE = {
 UNTOLD = "; retire it with `steward lane retire {lane}` instead, then hand off"
 UNPARKED = "; no redispatch could start it again, so let it finish and retire it, then hand off"
 SECOND = ("unbriefed", "unrecorded", "exited", "unresolved", "undispatched")  # a second live lane's cases
+HERE = ("unpausable", "moving", "moved")  # what only `--here` asks: whether Syncthing can be paused for it
 
 
 @pytest.mark.parametrize("state", BEFORE)
 def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
-    lab, syncthing, monkeypatch, capsys, state
+    lab, syncthing, monkeypatch, capsys, isolated_env, state
 ):
     lab.set_behaviour("until steward lane check | grep -q 'parks this lane'; do sleep 0.05; done\n")
     told = [lab.started("--kind", "author")]
@@ -998,7 +1075,17 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
             record = {"backend": "plain", "retired": True, "parking": True, "parked": "ab" * 20}
             lanes.write_record(lab.root, "lane_2", {**record, "worktree": str(tree)})
             lanes.append(lab.root, "lane_2", "lane.parked", {"head": "ab" * 20}, environ, by="root")
-        said = refused(capsys, "--park", *(["--to", "no-such-device"] if state == "device" else []))
+        elif state == "unpausable":
+            syncthing.configure(isolated_env, "127.0.0.1:1")  # no Syncthing answers there
+        elif state in ("moving", "moved"):
+            other = lab.tmp / "other" if state == "moving" else isolated_env / "Projects" / "Other"
+            (other / "local").mkdir(parents=True)
+            (other / "project.toml").touch()
+            (other / "local" / PAUSED).write_text("projects")
+            if state == "moving":
+                register(other, os.environ)
+        here = ["--here"] if state in HERE else []
+        said = refused(capsys, "--park", *here, *(["--to", "no-such-device"] if state == "device" else []))
         if len(told) == 2:  # named, with its remedy
             assert said.startswith(f"steward handoff: lane {told[1]}{BEFORE[state].format(lane=told[1])}")
             remedy = UNPARKED if state in ("unbriefed", "unrecorded") else UNTOLD.format(lane=told[1])
@@ -1007,7 +1094,7 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
             assert BEFORE[state] in said
             status = {"settled": "done", "unretired": "not retired on this host"}.get(state)
             assert status is None or said.endswith(f". The lanes: lane_2 ({status})\n")
-        assert unchanged(lab)
+        assert unchanged(lab) and not syncthing.patched
         for lane in told:  # each still live, untold, unstopped, its tree there
             assert "lane.message" not in lab.kinds(lane) and not lanes.record(lab.root, lane).get("parking")
             assert not {"lane.stopped", "lane.retired"} & set(lab.kinds(lane))

@@ -466,26 +466,33 @@ def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(s
 
 
 @pytest.mark.parametrize(
-    ("under", "refusal"),
+    ("under", "refusal", "held"),
     [
-        ("clients/src/acme", "steward's scan of {projects} does not reach {root}"),
-        ("acme/sub", "steward's scan of {projects} does not reach {root}"),
-        ("", "{root} is the Syncthing folder that holds every project, so it is none itself"),
-        ("claims", "{projects}/acme/src is a link"),
+        ("clients/src/acme", "steward's scan of {projects} does not reach {root}", ""),
+        ("acme/sub", "steward's scan of {projects} does not reach {root}", ""),
+        ("", "{root} is the Syncthing folder that holds every project, so it is none itself", ""),
+        ("claims", "{projects}/acme/src is a link", ""),
+        ("clients", "{root} holds the project {root}/acme", "acme/project.toml"),
+        ("clients", "{root} holds the git checkout {root}/deep/app", "deep/app/.git/HEAD"),
     ],
 )
 def test_init_new_writes_nothing_in_the_synced_folder_for_a_root_its_sync_refuses(
-    shared, isolated_env, tmp_path, under, refusal
+    shared, isolated_env, tmp_path, under, refusal, held
 ):
     # The head wrote the skeleton, the layout and drop/ there first, which synced to every peer, and only
     # then did the sync refuse: a root under src/ or inside another project, where the scan of ~/Projects
     # never looks, and any root while another project there has a link the sync refuses. ~/Projects itself
-    # it made a project, inside whose working tree no other project could init (#465).
+    # it made a project, inside whose working tree no other project could init. A root around a project or
+    # a checkout (`held`) it made too, and the scan, which stops at a root, dropped their lines (#465).
     projects = isolated_env / "Projects"
     (projects / ".stfolder").mkdir()
     (projects / "acme").mkdir()
     (projects / "acme" / "project.toml").write_text(config.skeleton())
-    (projects / "acme" / "src").symlink_to(tmp_path / "acme-src")
+    if held:  # with no link the sync refuses, so the head made the root and exited 0
+        (projects / under / held).parent.mkdir(parents=True)
+        (projects / under / held).write_text(config.skeleton())
+    else:
+        (projects / "acme" / "src").symlink_to(tmp_path / "acme-src")
     root = projects / under if under else projects
     before = sorted(projects.rglob("*"))
     result = steward("init", "--new", str(root))

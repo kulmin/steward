@@ -155,20 +155,29 @@ def scan(projects: Path, new: Path | None = None) -> tuple[list[Path], list[Path
     a project or a checkout with a line break in a name of its path under `projects`, an ancestor's too, as
     no `.stignore` line can hold one. `new`, a path under `projects` init is about to make a root, is one
     where the walk reaches it: there already, or, below the deepest directory on its way the walk enters, not
-    there yet, with no name the walk would not enter."""
+    there yet, with no name the walk would not enter. The walk enters `new`, and a project or a checkout
+    below it refuses, naming it, as each later walk stops at the new root, so `.stignore` would lose its
+    lines and what they exclude would sync."""
     roots, others, deepest = [], [], projects
     for top, directories, files in dispatch.walk(projects, onerror=dispatch.unlooked):
         at = Path(top)
-        if at == new or ("project.toml" in files and dispatch.probe(stat.S_ISREG, at / "project.toml")):
-            roots.append(at)
-        elif ".git" in (*directories, *files) and at != projects:
-            others.append(at)
-        else:
-            directories[:] = sorted(n for n in directories if n not in STOPS and not own(n))
-            if new is not None and new.is_relative_to(at):
-                deepest = at
+        root = "project.toml" in files and dispatch.probe(stat.S_ISREG, at / "project.toml")
+        if at != new and (root or (".git" in (*directories, *files) and at != projects)):
+            what = "project" if root else "git checkout"
+            if new is not None and at.is_relative_to(new):
+                raise Refused(
+                    f"{new} holds the {what} {at}, and steward's scan of {projects} stops at a project, so "
+                    "with one around it .stignore would lose its lines and what they exclude would sync; "
+                    "make the new project elsewhere"
+                )
+            (roots if root else others).append(at)
+            directories[:] = []
             continue
-        directories[:] = []
+        if at == new:
+            roots.append(at)
+        directories[:] = sorted(n for n in directories if n not in STOPS and not own(n))
+        if new is not None and new.is_relative_to(at):
+            deepest = at
     if new is not None and new not in roots:
         rest = new.relative_to(deepest).parts
         if not os.path.lexists(deepest / rest[0]) and not any(n in STOPS or own(n) for n in rest):

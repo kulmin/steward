@@ -445,7 +445,10 @@ def test_init_on_a_second_machine_writes_the_stignore_block_before_the_share_the
     # project.toml of its own, which would compete with the one the share brings (#471)
     projects = isolated_env / "Projects"
     root = projects / "steward"
-    for checkout in (root / "src" / "steward", projects / "FreightCheck"):
+    (projects / "reference" / "src" / "legacy" / ".git").mkdir(parents=True)  # a registered project's own
+    (projects / "reference" / "project.toml").write_text(config.skeleton())
+    held = (root / "src" / "steward", projects / "FreightCheck", projects / "TheBannonReport" / "src" / "app")
+    for checkout in held:
         (checkout / ".git").mkdir(parents=True)
     result = steward("init", str(root))
     assert result.returncode == 1
@@ -455,7 +458,9 @@ def test_init_on_a_second_machine_writes_the_stignore_block_before_the_share_the
         f"project on no other machine yet, run `steward init --new {root}`" in result.stderr
     )
     lines = (projects / ".stignore").read_text().splitlines()
-    assert {"/steward/src/steward", "/steward/local", "/FreightCheck"} <= set(lines)
+    assert {"/steward/local", "/FreightCheck", "/TheBannonReport/src/app"} <= set(lines)
+    assert lines.count("/steward/src/steward") == 1  # the root's line alone
+    assert "/reference/src/legacy" not in lines  # reference code, which syncs without its .git (DESIGN §6.3)
     assert sorted(path.name for path in root.iterdir()) == ["src"] and registered(os.environ) == []
 
 
@@ -475,6 +480,9 @@ def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(s
     assert registered(os.environ) == [root]
     assert b"\n/clients/claims/local\n" in (projects / ".stignore").read_bytes()
     assert f"ok: {projects} is Syncthing folder projects" in made.stdout.splitlines()
+    nested = projects / "clients" / "src" / "acme"  # the scan finds a root under a src/ of no project
+    assert steward("init", "--new", str(nested)).returncode == 0
+    assert b"\n/clients/src/acme/local\n" in (projects / ".stignore").read_bytes()
     # Once it has a project.toml, it is no new project: `--new` refuses, naming plain init, which finishes it
     again = steward("init", "--new", str(root))
     assert again.returncode == 1
@@ -488,19 +496,20 @@ def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(s
 @pytest.mark.parametrize(
     ("under", "refusal", "held"),
     [
-        ("clients/src/acme", "steward's scan of {projects} does not reach {root}", ""),
+        ("clients/node_modules/acme", "steward's scan of {projects} does not reach {root}", ""),
         ("acme/sub", "steward's scan of {projects} does not reach {root}", ""),
         ("", "{root} is the Syncthing folder that holds every project, so it is none itself", ""),
         ("claims", "{projects}/acme/src is a link", ""),
         ("clients", "{root} holds the project {root}/acme", "acme/project.toml"),
         ("clients", "{root} holds the git checkout {root}/deep/app", "deep/app/.git/HEAD"),
+        ("clients", "{root} holds the git checkout {root}/src/app", "src/app/.git/HEAD"),
     ],
 )
 def test_init_new_writes_nothing_in_the_synced_folder_for_a_root_its_sync_refuses(
     shared, isolated_env, tmp_path, under, refusal, held
 ):
     # The head wrote the skeleton, the layout and drop/ there first, which synced to every peer, and only
-    # then did the sync refuse: a root under src/ or inside another project, where the scan of ~/Projects
+    # then did the sync refuse: a root under node_modules/ or inside another project, where the scan
     # never looks, and any root while another project there has a link the sync refuses. ~/Projects itself
     # it made a project, inside whose working tree no other project could init. A root around a project or
     # a checkout (`held`) it made too, and the scan, which stops at a root, dropped their lines (#465).

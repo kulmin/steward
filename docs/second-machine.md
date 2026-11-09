@@ -95,17 +95,19 @@ of the prefix. It refuses where a vault or a key file is already there, and repl
 Syncthing never syncs `.stignore`: each machine has its own. Until steward has written the Mac's block, the
 Mac's `~/Projects` ignores nothing, and would send each checkout of its own whole, `.git` and all, and keep
 nothing out of the roots it receives. So the Mac gets steward, and its block, before it accepts the share.
-The block names each checkout where it stands when init runs, so `~/Projects` is settled first.
+The block names each checkout outside a project root, at any depth (`TheBannonReport/src/app` too), where it
+stands when init runs, so `~/Projects` is settled first.
 
 1. On the Linux host, list the project roots:
 
    ```sh
-   ls -d ~/Projects/*/project.toml
+   sed -n '/^\/\/ 2\. /,/^\/\/ 3\. /s,/local$,,p' ~/Projects/.stignore
    ```
 
-   Each directory there is a root. Count too the name a root is about to take.
-2. On the Mac, move out of `~/Projects` every entry whose name equals one of those roots, exactly or by case
-   only, whatever it is, a `steward` from before this runbook too:
+   This reads steward's block, which names every root steward found, at any depth, each by its path under
+   `~/Projects`, such as `/steward` and `/clients/acme`. Count too the path a root is about to take.
+2. On the Mac, move out of `~/Projects` every entry at one of those paths, exactly or by case only, whatever
+   it is, a `steward` from before this runbook too:
    - A git checkout of that name is excluded by the Mac's block, whole, so the root never arrives.
    - A plain folder of that name merges into the root, and its files sync to the Linux host.
    - By case only, the Mac's disk holds the two as one entry, where Syncthing brings neither beside the
@@ -121,7 +123,8 @@ The block names each checkout where it stands when init runs, so `~/Projects` is
    syncs to the Linux host with the rest of the root, so a `.mcp.json` holding a key for this Mac alone stays
    where it is.
 3. Check what else the Mac will send: what is in `~/Projects` and no git checkout, such as a folder of notes,
-   syncs to the Linux host. Move what must not leave the Mac out of `~/Projects`.
+   syncs to the Linux host. A git checkout at any depth, under a `src/` too, is excluded whole. Move what must
+   not leave the Mac out of `~/Projects`.
 4. The tool's checkout (`steward/src/steward`) never syncs, so the Mac clones it:
 
    ```sh
@@ -131,8 +134,8 @@ The block names each checkout where it stands when init runs, so `~/Projects` is
 
    `install` links `steward` and the skills, then runs `steward init ~/Projects/steward`. The root has no
    `project.toml` yet, so init writes steward's block of `~/Projects/.stignore` (`written: steward's block of
-   …`), which excludes the tool's clone, the root's `local/` and `.git`, and every git checkout now in the
-   Mac's `~/Projects`, whole. Then it refuses, saying to wait for the first sync: never run `steward init
+   …`), which excludes the tool's clone, the root's `local/` and `.git`, and every other git checkout now in the
+   Mac's `~/Projects`, at any depth, whole. Then it refuses, saying to wait for the first sync: never run `steward init
    --new` here. The doctor run that ends `install` FAILs, as the project has not arrived. These are a report:
    `install` exits 0 once its links are made.
 
@@ -140,8 +143,9 @@ The block names each checkout where it stands when init runs, so `~/Projects` is
 
 1. On the Linux host, check what the share will send: everything under `~/Projects` that steward's block
    does not exclude. That is every directory that is neither a git checkout nor an excluded part of a
-   project, such as a migration folder or scratch data, and it syncs whole. Move what must not leave this
-   machine out of `~/Projects`, or exclude it with lines of your own below steward's block in
+   project, such as a migration folder or scratch data, and it syncs whole. Inside a registered project, a
+   checkout its `project.toml` does not list is reference code, and syncs without its `.git`. Move what must
+   not leave this machine out of `~/Projects`, or exclude it with lines of your own below steward's block in
    `~/Projects/.stignore`.
 2. In the Mac's GUI: Actions, Show ID. Copy the device ID.
 3. In the Linux host's GUI: Add Remote Device, paste the Mac's ID and name it (`mac` below). On its Sharing

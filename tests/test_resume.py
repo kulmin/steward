@@ -1120,8 +1120,8 @@ def test_a_resume_registers_each_project_under_projects_by_a_bounded_scan_and_wr
     made(projects / "keep" / "repo" / ".git")  # a checkout that is no project: excluded whole, never entered
     made(projects / "keep" / "repo" / "inner", "")
     made(projects / "odd[1]" / ".git")
-    for unscanned in ("group/node_modules/x", "group/src/y"):
-        made(projects / unscanned, "")
+    made(projects / "group" / "node_modules" / "x", "")
+    made(projects / "group" / "src" / "y", "")  # a root under a src/ of no project is found
     made(projects / ".stversions" / "project", "[[repos]\n")  # Syncthing's old copy of a project.toml
     # A link to a directory outside, a project's: never entered, as nothing outside ~/Projects syncs there
     outside = made(lab.tmp / "outside", '[[repos]]\nname = "out"\nslug = "kulmin/out"\n')
@@ -1138,6 +1138,9 @@ def test_a_resume_registers_each_project_under_projects_by_a_bounded_scan_and_wr
         "/group/nested/src/web",
         "/group/nested/src/.web.clone",
         "/group/nested/local",
+        "/group/src/y/.git",
+        "/group/src/y/.git.partial",
+        "/group/src/y/local",
         "/project/.git",
         "/project/.git.partial",
         "/project/src/app",
@@ -1151,7 +1154,7 @@ def test_a_resume_registers_each_project_under_projects_by_a_bounded_scan_and_wr
         "/keep/repo",
         "/odd\\[1\\]",
     ]
-    found = {projects / name for name in ("group/nested", "project", "steward")}
+    found = {projects / name for name in ("group/nested", "group/src/y", "project", "steward")}
     assert set(project.registered(os.environ)) == {lab.root, *found}
 
 
@@ -1529,14 +1532,14 @@ def test_a_projects_block_at_the_top_of_projects_is_anchored_there():
 
 
 def test_a_resume_refuses_a_root_its_scan_of_projects_does_not_reach(lab, taker, capsys, monkeypatch):
-    # Under a `src/`, which the bounded scan never enters: no block would exclude what resume makes there
-    hidden = lab.projects / "src" / "project"
+    # Under a `node_modules/`, which the bounded scan never enters: no block would exclude what resume makes
+    hidden = lab.projects / "node_modules" / "project"
     shutil.copytree(taker, hidden, symlinks=True)
     monkeypatch.chdir(hidden)
     said = resume(capsys, code=1).err
     assert said == (
         f"steward resume: steward's scan of {lab.projects} does not reach {hidden}, as it enters no project, "
-        "checkout, .git, node_modules or src/ on its way, so no block of .stignore would exclude what "
+        "checkout, .git or node_modules on its way, so no block of .stignore would exclude what "
         f"steward makes there; move the project where the scan reaches it{AGAIN}\n"
     )
     assert not (lab.projects / ".stignore").exists() and not (hidden / "local" / "installed").exists()

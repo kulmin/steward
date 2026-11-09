@@ -2380,7 +2380,7 @@ include, so **every whole-tree exclusion comes first and the nested `!` includes
 /CargoClaimSolutions/freightclaims/src/.github
 /CargoClaimSolutions/freightclaims/src/ops
 /CargoClaimSolutions/freightclaims/local
-// every other git checkout under ~/Projects that is no project, whole
+// every git checkout under ~/Projects outside a project, at any depth, whole
 /<other checkout>
 // steward: its block ends; every line outside the block is the owner's, kept as it is
 // 2. nested includes LAST: the owner's own lines, if any
@@ -2406,10 +2406,10 @@ drop the `src` folders inside the synced reference code. The file is never synce
 machine-local, so `init` (which `install` runs) and `resume` register every `project.toml` found under
 `~/Projects` and regenerate the blocks before anything is cloned (`syncthing.planned`, the one generation both
 write and doctor checks); steward's own block is always written, even before its project exists. The scan that finds them
-is one walk of `~/Projects` per run, bounded: it enters no project's root and no checkout, nor a `.git`, a
-`node_modules` or a `src/` anywhere, nor Syncthing's own (`.stfolder`, `.stversions`, a conflict copy, a
+is one walk of `~/Projects` per run, bounded: it enters no project's root and no checkout, nor a `.git` or a
+`node_modules` anywhere, but it does enter a `src/` outside a project, nor Syncthing's own (`.stfolder`, `.stversions`, a conflict copy, a
 `.syncthing.*.tmp`: `syncthing.own`, the one definition the needed set reads too), so a `project.toml` inside a
-project, a checkout or a `src/` is not another project, nor is the old copy Syncthing's versioning keeps of one
+project or a checkout is not another project, nor is the old copy Syncthing's versioning keeps of one
 under `.stversions/`, and a directory it cannot list refuses, never read as empty. Each `project.toml` it
 finds is read by `config.load`, so each of its values is checked for its type and form as that project's own
 commands check it, and one that fails refuses, naming its file and key. A project or a checkout with a
@@ -2417,8 +2417,8 @@ line break in any name of its path under `~/Projects`, an ancestor's too, refuse
 hold it. A second machine clones the tool and runs `install` before it accepts the share, so its block,
 which excludes that clone and each of its own checkouts, is there first (`docs/second-machine.md`, step 2,
 #471). A git checkout under `~/Projects` that is not a registered project (another repo the owner
-keeps there) gets its own exclusion too: the generator excludes every directory, at any depth, that holds a
-`.git` and no `project.toml`. Inside a registered project, whose block excludes only its root `.git` and the `.git.partial` that `init`
+keeps there) gets its own exclusion too: the generator excludes every directory outside a registered project, at any depth and under a
+`src/` too, that holds a `.git` and no `project.toml`. Inside a registered project, whose block excludes only its root `.git` and the `.git.partial` that `init`
 makes it in, its listed `src/<repo>` clones, each with the dot-name `src/.<repo>.clone` it is cloned in, and `local`, the whole-tree `**/.git` excludes the `.git` of each other nested
 checkout at any depth (`src/legacy/*/.git`, `src/knowledgebase/.git`), with no walk of the reference code,
 so it still syncs without its `.git`, as `syncthing.excluded` has it. Each line excludes a path by its name
@@ -3196,7 +3196,7 @@ Nothing resume makes sits in the synced folder before its exclusion is in effect
 `.stignore` block come first, before step 1, which writes `local/`, and the arbiter's clone in step 2. Before
 anything is written, resume refuses unless the root syncs correctly through `~/Projects` (§6.1, §6.3's
 predicate, `syncthing.unsynced`), as no other folder reads that `.stignore`; it refuses where the folder
-that holds it (handoff's lookup) is paused or sends nothing, refuses a root its bounded scan does not reach (one under a `src/`, say), which no block would exclude, and reads the whole `.stignore` it is
+that holds it (handoff's lookup) is paused or sends nothing, refuses a root its bounded scan does not reach (one inside another project, say), which no block would exclude, and reads the whole `.stignore` it is
 about to write as Syncthing's first matching line reads it, against one probe of each exclusion §6.3
 requires: each whole-tree name wherever it is, each suffix's class of names (`*.db-wal`), which only a
 line that excludes every name of it proves, never one that names one of them, each project's block and each

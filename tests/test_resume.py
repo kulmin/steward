@@ -400,6 +400,7 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
         assert cli.main(["handoff", "--here", "--park"]) == 0
         out = capsys.readouterr().out
         assert "lease: kept by this host, as the project stays on this machine\n" in out
+        assert [row[:2] for row in syncthing.patched] == [("projects", True)]  # before the `mv`
         head = git("rev-parse", branch, cwd=lab.origin)
         os.rename(old, new)
         lab.root, lab.source = new, new / "src" / "app"
@@ -423,6 +424,7 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
         assert moved() == [
             ("FAIL", detail)
             for detail in [
+                f"Syncthing folders projects are paused for the move; {step}",
                 f"{old} is still registered; {step}",
                 *(
                     f"Claude's project directory {at} is still keyed by {old}; {step}, which moves it to {to}"
@@ -442,6 +444,10 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
             *(f"todo: {detail}" for detail in in_orca),
         ]:
             assert f"{line}\n" in out
+        # Resumed only once the block names the new path, so no scan ever reads the moved root's own files
+        folder, resumed, ignores = syncthing.patched[-1]
+        assert (folder, resumed) == ("projects", False) and len(syncthing.patched) == 2
+        assert "/FreightClaims/local\n" in ignores and "/freightclaims/" not in ignores
         syncthing.connected = True
         resume(capsys)
         assert moved() == [("FAIL", detail) for detail in in_orca]

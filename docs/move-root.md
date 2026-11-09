@@ -8,8 +8,9 @@ the steps of a move to another machine (`second-machine.md`), with `steward hand
 handoff to another device.
 
 The example renames `~/Projects/freightclaims` to `~/Projects/FreightClaims`. A case-only rename is a move on
-Linux, whose filesystems tell the two names apart. `tests/test_skills.py` parses every `steward` command line
-in this file against the CLI, and `tests/test_resume.py` runs these steps on a temporary root.
+Linux and macOS alike: init knows it by the same directory answering to both names where the filesystem folds
+case. `tests/test_skills.py` parses every `steward` command line in this file against the CLI, and
+`tests/test_resume.py` runs these steps on a temporary root.
 
 ## 1. Hand off to stay on this machine
 
@@ -29,9 +30,17 @@ delivery), and then runs again safely. Unlike a handoff to another machine, it n
 waits for none, and this machine keeps the lease. It stops the watchers, locks the vault's agent, and records
 the root's path in `local/moved-from`, so that init at the new path finds what still leads to the old one.
 
+It also pauses every Syncthing folder on this machine and notes which, so that `steward init` resumes those
+alone; one you paused stays paused. Steward's block of `.stignore` names the old path, so while a folder runs,
+a scan after the move would send `local/` and the clones' working trees to every peer, and a later exclusion
+does not recall them; the new path may be in any folder. If Syncthing is configured here but cannot be asked,
+the handoff refuses: start Syncthing and run it again. Until init, `steward doctor`'s `moved` line names the
+paused folders, a move you abandon too: run `steward init` at the root to resume them.
+
 Then end the coordinator's Claude Code session, and close every terminal whose directory is in the root,
 Orca's too. A Claude session started at the old path keeps writing to the old path's project directory, so
-init refuses to move that directory while any process still works in the root.
+init refuses to move that directory while any process still works in the root, a Claude session running init
+itself included. Only the shell that runs init is exempt, so run it from a plain terminal.
 
 ## 2. Move the root
 
@@ -54,15 +63,18 @@ steward resume
 Init finds the old path in `local/moved-from` and, before anything else:
 
 - renames Claude's project directory of the old path to the new path's, for the root and for each clone, with
-  its sessions and memory, and links the root's memory again. It refuses when a directory is at the new
-  path's name already (merge what you need of it by hand and delete it first), and while another process works
-  in the root;
+  its sessions and memory, and links the root's memory again. Where the two paths share a key (`my_project` and
+  `my-project`) or a filesystem that folds case opens one directory by both names, there is nothing to rename.
+  It refuses when another directory is at the new path's name already (merge what you need of it by hand and
+  delete it first), while another process works in the root, and when it cannot tell (on macOS it needs `lsof`
+  on the PATH);
 - removes the old path from steward's registry, and registers the new one;
 - removes steward's own git directories of the clones (`local/git/`), whose links lead into the old path;
   steward makes them again the next time it uses them;
-- writes steward's block of `~/Projects/.stignore` from the roots on disk, which names the new path only;
+- writes steward's block of `~/Projects/.stignore` from the roots on disk, which names the new path only, and
+  only then resumes the Syncthing folders the handoff paused;
 - registers the new root and its clones in Orca, and prints a `todo:` line for each Orca repo still at the old
-  path.
+  path, or one saying Orca was not asked.
 
 Orca's CLI cannot remove a repo, so remove each one the `todo:` lines name in Orca's window (Remove Project).
 Resume then keeps the lease, fetches every repo, rebuilds the cache, starts a coordinator run and prints
@@ -76,7 +88,8 @@ steward doctor
 
 Its `moved` line names anything that still leads to the old path, with the step that clears it: the old
 registration, a Claude project directory or a `local/git` directory (run `steward init` again), or an Orca repo
-(remove it in Orca's window). Once nothing is left, it says OK.
+(remove it in Orca's window). It warns when Orca does not answer, as the old repos may still be there. Once
+nothing is left, it says OK.
 
 `steward now` lists each parked lane under `Parked, to re-dispatch`. Start each one again:
 

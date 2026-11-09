@@ -112,6 +112,7 @@ def _init(root: Path, environ: dict[str, str], new: bool) -> int:
     if old := moved_from(root):  # before the registration and the memory link, made at the root's path
         _move(root, old, project, environ)
     _synced(root, environ)  # before `_repository`, whose `.git.partial` the block excludes
+    _resume_sync(root, environ)  # only now, as the block names the root's new path
     _repository(root)
     if register(root, environ):
         print(log.inert(f"registered: {root}"))
@@ -142,6 +143,10 @@ def _init(root: Path, environ: dict[str, str], new: bool) -> int:
             print(log.inert(said))
         for path in orca.repos_under(environ, old) if old else []:
             print(log.inert(f"todo: Orca still has {path}, of {old}, where the root was; {ORCA_REMOVE}"))
+        return 0
+    if old and orca.cli(environ):
+        unasked = f"todo: Orca was not asked, so it may still have a repo of {old}"
+        print(log.inert(f"{unasked}; run `steward init` in an Orca terminal at {root}, which names each"))
     return 0
 
 
@@ -153,25 +158,30 @@ def moving(root: Path) -> None:
 
 
 def moved_from(root: Path) -> Path | None:
-    """The path the root moved from (`moving`), while nothing is there: None where it never moved, or where
-    something is at that path again, as then what leads there is no longer the root's."""
+    """The path the root moved from (`moving`), while nothing is there but the root itself under another
+    name, as after a case-only rename where the filesystem folds case: None where it never moved, where the
+    move never came (that path is the root's still), or where something else is at that path again, as then
+    what leads there is no longer the root's."""
     local = events.local_dir(root)
     try:
         old = Path(events.contents(local / MOVED, whose="steward", top=local).decode())
     except FileNotFoundError:
         return None
-    return None if os.path.lexists(old) else old
+    return old if not os.path.lexists(old) or (old != root and events.same(old, root)) else None
 
 
 def claude_dirs(
     old: Path, root: Path, project: config.Config, environ: Mapping[str, str]
 ) -> list[tuple[Path, Path]]:
     """Claude Code's project directory, the sessions and memory it keys by a path (`claude_memory`), of the
-    root and of each clone, at the path the root moved from and at the root's, by pairs."""
+    root and of each clone, at the path the root moved from and at the root's, by pairs: each still to move,
+    so never one the new path reaches already, as both paths may share a key (`my_project` and `my-project`)
+    or a filesystem that folds case open one directory by both."""
     paths = [Path(), *(Path("src", repo.name) for repo in project.repos)]
-    return [
+    pairs = (
         (claude_memory(old / at, environ).parent, claude_memory(root / at, environ).parent) for at in paths
-    ]
+    )
+    return [(gone, new) for gone, new in pairs if os.path.lexists(gone) and not events.same(gone, new)]
 
 
 def own_gits(root: Path, old: Path) -> list[Path]:
@@ -192,7 +202,7 @@ def _move(root: Path, old: Path, project: config.Config, environ: Mapping[str, s
     path's registration; and steward's own git directories that lead into it (`own_gits`), which steward
     makes again at their first use. Orca's repos at the old path, which Orca's CLI cannot remove, are named
     once the root's are registered."""
-    pairs = [(gone, new) for gone, new in claude_dirs(old, root, project, environ) if os.path.lexists(gone)]
+    pairs = claude_dirs(old, root, project, environ)
     for gone, new in pairs:
         if os.path.lexists(new):
             raise ProjectError(
@@ -200,7 +210,15 @@ def _move(root: Path, old: Path, project: config.Config, environ: Mapping[str, s
                 f" moves {gone} not into it: merge what you need of it there by hand and delete it, then init"
                 " again"
             )
-    if pairs and (running := process.inside(events.real(root))):
+    try:
+        running = process.inside(events.real(root)) if pairs else []
+    except OSError as error:
+        raise ProjectError(
+            f"steward cannot tell whether a process works in {root}, as {error}, and a Claude session started"
+            f" at {old} keeps writing to {pairs[0][0]}, which init moves: end each process there, make that"
+            " list work (macOS needs lsof on the PATH), then init again"
+        ) from None
+    if running:
         pid, command = running[0]
         raise ProjectError(
             f"process {pid} ({command}) works in {root}, and a Claude session started at {old} keeps writing"
@@ -208,10 +226,10 @@ def _move(root: Path, old: Path, project: config.Config, environ: Mapping[str, s
         )
     for gone, new in pairs:
         os.rename(gone, new)
-        link = new / "memory"
-        if link.is_symlink() and not link.exists():  # init's link to the old path's memory/, relinked below
-            link.unlink()
         print(log.inert(f"moved: {gone} to {new}"))
+    link = claude_memory(root, environ)
+    if link.is_symlink() and not link.exists():  # init's link to the old path's memory/, relinked below
+        link.unlink()
     if unregister(old, environ):
         print(log.inert(f"unregistered: {old}"))
     for own in own_gits(root, old):
@@ -240,6 +258,20 @@ def _synced(root: Path, environ: Mapping[str, str]) -> None:
         events.replace(path, text, top=projects)
         print(log.inert(f"written: steward's block of {path}"))
     print(log.inert(log.recordable(*syncthing.share(projects, root, (roots, text, text), environ))))
+
+
+def _resume_sync(root: Path, environ: Mapping[str, str]) -> None:
+    """Resume the Syncthing folders `handoff --here` paused for the move (`syncthing.pause`), once `_synced`
+    has written the block. A Syncthing that cannot be asked keeps them paused and the record, for an init
+    again that finds it answering: doctor's `moved` line names them."""
+    try:
+        if resumed := syncthing.unpause(root, environ):
+            print(log.inert(f"resumed: Syncthing folders {', '.join(resumed)}, paused for the move"))
+    except syncthing.Unreachable as error:
+        said = (
+            "todo: Syncthing folders stay paused for the move; start Syncthing, then run `steward init`: ",
+        )
+        print(log.inert(log.recordable(*said, *dispatch.parts(error))))
 
 
 def clones(project: config.Config) -> list[Path]:

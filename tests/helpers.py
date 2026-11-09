@@ -227,11 +227,12 @@ class FakeSyncthing:
     after a scan answers in turn, its percentage and the items left, the last one again. `need` names, by path
     in the folder, what this device has yet to get from its peers, as `/rest/db/need` lists it, by pages.
     `browsed`, when set, is what each `/rest/db/browse` answers, as it is. A folder POSTed is added to
-    `folders`, and to `posted` with what its `.stignore` held then (None for none)."""
+    `folders`, and to `posted` with what its `.stignore` held then (None for none). A PATCH sets a folder's
+    fields, by its ID, and adds to `patched` its ID, its `paused` and what the `.stignore` held then."""
 
     def __init__(self, home, folder):
         self.top, self.requests, self.completion, self.files, self.posted = folder, [], [(100.0, 0)], {}, []
-        self.connected, self.remote, self.need, self.browsed = True, "valid", [], None
+        self.connected, self.remote, self.need, self.browsed, self.patched = True, "valid", [], None, []
         self.folders = [
             {
                 "id": "projects",
@@ -254,11 +255,22 @@ class FakeSyncthing:
             def do_POST(self):
                 self.answer()
 
+            def do_PATCH(self):
+                self.answer()
+
             def answer(self):
                 path, _, query = self.path.partition("?")
                 fake.requests.append((self.command, path, dict(urllib.parse.parse_qsl(query))))
                 if self.headers.get("X-API-Key") != KEY:
                     return self.send(403, b"forbidden")
+                if self.command == "PATCH":  # one field of one folder, as Syncthing's `PATCH .../:id` does
+                    id, fields = path.rpartition("/")[2], self.rfile.read(int(self.headers["Content-Length"]))
+                    folder = next(f for f in fake.folders if f["id"] == urllib.parse.unquote(id))
+                    folder.update(json.loads(fields))
+                    ignores = Path(folder["path"]) / ".stignore"
+                    held = ignores.read_text() if ignores.exists() else None
+                    fake.patched.append((folder["id"], folder["paused"], held))
+                    return self.send(200, b"")
                 if path == "/rest/db/browse":
                     asked = dict(urllib.parse.parse_qsl(query))
                     tree = fake.tree(asked.get("prefix", ""), int(asked.get("levels", -1)))

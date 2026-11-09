@@ -5,16 +5,17 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import tomllib
 from pathlib import Path
 
 import pytest
-from helpers import ME, ORCA_FAKES, fed_after, steward, write_script
+from helpers import CHECKOUT, ME, ORCA_FAKES, fed_after, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import config, dispatch, doctor, events, init, log, plain, project, syncthing
+from steward import config, dispatch, doctor, events, init, log, plain, process, project, syncthing
 from steward.project import registered
 
 
@@ -191,6 +192,139 @@ def test_init_at_a_moved_roots_path_moves_claudes_directory_whole_never_into_one
     assert f"moved: {gone} to {new}\n" in moved.stdout
     assert not os.path.lexists(gone) and (new / "session.jsonl").is_file()
     assert events.same(new / "memory", root / "memory")
+
+
+def moved_root(tmp_path, old="project", new="Project"):
+    """A root at `new`, as init left it, whose `moved-from` names `old`, and Claude's directory of `old`, with
+    a session and a dangling link to the old memory/, where the keys differ (returned with that of `new`)."""
+    root, previous = tmp_path / new, tmp_path / old
+    assert steward("init", str(root)).returncode == 0
+    (root / "local" / init.MOVED).write_text(str(previous))
+    gone, key = (init.claude_memory(at, os.environ).parent for at in (previous, root))
+    if gone != key:
+        shutil.rmtree(key)
+    gone.mkdir(parents=True, exist_ok=True)
+    (gone / "memory").unlink(missing_ok=True)
+    (gone / "memory").symlink_to(previous / "memory")
+    (gone / "session.jsonl").write_text("a session\n")
+    return root, previous, gone, key
+
+
+@pytest.mark.parametrize("launcher", ["session", "shell"])
+def test_init_at_a_moved_root_refuses_a_session_that_runs_it_but_never_the_shell_that_ran_it(
+    tmp_path, launcher
+):
+    # A Claude session keeps its cwd through the `mv` and runs init through its Bash tool: it is the process
+    # the check exists for. The shell init runs in is no session, so it alone is exempt.
+    root, _, gone, key = moved_root(tmp_path)
+    tool = CHECKOUT / "bin" / "steward"
+    if launcher == "session":
+        wrapper = "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:]).returncode)"
+        argv = [sys.executable, "-c", wrapper, tool, "init"]
+    else:
+        argv = ["sh", "-c", f"'{tool}' init; exit $?"]  # no exec of the last command
+    done = subprocess.run(argv, cwd=root, capture_output=True, text=True)
+    if launcher == "session":
+        assert done.returncode == 1 and f"({sys.executable} -c" in done.stderr
+        assert (gone / "session.jsonl").is_file() and not key.exists()
+    else:
+        assert done.returncode == 0, done.stderr
+        assert (key / "session.jsonl").is_file() and not gone.exists()
+
+
+def test_init_refuses_with_a_step_when_it_cannot_list_the_processes_in_a_moved_root(tmp_path, monkeypatch):
+    root, _, gone, _ = moved_root(tmp_path)
+
+    def unlisted(top):
+        raise process.Unlisted("lsof cannot run")
+
+    monkeypatch.setattr(process, "inside", unlisted)
+    with pytest.raises(project.ProjectError, match="make that list work"):
+        init.init(root, dict(os.environ))
+    assert (gone / "session.jsonl").is_file()
+
+
+@pytest.mark.parametrize("lsof", ["lists", "exits non-zero", "empty", "absent"])
+def test_the_process_check_reads_lsof_off_linux_and_never_takes_a_failed_list_for_none(
+    tmp_path, monkeypatch, fake_bin, lsof
+):
+    # macOS has no /proc. A check that cannot run must not pass as "nothing runs there".
+    root = tmp_path / "root"
+    (root / "drop").mkdir(parents=True)
+    other = subprocess.Popen(["sleep", "60"], cwd=root / "drop")
+    rows = f"p{os.getpid()}\nfcwd\nn/\np{other.pid}\nfcwd\nn{root / 'drop'}\n"
+    if lsof == "lists":
+        write_script(fake_bin / "lsof", f"printf '{rows}'")
+    elif lsof == "exits non-zero":
+        write_script(fake_bin / "lsof", "echo no such thing >&2\nexit 1")
+    elif lsof == "empty":
+        write_script(fake_bin / "lsof", "exit 0")
+    else:
+        monkeypatch.setenv("PATH", str(fake_bin))
+    monkeypatch.setattr(process.sys, "platform", "darwin")
+    try:
+        if lsof == "lists":
+            assert process.inside(str(root)) == [(other.pid, "sleep 60")]
+        else:
+            with pytest.raises(process.Unlisted):
+                process.inside(str(root))
+    finally:
+        other.terminate()
+        other.wait()
+
+
+def test_init_where_the_old_and_new_paths_share_claudes_key_renames_nothing_and_links_the_memory(tmp_path):
+    # `my_project` and `my-project` have one slug: there is nothing to rename, nothing to refuse and no
+    # leftover, and the link init made at the old path still has to lead to the root's memory/.
+    root, _, gone, key = moved_root(tmp_path, "my_project", "my-project")
+    assert gone == key
+    done = steward("init", str(root))
+    assert done.returncode == 0, done.stderr
+    assert "moved:" not in done.stdout and (key / "session.jsonl").is_file()
+    assert events.same(key / "memory", root / "memory")
+    environ = {**os.environ, "PATH": ""}  # no Orca to ask
+    assert doctor._moved(config.load(root), environ, False)[0][0] == "OK"
+
+
+def test_a_move_that_never_came_is_none_and_init_there_only_resumes_syncthing(tmp_path, shared):
+    # `handoff --here`, then no `mv`: the record names the root itself, so nothing moved; init resumes what
+    # the handoff paused, and leaves the root's registration and its own git directories alone.
+    root = tmp_path / "project"
+    assert steward("init", str(root)).returncode == 0
+    (root / "local" / init.MOVED).write_text(str(root))
+    (root / "local" / syncthing.PAUSED).write_text("projects")
+    shared.folders[0]["paused"] = True
+    done = steward("init", str(root))
+    assert done.returncode == 0, done.stderr
+    assert "unregistered" not in done.stdout and registered(os.environ) == [root]
+    assert "resumed: Syncthing folders projects" in done.stdout
+    assert shared.folders[0]["paused"] is False and not (root / "local" / syncthing.PAUSED).exists()
+
+
+def test_a_root_whose_old_name_still_opens_it_moved(tmp_path):
+    # As a filesystem that folds case opens a root by its old name: a link does the same on any filesystem.
+    root, old = tmp_path / "Project", tmp_path / "project"
+    assert steward("init", str(root)).returncode == 0
+    (root / "local" / init.MOVED).write_text(str(old))
+    old.symlink_to(root)
+    assert init.moved_from(root) == old
+
+
+@pytest.mark.folding
+def test_a_case_only_rename_on_a_filesystem_that_folds_case_is_a_move(tmp_path, folding):
+    # Linux's rename between two names of one directory there is a no-op, so the record names the other case
+    # (APFS's does rename): the directory answers to both names, and one directory holds both Claude keys.
+    root, old = tmp_path / "project", tmp_path / "Project"
+    assert steward("init", str(root)).returncode == 0
+    (root / "local" / init.MOVED).write_text(str(old))
+    (init.claude_memory(old, os.environ).parent / "session.jsonl").write_text("a session\n")
+    done = steward("init", str(root))
+    assert done.returncode == 0, done.stderr
+    assert "moved:" not in done.stdout and registered(os.environ) == [root]
+    assert (init.claude_memory(root, os.environ).parent / "session.jsonl").is_file()
+    assert doctor._moved(config.load(root), {**os.environ, "PATH": ""}, False) == [
+        ("OK", f"{root} moved from {old}; nothing here leads there")
+    ]
 
 
 def test_init_warns_that_an_override_of_claudes_memory_directory_leaves_it_unshared(tmp_path, isolated_env):

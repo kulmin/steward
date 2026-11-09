@@ -689,36 +689,45 @@ def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tup
 
 def _moved(project: Config, environ: dict[str, str], reachable: bool) -> list[tuple[str, ...]]:
     """What still leads to the path the root moved from (`moved_from`), each with the step that clears it:
-    its registration, Claude's project directory of the root or of a clone there, and a git directory of
-    steward's that leads into it, which `steward init` clears (`init._move`); and each Orca repo there,
-    which only the owner can remove."""
+    the Syncthing folders paused for the move, which stay so until `steward init` (a move that never came
+    too); its registration, Claude's project directory of the root or of a clone there, and a git directory
+    of steward's that leads into it, which `steward init` clears (`init._move`); and each Orca repo there,
+    which only the owner can remove. One that cannot be looked at is named, never read as nothing left."""
     root = project.root
+    init = f"run `steward init {quoted(root)}`"
     try:
-        old = moved_from(root)
+        old, folders = moved_from(root), syncthing.paused(root)
     except OSError as error:
         return [("FAIL", f"{events.local_dir(root) / MOVED} cannot be read: ", *dispatch.parts(error))]
+    left = [f"Syncthing folders {', '.join(folders)} are paused for the move; {init}"] if folders else []
     if old is None:
-        return []
-    init = f"run `steward init {quoted(root)}`"
-    registers = any(events.real(at) == events.real(old) for at in registered(environ))
-    left = [f"{old} is still registered; {init}"] if registers else []
+        return [("FAIL", detail) for detail in left]
+    try:
+        if any(events.real(at) == events.real(old) for at in registered(environ)):
+            left.append(f"{old} is still registered; {init}")
+    except ProjectError as error:
+        unread = f"steward cannot tell whether {old} is still registered: "
+        return [*(("FAIL", detail) for detail in left), ("FAIL", unread, *dispatch.parts(error))]
     left += [
         f"Claude's project directory {gone} is still keyed by {old}; {init}, which moves it to {new}"
         for gone, new in claude_dirs(old, root, project, environ)
-        if os.path.lexists(gone)
     ]
     left += [f"{own} leads into {old}; {init}, which removes it" for own in own_gits(root, old)]
+    failing = [("FAIL", detail) for detail in left]
+    unknown = f"so Orca may still have a repo of {old}"
     try:
         orca_left = orca.repos_under(environ, old) if reachable else []
     except orca.OrcaError as error:
-        return [
-            *(("FAIL", detail) for detail in left),
-            ("WARN", *said(error).then(f"; so Orca may still have a repo of {old}")),
-        ]
-    left += [f"Orca still has {path}, of {old}, where the root was; {ORCA_REMOVE}" for path in orca_left]
-    return [("FAIL", detail) for detail in left] or [
-        ("OK", f"{root} moved from {old}; nothing here leads there")
-    ]
+        return [*failing, ("WARN", *said(error).then(f"; {unknown}"))]
+    if not reachable and orca.cli(environ):
+        return [*failing, ("WARN", f"Orca does not answer, {unknown}; run this again once it does")]
+    return [
+        *failing,
+        *(
+            ("FAIL", f"Orca still has {path}, of {old}, where the root was; {ORCA_REMOVE}")
+            for path in orca_left
+        ),
+    ] or [("OK", f"{root} moved from {old}; nothing here leads there")]
 
 
 def _orca_run(environ: dict[str, str]) -> tuple[str, ...]:

@@ -55,6 +55,7 @@ BEGIN = b"// steward: its block begins; steward writes it anew from each project
 END = b"// steward: its block ends; every line outside the block is the owner's, kept as it is"
 FOLDER = "steward-projects"  # the ID of the ~/Projects folder steward creates (`share`)
 SHAPE = (KeyError, TypeError, AttributeError, ValueError)  # what an answer in another shape raises
+PAUSED = "sync-paused"  # in `local/`: the folders `pause` paused for a move of the root, an ID per line
 UNREAD = "Syncthing answers in a shape steward does not read"
 
 
@@ -388,6 +389,7 @@ def rest(
     path: str,
     *,
     post: bool = False,
+    patch: bool = False,
     body: object = None,
     timeout: float = TIMEOUT,
     **query: str,
@@ -423,12 +425,13 @@ def rest(
         )
     else:
         connection = http.client.HTTPConnection(host, int(port), timeout=timeout)
-    called = f"{'POST' if post else 'GET'} {path}"
+    verb = "POST" if post else "PATCH" if patch else "GET"
+    called = f"{verb} {path}"
     try:
         target = f"{path}?{urllib.parse.urlencode(query)}" if query else path
         headers = {"X-API-Key": key} | ({} if body is None else {"Content-Type": "application/json"})
         data = None if body is None else json.dumps(body)
-        connection.request("POST" if post else "GET", target, body=data, headers=headers)
+        connection.request(verb, target, body=data, headers=headers)
         answer = connection.getresponse()
         body = answer.read()
     except (OSError, http.client.HTTPException) as error:
@@ -554,6 +557,70 @@ def share(
     return (
         f"created: Syncthing folder {FOLDER} at {projects}, with this device alone; share it with the other "
         "machine once the two are paired",
+    )
+
+
+def pause(root: Path, environ: Mapping[str, str]) -> list[str]:
+    """Pause each Syncthing folder this machine runs before `root` moves (`handoff --here`), every one, as
+    steward's `.stignore` lines name the old path alone and the new path may be in any folder: until
+    `unpause`, no scan reads the moved root's machine-local files and no peer writes the old path again.
+    Syncthing keeps a pause across a restart. Each is recorded before it is paused, so none is left paused
+    with no record; one the owner paused is neither touched nor recorded, and a run again keeps the record.
+    The folders recorded; none where Syncthing has no config here and no folder holds the root. Refused,
+    with its step, where Syncthing cannot be asked, as it may scan once it runs."""
+    if _config_file(environ) is None and not synced(root):
+        return []
+    local = events.local_dir(root)
+    try:
+        running = [str(each["id"]) for each in rest(environ, "/rest/config/folders") if not each["paused"]]
+        held = sorted({*paused(root), *running})
+        events.replace(local / PAUSED, "\n".join(held), top=local)
+        for folder in running:
+            _paused(environ, folder, True)
+    except SHAPE:
+        raise Unreachable(UNREAD) from None
+    except Unreachable as error:
+        cannot = Marked(("steward cannot pause Syncthing, which would send the moved root's own files: ",))
+        raise Refusal(*cannot.then(*dispatch.parts(error)).then("; start Syncthing, then hand off")) from None
+    return held
+
+
+def paused(root: Path) -> list[str]:
+    """The folders `pause` paused for a move of `root` that `unpause` has not resumed."""
+    local = events.local_dir(root)
+    try:
+        return events.contents(local / PAUSED, whose="steward", top=local).decode().split("\n")
+    except FileNotFoundError:
+        return []
+
+
+def unpause(root: Path, environ: Mapping[str, str]) -> list[str]:
+    """Resume each folder `pause` paused and is paused still, once `.stignore` names the root's path as it is
+    now, and forget the record: what it resumed. A folder removed since needs nothing."""
+    held = paused(root)
+    if not held:
+        return []
+    try:
+        waiting = [
+            str(each["id"])
+            for each in rest(environ, "/rest/config/folders")
+            if str(each["id"]) in held and each["paused"]
+        ]
+    except SHAPE:
+        raise Unreachable(UNREAD) from None
+    for folder in waiting:
+        _paused(environ, folder, False)
+    (events.local_dir(root) / PAUSED).unlink()
+    return waiting
+
+
+def _paused(environ: Mapping[str, str], folder: str, on: bool) -> None:
+    """Set the folder's pause, the one field changed, so no other edit of its config is overwritten."""
+    rest(
+        environ,
+        f"/rest/config/folders/{urllib.parse.quote(folder, safe='')}",
+        patch=True,
+        body={"paused": on},
     )
 
 

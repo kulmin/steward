@@ -36,7 +36,7 @@ from steward import (
     secret,
     watch,
 )
-from steward.syncthing import Unreachable, excluded, rest, synced
+from steward.syncthing import Unreachable, excluded, paused, rest, synced, unpause
 
 
 @pytest.fixture
@@ -543,6 +543,43 @@ def test_a_handoff_refuses_before_any_change_when_syncthing_cannot_be_asked(
     shutil.rmtree(isolated_env / ".config" / "syncthing")
     assert "Syncthing's config.xml is not found" in refused(capsys)
     assert unchanged(lab)
+
+
+def test_a_handoff_here_pauses_each_running_folder_and_init_resumes_only_those(lab, syncthing):
+    # The new path may be in any folder, so each that runs is paused; one the owner paused is theirs.
+    theirs = {"id": "theirs", "path": str(lab.tmp / "theirs"), "type": "sendreceive", "paused": True}
+    (lab.tmp / "theirs").mkdir()
+    syncthing.folders.append(theirs)
+    for _ in range(2):  # a run again keeps what the first paused
+        assert cli.main(["handoff", "--here"]) == 0
+        assert paused(lab.root) == ["projects"]
+    assert syncthing.folders[0]["paused"] is True
+    assert unpause(lab.root, os.environ) == ["projects"]
+    assert syncthing.folders[0]["paused"] is False and theirs["paused"] is True
+    assert paused(lab.root) == []
+
+
+def test_a_handoff_here_refuses_before_any_change_when_it_cannot_pause_syncthing(
+    lab, syncthing, isolated_env, capsys
+):
+    syncthing.configure(isolated_env, "127.0.0.1:1")  # no Syncthing answers there
+    said = refused(capsys, "--here")
+    assert "steward cannot pause Syncthing" in said and "start Syncthing, then hand off" in said
+    assert unchanged(lab) and not (lab.root / "local" / "moved-from").exists()
+
+
+@pytest.mark.parametrize("in_a_folder", [False, True])
+def test_a_handoff_here_with_no_syncthing_config_passes_only_outside_every_folder(
+    lab, syncthing, isolated_env, capsys, in_a_folder
+):
+    shutil.rmtree(isolated_env / ".config" / "syncthing")
+    if in_a_folder:
+        (lab.tmp / ".stfolder").mkdir()
+        assert "Syncthing's config.xml is not found" in refused(capsys, "--here")
+        assert unchanged(lab)
+    else:
+        assert cli.main(["handoff", "--here"]) == 0
+        assert paused(lab.root) == []
 
 
 def test_a_handoff_refuses_before_any_change_on_a_linked_local_which_the_stignore_excludes_by_its_path(

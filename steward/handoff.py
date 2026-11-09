@@ -1,7 +1,7 @@
 """`steward handoff [--to <device> | --here] [--park]`: the lease holder gives up the lease and leaves nothing
 behind that the next machine needs (DESIGN §6.6); with `--here`, for a root about to move to another directory
-of this machine (docs/move-root.md), it keeps the lease, skips the sync's checks and wait, and records the
-root's path for init at the new one (`init.moving`).
+of this machine (docs/move-root.md), it keeps the lease, skips the sync's checks and wait, pauses Syncthing
+(`syncthing.pause`) and records the root's path for init at the new one (`init.moving`).
 
 Every check runs first, in DESIGN's order, against the truth at that moment (origin, Orca, Syncthing, each
 asked then), and refuses at the first that fails, with its reason and remedy, before anything is changed: the
@@ -89,7 +89,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "--here",
         action="store_true",
         help="the project stays on this machine, its root about to move to another directory "
-        "(docs/move-root.md): this host keeps the lease, and no Syncthing device is checked or waited for",
+        "(docs/move-root.md): this host keeps the lease, no Syncthing device is checked or waited for, and "
+        "Syncthing stays paused until `steward init` at the new path",
     )
     parser.add_argument(
         "--park",
@@ -134,6 +135,8 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str], st
     # Every run makes every step, whatever an earlier one did, so a watcher or an unlocked agent started after
     # the release, which takes no lease, ends again; only the events and the release check their own state
     scan, devices = _checked(root, project, to, park, environ, staying)
+    if staying and (folders := syncthing.pause(root, environ)):  # before the move, and all of handoff's own
+        _say(f"sync: Syncthing folders {', '.join(folders)} stay paused until `steward init` at the new path")
     cursors = _stop_watchers(root)
     _inbox(root)  # again: a watcher may have delivered an entry before it stopped
     secret._lock(root, argparse.Namespace(), environ)

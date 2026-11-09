@@ -61,31 +61,59 @@ def command(pid: int) -> str | None:
 
 
 def inside(top: str) -> list[tuple[int, str]]:
-    """Each process whose working directory is the real path `top` or below it, by its PID and command line,
-    but this one and those it runs under (the shell that ran steward): as far as Linux's /proc shows them, so
-    none of another user's, and none off Linux."""
-    if not sys.platform.startswith("linux"):
-        return []
-    mine, pid = set(), os.getpid()
-    while pid > 0 and pid not in mine:
-        mine.add(pid)
-        try:
-            with open(f"/proc/{pid}/stat", "rb") as file:
-                stat = file.read()
-        except OSError:
-            break
-        pid = int(stat[stat.rfind(b")") + 2 :].split()[1])  # field 4, the parent's PID
-    found = []
-    for name in sorted(os.listdir("/proc"), key=lambda name: (len(name), name)):
-        if not name.isdigit() or int(name) in mine:
-            continue
-        try:
-            cwd = os.readlink(f"/proc/{name}/cwd")
-        except OSError:
-            continue
-        if cwd == top or cwd.startswith(top.rstrip("/") + "/"):
-            found.append((int(name), command(int(name)) or "?"))
+    """Each process of this user's whose working directory is `top` or below it, by identity
+    (`events.within`), by its PID and command line, but this one and the shells that ran it (`_launchers`).
+    Unlisted, or any other OSError, when the list cannot be made, never "none": every process has a working
+    directory, so a list without this one's is no list."""
+    from steward.events import within  # which imports this module, through project
+
+    cwds = _cwds()
+    if os.getpid() not in cwds:
+        raise Unlisted("the list of working directories does not hold steward's own")
+    mine = _launchers()
+    return [
+        (pid, command(pid) or "?")
+        for pid, cwd in sorted(cwds.items())
+        if pid not in mine and within(cwd, top)
+    ]
+
+
+def _cwds() -> dict[int, str]:
+    """Each visible process's working directory by its PID: through Linux's /proc, elsewhere through lsof, as
+    macOS has no /proc."""
+    found: dict[int, str] = {}
+    if sys.platform.startswith("linux"):
+        for name in os.listdir("/proc"):
+            if name.isdigit():
+                with contextlib.suppress(OSError):  # gone since, or another user's
+                    found[int(name)] = os.readlink(f"/proc/{name}/cwd")
+        return found
+    try:
+        listed = subprocess.run(
+            ["lsof", "-d", "cwd", "-Fn"], capture_output=True, text=True, errors="replace"
+        )
+    except OSError as error:
+        raise Unlisted(f"lsof cannot run: {error}") from None
+    if listed.returncode:
+        raise Unlisted(listed.stderr.strip() or f"lsof exited with status {listed.returncode}")
+    pid = None
+    for line in listed.stdout.splitlines():
+        if line[:1] == "p":
+            pid = int(line[1:])
+        elif line[:1] == "n" and pid is not None:
+            found[pid] = line[1:]
     return found
+
+
+def _launchers() -> set[int]:
+    """This process and each shell directly above it, which ran it and holds no session of its own, up to the
+    first ancestor that is no shell: never that one or any above it, so a Claude session that runs steward
+    through its Bash tool counts as any other process in the root."""
+    mine, pid = {os.getpid()}, os.getppid()
+    while pid > 1 and ((command(pid) or "").split() or [""])[0].rsplit("/", 1)[-1].lstrip("-") in SHELLS:
+        mine.add(pid)
+        pid = int(_ps("-o", "ppid=", "-p", str(pid)).strip() or 0)
+    return mine
 
 
 def alive(pid: int | None, started: str | None) -> bool:
@@ -193,6 +221,7 @@ def _marked(pgid: int, started: str | None, marker: str) -> bool:
 
 
 REAP_WAIT = 2.0  # seconds steward waits for a killed group's leader to be reaped
+SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "fish", "tcsh", "csh"})  # by `_launchers`' reading
 TICK = 0.05  # seconds at most between `Leader.communicate`'s looks for its leader's exit
 
 

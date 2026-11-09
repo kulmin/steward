@@ -6085,10 +6085,12 @@ git -C "$SEED" push --quiet origin 'refs/pull/*:refs/pull/*'"""
             'git -C deps/lib config filter.mark.clean "touch $MARK; cat"',
             None,
         ),
-        # Its GitHub repo gained commits after the clone, which the submodule's git directory lacks
+        # Its GitHub repo gained commits after the clone, which the submodule's git directory lacks, and a tag
+        # on a commit of its own, which counts as pushed though the check never fetches its history
         (
             'git -C "$SEED" commit --quiet --allow-empty -m more; '
-            'git -C "$SEED" push --quiet origin HEAD:main',
+            'git -C "$SEED" tag later "$(git -C "$SEED" commit-tree -p HEAD -m later "HEAD^{tree}")"; '
+            'git -C "$SEED" push --quiet origin HEAD:main later',
             None,
         ),
         ("echo edit > deps/lib/lib.txt", "uncommitted changes"),
@@ -6170,10 +6172,10 @@ def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_on
         assert "gitlink" not in held or ". The gitlink paths: vendor/x. " in stderr, stderr
         assert (worktree / "deps" / "lib" / ".git").is_file() and (modules / "HEAD").is_file()
     assert not marker.exists(), "a git of steward's ran a filter the submodule's config sets"
-    # Only its branches decide what is pushed: no PR's commits are fetched
-    pulls = git("for-each-ref", "--format=%(objectname)", "refs/pull", cwd=remote).split()
+    # Only its branches are fetched: no PR's commits, nor those of a tag the clone lacks
+    lacked = git("for-each-ref", "--format=%(objectname)", "refs/pull", "refs/tags/later", cwd=remote).split()
     asked = wants.read_text() if wants.exists() else ""
-    assert not any(oid in asked for oid in pulls), "the retire fetched commits of the repo's PRs"
+    assert not any(oid in asked for oid in lacked), "the retire fetched commits of the repo's PRs or tags"
 
 
 def test_a_reason_whose_secret_is_in_stewards_own_text_is_withheld_whole():

@@ -1079,12 +1079,13 @@ def _submodule_work(
     cannot see all of it), what its git directory holds beyond a clean submodule's (`SUBMODULE_CLEAN`), and
     the commits its HEAD, refs and reflogs hold (`SUBMODULE_REFS`) that its GitHub repo `sub.slug` holds on
     none of its branches or tags, asked of GitHub by steward's own URL (`origin_url`), so a commit on none of
-    them, the one the tree records too, counts; and each it cannot check. Each branch or tag tip GitHub lists
-    that the clone lacks, as its branches gain commits after the lane's setup cloned it, is fetched first,
-    bounded by progress (`dispatch.git`'s `grows`), so what it holds counts as pushed. Apart, what made a
-    check fail, whole behind a marker, as its words may name the submodule's path, which a lane chose. Every
-    git reads the submodule's git directory through a common directory of steward's (`_scratch`), so none
-    reads its config or hooks, and none writes there."""
+    them, the one the tree records too, counts; and each it cannot check. Each branch tip GitHub lists that
+    the clone lacks, as its branches gain commits after the lane's setup cloned it, is fetched first, bounded
+    by progress (`dispatch.git`'s `grows`), so what it holds counts as pushed; a tag tip never is, as a
+    shallow clone lacks its history, which may be long, and one the clone holds is subtracted all the same.
+    Apart, what made a check fail, whole behind a marker, as its words may name the submodule's path, which a
+    lane chose. Every git reads the submodule's git directory through a common directory of steward's
+    (`_scratch`), so none reads its config or hooks, and none writes there."""
     work: list[tuple[str, ...]] = []
     said: list[tuple[str, ...]] = []
     gitdir = Path(sub.launch["gitdir"])
@@ -1122,7 +1123,9 @@ def _submodule_work(
             # or merge, which a repo of many PRs holds by the thousand
             heads = ("ls-remote", "--heads", "--tags", Written(url))
             listed = dispatch.source_git(source, *heads, remote=url).split("\n")
-            tips = sorted({line.partition("\t")[0] for line in listed if line})
+            refs = [line.partition("\t") for line in listed if line]
+            tips = sorted({oid for oid, _, _ in refs})
+            branches = sorted({oid for oid, _, name in refs if name.startswith("refs/heads/")})
             counted = (
                 "rev-list",
                 "--count",
@@ -1138,7 +1141,7 @@ def _submodule_work(
                 # growth, so a long fetch that progresses ends; no git runs in the submodule's git directory
                 # for the refs of the store it borrows, which would read its config
                 # (`core.alternateRefsCommand`), nor in a submodule of its own.
-                if tips:
+                if branches:
                     fetch = (
                         "fetch",
                         "--no-write-fetch-head",
@@ -1147,7 +1150,7 @@ def _submodule_work(
                         "--stdin",
                     )
                     off = ("-c", "core.alternateRefsCommand=true")
-                    lane(*off, *fetch, Written(url), remote=url, stdin="\n".join(tips), grows=common)
+                    lane(*off, *fetch, Written(url), remote=url, stdin="\n".join(branches), grows=common)
                 unpushed = int(lane(*counted, stdin=revisions))
             if unpushed:
                 work.append((f"{unpushed} commits not pushed",))

@@ -79,16 +79,18 @@ def _init(root: Path, environ: dict[str, str], new: bool) -> int:
             f"{root} has a project.toml already, so it is no new project; run `steward init {quoted(root)}`"
         )
     if not toml.exists():
-        # Only `--new` writes one in a Syncthing folder: a second machine waits for the one that syncs in.
-        if not new and syncthing.synced(root):
-            raise ProjectError(
-                f"{root} is in a Syncthing folder and has no project.toml yet; wait for the first sync"
-                " instead of writing a second one, or, for a project on no other machine yet, run"
-                f" `steward init --new {quoted(root)}`"
-            )
+        # Only `--new` writes one under ~/Projects or in a Syncthing folder: a second machine waits for the
+        # one that syncs in, with steward's block of ~/Projects/.stignore written before it accepts the
+        # share, as Syncthing never syncs that file (#471). Each refusal of the root's sync comes first.
         projects = syncthing.projects(environ)
-        if events.within(root, projects):  # each refusal of its sync before anything is written there
-            syncthing.planned(projects, root, new=True)
+        plan = syncthing.planned(projects, root, new=True) if events.within(root, projects) else None
+        if not new and (plan or syncthing.synced(root)):
+            if plan:
+                _blocked(projects, *plan[1:])
+            raise ProjectError(
+                f"{root} has no project.toml yet; wait for the first sync instead of writing a second one,"
+                f" or, for a project on no other machine yet, run `steward init --new {quoted(root)}`"
+            )
         root.mkdir(parents=True, exist_ok=True)
         with toml.open("x", encoding="utf-8") as file:
             file.write(config.skeleton())
@@ -151,13 +153,19 @@ def _synced(root: Path, environ: Mapping[str, str]) -> None:
     for found in roots:
         if not events.same(found, root) and register(found, environ):
             print(log.inert(f"registered: {found}"))
+    _blocked(projects, kept, text)
+    print(log.inert(log.recordable(*syncthing.share(projects, root, (roots, text, text), environ))))
+
+
+def _blocked(projects: Path, kept: bytes, text: bytes) -> None:
+    """Write `projects/.stignore` as `text`, with steward's block anew (`syncthing.planned`), unless it holds
+    that already (`kept`), and say which."""
     path = projects / ".stignore"
     if kept == text:
         print(log.inert(f"ok: steward's block of {path} is as steward writes it"))
     else:
         events.replace(path, text, top=projects)
         print(log.inert(f"written: steward's block of {path}"))
-    print(log.inert(log.recordable(*syncthing.share(projects, root, (roots, text, text), environ))))
 
 
 def clones(project: config.Config) -> list[Path]:

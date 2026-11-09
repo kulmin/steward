@@ -77,14 +77,14 @@ def steward(*args, cwd=None, env=None, stdin=None, text=True, timeout=TIMEOUT):
 
 
 def initialised(root, made):
-    """`root`, a freshly initialised project root: the worker's first `steward init` of its name (in `made`),
-    copied and registered in the test's HOME."""
+    """`root`, a freshly initialised project root: the worker's first `steward init --new` of its name (in
+    `made`), copied and registered in the test's HOME."""
     template = made / "project" / root.name
     if template.exists():
         shutil.copytree(template, root, symlinks=True)
         register(root, os.environ)
     else:
-        assert steward("init", str(root)).returncode == 0
+        assert steward("init", "--new", str(root)).returncode == 0
         shutil.copytree(root, template, symlinks=True)
     return root
 

@@ -439,6 +439,38 @@ def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     assert all((root / path).is_dir() for path in init.LAYOUT)
 
 
+def test_init_on_a_second_machine_writes_the_stignore_block_before_the_share_then_waits(isolated_env):
+    # The Mac before it accepts the share: Syncthing never syncs .stignore, so `install`'s init writes
+    # steward's block first, excluding the tool's clone and each checkout of the owner's whole, and writes no
+    # project.toml of its own, which would compete with the one the share brings (#471)
+    projects = isolated_env / "Projects"
+    root = projects / "steward"
+    (projects / "reference" / "src" / "legacy" / ".git").mkdir(parents=True)  # a registered project's own
+    (projects / "reference" / "project.toml").write_text(config.skeleton())
+    held = (root / "src" / "steward", projects / "FreightCheck", projects / "TheBannonReport" / "src" / "app")
+    for checkout in held:
+        (checkout / ".git").mkdir(parents=True)
+    result = steward("init", str(root))
+    assert result.returncode == 1
+    assert result.stdout == f"written: steward's block of {projects / '.stignore'}\n"
+    assert (
+        f"{root} has no project.toml yet; wait for the first sync instead of writing a second one, or, for a "
+        f"project on no other machine yet, run `steward init --new {root}`" in result.stderr
+    )
+    lines = (projects / ".stignore").read_text().splitlines()
+    assert {"/steward/local", "/FreightCheck", "/TheBannonReport/src/app"} <= set(lines)
+    assert lines.count("/steward/src/steward") == 1  # the root's line alone
+    assert "/reference/src/legacy" not in lines  # reference code, which syncs without its .git (DESIGN §6.3)
+    assert sorted(path.name for path in root.iterdir()) == ["src"] and registered(os.environ) == []
+    # A root's own src/ is where its code goes (DESIGN §5), so a checkout there takes no refusal and the block
+    # is written; the walk now reaches steward's clone, whose project's block lists it, so it stays one line
+    plain = steward("init", str(projects / "TheBannonReport"))
+    assert plain.returncode == 1 and "wait for the first sync" in plain.stderr
+    assert plain.stdout == f"written: steward's block of {projects / '.stignore'}\n"
+    lines = (projects / ".stignore").read_text().splitlines()
+    assert "/TheBannonReport/local" in lines and lines.count("/steward/src/steward") == 1
+
+
 def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(shared, isolated_env):
     # ~/Projects is the Syncthing folder steward makes it, where plain init waits for a project.toml to sync
     # in: `--new` is the one step that starts a project there, all of it in one run (#465).
@@ -455,6 +487,13 @@ def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(s
     assert registered(os.environ) == [root]
     assert b"\n/clients/claims/local\n" in (projects / ".stignore").read_bytes()
     assert f"ok: {projects} is Syncthing folder projects" in made.stdout.splitlines()
+    nested = projects / "clients" / "src" / "acme"  # the scan finds a root under a src/ of no project
+    assert steward("init", "--new", str(nested)).returncode == 0
+    assert b"\n/clients/src/acme/local\n" in (projects / ".stignore").read_bytes()
+    moved = projects / "migrated"  # DESIGN §5's migration: the checkouts move into src/, then init --new
+    (moved / "src" / "app" / ".git").mkdir(parents=True)
+    accepted = steward("init", "--new", str(moved))
+    assert accepted.returncode == 0, accepted.stderr
     # Once it has a project.toml, it is no new project: `--new` refuses, naming plain init, which finishes it
     again = steward("init", "--new", str(root))
     assert again.returncode == 1
@@ -468,7 +507,7 @@ def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(s
 @pytest.mark.parametrize(
     ("under", "refusal", "held"),
     [
-        ("clients/src/acme", "steward's scan of {projects} does not reach {root}", ""),
+        ("clients/node_modules/acme", "steward's scan of {projects} does not reach {root}", ""),
         ("acme/sub", "steward's scan of {projects} does not reach {root}", ""),
         ("", "{root} is the Syncthing folder that holds every project, so it is none itself", ""),
         ("claims", "{projects}/acme/src is a link", ""),
@@ -480,7 +519,7 @@ def test_init_new_writes_nothing_in_the_synced_folder_for_a_root_its_sync_refuse
     shared, isolated_env, tmp_path, under, refusal, held
 ):
     # The head wrote the skeleton, the layout and drop/ there first, which synced to every peer, and only
-    # then did the sync refuse: a root under src/ or inside another project, where the scan of ~/Projects
+    # then did the sync refuse: a root under node_modules/ or inside another project, where the scan
     # never looks, and any root while another project there has a link the sync refuses. ~/Projects itself
     # it made a project, inside whose working tree no other project could init. A root around a project or
     # a checkout (`held`) it made too, and the scan, which stops at a root, dropped their lines (#465).
@@ -567,12 +606,15 @@ def test_init_writes_a_skeleton_in_a_path_its_syncthing_folder_ignores(tmp_path)
     [
         "none there",
         "one there",
+        "one there, its index no JSON",
+        "one there, its index in another shape",
         "the home folder may sync it",
         "the home folder may sync it beside one there",
         "one inside",
         "one inside beside one there",
         "its ID taken",
         "not answering",
+        "a name in another case",
     ],
 )
 def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_folder_of_its_own(
@@ -602,9 +644,13 @@ def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_fol
         f"replace it by a folder of that ID, so steward makes none; {steps}",
         "not answering": f"todo: {steps}; steward made none: Syncthing's config.xml is not found, so steward "
         "cannot ask Syncthing",
-    }[case.replace(" beside one there", "")]
+        "a name in another case": f"todo: {projects / 'App'}, which another device has in the folder, "
+        f"differs from {projects / 'app'} only by case, and a case-insensitive disk, as a Mac's, holds the "
+        "two as one entry, where Syncthing brings neither beside the other and reports a case "
+        "conflict; on the device that has it, rename or move it out of the folder",
+    }[case.replace(" beside one there", "").partition(",")[0]]
     beside = case.endswith(" beside one there")
-    if case != "one there" and not beside:
+    if not case.startswith(("one there", "a name in another case")) and not beside:
         shared.folders[:] = [home]
     if case.startswith("one inside"):  # an owner's folder of one project, which ~/Projects holds too
         shared.folders.append({**home, "id": "inside", "path": str(projects / "synced")})
@@ -616,11 +662,15 @@ def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_fol
         shared.folders[:] = [{**home, "id": "steward-projects"}]
     elif case == "not answering":
         (isolated_env / ".config" / "syncthing" / "config.xml").unlink()
+    elif case == "a name in another case":  # the folder's index holds another device's names too (#471)
+        shared.browsed = json.dumps([{"name": "App"}, {"name": "synced"}]).encode()
+    elif case.startswith("one there, "):  # the folder is there, so a browse that fails asks for no new one
+        shared.browsed = b"no JSON" if case.endswith("no JSON") else b'[{"nameless": 1}]'
     others = [dict(folder) for folder in shared.folders]
     (projects / "synced").mkdir()  # a project another machine's init made, which arrived by sync
     (projects / "synced" / "project.toml").write_text("")
     root = projects / "app"
-    assert init.init(root, dict(os.environ)) == 0
+    assert init.init(root, dict(os.environ), new=True) == 0
     out = capsys.readouterr().out.splitlines()
     assert said in out and f"registered: {projects / 'synced'}" in out
     assert {projects / "synced", root} <= set(registered(os.environ))

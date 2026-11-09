@@ -2462,7 +2462,7 @@ all decide by, each reason with the one fix that clears it, in the same words:
   (`syncthing.folded`), from one the folder holds: each project here and each directory on its way, and each
   name at the top of the folder's index (`syncthing.indexed`, `/rest/db/browse`), which holds the names of
   every device that shares it, unless the folder is paused (#471). A case-insensitive disk, as a Mac's,
-  holds the two as one directory. Syncthing then brings neither beside the other: a remote file that would
+  holds the two as one entry. Syncthing then brings neither beside the other: a remote file that would
   clash with a local one "cannot be synchronized to such a system and will be reported as a case conflict",
   in its GUI alone (Syncthing docs, Understanding Synchronization, case sensitivity). So a Mac's
   `FreightClaims/` beside the Linux root `freightclaims` keeps that root off the Mac, with nothing in steward

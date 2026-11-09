@@ -587,6 +587,8 @@ def test_init_writes_a_skeleton_in_a_path_its_syncthing_folder_ignores(tmp_path)
     [
         "none there",
         "one there",
+        "one there, its index no JSON",
+        "one there, its index in another shape",
         "the home folder may sync it",
         "the home folder may sync it beside one there",
         "one inside",
@@ -625,11 +627,11 @@ def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_fol
         "cannot ask Syncthing",
         "a name in another case": f"todo: {projects / 'App'}, which another device has in the folder, "
         f"differs from {projects / 'app'} only by case, and a case-insensitive disk, as a Mac's, holds the "
-        "two as one directory, where Syncthing brings neither beside the other and reports a case "
+        "two as one entry, where Syncthing brings neither beside the other and reports a case "
         "conflict; on the device that has it, rename or move it out of the folder",
-    }[case.replace(" beside one there", "")]
+    }[case.replace(" beside one there", "").partition(",")[0]]
     beside = case.endswith(" beside one there")
-    if case not in ("one there", "a name in another case") and not beside:
+    if not case.startswith(("one there", "a name in another case")) and not beside:
         shared.folders[:] = [home]
     if case.startswith("one inside"):  # an owner's folder of one project, which ~/Projects holds too
         shared.folders.append({**home, "id": "inside", "path": str(projects / "synced")})
@@ -643,6 +645,8 @@ def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_fol
         (isolated_env / ".config" / "syncthing" / "config.xml").unlink()
     elif case == "a name in another case":  # the folder's index holds another device's names too (#471)
         shared.browsed = json.dumps([{"name": "App"}, {"name": "synced"}]).encode()
+    elif case.startswith("one there, "):  # the folder is there, so a browse that fails asks for no new one
+        shared.browsed = b"no JSON" if case.endswith("no JSON") else b'[{"nameless": 1}]'
     others = [dict(folder) for folder in shared.folders]
     (projects / "synced").mkdir()  # a project another machine's init made, which arrived by sync
     (projects / "synced" / "project.toml").write_text("")

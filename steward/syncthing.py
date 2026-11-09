@@ -469,7 +469,7 @@ def unsynced(
     that excludes a root, and is named by its number in the file on disk. Nor may a name on this disk differ
     only by case, as a macOS peer folds it (`folded`), from one the folder holds: each project here and each
     directory on its way, and each name at the top of its index, another device's too (#471). A
-    case-insensitive disk holds the two as one directory, where Syncthing brings neither beside the other
+    case-insensitive disk holds the two as one entry, where Syncthing brings neither beside the other
     and reports a case conflict in its GUI alone. The one to rename is the name that is no project here."""
     roots, kept, text = plan
     found: list[tuple[str, ...]] = []
@@ -541,7 +541,7 @@ def unsynced(
         found.append(
             (
                 f"{named[0]} differs from {named[1]} only by case, and a case-insensitive disk, as a Mac's, "
-                "holds the two as one directory, where Syncthing brings neither beside the other and reports "
+                "holds the two as one entry, where Syncthing brings neither beside the other and reports "
                 f"a case conflict; {step}",
             )
         )
@@ -583,7 +583,10 @@ def share(
         tops = [(Path(each["path"]).expanduser(), each) for each in listed if each.get("path")]
         held = next((each for top, each in tops if events.same(top, projects)), None)
         # As if the folder steward makes were there, so it is made only where the root then syncs correctly
-        index = indexed(environ, projects, listed)
+        try:
+            index = indexed(environ, projects, listed)
+        except (Unreachable, *SHAPE):  # doctor's `sync` line names this; the folder is there all the same
+            index = []
         if reasons := unsynced(
             projects, root, plan, listed if held else [*listed, folder], index, "run `steward init` again"
         ):

@@ -983,7 +983,7 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
         f"{lab.projects} a folder of its own{again}\n",
         "case": f"steward resume: {lab.projects / 'FreightClaims'} differs from "
         f"{lab.projects / 'freightclaims'}, which another device has in the folder, only by case, and a "
-        "case-insensitive disk, as a Mac's, holds the two as one directory, where Syncthing brings neither "
+        "case-insensitive disk, as a Mac's, holds the two as one entry, where Syncthing brings neither "
         f"beside the other and reports a case conflict; rename or move {lab.projects / 'FreightClaims'} out "
         f"of {lab.projects}{again}\n",
     }.get(state) or (

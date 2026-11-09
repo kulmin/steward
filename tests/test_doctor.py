@@ -804,7 +804,7 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
     memory = next(check for check in report["checks"] if check["name"] == "memory")
     upper, lower = projects / "FreightClaims", projects / "freightclaims"
     clash = (
-        ", and a case-insensitive disk, as a Mac's, holds the two as one directory, where Syncthing brings "
+        ", and a case-insensitive disk, as a Mac's, holds the two as one entry, where Syncthing brings "
         "neither beside the other and reports a case conflict; "
     )
     nowhere = {

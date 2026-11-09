@@ -155,7 +155,8 @@ OWN_LIMITS = (errno.EMFILE, errno.ENFILE, errno.ENOMEM)  # steward's, which stop
 # The link check's bound on the entries it reads of a lane's git directory (`followed`), before every git of
 # steward's there, a watcher tick's too: 130 ms of reading in the worst run measured, on a loaded host
 # (DESIGN). A tree's git directory holds its HEAD, index, logs, its own refs and a rebase's or bisect's
-# state, some dozens of entries, and no submodule's git directory (`lanecmd._no_submodules`).
+# state, some dozens of entries, and each checked-out submodule's git directory, a clone's some dozens more
+# (`lanecmd._submodules`).
 GIT_DIR_ENTRIES = 10_000
 # The link check's bound on depth (`followed`), as a path's length below the git directory: so at most 2,048
 # levels. No path git opens is that long (PATH_MAX, 4,096 bytes, is the longest any lookup by name takes),
@@ -1638,7 +1639,7 @@ def walked(
 def unreadable(top: str, most: int | None, but: str = "") -> Denied | None:
     """What git reads in the directory `top` and the owner cannot, as a refusal's parts (`Denied`, with the
     owner's bits back on `top`), or None: `top` is one a lane writes and every git of steward's reads, a
-    lane's tree or git directory (`lanecmd._no_submodules`) or the shared store's refs, reftable or objects
+    lane's tree or git directory (`lanecmd._submodules`) or the shared store's refs, reftable or objects
     (`unreadable_store`), so a lane may take its bits off; a directory there, `top` too, not readable and
     searchable by them, or a file not readable, the first found; never the directory `but`, nor what lies in
     a directory that cannot be searched, which is named instead, so the walk (`directories`, within `most`

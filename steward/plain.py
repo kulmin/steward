@@ -416,7 +416,7 @@ class PlainBackend(DispatchBackend):
             if record.get("exited"):
                 try:
                     spawn(self.root, lane, self.environ, relaunch=True)
-                except Refused as error:  # recorded all the same: said, or a resend delivers it twice
+                except Exception as error:  # any failure: recorded all the same, said, or a resend doubles it
                     recorded = Marked(dispatch.parts(error)).then(
                         f"; {kind.removeprefix('lane.')} {event['id']} is recorded, and its agent reads it "
                         "once the lane runs again: do not send it again"

@@ -2451,28 +2451,40 @@ def test_a_lane_resumed_once_its_agent_stopped_blocks_no_later_resume_of_the_sam
     lab.started("--kind", "author", "--pr", "7", "--resume", lane)
 
 
-def test_a_send_whose_new_session_tmux_refused_leaves_the_next_send_to_try_again(lab, monkeypatch, capsys):
-    # A new-session tmux refused started nothing, so the lane is left as it was: a second send tries again,
-    # never refused as one whose supervisor may still start (gate r4 on PR #260). Each refusal says its
-    # message is recorded, before what tmux said, so none is sent again: the next working relaunch delivers
+@pytest.mark.parametrize("failure", ["tmux", "oserror"])
+def test_a_send_whose_relaunch_failed_leaves_the_next_send_to_try_again(lab, monkeypatch, capsys, failure):
+    # A relaunch that failed started nothing, so the lane is left as it was: a second send tries again, never
+    # refused as one whose supervisor may still start (gate r4 on PR #260). Each failure, a refusal or any
+    # other error, says its message is recorded, so none is sent again: the next working relaunch delivers
     # each once (#484).
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
-    tmux = write_script(lab.bin / "tmux-fails", "echo no server >&2; exit 1")
-    monkeypatch.setenv("STEWARD_TMUX", tmux.name)
-    monkeypatch.setattr(plain, "SESSION_RETRY", 0)
+    end_supervisor = plain.end_supervisor
+    if failure == "tmux":
+        tmux = write_script(lab.bin / "tmux-fails", "echo no server >&2; exit 1")
+        monkeypatch.setenv("STEWARD_TMUX", tmux.name)
+        monkeypatch.setattr(plain, "SESSION_RETRY", 0)
+        said, after = "tmux new-session failed", ". Tmux said: no server"
+    else:
+
+        def full(*_args):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(plain, "end_supervisor", full)
+        said, after = "[Errno 28] No space left on device", ""
     monkeypatch.chdir(lab.root)
     for body in ("go on", "and then"):
         assert cli.main(["lane", "send", lane, "--body", body]) == 1
         message = lab.events(lane)[-1]
         assert message["kind"] == "lane.message" and message["data"]["text"] == body
         assert capsys.readouterr().err == (
-            f"steward lane send: tmux new-session failed; message {message['id']} is recorded, and its agent "
-            "reads it once the lane runs again: do not send it again. Tmux said: no server\n"
+            f"steward lane send: {said}; message {message['id']} is recorded, and its agent reads it once "
+            f"the lane runs again: do not send it again{after}\n"
         )
     sent = [event["id"] for event in lab.events(lane) if event["kind"] == "lane.message"]
     monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
+    monkeypatch.setattr(plain, "end_supervisor", end_supervisor)
     watch._tick_lanes(lab.root, dict(os.environ))
     lab.wait_kind(lane, "lane.resumed")
     (resumed,) = (event for event in lab.events(lane) if event["kind"] == "lane.resumed")

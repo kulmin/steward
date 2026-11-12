@@ -1119,7 +1119,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     or `lane send` to it, or the watcher's) end the supervisor's process group (`process.stop_group`), with
     every leftover still in it, or refuse, saying that steward cannot identify the group, or that a process
     is left in it that steward could not end (Process identity, below); a `lane send` or `lane reply` whose
-    relaunch refuses, for whatever reason, says its message or reply is recorded and reaches the agent once
+    relaunch fails, by a refusal or any other error, says its message or reply is recorded and reaches the agent once
     the lane runs again, so it is not sent twice (#484). A leftover that left the group (`setsid`, a daemon) may outlive
     everything steward does. A leftover that writes once the supervisor no longer reads may lose that output
     or be signalled; the coordinator ruled this an acceptable cost. So a lane ends every process it starts
@@ -1303,7 +1303,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   anew) and `--agent-stopped` once the owner stopped the agent, and the watcher says it once while it lasts
   and goes on to UNPUSHED. While it is unknown nothing launches the lane again: `lane send` and `lane reply`
   refuse, saying the watcher finds out (one whose own relaunch timed out says its message is recorded, as every
-  refused relaunch's does), and a `lane start` for the same kind, repo, PR and issue refuses until that lane's retire,
+  failed relaunch's does), and a `lane start` for the same kind, repo, PR and issue refuses until that lane's retire,
   or a `--resume` of it, stops it. A stop whose tmux call refuses is why the agent may still write, so `lane
   retire` and `lane start --resume` still record the lane stopped, which the watcher never relaunches, and
   refuse in one line.

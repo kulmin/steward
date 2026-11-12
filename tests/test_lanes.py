@@ -947,12 +947,14 @@ def test_the_cut_of_two_harmless_lines_keeps_the_text_between_their_cuts(first, 
     assert first[-9:] + between + second[:9] in said
 
 
-def test_lane_list_lists_a_lane_whose_started_event_lacks_its_fields(lab, capsys):
+def test_lane_list_and_now_show_a_lane_whose_started_event_lacks_its_fields(lab, capsys):
     # A lane.started synced in without kind, repo or agent (a Codex lane's write to state/, a corrupt line)
-    # is still listed, each missing field as a placeholder, rather than failing every later list (#483).
+    # is still listed, each missing field as a placeholder, rather than failing every later list (#483); and
+    # `steward now` (the viewer's overview too) shows its kind as that placeholder, never as `None`.
     lanes.append(lab.root, "lane_01BARE", "lane.started", {"backend": "plain"}, os.environ, by="root")
     assert lanecmd.list_lanes(lab.root, argparse.Namespace(all=False, json=False), {}) == 0
     assert capsys.readouterr().out == "lane_01BARE  -            starting  -  -  -\n"
+    assert "\nLive lanes\n  lane_01BARE  -  starting  -  " in steward("now", cwd=lab.root).stdout
 
 
 def test_status_runs_on_a_heartbeat_and_the_exit_shown_is_the_exited_status_own():

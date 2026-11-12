@@ -55,6 +55,8 @@ until `terminal close` closes it, and then as exited, as Orca shows one the oper
 FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_stale`, as Orca answers a handle it forgot. FAKE_ORCA_CLOSE_FAILS
 fails `terminal close` as Orca does one that cannot confirm the process stopped, and leaves the terminal;
 FAKE_ORCA_CLOSE_LEAVES answers it closed and leaves it live, as Orca does when it did not kill the PTY.
+`worker-list` answers a page of `--limit` workers (100 by default) from its `--cursor`, newest first, and the
+next page's `nextCursor` while more follow.
 `terminal list` lists the terminal of each dispatch not closed, as many as its `--limit` (200 by default),
 `truncated` when there are more, as orca-ide 1.4.245 does; `terminal-list.json` follows that version's
 source: the runtime's listing answers `terminals` (a summary of each, as `terminal show` answers one),
@@ -531,8 +533,10 @@ def worker_list(args):
             }
             for key, value in reversed(data["dispatches"].items())
         ]
-    limit = int(args.get("limit", 100))
-    ok(template | {"workers": rows[:limit], "page": template["page"] | {"total": len(rows)}})
+    limit, start = int(args.get("limit", 100)), int(args.get("cursor", 0))
+    more = start + limit < len(rows)
+    page = {"total": len(rows), "hasMore": more, "nextCursor": str(start + limit) if more else None}
+    ok(template | {"workers": rows[start : start + limit], "page": template["page"] | page})
 
 
 def worker_stop(args):

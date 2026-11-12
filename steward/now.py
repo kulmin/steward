@@ -76,15 +76,17 @@ def sections(
     live, exited, settled, stopped, parked, questions = [], [], [], [], [], []
     for row in rows:
         state = states[row["id"]]
+        kind = row["kind"] or "-"  # a synced lane.started may lack it (#483)
         if row["status"] in LIVE:
             age = _age(now, row["started_at"])
             phase = state.phase if state and state.phase else "-"
-            live.append(f"{row['id']}  {row['kind']}  {row['status']}  {where(row)}  {age}  {phase}")
+            live.append(f"{row['id']}  {kind}  {row['status']}  {where(row)}  {age}  {phase}")
         elif row["status"] == "exited":
-            exited.append(f"{row['id']}  {row['kind']}  {where(row)}: {state.exited}")
+            exited.append(f"{row['id']}  {kind}  {where(row)}: {state.exited}")
         elif row["status"] == "stopped":
-            reason = (events.parsed(row["retire_receipt"]) or {}).get("reason")  # a lane.stopped's data
-            stopped.append(f"{row['id']}  {row['kind']}  {where(row)}: {reason}")
+            receipt = events.parsed(row["retire_receipt"]) or {}  # a lane.stopped's data
+            reason = as_text(receipt.get("reason")) or "-"
+            stopped.append(f"{row['id']}  {kind}  {where(row)}: {reason}")
         elif row["status"] == "parked":  # what `steward resume` lists for its re-dispatch (§6.6 step 8)
             # Its head only as steward writes one: a lane can write a park in root's form
             head = (state.parked or {}).get("head") if state else None
@@ -97,10 +99,10 @@ def sections(
                 else "no lane id steward writes, so no command"
             )
             parked.append(
-                f"{row['id'] if named else shlex.quote(row['id'])}  {row['kind']}  {where(row)}{at}: {then}"
+                f"{row['id'] if named else shlex.quote(row['id'])}  {kind}  {where(row)}{at}: {then}"
             )
         else:
-            settled.append(f"{row['id']}  {row['kind']}  {row['status']}  {where(row)}")
+            settled.append(f"{row['id']}  {kind}  {row['status']}  {where(row)}")
         for ask, data in state.asks.items() if state and row["status"] in LIVE else ():
             if state.reply_to(ask) is None:
                 waiting = " (waiting)" if row["status"] == "asked" and ask == state.open_ask() else ""

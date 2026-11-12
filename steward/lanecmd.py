@@ -1512,11 +1512,10 @@ def list_lanes(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
     if args.json:
         print(json.dumps(rows, indent=2))
         return 0
-    for row in rows:
+    for row in rows:  # a lane.started may lack any of these (#483)
         where = f"PR #{row['pr']}" if row["pr"] else row["branch"] or "-"
-        line = (
-            f"{row['id']}  {row['kind']:<11}  {row['status']:<8}  {row['repo_id']}  {where}  {row['agent']}"
-        )
+        kind, repo, agent = (row[key] or "-" for key in ("kind", "repo_id", "agent"))
+        line = f"{row['id']}  {kind:<11}  {row['status']:<8}  {repo}  {where}  {agent}"
         print(log.shown(line))
     return 0
 

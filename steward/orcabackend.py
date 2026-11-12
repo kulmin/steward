@@ -60,6 +60,7 @@ RELEASED = ("released", "already_released")  # worker-release states in which th
 # Intervals the watcher's pull waits for a batch (120 s at the default, as Orca's): an Orca before 1.4.245
 # leaves its mailbox unheld between two waits (`orca.check`), so the longer each is, the rarer that gap.
 WAITS = 12
+RESTART_WAIT = 5.0  # seconds before the one retry of a start Orca failed at its agent-readiness stage
 REMOVAL_WAIT = 60.0  # seconds a removal waits for Orca's own, which runs in the background, to be done
 RETRY = "wait until Orca answers and is done removing it"  # the step, with `left`'s, of a removal Orca held
 # Bytes of a field's JSON that a report cut to fit a line keeps as it is (`_written`): with its text cut to
@@ -246,37 +247,45 @@ class OrcaBackend(DispatchBackend):
         brief = blobs.get(self.root, record["brief"]).decode()
         title = f"{lane} {record['kind']} {record['repo']}"
         self._orca(orca.await_worktree, Path(record["worktree"]))  # before the task, so a refusal leaves none
-        task, run = self._orca(orca.create_task, brief, title)
-        # The Run first: the inbox pulls a Run only once a live lane records it (`lanes.orca_runs`), and the
-        # worker may report before `worker-start` returns. A task no record names is failed, not left ready.
-        try:
-            lanes.update_record(self.root, lane, launched=True, run=run)
-        except BaseException:  # any failure: a refused run id or record too, and an interrupt
-            with contextlib.suppress(orca.OrcaError):
-                orca.fail_task(self.environ, task)
-            raise
-        try:
-            worker = orca.start_worker(
-                self.environ,
-                task,
-                Path(record["worktree"]),
-                record["agent"],
-                record.get("model"),
-                record.get("effort"),
-            )
-        except orca.OrcaError as error:
-            dispatch = error.dispatch if isinstance(error, orca.StartFailed) else None
-            running = self._fence(lane, record, error, dispatch)
-            with contextlib.suppress(orca.OrcaError):
-                orca.fail_task(self.environ, task)
-            failed = Marked(("Orca: ", *said(error)))
-            if running is None:
-                lanes.update_record(self.root, lane, launched=False)
-                raise Refusal(*failed) from None
-            # Under the lock, so `lane retire` stops that dispatch, or refuses while none names the agent.
-            if dispatch:
-                lanes.update_record(self.root, lane, dispatch=dispatch, terminal=error.terminal)
-            raise Refusal(*failed.then(", and ", *running)) from None
+        for retry in (False, True):
+            task, run = self._orca(orca.create_task, brief, title)
+            # The Run first: the inbox pulls a Run only once a live lane records it (`lanes.orca_runs`), and
+            # the worker may report before `worker-start` returns. A task no record names is failed, not left
+            # ready.
+            try:
+                lanes.update_record(self.root, lane, launched=True, run=run)
+            except BaseException:  # any failure: a refused run id or record too, and an interrupt
+                with contextlib.suppress(orca.OrcaError):
+                    orca.fail_task(self.environ, task)
+                raise
+            try:
+                worker = orca.start_worker(
+                    self.environ,
+                    task,
+                    Path(record["worktree"]),
+                    record["agent"],
+                    record.get("model"),
+                    record.get("effort"),
+                )
+                break
+            except orca.OrcaError as error:
+                dispatch = error.dispatch if isinstance(error, orca.StartFailed) else None
+                running = self._fence(lane, record, error, dispatch)
+                with contextlib.suppress(orca.OrcaError):
+                    orca.fail_task(self.environ, task)
+                failed = Marked(("Orca: ", *said(error)))
+                if running is None:
+                    lanes.update_record(self.root, lane, launched=False)
+                    # An agent that load kept from becoming ready in time starts on a second try (#461), a
+                    # fresh one, as nothing of the first runs now.
+                    if not retry and isinstance(error, orca.StartFailed) and error.stage == orca.READINESS:
+                        time.sleep(RESTART_WAIT)
+                        continue
+                    raise Refusal(*failed) from None
+                # Under the lock, so `lane retire` stops that dispatch, or refuses while none names the agent.
+                if dispatch:
+                    lanes.update_record(self.root, lane, dispatch=dispatch, terminal=error.terminal)
+                raise Refusal(*failed.then(", and ", *running)) from None
         data = {
             "task": worker.task,
             "dispatch": worker.dispatch,

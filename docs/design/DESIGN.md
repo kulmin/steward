@@ -547,8 +547,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   dispatch), no worker of it is left to release, so the start closes the agent terminal its answer named as
   a retire does: only while Orca shows it at the lane's worktree, and goes on once Orca shows it gone; a
   terminal it cannot close, or none its answer named, keeps the worktree for `lane retire --agent-stopped`
-  (#305). So a refused start leaves no worktree, task, running worker or terminal behind, and it
-  retires itself (`lane.retired`) once that removal is confirmed. The start holds the lane's lock from its
+  (#305). A start Orca fails at its agent-readiness stage (`state: failed`, `failedStage: agent_readiness`:
+  the agent did not become ready within `--timeout-ms`, as under heavy load, #461) is tried once more,
+  5 s (`RESTART_WAIT`) after that cleanup, and only when it left nothing running: a fresh `task-create`
+  and `worker-start` in the same worktree. orca-ide 1.4.256 fails such a start's dispatch, worker and
+  task itself and keeps only its agent terminal (`residualResources`, closed by `worker-release`), so
+  what is left of the first attempt is its failed task and dispatch in the Run's history. A second such
+  failure, and any other failure, refuses as above, in Orca's words. So a refused start leaves no
+  worktree, task, running worker or terminal behind, and it retires itself (`lane.retired`) once that
+  removal is confirmed. The start holds the lane's lock from its
   launch record to its launch and its `worker_done` expectation, or its refusal, so a `lane retire` meanwhile
   waits for it, and a start that finds its lane retired by a retire that took the lock first makes nothing
   and logs nothing. A command that waits for a lane's lock refuses after 60 s, in one line naming the lane,

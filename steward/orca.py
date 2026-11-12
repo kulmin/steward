@@ -36,6 +36,7 @@ ASK_MARGIN = 10.0
 SCAN_TTL = 30.0  # seconds Orca keeps a repo's worktree scan before it looks for new worktrees again
 NOT_FOUND = "selector_not_found"  # Orca's error code for a selector that names nothing it knows
 NO_DISPATCH = "dispatch_not_found"  # its code for a dispatch it has no record of (recorded: `error.json`)
+READINESS = "agent_readiness"  # the stage of a start whose agent did not become ready (or was blocked)
 READS = "orca-ide 1.4.256"  # the Orca whose answers steward reads, as recorded (the contract)
 
 
@@ -70,11 +71,19 @@ class Ended(Exception):
 
 class StartFailed(OrcaError):
     """`worker-start` answered, but no worker steward can use is ready; `dispatch` names the Dispatch it may
-    leave behind, still running or holding the agent terminal `terminal`."""
+    leave behind, still running or holding the agent terminal `terminal`, and `stage` the stage at which Orca
+    says the start failed (`state: failed`), if it does."""
 
-    def __init__(self, *parts: str, said: Written | None = None, dispatch: str | None, terminal: str | None):
+    def __init__(
+        self,
+        *parts: str,
+        said: Written | None = None,
+        dispatch: str | None,
+        terminal: str | None,
+        stage: str | None = None,
+    ):
         super().__init__(*parts, said=said)
-        self.dispatch, self.terminal = dispatch, terminal
+        self.dispatch, self.terminal, self.stage = dispatch, terminal, stage
 
 
 def cli(environ: Mapping[str, str]) -> str | None:
@@ -535,9 +544,13 @@ def start_worker(
         state = _get(result, "state", str, verb)
         if state != "ready":
             stage = result.get("failedStage") or result.get("stage")
-            said = Written(f"{state} (stage {stage})" if stage and isinstance(stage, str) else state)
+            stage = stage if stage and isinstance(stage, str) else None
             raise StartFailed(
-                f"{verb}: the worker is not ready: ", said=said, dispatch=dispatch, terminal=terminal
+                f"{verb}: the worker is not ready: ",
+                said=Written(f"{state} (stage {stage})" if stage else state),
+                dispatch=dispatch,
+                terminal=terminal,
+                stage=stage if state == "failed" else None,
             )
         _get(result, "effects", list, verb)
         return Dispatched(

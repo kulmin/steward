@@ -36,11 +36,12 @@ still unread in its dispatch's mailbox (a reply is stored as `status`) records a
 
 Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: the paths Orca already has),
 FAKE_ORCA_CALLS and FAKE_ORCA_BEHAVIOUR (the lab's), FAKE_ORCA_PATH (prepended to the worker's PATH).
-FAKE_ORCA_START_FAILS starts the worker's terminal but answers, as the real Orca did when its readiness wait
-timed out, that it failed (recorded: `worker-start-failed.json`); like Orca it then answers only by
-`--timeout-ms`, and hangs without one. FAKE_ORCA_START_MALFORMED answers ready without `effects`, and
-FAKE_ORCA_START_UNREADABLE starts the worker but answers no JSON, so nothing names its dispatch: text, or with
-`nested` an array nested deeper than a JSON decoder reads.
+FAKE_ORCA_START_FAILS names, comma-separated, the stage at which each start in turn fails, until as many
+failed: it starts the worker's terminal but answers, as the real Orca did when its readiness wait timed out
+(`agent_readiness`), that it failed at that stage (recorded: `worker-start-failed.json`); like Orca it then
+answers only by `--timeout-ms`, and hangs without one. FAKE_ORCA_START_MALFORMED answers ready without
+`effects`, and FAKE_ORCA_START_UNREADABLE starts the worker but answers no JSON, so nothing names its
+dispatch: text, or with `nested` an array nested deeper than a JSON decoder reads.
 FAKE_ORCA_OVERLAP holds the checks `repo list` and `run-current` open for a second caller (`overlap`).
 FAKE_ORCA_FAILS fails the command it names (`orchestration worker-stop`, say) with the recorded error,
 saying what follows its `: `, if anything, under a code of its own that steward takes as any failure (the
@@ -137,6 +138,7 @@ def state():
         data.setdefault("worktrees", [])  # Orca's record of each worktree it found
         data.setdefault("removing", [])  # the worktrees its background removal has not finished
         data.setdefault("seq", 0)
+        data.setdefault("failedStarts", 0)  # the starts FAKE_ORCA_START_FAILS failed
         try:
             yield data
         finally:  # also when a handler exits inside, having answered; whole, as test readers take no lock
@@ -491,13 +493,17 @@ def worker_start(argv, args):
             effect["id"] = terminal
         elif effect["kind"] == "worktree":
             effect["id"] = worktree
-    if os.environ.get("FAKE_ORCA_START_FAILS"):
+    stages = os.environ.get("FAKE_ORCA_START_FAILS", "").split(",")
+    with state() as data:  # the terminal of a failed start stays, idle, until worker-release closes it
+        stage = stages[data["failedStarts"]] if data["failedStarts"] < len(stages) else ""
+        if stage:
+            data["failedStarts"] += 1
+            data["dispatches"][dispatch]["status"] = "failed"
+    if stage:
         if "timeout-ms" not in args:
             time.sleep(3600)
-        with state() as data:  # the terminal stays, idle, until worker-release closes it
-            data["dispatches"][dispatch]["status"] = "failed"
         failed |= {"runId": run, "taskId": args["task"], "dispatchId": dispatch}
-        emit({"id": "fake", "ok": True, "result": failed}, 1)
+        emit({"id": "fake", "ok": True, "result": failed | {"stage": stage, "failedStage": stage}}, 1)
     if unreadable := os.environ.get("FAKE_ORCA_START_UNREADABLE"):
         print(
             "[" * 100000 + "]" * 100000

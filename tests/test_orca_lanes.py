@@ -759,8 +759,8 @@ def worker_running(lab):
 @pytest.mark.parametrize("failure", ["worker-start", "malformed"])
 def test_a_refused_orca_start_leaves_no_worktree_or_task(lab, monkeypatch, failure):
     lab.set_behaviour("exec sleep 60")
-    if failure == "worker-start":  # as recorded: Orca's own readiness wait timed out, and it says so
-        monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")
+    if failure == "worker-start":  # failed past its agent's readiness, so never tried again (#461)
+        monkeypatch.setenv("FAKE_ORCA_START_FAILS", "dispatch_input")
     else:
         monkeypatch.setenv("FAKE_ORCA_START_MALFORMED", "1")
     result = lab.start("--kind", "author", "--branch", "steward/fix-it")
@@ -777,7 +777,7 @@ def test_a_refused_orca_start_leaves_no_worktree_or_task(lab, monkeypatch, failu
     assert "worktree rm" in order
     # No usable worker: its dispatch is stopped and its agent terminal closed before the worktree goes.
     expected = (
-        "is not ready. Orca said: failed (stage agent_readiness)" if failure == "worker-start" else "effects"
+        "is not ready. Orca said: failed (stage dispatch_input)" if failure == "worker-start" else "effects"
     )
     assert expected in result.stderr
     (left,) = json.loads((lab.orca / "state.json").read_text())["dispatches"]
@@ -790,6 +790,31 @@ def test_a_refused_orca_start_leaves_no_worktree_or_task(lab, monkeypatch, failu
     assert flag(update, "--status") == "failed"
     assert not list(dispatch.worktrees_dir(lab.root).iterdir())
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
+
+
+@pytest.mark.parametrize("fails", [1, 2])
+def test_an_orca_start_whose_agent_was_not_ready_is_tried_once_more(lab, monkeypatch, fails):
+    # Load keeps the agent from becoming ready in time, and Orca fails the start at that stage (#461): once
+    # its terminal is closed, nothing of it runs, so after RESTART_WAIT a fresh task and worker start in the
+    # same worktree. A second such failure refuses, in Orca's words.
+    lab.set_behaviour("exec sleep 60")
+    monkeypatch.setenv("FAKE_ORCA_START_FAILS", ",".join([orca.READINESS] * fails))
+    result = lab.start("--kind", "investigate")
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    dispatches = json.loads((lab.orca / "state.json").read_text())["dispatches"]
+    (_, first), (dispatched, second) = dispatches.items()
+    assert first["closed"] and first["task"] != second["task"]
+    assert second["answered"] - first["answered"] >= orcabackend.RESTART_WAIT
+    order = commands(lab)
+    starts = [index for index, command in enumerate(order) if command == "orchestration worker-start"]
+    assert len(starts) == 2 and starts[0] < order.index("orchestration worker-release") < starts[1]
+    if fails == 1:
+        assert result.returncode == 0, result.stderr
+        assert data_of(lab, lane, "lane.dispatched")["dispatch"] == dispatched and worker_running(lab)
+        return
+    said = "Orca: worker-start: the worker is not ready. Orca said: failed (stage agent_readiness)\n"
+    assert result.returncode == 1 and result.stderr.endswith(said), result.stderr
+    assert lab.kinds(lane)[-2:] == ["lane.refused", "lane.retired"] and not worker_running(lab)
 
 
 def test_a_checkout_that_fails_once_git_made_the_tree_leaves_no_tree(lab, monkeypatch):
@@ -933,7 +958,7 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
             watch._tick_lanes(lab.root, dict(os.environ))
         assert "lane.dead" not in lab.kinds(lane)
     else:
-        monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")
+        monkeypatch.setenv("FAKE_ORCA_START_FAILS", "dispatch_input")
         result = lab.start("--kind", "author", "--branch", "steward/fix-it")
         monkeypatch.delenv("FAKE_ORCA_START_FAILS")
         lane = lab.events()[0]["subject"].removeprefix("lane:")
@@ -973,7 +998,7 @@ def test_a_resume_that_never_launched_retires_though_its_branch_holds_commits_no
     paused = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(paused, "lane.done")
     lab.set_behaviour("exec sleep 60")  # the worker Orca starts, then stops as its start failed, adds nothing
-    monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")
+    monkeypatch.setenv("FAKE_ORCA_START_FAILS", "dispatch_input")
     monkeypatch.setenv("FAKE_ORCA_RM_FAILS", "1")
     resumed = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
     made = set(lanes.records(lab.root)) - {paused}
@@ -2007,7 +2032,7 @@ def test_a_retire_that_takes_the_lane_lock_first_is_its_only_retirement(lab, mon
 
 def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, monkeypatch):
     lab.set_behaviour("exec sleep 60")
-    monkeypatch.setenv("FAKE_ORCA_START_FAILS", "1")
+    monkeypatch.setenv("FAKE_ORCA_START_FAILS", orca.READINESS)
     monkeypatch.setenv("FAKE_ORCA_FAILS", "orchestration worker-stop")
     result = lab.start("--kind", "investigate")
     assert result.returncode == 1 and "the worktree stays" in result.stderr
@@ -2126,9 +2151,10 @@ def test_a_failed_start_whose_dispatch_orca_forgot_cleans_up_once_its_terminal_i
     # worktree and removes the tree as any refused start does; with no terminal on record (an answer without
     # `effects`) or one it cannot close, it keeps the tree and names the retire that ends it (#305).
     lab.set_behaviour("exec sleep 60")
-    monkeypatch.setenv(
-        "FAKE_ORCA_START_MALFORMED" if terminal == "none on record" else "FAKE_ORCA_START_FAILS", "1"
-    )
+    if terminal == "none on record":
+        monkeypatch.setenv("FAKE_ORCA_START_MALFORMED", "1")
+    else:
+        monkeypatch.setenv("FAKE_ORCA_START_FAILS", "dispatch_input")
     monkeypatch.setenv("FAKE_ORCA_FORGETS_DISPATCHES", "1")
     if terminal == "close fails":
         monkeypatch.setenv("FAKE_ORCA_CLOSE_FAILS", "1")
@@ -2233,7 +2259,10 @@ def test_a_failed_start_whose_terminal_orca_keeps_retires_once_that_terminal_is_
     lab, monkeypatch, start
 ):
     lab.set_behaviour("exec sleep 60")
-    monkeypatch.setenv("FAKE_ORCA_START_FAILS" if start == "failed" else "FAKE_ORCA_START_MALFORMED", "1")
+    if start == "failed":  # not retried, as Orca keeps its terminal (#461)
+        monkeypatch.setenv("FAKE_ORCA_START_FAILS", orca.READINESS)
+    else:
+        monkeypatch.setenv("FAKE_ORCA_START_MALFORMED", "1")
     monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", KEY if "key" in start else STEP)
     started = lab.start("--kind", "investigate").stderr
     lane = lab.events()[0]["subject"].removeprefix("lane:")

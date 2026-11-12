@@ -1,11 +1,17 @@
+import atexit
 import contextlib
 import datetime
 import json
+import locale
 import os
+import pickle
+import selectors
 import shutil
+import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -64,16 +70,235 @@ def chained(directory: Path, end: Path) -> Path:
 
 
 def steward(*args, cwd=None, env=None, stdin=None, text=True, timeout=TIMEOUT):
-    """Run the launcher, as a user does; `env` adds to (or overrides) the test's environment."""
+    """Run the launcher, as a user does; `env` adds to (or overrides) the test's environment. Forked by the
+    worker's server (`FORKS`), or run by exec: a command of `EXECED`, or a call that sets what Python reads
+    only as it starts otherwise than the server started with (`STARTUP`)."""
+    argv, environ = [CHECKOUT / "bin" / "steward", *args], {**os.environ, **(env or {})}
+    forked = not any(tuple(map(str, args[: len(command)])) == command for command in EXECED)
+    if forked and (control := _server(environ)):
+        return _forked(control, argv, cwd, environ, stdin, text, timeout)
     return subprocess.run(
-        [CHECKOUT / "bin" / "steward", *args],
-        capture_output=True,
-        text=text,
-        cwd=cwd,
-        env={**os.environ, **(env or {})},
-        input=stdin,
-        timeout=timeout,
+        argv, capture_output=True, text=text, cwd=cwd, env=environ, input=stdin, timeout=timeout
     )
+
+
+# A test worker's fork-server of the launcher (`steward`): one Python that has imported steward and run
+# nothing of it, so no cache, lock or descriptor of a command's reaches a child, and forks a child for each
+# call. The child takes the call's stdin, stdout, stderr, cwd and whole environment, closes every other
+# descriptor, as an exec does, and runs bin/steward itself: a call costs a fork, not Python's start and
+# steward's imports, some 60 ms of CPU each on CI's slowest runner, for most of a run's 4,000 calls (#441).
+# Its reply is the child's PID, then its wait status once reaped; a byte from the caller, or the caller gone,
+# SIGKILLs the child first.
+FORKS = """
+import atexit, codecs, gc, importlib, locale, os, pickle, pkgutil, runpy, selectors, signal, socket, sys
+import threading
+
+launcher, control = sys.argv[1], socket.socket(fileno=int(sys.argv[2]))
+sys.path[0] = os.path.dirname(launcher)  # as Python runs the launcher, never -c's '' for the cwd
+sys.path.insert(0, os.path.dirname(sys.path[0]))
+import steward
+
+for module in pkgutil.iter_modules(steward.__path__):
+    if module.name != "__main__":  # which runs a command
+        importlib.import_module(f"steward.{module.name}")
+del sys.path[0]  # which the launcher inserts again
+# the launcher's own test: under any other encoding it would exec itself, so the caller runs it by exec
+encodings = (sys.getfilesystemencoding(), locale.getpreferredencoding(False))
+utf8 = {codecs.lookup(each).name for each in encodings}
+control.sendall(pickle.dumps((dict(os.environ), utf8 == {"utf-8"})))
+gc.freeze()  # what it imported, which no collection of a child's walks, so no child copies its pages
+
+
+def serve():
+    woken, wake = os.pipe()
+    os.set_blocking(wake, False)
+    signal.set_wakeup_fd(wake)
+    signal.signal(signal.SIGCHLD, lambda *_: None)
+    children, selector = {}, selectors.DefaultSelector()
+    selector.register(control, selectors.EVENT_READ)
+    selector.register(woken, selectors.EVENT_READ)
+    while True:
+        for key, _ in selector.select():
+            if key.fileobj is control:
+                message, fds, _, _ = socket.recv_fds(control, 1 << 24, 5)
+                if not message:  # the worker is gone
+                    sys.exit()
+                reply = socket.socket(fileno=fds[0])
+                pid = os.fork()
+                if pid == 0:
+                    signal.set_wakeup_fd(-1)
+                    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+                    selector.close()
+                    for each in (control, reply, *children.values()):
+                        each.close()
+                    os.close(woken)
+                    os.close(wake)
+                    return pickle.loads(message), fds[1:]
+                for fd in fds[1:]:
+                    os.close(fd)
+                reply.sendall(pid.to_bytes(8, "little"))
+                children[pid] = reply
+                selector.register(reply, selectors.EVENT_READ, pid)
+            elif key.fileobj is woken:
+                os.read(woken, 4096)
+                while children and (reaped := os.waitpid(-1, os.WNOHANG))[0]:
+                    reply = children.pop(reaped[0])
+                    if reply.fileno() in selector.get_map():  # unless the caller is gone
+                        selector.unregister(reply)
+                    try:
+                        reply.sendall(reaped[1].to_bytes(4, "little"))
+                    except OSError:  # the caller is gone
+                        pass
+                    reply.close()
+            elif key.data in children:
+                if not key.fileobj.recv(1):
+                    selector.unregister(key.fileobj)
+                os.kill(key.data, signal.SIGKILL)
+
+
+(args, environ), (stdin, stdout, stderr, cwd) = serve()
+os.fchdir(cwd)
+for target, fd in enumerate((stdin, stdout, stderr)):
+    os.dup2(fd, target)
+for fd in map(int, os.listdir("/dev/fd")):  # those open, where a range to the limit takes some 60 ms
+    if fd > 2:
+        try:
+            os.close(fd)
+        except OSError:  # the listing's own
+            pass
+os.environ.clear()
+for name, value in environ:
+    os.environb[name] = value
+sys.argv = list(map(os.fsdecode, args))
+# Its end as Python's own, but for freeing every object it took over from the server, which copies each page
+# the server holds (some 25 ms): the exit status SystemExit gives, an exception's traceback, threads joined,
+# exit functions run, output flushed, and every object of its own that nothing holds freed, each sqlite
+# connection closed too, which checkpoints its WAL (steward holds no resource in a module's globals); an
+# interrupt that ends it, by the signal itself.
+code, interrupted = 0, False
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+except SystemExit as exit:
+    if exit.code is None or isinstance(exit.code, int):
+        code = exit.code or 0
+    else:
+        print(exit.code, file=sys.stderr)
+        code = 1
+except BaseException as error:
+    sys.excepthook(type(error), error, error.__traceback__)
+    code, interrupted = 1, isinstance(error, KeyboardInterrupt)
+threading._shutdown()
+atexit._run_exitfuncs()
+for stream in (sys.stdout, sys.stderr):
+    try:
+        stream.flush()
+    except OSError:
+        code = 120
+gc.collect()
+if interrupted:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    os.kill(os.getpid(), signal.SIGINT)
+os._exit(code & 0xFF)
+"""
+# The commands whose process others find by its environment or command line in /proc, which a forked child
+# shows as the server's: a lane's supervisor, which a retire identifies, the agent a secret command may leave,
+# which a test's leak check finds by its HOME, and a watcher
+EXECED = (("lane", "supervise"), ("secret",), ("watch",))
+# What Python reads only as it starts, with every LC_* and PYTHON* variable: a call that sets any of them
+# otherwise than the server started with runs the launcher by exec (`steward`)
+STARTUP = ("LANG", "LANGUAGE", "TZ")
+_forks = []  # the server's process, its control socket and the environment it started with, once started
+_starting = threading.Lock()
+
+
+def _startup(environ):
+    read = (name for name in environ if name in STARTUP or name.startswith(("LC_", "PYTHON")))
+    return {name: environ[name] for name in read}
+
+
+def _server(environ):
+    """The control socket of the worker's fork-server (`FORKS`), started at its first call, when it runs a
+    call in `environ` as an exec would; else None. Without HOME, so no test's leak check counts it its own,
+    and without the user's site directory, which no test's HOME holds."""
+    with _starting:
+        if not _forks:
+            ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            start = _startup(environ)
+            server = subprocess.Popen(
+                [sys.executable, "-s", "-c", FORKS, CHECKOUT / "bin" / "steward", str(theirs.fileno())],
+                pass_fds=[theirs.fileno()],
+                env=start,
+                cwd="/",
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
+            theirs.close()
+            started, utf8 = pickle.loads(ours.recv(1 << 20))
+            _forks.extend((server, ours, start if utf8 and started == start else None))
+            atexit.register(lambda: (ours.close(), server.wait(10)))
+    _, control, start = _forks
+    return control if start is not None and _startup(environ) == start else None
+
+
+def _forked(control, argv, cwd, environ, stdin, text, timeout):
+    """`subprocess.run(argv, capture_output=True, ...)`'s result, the call forked by the server at
+    `control`."""
+    args = [os.fsencode(arg) for arg in argv]
+    env = [(os.fsencode(name), os.fsencode(value)) for name, value in environ.items()]
+    if any(b"\0" in arg for arg in args) or any(b"\0" in name + value or b"=" in name for name, value in env):
+        raise ValueError("embedded null byte")
+    encoding = locale.getpreferredencoding(False)
+    data = memoryview(stdin.encode(encoding) if text else stdin) if stdin is not None else None
+    where = os.open(cwd if cwd is not None else ".", os.O_RDONLY | os.O_DIRECTORY)
+    reply, theirs = socket.socketpair()
+    (out, out_end), (err, err_end) = os.pipe(), os.pipe()
+    given, feed = os.pipe() if data is not None else (0, None)  # else the worker's own stdin, as run's
+    try:
+        fds = [theirs.fileno(), given, out_end, err_end, where]
+        socket.send_fds(control, [pickle.dumps((args, env))], fds)
+    finally:
+        for fd in (theirs.detach(), out_end, err_end, where, *([given] if feed is not None else [])):
+            os.close(fd)
+    said = {out: [], err: [], reply.fileno(): []}
+    deadline = None if timeout is None else time.monotonic() + timeout
+    killed = False
+    with reply, selectors.DefaultSelector() as selector:
+        for fd in said:
+            selector.register(fd, selectors.EVENT_READ)
+        if feed is not None:
+            selector.register(feed, selectors.EVENT_WRITE)
+        while selector.get_map():
+            left = None if deadline is None or killed else deadline - time.monotonic()
+            if left is not None and left <= 0:
+                reply.send(b"k")
+                killed = True
+                continue
+            for key, _ in selector.select(left):
+                if key.fd == feed:
+                    try:
+                        data = data[os.write(feed, data[:65536]) :]
+                    except BrokenPipeError:  # it reads no more
+                        data = data[:0]
+                    if not data:
+                        selector.unregister(feed)
+                        os.close(feed)
+                elif chunk := os.read(key.fd, 65536):
+                    said[key.fd].append(chunk)
+                else:
+                    selector.unregister(key.fd)
+        for fd in (out, err):
+            os.close(fd)
+    stdout, stderr, status = (b"".join(said[fd]) for fd in said)
+    if len(status) != 12:
+        raise RuntimeError(f"the fork-server ended before it reported {argv}")
+    if text:
+        stdout, stderr = (
+            each.decode(encoding).replace("\r\n", "\n").replace("\r", "\n") for each in (stdout, stderr)
+        )
+    if killed:
+        raise subprocess.TimeoutExpired(argv, timeout, stdout, stderr)
+    returncode = os.waitstatus_to_exitcode(int.from_bytes(status[8:], "little"))
+    return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
 
 
 def initialised(root, made):

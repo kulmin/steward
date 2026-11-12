@@ -995,7 +995,7 @@ def settings(
 def lane_written(roots: Iterable[Path], path: Path) -> bool:
     """Whether a lane that cannot write a git config may write the file `path`, as git names it, or swap it,
     or a directory on its way, for a link once git read it: whether `path` or any directory it names is,
-    by its real path and its identity (`events.within`), so no link, nor a name in another case or form that
+    by its real path and its identity (`events.identity`), so no link, nor a name in another case or form that
     a filesystem folds, leads past it, where a Codex lane's sandbox grants it writes (`plain.launch_args`)
     below each project root of `roots`, those steward runs lanes of on this host (`project.registered`):
     `state/`, `local/cache`, every lane's tree and a plain lane's temporary directory (`local/t`); or, of any
@@ -1008,12 +1008,14 @@ def lane_written(roots: Iterable[Path], path: Path) -> bool:
         for local in (events.local_dir(project),)
         for top in (project / "state", local / "cache", local / "t", worktrees_dir(project))
     ]
+    keys = [events.identity(top) for top in tops]
     for named in (path, *path.parents):
         real = Path(events.real(named))
-        if any(events.within(real, top) for top in tops) or any(
-            os.path.isdir(up / "objects") and os.path.lexists(up / "HEAD") and events.same(below, up / name)
+        if any(events.identity(up) in keys for up in (real, *real.parents)) or any(
+            os.path.isdir(up / "objects")
+            and os.path.lexists(up / "HEAD")
+            and any(events.same(below, up / name) for name in GIT_WRITTEN)
             for below, up in zip((real, *real.parents), real.parents, strict=False)
-            for name in GIT_WRITTEN
         ):
             return True
     return False

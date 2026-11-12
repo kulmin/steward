@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -26,7 +27,7 @@ from helpers import (
     steward,
     write_script,
 )
-from lanefixtures import HAS_TMUX, RULE, UNCARRIED, WAIT_CAP, git, orca_lab
+from lanefixtures import CLAUDE_CONFIG, HAS_TMUX, RULE, UNCARRIED, WAIT_CAP, claude_config, git, orca_lab
 
 from steward import (
     blobs,
@@ -160,6 +161,132 @@ def test_an_orca_lane_round_trip(lab):
     assert call["stdin"] == blobs.get(lab.root, started["brief"]).decode()
     positions = [call["stdin"].index(part) for part in (skill("steward-lane"), spec, RULE)]
     assert call["stdin"].startswith(f"# Steward lane {lane}\n") and positions == sorted(positions)
+
+
+def test_a_claude_orca_lane_runs_on_its_role_s_servers_alone_in_the_permission_mode_orca_gives(lab):
+    # B5 (#389): the start opens the lane's terminal at its worktree running `steward launch`, which execs
+    # the lane's recorded launch: the permission mode Orca gives the agents it launches, kept, with only a
+    # plain lane's MCP isolation added (the role's config alone, strict, the allowedMcpServers guard, no
+    # Chrome, and an environment that keeps out the IDE's server, which interactive Claude adds past them),
+    # and the model and effort, which Orca refuses with `--terminal`. Orca dispatches into that terminal and
+    # starts no agent of its own. The project selects two servers; the author's set is one of them.
+    toml = lab.root / "project.toml"
+    text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
+    text = text.replace("servers = []", 'servers = ["cloudflare", "dokploy-staging"]', 1)
+    toml.write_text(re.sub(r"(?m)^\[mcp\.roles\].*$", '[mcp.roles]\nauthor = ["dokploy-staging"]', text))
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--model", "opus", "--effort", "high")
+    call = lab.wait(lambda: lab.call(1), what="the agent", lane=lane)
+    argv, worktree = call["argv"], data_of(lab, lane, "lane.started")["worktree"]
+    assert data_of(lab, lane, "lane.started")["mcp"] == ["dokploy-staging"]
+    assert argv[:5] == ["--dangerously-skip-permissions", "--model", "opus", "--effort", "high"]
+    assert "--permission-mode" not in argv and "--allowedTools" not in argv and "-p" not in argv
+    assert flag(argv, "--mcp-config") == f"{worktree}.mcp.json"
+    assert list(json.loads(Path(flag(argv, "--mcp-config")).read_text())["mcpServers"]) == ["dokploy-staging"]
+    assert "--strict-mcp-config" in argv and "--no-chrome" in argv and "--setting-sources" not in argv
+    settings = json.loads(flag(argv, "--settings"))
+    assert settings["allowedMcpServers"] == [{"serverName": "dokploy-staging"}]
+    assert (
+        settings["disableClaudeAiConnectors"] is True
+        and settings["permissions"] == dispatch.NO_ASK_CLAUDE["permissions"]
+    )
+    assert call["env"]["CLAUDE_CODE_AUTO_CONNECT_IDE"] == "0" and call["cwd"] == worktree
+    assert call["stdin"] == blobs.get(lab.root, data_of(lab, lane, "lane.started")["brief"]).decode()
+    assert not Path(worktree, ".claude").exists()  # no guard file in its tree: the deny is on its launch
+    (create,) = [entry["argv"] for entry in orca_calls(lab) if entry["argv"][:2] == ["terminal", "create"]]
+    assert flag(create, "--worktree") == f"path:{worktree}"
+    assert shlex.split(flag(create, "--command"))[-3:] == ["launch", "--role", "author"]
+    start = next(entry["argv"] for entry in orca_calls(lab) if "worker-start" in entry["argv"])
+    assert flag(start, "--terminal") == data_of(lab, lane, "lane.dispatched")["terminal"]
+    assert not {"--agent", "--model", "--effort"} & set(start)
+    assert len(list(lab.calls.iterdir())) == 1  # no second agent
+    # A lane that runs `steward launch` itself gets its own recorded launch, as its own kind alone.
+    other = steward("launch", "--role", "gate", cwd=worktree, env={"ORCA_WORKTREE_ID": f"repo::{worktree}"})
+    assert (
+        other.returncode == 1 and f"lane {lane} launches as its kind, author, never as gate" in other.stderr
+    )
+
+
+def test_no_dispatch_reaches_a_claude_lane_before_it_sits_at_its_prompt(lab, monkeypatch, capsys):
+    # Orca types the task into the agent as it finds it, and a dialog of Claude's (its trust dialog first)
+    # takes typed input as its answer: the start waits for the prompt, which Claude's SessionStart hook
+    # marks, and dispatches only then. A prompt that does not come refuses the start: its terminal closed,
+    # its task failed, nothing typed into the dialog and nothing left.
+    monkeypatch.setenv("FAKE_CLAUDE_DIALOG", "1")
+    monkeypatch.setattr(orcabackend, "PROMPT_WAIT", 1.0)
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
+    assert "Claude did not reach its prompt within 1 s" in capsys.readouterr().err
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    assert lab.kinds(lane)[-2:] == ["lane.refused", "lane.retired"]
+    order = commands(lab)
+    assert "orchestration worker-start" not in order
+    assert order.index("terminal create") < order.index("terminal close") < order.index("worktree rm")
+    (terminal,) = json.loads((lab.orca / "state.json").read_text())["terminals"]
+    assert not (lab.orca / f"{terminal}.input").exists() and not worker_running(lab)
+    update = next(entry["argv"] for entry in orca_calls(lab) if "task-update" in entry["argv"])
+    assert flag(update, "--status") == "failed"
+    assert not list(dispatch.worktrees_dir(lab.root).iterdir())
+
+
+def test_a_claude_lane_s_worktree_is_recorded_trusted_in_claude_s_config_and_nothing_else_changes(lab):
+    # Claude reads no trust of the project root's for a lane's worktree, its own git root, so steward records
+    # that worktree trusted before the launch, as Orca does for every agent it launches: that one record,
+    # under Claude's own lock, the rest of the file as Claude wrote it, byte for byte, and its mode kept.
+    config = Path(os.environ["HOME"]) / ".claude.json"
+    config.chmod(0o600)
+    lab.set_behaviour("exec sleep 60")
+    lanes_ = [lab.started("--kind", "author") for _ in range(2)]
+    trees = [data_of(lab, lane, "lane.started")["worktree"] for lane in lanes_]
+    trusted = {tree: {"hasTrustDialogAccepted": True} for tree in trees}
+    expected = {**CLAUDE_CONFIG, "projects": {**CLAUDE_CONFIG["projects"], **trusted}}
+    assert config.read_text() == claude_config(expected)
+    assert config.stat().st_mode & 0o777 == 0o600 and not Path(f"{config}.lock").exists()
+
+
+@pytest.mark.parametrize("case", ["its lock is held", "it is no JSON", "it holds no projects object"])
+def test_a_claude_config_steward_cannot_lock_or_read_refuses_and_is_left_as_it_was(lab, monkeypatch, case):
+    # Steward writes Claude's config only under the lock Claude takes, and only a config it read whole:
+    # one locked past TRUST_WAIT, or one that is no JSON object of projects, refuses by name, unchanged. A
+    # start refused so has opened no terminal and leaves nothing.
+    config = Path(os.environ["HOME"]) / ".claude.json"
+    held = {"it is no JSON": '{"numStartups": 7,', "it holds no projects object": '{"projects": []}'}
+    if case in held:
+        config.write_text(held[case])
+    before = config.read_bytes()
+    monkeypatch.setattr(orcabackend, "TRUST_WAIT", 0.2)
+    if case == "its lock is held":
+        Path(f"{config}.lock").mkdir()
+    with pytest.raises(dispatch.Refused, match=re.escape(f"Claude's config {config}, as Claude would show")):
+        orcabackend.trust(os.environ, lab.tmp / "tree")
+    assert config.read_bytes() == before
+    if case == "it is no JSON":
+        refused = lab.start("--kind", "author")
+        assert refused.returncode == 1 and "does not parse as JSON" in refused.stderr, refused.stderr
+        assert "terminal create" not in commands(lab) and not list(dispatch.worktrees_dir(lab.root).iterdir())
+        assert config.read_bytes() == before
+
+
+def test_retire_closes_the_terminal_steward_opened_for_a_claude_lane_which_orca_never_releases(lab):
+    # Orca never releases a terminal it did not open, whatever its release answers (B3, #387), so the retire
+    # closes the lane's terminal itself before it removes the worktree, and its agent is gone.
+    lab.set_behaviour("steward lane done --outcome succeeded --body done; exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    lab.wait_kind(lane, "lane.done")
+    terminal = data_of(lab, lane, "lane.dispatched")["terminal"]
+    pid = json.loads((lab.orca / "state.json").read_text())["terminals"][terminal]["pid"]
+    before = len(orca_calls(lab))
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
+    order = commands(lab)[before:]
+    assert (
+        order.index("orchestration worker-release")
+        < order.index("terminal close")
+        < order.index("worktree rm")
+    )
+    with pytest.raises(ProcessLookupError):
+        os.killpg(pid, 0)
 
 
 def test_messages_sent_with_orca_directly_are_logged_once_and_the_inbox_acks(lab, monkeypatch):
@@ -747,9 +874,10 @@ def test_an_orca_fix_round_is_on_the_pr_branch(lab):
 
 
 def worker_running(lab):
-    """Whether any worker process the fake started (its agent terminal) still runs."""
-    running = False
-    for worker in json.loads((lab.orca / "state.json").read_text())["dispatches"].values():
+    """Whether any worker process the fake started (its agent terminal), or a terminal steward opened for
+    one, still runs."""
+    running, state = False, json.loads((lab.orca / "state.json").read_text())
+    for worker in [*state["dispatches"].values(), *state["terminals"].values()]:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(worker["pid"], 0)
             running = True
@@ -795,15 +923,16 @@ def test_a_refused_orca_start_leaves_no_worktree_or_task(lab, monkeypatch, failu
 @pytest.mark.parametrize("fails", [1, 2])
 def test_an_orca_start_whose_agent_was_not_ready_is_tried_once_more(lab, monkeypatch, fails):
     # Load keeps the agent from becoming ready in time, and Orca fails the start at that stage (#461): once
-    # its terminal is closed, nothing of it runs, so after RESTART_WAIT a fresh task and worker start in the
-    # same worktree. A second such failure refuses, in Orca's words.
+    # steward closed the terminal it opened for the agent, nothing of it runs, so after RESTART_WAIT a fresh
+    # task, terminal and worker start in the same worktree. A second such failure refuses, in Orca's words.
     lab.set_behaviour("exec sleep 60")
     monkeypatch.setenv("FAKE_ORCA_START_FAILS", ",".join([orca.READINESS] * fails))
     result = lab.start("--kind", "investigate")
     lane = lab.events()[0]["subject"].removeprefix("lane:")
-    dispatches = json.loads((lab.orca / "state.json").read_text())["dispatches"]
-    (_, first), (dispatched, second) = dispatches.items()
-    assert first["closed"] and first["task"] != second["task"]
+    state = json.loads((lab.orca / "state.json").read_text())
+    (_, first), (dispatched, second) = state["dispatches"].items()
+    assert state["terminals"][first["terminal"]]["closed"] and first["task"] != second["task"]
+    assert first["terminal"] != second["terminal"]
     assert second["answered"] - first["answered"] >= orcabackend.RESTART_WAIT
     order = commands(lab)
     starts = [index for index, command in enumerate(order) if command == "orchestration worker-start"]
@@ -1014,7 +1143,6 @@ def test_a_resume_that_never_launched_retires_though_its_branch_holds_commits_no
 @pytest.mark.parametrize(
     ("agent", "name", "read", "guard"),
     [
-        ("claude", ".claude/settings.local.json", json.loads, {"permissions": {"deny": ["AskUserQuestion"]}}),
         (
             "codex",
             ".codex/config.toml",
@@ -1026,9 +1154,10 @@ def test_a_resume_that_never_launched_retires_though_its_branch_holds_commits_no
 def test_an_orca_lanes_tree_guards_its_agent_from_asking_the_owner_and_a_retire_counts_it_only_changed(
     lab, agent, name, read, guard
 ):
-    # Orca launches the agent with flags of its own, so the agent reads the deny of its interactive question
-    # tool from its tree (#448). The file is steward's, not the lane's work: a retire removes the tree, and
-    # counts the file only once the lane changed it.
+    # Orca launches a Codex agent with flags of its own, so the agent reads the deny of its interactive
+    # question tool from its tree (#448); a Claude lane's rides on the launch steward records (B5). The file
+    # is steward's, not the lane's work: a retire removes the tree, and counts the file only once the lane
+    # changed it.
     lab.set_behaviour("exec sleep 60")
     kept, changed = (lab.started("--kind", "author", "--agent", agent) for _ in range(2))
     for lane in (kept, changed):
@@ -1070,7 +1199,12 @@ def pushed(lab, name, text=None, link=None):
     ("agent", "name", "held", "unguarded"),
     [
         ("codex", ".codex/config.toml", 'model = "o3"\n', True),
-        ("claude", ".claude/settings.local.json", '{"permissions": {"deny": ["AskUserQuestion"]}}\n', False),
+        (
+            "claude",
+            ".claude/settings.local.json",
+            '{"model": "haiku"}\n',
+            False,
+        ),  # its deny rides on its launch
     ],
 )
 def test_an_orca_lane_of_a_repo_that_tracks_its_agents_guard_file_works_on_it_as_any_file_and_is_warned_of(
@@ -1931,7 +2065,7 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
         assert (worktree / ".git").exists() and not Path(launch["gitdir"]).exists()
     else:  # the build ran as Orca looked for the tree, which it never found, so git removes it
         error = FIXTURES / "orca" / "error.json"
-        build = f"cd {dispatch.worktrees_dir(lab.root)}/lane_* && {made}"
+        build = f"cd {dispatch.worktrees_dir(lab.root)}/lane_*/ && {made}"
         builds = f'case "$*" in *"worktree show"*) {build}; cat "{error}"; exit 1;; esac'
         write_script(fake_bin / "orca-ide", f"{builds}\n{ORCA_FAKES['stateful']}")
         monkeypatch.setenv("FAKE_ORCA_SCAN_DELAY", "60")
@@ -2061,11 +2195,12 @@ def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, m
 def test_an_orca_call_that_fails_to_stop_a_lane_stops_it_naming_orca_s_answer_written(
     lab, monkeypatch, command, failing
 ):
+    # A Codex lane, whose agent and terminal Orca starts and its release closes.
     # A retire or a resume's hand-over that cannot stop the worker records the lane stopped with why, as
     # for a terminal it cannot close, and prints the same; what Orca said is withheld alone, as it holds a key
     # (#115). Once the owner stopped the agent and says so, it goes on, Orca failing still, as plain (#298).
     lab.set_behaviour("steward lane done --outcome succeeded --body paused; exec sleep 60")
-    lane = lab.started("--kind", "author", "--pr", "7")
+    lane = lab.started("--kind", "author", "--agent", "codex", "--pr", "7")
     lab.wait_kind(lane, "lane.done")
     worktree = Path(lanes.owned(lab.root, lane)["worktree"])
     monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", "retained")  # so the retire reads its terminal
@@ -2074,7 +2209,7 @@ def test_an_orca_call_that_fails_to_stop_a_lane_stops_it_naming_orca_s_answer_wr
     if command == "retire":
         refused = steward("lane", "retire", lane, cwd=lab.root)
     else:
-        refused = lab.start("--kind", "author", "--pr", "7", "--resume", lane)
+        refused = lab.start("--kind", "author", "--agent", "codex", "--pr", "7", "--resume", lane)
     said = f"Orca could not stop lane {lane}'s worker ({failing}); retire or resume {lane} again"
     assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
     assert refused.stderr.endswith(". Orca said: withheld\n"), refused.stderr
@@ -2088,7 +2223,9 @@ def test_an_orca_call_that_fails_to_stop_a_lane_stops_it_naming_orca_s_answer_wr
         done = steward("lane", "retire", lane, "--agent-stopped", cwd=lab.root)
         assert done.returncode == 0 and lab.status(lane) == "retired" and not worktree.exists(), done.stderr
     else:
-        done = lab.start("--kind", "author", "--pr", "7", "--resume", lane, "--agent-stopped")
+        done = lab.start(
+            "--kind", "author", "--agent", "codex", "--pr", "7", "--resume", lane, "--agent-stopped"
+        )
         assert done.returncode == 0 and lanes.owned(lab.root, lane).get("resumed_by"), done.stderr
 
 
@@ -2099,12 +2236,13 @@ def test_an_orca_call_that_fails_to_stop_a_lane_stops_it_naming_orca_s_answer_wr
 def test_a_dispatch_orca_has_no_record_of_is_stopped_once_orca_shows_its_terminal_gone(
     lab, monkeypatch, command, terminal
 ):
+    # A Codex lane, whose agent and terminal Orca starts and its release closes.
     # Orca restarted or forgot the dispatch, so `worker-stop` answers `dispatch_not_found` on every try: no
     # worker of it runs, but its agent's terminal may. The retire or resume goes on without `--agent-stopped`
     # only once it closed the terminal on record and Orca shows it gone; with none on record, or a close or
     # show that fails, it keeps the lane stopped until the owner stopped the agent and says so (#298).
     lab.set_behaviour("steward lane done --outcome succeeded --body paused; exec sleep 60")
-    lane = lab.started("--kind", "author", "--pr", "7")
+    lane = lab.started("--kind", "author", "--agent", "codex", "--pr", "7")
     lab.wait_kind(lane, "lane.done")
     launch = lanes.owned(lab.root, lane)
     worktree, dispatched = Path(launch["worktree"]), launch["dispatch"]
@@ -2117,7 +2255,7 @@ def test_a_dispatch_orca_has_no_record_of_is_stopped_once_orca_shows_its_termina
     def go(*flags):
         if command == "retire":
             return steward("lane", "retire", lane, *flags, cwd=lab.root)
-        return lab.start("--kind", "author", "--pr", "7", "--resume", lane, *flags)
+        return lab.start("--kind", "author", "--agent", "codex", "--pr", "7", "--resume", lane, *flags)
 
     before = len(orca_calls(lab))
     if terminal != "closes":
@@ -2146,6 +2284,7 @@ def test_a_dispatch_orca_has_no_record_of_is_stopped_once_orca_shows_its_termina
 def test_a_failed_start_whose_dispatch_orca_forgot_cleans_up_once_its_terminal_is_gone(
     lab, monkeypatch, terminal
 ):
+    # A Codex lane, whose agent and terminal Orca starts and its release closes.
     # Orca forgot the dispatch a failed `worker-start` left, so `worker-stop` answers `dispatch_not_found`: no
     # worker of it runs, but its agent's terminal may. The start closes the terminal Orca still shows at the
     # worktree and removes the tree as any refused start does; with no terminal on record (an answer without
@@ -2158,7 +2297,7 @@ def test_a_failed_start_whose_dispatch_orca_forgot_cleans_up_once_its_terminal_i
     monkeypatch.setenv("FAKE_ORCA_FORGETS_DISPATCHES", "1")
     if terminal == "close fails":
         monkeypatch.setenv("FAKE_ORCA_CLOSE_FAILS", "1")
-    result = lab.start("--kind", "investigate")
+    result = lab.start("--kind", "investigate", "--agent", "codex")
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     worktree = Path(data_of(lab, lane, "lane.started")["worktree"])
     assert result.returncode == 1 and len(result.stderr.splitlines()) == 1, result.stderr
@@ -2258,13 +2397,14 @@ def test_a_stop_whose_later_orca_call_never_ran_records_the_lane_stopped(
 def test_a_failed_start_whose_terminal_orca_keeps_retires_once_that_terminal_is_closed(
     lab, monkeypatch, start
 ):
+    # A Codex lane, whose agent and terminal Orca starts and its release closes.
     lab.set_behaviour("exec sleep 60")
     if start == "failed":  # not retried, as Orca keeps its terminal (#461)
         monkeypatch.setenv("FAKE_ORCA_START_FAILS", orca.READINESS)
     else:
         monkeypatch.setenv("FAKE_ORCA_START_MALFORMED", "1")
     monkeypatch.setenv("FAKE_ORCA_RELEASE_RETAINS", KEY if "key" in start else STEP)
-    started = lab.start("--kind", "investigate").stderr
+    started = lab.start("--kind", "investigate", "--agent", "codex").stderr
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     # Orca's words, here shaped as a step, come only after steward's cause and both steps, behind their
     # markers (#322); a secret-shaped one is withheld, steward's reason and remedy kept.
@@ -2444,6 +2584,7 @@ def test_a_start_orca_refuses_names_what_orca_said_only_after_its_cause(lab, mon
 
 
 def test_a_start_cut_off_in_worker_start_refuses_to_retire_until_its_agent_is_stopped(lab, monkeypatch):
+    # A Codex lane, whose agent and terminal Orca starts and its release closes.
     lab.set_behaviour("echo draft > notes.txt; exec sleep 60")
     start_worker = orca.start_worker
 
@@ -2455,7 +2596,9 @@ def test_a_start_cut_off_in_worker_start_refuses_to_retire_until_its_agent_is_st
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     with pytest.raises(KeyboardInterrupt):
-        cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
+        cli.main(
+            ["lane", "start", "--kind", "author", "--agent", "codex", "--spec", str(lab.tmp / "spec.md")]
+        )
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     worktree = Path(data_of(lab, lane, "lane.started")["worktree"])
     lab.wait((worktree / "notes.txt").exists, what="the draft", lane=lane)
@@ -2468,9 +2611,10 @@ def test_a_start_cut_off_in_worker_start_refuses_to_retire_until_its_agent_is_st
 def test_a_failed_start_that_names_no_dispatch_refuses_to_retire_until_its_agent_is_stopped(
     lab, monkeypatch, unreadable
 ):
+    # A Codex lane, whose agent and terminal Orca starts and its release closes.
     lab.set_behaviour("exec sleep 60")
     monkeypatch.setenv("FAKE_ORCA_START_UNREADABLE", unreadable)  # the worker runs, but no answer names it
-    result = lab.start("--kind", "investigate")
+    result = lab.start("--kind", "investigate", "--agent", "codex")
     assert result.returncode == 1 and "no dispatch names a worker" in result.stderr
     assert "Traceback" not in result.stderr and len(result.stderr.splitlines()) == 1, result.stderr
     lane = lab.events()[0]["subject"].removeprefix("lane:")
@@ -2689,12 +2833,13 @@ def test_retire_stops_the_orca_worker_first_then_keeps_a_dirty_worktree(lab, mon
 def test_a_lane_retired_right_after_its_worker_done_has_its_idle_agent_closed_first(
     lab, monkeypatch, release
 ):
+    # A Codex lane, whose agent and terminal Orca starts and its release closes.
     # A settled worker's agent still idles in its terminal: worker-stop leaves it and worker-release closes
     # it. When Orca retains it, the retire closes that terminal itself and confirms it is gone (#241); Orca
     # still answers `retained` once the owner closed it, but shows it exited or forgets its handle, and the
     # retire then goes on (#26).
     lab.set_behaviour("steward lane done --outcome succeeded --body done; exec sleep 60")
-    lane = lab.started("--kind", "investigate")
+    lane = lab.started("--kind", "investigate", "--agent", "codex")
     lab.wait_kind(lane, "lane.done")
     (pid,) = [
         entry["pid"] for entry in json.loads((lab.orca / "state.json").read_text())["dispatches"].values()

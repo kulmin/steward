@@ -82,6 +82,7 @@ VAULT = Path("vault", "agents.kdbx")  # below the root
 MADE = "secret-files.json"
 UNHELD = "refused: the request holds no descriptor, open for writing, of the file at the path it names"
 SERVICE = "steward"  # the OS keyring entry's service; the vault's path tells one project's from another's
+HEADER = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")  # a header's name, an HTTP token (RFC 9110)
 # Each refusal of a command that needs the vault, finds no agent and starts none from the OS keyring (#447):
 # the vault is locked, the keyring's cause, then both remedies where the keyring has one (`_unremembered`)
 UNLOCK = "the owner unlocks it with `steward secret unlock` at their own terminal"
@@ -209,6 +210,15 @@ def configure(parser: argparse.ArgumentParser) -> None:
         f"{FILES} at most",
     )
     run.add_argument("argv", nargs=argparse.REMAINDER, action=_Command, metavar="-- <cmd>")
+    header = actions.add_parser(
+        "header",
+        parents=[global_options()],
+        help="print an MCP server's headers as JSON, each the value of a vault entry",
+        description='Print {"NAME": value, …}, each NAME a header and its value the entry\'s field '
+        "(password unless named), for an http MCP server's header helper (Claude's headersHelper, Codex's "
+        "http_headers_helper), which runs it at each connection.",
+    )
+    header.add_argument("headers", nargs="+", type=_binding, metavar="NAME=<entry>[:field]")
     listed = actions.add_parser(
         "list", parents=[global_options()], help="list a group's entry names and modified times, no values"
     )
@@ -300,6 +310,7 @@ def run(args: argparse.Namespace) -> int:
         if args.action == "run":
             _run(root, args, environ)
         actions = {
+            "header": _header,
             "set": _set,
             "get": _get,
             "show": _show,
@@ -343,6 +354,30 @@ def _run(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> NoRet
             why = errno.errorcode.get(error.errno, error.errno)
             failed = f"refused: the command could not be exec'd ({why})"
         raise Refusal(*Marked((failed,)).marked("The command", Written(args.argv[0]))) from None
+
+
+def _header(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    """Print the headers as one JSON object, for the agent that runs this at an MCP server's connection and
+    reads its stdout alone: each value read as `run` reads one, after its one event, which names the entries
+    only. Refused before any read for a name no header takes, one named twice, or an entry outside the
+    prefix; and after it, naming the header, for a value no header holds (a line break or a NUL), which would
+    end the header early, so a header the server never sent rides on it."""
+    project = config.load(root)
+    names = [name for name, _, _ in args.headers]
+    for name, entry, _ in args.headers:
+        if not HEADER.fullmatch(name) or names.count(name) > 1:
+            twice = " twice" if HEADER.fullmatch(name) else ", which is no header's name"
+            refused = Marked((f"refused: a header is named{twice}",))
+            raise Refusal(*refused.marked("The header", Written(name)))
+        _allowed(project.agent_prefix, entry, "entry")
+    reads = [{"entry": entry, "field": field} for _, entry, field in args.headers]
+    values = _values(root, project, environ, {"reads": reads})
+    for name, value in zip(names, values, strict=True):
+        if not set(value).isdisjoint("\r\n\0"):
+            refused = Marked(("refused: the entry's value holds a line break or a NUL, which no header can",))
+            raise Refusal(*refused.marked("The header", Written(name)))
+    sys.stdout.write(json.dumps(dict(zip(names, values, strict=True))) + "\n")
+    return 0
 
 
 def _values(

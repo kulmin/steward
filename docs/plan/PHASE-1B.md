@@ -57,7 +57,7 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 | [B2](#b2-the-github-watcher) | `steward watch github` and `steward pr wait` | — | new |
 | [B3](#b3-spike-mcp-isolation-and-orca-pre-launch) | Answers to the two §7 spikes | — | #387 |
 | [B4](#b4-mcp-catalog-and-rendering-for-plain-lanes) | `catalog/mcp.toml`, `[mcp]` in `project.toml`, `steward mcp list\|render`, plain lanes on their role's set | B3, #372 | #388 |
-| [B5](#b5-steward-launch-steward-root-and-orca-lanes-on-the-rendered-set) | `steward launch`, `steward root`, `steward secret header`, Orca lanes on their role's set | B3, B4, #373 | new |
+| [B5](#b5-steward-launch-steward-root-and-orca-lanes-on-the-rendered-set) | `steward launch`, `steward root`, `steward secret header`, Orca lanes on their role's set | B3, B4, #373 | #389 |
 | [B6](#b6-spike-keepassxc-as-the-secret-service-provider) | The answer to the KeePassXC Secret Service spike | #372 | new |
 | [B7](#b7-steward-report) | `steward report`; the viewer's Reports page | — | new |
 | [B8](#b8-the-host-id-under-the-root) | The host id at `<root>/local/host-id` | — | new |
@@ -122,6 +122,19 @@ servers past B5 (DESIGN §2 Known limits): B3 did not test dispatch into a pre-l
 - From B4: `mcp.rendered` and `mcp.arguments` render a role's set for either agent; `render` writes only
   beside a lane's worktree in `local/worktrees/`, so the root session needs its own place for its config,
   inside the root. B5 lifts `render`'s refusal of `header` servers and records the root's `connectors`.
+- Built (#389): a Claude Orca lane's start records its launch, opens a terminal at its worktree running
+  `steward launch --role <kind>`, which execs that launch, and dispatches with `worker-start --terminal`
+  once the agent sits at its prompt (a `SessionStart` hook marks it; a prompt that does not come in 60 s
+  refuses the start, its terminal closed). The launch keeps the permission mode Orca gives its agents
+  (`--dangerously-skip-permissions`) and adds only the MCP isolation of a plain lane, the deny of its
+  question tool, the lane's model and effort, and `CLAUDE_CODE_AUTO_CONNECT_IDE=0` against the IDE's
+  server; `lane.started` records the set. Steward marks the worktree trusted in Claude's config first, as
+  Orca does for each agent it launches, since Claude reads no trust of the root's for a worktree (DESIGN §7
+  item 4). `lane retire` closes the terminal. `steward root` starts Claude or Codex on the coordinator's set,
+  its Claude config in `local/root.mcp.json`, keeping the connectors `[mcp] connectors` lists, and logs
+  `root.started`. `steward secret header` prints a header server's headers through the broker, and `render`
+  takes `header` servers. Codex Orca lanes and a Codex root session keep their user config's servers
+  (DESIGN §2 Known limits). Nothing ran against a real Claude, Orca or MCP server, and nothing on a Mac.
 - Open, for the owner: the live check that an Orca lane started with `steward lane start` lists only its
   role's servers needs a scratch Orca and a logged-in `claude`, so the coordinator runs it, not a lane.
 

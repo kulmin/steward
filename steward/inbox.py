@@ -82,8 +82,8 @@ def run(args: argparse.Namespace) -> int:
                 events.append(root, "inbox.acked", actor="root", data=acked, environ=environ)
         for orca_run in args.drop:
             _drop(root, environ, orca_run)
-        # While this host's inbox watcher runs it is the mailbox's one consumer: a drain's pull would
-        # acknowledge the batch the watcher holds in Orca (`OrcaBackend.inbox`).
+        # While this host's inbox watcher runs it is the mailbox's one consumer: a drain's pull would take
+        # what the watcher peeked and is logging (`OrcaBackend.inbox`).
         unpulled, _, _ = deliver(root, environ, actor="root", pull=not watch.running(root, "inbox"))
         for orca_run, why in unpulled.items():
             why = log.recordable(*why)
@@ -209,9 +209,9 @@ def _pull(
 
 
 def kept(root: Path) -> set[str]:
-    """The Runs that may hold a message no pull logged: a Run is kept from each batch Orca hands a pull of it
-    (`OrcaBackend.inbox`), and from the retire that ends its last live lane on this host, once that lane's
-    agent is stopped (`lanecmd`), until Orca answers a pull of it with no batch or the owner drops it
+    """The Runs that may hold a message no pull logged: a Run is kept from each message a pull's peek of it
+    shows (`OrcaBackend.inbox`), and from the retire that ends its last live lane on this host, once that
+    lane's agent is stopped (`lanecmd`), until a pull's peek of it shows none or the owner drops it
     (`--drop`); nothing else (an Orca error, a refusal, no answer) changes that. Each is pulled, whether a
     live lane records it or not, so a message a lane sent before its retire is logged, however late a pull
     reads it (#140, #143)."""

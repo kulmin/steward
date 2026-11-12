@@ -335,13 +335,6 @@ def read_messages(result: dict, verb: str = "check") -> list[Message]:
     return messages
 
 
-def read_delivery(result: dict, verb: str = "check") -> str | None:
-    """The batch id a consuming `check` returned (None when nothing is pending)."""
-    if "deliveryId" not in result:
-        raise ContractError(f"{verb}: result.deliveryId is missing")
-    return _get(result, "deliveryId", str, verb, optional=True)
-
-
 def _alone(root: Path, cause: str) -> contextlib.AbstractContextManager[bool]:
     """Hold the project's lock on what steward creates in Orca, so no other steward process checks between a
     check and the create it decides. In orca-ide 1.4.223 neither create refuses a duplicate: two `repo add`s
@@ -721,44 +714,46 @@ def check(
     *,
     terminal: str | None = None,
     run: str | None = None,
-    ack: str | None = None,
+    peek: bool = False,
     wait: float = 0.0,
     until: Callable[[], bool] | None = None,
     every: float = 0.0,
     spare: Spare | None = None,
-) -> tuple[str | None, list[Message]]:
-    """The oldest unread batch of the caller's mailbox (a lane's, or the coordinator's Run's), after
-    acknowledging `ack`. Orca-ide 1.4.256 marks a batch handled as it returns it, so it never returns one
-    again, an `ack` of it changes nothing, and a check with `ack` and no `wait` answers no batch; an older
-    Orca returned a batch again until it was acknowledged. With
-    `wait`, a mailbox with no batch is waited on for up to that many seconds, or until `until`, asked every
-    `every` seconds, holds (Ended: Orca may have handed a batch the call was cut off from); when the wait runs
-    out, there is no batch. With `run`, the mailbox is that Run's, which Orca refuses (`consumer_fenced`)
-    before it acknowledges or reads anything unless the caller's terminal is that Run's coordinator.
+) -> list[Message]:
+    """The oldest unread messages of the caller's mailbox (a lane's, or the coordinator's Run's). orca-ide
+    1.4.256 marks the batch it returns read as it returns it, the 50 oldest at most (`takeMailboxDelivery`),
+    so a batch no one logs before that answer is lost; with `peek` it marks nothing and answers the 100
+    oldest, in the same order (`getUnreadRunMailbox`), so a caller logs what a peek showed, then takes it.
+    With `wait`, a mailbox with no unread message is waited on for up to that many seconds, or until `until`,
+    asked every `every` seconds, holds (Ended); when the wait runs out, there is none. A peek cut off so
+    loses nothing, and a peek is the only wait steward makes. With `run`, the mailbox is that Run's, which
+    Orca refuses (`consumer_fenced`) before it reads anything unless the caller's terminal is that Run's
+    coordinator.
 
     With `spare`, the inbox watcher's, a Run wait with `until` (its long wait, not the rest of an interval)
-    starts a holder halfway: the same wait as a `--peek`, whose answer nothing reads and which marks nothing
-    handled, so what wakes it waits unread for the next wait. Orca nudges no terminal for a message while a
-    waiter waits on its mailbox, a peeking one too (orca-ide 1.4.256). `spare` keeps it past this wait's
-    timeout, so a waiter holds the Run across the next wait's start (#30); any other end closes it."""
-    args = ["orchestration", "check", *(["--terminal", terminal] if terminal else [])]
-    args += ["--run", run] if run else []
-    args += ["--wait", "--timeout-ms", str(max(1, int(wait * 1000)))] if wait else []
-    acked, begun, answer = [*args, "--ack", ack] if ack else args, time.monotonic(), None
+    starts a holder halfway: the same peek, whose answer nothing reads, so what wakes it waits unread for the
+    next wait. Orca nudges no terminal for a message while a waiter waits on its mailbox, a peeking one too
+    (orca-ide 1.4.256). `spare` keeps it past this wait's timeout, so a waiter holds the Run across the next
+    wait's start (#30); any other end closes it."""
+    mailbox = ["orchestration", "check", *(["--terminal", terminal] if terminal else [])]
+    mailbox += ["--run", run] if run else []
+    waits = ["--wait", "--timeout-ms", str(max(1, int(wait * 1000)))] if wait else []
+    begun, answer = time.monotonic(), None
 
     def holding() -> bool:  # the coordinator's evidence (`call`) was read for this call, a moment ago
         if (spare.at or 0) < begun <= time.monotonic() - wait / 2:  # none of this wait's yet
-            spare.hold([cli(environ) or _name(environ), *args, "--peek", "--json"], environ)
+            spare.hold([cli(environ) or _name(environ), *mailbox, "--peek", *waits, "--json"], environ)
         return until()
 
     try:
         asked = holding if spare and until else until
+        args = [*mailbox, *(["--peek"] if peek else []), *waits]
         result = call(
-            environ, *acked, timeout=CALL_TIMEOUT + wait, until=asked, every=every, own=run is None, pull=True
+            environ, *args, timeout=CALL_TIMEOUT + wait, until=asked, every=every, own=run is None, pull=True
         )
-        answer = read_delivery(result), read_messages(result)
+        answer = read_messages(result)
     finally:
-        if spare and (answer is None or answer[0] is not None):
+        if spare and answer != []:
             spare.close()
     return answer
 
@@ -780,14 +775,6 @@ class Spare(contextlib.ExitStack):
     def close(self) -> None:
         self.at = None
         super().close()
-
-
-def unread(environ: Mapping[str, str], terminal: str | None) -> list[Message]:
-    """The lane's unread mail, none marked read (`check --peek`): the mailbox orca-ide 1.4.256 scans when the
-    lane's `worker_done` lands, starting a new worker for the first unread `status`, `dispatch` or `handoff`
-    message there, which a reply always is (#477)."""
-    args = ["orchestration", "check", *(["--terminal", terminal] if terminal else []), "--peek"]
-    return read_messages(call(environ, *args, own=True), "check --peek")
 
 
 def messages(environ: Mapping[str, str]) -> list[Message]:

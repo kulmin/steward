@@ -3138,6 +3138,40 @@ def test_a_root_given_in_another_case_than_the_disks_starts_and_retires_a_lane(l
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
 
 
+@pytest.mark.folding  # no `folding` fixture: it holds on any filesystem, and CI's casefold step runs it too
+def test_a_lane_id_in_another_case_retires_the_lane_under_its_own_id(lab):
+    # Copied from the lane's branch name, the id is in lower case. A case-folding filesystem (macOS's APFS)
+    # opened its record all the same, and the retire logged under that phantom id: the lane stayed exited and
+    # its expectation open, later OVERDUE (#482). On any filesystem the id is the lane's own.
+    lane = lab.started("--kind", "author")
+    lab.wait_unlocked(lane, "lane.exited")
+    retired = steward("lane", "retire", lane.lower(), cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+    assert steward("expect", "list", cwd=lab.root).stdout == ""
+
+
+@pytest.mark.folding  # as the row above, it holds on any filesystem
+@pytest.mark.parametrize("by", ["lane supervise", "STEWARD_LANE"])
+def test_a_lane_id_in_another_case_acts_under_the_lanes_own_id(lab, by):
+    # The coordinator's `lane supervise` and a lane's own command named the lane in lower case. A case-folding
+    # filesystem opened its record all the same: the supervisor ran the agent and logged lane.session under
+    # that phantom id, then crashed (#482). On any filesystem each acts under the lane's own id.
+    lane = lab.started("--kind", "author")
+    lab.wait_unlocked(lane, "lane.exited")
+    before = {event["id"] for event in lab.events()}
+    if by == "lane supervise":
+        acted, kind = steward("lane", "supervise", lane.lower(), cwd=lab.root), "lane.session"
+    else:
+        acted, kind = (
+            steward("lane", "heartbeat", "--phase", "demo", env=lab.lane_env(lane.lower())),
+            "lane.heartbeat",
+        )
+    assert acted.returncode == 0, acted.stderr
+    written = [event for event in lab.events() if event["id"] not in before]
+    assert {event["subject"] for event in written} == {lanes.subject(lane)}
+    assert kind in [event["kind"] for event in written]
+
+
 @pytest.mark.folding
 def test_a_tmux_lane_an_earlier_steward_started_is_reached_on_its_server_after_the_upgrade(
     lab, folding, monkeypatch

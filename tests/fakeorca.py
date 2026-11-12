@@ -28,6 +28,11 @@ name. `worker-start` records when it answered, as its dispatch's `answered` (`ti
 by FAKE_ORCA_START_DELAY can tell that load lost that order.
 
 Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
+A `send --to dispatch:<id>` to a settled dispatch does what orca-ide 1.4.256's runtime does (its follow-up
+planner, then its `dispatch_inactive` check): a `status`, `dispatch` or `handoff` starts a follow-up worker,
+recorded in the state's `followUps` and answered as a worker-start receipt with no `message`, and any other
+type is refused `dispatch_inactive`, nothing stored. Its report hook too: a `worker_done` with such a message
+still unread in its dispatch's mailbox (a reply is stored as `status`) records a follow-up worker for it.
 
 Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: the paths Orca already has),
 FAKE_ORCA_CALLS and FAKE_ORCA_BEHAVIOUR (the lab's), FAKE_ORCA_PATH (prepended to the worker's PATH).
@@ -589,12 +594,31 @@ def terminal_close(args):
     ok({"close": {"handle": args["terminal"], "ptyKilled": True}})  # steward reads no field of this
 
 
+CONTINUES = ("status", "dispatch", "handoff")  # the types for which Orca continues a settled dispatch
+
+
+def follow(data, dispatch):
+    """A new worker that continues the settled `dispatch`, as Orca starts one: its id."""
+    follow_up = new_id(data, "ctx_")
+    data["followUps"] = {**data.get("followUps", {}), follow_up: dispatch}
+    return follow_up
+
+
 def send(args):
     if args["type"] == "worker_done" and args.get("outcome") not in ("succeeded", "failed"):
         error = {"code": "invalid_argument", "message": "worker_done requires --outcome succeeded or failed"}
         emit({"id": "fake", "ok": False, "error": error}, 1)
     with state() as data:
         if "to" in args:  # the coordinator to one dispatch
+            to = args["to"].removeprefix("dispatch:")
+            status = data["dispatches"].get(to, {}).get("status", "dispatched")
+            if status != "dispatched" and args["type"] in CONTINUES:
+                follow_up = follow(data, to)  # a new worker continues the settled one, no message stored
+                start = fixture("worker-start")["result"] | {"dispatchId": follow_up}
+                ok(start | {"delivery": "started_fresh", "followUpOf": to})
+            if status != "dispatched":
+                said = f"Dispatch {to} is {status}; its worker will never read that mailbox."
+                emit({"id": "fake", "ok": False, "error": {"code": "dispatch_inactive", "message": said}}, 1)
             entry = message(
                 data,
                 sender=caller(args),
@@ -627,6 +651,10 @@ def send(args):
             lifecycle = None
             if args["type"] == "worker_done":
                 data["dispatches"][args["dispatch-id"]]["status"] = "completed"
+                mailbox = f"dispatch:{args['dispatch-id']}"
+                unread = [entry for entry in data["messages"].values() if entry["to_handle"] == mailbox]
+                if any(entry["type"] in CONTINUES for entry in unread if not entry["read"]):  # report hook
+                    follow(data, args["dispatch-id"])
                 lifecycle = {
                     "action": "completed",
                     "taskId": args["task-id"],

@@ -1321,9 +1321,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   100 ms timeout, which returns the question's message id at once (Orca stamps both ids on it), and then
   `ask --resume <id>` waits up to `--wait`. `lane check` peeks at the worker's mailbox, writes each
   message as the lane's event, then takes them, and prints the lane's unread replies and messages from the
-  log, as the plain backend does, so a kill before it prints leaves them unread there. The coordinator's `lane send` is
-  `send --to dispatch:<id>`, and `lane reply` is `reply --id <ask>`. Each of these is also written as the
-  same steward event as under the plain backend, with the Orca message id in `message`; that id is the
+  log, as the plain backend does, so a kill before it prints leaves them unread there. The coordinator's
+  `lane send` is `send --to dispatch:<id> --type merge_ready`, and `lane reply` is `reply --id <ask>`.
+  Neither ever starts a worker (#477). orca-ide 1.4.256 continues a settled dispatch with a new one for a
+  `status`, `dispatch` or `handoff` message, and refuses any other message or reply to it
+  (`dispatch_inactive`) within the call, so a send to a lane steward counts live whose Orca worker has
+  finished refuses and names `lane retire`. When a worker reports, it also starts one for such a message
+  still unread in its mailbox, and it stores a reply as `status`: so `lane done` first peeks at the mailbox,
+  holding the lane lock that `send` and `reply` hold through to its `worker_done`, and refuses while
+  anything there is unread, naming `lane check`, whose take marks it read in Orca.
+  Each of these is also written as the same steward event as under the plain backend, with the Orca message
+  id in `message`; that id is the
   ask's or message's id in steward too. Whichever side reads a message no event records yet (one sent with
   `orca-ide` directly, as Orca's own preamble says) writes its event: the coordinator's inbox for a lane's
   report (and any other message in its mailbox as an `inbox.message`), and the lane's `ask` or `check` for a

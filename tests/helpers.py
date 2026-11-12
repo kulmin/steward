@@ -18,6 +18,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from steward import __version__ as steward_version
 from steward.project import register, registry_path
 
 CHECKOUT = Path(__file__).resolve().parent.parent
@@ -230,8 +231,8 @@ EXECED = (("lane", "supervise"), ("secret",), ("watch",))
 # otherwise than the server started with runs the launcher by exec (`run`)
 STARTUP = ("LANG", "LANGUAGE", "TZ")
 LIMITS = [getattr(resource, name) for name in dir(resource) if name.startswith("RLIMIT_")]
-# Once started: the server's process, its control socket and the startup variables it started with; or None
-# where it cannot run, so every call goes by exec
+# Once started: the server's control socket and the startup variables it started with, once it has proved
+# itself; else None, so every call goes by exec
 _forks = []
 
 
@@ -243,38 +244,47 @@ def _startup(environ):
 def start_forks(environ):
     """Start the worker's fork-server (`FORKS`), once, from `environ`'s startup variables: conftest's
     isolation calls it with the environment it leaves each test, so no variable it removes or sets makes a
-    forked call differ from exec. Where the host lacks what the server needs, /proc (each call's signal
-    state) or AF_UNIX SOCK_SEQPACKET (macOS has neither), or the server does not start as an exec'd Python
-    would (UTF-8, the same environment), it records None, and every call goes by exec. Without HOME, so no
-    test's leak check counts it its own, and without the user's site directory, which no test's HOME holds."""
+    forked call differ from exec. The server is on only once it has proved itself: it started as an exec'd
+    Python would (UTF-8, the same environment), and `steward --version` forked through it in `environ`
+    answered as exec does. Any error or mismatch on the way, a host without /proc or AF_UNIX SOCK_SEQPACKET
+    (macOS has neither) or a sandbox that denies send() as Codex's does, stops the server and records None,
+    so every call goes by exec. Without HOME, so no test's leak check counts it its own, and without the
+    user's site directory, which no test's HOME holds."""
     if _forks:
         return
-    started = _startup(environ)
+    _forks.append(None)  # until the proof below holds
+    started, launcher, server, ours = _startup(environ), CHECKOUT / "bin" / "steward", None, None
     try:
-        Path("/proc/thread-self/status").read_text()
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-    except OSError:
-        _forks.append(None)
-        return
-    server = subprocess.Popen(
-        [sys.executable, "-s", "-c", FORKS, CHECKOUT / "bin" / "steward", str(theirs.fileno())],
-        pass_fds=[theirs.fileno()],
-        env=started,
-        cwd="/",
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-    )
-    theirs.close()
-    atexit.register(lambda: (ours.close(), server.wait(10)))
-    environ, utf8 = pickle.loads(ours.recv(1 << 20))
-    _forks.append((server, ours, started) if utf8 and environ == started else None)
+        with theirs:
+            server = subprocess.Popen(
+                [sys.executable, "-s", "-c", FORKS, launcher, str(theirs.fileno())],
+                pass_fds=[theirs.fileno()],
+                env=started,
+                cwd="/",
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
+        if pickle.loads(ours.recv(1 << 20)) == (started, True):
+            proof = _forked(ours, [launcher, "--version"], "/", environ, None, True, TIMEOUT)
+            if (proof.returncode, proof.stdout) == (0, f"steward {steward_version}\n"):
+                _forks[0] = (ours, started)
+                atexit.register(lambda: (ours.close(), server.wait(10)))
+                return
+    except Exception:  # of any type: whatever fails here, the server is only an optimisation
+        pass
+    if server is not None:
+        server.kill()
+        server.wait()
+    if ours is not None:
+        ours.close()
 
 
 def _server(environ):
     """The control socket of the worker's fork-server when it runs a call in `environ` as an exec would: it
-    started, and with `environ`'s startup variables; else None."""
-    if _forks and _forks[0] and _startup(environ) == _forks[0][2]:
-        return _forks[0][1]
+    proved itself, and with `environ`'s startup variables; else None."""
+    if _forks and _forks[0] and _startup(environ) == _forks[0][1]:
+        return _forks[0][0]
     return None
 
 
@@ -287,12 +297,12 @@ def _forked(control, argv, cwd, environ, stdin, text, timeout):
         raise ValueError("embedded null byte")
     encoding = locale.getpreferredencoding(False)
     data = memoryview(stdin.encode(encoding) if text else stdin) if stdin is not None else None
-    where = os.open(cwd if cwd is not None else ".", os.O_RDONLY | os.O_DIRECTORY)
     # the calling thread's umask, ignored signals and signal mask, as an exec'd child of it inherits them
     status = Path("/proc/thread-self/status").read_text().splitlines()
     state = {key: value.strip() for key, _, value in (line.partition(":") for line in status)}
     limits = [(limit, resource.getrlimit(limit)) for limit in LIMITS]
     process = (int(state["Umask"], 8), limits, int(state["SigIgn"], 16), int(state["SigBlk"], 16))
+    where = os.open(cwd if cwd is not None else ".", os.O_RDONLY | os.O_DIRECTORY)
     reply, theirs = socket.socketpair()
     (out, out_end), (err, err_end) = os.pipe(), os.pipe()
     given, feed = os.pipe() if data is not None else (0, None)  # else the worker's own stdin, as run's

@@ -52,12 +52,19 @@ print(json.dumps({
     ],
 }))
 """
+# The server's sends refused, as seccomp refuses send() and sendto() in Codex's default, network-off sandbox
+DENIED = """
+import socket
+def denied(*args):
+    raise PermissionError(1, "Operation not permitted")
+socket.socket.send = socket.socket.sendall = denied
+"""
 
 
 def forking(environ):
     """Asserts the worker's server forks a call in `environ`; skips the row where the host cannot run one."""
     if helpers._forks == [None]:
-        pytest.skip("this host lacks what the fork-server needs, so every call goes by exec")
+        pytest.skip("the fork-server failed its proof on this host, so every call goes by exec")
     assert _server(environ) is not None
 
 
@@ -124,11 +131,13 @@ def test_a_call_starts_in_the_state_an_exec_of_it_would(change, tmp_path):
     assert json.loads(got.stdout) == json.loads(execed.stdout)
 
 
-@pytest.mark.parametrize("lacks", ["/proc", "SOCK_SEQPACKET"])
+@pytest.mark.parametrize("lacks", ["/proc", "SOCK_SEQPACKET", "send"])
 def test_a_host_that_lacks_what_the_fork_server_needs_runs_each_call_by_exec(lacks, monkeypatch, tmp_path):
-    # macOS has neither, and steward supports it: there, and in a sandbox without /proc, the server never
-    # starts, and each call goes by exec
-    if lacks == "/proc":
+    # macOS has neither /proc nor SOCK_SEQPACKET, and steward supports it: there, in a sandbox without /proc
+    # and in one that denies send(), the server fails its proof, and each call goes by exec
+    if lacks == "send":
+        monkeypatch.setattr(helpers, "FORKS", DENIED + helpers.FORKS)
+    elif lacks == "/proc":
         read = Path.read_text
 
         def unmounted(path, *args, **kwargs):
@@ -158,6 +167,7 @@ def test_a_host_that_lacks_what_the_fork_server_needs_runs_each_call_by_exec(lac
 def test_a_startup_variable_the_isolation_removes_leaves_each_call_forked(tmp_path):
     # A test runner may set PYTHON_COLORS, which conftest removes from every row: the server starts from the
     # environment the isolation leaves, so a row's calls still fork, and as exec would start them
+    forking(dict(os.environ))  # the nested run's row skips where this one would
     row = f"{__file__}::test_a_call_starts_in_the_state_an_exec_of_it_would[environment]"
     inner = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-n0", f"--basetemp={tmp_path}/in", row],

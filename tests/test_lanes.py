@@ -6200,6 +6200,37 @@ while [ $n -le 200 ]; do
 done | git -C "$SEED" fast-import --quiet
 git -C "$SEED" push --quiet origin 'refs/pull/*:refs/pull/*'"""
 
+# The submodule cloned again at depth 1, at the commit the tree records, once lib's main moved past it: the
+# clone holds main's tip without its history, so no tip reaches the recorded commit (#470). By a file:// URL,
+# as a clone by a local path ignores the depth.
+SHALLOW = """git -C "$SEED" commit --quiet --allow-empty -m more
+git -C "$SEED" push --quiet origin HEAD:main
+rm -rf deps/lib "$(git rev-parse --git-dir)/modules/deps/lib" && mkdir deps/lib
+git -c protocol.file.allow=always -c submodule.active=. -c "submodule.deps/lib.url=file://$REMOTE" \\
+  submodule update --quiet --depth 1
+test -s "$(git rev-parse --git-dir)/modules/deps/lib/shallow"
+"""
+
+# A commit of the lane's own in the submodule, which the tree records and pushes
+MINE = (
+    "git -C deps/lib commit --quiet --allow-empty -m mine && git commit --quiet -am mine"
+    " && git push --quiet origin HEAD:refs/heads/mine"
+)
+
+# GitHub's compare API for lib's repo, from the local bare repo, each call logged: whether its default branch
+# reaches a commit, or a 404 for a commit it lacks
+FAKE_GH = """echo "$*" >> "$ASKED"
+case "$2" in repos/kulmin/lib/compare/HEAD...*\\?per_page=1) ;; *) exit 2 ;; esac
+commit=${2#repos/kulmin/lib/compare/HEAD...}; commit=${commit%%\\?*}
+if ! git -C "$REMOTE" cat-file -e "$commit^{commit}" 2>/dev/null; then
+  echo "gh: Not Found (HTTP 404)" >&2; exit 1
+fi
+status=diverged
+git -C "$REMOTE" merge-base --is-ancestor "$commit" HEAD && status=behind
+[ "$commit" = "$(git -C "$REMOTE" rev-parse HEAD)" ] && status=identical
+printf '{"status": "%s"}\\n' "$status"
+"""
+
 
 @pytest.mark.parametrize("system", ["linux", "darwin"])
 @pytest.mark.parametrize(
@@ -6222,12 +6253,32 @@ git -C "$SEED" push --quiet origin 'refs/pull/*:refs/pull/*'"""
         ),
         ("echo edit > deps/lib/lib.txt", "uncommitted changes"),
         ("echo new > deps/lib/new.txt", "uncommitted changes"),
-        ("git -C deps/lib commit --quiet --allow-empty -m mine", "1 commits not pushed"),
+        (MINE, "1 commits not pushed"),
+        (SHALLOW, None),
+        (f"{SHALLOW}\n{MINE}", "2 commits not pushed"),
+        # The tree records a bump to lib's main: the HEAD reflog holds the commit it recorded before, which
+        # lib's main reaches and no tip in the shallow clone does
+        (
+            f"{SHALLOW}\ngit -C deps/lib checkout --quiet --detach main && git commit --quiet -am bump"
+            " && git push --quiet origin HEAD:refs/heads/bump",
+            None,
+        ),
         # A file in its own gitlink path, which no `status` lists
         ("echo draft > deps/lib/vendor/x/irreplaceable.txt", "gitlink paths that are not empty directories"),
         (PULLS, None),
     ],
-    ids=["clean", "remote moved", "dirty", "untracked", "unpushed", "nested gitlink", "many pull refs"],
+    ids=[
+        "clean",
+        "remote moved",
+        "dirty",
+        "untracked",
+        "unpushed",
+        "shallow",
+        "shallow, recorded only its own",
+        "shallow, bumped",
+        "nested gitlink",
+        "many pull refs",
+    ],
 )
 def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_one_that_holds_work(
     lab, monkeypatch, capsys, system, work, held
@@ -6271,8 +6322,12 @@ def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_on
         ["sh", "-ec", work],
         cwd=worktree,
         check=True,
-        env={**os.environ, "SEED": str(work_tree), "MARK": str(marker)},
+        env={**os.environ, "SEED": str(work_tree), "MARK": str(marker), "REMOTE": str(remote)},
     )
+    calls = lab.tmp / "gh-calls"
+    fake = FAKE_GH.replace("$REMOTE", shlex.quote(str(remote))).replace("$ASKED", shlex.quote(str(calls)))
+    write_script(lab.bin / "gh", fake)
+    shallow = (modules / "shallow").exists()
     # What the retire's fetch asks lib's repo for, as its pack-objects reads it
     hook = lab.tmp / "pack-objects"
     hook.write_text(f'#!/bin/sh\ntee -a "{wants}" | "$@"\n')
@@ -6300,6 +6355,8 @@ def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_on
         assert "gitlink" not in held or ". The gitlink paths: vendor/x. " in stderr, stderr
         assert (worktree / "deps" / "lib" / ".git").is_file() and (modules / "HEAD").is_file()
     assert not marker.exists(), "a git of steward's ran a filter the submodule's config sets"
+    # GitHub is asked only of a shallow clone, as a full one holds every branch's history
+    assert shallow or not calls.exists(), calls.read_text()
     # Only its branches are fetched: no PR's commits, nor those of a tag the clone lacks
     lacked = git("for-each-ref", "--format=%(objectname)", "refs/pull", "refs/tags/later", cwd=remote).split()
     asked = wants.read_text() if wants.exists() else ""

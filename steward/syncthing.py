@@ -94,7 +94,7 @@ def needed(path: PurePosixPath, repos: Collection[str]) -> bool:
 def copied(path: PurePosixPath, repos: Collection[str]) -> bool:
     """Whether `path`, relative to a project's root whose `[[repos]]` are named `repos`, is a conflict copy
     (`CONFLICT`) that syncs (`excluded`): the one test of resume's refusal, over all that syncs of the root,
-    and of doctor's FAIL, over the log, whose copies no view reads (#496)."""
+    and of doctor's, its FAIL over the log, whose copies no view reads (#496), and its WARN over memory."""
     return CONFLICT in path.name and not excluded(path, repos)
 
 

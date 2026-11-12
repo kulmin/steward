@@ -2463,8 +2463,8 @@ nested ones such as those under `CargoClaimSolutions/`. Until steward writes the
 `doctor`'s `root.repo` check warns when a Syncthing folder may sync the root's `.git`, and says to exclude it
 there.
 `doctor` checks that the ignore file matches what that generation would write, that the root syncs by the
-predicate below and its folder is shared with another device, warns on a Syncthing conflict copy in
-`memory/` and FAILs on one in the log.
+predicate below and its folder is shared with another device, warns on a `.sync-conflict-` copy in
+`memory/` and FAILs on one in the log, each by resume's test of a conflict copy (`syncthing.copied`).
 
 **The folder (#454).** After it writes the block, `init` makes `~/Projects` a Syncthing folder of its own
 through the REST API (`syncthing.share`): ID `steward-projects`, labelled Projects, send and receive, with
@@ -2527,9 +2527,10 @@ device; Syncthing cannot be asked; or the root is not under `~/Projects`.
     paths and says how to move the notes by hand, as it does for a link that leads elsewhere.
   - `doctor`'s `memory` check says whether the link leads to `memory/`, and WARNs instead of OK while the
     `sync` line FAILs, as the memory then syncs nowhere (§6.3, #454); it names any other state and its fix,
-    and warns on each `unmerged-<host>-<UTC date>` folder init made and on each copy there in Syncthing's
-    conflict form, `<name>.sync-conflict-<YYYYMMDD>-<HHMMSS>-<short device id><ext>` (§6.3), so a note whose
-    name only shares a part with these, like `unmerged-prs.md`, gets no warning.
+    and warns on each `unmerged-<host>-<UTC date>` folder init made, so a note whose name only shares a part
+    with it, like `unmerged-prs.md`, gets no warning, and on each conflict copy there by resume's test
+    (`syncthing.copied`, §6.3), so a note that resume refuses, like `howto.sync-conflict-resolution.md`, is
+    named here first.
   - **Claude's own overrides are named, never followed.** While `autoMemoryDirectory` is set in a settings
     file Claude reads, or `CLAUDE_COWORK_MEMORY_PATH_OVERRIDE`, `CLAUDE_CODE_REMOTE_MEMORY_DIR` or
     `CLAUDE_CODE_PROJECT_DIR_NAME` with `CLAUDE_CONFIG_DIR` is set, Claude keeps its memory elsewhere and the

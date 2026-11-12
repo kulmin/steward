@@ -159,9 +159,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("sync", "FAIL", *detail)
         if not unsynced:
             check("sync", "OK", f"{config.root} syncs through {syncthing.projects(environ)}")
-        for status, detail in _memory(config.root, environ, synced=not unsynced):
-            check("memory", status, detail)
         repos = {repo.name for repo in config.repos}
+        for status, detail in _memory(config.root, environ, synced=not unsynced, repos=repos):
+            check("memory", status, detail)
         for copy in sorted(events.log_dir(config.root).rglob("*")):  # whose events no view reads (#496)
             if syncthing.copied(PurePosixPath(*copy.relative_to(config.root).parts), repos):
                 check("log", "FAIL", *syncthing.merge(copy))
@@ -381,11 +381,12 @@ def _root_guard(root: Path) -> tuple[str, ...]:
     return "OK", "no coordinator session at the root can ask the owner interactively"
 
 
-def _memory(root: Path, environ: dict[str, str], synced: bool) -> list[tuple[str, str]]:
+def _memory(root: Path, environ: dict[str, str], synced: bool, repos: set[str]) -> list[tuple[str, str]]:
     """Whether Claude's memory path for the root leads to the root's `memory/` (`init.link_memory`), and
     whether that syncs (`_sync`'s answer, `synced`), each of Claude's overrides that moves its memory away
     from that path, so it is not shared, each folder of a machine's own notes that init moved into `memory/`,
-    and each Syncthing conflict copy there (§6.3)."""
+    and each Syncthing conflict copy there, by resume's test (`syncthing.copied`) of a root whose `[[repos]]`
+    are named `repos` (§6.3)."""
     shared, link = root / "memory", claude_memory(root, environ)
     init, path = f"run `steward init {quoted(root)}`", f"Claude's memory path {link}"
     overrides = [("WARN", warning) for warning in memory_overrides(root, environ)]
@@ -412,9 +413,8 @@ def _memory(root: Path, environ: dict[str, str], synced: bool) -> list[tuple[str
         ),
         *(
             ("WARN", f"{copy} is a Syncthing conflict copy: merge what it adds into its note, then delete it")
-            # Syncthing's form: <name>.sync-conflict-<YYYYMMDD>-<HHMMSS>-<short device id><ext>
-            for copy in sorted(shared.rglob("*.sync-conflict-*"))
-            if re.fullmatch(r".*\.sync-conflict-\d{8}-\d{6}-[A-Z2-7]{7}(\.[^.]*)?", copy.name)
+            for copy in sorted(shared.rglob("*"))
+            if syncthing.copied(PurePosixPath(*copy.relative_to(root).parts), repos)
         ),
     ]
 

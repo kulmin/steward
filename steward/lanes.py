@@ -235,11 +235,16 @@ def read(root: Path, lane: str) -> Lane | None:
 def resolve(root: Path, ident: str, *, owner: bool = True) -> str:
     """The lane id `ident` names: a lane id as it is, or the Orca dispatch this host's launch record of a lane
     names. For an owner-side action never a `lane.dispatched` of the log, where a lane could claim another
-    lane's dispatch; a read (`owner=False`) also takes the log's, so another host's lane resolves too."""
-    if NAME.fullmatch(ident) and record_path(root, ident).exists():
+    lane's dispatch; a read (`owner=False`) also takes the log's, so another host's lane resolves too. A lane
+    id in another case is the record's own name, on any filesystem: never `ident` as typed, whose record a
+    case-folding one (macOS's APFS) opens all the same, logging its events under a phantom id (#482)."""
+    launches = records(root)
+    if ident in launches:
         return ident
-    launches = records(root).items()
-    found = next((lane for lane, launch in launches if launch.get("dispatch") == ident), None)
+    named = [lane for lane in launches if lane.casefold() == ident.casefold()]
+    if len(named) == 1:
+        return named[0]
+    found = next((lane for lane, launch in launches.items() if launch.get("dispatch") == ident), None)
     if found or owner:
         return found or ident
     connection = cache.refresh(root)

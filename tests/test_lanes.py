@@ -3128,6 +3128,18 @@ def test_a_root_given_in_another_case_than_the_disks_starts_and_retires_a_lane(l
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
 
 
+@pytest.mark.folding  # no `folding` fixture: it holds on any filesystem, and CI's casefold step runs it too
+def test_a_lane_id_in_another_case_retires_the_lane_under_its_own_id(lab):
+    # Copied from the lane's branch name, the id is in lower case. A case-folding filesystem (macOS's APFS)
+    # opened its record all the same, and the retire logged under that phantom id: the lane stayed exited and
+    # its expectation open, later OVERDUE (#482). On any filesystem the id is the lane's own.
+    lane = lab.started("--kind", "author")
+    lab.wait_unlocked(lane, "lane.exited")
+    retired = steward("lane", "retire", lane.lower(), cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+    assert steward("expect", "list", cwd=lab.root).stdout == ""
+
+
 @pytest.mark.folding
 def test_a_tmux_lane_an_earlier_steward_started_is_reached_on_its_server_after_the_upgrade(
     lab, folding, monkeypatch

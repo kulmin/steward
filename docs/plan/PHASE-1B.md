@@ -46,8 +46,8 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 | Claude memory through a symlink | Link built (#376) | The coordinator's live check; recall on a second machine in phase 4b. |
 | KeePassXC as Secret Service, with the existing `secret-tool` attributes | Answered by B6 (#390): the lookups keep working; DESIGN §6.5 records the order of two matches, `Path`, exposure and the locked case | Nothing: the owner closed it (#447). KeePassXC never serves Secret Service, so no switch is made, and agents.kdbx is reached only through steward's own agent. |
 | Cache rebuild time on 100,000 events | Answered in phase 1 (S3): under 4 s (DESIGN §3) | Nothing. |
-| `--strict-mcp-config` against claude.ai connectors | Open | B3. |
-| Orca dispatch into a pre-launched agent terminal | Open | B3. |
+| `--strict-mcp-config` against claude.ai connectors | Answered by B3 (#387): it keeps them out, plugin MCP servers too (claude 2.1.322, Linux; DESIGN §7) | Nothing for B4: plain lanes already launch with it. Not run on a Mac. |
+| Orca dispatch into a pre-launched agent terminal | Answered by B3 (#387) for Claude: `worker-start --terminal` types the preamble and task into the running agent and starts none of its own (Orca 1.4.256, Linux; DESIGN §7 item 4) | B5 builds on it, with the launch rules in §7 item 4. A pre-launched Codex terminal and macOS are not tested. |
 
 ## Slices
 

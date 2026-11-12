@@ -28,8 +28,9 @@ from steward.project import ProjectError, resolve
 # overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status); 5: gates projected;
 # 6: the prs mirror; 7: reports and attachments projected; 8: the lease projected, fenced events skipped;
 # 9: lane.parked (the `parked` status) and lane.redispatched projected, each only from root; 10: lines of a
-# shape no reader takes, or a clock far ahead, skipped (`events.accepted`), the latter read again once near
-SCHEMA_VERSION = 10
+# shape no reader takes, or a clock far ahead, skipped (`events.accepted`), the latter read again once near;
+# 11: `line` the event re-encoded, every control and non-ASCII character escaped
+SCHEMA_VERSION = 11
 
 SCHEMA = """
 CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);
@@ -463,6 +464,9 @@ def _row(line: bytes | None, physical: int) -> tuple | None:
     text = data.get("text") if isinstance(data, dict) else None
     try:
         stored = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        # What `log --json` prints: re-encoded here, where a line too deeply nested is skipped, since a
+        # reader's stack may decode or encode it no more (#492)
+        encoded = json.dumps(event, separators=(",", ":"))
     except RecursionError:  # dumps nests less deeply than loads
         return None
     row = (
@@ -477,7 +481,7 @@ def _row(line: bytes | None, physical: int) -> tuple | None:
         event.get("subject"),
         text if isinstance(text, str) else None,
         stored,
-        line.decode(errors="replace"),
+        encoded,
     )
     return row if all(map(events.bindable, row)) else None
 

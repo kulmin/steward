@@ -49,7 +49,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         help="only events from then on: a duration back (90m, 2h, 1d) or an ISO "
         "date or time, read in the project's time zone when it has none",
     )
-    parser.add_argument("--json", action="store_true", help="print each event's log line verbatim (JSONL)")
+    parser.add_argument("--json", action="store_true", help="each event as ASCII-escaped JSON (JSONL)")
 
 
 def run(args: argparse.Namespace) -> int:

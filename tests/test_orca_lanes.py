@@ -2720,6 +2720,20 @@ def test_a_dispatch_a_lane_forged_is_never_messaged_stopped_or_mapped(lab):
     os.killpg(state[theirs["dispatch"]]["pid"], 0)  # the second lane's worker still runs
 
 
+def test_lane_send_to_a_lane_whose_orca_worker_finished_refuses_and_starts_no_worker(lab):
+    # The lane's agent is gone and Orca settled its dispatch, while steward still counts the lane live:
+    # orca-ide 1.4.256 continues a settled dispatch with a new, unbriefed worker for a `status` message
+    # (#477). Orca itself refuses steward's message there, so the send starts nothing and names the step.
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    raw("orchestration", "worker-stop", "--dispatch", data_of(lab, lane, "lane.dispatched")["dispatch"])
+    sent = steward("lane", "send", lane, "--body", "steer left", cwd=lab.root)
+    assert not json.loads((lab.orca / "state.json").read_text()).get("followUps")
+    assert sent.returncode == 1, sent.stdout + sent.stderr
+    assert f"lane {lane} is starting here" in sent.stderr and f"steward lane retire {lane}" in sent.stderr
+    assert lab.status(lane) == "starting" and "lane.message" not in lab.kinds(lane)
+
+
 def test_a_retire_during_the_start_waits_for_the_dispatch_and_stops_it(lab, monkeypatch):
     # worker-start has started the worker but not answered yet: a retire in between must not find no dispatch
     # and remove the tree the worker already writes. Nothing the fake sees orders the retire's wait for the

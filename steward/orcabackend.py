@@ -338,12 +338,21 @@ class OrcaBackend(DispatchBackend):
     def send(self, lane: str, text: str) -> str:
         scrub.check(text)
         with lanes.locked(self.root, lane):
-            self.deliverable(lane, "lane.message")
+            state = self.deliverable(lane, "lane.message")
             record = self._dispatched(lane)
             subject = _subject("steward lane send", text)
-            message = self._orca(
-                orca.message, run=record["run"], dispatch=record["dispatch"], subject=subject, body=text
-            )
+            try:
+                message = orca.message(
+                    self.environ, run=record["run"], dispatch=record["dispatch"], subject=subject, body=text
+                )
+            except orca.OrcaError as error:
+                if error.code != "dispatch_inactive":  # Orca's own refusal of a settled dispatch (`message`)
+                    raise Refusal("Orca: ", *said(error)) from None
+                raise Refusal(
+                    f"lane {lane} is {state.status} here, but its Orca worker has finished, so nothing reads "
+                    f"a message now; retire it (`steward lane retire {lane}`) and start a new lane. Orca: ",
+                    *said(error),
+                ) from None
             data = {"text": text, "message": message}
             lanes.append(self.root, lane, "lane.message", data, self.environ, by="root")
         return message

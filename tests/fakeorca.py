@@ -36,6 +36,10 @@ name. `worker-start` records when it answered, as its dispatch's `answered` (`ti
 by FAKE_ORCA_START_DELAY can tell that load lost that order.
 
 Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
+A `send --to dispatch:<id>` to a settled dispatch does what orca-ide 1.4.256's runtime does (its follow-up
+planner, then its `dispatch_inactive` check): a `status`, `dispatch` or `handoff` starts a follow-up worker,
+recorded in the state's `followUps` and answered as a worker-start receipt with no `message`, and any other
+type is refused `dispatch_inactive`, nothing stored.
 
 Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: the paths Orca already has),
 FAKE_ORCA_CALLS and FAKE_ORCA_BEHAVIOUR (the lab's), FAKE_ORCA_PATH (prepended to the worker's PATH).
@@ -616,6 +620,16 @@ def send(args):
         emit({"id": "fake", "ok": False, "error": error}, 1)
     with state() as data:
         if "to" in args:  # the coordinator to one dispatch
+            to = args["to"].removeprefix("dispatch:")
+            status = data["dispatches"].get(to, {}).get("status", "dispatched")
+            if status != "dispatched" and args["type"] in ("status", "dispatch", "handoff"):
+                follow_up = new_id(data, "ctx_")  # a new worker continues the settled one, no message stored
+                data["followUps"] = {**data.get("followUps", {}), follow_up: to}
+                start = fixture("worker-start")["result"] | {"dispatchId": follow_up}
+                ok(start | {"delivery": "started_fresh", "followUpOf": to})
+            if status != "dispatched":
+                said = f"Dispatch {to} is {status}; its worker will never read that mailbox."
+                emit({"id": "fake", "ok": False, "error": {"code": "dispatch_inactive", "message": said}}, 1)
             entry = message(
                 data,
                 sender=caller(args),

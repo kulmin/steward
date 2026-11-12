@@ -35,16 +35,22 @@ def role(
     never moves a cwd out of its lane or `local/`, nor a lane out of the worktree `$ORCA_WORKTREE_ID` names,
     in whatever case git recorded it. A linked
     git worktree that `$ORCA_WORKTREE_ID` names is a lane's whatever root owns it or a command targets
-    (`_linked`, #136). A lane that clears the variable may init a root, and #124 still leaves Orca alone."""
+    (`_linked`, #136). A lane that clears the variable may init a root, and #124 still leaves Orca alone. A
+    lane a variable names in another case is its record's own name (`lanes.named`, #482)."""
     if environ.get("STEWARD_LANE"):
-        return "lane", environ["STEWARD_LANE"], ("STEWARD_LANE=", Written(environ["STEWARD_LANE"]))
+        lane = lanes.named(launches, environ["STEWARD_LANE"])
+        return "lane", lane, ("STEWARD_LANE=", Written(environ["STEWARD_LANE"]))
     path = Path(environ.get("ORCA_WORKTREE_ID", "").partition("::")[2])
     if lanes.NAME.fullmatch(path.name) and (
         path.parent.parts[-2:] == ("local", "worktrees")
         or (root is not None and events.same(path.parent, worktrees_dir(root)))
         or _linked(path)
     ):
-        return "lane", path.name, ("ORCA_WORKTREE_ID names the lane worktree ", Written(str(path)))
+        return (
+            "lane",
+            lanes.named(launches, path.name),
+            ("ORCA_WORKTREE_ID names the lane worktree ", Written(str(path))),
+        )
     lane = lanes.at(launches, cwd)
     if lane:
         return "lane", lane, (f"the cwd is the worktree of {lane}",)

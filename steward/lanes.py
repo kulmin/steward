@@ -239,11 +239,8 @@ def resolve(root: Path, ident: str, *, owner: bool = True) -> str:
     id in another case is the record's own name, on any filesystem: never `ident` as typed, whose record a
     case-folding one (macOS's APFS) opens all the same, logging its events under a phantom id (#482)."""
     launches = records(root)
-    if ident in launches:
-        return ident
-    named = [lane for lane in launches if lane.casefold() == ident.casefold()]
-    if len(named) == 1:
-        return named[0]
+    if (lane := named(launches, ident)) in launches:
+        return lane
     found = next((lane for lane, launch in launches.items() if launch.get("dispatch") == ident), None)
     if found or owner:
         return found or ident
@@ -288,6 +285,16 @@ def orca_runs(launches: Mapping[str, dict], kept: Collection[str] = ()) -> dict[
             if not launch.get("retired"):
                 live.append(lane)
     return {run: live for run, live in runs.items() if live or run in kept}
+
+
+def named(launches: Mapping[str, dict], lane: str) -> str:
+    """The name of the one launch record (`records`) that `lane` names in any case, else `lane` as it is: what
+    every entry point takes a lane id through (`resolve`, `environment.role`), never the id as typed, whose
+    record a case-folding filesystem opens all the same (#482)."""
+    if lane in launches:
+        return lane
+    found = [name for name in launches if name.casefold() == lane.casefold()]
+    return found[0] if len(found) == 1 else lane
 
 
 def at(launches: Mapping[str, dict], cwd: Path) -> str | None:

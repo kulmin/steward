@@ -6211,15 +6211,23 @@ git -c protocol.file.allow=always -c submodule.active=. -c "submodule.deps/lib.u
 test -s "$(git rev-parse --git-dir)/modules/deps/lib/shallow"
 """
 
-# GitHub's compare API for lib's repo, from the local bare repo: whether its default branch reaches a commit,
-# or a 404 for a commit it lacks
-FAKE_GH = """case "$2" in repos/kulmin/lib/compare/*...HEAD\\?per_page=1) ;; *) exit 2 ;; esac
-commit=${2#repos/kulmin/lib/compare/}; commit=${commit%%...*}
+# A commit of the lane's own in the submodule, which the tree records and pushes
+MINE = (
+    "git -C deps/lib commit --quiet --allow-empty -m mine && git commit --quiet -am mine"
+    " && git push --quiet origin HEAD:refs/heads/mine"
+)
+
+# GitHub's compare API for lib's repo, from the local bare repo, each call logged: whether its default branch
+# reaches a commit, or a 404 for a commit it lacks
+FAKE_GH = """echo "$*" >> "$ASKED"
+case "$2" in repos/kulmin/lib/compare/HEAD...*\\?per_page=1) ;; *) exit 2 ;; esac
+commit=${2#repos/kulmin/lib/compare/HEAD...}; commit=${commit%%\\?*}
 if ! git -C "$REMOTE" cat-file -e "$commit^{commit}" 2>/dev/null; then
   echo "gh: Not Found (HTTP 404)" >&2; exit 1
 fi
 status=diverged
-git -C "$REMOTE" merge-base --is-ancestor "$commit" HEAD && status=ahead
+git -C "$REMOTE" merge-base --is-ancestor "$commit" HEAD && status=behind
+[ "$commit" = "$(git -C "$REMOTE" rev-parse HEAD)" ] && status=identical
 printf '{"status": "%s"}\\n' "$status"
 """
 
@@ -6245,13 +6253,15 @@ printf '{"status": "%s"}\\n' "$status"
         ),
         ("echo edit > deps/lib/lib.txt", "uncommitted changes"),
         ("echo new > deps/lib/new.txt", "uncommitted changes"),
-        ("git -C deps/lib commit --quiet --allow-empty -m mine", "1 commits not pushed"),
+        (MINE, "1 commits not pushed"),
         (SHALLOW, None),
-        # The tree records, and pushed, a commit only the shallow submodule holds
+        (f"{SHALLOW}\n{MINE}", "2 commits not pushed"),
+        # The tree records a bump to lib's main: the HEAD reflog holds the commit it recorded before, which
+        # lib's main reaches and no tip in the shallow clone does
         (
-            f"{SHALLOW}\ngit -C deps/lib commit --quiet --allow-empty -m mine && git commit --quiet -am mine"
-            " && git push --quiet origin HEAD:refs/heads/mine",
-            "2 commits not pushed",
+            f"{SHALLOW}\ngit -C deps/lib checkout --quiet --detach main && git commit --quiet -am bump"
+            " && git push --quiet origin HEAD:refs/heads/bump",
+            None,
         ),
         # A file in its own gitlink path, which no `status` lists
         ("echo draft > deps/lib/vendor/x/irreplaceable.txt", "gitlink paths that are not empty directories"),
@@ -6265,6 +6275,7 @@ printf '{"status": "%s"}\\n' "$status"
         "unpushed",
         "shallow",
         "shallow, recorded only its own",
+        "shallow, bumped",
         "nested gitlink",
         "many pull refs",
     ],
@@ -6313,7 +6324,10 @@ def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_on
         check=True,
         env={**os.environ, "SEED": str(work_tree), "MARK": str(marker), "REMOTE": str(remote)},
     )
-    write_script(lab.bin / "gh", FAKE_GH.replace("$REMOTE", shlex.quote(str(remote))))
+    calls = lab.tmp / "gh-calls"
+    fake = FAKE_GH.replace("$REMOTE", shlex.quote(str(remote))).replace("$ASKED", shlex.quote(str(calls)))
+    write_script(lab.bin / "gh", fake)
+    shallow = (modules / "shallow").exists()
     # What the retire's fetch asks lib's repo for, as its pack-objects reads it
     hook = lab.tmp / "pack-objects"
     hook.write_text(f'#!/bin/sh\ntee -a "{wants}" | "$@"\n')
@@ -6333,16 +6347,16 @@ def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_on
         assert not any(map(os.path.lexists, (worktree, gitdir))), "the retire left part of the tree"
         assert "lane.retired" in lab.kinds(lane)
     else:
-        assert code == 1 and f"work in a submodule ({held})" in stderr, stderr
-        # after the submodule, nothing but what GitHub said of a recorded commit it lacks
-        recorded = git("rev-parse", "HEAD:deps/lib", cwd=worktree).strip()
-        compare = f"gh api repos/kulmin/lib/compare/{recorded}...HEAD?per_page=1"
-        said = f". Checking it failed: {compare} failed. Gh said: gh: Not Found (HTTP 404)"
-        _, named, after = stderr.partition(". The submodule: deps/lib")
-        assert named and after == (said if "mine &&" in work else "") + "\n", stderr
+        assert (
+            code == 1
+            and f"work in a submodule ({held})" in stderr
+            and stderr.endswith(". The submodule: deps/lib\n")
+        ), stderr
         assert "gitlink" not in held or ". The gitlink paths: vendor/x. " in stderr, stderr
         assert (worktree / "deps" / "lib" / ".git").is_file() and (modules / "HEAD").is_file()
     assert not marker.exists(), "a git of steward's ran a filter the submodule's config sets"
+    # GitHub is asked only of a shallow clone, as a full one holds every branch's history
+    assert shallow or not calls.exists(), calls.read_text()
     # Only its branches are fetched: no PR's commits, nor those of a tag the clone lacks
     lacked = git("for-each-ref", "--format=%(objectname)", "refs/pull", "refs/tags/later", cwd=remote).split()
     asked = wants.read_text() if wants.exists() else ""

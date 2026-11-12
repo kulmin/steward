@@ -377,6 +377,7 @@ def _save(root: Path, file: Path, monitor: dict) -> None:
 # `steward watch lanes`: STALL, PROMPT, DEAD and UNPUSHED, and the relaunch of a plain lane nothing runs.
 
 
+@lanes.once()  # the coordinator check of each Orca call reads the launch records once a tick (#490)
 def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
     now = clock.now(environ)
     connection = cache.refresh(root)

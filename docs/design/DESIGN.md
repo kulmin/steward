@@ -1865,8 +1865,8 @@ and never repeats an unchanged state:
 
 The owner's requirement is to keep the work state portable through a Syncthing sync of `~/Projects`.
 Syncthing copies files, not transactions. A live SQLite database (main file + `-wal` + `-shm`) copied
-mid-write is corrupt or stale, and edits on two machines produce `.sync-conflict-` copies that cannot be
-merged. **So the database is never synced.**
+mid-write is corrupt or stale, and edits on two machines produce conflict copies (`syncthing.CONFLICT`)
+that cannot be merged. **So the database is never synced.**
 
 **Adopted model (root's proposal, refined):**
 
@@ -2935,9 +2935,9 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     a command decides: `on` with a login, the entry there and its keyring unlocked; `off` and why (no login,
     no keyring, no entry, one that does not answer); WARN for an entry in a locked keyring; unused unless the backend is `keepassxc` and `agent_prefix` is set.
 - **One writer and merging.** Only the lease holder writes the vault. If Syncthing still produces
-  `agents.sync-conflict-*.kdbx`, `handoff` and `resume` stop and name the copy. They never merge
-  it themselves, since only the owner's own process holds the vault password (#373): the owner runs
-  `keepassxc-cli merge -s <vault> <conflict copy>` at their terminal, then archives the copy.
+  a conflict copy of `agents.kdbx` (`syncthing.CONFLICT`), `handoff` and `resume` stop and name the copy.
+  They never merge it themselves, since only the owner's own process holds the vault password (#373): the
+  owner runs `keepassxc-cli merge -s <vault> <conflict copy>` at their terminal, then archives the copy.
 - **Existing secret sources** are mapped by name in `project.toml`:
   - the e2e keyring items and the Resend admin key move into the agent vault;
   - BWS stays the runtime store for the migration and deploys, with its access token as a vault entry;
@@ -3121,8 +3121,8 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    lane's, and its worktree, which its park removed once it was clean and pushed, refuses, named, while it
    is there again. `heavy` adds its slots and locks with the dev stacks, containers and browser pages it
    starts (the cleanup rules), each then stopped or refused here the same way.
-5. **Vault.** No Syncthing conflict copy of the agent vault (`agents.sync-conflict-*`) exists (§6.5, one
-   writer); the owner merges one at their own terminal.
+5. **Vault.** No Syncthing conflict copy of the agent vault `agents.kdbx` (`syncthing.CONFLICT`) exists
+   (§6.5, one writer); the owner merges one at their own terminal.
 6. **Syncthing.** First, the project's `src`, `local` and each listed `src/<repo>` is no link, by lstat, as
    §6.3's block excludes each by its path alone (`syncthing.unlinked`, resume's step 4 too); then
    Syncthing's REST API answers (`syncthing.rest`) and can carry the state: a folder holds

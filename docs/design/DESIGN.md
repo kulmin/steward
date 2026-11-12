@@ -2461,9 +2461,9 @@ character alone (U+0130 to `i`, no final sigma). No live `.git` syncs, including
 nested ones such as those under `CargoClaimSolutions/`. Until steward writes the ignore file (phase 4b),
 `doctor`'s `root.repo` check warns when a Syncthing folder may sync the root's `.git`, and says to exclude it
 there.
-`doctor` checks that the ignore file matches what that generation would write, warns on any
-`.sync-conflict-` file in `state/`, `memory/`, `project.toml` or `vault/`, and checks Syncthing's memory
-limit (the 2 GB cap already set on this host).
+`doctor` checks that the ignore file matches what that generation would write, that the root syncs by the
+predicate below and its folder is shared with another device, and warns on a `.sync-conflict-` copy in
+`memory/`.
 
 **The folder (#454).** After it writes the block, `init` makes `~/Projects` a Syncthing folder of its own
 through the REST API (`syncthing.share`): ID `steward-projects`, labelled Projects, send and receive, with

@@ -1470,7 +1470,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     repo's, which the retire counts as any file. When main stops tracking a file that held the deny, the
     lane's rebase deletes it, and the deny is gone for the rest of that run with no WARN too.
   - Orca lanes keep the user-global MCP set until §7's launch path lands in phase 1b, as today's Orca
-    workers do, so a phase 1 Orca gate can reach every server the owner's global config lists.
+    workers do, so a phase 1 Orca gate can reach every server the owner's global config lists. That path
+    (B5) ends it for Claude lanes only: a Codex Orca lane keeps the user config's servers, its plugins'
+    included, until dispatch into a pre-launched Codex terminal is verified (§7 item 4), which B3 did not
+    test.
   - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a
     `lane.message` to any lane, including a Claude one, which reads it at its next `lane check` or
     relaunch. Authenticated delivery is a later decision.

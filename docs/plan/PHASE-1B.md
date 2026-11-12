@@ -55,7 +55,7 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 | --- | --- | --- | --- |
 | [B1](#b1-gate-records) | `steward gate record\|show`; `pr ready` reads a recorded verdict | — | new |
 | [B2](#b2-the-github-watcher) | `steward watch github` and `steward pr wait` | — | new |
-| [B3](#b3-spike-mcp-isolation-and-orca-pre-launch) | Answers to the two §7 spikes | — | new |
+| [B3](#b3-spike-mcp-isolation-and-orca-pre-launch) | Answers to the two §7 spikes | — | #387 |
 | [B4](#b4-mcp-catalog-and-rendering-for-plain-lanes) | `catalog/mcp.toml`, `[mcp]` in `project.toml`, `steward mcp list\|render`, plain lanes on their role's set | B3, #372 | new |
 | [B5](#b5-steward-launch-steward-root-and-orca-lanes-on-the-rendered-set) | `steward launch`, `steward root`, `steward secret header`, Orca lanes on their role's set | B3, B4, #373 | new |
 | [B6](#b6-spike-keepassxc-as-the-secret-service-provider) | The answer to the KeePassXC Secret Service spike | #372 | new |
@@ -95,9 +95,10 @@ claude.ai connectors out of a session, and whether Orca dispatches a worker into
 the agent with steward's flags.
 - Depends on: nothing.
 - DESIGN: §7 item 4 and its "Verified vs assumed" rows.
-- Open, for the owner: the connector check needs a real `claude` with the owner's login and a connected
-  connector, so it runs on the coordinator's host, not in a lane. The Orca check needs a scratch Orca (an
-  isolated `orca-ide serve`), never the owner's.
+- Answered (#387): `--strict-mcp-config` keeps the connectors out, and Orca dispatches into a pre-launched
+  Claude terminal (the [Spikes](#spikes) table). The connector check ran with a real `claude` and the
+  owner's login on the coordinator's host, and the Orca check on a scratch `orca-ide serve`, never the
+  owner's. A pre-launched Codex terminal and macOS are not tested.
 
 ### B4. MCP catalog and rendering for plain lanes
 
@@ -110,7 +111,8 @@ Each plain lane gets exactly its role's MCP servers, with no token in any config
 ### B5. `steward launch`, `steward root` and Orca lanes on the rendered set
 
 Orca lanes and the root session get the same per-role set as plain lanes, which ends the phase 1 known limit
-that Orca lanes inherit the user-global MCP set.
+that Orca lanes inherit the user-global MCP set for Claude lanes. Codex Orca lanes keep the user config's
+servers past B5 (DESIGN §2 Known limits): B3 did not test dispatch into a pre-launched Codex terminal.
 - Depends on: B3, B4, #373.
 - DESIGN: §2 Known limits; §7 items 4 and 5; decision 18.
 - Open, for the owner: the live check that an Orca lane started with `steward lane start` lists only its

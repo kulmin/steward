@@ -600,8 +600,8 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
             pass
         try:
             plain.spawn(root, state.id, environ, relaunch=True)
-        except plain.Unanswered as error:  # it may still start the supervisor: counted as nothing, found out
-            say(state.id, error)  # next tick, and the lane's other checks go on
+        except plain.Unanswered as error:  # a supervisor may still start or run: counted as nothing, found
+            say(state.id, error)  # out next tick, and the lane's other checks go on
         except Refused as error:
             # What spawn refuses (on both backends a NUL in the argv of a record main wrote or a log it cannot
             # open; a last supervisor's group it cannot end; in tmux a failed new-session; in the background

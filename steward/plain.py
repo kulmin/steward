@@ -268,9 +268,10 @@ def socket(record: dict, environ: Mapping[str, str]) -> Path:
     return directory / ("steward-" + digest[:SOCKET_NAME])
 
 
-class Unanswered(Refused):
-    """A tmux call cut off at its bound: what it asked for may still happen, since the server goes on with a
-    command it was sent once it answers again (#231)."""
+class Unanswered(Refusal):
+    """A refusal after which what was asked for may still happen or run: a tmux call cut off at its bound, as
+    the server goes on with a command it was sent once it answers again (#231), or a spawn's supervisor that
+    its launch record could not name and steward could not end (#489)."""
 
 
 def _run_tmux(record: dict, environ: Mapping[str, str], *command: str) -> tuple[int, bytes, bytes]:
@@ -384,7 +385,7 @@ class PlainBackend(DispatchBackend):
         lanes.update_record(self.root, lane, launched=True)
         try:
             spawn(self.root, lane, self.environ, relaunch=False)
-        except Unanswered:  # its new-session may still start the agent: launched, as on record
+        except Unanswered:  # a supervisor may still run, or its new-session start one: launched, as on record
             raise
         except Refused:  # any other refusal of spawn's comes while nothing started
             lanes.update_record(self.root, lane, launched=False)
@@ -542,8 +543,10 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
     its start time, whatever ps says (`_identified`). A relaunch first ends the last supervisor's group,
     which may run though it recorded its exit, or hold the agent it orphaned, and refuses while it cannot
     (`end_supervisor`): never two writers in one tree. Its first records what its agent's temporary roots
-    are (`tmp_env`), which every run of it gets (`_run`), whoever relaunches it. The caller holds the lane
-    lock."""
+    are (`tmp_env`), which every run of it gets (`_run`), whoever relaunches it. A supervisor whose record
+    cannot be written starts no agent (`_supervise`) and is ended, so a spawn refused leaves nothing running;
+    while steward cannot end it, the refusal says it may still run (`Unanswered`). The caller holds the lane
+    lock, which the supervisor waits for."""
     supervise = [
         sys.executable,
         str(CHECKOUT / "bin" / "steward"),
@@ -634,7 +637,21 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
     else:
         pid, via = child.pid, {"via": "background"}
     data = {**_identified(pid), **via}
-    lanes.update_record(root, lane, supervisor=data, exited=False)  # what a stop may end
+    try:
+        lanes.update_record(root, lane, supervisor=data, exited=False)  # what a stop may end
+    except BaseException as error:  # off its record, it would run on unseen (#489): ended
+        unended = ()
+        try:
+            end_supervisor(lane, {"supervisor": data})
+        except Refused as refusal:  # it may run, though it starts no agent (`_supervise`): kept as live
+            unended = dispatch.parts(refusal)
+        if not isinstance(error, (OSError, Refused)):
+            raise
+        if not unended:
+            said = "the lane's supervisor is stopped, as its launch record could not be written: "
+            raise Refusal(said, *dispatch.parts(error)) from None
+        said = f"the lane's supervisor {pid} may still run, as its launch record could not be written: "
+        raise Unanswered(*Marked((said,)).then(*dispatch.parts(error), "; ", *unended)) from None
     # A relaunch's, which the watcher counts should its supervisor end before it records anything (#251).
     lanes.append(root, lane, "lane.supervisor", data | {"relaunch": relaunch}, environ, by="root")
 
@@ -660,11 +677,20 @@ def supervise(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bo
 
 def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool, output) -> int:
     by = lanes.actor(lane)
-    record = lanes.owned(root, lane)
+    # Its spawn holds the lane's lock until the launch record names it (or a new-session that gave no answer,
+    # `unresolved`): one the record does not name, as its spawn could not write it (#489), starts no agent,
+    # which nothing on record could stop and a relaunch would double.
+    with lanes.locked(root, lane):
+        record = lanes.owned(root, lane)
+        if (record.get("supervisor") or {}).get("pid") != os.getpid() and not unresolved(record):
+            output.write(
+                f"lane {lane}'s launch record does not name this supervisor: no agent starts\n".encode()
+            )
+            return 1
+        if relaunch:
+            stdin, session = _resume(root, lanes.read(root, lane), environ, code=None)
     agent, argv, worktree = record["agent"], record["argv"], record["worktree"]
     if relaunch:
-        with lanes.locked(root, lane):
-            stdin, session = _resume(root, lanes.read(root, lane), environ, code=None)
         if stdin is None:
             return 0
         argv = relaunch_args(agent, argv, session)

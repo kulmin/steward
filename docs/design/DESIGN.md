@@ -750,8 +750,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   read behind `The remote:`, and the system's error at a lock under `local/` behind `The system said:`,
   after steward's cause and, for a permission bit, the owner's bits back on `local/`. A permission bit is
   EACCES alone, in every refusal that gives the owner's bits back (`dispatch.restorable`): no bit of theirs
-  clears EPERM, which a sandbox, a file's flags or macOS privacy controls raise, nor any other errno, so each
-  keeps the system's words with no such step (#440). The words come marked from where they arise: an Orca call's error holds the system's behind `The system said:` and
+  clears EPERM, which a sandbox, a file's flags or macOS privacy controls raise, nor any other errno, so
+  each keeps the system's words with no such step (#440). The words come
+  marked from where they arise: an Orca call's error holds the system's behind `The system said:` and
   what `ORCA_*` say behind `Why:` or `Its name:`, a held batch's dispatch id, which its worker chose, sits
   behind `The dispatch:`. Every lock steward takes or probes, under `local/` or the registry's `init.lock`,
   goes through `watch.locked` or `watch.held`, each of which requires steward's cause, so each refuses in

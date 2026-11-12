@@ -164,9 +164,16 @@ def test_an_http_server_s_header_comes_from_steward_secret_header_at_each_connec
     assert shlex.split(helper) == ["cd", "/", "&&", "exec", "env", *named, str(mcp.STEWARD), *header]
 
 
-DOCS = "https://docs-connector.example/mcp"  # a claude.ai connector's URL, as the account's list holds it
+# Real claude.ai connectors' URLs, as the account's list holds them: Claude Docs, a bare origin's one exact
+# form (Stripe's), and a path with a trailing slash (GitHub's)
+ACCEPTED = (
+    ["https://api.anthropic.com/v1/pages/mcp"],
+    ["https://mcp.stripe.com/"],
+    ["https://api.githubcopilot.com/mcp/"],
+)
 # A connector by its name, which Claude blocks, and each URL form Claude 2.1.322's matcher admits past one
-# endpoint: its wildcard `*`, and every form whose path parses to `/`, which it reads as the whole host
+# endpoint: its wildcard `*`, and every form whose path parses to `/`, not written ending in `/`, which it
+# reads as the whole host
 REFUSED = (
     "claude.ai Docs",
     "https://*.anthropic.com/*",
@@ -186,7 +193,12 @@ REFUSED = (
 
 @pytest.mark.parametrize(
     ("agent", "connectors"),
-    [("claude", []), ("claude", [DOCS]), ("codex", []), *(("claude", [entry]) for entry in REFUSED)],
+    [
+        ("claude", []),
+        *(("claude", entries) for entries in ACCEPTED),
+        ("codex", []),
+        *(("claude", [entry]) for entry in REFUSED),
+    ],
 )
 def test_steward_root_starts_the_coordinator_on_its_set_with_its_config_inside_the_root(
     project, fake_bin, tmp_path, agent, connectors

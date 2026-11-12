@@ -20,10 +20,13 @@ from steward.project import resolve
 # Interactive Claude adds the IDE's MCP server past --strict-mcp-config and allowedMcpServers unless this is
 # falsy, which wins over `--ide`, `autoConnectIde` and the terminal it runs in (claude 2.1.322 bundle)
 NO_IDE = {"CLAUDE_CODE_AUTO_CONNECT_IDE": "0"}
-# The one connector URL form Claude 2.1.322's `serverUrl` matcher admits as that endpoint alone: it compares
-# host and path exactly, but takes a path that parses to `/` (a bare origin, `?`, `:443`, `#f`, `user@`, a
-# `.` or `..` segment, `%2e`, `\`) as every path on the host, and `*` as a wildcard
-EXACT_URL = re.compile(r"https://[a-z0-9.-]+(?:/(?!\.\.?(?:/|$))[A-Za-z0-9._~-]+)+")
+# The connector URLs steward lists: `https://<host>/`, or a path of plain segments, a trailing `/` allowed.
+# Claude 2.1.322's `serverUrl` matcher compares host and path exactly, so each matches its own endpoint
+# alone, but reads `*` as a wildcard and a path that parses to `/` with no query as every path on the host,
+# unless the entry as written ends in `/` (a bare origin, `?`, `:443`, `#f`, `user@`, a `.` or `..`
+# segment, `%2e`, `\`). A query, a port, a user, an escape, an empty segment or an uppercase host it would
+# match exactly; steward refuses those only to keep the form plain.
+EXACT_URL = re.compile(r"https://[a-z0-9.-]+(?=/)(?:/(?!\.\.?(?:/|$))[A-Za-z0-9._~-]+)*/?")
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -71,9 +74,12 @@ def run_root(args: argparse.Namespace) -> int:
             if not EXACT_URL.fullmatch(url):
                 raise Refused(
                     f"project.toml's mcp.connectors lists {url!r}: list each claude.ai connector by its "
-                    "URL, the one key Claude admits a connector by, as https://<host>/<path>: a lowercase "
-                    "host, then /-separated segments of letters, digits, '.', '_', '~' or '-', none '.' or "
-                    "'..', the one form Claude matches as that endpoint and no other"
+                    "URL, the one key Claude admits a connector by, as https://<host>/ or "
+                    "https://<host>/<path>, a trailing '/' allowed: a lowercase host, then /-separated "
+                    "segments of letters, digits, '.', '_', '~' or '-', none '.' or '..'. Claude reads '*', "
+                    "and a path that parses to '/' not written ending in '/' (a bare origin, '?', '#', "
+                    "':443', 'user@', '.', '%2e', '\\'), as more than one endpoint; steward refuses the "
+                    "other forms (a query, a port, a user, an escape) to keep the form plain"
                 )
         servers = mcp.rendered(project, "coordinator", agent)
         rendered = mcp.arguments(project, servers, agent, None)

@@ -3474,12 +3474,20 @@ How to handle it flexible?"*
      claude.ai connectors `[mcp] connectors` lists (decision 18), each by its URL, as the account's connector
      list gives it: Claude 2.1.322 admits a connector by `serverUrl` alone, and blocks one listed by name
      ("blocked by enterprise policy", B5's live check). Its URL matcher (`l3` in the bundle) compares a
-     pattern's host and path exactly, but reads `*` as a wildcard and a path that parses to `/` as every
-     path on the host: a bare origin, and with it `?`, `:443`, `#f`, `user@`, a `.` or `..` segment
-     (`%2e` too) and `\`. So an entry must be `https://<host>/<path>` alone: a lowercase host, then
+     pattern's host and path exactly, but reads `*` as a wildcard, and a path that parses to `/` with no
+     query as every path on the host unless the entry as written ends in `/`: a bare origin, and with it
+     `?`, `:443`, `#f`, `user@`, a `.` or `..` segment (`%2e` too) and `\`. So an entry is
+     `https://<host>/` or `https://<host>/<path>`, a trailing `/` allowed: a lowercase host, then
      `/`-separated segments of letters, digits, `.`, `_`, `~` or `-`, none `.` or `..` (`launch.EXACT_URL`).
-     Every other entry, which would admit servers nobody listed, refuses the launch before anything is
-     written. With any listed it drops `--strict-mcp-config`, which would keep every connector out, sets
+     Claude matches each such entry as that endpoint alone, and the real connectors' URLs take these
+     shapes: a bare origin, listed in its one exact form (Stripe's `https://mcp.stripe.com/`), a path
+     (Claude Docs' `https://api.anthropic.com/v1/pages/mcp`) and a path with a trailing slash (GitHub's
+     `https://api.githubcopilot.com/mcp/`). Fuzzed against the matcher run verbatim, none of 61,004
+     accepted entries matched another endpoint. Every other entry refuses the launch before anything is
+     written: `*` and the host-wide forms because they would admit servers nobody listed, and a query, a
+     port, a user, an escape, an empty segment or an uppercase host, which Claude would match exactly, by
+     steward's choice, to keep the form plain.
+     With any listed it drops `--strict-mcp-config`, which would keep every connector out, sets
      `disableClaudeAiConnectors` false, and lets the `allowedMcpServers` list, the role's servers and those
      connectors, bound the set; a remote server of the owner's own config at one of the set's URLs comes in
      too, under its own name (§2 Known limits). Codex's interactive command takes no `--ignore-user-config`, so a Codex root

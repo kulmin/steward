@@ -2310,7 +2310,11 @@ def test_the_orca_inbox_watcher_holds_the_run_mailbox_while_it_waits_out_the_int
     lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
     beat = ["orchestration", "send", "--to", "run:run_test", "--type", "heartbeat", "--subject", "alive"]
     subprocess.run(["orca-ide", *beat, "--json"], check=True, capture_output=True)
-    lab.wait(lambda: taken(lab) and waiting(lab), what="the heartbeat taken as the pull waits again")
+    lab.wait(lambda: taken(lab), what="the heartbeat taken")
+    deadline = time.monotonic() + 3  # half the interval: a pull that returned waits again at the next tick
+    while not waiting(lab):
+        assert time.monotonic() < deadline, "the pull did not wait again within 3 s of the take"
+        time.sleep(0.05)
     status = ["orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "busy"]
     subprocess.run(["orca-ide", *status, "--json"], check=True, capture_output=True)
     nudged = [(entry["type"], entry["nudged"]) for entry in run_mailbox(lab)]

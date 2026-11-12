@@ -668,8 +668,12 @@ def send(
 
 
 def message(environ: Mapping[str, str], *, run: str, dispatch: str, subject: str, body: str) -> str:
-    """The coordinator's message to one dispatched lane."""
-    args = ["orchestration", "send", "--to", f"dispatch:{dispatch}", "--run", run, "--type", "status"]
+    """The coordinator's message to one dispatched lane, as `merge_ready`, so it never starts a worker (#477):
+    orca-ide 1.4.256 continues a settled dispatch with a new worker for a `status`, `dispatch` or `handoff`
+    message, sent to it or left unread when its worker reported, and refuses one of any other type to it
+    (`dispatch_inactive`) within the send. `merge_ready` is the one other type Orca gives no meaning: the
+    lifecycle types report a worker's own state, and a `question` awaits a reply."""
+    args = ["orchestration", "send", "--to", f"dispatch:{dispatch}", "--run", run, "--type", "merge_ready"]
     return _get(call(environ, *args, "--subject", subject, "--body", body), "message.id", str, "send")
 
 
@@ -776,6 +780,14 @@ class Spare(contextlib.ExitStack):
     def close(self) -> None:
         self.at = None
         super().close()
+
+
+def unread(environ: Mapping[str, str], terminal: str | None) -> list[Message]:
+    """The lane's unread mail, none marked read (`check --peek`): the mailbox orca-ide 1.4.256 scans when the
+    lane's `worker_done` lands, starting a new worker for the first unread `status`, `dispatch` or `handoff`
+    message there, which a reply always is (#477)."""
+    args = ["orchestration", "check", *(["--terminal", terminal] if terminal else []), "--peek"]
+    return read_messages(call(environ, *args, own=True), "check --peek")
 
 
 def messages(environ: Mapping[str, str]) -> list[Message]:

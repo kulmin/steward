@@ -338,12 +338,21 @@ class OrcaBackend(DispatchBackend):
     def send(self, lane: str, text: str) -> str:
         scrub.check(text)
         with lanes.locked(self.root, lane):
-            self.deliverable(lane, "lane.message")
+            state = self.deliverable(lane, "lane.message")
             record = self._dispatched(lane)
             subject = _subject("steward lane send", text)
-            message = self._orca(
-                orca.message, run=record["run"], dispatch=record["dispatch"], subject=subject, body=text
-            )
+            try:
+                message = orca.message(
+                    self.environ, run=record["run"], dispatch=record["dispatch"], subject=subject, body=text
+                )
+            except orca.OrcaError as error:
+                if error.code != "dispatch_inactive":  # Orca's own refusal of a settled dispatch (`message`)
+                    raise Refusal("Orca: ", *said(error)) from None
+                raise Refusal(
+                    f"lane {lane} is {state.status} here, but its Orca worker has finished, so nothing reads "
+                    f"a message now; retire it (`steward lane retire {lane}`) and start a new lane. Orca: ",
+                    *said(error),
+                ) from None
             data = {"text": text, "message": message}
             lanes.append(self.root, lane, "lane.message", data, self.environ, by="root")
         return message
@@ -627,6 +636,13 @@ class OrcaBackend(DispatchBackend):
         else:
             send = {"subject": _subject("Blocked", data["body"]), "body": data["body"]}
         with lanes.locked(self.root, lane):  # the coordinator's inbox waits, then sees the event
+            # Held, as `send` and `reply` hold it, from this look to the `worker_done`, after which Orca
+            # refuses them (`dispatch_inactive`): nothing lands unread in between to start a worker (#477).
+            if kind == "lane.done" and (unread := self._orca(orca.unread, state.terminal)):
+                raise Refused(
+                    f"lane {lane} has {len(unread)} unread message(s), for which Orca would start a new "
+                    "worker once this lane reports; read them with `steward lane check` and act on them first"
+                )
             message = self._orca(orca.send, ORCA_TYPES[kind], **send, **ids)
             data = {**data, "message": message}
             lanes.append(self.root, lane, kind, data, self.environ, by=lanes.actor(lane))

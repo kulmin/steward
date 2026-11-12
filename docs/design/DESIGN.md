@@ -1879,7 +1879,8 @@ merged. **So the database is never synced.**
 
 - **Conflict-free by construction.** Each log file has exactly one writing machine. A blob's name is its
   hash, so two machines writing the same blob write identical bytes. Syncthing can therefore never
-  produce a conflict copy in `state/`, and `doctor` treats any such copy as a bug and reports it.
+  produce a conflict copy in `state/`; any such copy is a bug, which `events` never reads and `resume`
+  refuses to move the root past (§6.6, resume's step 2).
 - **One event per line:**
   `{"v":1,"id":"<ulid>","ts":"<UTC>","hlc":"<hybrid logical clock>","host":"<host-id>","epoch":<lease epoch>,"actor":"root|lane:<lane id>|monitor:<name>|owner|import","kind":"lane.started","subject":"pr:1979","data":{…,"spec":"blob:<sha>"}}`.
   `epoch` is the lease epoch current on the writing host: the highest the logs present there hold, read
@@ -2065,10 +2066,11 @@ prints a reply's first line as it is; both indent each line after the first.
 | `lease`, `handoff` and `resume` steps; every `secret` access (by name) | |
 
 "Regularly" holds by construction. The watchers run continuously, and the coordinator loop runs the cheap
-`steward doctor` on every wake. Doctor flags a dead watcher, a settled lane not yet retired, a stopped lane
-whose kept worktree needs a decision, an open owner request, an overdue
-expectation, a merged PR without a receipt, a log or memory conflict copy, and a lease this host does
-not hold: missing, released or held elsewhere (§6.2).
+`steward doctor` on every wake. Doctor flags a dead watcher, an open owner request, a memory conflict
+copy, and a lease this host does not hold: missing, released or held elsewhere (§6.2). `steward now`
+lists a settled lane not yet retired, a stopped lane whose kept worktree needs a decision, and an overdue
+expectation. A conflict copy of a log day file, whose events no command reads, is shown only by
+`steward resume`, which refuses while one is there (§6.6, its step 2).
 
 ## 4. Viewer
 
@@ -2461,9 +2463,9 @@ character alone (U+0130 to `i`, no final sigma). No live `.git` syncs, including
 nested ones such as those under `CargoClaimSolutions/`. Until steward writes the ignore file (phase 4b),
 `doctor`'s `root.repo` check warns when a Syncthing folder may sync the root's `.git`, and says to exclude it
 there.
-`doctor` checks that the ignore file matches what that generation would write, warns on any
-`.sync-conflict-` file in `state/`, `memory/`, `project.toml` or `vault/`, and checks Syncthing's memory
-limit (the 2 GB cap already set on this host).
+`doctor` checks that the ignore file matches what that generation would write, that the root syncs by the
+predicate below and its folder is shared with another device, and warns on a `.sync-conflict-` copy in
+`memory/`.
 
 **The folder (#454).** After it writes the block, `init` makes `~/Projects` a Syncthing folder of its own
 through the REST API (`syncthing.share`): ID `steward-projects`, labelled Projects, send and receive, with
@@ -2928,7 +2930,7 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     a command decides: `on` with a login, the entry there and its keyring unlocked; `off` and why (no login,
     no keyring, no entry, one that does not answer); WARN for an entry in a locked keyring; unused unless the backend is `keepassxc` and `agent_prefix` is set.
 - **One writer and merging.** Only the lease holder writes the vault. If Syncthing still produces
-  `agents.sync-conflict-*.kdbx`, `handoff`, `resume` and `doctor` stop and name the copy. They never merge
+  `agents.sync-conflict-*.kdbx`, `handoff` and `resume` stop and name the copy. They never merge
   it themselves, since only the owner's own process holds the vault password (#373): the owner runs
   `keepassxc-cli merge -s <vault> <conflict copy>` at their terminal, then archives the copy.
 - **Existing secret sources** are mapped by name in `project.toml`:
@@ -3127,7 +3129,7 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    steward starts to sync is checked with no change here: `project.toml`, `rules/`, the log, the blobs, the
    vault, memory, the reference code, `archive/` and `drop/` alike. Only what steward never reads is left
    out: a name that starts with a dot (a `.DS_Store`, steward's staging files, Syncthing's own; `init` writes
-   the root's `.gitignore` anew) and a Syncthing conflict copy, which doctor asks the owner to merge (step 5
+   the root's `.gitignore` anew) and a Syncthing conflict copy, which resume's step 2 refuses (this step 5
    refuses the vault's). Once Syncthing has scanned the project (`/rest/db/scan`), one listing of each
    top-level area's index (`/rest/db/browse`, the root's own entries alone at `levels=0`), however many files
    it holds, holds each at its size and modification time here, else Syncthing ignores it or holds only

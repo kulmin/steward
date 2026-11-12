@@ -3,6 +3,7 @@ by line with timeouts, with short ticks and the injected clock."""
 
 import contextlib
 import datetime
+import fcntl
 import io
 import itertools
 import json
@@ -1733,6 +1734,36 @@ def test_watch_lanes_reports_an_orca_lane_whose_agent_waits_on_a_prompt_at_its_f
     watcher.quiet()
     watch._tick_lanes(lab.root, dict(os.environ))
     assert lab.kinds(lane).count("lane.prompt") == 1
+
+
+def test_a_watch_lanes_tick_reads_the_launch_records_once_however_many_orca_calls_it_makes(orca, monkeypatch):
+    # Each Orca call checks the coordinator by the launch records, which every call read again: with 1,671
+    # records, 16 worker-list pages and 2 terminal shows a tick held 40% of a core (#490). Here the lane's
+    # worker is on the list's second page, behind 150 settled ones, and its terminal is shown for PROMPT.
+    lab = orca
+    lab.set_behaviour("steward lane heartbeat --phase working; exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    lab.wait_kind(lane, "lane.heartbeat")
+    with open(lab.orca / "lock", "w") as lock:  # the fake's own lock, which it holds to change its state
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = json.loads((lab.orca / "state.json").read_text())
+        live = next(iter(state["dispatches"].values()))
+        settled = {"status": "completed"}
+        state["dispatches"] |= {f"ctx_{n}": live | settled | {"terminal": f"term_{n}"} for n in range(150)}
+        (lab.orca / "state.json").write_text(json.dumps(state))
+    calls = lab.orca / "calls.jsonl"
+    called, listed, glob = len(calls.read_text().splitlines()), [], Path.glob
+
+    def counted(self, pattern, *args, **kwargs):
+        listed.append(pattern)
+        return glob(self, pattern, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "glob", counted)
+    watch._tick_lanes(lab.root, dict(os.environ))
+    verbs = [" ".join(json.loads(line)["argv"][:2]) for line in calls.read_text().splitlines()[called:]]
+    assert verbs == ["orchestration worker-list"] * 2 + ["terminal show"]
+    assert listed.count("*.launch.json") == 1
+    assert "lane.dead" not in lab.kinds(lane)
 
 
 @pytest.mark.parametrize(

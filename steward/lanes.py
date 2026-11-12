@@ -478,13 +478,33 @@ def write_gate(root: Path, lane: str) -> tuple[dict | None, tuple[str, ...] | No
     return launch, None
 
 
+_READ: dict[Path, dict[str, dict]] | None = None  # each root's `records` within `once`
+
+
+@contextlib.contextmanager
+def once() -> Iterator[None]:
+    """Within it, `records` reads each root's launch records once and answers that read again, so a record
+    written meanwhile is read at the next: a `watch lanes` tick, whose every Orca call checks the coordinator
+    by them (`orca.coordinator`), reads them once, however many pages and calls it makes (#490)."""
+    global _READ
+    _READ = {}
+    try:
+        yield
+    finally:
+        _READ = None
+
+
 def records(root: Path) -> dict[str, dict]:
     """Lane id → launch record, for every lane this host has one of."""
+    if _READ is not None and root in _READ:
+        return _READ[root]
     directory, found = state_dir(root), {}
     for path in sorted(directory.glob("*.launch.json")) if directory.is_dir() else ():
         lane = path.name.removesuffix(".launch.json")
         if NAME.fullmatch(lane) and (launch := record(root, lane)) is not None:
             found[lane] = launch
+    if _READ is not None:
+        _READ[root] = found
     return found
 
 

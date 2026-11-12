@@ -94,9 +94,9 @@ def needed(path: PurePosixPath, repos: Collection[str]) -> bool:
 def own(name: str) -> bool:
     """Whether `name` is one of Syncthing's own, which steward never takes for a project or a file the next
     machine needs: the folder's marker (`.stfolder`), its versions (`.stversions`, which keeps each old copy
-    under its own names, a project.toml too), a conflict copy (`CONFLICT`, which doctor asks the owner to
-    merge) and a file a pull writes before its rename (`.syncthing.<name>.tmp`). The one definition of
-    Syncthing's names, which the needed set (`needed`) and resume's scan of ~/Projects read."""
+    under its own names, a project.toml too), a conflict copy (`CONFLICT`, which resume refuses until the
+    owner merges it) and a file a pull writes before its rename (`.syncthing.<name>.tmp`). The one
+    definition of Syncthing's names, which the needed set (`needed`) and resume's scan of ~/Projects read."""
     return (
         name in (".stfolder", ".stversions")
         or CONFLICT in name

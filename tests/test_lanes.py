@@ -1886,30 +1886,51 @@ def test_a_refused_lane_started_stores_no_blob_that_nothing_names(lab, monkeypat
     assert stored and {sha for sha in stored if blobs.PREFIX + sha not in named} == set()
 
 
-def test_a_start_that_fails_once_its_agent_may_run_keeps_the_tree_until_the_owner_stopped_the_agent(
-    lab, monkeypatch
-):
-    # The supervisor runs, but its record fails (or the start is killed before it): nothing here names the
-    # agent, so neither the refusal nor a retire removes the tree it writes in.
-    lab.set_behaviour("echo draft > notes.txt")
-    update = lanes.update_record
+@pytest.mark.parametrize("path", ["start", "send", "watch"])
+def test_a_spawn_whose_record_fails_leaves_no_supervisor_or_agent_running(lab, monkeypatch, capsys, path):
+    # The supervisor runs before the record of its pid is written, and a first start's agent too: a relaunch's
+    # waits for the lane's lock, which its caller holds. When that write fails, as on a full disk, the spawn
+    # ends them on each of its paths, never leaving them where nothing on record names them for a stop
+    # (#489), and says so: a start then started nothing, so it leaves no tree.
+    agent = lab.tmp / "agent"
+    lab.set_behaviour(
+        f"""
+        [ "$1" = {0 if path == "start" else 1} ] && exit 0  # a relaunch's agent is the second call
+        echo $$ > {agent}.new && mv {agent}.new {agent}
+        exec sleep 600
+        """
+    )
+    started, update = [], lanes.update_record
 
     def fails(root, lane, **changes):
-        if "supervisor" in changes:
-            raise OSError(28, "No space left on device")
+        if pid := (changes.get("supervisor") or {}).get("pid"):
+            started.append(pid)
+            if path == "start":
+                lab.wait(agent.exists, what="the agent")
+            raise OSError(errno.ENOSPC, "No space left on device")
         return update(root, lane, **changes)
 
-    monkeypatch.setattr(lanes, "update_record", fails)
     monkeypatch.chdir(lab.root)
-    (lab.tmp / "spec.md").write_text("Do the thing.")
-    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
-    lane = lab.events()[0]["subject"].removeprefix("lane:")
-    lab.wait_kind(lane, "lane.exited")
-    refused = steward("lane", "retire", lane, cwd=lab.root)
-    assert refused.returncode == 1 and "--agent-stopped" in refused.stderr
-    kept = steward("lane", "retire", lane, "--agent-stopped", cwd=lab.root)
-    assert kept.returncode == 1 and "uncommitted changes" in kept.stderr
-    assert (Path(worktree_of(lab, lane)) / "notes.txt").read_text() == "draft\n"
+    if path != "start":
+        lane = lab.started("--kind", "author")
+        lab.wait_unlocked(lane, "lane.exited")
+    monkeypatch.setattr(lanes, "update_record", fails)
+    said = "the lane's supervisor is stopped, as its launch record could not be written: [Errno 28] No space"
+    if path == "start":
+        (lab.tmp / "spec.md").write_text("Do the thing.")
+        assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
+        assert lab.status(lab.events()[0]["subject"].removeprefix("lane:")) == "retired"
+    elif path == "send":
+        assert cli.main(["lane", "send", lane, "--body", "go on"]) == 1
+    else:
+        lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, dict(os.environ), by="root")
+        watch._tick_lanes(lab.root, dict(os.environ))
+        exited = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"]
+        assert said in exited[-1]["error"]  # a relaunch whose agent could not start
+    assert path == "watch" or said in capsys.readouterr().err
+    (supervisor,) = started
+    assert process.start_time(supervisor) is None
+    assert not agent.exists() or process.start_time(int(agent.read_text())) is None
 
 
 def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_removes_it(lab, monkeypatch):

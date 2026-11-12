@@ -542,7 +542,8 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
     its start time, whatever ps says (`_identified`). A relaunch first ends the last supervisor's group,
     which may run though it recorded its exit, or hold the agent it orphaned, and refuses while it cannot
     (`end_supervisor`): never two writers in one tree. Its first records what its agent's temporary roots
-    are (`tmp_env`), which every run of it gets (`_run`), whoever relaunches it. The caller holds the lane
+    are (`tmp_env`), which every run of it gets (`_run`), whoever relaunches it. A supervisor whose record
+    cannot be written is ended again, so a refused spawn leaves nothing running. The caller holds the lane
     lock."""
     supervise = [
         sys.executable,
@@ -634,7 +635,14 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
     else:
         pid, via = child.pid, {"via": "background"}
     data = {**_identified(pid), **via}
-    lanes.update_record(root, lane, supervisor=data, exited=False)  # what a stop may end
+    try:
+        lanes.update_record(root, lane, supervisor=data, exited=False)  # what a stop may end
+    except BaseException as error:  # off its record, it and its agent would run on unseen (#489): ended
+        end_supervisor(lane, {"supervisor": data})
+        if not isinstance(error, (OSError, Refused)):
+            raise
+        said = "the lane's supervisor is stopped, as its launch record could not be written: "
+        raise Refusal(said, *dispatch.parts(error)) from None
     # A relaunch's, which the watcher counts should its supervisor end before it records anything (#251).
     lanes.append(root, lane, "lane.supervisor", data | {"relaunch": relaunch}, environ, by="root")
 

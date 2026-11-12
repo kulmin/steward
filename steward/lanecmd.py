@@ -755,12 +755,13 @@ class Unseen(Refusal):
 class Submodule(NamedTuple):
     """A submodule checked out in a lane's tree, which steward checks (`_submodules`): its path in the tree,
     as the index names it, which a lane chose; a launch record of its own for `lane_git`, its directory in
-    the tree and its git directory in the tree's; and the GitHub repo its URL in HEAD's `.gitmodules` names,
-    or None."""
+    the tree and its git directory in the tree's; the GitHub repo its URL in HEAD's `.gitmodules` names, or
+    None; and the commit the tree records there, as its index stages it."""
 
     path: str
     launch: dict
     slug: str | None
+    recorded: str
 
 
 @contextlib.contextmanager
@@ -1079,11 +1080,14 @@ def _submodule_work(
     cannot see all of it), what its git directory holds beyond a clean submodule's (`SUBMODULE_CLEAN`), and
     the commits its HEAD, refs and reflogs hold (`SUBMODULE_REFS`) that its GitHub repo `sub.slug` holds on
     none of its branches or tags, asked of GitHub by steward's own URL (`origin_url`), so a commit on none of
-    them, the one the tree records too, counts; and each it cannot check. Each branch tip GitHub lists that
-    the clone lacks, as its branches gain commits after the lane's setup cloned it, is fetched first, bounded
-    by progress (`dispatch.git`'s `grows`), so what it holds counts as pushed; a tag tip never is, as a
-    shallow clone lacks its history, which may be long, and one whose commit the clone holds subtracts all
-    the same, the tag itself held or not.
+    them counts; and each it cannot check. Each branch tip GitHub lists that the clone lacks, as its
+    branches gain commits after the lane's setup cloned it, is fetched first, bounded by progress
+    (`dispatch.git`'s `grows`), so what it holds counts as pushed; a tag tip never is, as a shallow clone
+    lacks its history, which may be long, and one whose commit the clone holds subtracts all the same, the
+    tag itself held or not. The commit the tree records (`sub.recorded`), whose history a shallow clone
+    cuts, so no tip reaches it there, counts as pushed with the commits below it once GitHub's compare API
+    says its repo's default branch reaches it, asked only when it counts otherwise; so it still counts when
+    it is only the submodule's, or when in such a clone only another branch or a tag reaches it.
     Apart, what made a check fail, whole behind a marker, as its words may name the submodule's path, which a
     lane chose. Every git reads the submodule's git directory through a common directory of steward's
     (`_scratch`), so none reads its config or hooks, and none writes there."""
@@ -1122,7 +1126,7 @@ def _submodule_work(
             url = dispatch.origin_url(source, sub.slug)
             # Its branches and tags, what "on its remote" means, never a PR's head or merge, which a repo of
             # many PRs holds by the thousand; only the branch tips are fetched, and a tag subtracts only when
-            # its commit is in the store
+            # its commit is in the store; the recorded commit subtracts by GitHub's word too (below)
             heads = ("ls-remote", "--heads", "--tags", Written(url))
             listed = dispatch.source_git(source, *heads, remote=url).split("\n")
             refs = [line.partition("\t") for line in listed if line]
@@ -1154,6 +1158,18 @@ def _submodule_work(
                     off = ("-c", "core.alternateRefsCommand=true")
                     lane(*off, *fetch, Written(url), remote=url, stdin="\n".join(branches), grows=common)
                 unpushed = int(lane(*counted, stdin=revisions))
+                fewer = int(lane(*counted, stdin=f"{revisions}\n^{sub.recorded}")) if unpushed else 0
+            if fewer < unpushed:
+                # The commit the tree records counts, as in a shallow clone, whose cut history no tip reaches:
+                # pushed once GitHub says the repo's default branch reaches it, never deepening the clone
+                from steward import pr  # which imports this module
+
+                asked = f"repos/{sub.slug}/compare/{sub.recorded}...HEAD?per_page=1"
+                try:
+                    if json.loads(pr._gh("api", asked))["status"] in ("ahead", "identical"):
+                        unpushed = fewer
+                except Refused as error:
+                    said.append(Marked(()).marked("Checking it failed", Written(str(error))))
             if unpushed:
                 work.append((f"{unpushed} commits not pushed",))
         except Refused as error:
@@ -2170,7 +2186,7 @@ def _submodules(source: Path, lane: str, launch: dict, slug: str) -> list[Submod
         if not info.startswith("160000 ") or (state := _reached(worktree, path)) is False:
             continue
         if state:
-            checked.append(path)
+            checked.append((path, info.split()[1]))
         else:
             held.add(path)
     # Each by the one name HEAD's `.gitmodules` gives its path, and that name's URL, each a key set once; a
@@ -2188,7 +2204,7 @@ def _submodules(source: Path, lane: str, launch: dict, slug: str) -> list[Submod
     for key, values in keys.items():
         if key.endswith(".path") and len(values) == 1:
             paths.setdefault(values[0], []).append(key.removeprefix("submodule.").removesuffix(".path"))
-    for path in checked:
+    for path, recorded in checked:
         [name, *more] = paths.get(path) or [""]
         if (
             more
@@ -2200,7 +2216,7 @@ def _submodules(source: Path, lane: str, launch: dict, slug: str) -> list[Submod
         url = keys.get(f"submodule.{name}.url", [])
         tree = {"worktree": str(worktree / path), "resolved": str(dispatch.resolved(launch)[0] / path)}
         repo = _github(url[0], slug) if len(url) == 1 else None
-        subs.append(Submodule(path, {**tree, "gitdir": str(modules / name)}, repo))
+        subs.append(Submodule(path, {**tree, "gitdir": str(modules / name)}, repo, recorded))
     if subs and (cause := dispatch.unreadable(str(modules), dispatch.GIT_DIR_ENTRIES)):
         raise denied(
             f"git cannot read the submodules' git directories of lane {lane}'s worktree {worktree}: ", cause

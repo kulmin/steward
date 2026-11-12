@@ -6151,6 +6151,29 @@ while [ $n -le 200 ]; do
 done | git -C "$SEED" fast-import --quiet
 git -C "$SEED" push --quiet origin 'refs/pull/*:refs/pull/*'"""
 
+# The submodule cloned again at depth 1, at the commit the tree records, once lib's main moved past it: the
+# clone holds main's tip without its history, so no tip reaches the recorded commit (#470). By a file:// URL,
+# as a clone by a local path ignores the depth.
+SHALLOW = """git -C "$SEED" commit --quiet --allow-empty -m more
+git -C "$SEED" push --quiet origin HEAD:main
+rm -rf deps/lib "$(git rev-parse --git-dir)/modules/deps/lib" && mkdir deps/lib
+git -c protocol.file.allow=always -c submodule.active=. -c "submodule.deps/lib.url=file://$REMOTE" \\
+  submodule update --quiet --depth 1
+test -s "$(git rev-parse --git-dir)/modules/deps/lib/shallow"
+"""
+
+# GitHub's compare API for lib's repo, from the local bare repo: whether its default branch reaches a commit,
+# or a 404 for a commit it lacks
+FAKE_GH = """case "$2" in repos/kulmin/lib/compare/*...HEAD\\?per_page=1) ;; *) exit 2 ;; esac
+commit=${2#repos/kulmin/lib/compare/}; commit=${commit%%...*}
+if ! git -C "$REMOTE" cat-file -e "$commit^{commit}" 2>/dev/null; then
+  echo "gh: Not Found (HTTP 404)" >&2; exit 1
+fi
+status=diverged
+git -C "$REMOTE" merge-base --is-ancestor "$commit" HEAD && status=ahead
+printf '{"status": "%s"}\\n' "$status"
+"""
+
 
 @pytest.mark.parametrize("system", ["linux", "darwin"])
 @pytest.mark.parametrize(
@@ -6174,11 +6197,28 @@ git -C "$SEED" push --quiet origin 'refs/pull/*:refs/pull/*'"""
         ("echo edit > deps/lib/lib.txt", "uncommitted changes"),
         ("echo new > deps/lib/new.txt", "uncommitted changes"),
         ("git -C deps/lib commit --quiet --allow-empty -m mine", "1 commits not pushed"),
+        (SHALLOW, None),
+        # The tree records, and pushed, a commit only the shallow submodule holds
+        (
+            f"{SHALLOW}\ngit -C deps/lib commit --quiet --allow-empty -m mine && git commit --quiet -am mine"
+            " && git push --quiet origin HEAD:refs/heads/mine",
+            "2 commits not pushed",
+        ),
         # A file in its own gitlink path, which no `status` lists
         ("echo draft > deps/lib/vendor/x/irreplaceable.txt", "gitlink paths that are not empty directories"),
         (PULLS, None),
     ],
-    ids=["clean", "remote moved", "dirty", "untracked", "unpushed", "nested gitlink", "many pull refs"],
+    ids=[
+        "clean",
+        "remote moved",
+        "dirty",
+        "untracked",
+        "unpushed",
+        "shallow",
+        "shallow, recorded only its own",
+        "nested gitlink",
+        "many pull refs",
+    ],
 )
 def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_one_that_holds_work(
     lab, monkeypatch, capsys, system, work, held
@@ -6222,8 +6262,9 @@ def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_on
         ["sh", "-ec", work],
         cwd=worktree,
         check=True,
-        env={**os.environ, "SEED": str(work_tree), "MARK": str(marker)},
+        env={**os.environ, "SEED": str(work_tree), "MARK": str(marker), "REMOTE": str(remote)},
     )
+    write_script(lab.bin / "gh", FAKE_GH.replace("$REMOTE", shlex.quote(str(remote))))
     # What the retire's fetch asks lib's repo for, as its pack-objects reads it
     hook = lab.tmp / "pack-objects"
     hook.write_text(f'#!/bin/sh\ntee -a "{wants}" | "$@"\n')
@@ -6243,11 +6284,13 @@ def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_on
         assert not any(map(os.path.lexists, (worktree, gitdir))), "the retire left part of the tree"
         assert "lane.retired" in lab.kinds(lane)
     else:
-        assert (
-            code == 1
-            and f"work in a submodule ({held})" in stderr
-            and stderr.endswith(". The submodule: deps/lib\n")
-        ), stderr
+        assert code == 1 and f"work in a submodule ({held})" in stderr, stderr
+        # after the submodule, nothing but what GitHub said of a recorded commit it lacks
+        recorded = git("rev-parse", "HEAD:deps/lib", cwd=worktree).strip()
+        compare = f"gh api repos/kulmin/lib/compare/{recorded}...HEAD?per_page=1"
+        said = f". Checking it failed: {compare} failed. Gh said: gh: Not Found (HTTP 404)"
+        _, named, after = stderr.partition(". The submodule: deps/lib")
+        assert named and after == (said if "mine &&" in work else "") + "\n", stderr
         assert "gitlink" not in held or ". The gitlink paths: vendor/x. " in stderr, stderr
         assert (worktree / "deps" / "lib" / ".git").is_file() and (modules / "HEAD").is_file()
     assert not marker.exists(), "a git of steward's ran a filter the submodule's config sets"

@@ -79,7 +79,8 @@ class Lane:
         self.task: str | None = None
         self.run: str | None = None
         self.terminal: str | None = None
-        self.exited: str | None = None  # why, while the lane is `exited`: nothing runs the agent now
+        # Why the last launch's agent exited, while the lane is `exited` or `asked` since: nothing runs it.
+        self.exited: str | None = None
         # The latest launch's exit, its event id and why, when its agent could not start (`plain.unstarted`).
         self.unstarted: tuple[str, str] | None = None
         # Whether the latest launch is a relaunch whose supervisor recorded neither `lane.resumed` nor
@@ -191,7 +192,7 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
                 lane.deliveries[key] = lane.deliveries.get(key, 0) + 1
             pending = delivered if kind == "lane.resumed" else pending
             lane.relaunching = False
-        if lane.status != "exited":  # so the exit shown is always the exited status's own
+        if lane.status not in ("exited", "asked"):  # so the exit shown is always the last launch's own
             lane.exited = ran = None
         if kind == "lane.read":
             lane.read.update(data.get("ids") or [])

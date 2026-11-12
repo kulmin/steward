@@ -177,6 +177,7 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
     assert str(uuid.UUID(started["session"], version=4)) == started["session"]  # a UUID, as Claude takes one
     mcp = argv[argv.index("--mcp-config") + 1]
     assert "--strict-mcp-config" in argv and json.loads(Path(mcp).read_text()) == {"mcpServers": {}}
+    assert "--no-chrome" in argv  # whose server ~/.claude.json or the environment can turn on past the flag
     # An empty set: no server, none allowed and none recorded (DESIGN §7)
     assert json.loads(argv[argv.index("--settings") + 1])["allowedMcpServers"] == [] and started["mcp"] == []
     assert git("status", "--porcelain", cwd=worktree) == ""  # the repo's own .steward/mcp.json untouched
@@ -705,6 +706,11 @@ def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab
     else:
         assert session == ["thread-42"]
         assert "--ignore-user-config" in launch and not [arg for arg in launch if "mcp_servers" in arg]
+        # Nor the servers Codex's default features bring in: a ChatGPT login's apps and plugins, a skill's
+        # dependencies; a relaunch keeps the switches.
+        switches = [f"features.{name}=false" for name in ("apps", "plugins", "skill_mcp_dependency_install")]
+        assert all(launch[launch.index(switch) - 1] == "-c" for switch in switches)
+        assert relaunch[: len(launch)] == launch
         # The shared repo's config and hooks are never writable to the lane, only what a commit writes, and
         # of steward's root the state and the cache's own directory, never one holding the launch records or
         # the watchers' check copies.

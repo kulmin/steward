@@ -1,13 +1,15 @@
 import json
 import re
 import shlex
+import subprocess
 import tomllib
+from pathlib import Path
 
 import pytest
 from helpers import CHECKOUT, steward
 
 from steward import config, mcp, plain
-from steward.config import ConfigError
+from steward.config import AGENTS, ConfigError
 from steward.dispatch import Refused
 
 # One server of each access, a read one on prod, and one whose header comes from the vault
@@ -120,6 +122,10 @@ def test_each_role_project_toml_leaves_unset_gets_its_default_and_a_set_one_exac
         "investigate": ["docs-a", "read-a", "prod-r", "header-h"],
         "accept": ["staging-w"],
     }
+    # Acceptance's default keeps to its limit too: the prod read server the author and investigator get is not
+    # its.
+    unset = catalogued(f"[mcp]\nservers = {json.dumps(ALL)}\n")
+    assert [server.name for server in mcp.sets(unset)["accept"]] == ["docs-a", "read-a", "header-h"]
 
 
 def test_a_server_whose_token_would_be_in_its_config_is_refused_by_name_before_any_is_written(catalogued):
@@ -136,6 +142,23 @@ def test_a_server_whose_token_would_be_in_its_config_is_refused_by_name_before_a
         mcp.rendered(catalogued('[mcp]\nservers = ["staging-w"]\n'), "coordinator", "claude")
 
 
+@pytest.mark.parametrize("agent", AGENTS)
+def test_a_stdio_server_starts_in_the_root_directory_never_in_the_lane_s_worktree(catalogued, agent):
+    # The agent starts it outside the lane's sandbox, in its own cwd unless told otherwise: in the worktree,
+    # `npx` would run a package the lane put in its node_modules, with the server's vault entries.
+    mcp.CATALOG.write_text(mcp.CATALOG.read_text().replace('command = "staging-mcp"', 'command = "pwd"'))
+    project = catalogued('[mcp]\nservers = ["staging-w"]\n')
+    worktree = plain.worktrees_dir(project.root) / "lane_x"
+    worktree.mkdir(parents=True)
+    argv = mcp.arguments(project, mcp.rendered(project, "coordinator", agent), agent, worktree)
+    if agent == "claude":
+        how = json.loads(Path(argv[1]).read_text())["mcpServers"]["staging-w"]
+    else:
+        how = tomllib.loads("\n".join(argv[1::2]))["mcp_servers"]["staging-w"]
+    started = subprocess.run([how["command"], *how["args"]], cwd=worktree, capture_output=True, check=True)
+    assert started.stdout == b"/\n"
+
+
 def test_mcp_render_gives_each_agent_exactly_the_role_s_servers_with_vault_entry_names_only(project):
     # Decision 17's catalog: the author's set is dokploy-staging alone, though the project selects two more.
     # Its key reaches the server through `steward secret run` by its entry's name, so neither the Claude
@@ -147,8 +170,10 @@ def test_mcp_render_gives_each_agent_exactly_the_role_s_servers_with_vault_entry
     worktree = plain.worktrees_dir(project) / "lane_x"
     entries = ["DOKPLOY_API_KEY=agents/app/dokploy-staging", "DOKPLOY_URL=agents/app/dokploy-staging:URL"]
     expected = {
-        "command": str(CHECKOUT / "bin" / "steward"),
+        "command": "/bin/sh",
         "args": [
+            *mcp.IN_ROOT,
+            str(CHECKOUT / "bin" / "steward"),
             "secret",
             "run",
             "--env",

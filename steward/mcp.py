@@ -23,6 +23,8 @@ from steward.project import _string, resolve
 CATALOG = CHECKOUT / "catalog" / "mcp.toml"
 STEWARD = CHECKOUT / "bin" / "steward"  # what a server that reads the vault starts as, `secret run`
 ACCESS = ("docs", "read", "write", "prod-write")
+# `/bin/sh`'s arguments before a stdio server's command, which runs it in `/`: Claude's config has no cwd
+IN_ROOT = ("-c", 'cd / && exec "$@"', "sh")
 # A TOML bare key, for Codex's `-c mcp_servers.<name>`, and a Claude server name without `__`, so the
 # allowed tool `mcp__<name>` is that server's tools and no other's
 NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -187,20 +189,22 @@ def arguments(project: Config, servers: tuple[Server, ...], agent: str, worktree
 
 
 def _launched(project: Config, server: Server, lane: str) -> dict:
-    """How the agent starts `server`. One that reads the vault starts as `steward secret run`, given the
-    project and the lane by name, as Codex passes a server little of its own environment."""
+    """How the agent starts `server`. A stdio one starts in `/`, never in the agent's cwd, the lane's
+    worktree: it runs outside any sandbox, and there `npx` would run a package the lane put in its
+    `node_modules`. One that reads the vault starts as `steward secret run`, given the project and the lane by
+    name, as Codex passes a server little of its own environment."""
     if server.transport == "http":
         return {"url": server.url}
     if server.auth != "env":
-        return {"command": server.command[0], "args": list(server.command[1:])}
+        return {"command": "/bin/sh", "args": [*IN_ROOT, *server.command]}
     bindings = [
         argument
         for variable, entry in server.entries.items()
         for argument in ("--env", f"{variable}={project.agent_prefix}{entry}")
     ]
     return {
-        "command": str(STEWARD),
-        "args": ["secret", "run", *bindings, "--", *server.command],
+        "command": "/bin/sh",
+        "args": [*IN_ROOT, str(STEWARD), "secret", "run", *bindings, "--", *server.command],
         "env": {"STEWARD_PROJECT": str(project.root), "STEWARD_LANE": lane},
     }
 

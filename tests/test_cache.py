@@ -424,11 +424,11 @@ def test_a_cache_steward_cannot_clear_refuses_with_a_remedy_that_recovers_it(pro
     assert [row["text"] for row in cached(project)] == ["kept"]
 
 
-def test_unknown_kinds_and_fields_are_kept_verbatim(project):
+def test_unknown_kinds_and_fields_are_kept(project):
     line = foreign_line("01A", "1792097240990-0000", kind="future.thing", data={"x": 1}, extra="kept")
     other_host_file(project).write_bytes(line + b"not json\n")
     (row,) = cached(project)
-    assert (row["kind"], row["line"].encode() + b"\n") == ("future.thing", line)
+    assert (row["kind"], json.loads(row["line"])) == ("future.thing", json.loads(line))
 
 
 def test_a_synced_time_past_year_9999_prints_as_written(project):
@@ -490,12 +490,18 @@ def test_log_filters(project, filters, expected):
     assert steward("log", *filters, cwd=project, env=now).stdout.count("\n") == len(expected)
 
 
-def test_log_json_escapes_every_character_past_ascii(project):
-    text = "ok \u202eevil\x9b31m red \u200bend \U0001f600"
+def test_log_json_escapes_every_control_and_character_past_ascii(project):
+    # A lane's note holding a bidi mark, a C1 or a DEL, and a synced line with a CR between its tokens, each
+    # reached the terminal raw (#492): every byte printed is printable ASCII, and each line is the event.
+    text = "ok \u202eevil\x9b31m red\x7f \u200bend \U0001f600"
+    foreign = foreign_line("01A", "1792097240990-0000", data={"text": "theirs"}).replace(b", ", b",\r")
+    other_host_file(project).write_bytes(foreign[:-1] + b"\r\n")
     assert steward("note", "--subject", "pr:1", text, cwd=project).returncode == 0
-    result = steward("log", "--json", cwd=project)
+    result = steward("log", "--json", cwd=project, text=False)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.isascii() and json.loads(result.stdout)["data"]["text"] == text
+    assert re.fullmatch(rb"[ -~\n]*", result.stdout)
+    theirs, mine = map(json.loads, result.stdout.splitlines())
+    assert (theirs, mine["data"]["text"]) == (json.loads(foreign), text)
 
 
 @pytest.mark.parametrize(

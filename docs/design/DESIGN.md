@@ -2021,7 +2021,7 @@ cases(id PK, customer, contact, opened_at, summary, status, next_step, issues JS
 pins(id PK, text, until)
 lease(epoch PK, host, taken_at, released_at, reason, event /*the take's event, its place in log order*/)
 secret_access(at, host, actor, lane, entry, op /*read|write|list|reveal*/, ok)
-events(id PK, v, ts, hlc, host, epoch, actor, kind, subject, text, data JSON, line) -- every log line; `line` verbatim
+events(id PK, v, ts, hlc, host, epoch, actor, kind, subject, text, data JSON, line) -- every log line; `line` re-encoded, ASCII
 monitors(name PK, host, pid, started_at, last_beat, last_event, cursor JSON)   -- read from the machine-local monitor files (§2)
 search USING fts5(kind, ref, text)   -- each text written and each query asked in one form, NFC (`cache.searchable`)
 ```
@@ -2045,7 +2045,8 @@ Orca or another lane wrote, to stdout or stderr (`steward now`, `log`, `lane sho
 `inbox drain`, `lane check`, `lane ask`, the watchers' lines and their errors), prints through one routine,
 which also shows each other control character (Unicode Cc and Cf) as its escape (`\x1b`, `\u202e`), so no
 CSI, OSC 8 link, C1 control, bidi or zero-width mark reaches the terminal; the log keeps the raw text.
-`log --json` prints each line with every character past ASCII as its JSON escape, as `lane show --json` does.
+`log --json` prints each event re-encoded as compact JSON, every control and non-ASCII character as its
+escape and no whitespace between tokens, as `lane show --json` re-encodes the events it prints.
 `inbox drain`, `lane check` and `lane ask` keep a text's own lines, each inert, with their indentation and a
 tab raw (a tab only moves to a tab stop, and only an ESC sets one): `inbox drain` indents every line of a
 text under its delivery, `lane check` starts a message with its id and a reply with its ask, and `lane ask`

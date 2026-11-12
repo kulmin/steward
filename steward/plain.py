@@ -416,12 +416,12 @@ class PlainBackend(DispatchBackend):
             if record.get("exited"):
                 try:
                     spawn(self.root, lane, self.environ, relaunch=True)
-                except Unanswered as error:
-                    raise Refusal(
-                        *dispatch.parts(error),
+                except Refused as error:  # recorded all the same: said, or a resend delivers it twice
+                    recorded = Marked(dispatch.parts(error)).then(
                         f"; {kind.removeprefix('lane.')} {event['id']} is recorded, and its agent reads it "
-                        "once that session runs: do not send it again",
-                    ) from None
+                        "once the lane runs again: do not send it again"
+                    )
+                    raise Refusal(*recorded) from None
         return event["id"]
 
     def send(self, lane: str, text: str) -> str:

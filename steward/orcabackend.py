@@ -370,16 +370,18 @@ class OrcaBackend(DispatchBackend):
         """Pull the mailbox of `run`, the coordinator's Run, into the log, a batch at a time; returns why it
         holds a batch it read, or None when it logged every message it read. Orca gives a Run's mailbox only
         to its coordinator's terminal and refuses any other caller before it reads or acknowledges anything
-        (`orca.check`); that refusal, like no answer, is OrcaError. Orca replays a batch until it is
-        acknowledged, and steward acknowledges one only once every message in it is logged: a lane's message
-        as the lane's event, any other as an `inbox.message`. A message of a lane whose `lane.dispatched` is
-        not written yet holds its batch for a later pull, so it is never logged without its lane, and so
-        does, in the watcher's pull, one of a lane whose lock is still held after its wait (`_record`); a
-        drain's refuses, naming the lane, as any command does (`lanes.locked`). It calls `keep(True)` on each
-        batch Orca hands it, before it logs any of it, and `keep(False)` only once Orca answers it with no
-        batch and leaves no holder (`spare`), which means every message there is logged: so the Run stays
-        kept (`inbox.kept`) while a batch it read may not be all logged, or more may wait behind it, until a
-        pull finds the mailbox empty.
+        (`orca.check`); that refusal, like no answer, is OrcaError. Steward acknowledges a batch only once
+        every message in it is logged: a lane's message as the lane's event, any other as an `inbox.message`.
+        A message of a lane whose `lane.dispatched` is not written yet holds its batch for a later pull, so it
+        is never logged without its lane, and so does, in the watcher's pull, one of a lane whose lock is
+        still held after its wait (`_record`); a drain's refuses, naming the lane, as any command does
+        (`lanes.locked`). A held batch reaches that later pull only from an Orca that replays a batch until it
+        is acknowledged: orca-ide 1.4.256 marks it handled as it returns it, so there a held batch's messages
+        not yet logged, and a batch handed to a wait cut off from its answer (`orca.Ended`), are lost. It
+        calls `keep(True)` on each batch Orca hands it, before it logs any of it, and `keep(False)` only once
+        Orca answers it with no batch and leaves no holder (`spare`): so the Run stays kept (`inbox.kept`)
+        while a batch it read may not be all logged, or more may wait behind it, until a pull finds the
+        mailbox empty.
 
         Orca nudges the coordinator's terminal for a message no waiter takes and no unacknowledged batch it
         is in holds, so the inbox watcher's pull (`interval`, its tick) keeps a waiter there: it waits up to
@@ -402,8 +404,12 @@ class OrcaBackend(DispatchBackend):
                 )
             except orca.Ended:  # cut off from an answer, which may hand a batch: the mark stays
                 return None
-            if delivery is None:  # Orca replays a batch until it is acknowledged: no message is unlogged
-                if not (spare and spare.at):  # nor in one the holder may yet take
+            if delivery is None:
+                # An ack with no wait, which orca-ide 1.4.256 answers with no batch: one may wait behind it.
+                if ack and not wait:
+                    ack = None
+                    continue
+                if not (spare and spare.at):  # and no holder waits: what wakes one stays for the next pull
                     keep(False)
                 return None
             keep(True)

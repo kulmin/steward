@@ -1,0 +1,25 @@
+{
+  "ok": true,
+  "result": {
+    "workers": [
+      {
+        "dispatchId": "ctx_11751101b079",
+        "taskId": "task_ae6e9cecc5e8",
+        "state": "succeeded",
+        "liveness": "unverifiable",
+        "terminal": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
+        "terminalState": "reclaimable",
+        "workspace": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62",
+        "host": "local",
+        "attention": [
+          "unverifiable"
+        ],
+        "next": "orca-ide orchestration worker-release --dispatch ctx_11751101b079"
+      }
+    ],
+    "scope": {
+      "run": "run_a4c0d8f625be",
+      "source": "flag"
+    }
+  }
+}

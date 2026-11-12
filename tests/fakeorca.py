@@ -1,4 +1,5 @@
-"""A fake `orca-ide` that replays the recorded output shapes in `fixtures/orca/` (orca-ide 1.4.223).
+"""A fake `orca-ide` that replays the recorded output shapes in `fixtures/orca/`: each `orchestration` command
+answers its whole record, as orca-ide 1.4.256 does with `--full`, which steward passes to every one.
 
 It keeps the few facts steward reads (worktrees, tasks, dispatches, messages, questions) in a state file and
 answers each command with its recorded fixture, ids and fields replaced. Every invocation is appended to
@@ -17,7 +18,11 @@ orca-ide 1.4.245 holds back only the messages of an unacknowledged batch. The fa
 one row depends on it (test_watch's `..._never_leaves_a_batch_of_heartbeats_alone_holding_the_run_mailbox`):
 under 1.4.245 both its reports land while a batch is unacknowledged, the window #30 keeps open as an upstream
 ask, and get a nudge. Several waits may wait on one mailbox, and a batch wakes each with the same delivery, as
-orca-ide 1.4.245's do. FAKE_ORCA_CHECK_DELAY is the seconds a `check` takes to start, as the CLI's start-up,
+orca-ide 1.4.245's do. That replay is the older Orca's too: orca-ide 1.4.256 marks a batch handled as it
+returns it, which FAKE_ORCA_TAKES models, every wait the batch woke still getting it, and a check with
+`--ack` and no `--wait` then only acknowledges, answering no batch. `check --peek` answers
+the unread messages and marks none handled; with `--wait`, it waits, a waiter as any other, until one is
+unread or one arrives. FAKE_ORCA_CHECK_DELAY is the seconds a `check` takes to start, as the CLI's start-up,
 before it acknowledges, reads or waits.
 
 FAKE_ORCA_AWAIT names, comma-separated, steps the fake holds until the other side's step reached it, so a row
@@ -54,11 +59,10 @@ fails `terminal close` as Orca does one that cannot confirm the process stopped,
 FAKE_ORCA_CLOSE_LEAVES answers it closed and leaves it live, as Orca does when it did not kill the PTY.
 `terminal list` lists the terminal of each dispatch not closed, as many as its `--limit` (200 by default),
 `truncated` when there are more, as orca-ide 1.4.245 does; `terminal-list.json` follows that version's
-source, not a recording, since recording it would read the owner's Orca: the runtime's listing answers
-`terminals` (a summary of each, as `terminal show` answers one), `hostScope`, `topologyRevisions`,
-`totalCount` and `truncated`. `terminal show` shows a live terminal's last lines as `preview`, and an
-`agentWait` while the last of them is Claude Code's question to proceed, as Orca shows one it reads from the
-screen, stamped with when it began.
+source: the runtime's listing answers `terminals` (a summary of each, as `terminal show` answers one),
+`hostScope`, `topologyRevisions`, `totalCount` and `truncated`, as orca-ide 1.4.256 still does. `terminal
+show` shows a live terminal's last lines as `preview`, and an `agentWait` while the last of them is Claude
+Code's question to proceed, as Orca shows one it reads from the screen, stamped with when it began.
 FAKE_ORCA_FORGETS_DISPATCHES answers every `worker-stop` `dispatch_not_found`, as an Orca that restarted does,
 and leaves the dispatch's terminal running and shown.
 `repo list` names the FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git
@@ -74,11 +78,11 @@ A terminal coordinates no Run until its `run-create`, which makes a new Run (the
 rebinds that terminal to it, and `task-create` refuses `run_required` until then, as Orca does. A lane's
 messages go to its task's Run. `check` reads the caller's mailbox: a worker's dispatch's, else the Run its
 terminal coordinates, else its own, which steward never sends to; `check --run` reads that Run's, and refuses
-`consumer_fenced` before anything else unless the caller coordinates it, as Orca does. `run-current.json` and
-`run-create.json` follow orca-ide 1.4.223's source, not a recording, since recording them would bind a Run in
-the owner's Orca: the `orchestration.runCurrent` and `orchestration.runCreate` handlers answer a Run as its
-`runs` row with the coordinator's pane and session columns and `home_database` dropped, and its times as ISO
-8601 UTC.
+`consumer_fenced` before anything else unless the caller coordinates it, as Orca does. `run-current.json` is
+orca-ide 1.4.256's, recorded; `run-create.json` follows orca-ide 1.4.223's source, not a recording, since
+recording it would bind a Run in the owner's Orca: the `orchestration.runCreate` handler answers a Run as
+`run-current` does, its `runs` row with the coordinator's pane and session columns and `home_database`
+dropped, and its times as ISO 8601 UTC, as orca-ide 1.4.256's still does with `--full`.
 """
 
 import contextlib
@@ -719,7 +723,8 @@ def reply(args):
 def check(args):
     time.sleep(float(os.environ.get("FAKE_ORCA_CHECK_DELAY", 0)))
     deadline = time.monotonic() + int(args.get("timeout-ms", 0)) / 1000
-    ack = args.get("ack")
+    ack, peek, since = args.get("ack"), "peek" in args, None
+    takes = bool(os.environ.get("FAKE_ORCA_TAKES"))
     while True:
         with state() as data:
             handle = caller(args)
@@ -745,20 +750,30 @@ def check(args):
             if not (dispatch or run):  # the terminal's own mailbox, which steward never sends to
                 ok(fixture("check-empty")["result"] | {"acknowledged": None, "timedOut": False})
             mailbox = f"dispatch:{dispatch}" if dispatch else f"run:{run}"
+            unread = [key for key, entry in data["messages"].items() if entry["to_handle"] == mailbox]
+            unread = [key for key in unread if not data["messages"][key]["read"]][:BATCH]
+            waiters = data["waiters"].setdefault(mailbox, [])
+            due = time.monotonic() >= deadline and awaited("wait", os.getpid())
+            since = data["seq"] if since is None else since
+            if peek and (unread or "wait" not in args or due or data["seq"] > since):  # it marks nothing
+                waiters[:] = [waiter for waiter in waiters if waiter["pid"] != os.getpid()]
+                messages = [public(data["messages"][key]) for key in unread]
+                ok({"runId": run, "messages": messages, "count": len(messages), "acknowledged": None})
             if ack:  # in the same step as the wait it starts, as Orca's
                 for key in data["deliveries"].pop(ack, {"messages": []})["messages"]:
                     data["messages"][key]["read"] = True
+                if takes and "wait" not in args:  # orca-ide 1.4.256 then only acknowledges
+                    ok(fixture("check-empty")["result"] | {"acknowledged": ack, "timedOut": False})
                 ack = None
-            delivery = outstanding(data, mailbox)
-            replayed = delivery is not None
-            if not replayed:
-                pending = [key for key, entry in data["messages"].items() if entry["to_handle"] == mailbox]
-                pending = [key for key in pending if not data["messages"][key]["read"]][:BATCH]
-                if pending:
-                    delivery = new_id(data, "delivery_")
-                    data["deliveries"][delivery] = {"mailbox": mailbox, "messages": pending}
-            waiters = data["waiters"].setdefault(mailbox, [])
-            due = time.monotonic() >= deadline and awaited("wait", os.getpid())
+            # The delivery an arrival woke this wait with, shared with every wait it woke (FAKE_ORCA_TAKES).
+            deliveries = data["deliveries"].items()
+            delivery = next((key for key, batch in deliveries if os.getpid() in batch["woken"]), None)
+            replayed = delivery is None and outstanding(data, mailbox) is not None
+            delivery = delivery or outstanding(data, mailbox)
+            if delivery is None and unread and not peek:
+                delivery = new_id(data, "delivery_")
+                woken = [waiter["pid"] for waiter in waiters if not waiter["peek"]] if takes else []
+                data["deliveries"][delivery] = {"mailbox": mailbox, "messages": unread, "woken": woken}
             if delivery is not None or "wait" not in args or due:
                 waiters[:] = [waiter for waiter in waiters if waiter["pid"] != os.getpid()]
                 if delivery is None:
@@ -767,13 +782,18 @@ def check(args):
                         fixture("check-empty")["result"]
                         | {"acknowledged": args.get("ack"), "timedOut": timed_out}
                     )
-                messages = [public(data["messages"][key]) for key in data["deliveries"][delivery]["messages"]]
+                batch = data["deliveries"][delivery]
+                batch["woken"] = [pid for pid in batch["woken"] if pid != os.getpid()]
+                if takes:  # as orca-ide 1.4.256 marks a batch handled as it returns it
+                    for key in batch["messages"]:
+                        data["messages"][key]["read"] = True
+                messages = [public(data["messages"][key]) for key in batch["messages"]]
                 template = fixture("check-lane" if dispatch else "check")["result"]
                 ok(template | {"deliveryId": delivery, "messages": messages, "replayed": replayed})
             if os.getpid() not in [waiter["pid"] for waiter in waiters]:
                 # When it times out, in wall-clock time, so a test can send while it surely waits.
                 until = time.time() + deadline - time.monotonic()
-                waiters.append({"pid": os.getpid(), "until": until})
+                waiters.append({"pid": os.getpid(), "until": until, "peek": peek})
         time.sleep(0.02)
 
 

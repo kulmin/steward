@@ -1269,6 +1269,27 @@ def test_doctor_tells_whether_lane_start_has_a_run(project, fake_bin, tmp_path, 
     assert "run-create" not in checked["detail"]  # it fixes no failure here, and rebinds a bound Run
 
 
+def test_doctor_reads_orcas_whole_records_not_its_compact_view(project, fake_bin):
+    # Orca-ide 1.4.256 answers an orchestration call in a compact view that leaves out `worker-list`'s
+    # `dispatchStatus` and `run-current`'s `run` (recorded: `*-view.json`), and its whole record with
+    # `--full`, which steward passes (#475).
+    orca = FIXTURES / "orca"
+    write_script(
+        fake_bin / "orca-ide",
+        f'case "$*" in *check*) cat "{orca / "check-all.json"}";; '
+        f'*run-current*--full*) cat "{orca / "run-current.json"}";; '
+        f'*run-current*) cat "{orca / "run-current-view.json"}";; '
+        f'*--full*) cat "{orca / "worker-list.json"}";; *) cat "{orca / "worker-list-view.json"}";; esac',
+    )
+    report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
+    checks = {check["name"]: check for check in report["checks"]}
+    assert (checks["orca.contract"]["status"], checks["orca.contract"]["detail"]) == (
+        "OK",
+        "worker-list and check",
+    )
+    assert (checks["orca.run"]["status"], checks["orca.run"]["detail"]) == ("OK", f"{FIXTURE_RUN} bound")
+
+
 GONE = "has its own, and the old file is gone"
 OTHER_HOST_ID = {
     "has its own host id": "host-0123abcd\n",

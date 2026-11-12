@@ -5,6 +5,7 @@ import json
 import locale
 import os
 import pickle
+import select
 import selectors
 import shutil
 import socket
@@ -261,33 +262,40 @@ def _forked(control, argv, cwd, environ, stdin, text, timeout):
             os.close(fd)
     said = {out: [], err: [], reply.fileno(): []}
     deadline = None if timeout is None else time.monotonic() + timeout
-    killed = False
     with reply, selectors.DefaultSelector() as selector:
         for fd in said:
             selector.register(fd, selectors.EVENT_READ)
         if feed is not None:
             selector.register(feed, selectors.EVENT_WRITE)
-        while selector.get_map():
-            left = None if deadline is None or killed else deadline - time.monotonic()
-            if left is not None and left <= 0:
-                reply.send(b"k")
-                killed = True
-                continue
-            for key, _ in selector.select(left):
-                if key.fd == feed:
-                    try:
-                        data = data[os.write(feed, data[:65536]) :]
-                    except BrokenPipeError:  # it reads no more
-                        data = data[:0]
-                    if not data:
-                        selector.unregister(feed)
-                        os.close(feed)
-                elif chunk := os.read(key.fd, 65536):
-                    said[key.fd].append(chunk)
-                else:
-                    selector.unregister(key.fd)
-        for fd in (out, err):
-            os.close(fd)
+        try:
+            while selector.get_map():
+                left = None if deadline is None else deadline - time.monotonic()
+                if left is not None and left <= 0:
+                    # as run's kill() and wait(): for the child's end, never for what else holds its output
+                    with contextlib.suppress(BrokenPipeError):  # the server has reaped it already
+                        reply.send(b"k")
+                    while reply.recv(64):
+                        pass
+                    stdout, stderr = (b"".join(said[fd]) or None for fd in (out, err))
+                    raise subprocess.TimeoutExpired(argv, timeout, stdout, stderr)
+                for key, _ in selector.select(left):
+                    if key.fd == feed:
+                        try:  # what a writable pipe has room for, as communicate writes, so it never blocks
+                            data = data[os.write(feed, data[: select.PIPE_BUF]) :]
+                        except BrokenPipeError:  # it reads no more
+                            data = data[:0]
+                        if not data:
+                            selector.unregister(feed)
+                            os.close(feed)
+                    elif chunk := os.read(key.fd, 65536):
+                        said[key.fd].append(chunk)
+                    else:
+                        selector.unregister(key.fd)
+        finally:
+            for fd in (out, err):
+                os.close(fd)
+            if feed is not None and feed in selector.get_map():  # the call timed out
+                os.close(feed)
     stdout, stderr, status = (b"".join(said[fd]) for fd in said)
     if len(status) != 12:
         raise RuntimeError(f"the fork-server ended before it reported {argv}")
@@ -295,8 +303,6 @@ def _forked(control, argv, cwd, environ, stdin, text, timeout):
         stdout, stderr = (
             each.decode(encoding).replace("\r\n", "\n").replace("\r", "\n") for each in (stdout, stderr)
         )
-    if killed:
-        raise subprocess.TimeoutExpired(argv, timeout, stdout, stderr)
     returncode = os.waitstatus_to_exitcode(int.from_bytes(status[8:], "little"))
     return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
 

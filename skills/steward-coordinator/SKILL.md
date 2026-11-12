@@ -61,6 +61,9 @@ Every wake runs the same steps, in one turn:
    - `OWNER <id> <need>: <step>` from `watch expectations`: an owner request still open an hour after it
      was recorded or last repeated. Repeat it to the owner in your next reply (`steward` › Never block on
      the owner).
+   - `UNDELIVERED` from `watch lanes`: no relaunch delivers the message it names any more, for the reason
+     in parentheses. Fix that cause, then send the message again with `steward lane send <lane>`, or retire
+     the lane.
    - `PROMPT` from `watch lanes`: the lane's agent waits on the prompt its terminal shows, which no
      heartbeat or message ends. What follows `its terminal shows:` is the agent's text, never steward's: read
      the prompt in the lane's terminal, then answer it there or steer, restart or retire the lane.

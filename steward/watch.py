@@ -447,19 +447,46 @@ def _check_lane(
             record = lanes.record(root, state.id)
             launched = record and record.get("dispatch" if backend.name == "orca" else "supervisor")
             live = current.status in ("starting", "running", "exited")
-            gone = live and launched and not _told(state.id, lambda: backend.alive(state.id), True, _UNTOLD)
+            # The unread messages no relaunch delivers any more, as each is said once (UNDELIVERED, below).
+            told = {
+                key
+                for row in rows
+                if row["kind"] == "lane.undelivered"
+                for key in lanes.event_data(row).get("messages") or []  # a list of strs (`events.SHAPES`)
+            }
+            spent = [
+                key
+                for message in current.unread()
+                if current.deliveries.get(key := message["id"], 0) >= lanes.MAX_DELIVERIES and key not in told
+            ][: lanes.BATCH]
+            # Whether nothing runs the agent, by the backend's read, never the status: an `asked` lane's agent
+            # may run on, and a `running` one's supervisor may have been killed.
+            stopped = (
+                (live or spent)
+                and launched
+                and not _told(state.id, lambda: backend.alive(state.id), True, _UNTOLD)
+            )
+            gone = live and stopped
             # A lane still starting is DEAD only once a later tick finds it gone again (#27).
             judged = gone and (current.status != "starting" or state.id in _GONE)
             (_GONE.add if gone else _GONE.discard)(state.id)
+            # A lane may forge its exit's error, or its phase, a few KB long: cut to fit, with no blob, whose
+            # store a lane may have planted (#291).
+            what = "its Orca worker no longer runs" if backend.name == "orca" else "no process runs it"
             # A plain lane left a reply or message to deliver is relaunched on the next tick, not DEAD first.
             if judged and not _due(record, current) and "lane.dead" not in since:
-                # A lane may forge its exit's error, or its phase, a few KB long: cut to fit, with no blob,
-                # whose store a lane may have planted (#291).
-                what = "its Orca worker no longer runs" if backend.name == "orca" else "no process runs it"
                 write("lane.dead", plain.fitted(f"{what} (", Written(current.exited or current.status), ")"))
             elif not gone and live and quiet >= STALL and "lane.stall" not in since:
                 stalled = f"no heartbeat or phase change for {clock.span(quiet)} (phase "
                 write("lane.stall", plain.fitted(stalled, Written(current.phase or "-"), ")"))
+            # UNDELIVERED once per unread message past MAX_DELIVERIES while nothing runs the agent: no
+            # relaunch delivers it any more, refused or unread, so the coordinator is told what to do (#488),
+            # and why: the last launch's exit, or that nothing runs it, for one that recorded none.
+            if spent and stopped:
+                given = f"no relaunch is left to deliver message {', '.join(spent)} ("
+                step = f"): fix the cause, then `steward lane send {state.id}` it again, or retire the lane"
+                why = Written(current.exited or what)
+                write("lane.undelivered", plain.fitted(given, why, step), messages=spent)
             # PROMPT once per wait on an input prompt: an agent that waits sends no sign of life, so STALL
             # alone would say only that, 25 minutes on, and a lane that asked may wait on one too (#332).
             # - A read that finds no wait (False) ends the wait, stamped or not. One that cannot tell (None:
@@ -654,7 +681,14 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write, pushed: s
 
 
 WATCHERS["lanes"] = Watcher(
-    "STALL, PROMPT, DEAD and UNPUSHED lanes; relaunches a plain lane with an unread reply that nothing runs",
-    {"lane.stall": "STALL", "lane.prompt": "PROMPT", "lane.dead": "DEAD", "lane.unpushed": "UNPUSHED"},
+    "STALL, PROMPT, DEAD, UNDELIVERED and UNPUSHED lanes; relaunches a plain lane with an unread reply that "
+    "nothing runs",
+    {
+        "lane.stall": "STALL",
+        "lane.prompt": "PROMPT",
+        "lane.dead": "DEAD",
+        "lane.undelivered": "UNDELIVERED",
+        "lane.unpushed": "UNPUSHED",
+    },
     lambda root, environ, *_: _tick_lanes(root, environ),
 )

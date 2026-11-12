@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 LANE_KINDS = ("author", "gate", "accept", "investigate")
+MCP_ROLES = ("coordinator", *LANE_KINDS)  # each with its own MCP servers (DESIGN §7)
 BACKENDS = ("auto", "orca", "plain")
 AGENTS = ("claude", "codex")
 REPO_ROLES = ("primary", "submodule", "ops", "reference")
@@ -86,6 +87,10 @@ class Config(NamedTuple):
         str  # `secret-tool`'s absolute path ([secrets] secret_tool); empty: the system's default path
     )
     keepassxc_cli: str  # `keepassxc-cli`'s ([secrets] keepassxc_cli); empty: that path, then KeePassXC.app
+    mcp_servers: tuple[str, ...]  # the catalog's MCP servers the project selects ([mcp] servers)
+    mcp_roles: dict[
+        str, tuple[str, ...]
+    ]  # each role's that [mcp.roles] sets; a role it does not gets its default
     # Keys this version does not know: a newer steward may have written them, so they warn rather than fail.
     unknown_keys: tuple[str, ...]
 
@@ -237,7 +242,12 @@ def load(root: Path) -> Config:
     dispatch = top.table("dispatch")
     plain = top.table("plain")
     secrets = top.table("secrets")
-    tables += [dispatch, plain, secrets]
+    mcp = top.table("mcp")
+    mcp_roles = mcp.table("roles")
+    tables += [dispatch, plain, secrets, mcp, mcp_roles]
+    for role in mcp_roles.data:
+        if role not in MCP_ROLES:
+            raise mcp_roles.error(role, f"is not a role ({', '.join(MCP_ROLES)})")
     agent_prefix = secrets.get("agent_prefix", str, "")
     # Ending in a slash, else `agents/app` would let `agents/apple/` by; and in SECRET_GROUP, else Secret
     # Service would read another entry than the one named and logged
@@ -291,6 +301,8 @@ def load(root: Path) -> Config:
         secret_backend=secrets.choice("backend", SECRET_BACKENDS, "keepassxc"),
         secret_tool=secret_tools["secret_tool"],
         keepassxc_cli=secret_tools["keepassxc_cli"],
+        mcp_servers=mcp.strings("servers"),
+        mcp_roles={role: mcp_roles.strings(role) for role in MCP_ROLES if role in mcp_roles.data},
         unknown_keys=tuple(key for table in tables for key in table.unknown()),
     )
 
@@ -366,4 +378,12 @@ codex = {DEFAULT_ASK_WAIT["codex"]}
 [secrets]
 agent_prefix = ""
 backend = "keepassxc"
+
+# The MCP servers of steward's catalog (catalog/mcp.toml) the project's agents may reach. A role [mcp.roles]
+# does not set gets those of them it would by default: the coordinator all; an author docs and read; a gate
+# docs; an investigator docs and read; acceptance docs and read, none on prod.
+[mcp]
+servers = []
+
+[mcp.roles]  # coordinator, author, gate, accept, investigate: each a list of servers, within its hard limit
 """

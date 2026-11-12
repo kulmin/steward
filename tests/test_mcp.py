@@ -1,0 +1,185 @@
+import json
+import re
+import shlex
+import tomllib
+
+import pytest
+from helpers import CHECKOUT, steward
+
+from steward import config, mcp, plain
+from steward.config import ConfigError
+from steward.dispatch import Refused
+
+# One server of each access, a read one on prod, and one whose header comes from the vault
+CATALOG = """
+[servers.docs-a]
+transport = "http"
+url = "https://docs.example/mcp"
+access = "docs"
+agents = ["claude", "codex"]
+
+[servers.read-a]
+transport = "http"
+url = "https://read.example/mcp"
+auth = "oauth"
+access = "read"
+environments = ["staging"]
+agents = ["claude", "codex"]
+
+[servers.prod-r]
+transport = "http"
+url = "https://prod-read.example/mcp"
+auth = "oauth"
+access = "read"
+environments = ["prod"]
+agents = ["claude", "codex"]
+
+[servers.staging-w]
+transport = "stdio"
+command = "staging-mcp"
+access = "write"
+environments = ["staging"]
+agents = ["claude", "codex"]
+
+[servers.prod-w]
+transport = "stdio"
+command = "prod-mcp"
+access = "prod-write"
+environments = ["prod"]
+agents = ["claude", "codex"]
+
+[servers.header-h]
+transport = "http"
+url = "https://header.example/mcp"
+auth = "header"
+entries = { Authorization = "header-h" }
+access = "docs"
+agents = ["claude", "codex"]
+"""
+ALL = ["docs-a", "read-a", "prod-r", "staging-w", "prod-w", "header-h"]
+
+
+@pytest.fixture
+def catalogued(tmp_path, monkeypatch):
+    """Write a project.toml of `[mcp]` text at a root, with the test catalog, and load it."""
+    (tmp_path / "catalog.toml").write_text(CATALOG)
+    monkeypatch.setattr(mcp, "CATALOG", tmp_path / "catalog.toml")
+
+    def load(text, prefix=""):
+        (tmp_path / "project.toml").write_text(f'[secrets]\nagent_prefix = "{prefix}"\n\n{text}')
+        return config.load(tmp_path)
+
+    return load
+
+
+@pytest.mark.parametrize(
+    ("role", "server", "rule"),
+    [
+        ("gate", "staging-w", "a gate has nothing with write or prod-write access"),
+        ("author", "prod-w", "an author has no prod-write server"),
+        ("investigate", "staging-w", "an investigator has docs and read servers only"),
+        ("accept", "prod-r", "acceptance has nothing on prod"),
+    ],
+)
+def test_a_role_set_past_its_hard_limit_refuses_naming_the_server_and_the_rule(
+    catalogued, role, server, rule
+):
+    # DESIGN §7 item 3: steward, not the owner's care, keeps a gate off write servers, an author off
+    # prod-write, an investigator on docs and read, and acceptance off prod, its read servers too.
+    project = catalogued(
+        f"[mcp]\nservers = {json.dumps(ALL)}\n\n[mcp.roles]\n{role} = [{json.dumps(server)}]\n"
+    )
+    with pytest.raises(ConfigError, match=f"mcp.roles.{role} names {server}, .*: {rule}"):
+        mcp.sets(project)
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ('[mcp]\nservers = ["docs-a", "absent"]\n', "mcp.servers names absent, which steward's catalog"),
+        (
+            '[mcp]\nservers = ["docs-a"]\n\n[mcp.roles]\ngate = ["read-a"]\n',
+            "mcp.roles.gate names read-a, which mcp.servers does not select",
+        ),
+    ],
+)
+def test_a_server_off_the_catalog_or_the_project_set_refuses(catalogued, text, said):
+    with pytest.raises(ConfigError, match=re.escape(said)):
+        mcp.sets(catalogued(text))
+
+
+def test_each_role_project_toml_leaves_unset_gets_its_default_and_a_set_one_exactly_its_own(catalogued):
+    # A role [mcp.roles] does not set gets the project's servers its default accesses take, within its limit;
+    # one it sets gets those it names, within its limit, even the write a default never adds.
+    project = catalogued(f'[mcp]\nservers = {json.dumps(ALL)}\n\n[mcp.roles]\naccept = ["staging-w"]\n')
+    names = {role: [server.name for server in servers] for role, servers in mcp.sets(project).items()}
+    assert names == {
+        "coordinator": ALL,
+        "author": ["docs-a", "read-a", "prod-r", "header-h"],
+        "gate": ["docs-a", "header-h"],
+        "investigate": ["docs-a", "read-a", "prod-r", "header-h"],
+        "accept": ["staging-w"],
+    }
+
+
+def test_a_server_whose_token_would_be_in_its_config_is_refused_by_name_before_any_is_written(catalogued):
+    # A header from the vault needs `steward secret header` (B5); until then render refuses the server by
+    # name, and an env server refuses where no vault prefix names its entries.
+    project = catalogued('[mcp]\nservers = ["header-h"]\n')
+    with pytest.raises(Refused, match="MCP server header-h takes a header from the vault"):
+        mcp.rendered(project, "gate", "claude")
+    text = mcp.CATALOG.read_text().replace(
+        'command = "staging-mcp"\n', 'command = "staging-mcp"\nauth = "env"\nentries = { KEY = "staging" }\n'
+    )
+    mcp.CATALOG.write_text(text)
+    with pytest.raises(Refused, match=r"MCP server staging-w reads vault entries .* leaves it empty"):
+        mcp.rendered(catalogued('[mcp]\nservers = ["staging-w"]\n'), "coordinator", "claude")
+
+
+def test_mcp_render_gives_each_agent_exactly_the_role_s_servers_with_vault_entry_names_only(project):
+    # Decision 17's catalog: the author's set is dokploy-staging alone, though the project selects two more.
+    # Its key reaches the server through `steward secret run` by its entry's name, so neither the Claude
+    # config nor Codex's overrides hold anything but these names and paths.
+    toml = project / "project.toml"
+    text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
+    text = text.replace("servers = []", 'servers = ["cloudflare", "dokploy-staging", "dokploy-prod"]')
+    toml.write_text(re.sub(r"(?m)^\[mcp\.roles\].*$", '[mcp.roles]\nauthor = ["dokploy-staging"]', text))
+    worktree = plain.worktrees_dir(project) / "lane_x"
+    entries = ["DOKPLOY_API_KEY=agents/app/dokploy-staging", "DOKPLOY_URL=agents/app/dokploy-staging:URL"]
+    expected = {
+        "command": str(CHECKOUT / "bin" / "steward"),
+        "args": [
+            "secret",
+            "run",
+            "--env",
+            entries[0],
+            "--env",
+            entries[1],
+            "--",
+            "npx",
+            "-y",
+            "@dokploy/mcp",
+        ],
+        "env": {"STEWARD_PROJECT": str(project), "STEWARD_LANE": "lane_x"},
+    }
+
+    def render(agent):
+        result = steward(
+            "mcp", "render", "--agent", agent, "--role", "author", "--worktree", worktree, cwd=project
+        )
+        assert result.returncode == 0, result.stderr
+        return shlex.split(result.stdout)
+
+    claude = render("claude")
+    assert claude == ["--mcp-config", f"{worktree}.mcp.json"]
+    written = json.loads((plain.worktrees_dir(project) / "lane_x.mcp.json").read_text())
+    assert written == {"mcpServers": {"dokploy-staging": {"type": "stdio", **expected}}}
+    codex = render("codex")
+    assert codex[::2] == ["-c"] * (len(codex) // 2)
+    assert tomllib.loads("\n".join(codex[1::2])) == {"mcp_servers": {"dokploy-staging": expected}}
+    listed = steward("mcp", "list", "--role", "coordinator", cwd=project)
+    assert listed.stdout.splitlines() == [
+        "cloudflare  prod-write  prod  claude,codex",
+        "dokploy-staging  write  staging  claude,codex",
+        "dokploy-prod  prod-write  prod  claude,codex",
+    ]

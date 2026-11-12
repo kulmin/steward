@@ -32,6 +32,7 @@ from steward import (
     lanes,
     lease,
     log,
+    mcp,
     orca,
     orcabackend,
     plain,
@@ -55,6 +56,7 @@ STARTED_INLINE = (
     "backend",
     "agent",
     "session",
+    "mcp",
 )
 LANE_HELP = "the lane id, or its Orca dispatch id"
 # A tree's uncommitted changes but what its index stages (`_changed`), read without a submodule's git, which
@@ -393,6 +395,8 @@ def start(
         executable = shutil.which(agent, path=environ.get("PATH"))
         if executable is None:
             raise Refused(f"{agent} is not on PATH")
+    # A plain lane's MCP servers, its role's (DESIGN §7), refused before anything is made
+    servers = mcp.rendered(project, args.kind, agent) if chosen == "plain" else ()
     backend = BACKENDS[chosen](root, environ)
     if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
         try:
@@ -536,7 +540,8 @@ def start(
                     config=project,
                     kind=args.kind,
                     session=session,
-                    mcp=dispatch.write_mcp_config(root, worktree),
+                    servers=[server.name for server in servers],
+                    mcp=mcp.arguments(project, servers, agent, worktree),
                     model=args.model,
                     effort=args.effort,
                     git_dirs=dispatch.git_dirs(gitdir),
@@ -575,6 +580,7 @@ def start(
                 "model": args.model,
                 "effort": args.effort,
                 "session": session,
+                **({"mcp": [server.name for server in servers]} if argv else {}),
                 **({"argv": blobs.ref(contents[0])} if argv else {}),
                 "spec": blobs.ref(spec.encode()),
                 "brief": brief,

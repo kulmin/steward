@@ -1,0 +1,47 @@
+# The MCP servers a project may select in its project.toml `[mcp] servers` (DESIGN §7, decision 17).
+#
+# One [servers.<name>] table per server:
+#   transport     stdio (command, args) or http (url)
+#   auth          none; oauth, the agent's own login; env, each variable of `entries` filled from a vault entry
+#                 by `steward secret run`; header, each header of `entries` filled from one (B5)
+#   entries       the variable or header and its vault entry, named under the project's secrets.agent_prefix,
+#                 `<entry>[:field]`; a name only, never a value
+#   access        docs, read, write or prod-write
+#   environments  where it acts, such as prod or staging
+#   agents        claude, codex or both
+
+[servers.cloudflare]
+transport = "http"
+url = "https://mcp.cloudflare.com/mcp"
+auth = "oauth"
+access = "prod-write"  # its execute tool writes the account
+environments = ["prod"]
+agents = ["claude", "codex"]
+
+[servers.resend]
+transport = "http"
+url = "https://mcp.resend.com/mcp"
+auth = "oauth"
+access = "prod-write"  # it sends real mail
+environments = ["prod"]
+agents = ["claude", "codex"]
+
+[servers.dokploy-staging]
+transport = "stdio"
+command = "npx"
+args = ["-y", "@dokploy/mcp"]
+auth = "env"
+entries = { DOKPLOY_API_KEY = "dokploy-staging", DOKPLOY_URL = "dokploy-staging:URL" }
+access = "write"
+environments = ["staging"]
+agents = ["claude", "codex"]
+
+[servers.dokploy-prod]
+transport = "stdio"
+command = "npx"
+args = ["-y", "@dokploy/mcp"]
+auth = "env"
+entries = { DOKPLOY_API_KEY = "dokploy-prod", DOKPLOY_URL = "dokploy-prod:URL" }
+access = "prod-write"
+environments = ["prod"]
+agents = ["claude", "codex"]

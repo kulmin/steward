@@ -177,6 +177,8 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
     assert str(uuid.UUID(started["session"], version=4)) == started["session"]  # a UUID, as Claude takes one
     mcp = argv[argv.index("--mcp-config") + 1]
     assert "--strict-mcp-config" in argv and json.loads(Path(mcp).read_text()) == {"mcpServers": {}}
+    # An empty set: no server, none allowed and none recorded (DESIGN §7)
+    assert json.loads(argv[argv.index("--settings") + 1])["allowedMcpServers"] == [] and started["mcp"] == []
     assert git("status", "--porcelain", cwd=worktree) == ""  # the repo's own .steward/mcp.json untouched
 
     # The brief: the preamble, the contract, the brief and the author's snippets, verbatim and in order.
@@ -1713,6 +1715,35 @@ for socket in map(os.path.realpath, {list(map(str, sockets))!r}):
     assert json.loads(shown.stdout)["lane"]["server"] == str(lab.tmux_socket)
 
 
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_a_plain_lane_launches_with_exactly_its_role_s_mcp_servers_and_records_them(lab, agent):
+    # The project selects three servers, the author's set names one: its agent gets that one alone, Claude
+    # with its tools allowed beside the fixed list and nothing more, Codex as `-c` overrides, and lane.started
+    # names it (DESIGN §7 items 4 and 6).
+    lab.configure(backend="plain", agent=agent)
+    toml = lab.root / "project.toml"
+    text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
+    text = text.replace("servers = []", 'servers = ["cloudflare", "dokploy-staging", "dokploy-prod"]')
+    toml.write_text(re.sub(r"(?m)^\[mcp\.roles\].*$", '[mcp.roles]\nauthor = ["dokploy-staging"]', text))
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    argv = lab.call(1)["argv"]
+    started = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.started")
+    assert started["mcp"] == ["dokploy-staging"]
+    if agent == "claude":
+        assert argv[argv.index("--allowedTools") + 1] == "Bash,Read,Edit,Write,Glob,Grep,mcp__dokploy-staging"
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        assert settings["allowedMcpServers"] == [{"serverName": "dokploy-staging"}]
+        servers = json.loads(Path(argv[argv.index("--mcp-config") + 1]).read_text())["mcpServers"]
+    else:
+        overrides = [value for value in argv if value.startswith("mcp_servers.")]
+        servers = tomllib.loads("\n".join(overrides))["mcp_servers"]
+        assert len(overrides) == 3 and argv.index(overrides[0]) > argv.index("--ignore-user-config")
+    assert list(servers) == ["dokploy-staging"]
+    assert servers["dokploy-staging"]["env"] == {"STEWARD_PROJECT": str(lab.root), "STEWARD_LANE": lane}
+
+
 def codex_launch(root, git_dirs):
     """A Codex author's launch arguments at the project `root`."""
     return plain.launch_args(
@@ -1721,7 +1752,8 @@ def codex_launch(root, git_dirs):
         config=config.load(root),
         kind="author",
         session=None,
-        mcp=root / "mcp.json",
+        servers=[],
+        mcp=[],
         model=None,
         effort=None,
         git_dirs=git_dirs,

@@ -56,7 +56,7 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 | [B1](#b1-gate-records) | `steward gate record\|show`; `pr ready` reads a recorded verdict | — | new |
 | [B2](#b2-the-github-watcher) | `steward watch github` and `steward pr wait` | — | new |
 | [B3](#b3-spike-mcp-isolation-and-orca-pre-launch) | Answers to the two §7 spikes | — | #387 |
-| [B4](#b4-mcp-catalog-and-rendering-for-plain-lanes) | `catalog/mcp.toml`, `[mcp]` in `project.toml`, `steward mcp list\|render`, plain lanes on their role's set | B3, #372 | new |
+| [B4](#b4-mcp-catalog-and-rendering-for-plain-lanes) | `catalog/mcp.toml`, `[mcp]` in `project.toml`, `steward mcp list\|render`, plain lanes on their role's set | B3, #372 | #388 |
 | [B5](#b5-steward-launch-steward-root-and-orca-lanes-on-the-rendered-set) | `steward launch`, `steward root`, `steward secret header`, Orca lanes on their role's set | B3, B4, #373 | new |
 | [B6](#b6-spike-keepassxc-as-the-secret-service-provider) | The answer to the KeePassXC Secret Service spike | #372 | new |
 | [B7](#b7-steward-report) | `steward report`; the viewer's Reports page | — | new |
@@ -105,8 +105,12 @@ the agent with steward's flags.
 Each plain lane gets exactly its role's MCP servers, with no token in any config, and the log records which.
 - Depends on: B3, #372.
 - DESIGN: §7 items 1 to 6 (elevation is [Later](#later)); decisions 17 and 18.
-- Open, for the issue: plain Claude lanes run with a fixed `--allowedTools` list that names no MCP tool, so
-  the issue says how a rendered server's tools are allowed.
+- Built (#388): the catalog holds decision 17's servers, a project selects from it in `[mcp] servers` and
+  sets each role's subset in `[mcp.roles]`, within the hard limits steward enforces, and every plain lane
+  launches on its role's rendered set, which its `lane.started` names. A plain Claude lane keeps its fixed
+  `--allowedTools` list and gains exactly `mcp__<server>` per server of its set. A stdio server reads its
+  token through `steward secret run`; `render` refuses a `header` server by name until B5's
+  `steward secret header`. Nothing ran against a real MCP server, and nothing on a Mac.
 
 ### B5. `steward launch`, `steward root` and Orca lanes on the rendered set
 
@@ -115,6 +119,9 @@ that Orca lanes inherit the user-global MCP set for Claude lanes. Codex Orca lan
 servers past B5 (DESIGN §2 Known limits): B3 did not test dispatch into a pre-launched Codex terminal.
 - Depends on: B3, B4, #373.
 - DESIGN: §2 Known limits; §7 items 4 and 5; decision 18.
+- From B4: `mcp.rendered` and `mcp.arguments` render a role's set for either agent; `render` writes only
+  beside a lane's worktree in `local/worktrees/`, so the root session needs its own place for its config,
+  inside the root. B5 lifts `render`'s refusal of `header` servers and records the root's `connectors`.
 - Open, for the owner: the live check that an Orca lane started with `steward lane start` lists only its
   role's servers needs a scratch Orca and a logged-in `claude`, so the coordinator runs it, not a lane.
 
@@ -186,7 +193,10 @@ A project's own health checks run as a steward watcher, each throttled to its ow
 
 ## Later
 
-- `steward mcp elevate` (DESIGN §7 item 6, decision 19), with the first ops or incident lane.
+- `steward mcp elevate` (DESIGN §7 item 6, decision 19), with the first ops or incident lane, and the `ops`
+  role with it.
+- A project's own MCP catalog entries in `project.toml` (DESIGN §7 item 1), once a project needs a server
+  steward's catalog lacks.
 - `gate dispose` per finding, once findings are structured (B1).
 - Issue, milestone and release transitions in `watch github`, with receipts (phase 2 and the release
   skill).

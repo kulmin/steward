@@ -31,6 +31,7 @@ from steward import (
     inbox,
     init,
     lanes,
+    mcp,
     orca,
     plain,
     watch,
@@ -334,7 +335,7 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
         ),
         "mcp config": (
             worktree.with_name("lane_a.mcp.json"),
-            lambda: dispatch.write_mcp_config(root, worktree),
+            lambda: mcp.arguments(config.load(root), (), "claude", worktree),
         ),
         ".gitignore": (root / ".gitignore", lambda: init._repository(root)),
         "launch record lock": (
@@ -494,7 +495,10 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
         "launch record, updated": (lambda: lanes.update_record(root, "lane_a", session="s"), None),
         "launch record, read": (lambda: lanes.record(root, "lane_a"), [None]),
         "lane log": (lambda: plain.open_log(root, "lane_a").close(), None),
-        "mcp config": (lambda: dispatch.write_mcp_config(root, plain.worktrees_dir(root) / "lane_a"), None),
+        "mcp config": (
+            lambda: mcp.arguments(config.load(root), (), "claude", plain.worktrees_dir(root) / "lane_a"),
+            None,
+        ),
         "kept runs": (lambda: inbox.keep(root, "run_a", True), None),
         "kept runs, read": (lambda: inbox.kept(root), [set()]),
         "inbox pull": (lambda: inbox.deliver(root, os.environ, actor="root"), None),

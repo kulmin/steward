@@ -289,6 +289,7 @@ def _refusal(
     role, lane, why = environment.role(environ, cwd, root, lanes.records(root))
     if access == LANE:  # a live lane is one this host's launch record holds, never the log's or the cache's
         if name == "lane supervise":  # role unknown, under local/ or outside the root, is no coordinator
+            args.lane = lanes.resolve(root, args.lane)  # the record's own name, as it acts on it (#482)
             if role != "coordinator" and lane != args.lane:
                 return (
                     f"refused: a lane supervises only itself, and only the coordinator of {root} another "

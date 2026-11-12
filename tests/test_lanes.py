@@ -947,6 +947,16 @@ def test_the_cut_of_two_harmless_lines_keeps_the_text_between_their_cuts(first, 
     assert first[-9:] + between + second[:9] in said
 
 
+def test_lane_list_and_now_show_a_lane_whose_started_event_lacks_its_fields(lab, capsys):
+    # A lane.started synced in without kind, repo or agent (a Codex lane's write to state/, a corrupt line)
+    # is still listed, each missing field as a placeholder, rather than failing every later list (#483); and
+    # `steward now` (the viewer's overview too) shows its kind as that placeholder, never as `None`.
+    lanes.append(lab.root, "lane_01BARE", "lane.started", {"backend": "plain"}, os.environ, by="root")
+    assert lanecmd.list_lanes(lab.root, argparse.Namespace(all=False, json=False), {}) == 0
+    assert capsys.readouterr().out == "lane_01BARE  -            starting  -  -  -\n"
+    assert "\nLive lanes\n  lane_01BARE  -  starting  -  " in steward("now", cwd=lab.root).stdout
+
+
 def test_status_runs_on_a_heartbeat_and_the_exit_shown_is_the_exited_status_own():
     # `lane list` shows a heartbeating lane as running; `now` and DEAD show an exited lane's exit until its
     # agent runs again, through a relaunch that starts and one that finds nothing to resume.
@@ -3160,6 +3170,40 @@ def test_a_root_given_in_another_case_than_the_disks_starts_and_retires_a_lane(l
     lab.wait_unlocked(lane, "lane.exited")
     retired = steward("lane", "retire", lane, cwd=lab.root, env=env)
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+
+
+@pytest.mark.folding  # no `folding` fixture: it holds on any filesystem, and CI's casefold step runs it too
+def test_a_lane_id_in_another_case_retires_the_lane_under_its_own_id(lab):
+    # Copied from the lane's branch name, the id is in lower case. A case-folding filesystem (macOS's APFS)
+    # opened its record all the same, and the retire logged under that phantom id: the lane stayed exited and
+    # its expectation open, later OVERDUE (#482). On any filesystem the id is the lane's own.
+    lane = lab.started("--kind", "author")
+    lab.wait_unlocked(lane, "lane.exited")
+    retired = steward("lane", "retire", lane.lower(), cwd=lab.root)
+    assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
+    assert steward("expect", "list", cwd=lab.root).stdout == ""
+
+
+@pytest.mark.folding  # as the row above, it holds on any filesystem
+@pytest.mark.parametrize("by", ["lane supervise", "STEWARD_LANE"])
+def test_a_lane_id_in_another_case_acts_under_the_lanes_own_id(lab, by):
+    # The coordinator's `lane supervise` and a lane's own command named the lane in lower case. A case-folding
+    # filesystem opened its record all the same: the supervisor ran the agent and logged lane.session under
+    # that phantom id, then crashed (#482). On any filesystem each acts under the lane's own id.
+    lane = lab.started("--kind", "author")
+    lab.wait_unlocked(lane, "lane.exited")
+    before = {event["id"] for event in lab.events()}
+    if by == "lane supervise":
+        acted, kind = steward("lane", "supervise", lane.lower(), cwd=lab.root), "lane.session"
+    else:
+        acted, kind = (
+            steward("lane", "heartbeat", "--phase", "demo", env=lab.lane_env(lane.lower())),
+            "lane.heartbeat",
+        )
+    assert acted.returncode == 0, acted.stderr
+    written = [event for event in lab.events() if event["id"] not in before]
+    assert {event["subject"] for event in written} == {lanes.subject(lane)}
+    assert kind in [event["kind"] for event in written]
 
 
 @pytest.mark.folding

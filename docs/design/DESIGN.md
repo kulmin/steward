@@ -3422,8 +3422,10 @@ How to handle it flexible?"*
    - **Where it plugs into Orca.** `orca-ide orchestration worker-start` takes no per-launch agent arguments
      or environment (verified in `--help`), so `steward lane start` creates the worktree first. It opens a
      terminal running `steward launch --role <r> -- claude …` and then dispatches with
-     `worker-start --task <id> --terminal <handle> --worktree path:<p> --from <root's handle>`. Orca takes
-     that terminal as it is (B3, Orca 1.4.256, Claude): it starts no agent of its own
+     `worker-start --task <id> --terminal <handle> --worktree path:<p>`, without `--from`, as
+     `orca.start_worker` dispatches today: Orca 1.4.256 takes the sender from root's `ORCA_TERMINAL_HANDLE`
+     (B3 passed `--from` only because its scratch CLI ran outside any Orca terminal). Orca takes that
+     terminal as it is (B3, Orca 1.4.256, Claude): it starts no agent of its own
      (`launch.effective.agent: null`, the terminal `reused`), types its worker preamble and the task into
      the running agent as its next prompt, and sees the turn start; the agent keeps the flags it was
      launched with. What this asks of the launch:
@@ -3432,9 +3434,9 @@ How to handle it flexible?"*
        it in a folder Claude trusts (on the coordinator's host the project root is trusted, and lane
        worktrees sit under it) and waits for the prompt before the dispatch;
      - `worker-start` refuses `--model` and `--effort` with `--terminal`, so they go on `steward launch`;
-     - the dispatch needs `--from`, the dispatching terminal's handle (root's `ORCA_TERMINAL_HANDLE`);
-     - Orca keeps a reused terminal after the worker settles (`releaseState: not_requested`), so
-       `lane retire` closes it (`terminal close`).
+     - Orca keeps a reused terminal after the worker settles (`releaseState: not_requested`; it records a
+       terminal it did not create as `external`, which its auto-release never closes), so `lane retire`
+       closes it (`terminal close`).
      The fallback this replaces, writing `.claude/settings.local.json` and `.mcp.json` into the worktree, is
      not needed for Claude. Dispatch into a pre-launched Codex terminal is not yet tested; until it is,
      Codex Orca lanes keep the user config's servers (a project layer cannot drop its plugin servers).

@@ -51,6 +51,7 @@ from steward.dispatch import (
 )
 from steward.lanes import Lane
 from steward.log import ERRORS, trimmed, withheld
+from steward.mcp import Server, claude_flags
 
 SESSION_RETRY = 5.0  # seconds a relaunch waits for its exiting supervisor's tmux session to close
 TMUX_WAIT = 30  # seconds a tmux call of steward's may take (`_run_tmux`)
@@ -103,7 +104,7 @@ def launch_args(
     config: Config,
     kind: str,
     session: str,
-    servers: list[str],
+    servers: tuple[Server, ...],
     mcp: list[str],
     model: str | None,
     effort: str | None,
@@ -114,11 +115,11 @@ def launch_args(
     workspace-write`, with `--add-dir`, can deny nothing: it reads everything, writes what that sandbox
     wrote (its worktree, /tmp, its TMPDIR) and the roots steward grants, and reaches the network, but never
     the directory of steward's own tmux server's socket (`server`), so it cannot connect to that server, which
-    would run its commands outside the sandbox (#449). Either agent reaches the MCP servers named `servers`
+    would run its commands outside the sandbox (#449). Either agent reaches the MCP servers `servers`
     alone, which `mcp` gives it (`mcp.arguments`), and no other (DESIGN §7 item 4): Claude takes only
-    `--mcp-config`'s, with each one's tools allowed, and runs without Claude in Chrome, whose server
-    `~/.claude.json` or the environment can turn on; Codex skips its user config and with it every server that
-    config holds, and runs without the features that bring in servers of their own (`NO_SERVERS_CODEX`)."""
+    `--mcp-config`'s (`mcp.claude_flags`), with each one's tools allowed; Codex skips its user config and with
+    it every server that config holds, and runs without the features that bring in servers of their own
+    (`NO_SERVERS_CODEX`)."""
     if agent == "claude":
         argv = [
             executable,
@@ -126,23 +127,12 @@ def launch_args(
             "--permission-mode",
             "dontAsk",
             "--allowedTools",
-            ",".join([*config.allowed_tools[kind], *(f"mcp__{name}" for name in servers)]),
+            ",".join([*config.allowed_tools[kind], *(f"mcp__{server.name}" for server in servers)]),
             "--session-id",
             session,
-            *mcp,
-            "--strict-mcp-config",
-            "--no-chrome",
             "--setting-sources",
             "",  # no user, project or local settings: a checkout's .claude/ cannot widen the lane
-            "--settings",
-            json.dumps(
-                {
-                    "disableClaudeAiConnectors": True,
-                    "allowedMcpServers": [{"serverName": name} for name in servers],
-                    **dispatch.NO_ASK_CLAUDE,
-                },
-                separators=(",", ":"),
-            ),
+            *claude_flags(servers, mcp, **dispatch.NO_ASK_CLAUDE),
         ]
         argv += ["--model", model] if model else []
         argv += ["--effort", effort] if effort else []

@@ -6,9 +6,9 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, steward
+from helpers import CHECKOUT, steward, write_script
 
-from steward import config, mcp, plain
+from steward import config, dispatch, events, mcp, plain
 from steward.config import AGENTS, ConfigError
 from steward.dispatch import Refused
 
@@ -128,18 +128,127 @@ def test_each_role_project_toml_leaves_unset_gets_its_default_and_a_set_one_exac
     assert [server.name for server in mcp.sets(unset)["accept"]] == ["docs-a", "read-a", "header-h"]
 
 
-def test_a_server_whose_token_would_be_in_its_config_is_refused_by_name_before_any_is_written(catalogued):
-    # A header from the vault needs `steward secret header` (B5); until then render refuses the server by
-    # name, and an env server refuses where no vault prefix names its entries.
-    project = catalogued('[mcp]\nservers = ["header-h"]\n')
-    with pytest.raises(Refused, match="MCP server header-h takes a header from the vault"):
-        mcp.rendered(project, "gate", "claude")
+def test_a_server_that_reads_the_vault_is_refused_by_name_where_no_prefix_names_its_entries(catalogued):
+    # Its entries are named under secrets.agent_prefix, the one group `steward secret` reads: with none, a
+    # header server and an env server refuse by name before anything is written.
+    with pytest.raises(Refused, match=r"MCP server header-h reads vault entries .* leaves it empty"):
+        mcp.rendered(catalogued('[mcp]\nservers = ["header-h"]\n'), "gate", "claude")
     text = mcp.CATALOG.read_text().replace(
         'command = "staging-mcp"\n', 'command = "staging-mcp"\nauth = "env"\nentries = { KEY = "staging" }\n'
     )
     mcp.CATALOG.write_text(text)
     with pytest.raises(Refused, match=r"MCP server staging-w reads vault entries .* leaves it empty"):
         mcp.rendered(catalogued('[mcp]\nservers = ["staging-w"]\n'), "coordinator", "claude")
+
+
+@pytest.mark.parametrize("agent", AGENTS)
+def test_an_http_server_s_header_comes_from_steward_secret_header_at_each_connection_by_entry_name(
+    catalogued, agent
+):
+    # The agent runs the helper at each connection, which prints the header JSON from the vault: the config
+    # names the entry alone, as a lane reads it, in `/` (`mcp.IN_ROOT`'s reason), never the value (#389).
+    project = catalogued('[mcp]\nservers = ["header-h"]\n', prefix="agents/app/")
+    worktree = plain.worktrees_dir(project.root) / "lane_x"
+    worktree.mkdir(parents=True)
+    argv = mcp.arguments(project, mcp.rendered(project, "gate", agent), agent, worktree)
+    if agent == "claude":
+        how = json.loads(Path(argv[1]).read_text())["mcpServers"]["header-h"]
+        helper = how.pop("headersHelper")
+        assert how == {"type": "http", "url": "https://header.example/mcp"}
+    else:
+        how = tomllib.loads("\n".join(argv[1::2]))["mcp_servers"]["header-h"]
+        helper = how.pop("http_headers_helper")
+        assert how == {"url": "https://header.example/mcp"}
+    named = [f"STEWARD_PROJECT={project.root}", "STEWARD_LANE=lane_x"]
+    header = ["secret", "header", "Authorization=agents/app/header-h"]
+    assert shlex.split(helper) == ["cd", "/", "&&", "exec", "env", *named, str(mcp.STEWARD), *header]
+
+
+DOCS = "https://docs-connector.example/mcp"  # a claude.ai connector's URL, as the account's list holds it
+
+
+@pytest.mark.parametrize(
+    ("agent", "connectors"),
+    [("claude", []), ("claude", [DOCS]), ("codex", []), ("claude", ["claude.ai Docs"])],
+)
+def test_steward_root_starts_the_coordinator_on_its_set_with_its_config_inside_the_root(
+    project, fake_bin, tmp_path, agent, connectors
+):
+    # The root session gets the coordinator's servers alone, as a lane gets its role's, from a config in the
+    # root's own local/, never beside a lane's tree or outside the root, reading the vault as no lane. Claude
+    # keeps only the claude.ai connectors project.toml lists (decision 18), by URL, the one key Claude 2.1.322
+    # admits a connector by, and with one URL entry it admits every remote server by URL alone, the root's
+    # http servers too. `root.started` records the set and those URLs. A connector listed by name refuses.
+    toml = project / "project.toml"
+    text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
+    text = text.replace("servers = []", 'servers = ["dokploy-staging", "cloudflare"]', 1)
+    toml.write_text(text.replace("connectors = []", f"connectors = {json.dumps(connectors)}", 1))
+    argv_file, env_file = tmp_path / "argv", tmp_path / "env"
+    write_script(fake_bin / agent, f'printf "%s\\n" "$@" > "{argv_file}"; env > "{env_file}"')
+    started = steward("root", "--agent", agent, cwd=project)
+    logged = [json.loads(line) for day in events.log_files(project) for line in day.read_text().splitlines()]
+    if connectors == ["claude.ai Docs"]:
+        assert (
+            started.returncode == 1
+            and "lists 'claude.ai Docs': list each claude.ai connector by its URL" in (started.stderr)
+        )
+        assert not argv_file.exists() and "root.started" not in [event["kind"] for event in logged]
+        assert not (project / "local" / "root.mcp.json").exists()
+        return
+    assert started.returncode == 0, started.stderr
+    argv = argv_file.read_text().splitlines()
+    (event,) = [event for event in logged if event["kind"] == "root.started"]
+    assert event["data"] == {
+        "agent": agent,
+        "mcp": ["dokploy-staging", "cloudflare"],
+        "connectors": connectors,
+    }
+    if agent == "codex":
+        overrides = tomllib.loads("\n".join(argv[1::2]))
+        assert argv[::2] == ["-c"] * (len(argv) // 2) and "STEWARD_LANE" not in json.dumps(overrides)
+        assert list(overrides["mcp_servers"]) == ["dokploy-staging", "cloudflare"]
+        assert overrides["features"] == {
+            name: False for name in ("apps", "plugins", "skill_mcp_dependency_install")
+        }
+        return
+    config = Path(argv[argv.index("--mcp-config") + 1])
+    assert config == project / "local" / "root.mcp.json"
+    servers = json.loads(config.read_text())["mcpServers"]
+    assert servers["dokploy-staging"]["env"] == {"STEWARD_PROJECT": str(project)}  # as no lane
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert settings["allowedMcpServers"] == [
+        {"serverName": "dokploy-staging"},
+        {"serverUrl": "https://mcp.cloudflare.com/mcp"},
+        *({"serverUrl": url} for url in connectors),
+    ]
+    kept = bool(connectors)
+    assert settings["disableClaudeAiConnectors"] is not kept and ("--strict-mcp-config" in argv) is not kept
+    assert "--no-chrome" in argv
+    assert "CLAUDE_CODE_AUTO_CONNECT_IDE=0" in env_file.read_text().splitlines()
+
+
+@pytest.mark.parametrize("agent", AGENTS)
+def test_no_root_launch_can_put_a_question_to_the_owner_whatever_its_guard_files_or_its_cwd(
+    project, fake_bin, tmp_path, agent
+):
+    # #448: the root session's agent may never ask the owner. A root without its guard files (one made
+    # before #448), started from a repo's checkout, its own git root, where Claude would not read the root's
+    # file anyway, still launches with the question tool denied on its own command line.
+    for name, _ in dispatch.NO_ASK_FILES.values():
+        (project / name).unlink(missing_ok=True)
+    argv_file = tmp_path / "argv"
+    write_script(fake_bin / agent, f'printf "%s\\n" "$@" > "{argv_file}"')
+    checkout = project / "src" / "app"
+    checkout.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    started = steward("root", "--agent", agent, cwd=checkout)
+    assert started.returncode == 0, started.stderr
+    argv = argv_file.read_text().splitlines()
+    if agent == "claude":
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        assert settings["permissions"] == dispatch.NO_ASK_CLAUDE["permissions"]
+    else:
+        assert argv[argv.index(dispatch.NO_ASK_CODEX) - 1] == "-c"
 
 
 @pytest.mark.parametrize("agent", AGENTS)

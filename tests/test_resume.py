@@ -477,7 +477,13 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
         assert (clone_dir / "memory" / "note.md").read_text() == "the clone's\n"
         assert [path for path in json.loads(state.read_text())["repos"] if Path(path) == new] == [str(new)]
         home = Path(os.environ["HOME"])
-        machine = [path for path in home.rglob("*") if not path.is_relative_to(lab.projects)]
+        # Claude's config keys each folder it ran in by its path, a lane's worktree trusted there too (as Orca
+        # trusts each it launches an agent in): history, which leads Claude nowhere
+        machine = [
+            path
+            for path in home.rglob("*")
+            if not path.is_relative_to(lab.projects) and path != home / ".claude.json"
+        ]
         machine += [lab.projects / ".stignore", *(new / "local" / "git").rglob("*")]
 
         def held(path):
@@ -585,7 +591,8 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
     environ = dict(os.environ)
     stored = blobs.ref(brief) if state == "unsynced" else blobs.put(lab.root, brief)
     started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
-    started |= {"agent": "sh" if state == "malformed" else "claude", "spec": stored, "effort": "high"}
+    agent = {"malformed": "sh", "effort": "codex"}.get(state, "claude")  # Orca takes an effort with a model
+    started |= {"agent": agent, "spec": stored, "effort": "high"}  # for a Codex lane alone
     started |= {"issue": 396, "base": "release"}  # a lane started from `release`, with no PR
     if state == "release":  # PR #7's branch is `feature`; `release` is at the head the lane was parked at
         git("push", "--quiet", "origin", f"{tip}:refs/heads/release", cwd=lab.seed)
@@ -636,8 +643,8 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
             "release": "origin's branch has moved from the head the lane was parked at; redispatch it with "
             "`--head <its head now>` once you have checked what that holds. The branch: feature. Its head: "
             f"{pr}. The head: {tip}",
-            "effort": f"lane {lane} has an effort but no model, and the orca backend needs a model with an "
-            f"effort; name one with `steward lane redispatch {lane} --model <m>`",
+            "effort": f"lane {lane} has an effort but no model, and Orca needs a model with an effort for a "
+            f"codex lane; name one with `steward lane redispatch {lane} --model <m>`",
             "unvouched": f"lane {lane} is no lane this host's vouch record holds, which `steward resume` "
             "fills from the release it takes the lease over from, so steward starts nothing from it; run "
             "`steward resume` here until it finishes, which is safe again, then redispatch the lane again; "

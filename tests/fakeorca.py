@@ -132,7 +132,7 @@ def state():
         fcntl.flock(lock, fcntl.LOCK_EX)
         path = STATE / "state.json"
         data = json.loads(path.read_text()) if path.exists() else {}
-        for key in ("dispatches", "messages", "questions", "tasks", "waiters", "runs"):
+        for key in ("dispatches", "messages", "questions", "tasks", "waiters", "runs", "terminals"):
             data.setdefault(key, {})
         data.setdefault("repos", [])
         data.setdefault("shown", [])  # the repos that show their non-Orca worktrees
@@ -332,7 +332,7 @@ def worktree_rm(args):
     if not gitdir:
         emit(fixture("worktree-not-found"), 1)
     with state() as data:
-        for dispatch in data["dispatches"].values():
+        for dispatch in [*data["dispatches"].values(), *data["terminals"].values()]:
             if dispatch["worktree"] == str(path):  # Orca closes the worktree's terminals
                 close(dispatch)
         data["worktrees"].remove(str(path))
@@ -438,45 +438,78 @@ def task_update(args):
     ok({"task": {"id": args["id"], "status": args["status"]}})
 
 
+def terminal_env(terminal, worktree):
+    """The environment Orca gives a terminal it opens at `worktree`: the caller's, but steward's and Orca's
+    own variables, which it sets anew."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("STEWARD_", "ORCA_"))}
+    env |= {"ORCA_TERMINAL_HANDLE": terminal, "ORCA_PANE_KEY": f"pane_{terminal}"}
+    env["ORCA_WORKTREE_ID"] = f"repo_fake::{worktree}"  # as Orca sets it in each terminal
+    env["PATH"] = f"{os.environ['FAKE_ORCA_PATH']}{os.pathsep}{env['PATH']}"
+    return env
+
+
+def opened(argv, terminal, worktree, env):
+    """The process of a terminal at `worktree`, its output the terminal's log, which `terminal show`
+    previews."""
+    log = open(STATE / f"{terminal}.log", "wb")  # noqa: SIM115 - the terminal owns it
+    return subprocess.Popen(
+        argv,
+        cwd=worktree,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=log,
+        stderr=log,  # never this command's own pipes, which its caller reads to the end
+        start_new_session=True,
+    )
+
+
+def terminal_create(args):
+    """A terminal at the worktree that runs `--command` as the login shell it starts would (`sh -c`); it ends
+    when that command does, as one that execs its program, and `terminal show` then shows it exited."""
+    worktree = args["worktree"].removeprefix("path:")
+    with state() as data:
+        terminal = new_id(data, "term_opened_")
+        process = opened(["sh", "-c", args["command"]], terminal, worktree, terminal_env(terminal, worktree))
+        data["terminals"][terminal] = {"worktree": worktree, "pid": process.pid, "title": args.get("title")}
+    ok({"terminal": {"handle": terminal, "worktreeId": f"repo_fake::{worktree}", "title": args.get("title")}})
+
+
 def worker_start(argv, args):
     worktree = args["worktree"].removeprefix("path:")
     if not discovered(worktree):
         emit(fixture("worktree-not-found"), 1)
     with state() as data:
-        dispatch, terminal = new_id(data, "ctx_"), new_id(data, "term_worker_")
+        dispatch = new_id(data, "ctx_")
         spec = data["tasks"][args["task"]]["spec"]
         data["tasks"][args["task"]]["status"] = "dispatched"
-        calls = Path(os.environ["FAKE_ORCA_CALLS"])
-        calls.mkdir(parents=True, exist_ok=True)
-        number = len(os.listdir(calls)) + 1
-        env = {key: value for key, value in os.environ.items() if not key.startswith(("STEWARD_", "ORCA_"))}
-        env |= {"ORCA_TERMINAL_HANDLE": terminal, "ORCA_PANE_KEY": f"pane_{terminal}"}
-        env["ORCA_WORKTREE_ID"] = f"repo_fake::{worktree}"  # as Orca sets it in each terminal
-        env["PATH"] = f"{os.environ['FAKE_ORCA_PATH']}{os.pathsep}{env['PATH']}"
-        record = {"argv": argv, "stdin": spec, "cwd": worktree, "env": env}
-        staging = calls.parent / f".call-{os.getpid()}.json"  # linked in whole, as the fake agents do
-        staging.write_text(json.dumps(record))
-        os.link(staging, calls / f"{number}.json")
-        staging.unlink()
-        behaviour = os.environ["FAKE_ORCA_BEHAVIOUR"]
-        log = open(STATE / f"{terminal}.log", "wb")  # noqa: SIM115 - the worker owns it
-        worker = subprocess.Popen(
-            ["sh", behaviour, str(number), "orca"],
-            cwd=worktree,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=log,  # never this command's own pipes, which its caller reads to the end
-            start_new_session=True,
-        )
         run = data["tasks"][args["task"]]["run"]
+        reused = args.get("terminal")
+        if reused:  # the agent runs there already: Orca types the task into it and starts none (B3, #387)
+            terminal, pid = reused, data["terminals"][reused]["pid"]
+            staging = STATE / f".input-{os.getpid()}"
+            staging.write_text(spec)
+            os.replace(staging, STATE / f"{terminal}.input")
+        else:
+            terminal = new_id(data, "term_worker_")
+            calls = Path(os.environ["FAKE_ORCA_CALLS"])
+            calls.mkdir(parents=True, exist_ok=True)
+            number = len(os.listdir(calls)) + 1
+            env = terminal_env(terminal, worktree)
+            record = {"argv": argv, "stdin": spec, "cwd": worktree, "env": env}
+            staging = calls.parent / f".call-{os.getpid()}.json"  # linked in whole, as the fake agents do
+            staging.write_text(json.dumps(record))
+            os.link(staging, calls / f"{number}.json")
+            staging.unlink()
+            behaviour = os.environ["FAKE_ORCA_BEHAVIOUR"]
+            pid = opened(["sh", behaviour, str(number), "orca"], terminal, worktree, env).pid
         data["dispatches"][dispatch] = {
             "task": args["task"],
             "run": run,
             "terminal": terminal,
             "worktree": worktree,
             "status": "dispatched",
-            "pid": worker.pid,
+            "pid": pid,
+            "reused": bool(reused),
         }
     # Orca returns only once the worker took its input, so the worker may already run lane commands.
     time.sleep(float(os.environ.get("FAKE_ORCA_START_DELAY", 0)))
@@ -493,6 +526,8 @@ def worker_start(argv, args):
     for effect in result["effects"] + failed["effects"]:
         if effect["kind"] in ("terminal", "dispatch_input"):
             effect["id"] = terminal
+        if effect["kind"] == "terminal" and reused:
+            effect["action"] = "reused"
         elif effect["kind"] == "worktree":
             effect["id"] = worktree
     stages = os.environ.get("FAKE_ORCA_START_FAILS", "").split(",")
@@ -546,7 +581,8 @@ def worker_stop(args):
             emit(fixture("error"), 1)
         settled = dispatch["status"] != "dispatched"
         if not settled:
-            stop(dispatch)
+            if not dispatch.get("reused"):  # the agent steward started in its own terminal runs on
+                stop(dispatch)
             dispatch["status"] = "failed"
     result = fixture("worker-stop")["result"] | {"dispatchId": args["dispatch"], "alreadySettled": settled}
     ok(result | {"state": "succeeded" if dispatch["status"] == "completed" else "stopped"})
@@ -558,13 +594,27 @@ def worker_release(args):
         if dispatch["status"] == "dispatched" or os.environ.get("FAKE_ORCA_RELEASE_RETAINS"):
             kept = os.environ.get("FAKE_ORCA_RELEASE_RETAINS") or "retained"
             ok({"dispatchId": args["dispatch"], "state": kept})  # the terminal stays
-        close(dispatch)  # Orca closes the settled worker's agent terminal
+        if not dispatch.get("reused"):  # it says released, but never closes a terminal it did not open
+            close(dispatch)  # Orca closes the settled worker's agent terminal
     ok(fixture("worker-release")["result"] | {"dispatchId": args["dispatch"]})
+
+
+def held_terminal(data, handle):
+    """The record of the terminal: one `terminal create` opened, which ends with its process too, else its
+    worker's."""
+    if handle not in data["terminals"]:
+        return data["dispatches"].get(lane_dispatch(data, handle))
+    found = data["terminals"][handle]
+    try:
+        os.getpgid(found["pid"])
+    except ProcessLookupError:
+        found["closed"] = True
+    return found
 
 
 def terminal_show(args):
     with state() as data:
-        dispatch = data["dispatches"].get(lane_dispatch(data, args["terminal"]))
+        dispatch = held_terminal(data, args["terminal"])
     if dispatch is None or (dispatch.get("closed") and os.environ.get("FAKE_ORCA_FORGETS_CLOSED")):
         emit(fixture("terminal-show-stale"), 1)
     if dispatch.get("closed"):
@@ -586,10 +636,17 @@ def terminal_show(args):
 
 def terminal_list(args):
     with state() as data:
-        live = [value for value in data["dispatches"].values() if not value.get("closed")]
+        handles = dict.fromkeys(
+            [*(value["terminal"] for value in data["dispatches"].values()), *data["terminals"]]
+        )
+        live = [(handle, held_terminal(data, handle)) for handle in handles]
     template = fixture("terminal-list")["result"]
     row, limit = template["terminals"][0], int(args.get("limit", 200))
-    rows = [row | {"handle": value["terminal"], "worktreePath": value["worktree"]} for value in live]
+    rows = [
+        row | {"handle": handle, "worktreePath": value["worktree"]}
+        for handle, value in live
+        if not value.get("closed")
+    ]
     ok(template | {"terminals": rows[:limit], "totalCount": len(rows), "truncated": len(rows) > limit})
 
 
@@ -600,7 +657,7 @@ def terminal_close(args):
     if os.environ.get("FAKE_ORCA_CLOSE_LEAVES"):
         ok({"close": {"handle": args["terminal"], "ptyKilled": False}})
     with state() as data:
-        close(data["dispatches"][lane_dispatch(data, args["terminal"])])
+        close(held_terminal(data, args["terminal"]))
     ok({"close": {"handle": args["terminal"], "ptyKilled": True}})  # steward reads no field of this
 
 
@@ -825,6 +882,7 @@ def main():
         "orchestration worker-list": worker_list,
         "orchestration worker-stop": worker_stop,
         "orchestration worker-release": worker_release,
+        "terminal create": terminal_create,
         "terminal list": terminal_list,
         "terminal show": terminal_show,
         "terminal close": terminal_close,

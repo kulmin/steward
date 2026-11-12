@@ -155,6 +155,8 @@ ONE_PER_COMMAND = [
     ["report", "list"],
     ["secret", "run", "--env", "A=x", "--", "x"],
     ["mcp", "list", "--role", "gate"],
+    ["launch", "--role", "author"],
+    ["root"],
     ["view"],
     ["lease", "show"],
     ["handoff"],

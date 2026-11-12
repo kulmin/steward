@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from helpers import CHECKOUT, ORCA_FAKES, steward, write_script
 
@@ -25,6 +26,21 @@ HAS_TMUX = shutil.which("tmux") is not None
 # fails inside CI's 15-minute job, whose suite takes up to about 11.5 min on a slow runner (#312, #347, #416).
 WAIT, WAIT_CAP = 30, 60
 COORDINATOR = {"ORCA_TERMINAL_HANDLE": "term_coordinator", "ORCA_PANE_KEY": "pane_coordinator"}
+# Claude's config as an Orca lab's HOME holds it, as Claude writes it (`claude_config`): the owner's account
+# and other projects, none of them a lane's
+CLAUDE_CONFIG = {
+    "numStartups": 7,
+    "tipsHistory": {},
+    "oauthAccount": {"displayName": "Zoë Ørsted", "scopes": ["user:inference", "user:profile"]},
+    "cachedRatio": 0.5,
+    "projects": {"/elsewhere": {"hasTrustDialogAccepted": True, "allowedTools": [], "lastCost": 1.25}},
+}
+
+
+def claude_config(config):
+    """`config` as Claude Code writes its config: `JSON.stringify(config, null, 2)`, past ASCII as it is."""
+    return json.dumps(config, indent=2, ensure_ascii=False)
+
 
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "Test",
@@ -59,10 +75,36 @@ UNCARRIED = {
 
 FAKE_AGENT = """\
 #!{python}
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 calls = {calls!r}
 os.makedirs(calls, exist_ok=True)
-stdin = sys.stdin.read()
+if {agent!r} == "claude" and "-p" not in sys.argv:
+    # Interactive, as `steward launch` runs it in an Orca lane's terminal: its trust dialog in a folder its
+    # config does not trust (or FAKE_CLAUDE_DIALOG), which it shows until it ends; else its SessionStart
+    # hooks, its prompt, and the task Orca types into it (`fakeorca`)
+    config = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.environ["HOME"], ".claude.json")
+    try:
+        with open(config) as file:
+            projects = json.load(file).get("projects", {{}})
+    except (OSError, ValueError, AttributeError):
+        projects = {{}}
+    here = (os.getcwd(), os.path.realpath(os.getcwd()))
+    if os.environ.get("FAKE_CLAUDE_DIALOG") or not any(
+        projects.get(path, {{}}).get("hasTrustDialogAccepted") for path in here
+    ):
+        print("Do you trust the files in this folder?", flush=True)
+        time.sleep(3600)
+    settings = json.loads(sys.argv[sys.argv.index("--settings") + 1])
+    for hook in settings.get("hooks", {{}}).get("SessionStart", []):
+        for each in hook["hooks"]:
+            subprocess.run(each["command"], shell=True, check=True)
+    typed = os.path.join(os.environ["FAKE_ORCA_STATE"], os.environ["ORCA_TERMINAL_HANDLE"] + ".input")
+    while not os.path.exists(typed):
+        time.sleep(0.05)
+    with open(typed) as file:
+        stdin = file.read()
+else:
+    stdin = sys.stdin.read()
 number = len(os.listdir(calls)) + 1
 record = {{"argv": sys.argv[1:], "stdin": stdin, "cwd": os.getcwd(), "env": dict(os.environ)}}
 # Written aside, then linked in whole, so a reader never sees a partial call, and never over another
@@ -258,6 +300,8 @@ def build(root, tmp_path, fake_bin, monkeypatch, made):
             shutil.copytree(path, template, symlinks=True)
     (root / "rules" / "touch-it-move-it.md").write_text(RULE)
     lab.configure()
+    # Claude's config in the test's HOME, where steward records a Claude Orca lane's worktree trusted
+    (Path(os.environ["HOME"]) / ".claude.json").write_text(claude_config(CLAUDE_CONFIG))
     monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")  # plain lanes run in the background
     return lab
 
@@ -289,8 +333,10 @@ def stop(lab):
                 process.stop_group(
                     event["data"]["pid"], event["data"].get("pid_start"), 1, marker=f"STEWARD_LANE={lane}"
                 )
-    state = lab.tmp / "orca" / "state.json"
-    for worker in json.loads(state.read_text())["dispatches"].values() if state.exists() else []:
+    state = (
+        json.loads((lab.tmp / "orca" / "state.json").read_text()) if lab.tmp.joinpath("orca").exists() else {}
+    )
+    for worker in [*state.get("dispatches", {}).values(), *state.get("terminals", {}).values()]:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(worker["pid"], signal.SIGKILL)
     if HAS_TMUX:

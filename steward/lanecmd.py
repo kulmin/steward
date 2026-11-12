@@ -381,22 +381,25 @@ def start(
     lease.hold(root, environ)
     agent = args.agent or project.agent
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
+    # Orca launches a Codex lane's agent, and takes an effort only with a model; steward a Claude lane's
+    orca_launched = chosen == "orca" and agent == "codex"
     if chosen == "orca":
-        if args.effort and not args.model and redispatched:
+        if args.effort and not args.model and redispatched and orca_launched:
             raise Refused(
-                f"lane {redispatched.lane} has an effort but no model, and the orca backend needs a model "
-                f"with an effort; name one with `steward lane redispatch {redispatched.lane} --model <m>`"
+                f"lane {redispatched.lane} has an effort but no model, and Orca needs a model with an effort "
+                f"for a {agent} lane; name one with `steward lane redispatch {redispatched.lane} --model <m>`"
             )
-        if args.effort and not args.model:
-            raise UsageError("--effort needs --model on the orca backend")
+        if args.effort and not args.model and orca_launched:
+            raise UsageError(f"--effort needs --model for a {agent} lane on the orca backend")
         orcabackend.require(environ, reason)  # never falls back to plain
-        executable = None  # Orca launches the agent
+        executable = None  # Orca, or `steward launch` in the lane's terminal, finds it
     else:
         executable = shutil.which(agent, path=environ.get("PATH"))
         if executable is None:
             raise Refused(f"{agent} is not on PATH")
-    # A plain lane's MCP servers, its role's (DESIGN §7), refused before anything is made
-    servers = mcp.rendered(project, args.kind, agent) if chosen == "plain" else ()
+    # The lane's MCP servers, its role's (DESIGN §7), refused before anything is made; a Codex Orca lane's
+    # agent keeps its user config's (DESIGN §2, Known limits)
+    servers = () if orca_launched else mcp.rendered(project, args.kind, agent)
     backend = BACKENDS[chosen](root, environ)
     if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
         try:
@@ -525,11 +528,15 @@ def start(
             # Where every tmux call of steward's for the lane reaches its server, whoever calls (#449)
             server = str(plain.server(root)) if chosen == "plain" else None
             lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=made, server=server)
-            # An Orca lane's agent reads its guard from its tree (`orcabackend.guard`); none in a file the
-            # repo tracks, which `lane.started` names.
+            # A Codex Orca lane's agent reads its guard from its tree (`orcabackend.guard`); none in a file
+            # the repo tracks, which `lane.started` names.
             unguarded = backend.guard(lane) if chosen != "plain" else None
             session = argv = None
-            if chosen == "plain":  # Orca lanes keep Orca's own launch and MCP set until phase 1b (DESIGN §2)
+            if not orca_launched:  # steward launches the agent, on its role's servers (DESIGN §7)
+                rendered = mcp.arguments(project, servers, agent, worktree)
+            if chosen == "orca" and not orca_launched:  # what `steward launch` runs in the lane's terminal
+                argv = orcabackend.launch_args(root, lane, servers, rendered, args.model, args.effort)
+            elif chosen == "plain":
                 if agent == "claude":  # a version 4 UUID, as uuid.uuid4 makes it; uuid imports platform
                     digits = os.urandom(16).hex()
                     digits = f"{digits[:12]}4{digits[13:16]}{'89ab'[int(digits[16], 16) % 4]}{digits[17:]}"
@@ -540,8 +547,8 @@ def start(
                     config=project,
                     kind=args.kind,
                     session=session,
-                    servers=[server.name for server in servers],
-                    mcp=mcp.arguments(project, servers, agent, worktree),
+                    servers=servers,
+                    mcp=rendered,
                     model=args.model,
                     effort=args.effort,
                     git_dirs=dispatch.git_dirs(gitdir),
@@ -2041,9 +2048,11 @@ def _stop(
 ) -> tuple[str, ...] | None:
     """Stop the lane's agent, first, so nothing writes to its worktree after the checks that follow; returns
     why its agent may still write, as the backend's `stop`. Refused while its start may have launched an
-    agent nothing on record here names, until the owner stopped it (`agent_stopped`)."""
+    agent nothing on record here names, until the owner stopped it (`agent_stopped`): a terminal steward
+    opened for it names it (`orcabackend._launch`)."""
     launched = launch.get("launched", True)
-    if launched and not (launch.get("supervisor") or launch.get("dispatch")) and not agent_stopped:
+    named = launch.get("supervisor") or launch.get("dispatch") or launch.get("opened")
+    if launched and not named and not agent_stopped:
         raise Refused(
             f"lane {lane}'s start may have launched an agent nothing on record here names; stop it "
             f"yourself, then retire or resume {lane} again with `--agent-stopped`"
@@ -2075,6 +2084,9 @@ def _remove(
     left = backend.remove(root / "src" / launch["repo"], launch)
     if left and dispatch.whole(Path(worktree), gitdir):
         lanes.update_record(root, lane, removing=None)
+    if not left:  # the MCP config steward rendered beside it (`mcp.arguments`), no lane's work
+        with contextlib.suppress(OSError):
+            Path(worktree).with_name(f"{Path(worktree).name}.mcp.json").unlink()
     return left or _agent_tmp(launch, backend.environ)
 
 

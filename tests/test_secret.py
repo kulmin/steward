@@ -232,6 +232,35 @@ def test_a_value_reaches_the_command_only(vault, project, monkeypatch, lang):
     assert read["actor"] == "root"
 
 
+def test_secret_header_prints_an_mcp_server_s_headers_and_no_value_reaches_a_file_or_the_log(
+    vault, project, tmp_path
+):
+    # An http MCP server's header helper runs this at each connection (#389): its stdout alone carries the
+    # values, as one JSON object; the log names each entry, never a value. A name no header takes, or one
+    # named twice, refuses before any read; a value holding a line break, which would end the header early
+    # so a header the server never sent rides on it, refuses after it, naming the header, not the value.
+    shown = steward(
+        "secret", "header", "Authorization=agents/app/api", "X-Db=agents/app/db/main", cwd=project
+    )
+    assert shown.returncode == 0 and shown.stderr == "", shown.stderr
+    assert json.loads(shown.stdout) == {"Authorization": VALUE, "X-Db": OTHER}
+    [read] = [event for event in kinds(project) if event["kind"] == "secret.read"]
+    entries = ["agents/app/api", "agents/app/db/main"]
+    assert read["data"] == {"reads": [{"entry": entry, "field": "password"} for entry in entries]}
+    for name in ("Bad Name=agents/app/api", "X-Db=agents/app/api"):
+        refused = steward("secret", "header", "X-Db=agents/app/db/main", name, cwd=project)
+        assert (
+            refused.returncode == 1
+            and refused.stdout == ""
+            and "refused: a header is named" in refused.stderr
+        )
+    given(tmp_path, "Bearer x\r\nX-Forged: 1")
+    refused = steward("secret", "header", "Authorization=agents/app/api", cwd=project)
+    assert refused.returncode == 1 and refused.stdout == "" and "The header: Authorization" in refused.stderr
+    assert "X-Forged" not in refused.stderr
+    assert not any(value in logged(project) for value in (VALUE.encode(), OTHER.encode(), b"X-Forged"))
+
+
 # The leader of a new session on a pseudo-terminal, as the owner's shell at their terminal is: it runs
 # `steward <args>` (OWNER) there, with that terminal or nothing as stdin, keeps its output and exit status in
 # files, then waits to be ended, as at a logout.

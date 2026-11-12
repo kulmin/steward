@@ -504,6 +504,24 @@ def fail_task(environ: Mapping[str, str], task: str) -> None:
     call(environ, "orchestration", "task-update", "--id", task, "--status", "failed", "--result", "cancelled")
 
 
+def create_terminal(environ: Mapping[str, str], worktree: Path, title: str, command: str) -> str:
+    """The handle of a new terminal at the worktree, which runs `command` typed into its login shell. Its
+    answer follows orca-ide 1.4.256's source (`terminal.create`), not a recording, since recording it would
+    open a terminal in the owner's Orca: `{"terminal": {"handle": …, …}}`."""
+    result = call(
+        environ,
+        "terminal",
+        "create",
+        "--worktree",
+        f"path:{worktree}",
+        "--title",
+        title,
+        "--command",
+        command,
+    )
+    return _get(result, "terminal.handle", str, "terminal create")
+
+
 def start_worker(
     environ: Mapping[str, str],
     task: str,
@@ -511,22 +529,23 @@ def start_worker(
     agent: str,
     model: str | None,
     effort: str | None,
+    terminal: str | None = None,
 ) -> Dispatched:
-    """Dispatch `task` to a new agent in the existing worktree; it never reruns setup there.
+    """Dispatch `task` to a new agent in the existing worktree, or to the agent steward started in `terminal`
+    there, which takes no model or effort of Orca's (it refuses them with `--terminal`) and starts none of
+    its own (B3, #387); it never reruns setup there.
 
     Orca answers a worker that is not ready (`failed` or `outcome_unknown`, exit 1) with `ok: true` and the
     dispatch it made (recorded: `worker-start-failed.json`); that, and a ready answer steward cannot read, is
     StartFailed with that dispatch."""
     verb = "worker-start"
     args = ["orchestration", "worker-start", "--task", task, "--worktree", f"path:{worktree}"]
-    args += [
-        "--agent",
-        agent,
-        *(["--model", model] if model else []),
-        *(["--effort", effort] if effort else []),
-        "--timeout-ms",
-        str(START_TIMEOUT_MS),
-    ]
+    if terminal:
+        args += ["--terminal", terminal]
+    else:
+        args += ["--agent", agent, *(["--model", model] if model else [])]
+        args += ["--effort", effort] if effort else []
+    args += ["--timeout-ms", str(START_TIMEOUT_MS)]
     result = call(environ, *args)
     dispatch = result.get("dispatchId") if isinstance(result.get("dispatchId"), str) else None
     # Read leniently, so a failed start still names the terminal it leaves; a ready one must list its effects.

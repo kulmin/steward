@@ -21,7 +21,10 @@ from steward.dispatch import CHECKOUT, Refused, escaped, parts, worktrees_dir
 from steward.project import _string, resolve
 
 CATALOG = CHECKOUT / "catalog" / "mcp.toml"
-STEWARD = CHECKOUT / "bin" / "steward"  # what a server that reads the vault starts as, `secret run`
+STEWARD = CHECKOUT / "bin" / "steward"  # what reads the vault for a server: `secret run`, `secret header`
+ROOT = "root.mcp.json"  # the root session's Claude config, in its local/ (`arguments`)
+# Codex's name for a key of Claude's config (`_launched`): the command that prints an http server's headers
+_HELPER = {"headersHelper": "http_headers_helper"}
 ACCESS = ("docs", "read", "write", "prod-write")
 # `/bin/sh`'s arguments before a stdio server's command, which runs it in `/`: Claude's config has no cwd
 IN_ROOT = ("-c", 'cd / && exec "$@"', "sh")
@@ -143,21 +146,17 @@ def _within(role: str, server: Server) -> bool:
 
 
 def rendered(project: Config, role: str, agent: str) -> tuple[Server, ...]:
-    """The role's servers that `agent` takes, refused, before anything is made, for one it could get only with
-    a token in its config or could not start."""
+    """The role's servers that `agent` takes, refused, before anything is made, for one it could not start:
+    one that reads the vault (`steward secret run`, `steward secret header`) where no prefix names its
+    entries, or through a path its config cannot name."""
     servers = tuple(server for server in sets(project)[role] if agent in server.agents)
-    for server in servers:
-        if server.auth == "header":
+    for server in (server for server in servers if server.auth in ("env", "header")):
+        if not project.agent_prefix:
             raise Refused(
-                f"MCP server {server.name} takes a header from the vault, which only `steward secret header` "
-                f"fills, and this steward has none; take it out of the {role} set"
+                f"MCP server {server.name} reads vault entries through `steward secret`, which reads only "
+                "under secrets.agent_prefix, and project.toml leaves it empty"
             )
-        if server.auth == "env" and not project.agent_prefix:
-            raise Refused(
-                f"MCP server {server.name} reads vault entries through `steward secret run`, which reads "
-                "only under secrets.agent_prefix, and project.toml leaves it empty"
-            )
-        for path in (str(STEWARD), str(project.root)) if server.auth == "env" else ():
+        for path in (str(STEWARD), str(project.root)):
             if escaped(path) != path:  # its config names it in UTF-8 alone
                 raise Refused(
                     f"MCP server {server.name} cannot start through {escaped(path)}: it is not UTF-8"
@@ -165,15 +164,15 @@ def rendered(project: Config, role: str, agent: str) -> tuple[Server, ...]:
     return servers
 
 
-def arguments(project: Config, servers: tuple[Server, ...], agent: str, worktree: Path) -> list[str]:
-    """The arguments that give `agent` in the lane's `worktree` exactly `servers`: for Claude, the config it
-    writes beside the worktree, outside its checkout, so the lane can neither change a tracked file with it
-    nor commit it; for Codex, its `-c` overrides."""
-    launched = {
-        server.name: (server.transport, _launched(project, server, worktree.name)) for server in servers
-    }
+def arguments(project: Config, servers: tuple[Server, ...], agent: str, worktree: Path | None) -> list[str]:
+    """The arguments that give `agent` exactly `servers`, in a lane's `worktree` or, for None, the root
+    session: for Claude, the config it writes beside the worktree, outside its checkout, so the lane can
+    neither change a tracked file with it nor commit it, or the root's in its `local/`; for Codex, its `-c`
+    overrides."""
+    lane = worktree.name if worktree else None
+    launched = {server.name: (server.transport, _launched(project, server, lane)) for server in servers}
     if agent == "claude":
-        path = worktree.with_name(f"{worktree.name}.mcp.json")
+        path = worktree.with_name(f"{lane}.mcp.json") if worktree else events.local_dir(project.root) / ROOT
         mcp = {name: {"type": transport, **how} for name, (transport, how) in launched.items()}
         # never into a FIFO or link a lane planted there (#208), nor through one on the way (#227)
         events.replace(
@@ -184,28 +183,55 @@ def arguments(project: Config, servers: tuple[Server, ...], agent: str, worktree
         argument
         for name, (_, how) in launched.items()
         for key, value in how.items()
-        for argument in ("-c", f"mcp_servers.{name}.{key}={_toml(value)}")
+        for argument in ("-c", f"mcp_servers.{name}.{_HELPER.get(key, key)}={_toml(value)}")
     ]
 
 
-def _launched(project: Config, server: Server, lane: str) -> dict:
-    """How the agent starts `server`. A stdio one starts in `/`, never in the agent's cwd, the lane's
-    worktree: it runs outside any sandbox, and there `npx` would run a package the lane put in its
-    `node_modules`. One that reads the vault starts as `steward secret run`, given the project and the lane by
-    name, as Codex passes a server little of its own environment."""
+def claude_flags(
+    servers: tuple[Server, ...], mcp: list[str], connectors: tuple[str, ...] = (), **settings: object
+) -> list[str]:
+    """Claude's flags that give it `servers`, whose config `mcp` names (`arguments`), and no other (DESIGN §7
+    item 4): `--strict-mcp-config` keeps out every server outside that config, the claude.ai connectors among
+    them, and `--settings` allows those servers alone, a second guard, carrying `settings` too; `--no-chrome`
+    keeps out Claude in Chrome's server, which `~/.claude.json` or the environment can turn on past both. The
+    root session keeps the claude.ai `connectors` the owner lists by URL, which only the `--settings` list
+    then bounds (decision 18). Each entry is as Claude 2.1.322 matches it: a stdio server by name, a remote
+    one by its URL, as a connector by no other, and every remote one by URL alone once one entry is a URL."""
+    entries = [
+        {"serverUrl": server.url} if server.transport == "http" else {"serverName": server.name}
+        for server in servers
+    ]
+    allowed = {
+        "disableClaudeAiConnectors": not connectors,
+        "allowedMcpServers": [*entries, *({"serverUrl": url} for url in connectors)],
+    }
+    strict = [] if connectors else ["--strict-mcp-config"]
+    flags = json.dumps({**allowed, **settings}, separators=(",", ":"))
+    return [*mcp, *strict, "--no-chrome", "--settings", flags]
+
+
+def _launched(project: Config, server: Server, lane: str | None) -> dict:
+    """How the agent starts `server`, as the `lane`, or the root session for None. A stdio one starts in `/`,
+    never in the agent's cwd, the lane's worktree: it runs outside any sandbox, and there `npx` would run a
+    package the lane put in its `node_modules`. One that reads the vault starts as `steward secret run`, an
+    http one's headers come from `steward secret header` at each connection, both run in `/` too and given
+    the project and the lane by name, as Codex passes a server little of its own environment."""
+    named = {"STEWARD_PROJECT": str(project.root), **({"STEWARD_LANE": lane} if lane else {})}
+    # Each variable or header, and its vault entry under the prefix
+    bindings = [f"{name}={project.agent_prefix}{entry}" for name, entry in server.entries.items()]
     if server.transport == "http":
-        return {"url": server.url}
+        if server.auth != "header":
+            return {"url": server.url}
+        given = [f"{variable}={value}" for variable, value in named.items()]
+        helper = shlex.join(["exec", "env", *given, str(STEWARD), "secret", "header", *bindings])
+        return {"url": server.url, "headersHelper": f"cd / && {helper}"}
     if server.auth != "env":
         return {"command": "/bin/sh", "args": [*IN_ROOT, *server.command]}
-    bindings = [
-        argument
-        for variable, entry in server.entries.items()
-        for argument in ("--env", f"{variable}={project.agent_prefix}{entry}")
-    ]
+    flags = [argument for binding in bindings for argument in ("--env", binding)]
     return {
         "command": "/bin/sh",
-        "args": [*IN_ROOT, str(STEWARD), "secret", "run", *bindings, "--", *server.command],
-        "env": {"STEWARD_PROJECT": str(project.root), "STEWARD_LANE": lane},
+        "args": [*IN_ROOT, str(STEWARD), "secret", "run", *flags, "--", *server.command],
+        "env": named,
     }
 
 

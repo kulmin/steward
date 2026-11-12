@@ -144,11 +144,12 @@ COMMANDS: list[Command] = [
     # its password in the OS keyring at the root; READ: a lock writes nothing
     Command(
         "secret",
-        "run a command with vault entries in its environment, read, write or list them, create, unlock or"
-        " lock the vault, or keep its password in the OS keyring or forget it",
+        "run a command with vault entries in its environment, print them as an MCP server's headers, read,"
+        " write or list them, create, unlock or lock the vault, or keep its password in the OS keyring or"
+        " forget it",
         "secret",
         {
-            **dict.fromkeys(("run", "get", "show", "list"), LANE),
+            **dict.fromkeys(("run", "header", "get", "show", "list"), LANE),
             **dict.fromkeys(("set", "create", "unlock", "remember", "forget"), WRITE),
             "lock": READ,
         },
@@ -158,6 +159,20 @@ COMMANDS: list[Command] = [
         "list a role's MCP servers, or render them for a lane's agent",
         "mcp",
         {"list": READ, "render": WRITE},
+    ),
+    Command(  # LANE: the terminal `lane start` opens for an Orca lane runs it as that lane (ORCA_WORKTREE_ID)
+        "launch",
+        "run a Claude Orca lane's recorded launch, on its role's MCP servers, in the lane's terminal",
+        "launch",
+        LANE,
+    ),
+    Command(  # WRITE: the coordinator, at its root, and it records `root.started`
+        "root",
+        "start the root session, Claude or Codex, on the coordinator's MCP servers",
+        "launch",
+        WRITE,
+        configure="configure_root",
+        run="run_root",
     ),
     Command(  # LANE: a lane writes its own reports, root any
         "report",

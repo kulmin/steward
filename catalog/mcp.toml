@@ -3,7 +3,8 @@
 # One [servers.<name>] table per server:
 #   transport     stdio (command, args) or http (url)
 #   auth          none; oauth, the agent's own login; env, each variable of `entries` filled from a vault entry
-#                 by `steward secret run`; header, each header of `entries` filled from one (B5)
+#                 by `steward secret run`; header, each header of `entries` filled from one by
+#                 `steward secret header` at each connection
 #   entries       the variable or header and its vault entry, named under the project's secrets.agent_prefix,
 #                 `<entry>[:field]`; a name only, never a value
 #   access        docs, read, write or prod-write

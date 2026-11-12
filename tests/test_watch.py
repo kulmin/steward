@@ -1399,6 +1399,75 @@ def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(
     assert judged.index("lane.exited") < judged.index("lane.dead"), judged
 
 
+def test_a_message_no_relaunch_delivers_any_more_is_said_once_with_its_step(plain, watching):
+    # Relaunches refused past MAX_DELIVERIES gave the message up, and a lane judged DEAD before it came was
+    # not judged again, as a refused relaunch is no sign of life: nothing told the coordinator (#488). It
+    # reads the message, why, and what to do, once.
+    lab = plain
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_unlocked(lane, "lane.exited")
+    written = lanes.record_path(lab.root, lane)
+    found = json.loads(written.read_text())
+    written.write_text(json.dumps(found | {"argv": [*found["argv"], "--x\0"]}))  # so every relaunch refuses
+    watcher = watching("lanes", lab.root)
+    assert watcher.line() == "START lanes -"
+    assert watcher.line().startswith(f"DEAD {lane} ")
+    message = lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    refused = f"lane {lane}'s agent cannot start: an argument in its argv holds a NUL"
+    assert watcher.line() == (
+        f"UNDELIVERED {lane} no relaunch is left to deliver message {message['id']} (its agent exited 0: "
+        f"nothing unread; not relaunched: {refused}): fix the cause, then `steward lane send {lane}` it "
+        "again, or retire the lane"
+    )
+    watcher.quiet()
+
+
+# A message delivered MAX_DELIVERIES times and still unread, the lane's status as each case names, whether the
+# backend reads its supervisor as running, and the cause UNDELIVERED names, None for no line (gate on #498).
+REFUSED = "the agent could not start"
+UNSTARTED = f"its agent exited 0: nothing unread; not relaunched: {REFUSED}"
+SPENT = {
+    "running": (True, None),
+    "running, its supervisor killed": (False, "no process runs it"),
+    "asked, its agent runs on": (True, None),  # resent, the message would reach it twice
+    "asked, its relaunches refused": (False, UNSTARTED),
+}
+
+
+@pytest.mark.parametrize("case", SPENT)
+def test_a_message_no_relaunch_delivers_is_undelivered_exactly_when_nothing_runs_the_agent(project, case):
+    runs, cause = SPENT[case]
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "plain"})
+    record = {"backend": "plain", "supervisor": {"pid": 1}, "session": "s1", "worktree": str(project / "no")}
+    lanes.write_record(project, "lane_1", record)
+    report(project, "lane_1", "lane.heartbeat", {"phase": "implementing"})
+    refused = case.endswith("refused")
+    if refused:
+        report(project, "lane_1", "lane.ask", {"question": "Which way?", "options": []})
+        report(project, "lane_1", "lane.exited", {"code": 0, "reason": "nothing unread"})
+    sent = {"text": "rebase"}
+    message = lanes.append(project, "lane_1", "lane.message", sent, os.environ, by="root")["id"]
+    for _ in range(lanes.MAX_DELIVERIES):  # no agent event between: none read it
+        if refused:
+            exited = {"code": None, "error": REFUSED, "delivered": [message]}
+            lanes.append(project, "lane_1", "lane.exited", exited, os.environ, by="monitor:lanes")
+        else:
+            report(project, "lane_1", "lane.resumed", {"session": "s1", "delivered": [message]})
+    if case == "asked, its agent runs on":  # the next relaunch delivers a later one, and the agent asks
+        later = lanes.append(project, "lane_1", "lane.message", sent, os.environ, by="root")["id"]
+        report(project, "lane_1", "lane.resumed", {"session": "s1", "delivered": [later]})
+        report(project, "lane_1", "lane.ask", {"question": "Which way?", "options": []})
+    rows = lanes.history(project, "lane_1")
+    assert lanes.fold(rows).status == case.split(",")[0]
+    backend = types.SimpleNamespace(name="plain", alive=lambda lane: runs, prompt=lambda lane: False)
+    now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
+    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
+    step = "fix the cause, then `steward lane send lane_1` it again, or retire the lane"
+    said = [f"no relaunch is left to deliver message {message} ({cause}): {step}"] if cause else []
+    assert [event["data"]["text"] for event in logged(project, "lane.undelivered")] == said
+
+
 def test_a_heartbeat_that_lands_after_the_watchers_snapshot_is_no_stall(project):
     environ = {**os.environ, **LATER}
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()

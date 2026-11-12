@@ -2451,12 +2451,12 @@ def test_a_lane_resumed_once_its_agent_stopped_blocks_no_later_resume_of_the_sam
     lab.started("--kind", "author", "--pr", "7", "--resume", lane)
 
 
-@pytest.mark.parametrize("failure", ["tmux", "oserror"])
+@pytest.mark.parametrize("failure", ["tmux", "oserror", "bug"])
 def test_a_send_whose_relaunch_failed_leaves_the_next_send_to_try_again(lab, monkeypatch, capsys, failure):
     # A relaunch that failed started nothing, so the lane is left as it was: a second send tries again, never
-    # refused as one whose supervisor may still start (gate r4 on PR #260). Each failure, a refusal or any
-    # other error, says its message is recorded, so none is sent again: the next working relaunch delivers
-    # each once (#484).
+    # refused as one whose supervisor may still start (gate r4 on PR #260). Each failure says its message is
+    # recorded, so none is sent again: the next working relaunch delivers each once (#484). A bug says it in a
+    # note on its own type and traceback, never as a refusal that hides it.
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
@@ -2468,20 +2468,27 @@ def test_a_send_whose_relaunch_failed_leaves_the_next_send_to_try_again(lab, mon
         said, after = "tmux new-session failed", ". Tmux said: no server"
     else:
 
-        def full(*_args):
+        def failing(*_args):
+            if failure == "bug":
+                raise TypeError("a bug")
             raise OSError(errno.ENOSPC, "No space left on device")
 
-        monkeypatch.setattr(plain, "end_supervisor", full)
+        monkeypatch.setattr(plain, "end_supervisor", failing)
         said, after = "[Errno 28] No space left on device", ""
     monkeypatch.chdir(lab.root)
     for body in ("go on", "and then"):
-        assert cli.main(["lane", "send", lane, "--body", body]) == 1
+        with pytest.raises(TypeError) if failure == "bug" else contextlib.nullcontext() as raised:
+            assert cli.main(["lane", "send", lane, "--body", body]) == 1
         message = lab.events(lane)[-1]
         assert message["kind"] == "lane.message" and message["data"]["text"] == body
-        assert capsys.readouterr().err == (
-            f"steward lane send: {said}; message {message['id']} is recorded, and its agent reads it once "
-            f"the lane runs again: do not send it again{after}\n"
+        recorded = (
+            f"message {message['id']} is recorded, and its agent reads it once the lane runs again: do not "
+            "send it again"
         )
+        if failure == "bug":  # its own type, raised where it was, the words a note on it
+            assert raised.traceback[-1].name == "failing" and raised.value.__notes__ == [recorded]
+        else:
+            assert capsys.readouterr().err == f"steward lane send: {said}; {recorded}{after}\n"
     sent = [event["id"] for event in lab.events(lane) if event["kind"] == "lane.message"]
     monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
     monkeypatch.setattr(plain, "end_supervisor", end_supervisor)

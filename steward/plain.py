@@ -50,7 +50,7 @@ from steward.dispatch import (
     worktrees_dir,
 )
 from steward.lanes import Lane
-from steward.log import trimmed, withheld
+from steward.log import ERRORS, trimmed, withheld
 
 SESSION_RETRY = 5.0  # seconds a relaunch waits for its exiting supervisor's tmux session to close
 TMUX_WAIT = 30  # seconds a tmux call of steward's may take (`_run_tmux`)
@@ -416,12 +416,15 @@ class PlainBackend(DispatchBackend):
             if record.get("exited"):
                 try:
                     spawn(self.root, lane, self.environ, relaunch=True)
-                except Exception as error:  # any failure: recorded all the same, said, or a resend doubles it
-                    recorded = Marked(dispatch.parts(error)).then(
-                        f"; {kind.removeprefix('lane.')} {event['id']} is recorded, and its agent reads it "
+                except BaseException as error:  # any: recorded all the same, said, or a resend doubles it
+                    recorded = (
+                        f"{kind.removeprefix('lane.')} {event['id']} is recorded, and its agent reads it "
                         "once the lane runs again: do not send it again"
                     )
-                    raise Refusal(*recorded) from None
+                    if isinstance(error, (*ERRORS, ValueError)):  # what `lanecmd.run` refuses with
+                        raise Refusal(*Marked(dispatch.parts(error)).then(f"; {recorded}")) from None
+                    error.add_note(recorded)  # any other, a bug among them, keeps its type and traceback
+                    raise
         return event["id"]
 
     def send(self, lane: str, text: str) -> str:

@@ -1120,7 +1120,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     every leftover still in it, or refuse, saying that steward cannot identify the group, or that a process
     is left in it that steward could not end (Process identity, below); a `lane send` or `lane reply` whose
     relaunch fails, by a refusal or any other error, says its message or reply is recorded and reaches the agent once
-    the lane runs again, so it is not sent twice (#484). A leftover that left the group (`setsid`, a daemon) may outlive
+    the lane runs again, so it is not sent twice (#484): an error steward refuses with as a refusal in those words,
+    any other (a bug) as a note on its own type and traceback. A leftover that left the group (`setsid`, a daemon) may outlive
     everything steward does. A leftover that writes once the supervisor no longer reads may lose that output
     or be signalled; the coordinator ruled this an acceptable cost. So a lane ends every process it starts
     before `lane done`, and must not rely on a leftover;

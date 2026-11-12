@@ -636,6 +636,13 @@ class OrcaBackend(DispatchBackend):
         else:
             send = {"subject": _subject("Blocked", data["body"]), "body": data["body"]}
         with lanes.locked(self.root, lane):  # the coordinator's inbox waits, then sees the event
+            # Held, as `send` and `reply` hold it, from this look to the `worker_done`, after which Orca
+            # refuses them (`dispatch_inactive`): nothing lands unread in between to start a worker (#477).
+            if kind == "lane.done" and (unread := self._orca(orca.unread, state.terminal)):
+                raise Refused(
+                    f"lane {lane} has {len(unread)} unread message(s), for which Orca would start a new "
+                    "worker once this lane reports; read them with `steward lane check` and act on them first"
+                )
             message = self._orca(orca.send, ORCA_TYPES[kind], **send, **ids)
             data = {**data, "message": message}
             lanes.append(self.root, lane, kind, data, self.environ, by=lanes.actor(lane))

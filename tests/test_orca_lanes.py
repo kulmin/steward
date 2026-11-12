@@ -2734,6 +2734,32 @@ def test_lane_send_to_a_lane_whose_orca_worker_finished_refuses_and_starts_no_wo
     assert lab.status(lane) == "starting" and "lane.message" not in lab.kinds(lane)
 
 
+def test_a_reply_after_the_lanes_last_check_holds_its_done_so_orca_starts_no_worker(lab):
+    # orca-ide 1.4.256 stores a reply as a `status` message in the lane's dispatch mailbox, and its report hook
+    # starts a new, unbriefed worker for one still unread when the lane's `worker_done` lands (#477). So the
+    # lane's done refuses while mail waits unread, and goes through once the lane read it.
+    go, refused, check = lab.tmp / "go", lab.tmp / "refused", lab.tmp / "check"
+    lab.set_behaviour(
+        f"""
+        steward lane ask --question "Which way?" --wait 0
+        while [ ! -e {go} ]; do sleep 0.05; done
+        steward lane done --outcome succeeded --body "did it" 2> {refused}
+        steward lane check > {check}
+        steward lane done --outcome succeeded --body "did it"
+        """
+    )
+    lane = lab.started("--kind", "investigate")
+    lab.wait_kind(lane, "lane.ask")
+    ask_id = data_of(lab, lane, "lane.ask")["message"]
+    assert steward("lane", "reply", lane, "--body", "left", cwd=lab.root).returncode == 0
+    go.touch()
+    lab.wait_kind(lane, "lane.done")
+    assert not json.loads((lab.orca / "state.json").read_text()).get("followUps")
+    assert "1 unread message(s)" in refused.read_text() and "`steward lane check`" in refused.read_text()
+    assert check.read_text() == f"reply to {ask_id}: left\n"
+    assert [kind for kind in lab.kinds(lane) if kind == "lane.done"] == ["lane.done"]
+
+
 def test_a_retire_during_the_start_waits_for_the_dispatch_and_stops_it(lab, monkeypatch):
     # worker-start has started the worker but not answered yet: a retire in between must not find no dispatch
     # and remove the tree the worker already writes. Nothing the fake sees orders the retire's wait for the

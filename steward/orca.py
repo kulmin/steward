@@ -782,6 +782,14 @@ class Spare(contextlib.ExitStack):
         super().close()
 
 
+def unread(environ: Mapping[str, str], terminal: str | None) -> list[Message]:
+    """The lane's unread mail, none marked read (`check --peek`): the mailbox orca-ide 1.4.256 scans when the
+    lane's `worker_done` lands, starting a new worker for the first unread `status`, `dispatch` or `handoff`
+    message there, which a reply always is (#477)."""
+    args = ["orchestration", "check", *(["--terminal", terminal] if terminal else []), "--peek"]
+    return read_messages(call(environ, *args, own=True), "check --peek")
+
+
 def messages(environ: Mapping[str, str]) -> list[Message]:
     """Every message of the caller's mailbox, without marking any read."""
     return read_messages(call(environ, "orchestration", "check", "--all", own=True), "check --all")

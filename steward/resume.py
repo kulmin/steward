@@ -217,14 +217,9 @@ def _synced(root: Path, project: config.Config, steal: bool, environ: dict[str, 
     handoff._vault(root)
     repos = {repo.name for repo in project.repos}
     # Its ancestors are what `walk` enters, so `excluded` of the copy alone says whether it syncs
-    copies = sorted(
-        path
-        for path, relative in handoff.walk(root, repos)
-        if syncthing.CONFLICT in relative.name and not syncthing.excluded(relative, repos)
-    )
+    copies = sorted(path for path, relative in handoff.walk(root, repos) if syncthing.copied(relative, repos))
     if copies:
-        two = "a Syncthing conflict copy is there, as two machines wrote one file; merge it into that file"
-        raise Refusal(*Marked((f"{two}, then remove the copy",)).marked("The copy", Written(str(copies[0]))))
+        raise Refusal(*syncthing.merge(copies[0]))
     scan, folder = handoff._folder(root, environ)
     prefix = f"{scan['sub']}/" if "sub" in scan else ""
     missing = []  # what the owner's `steal` takes over without

@@ -1865,8 +1865,8 @@ and never repeats an unchanged state:
 
 The owner's requirement is to keep the work state portable through a Syncthing sync of `~/Projects`.
 Syncthing copies files, not transactions. A live SQLite database (main file + `-wal` + `-shm`) copied
-mid-write is corrupt or stale, and edits on two machines produce `.sync-conflict-` copies that cannot be
-merged. **So the database is never synced.**
+mid-write is corrupt or stale, and edits on two machines produce conflict copies (`syncthing.CONFLICT`)
+that cannot be merged. **So the database is never synced.**
 
 **Adopted model (root's proposal, refined):**
 
@@ -1880,7 +1880,8 @@ merged. **So the database is never synced.**
 - **Conflict-free by construction.** Each log file has exactly one writing machine. A blob's name is its
   hash, so two machines writing the same blob write identical bytes. Syncthing can therefore never
   produce a conflict copy in `state/`; any such copy is a bug, which `events` never reads and `resume`
-  refuses to move the root past (§6.6, resume's step 2).
+  refuses to move the root past (§6.6, resume's step 2), and `doctor` FAILs on one in the log with resume's
+  step to merge it.
 - **One event per line:**
   `{"v":1,"id":"<ulid>","ts":"<UTC>","hlc":"<hybrid logical clock>","host":"<host-id>","epoch":<lease epoch>,"actor":"root|lane:<lane id>|monitor:<name>|owner|import","kind":"lane.started","subject":"pr:1979","data":{…,"spec":"blob:<sha>"}}`.
   `epoch` is the lease epoch current on the writing host: the highest the logs present there hold, read
@@ -2067,10 +2068,10 @@ prints a reply's first line as it is; both indent each line after the first.
 
 "Regularly" holds by construction. The watchers run continuously, and the coordinator loop runs the cheap
 `steward doctor` on every wake. Doctor flags a dead watcher, an open owner request, a memory conflict
-copy, and a lease this host does not hold: missing, released or held elsewhere (§6.2). `steward now`
-lists a settled lane not yet retired, a stopped lane whose kept worktree needs a decision, and an overdue
-expectation. A conflict copy of a log day file, whose events no command reads, is shown only by
-`steward resume`, which refuses while one is there (§6.6, its step 2).
+copy, a conflict copy of a log day file, whose events no command reads (resume refuses while one is there,
+§6.6, its step 2), and a lease this host does not hold: missing, released or held elsewhere (§6.2).
+`steward now` lists a settled lane not yet retired, a stopped lane whose kept worktree needs a decision, and
+an overdue expectation.
 
 ## 4. Viewer
 
@@ -2464,8 +2465,11 @@ nested ones such as those under `CargoClaimSolutions/`. Until steward writes the
 `doctor`'s `root.repo` check warns when a Syncthing folder may sync the root's `.git`, and says to exclude it
 there.
 `doctor` checks that the ignore file matches what that generation would write, that the root syncs by the
-predicate below and its folder is shared with another device, and warns on a `.sync-conflict-` copy in
-`memory/`.
+predicate below and its folder is shared with another device, warns on a Syncthing conflict copy in
+`memory/` and FAILs on one in the log, each by resume's test of a conflict copy (`syncthing.copied`). A file
+is one exactly when its name is one Syncthing gives a copy (`syncthing.CONFLICT`, v2.1.7's `conflictName`):
+`<stem>.sync-conflict-<8 digits>-<6 digits>-<7 characters of A-Z2-7><ext>`, `<ext>` empty or one dot and no
+other. A note, a folder or Syncthing's `.syncthing.<name>.tmp` that only holds `.sync-conflict-` is none.
 
 **The folder (#454).** After it writes the block, `init` makes `~/Projects` a Syncthing folder of its own
 through the REST API (`syncthing.share`): ID `steward-projects`, labelled Projects, send and receive, with
@@ -2528,9 +2532,10 @@ device; Syncthing cannot be asked; or the root is not under `~/Projects`.
     paths and says how to move the notes by hand, as it does for a link that leads elsewhere.
   - `doctor`'s `memory` check says whether the link leads to `memory/`, and WARNs instead of OK while the
     `sync` line FAILs, as the memory then syncs nowhere (§6.3, #454); it names any other state and its fix,
-    and warns on each `unmerged-<host>-<UTC date>` folder init made and on each copy there in Syncthing's
-    conflict form, `<name>.sync-conflict-<YYYYMMDD>-<HHMMSS>-<short device id><ext>` (§6.3), so a note whose
-    name only shares a part with these, like `unmerged-prs.md`, gets no warning.
+    and warns on each `unmerged-<host>-<UTC date>` folder init made, so a note whose name only shares a part
+    with it, like `unmerged-prs.md`, gets no warning, and on each conflict copy there by resume's test
+    (`syncthing.copied`, §6.3), so a note whose name only holds Syncthing's mark, like
+    `howto.sync-conflict-resolution.md`, gets no warning either, and resume does not refuse it.
   - **Claude's own overrides are named, never followed.** While `autoMemoryDirectory` is set in a settings
     file Claude reads, or `CLAUDE_COWORK_MEMORY_PATH_OVERRIDE`, `CLAUDE_CODE_REMOTE_MEMORY_DIR` or
     `CLAUDE_CODE_PROJECT_DIR_NAME` with `CLAUDE_CONFIG_DIR` is set, Claude keeps its memory elsewhere and the
@@ -2930,9 +2935,9 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     a command decides: `on` with a login, the entry there and its keyring unlocked; `off` and why (no login,
     no keyring, no entry, one that does not answer); WARN for an entry in a locked keyring; unused unless the backend is `keepassxc` and `agent_prefix` is set.
 - **One writer and merging.** Only the lease holder writes the vault. If Syncthing still produces
-  `agents.sync-conflict-*.kdbx`, `handoff` and `resume` stop and name the copy. They never merge
-  it themselves, since only the owner's own process holds the vault password (#373): the owner runs
-  `keepassxc-cli merge -s <vault> <conflict copy>` at their terminal, then archives the copy.
+  a conflict copy of `agents.kdbx` (`syncthing.CONFLICT`), `handoff` and `resume` stop and name the copy.
+  They never merge it themselves, since only the owner's own process holds the vault password (#373): the
+  owner runs `keepassxc-cli merge -s <vault> <conflict copy>` at their terminal, then archives the copy.
 - **Existing secret sources** are mapped by name in `project.toml`:
   - the e2e keyring items and the Resend admin key move into the agent vault;
   - BWS stays the runtime store for the migration and deploys, with its access token as a vault entry;
@@ -3116,8 +3121,8 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    lane's, and its worktree, which its park removed once it was clean and pushed, refuses, named, while it
    is there again. `heavy` adds its slots and locks with the dev stacks, containers and browser pages it
    starts (the cleanup rules), each then stopped or refused here the same way.
-5. **Vault.** No Syncthing conflict copy of the agent vault (`agents.sync-conflict-*`) exists (§6.5, one
-   writer); the owner merges one at their own terminal.
+5. **Vault.** No Syncthing conflict copy of the agent vault `agents.kdbx` (`syncthing.CONFLICT`) exists
+   (§6.5, one writer); the owner merges one at their own terminal.
 6. **Syncthing.** First, the project's `src`, `local` and each listed `src/<repo>` is no link, by lstat, as
    §6.3's block excludes each by its path alone (`syncthing.unlinked`, resume's step 4 too); then
    Syncthing's REST API answers (`syncthing.rest`) and can carry the state: a folder holds

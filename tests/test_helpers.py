@@ -1,14 +1,18 @@
 import contextlib
+import errno
 import json
 import os
 import resource
 import signal
+import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 
+import helpers
 import pytest
-from helpers import _server, run
+from helpers import CHECKOUT, _server, run, start_forks, steward
 
 # A call that leaves a child of its own holding its output, then hangs or exits
 LEAVES = """
@@ -50,10 +54,17 @@ print(json.dumps({
 """
 
 
+def forking(environ):
+    """Asserts the worker's server forks a call in `environ`; skips the row where the host cannot run one."""
+    if helpers._forks == [None]:
+        pytest.skip("this host lacks what the fork-server needs, so every call goes by exec")
+    assert _server(environ) is not None
+
+
 def forked(script, *args, stdin=None, timeout):
     """`script` run as `helpers.steward` runs a call, forked by the worker's server."""
     environ = dict(os.environ)
-    assert _server(environ) is not None
+    forking(environ)
     return run([script, *args], None, environ, stdin, False, timeout)
 
 
@@ -88,7 +99,7 @@ def test_a_call_starts_in_the_state_an_exec_of_it_would(change, tmp_path):
     probe.write_text(f"#!{sys.executable}\n{PROBE}")
     probe.chmod(0o755)
     environ, cwd = dict(os.environ), None
-    assert _server(environ) is not None  # started before the change, which it then cannot have inherited
+    forking(environ)  # started before the change, which it then cannot have inherited
     with contextlib.ExitStack() as undo:
         if change == "environment":
             environ["PARITY"] = "set"
@@ -111,3 +122,49 @@ def test_a_call_starts_in_the_state_an_exec_of_it_would(change, tmp_path):
         execed = subprocess.run([probe], capture_output=True, text=True, cwd=cwd, env=environ, timeout=10)
     assert (got.returncode, execed.returncode) == (0, 0), got.stderr + execed.stderr
     assert json.loads(got.stdout) == json.loads(execed.stdout)
+
+
+@pytest.mark.parametrize("lacks", ["/proc", "SOCK_SEQPACKET"])
+def test_a_host_that_lacks_what_the_fork_server_needs_runs_each_call_by_exec(lacks, monkeypatch, tmp_path):
+    # macOS has neither, and steward supports it: there, and in a sandbox without /proc, the server never
+    # starts, and each call goes by exec
+    if lacks == "/proc":
+        read = Path.read_text
+
+        def unmounted(path, *args, **kwargs):
+            if str(path).startswith("/proc/"):
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
+            return read(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", unmounted)
+    else:
+        pair = socket.socketpair
+
+        def refused(family=None, type=socket.SOCK_STREAM, proto=0):
+            if type == socket.SOCK_SEQPACKET:
+                raise OSError(errno.EPROTONOSUPPORT, os.strerror(errno.EPROTONOSUPPORT))
+            return pair(family, type, proto)
+
+        monkeypatch.setattr(socket, "socketpair", refused)
+    monkeypatch.setattr(helpers, "_forks", [])  # the worker's first row on such a host
+    start_forks(os.environ)
+    probe = tmp_path / "parent.py"
+    probe.write_text(f"#!{sys.executable}\nimport os\nprint(os.getppid())")
+    probe.chmod(0o755)
+    assert run([probe], None, dict(os.environ), None, True, 10).stdout == f"{os.getpid()}\n"
+    assert steward("--version").returncode == 0
+
+
+def test_a_startup_variable_the_isolation_removes_leaves_each_call_forked(tmp_path):
+    # A test runner may set PYTHON_COLORS, which conftest removes from every row: the server starts from the
+    # environment the isolation leaves, so a row's calls still fork, and as exec would start them
+    row = f"{__file__}::test_a_call_starts_in_the_state_an_exec_of_it_would[environment]"
+    inner = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-n0", f"--basetemp={tmp_path}/in", row],
+        capture_output=True,
+        text=True,
+        cwd=CHECKOUT,
+        env={**os.environ, "PYTHON_COLORS": "0"},
+        timeout=60,
+    )
+    assert " 1 passed " in inner.stdout, inner.stdout + inner.stderr

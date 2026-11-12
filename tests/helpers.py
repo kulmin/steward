@@ -80,8 +80,9 @@ def steward(*args, cwd=None, env=None, stdin=None, text=True, timeout=TIMEOUT):
 
 def run(argv, cwd, environ, stdin, text, timeout, execed=False):
     """`subprocess.run(argv, capture_output=True, ...)`'s result, its process forked by the worker's server
-    (`FORKS`) as exec would start it, or run by exec: when `execed`, or when it sets what Python reads only as
-    it starts otherwise than the worker started with (`STARTUP`)."""
+    (`FORKS`) as exec would start it, or run by exec: when `execed`, where the server cannot run
+    (`start_forks`), or when it sets what Python reads only as it starts otherwise than the server started
+    with (`STARTUP`)."""
     if not execed and (control := _server(environ)):
         return _forked(control, argv, cwd, environ, stdin, text, timeout)
     return subprocess.run(
@@ -181,7 +182,7 @@ for number in signal.valid_signals() - {signal.SIGKILL, signal.SIGSTOP}:
 signal.pthread_sigmask(signal.SIG_SETMASK, {n for n in signal.valid_signals() if blocked >> (n - 1) & 1})
 for target, fd in enumerate((stdin, stdout, stderr)):
     os.dup2(fd, target)
-for fd in map(int, os.listdir("/dev/fd")):  # those open, where a range to the limit takes some 60 ms
+for fd in map(int, os.listdir("/proc/self/fd")):  # those open, where a range to the limit takes 60 ms
     if fd > 2:
         try:
             os.close(fd)
@@ -226,11 +227,12 @@ os._exit(130 if interrupted else code & 0xFF)  # as Python's, should the caller'
 # which a test's leak check finds by its HOME, and a watcher
 EXECED = (("lane", "supervise"), ("secret",), ("watch",))
 # What Python reads only as it starts, with every LC_* and PYTHON* variable: a call that sets any of them
-# otherwise than the worker started with runs the launcher by exec (`run`)
+# otherwise than the server started with runs the launcher by exec (`run`)
 STARTUP = ("LANG", "LANGUAGE", "TZ")
 LIMITS = [getattr(resource, name) for name in dir(resource) if name.startswith("RLIMIT_")]
-_forks = []  # the server's process, its control socket and whether it starts as the worker did, once started
-_starting = threading.Lock()
+# Once started: the server's process, its control socket and the startup variables it started with; or None
+# where it cannot run, so every call goes by exec
+_forks = []
 
 
 def _startup(environ):
@@ -238,31 +240,42 @@ def _startup(environ):
     return {name: environ[name] for name in read}
 
 
-STARTED = _startup(os.environ)  # the worker's own, whichever call is its first
+def start_forks(environ):
+    """Start the worker's fork-server (`FORKS`), once, from `environ`'s startup variables: conftest's
+    isolation calls it with the environment it leaves each test, so no variable it removes or sets makes a
+    forked call differ from exec. Where the host lacks what the server needs, /proc (each call's signal
+    state) or AF_UNIX SOCK_SEQPACKET (macOS has neither), or the server does not start as an exec'd Python
+    would (UTF-8, the same environment), it records None, and every call goes by exec. Without HOME, so no
+    test's leak check counts it its own, and without the user's site directory, which no test's HOME holds."""
+    if _forks:
+        return
+    started = _startup(environ)
+    try:
+        Path("/proc/thread-self/status").read_text()
+        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    except OSError:
+        _forks.append(None)
+        return
+    server = subprocess.Popen(
+        [sys.executable, "-s", "-c", FORKS, CHECKOUT / "bin" / "steward", str(theirs.fileno())],
+        pass_fds=[theirs.fileno()],
+        env=started,
+        cwd="/",
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+    )
+    theirs.close()
+    atexit.register(lambda: (ours.close(), server.wait(10)))
+    environ, utf8 = pickle.loads(ours.recv(1 << 20))
+    _forks.append((server, ours, started) if utf8 and environ == started else None)
 
 
 def _server(environ):
-    """The control socket of the worker's fork-server (`FORKS`), started at its first call from the worker's
-    own startup variables (`STARTED`), when it runs a call in `environ` as an exec would; else None. Without
-    HOME, so no test's leak check counts it its own, and without the user's site directory, which no test's
-    HOME holds."""
-    with _starting:
-        if not _forks:
-            ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-            server = subprocess.Popen(
-                [sys.executable, "-s", "-c", FORKS, CHECKOUT / "bin" / "steward", str(theirs.fileno())],
-                pass_fds=[theirs.fileno()],
-                env=STARTED,
-                cwd="/",
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-            )
-            theirs.close()
-            started, utf8 = pickle.loads(ours.recv(1 << 20))
-            _forks.extend((server, ours, utf8 and started == STARTED))
-            atexit.register(lambda: (ours.close(), server.wait(10)))
-    _, control, alike = _forks
-    return control if alike and _startup(environ) == STARTED else None
+    """The control socket of the worker's fork-server when it runs a call in `environ` as an exec would: it
+    started, and with `environ`'s startup variables; else None."""
+    if _forks and _forks[0] and _startup(environ) == _forks[0][2]:
+        return _forks[0][1]
+    return None
 
 
 def _forked(control, argv, cwd, environ, stdin, text, timeout):

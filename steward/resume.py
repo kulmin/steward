@@ -48,7 +48,7 @@ from steward import (
     syncthing,
     watch,
 )
-from steward.dispatch import Denied, Marked, Refusal, Refused, Written, parts
+from steward.dispatch import Denied, Marked, Refusal, Refused, Written, parts, restorable
 from steward.project import register, registry_path, resolve
 
 INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `install` at for the project
@@ -682,9 +682,9 @@ def _report(root: Path, zone: zoneinfo.ZoneInfo, environ: dict[str, str]) -> Non
 def _written(path: Path, kind: int, write: Callable[[], T]) -> T:
     """`write`, a step of resume's that makes `path` a `kind` or writes it anew, and its result; refused on an
     OSError, never with the system's words alone (B10's rule, a cause only where a check shows it): something
-    else there as a look shows it (`dispatch.other`), else the system's words behind steward's cause, a
-    permission bit's with the owner's bits back as the step (`watch.refused`), any other's with the step to
-    correct it. One of steward's own lines (`events.planted`'s) passes as it is."""
+    else there as a look shows it (`dispatch.other`), else the system's words behind steward's cause, one
+    the owner's bits clear (`restorable`) with them back as the step (`watch.refused`), any other's with the
+    step to correct it. One of steward's own lines (`events.planted`'s) passes as it is."""
     try:
         return write()
     except OSError as error:
@@ -693,6 +693,6 @@ def _written(path: Path, kind: int, write: Callable[[], T]) -> T:
         if (other := dispatch.other(path, kind)) is not None:
             raise other from None
         refusal = Marked(watch.refused(f"steward could not write {path}", path.parent, error))
-        if not isinstance(error, PermissionError):
+        if not restorable(error):
             refusal = refusal.then("; correct what the system says")
         raise Refusal(*refusal) from None

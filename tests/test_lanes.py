@@ -5904,6 +5904,29 @@ def test_a_resume_refuses_a_lane_whose_tree_or_git_directory_is_gone_naming_that
     assert not lanes.owned(lab.root, paused).get("resumed_by") and path.is_file() == (gone != "deleted")
 
 
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM], ids=["permission", "macOS privacy"])
+def test_a_directory_the_link_check_cannot_list_gives_the_owners_bits_for_a_bit_alone(
+    tmp_path, monkeypatch, code
+):
+    # A directory in a git directory that steward can search but not list may hide a link (`dispatch.walked`):
+    # its refusal gives the owner's bits back as its step only when a permission bit refused the listing. No
+    # bit of the owner's clears the EPERM of macOS privacy controls, faked here, so it gets no step (#440).
+    gitdir = tmp_path / "gitdir"
+    (gitdir / "refs").mkdir(parents=True)
+    opened = os.open
+
+    def refused(name, flags, *args, **kwargs):
+        if name == "refs":
+            raise OSError(code, os.strerror(code), name)  # PermissionError for EACCES and EPERM
+        return opened(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", refused)
+    told = "".join(dispatch.walked(str(gitdir)))
+    cause = f"{gitdir} or a directory in it cannot be listed ({os.strerror(code)}){HIDDEN}"
+    step = f"; make {gitdir}{RESTORE}" if code == errno.EACCES else ""
+    assert told == f"{cause}{step}. The directory: {gitdir / 'refs'}"
+
+
 def test_the_link_check_reads_a_git_directory_nested_past_the_recursion_limit(tmp_path):
     # A lane may nest directories in its git directory deeper than Python's recursion limit, which a walk
     # that recurses per level (`os.walk` on 3.11) raises on, out of every retire, resume and watch tick

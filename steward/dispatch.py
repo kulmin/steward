@@ -246,6 +246,14 @@ class Denied(Marked):
         return super().__new__(cls, own.marked(marker, Written(path)) if marker else own)
 
 
+def restorable(error: OSError) -> bool:
+    """Whether the owner's bits back clear `error`, so a refusal gives them as its step (`Denied`): EACCES
+    alone, which a permission bit raises. No bit of the owner's clears any other errno: steward's own limits
+    (EMFILE, ENFILE, ENOMEM), a failing disk (EIO), or EPERM, which a sandbox, a file's flags or macOS
+    privacy controls raise, so each keeps the system's words, with no such step (#440)."""
+    return error.errno == errno.EACCES
+
+
 class Parted(Exception):
     """An error as its parts: steward's own text (its literals and the launch record's paths), and the rest,
     `Written`."""
@@ -804,7 +812,7 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
         except (FileNotFoundError, NotADirectoryError):  # no tree left, which git deletes it for
             held = []
         except OSError as error:
-            if isinstance(error, PermissionError):
+            if restorable(error):
                 return Denied((registered, f" cannot be read ({error.strerror}){HIDDEN}"), registered)
             return (registered, f" cannot be read ({error.strerror}){HIDDEN}")
         for registration, link in held:
@@ -819,7 +827,7 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
                 led = _commondir(registration)
             except OSError as error:
                 why = f" cannot be read as git reads it ({error.strerror})"
-                if isinstance(error, PermissionError):
+                if restorable(error):
                     return Denied((*of_tree, why), registered, "The file", commondir)
                 return Marked((*of_tree, why)).marked("The file", commondir)
             if led is None:  # git then takes the registration itself, just walked, for it
@@ -1611,7 +1619,7 @@ def walked(
     def denied(path: str, why: str, error: OSError) -> Marked:
         """The refusal of the directory `path` that cannot be read, `why`: `Denied`, with the owner's bits
         back on `held`, when a permission bit caused it; else for the caller to say what clears it."""
-        if isinstance(error, PermissionError):
+        if restorable(error):
             return Denied((held, f" or a directory in it {why}"), held, "The directory", path)
         return found(f" or a directory in it {why}", path=path)
 
@@ -1653,15 +1661,15 @@ def unreadable(top: str, most: int | None, but: str = "") -> Denied | None:
     def denied(name: str, dir_fd: int | None, bits: int) -> bool:
         """Whether the owner lacks the permission `bits` (`os.R_OK`, `os.X_OK`) on `name` in `dir_fd`, never
         through a link. `os.access` says no of an entry that is gone too, so the entry's mode, read in one
-        call, decides, or a permission error reading it: an entry a live lane's git removes or renames
-        meanwhile (a `.lock`, a `tmp_obj_`) is gone, never unreadable, and one it makes in its place has the
-        owner's bits, as git's always do."""
+        call, decides, or an error reading it that the owner's bits clear (`restorable`): an entry a live
+        lane's git removes or renames meanwhile (a `.lock`, a `tmp_obj_`) is gone, never unreadable, and one
+        it makes in its place has the owner's bits, as git's always do; any other error is git's to say."""
         if os.access(name, bits, dir_fd=dir_fd, follow_symlinks=False):
             return False
         try:
             mode = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
         except OSError as error:  # gone, or no directory any more, holds nothing to read
-            return isinstance(error, PermissionError)
+            return restorable(error)
         return mode >> 6 & bits != bits  # the owner's bits
 
     for at, fd, entries, error, lookup in directories(top, most, DEEPEST):

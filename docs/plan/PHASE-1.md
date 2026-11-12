@@ -306,7 +306,7 @@ gate heads and retirement.
   liveness from the worker list. The lane keeps the steward lane id made before the worktree (S4); the task
   id and dispatch id that `worker-start` returns are recorded on `lane.dispatched`, and incoming messages map
   back to the lane by them. Orca lanes keep today's inherited MCP set until §7's launch path lands in phase
-  1b (a known limit, DESIGN §2).
+  1b, and Codex Orca lanes past it (a known limit, DESIGN §2).
 - Every Orca message a lane sends or the coordinator reads is also written as the same steward event as
   under the plain backend, so the log and the viewer do not depend on the backend.
 - `auto` selection: Orca when the coordinator runs in an Orca terminal; an unreachable Orca makes

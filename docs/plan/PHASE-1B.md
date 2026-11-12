@@ -46,8 +46,8 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 | Claude memory through a symlink | Link built (#376) | The coordinator's live check; recall on a second machine in phase 4b. |
 | KeePassXC as Secret Service, with the existing `secret-tool` attributes | Answered by B6 (#390): the lookups keep working; DESIGN §6.5 records the order of two matches, `Path`, exposure and the locked case | Nothing: the owner closed it (#447). KeePassXC never serves Secret Service, so no switch is made, and agents.kdbx is reached only through steward's own agent. |
 | Cache rebuild time on 100,000 events | Answered in phase 1 (S3): under 4 s (DESIGN §3) | Nothing. |
-| `--strict-mcp-config` against claude.ai connectors | Open | B3. |
-| Orca dispatch into a pre-launched agent terminal | Open | B3. |
+| `--strict-mcp-config` against claude.ai connectors | Answered by B3 (#387): it keeps them out, plugin MCP servers too (claude 2.1.322, Linux; DESIGN §7) | Nothing for B4: plain lanes already launch with it. Not run on a Mac. |
+| Orca dispatch into a pre-launched agent terminal | Answered by B3 (#387) for Claude: `worker-start --terminal` types the preamble and task into the running agent and starts none of its own (Orca 1.4.256, Linux; DESIGN §7 item 4) | B5 builds on it, with the launch rules in §7 item 4. A pre-launched Codex terminal and macOS are not tested. |
 
 ## Slices
 
@@ -55,7 +55,7 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 | --- | --- | --- | --- |
 | [B1](#b1-gate-records) | `steward gate record\|show`; `pr ready` reads a recorded verdict | — | new |
 | [B2](#b2-the-github-watcher) | `steward watch github` and `steward pr wait` | — | new |
-| [B3](#b3-spike-mcp-isolation-and-orca-pre-launch) | Answers to the two §7 spikes | — | new |
+| [B3](#b3-spike-mcp-isolation-and-orca-pre-launch) | Answers to the two §7 spikes | — | #387 |
 | [B4](#b4-mcp-catalog-and-rendering-for-plain-lanes) | `catalog/mcp.toml`, `[mcp]` in `project.toml`, `steward mcp list\|render`, plain lanes on their role's set | B3, #372 | new |
 | [B5](#b5-steward-launch-steward-root-and-orca-lanes-on-the-rendered-set) | `steward launch`, `steward root`, `steward secret header`, Orca lanes on their role's set | B3, B4, #373 | new |
 | [B6](#b6-spike-keepassxc-as-the-secret-service-provider) | The answer to the KeePassXC Secret Service spike | #372 | new |
@@ -95,9 +95,10 @@ claude.ai connectors out of a session, and whether Orca dispatches a worker into
 the agent with steward's flags.
 - Depends on: nothing.
 - DESIGN: §7 item 4 and its "Verified vs assumed" rows.
-- Open, for the owner: the connector check needs a real `claude` with the owner's login and a connected
-  connector, so it runs on the coordinator's host, not in a lane. The Orca check needs a scratch Orca (an
-  isolated `orca-ide serve`), never the owner's.
+- Answered (#387): `--strict-mcp-config` keeps the connectors out, and Orca dispatches into a pre-launched
+  Claude terminal (the [Spikes](#spikes) table). The connector check ran with a real `claude` and the
+  owner's login on the coordinator's host, and the Orca check on a scratch `orca-ide serve`, never the
+  owner's. A pre-launched Codex terminal and macOS are not tested.
 
 ### B4. MCP catalog and rendering for plain lanes
 
@@ -110,7 +111,8 @@ Each plain lane gets exactly its role's MCP servers, with no token in any config
 ### B5. `steward launch`, `steward root` and Orca lanes on the rendered set
 
 Orca lanes and the root session get the same per-role set as plain lanes, which ends the phase 1 known limit
-that Orca lanes inherit the user-global MCP set.
+that Orca lanes inherit the user-global MCP set for Claude lanes. Codex Orca lanes keep the user config's
+servers past B5 (DESIGN §2 Known limits): B3 did not test dispatch into a pre-launched Codex terminal.
 - Depends on: B3, B4, #373.
 - DESIGN: §2 Known limits; §7 items 4 and 5; decision 18.
 - Open, for the owner: the live check that an Orca lane started with `steward lane start` lists only its

@@ -1470,7 +1470,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     repo's, which the retire counts as any file. When main stops tracking a file that held the deny, the
     lane's rebase deletes it, and the deny is gone for the rest of that run with no WARN too.
   - Orca lanes keep the user-global MCP set until §7's launch path lands in phase 1b, as today's Orca
-    workers do, so a phase 1 Orca gate can reach every server the owner's global config lists.
+    workers do, so a phase 1 Orca gate can reach every server the owner's global config lists. That path
+    (B5) ends it for Claude lanes only: a Codex Orca lane keeps the user config's servers, its plugins'
+    included, until dispatch into a pre-launched Codex terminal is verified (§7 item 4), which B3 did not
+    test.
   - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a
     `lane.message` to any lane, including a Claude one, which reads it at its next `lane check` or
     relaunch. Authenticated delivery is a later decision.
@@ -3361,7 +3364,8 @@ connections. Dependent on the context and project I might have different MCP ser
 How to handle it flexible?"*
 
 **Today (read-only inventory, names only):**
-- **Claude Code, user scope** (`~/.claude.json`): `cloudflare` (http, OAuth; no headers stored).
+- **Claude Code, user scope** (`~/.claude.json`): `cloudflare` (http, OAuth; no headers stored); by
+  2026-11-13 also `atlassian` (B3's sessions listed both).
 - **Claude Code, local and project scope:** no project carries `mcpServers` or `enabled/disabledMcpjsonServers`
   (0 of 1,235 project entries), and there is no `.mcp.json` under `~/Projects` or the Orca workspaces.
   `~/.claude/settings.json` has no MCP keys.
@@ -3404,7 +3408,9 @@ How to handle it flexible?"*
    - **Claude Code**: it writes `<worktree>.mcp.json`, next to the worktree and outside the checkout, and
      launches with `--mcp-config <worktree>.mcp.json --strict-mcp-config`. It adds `--settings` carrying
      `disableClaudeAiConnectors: true` (connectors are off unless the role lists one) and an
-     `allowedMcpServers` list equal to the role set, so nothing else can load.
+     `allowedMcpServers` list equal to the role set, so nothing else can load. `--strict-mcp-config` alone
+     already keeps out every server not in `--mcp-config`: user, project and plugin servers and the
+     claude.ai connectors (B3, claude 2.1.322); the `--settings` keys are a second guard.
    - **Codex**: it launches with `codex exec --ignore-user-config`, which skips `$CODEX_HOME/config.toml`
      and with it every `[mcp_servers.*]` table and every plugin that config enables, and passes the role's
      servers as `-c mcp_servers.<name>.<key>=…` overrides, plus the model and reasoning effort the skipped
@@ -3414,14 +3420,26 @@ How to handle it flexible?"*
    - **The root session** starts through `steward root` (Claude) or `steward root --agent codex`, which
      uses the same generator with the coordinator role.
    - **Where it plugs into Orca.** `orca-ide orchestration worker-start` takes no per-launch agent arguments
-     or environment (verified in `--help`), so `steward lane start` creates the worktree first. Primary path:
-     it opens a terminal running `steward launch --role <r> -- claude …` and then dispatches with
-     `worker-start --task <id> --terminal <handle>`. Fallback, if Orca will not dispatch into a
-     pre-launched agent: it writes `.claude/settings.local.json` (`disableClaudeAiConnectors`,
-     `allowedMcpServers`, `enabledMcpjsonServers`) plus a generated `.mcp.json` into the worktree, and
-     writes `.codex/config.toml` (a trusted project layer), before `worker-start --worktree path:<p>`. A
-     phase 1b spike decides between the two; a project layer cannot drop the user config's plugin servers,
-     so the fallback is acceptable for Codex only if the spike shows a way to turn them off.
+     or environment (verified in `--help`), so `steward lane start` creates the worktree first. It opens a
+     terminal running `steward launch --role <r> -- claude …` and then dispatches with
+     `worker-start --task <id> --terminal <handle> --worktree path:<p>`, without `--from`, as
+     `orca.start_worker` dispatches today: Orca 1.4.256 takes the sender from root's `ORCA_TERMINAL_HANDLE`
+     (B3 passed `--from` only because its scratch CLI ran outside any Orca terminal). Orca takes that
+     terminal as it is (B3, Orca 1.4.256, Claude): it starts no agent of its own
+     (`launch.effective.agent: null`, the terminal `reused`), types its worker preamble and the task into
+     the running agent as its next prompt, and sees the turn start; the agent keeps the flags it was
+     launched with. What this asks of the launch:
+     - the agent must sit at its prompt before the dispatch. Claude in a folder it has not trusted first
+       shows its trust dialog, and typed input reaches the dialog, not the agent, so `steward launch` starts
+       it in a folder Claude trusts (on the coordinator's host the project root is trusted, and lane
+       worktrees sit under it) and waits for the prompt before the dispatch;
+     - `worker-start` refuses `--model` and `--effort` with `--terminal`, so they go on `steward launch`;
+     - Orca keeps a reused terminal after the worker settles (`releaseState: not_requested`; it records a
+       terminal it did not create as `external`, which its auto-release never closes), so `lane retire`
+       closes it (`terminal close`).
+     The fallback this replaces, writing `.claude/settings.local.json` and `.mcp.json` into the worktree, is
+     not needed for Claude. Dispatch into a pre-launched Codex terminal is not yet tested; until it is,
+     Codex Orca lanes keep the user config's servers (a project layer cannot drop its plugin servers).
 5. **Tokens are never in config files.**
    - A stdio server is wrapped: `command = "steward"`,
      `args = ["secret","run","--env","DOKPLOY_API_KEY=agents/freightclaims/dokploy-staging","--","npx","@dokploy/mcp"]`.
@@ -3449,10 +3467,10 @@ How to handle it flexible?"*
 | --- | --- |
 | Claude scopes local/project/user (local and user in `~/.claude.json`, project in `.mcp.json`); precedence local > project > user > plugin > claude.ai connectors; `${VAR}` / `${VAR:-default}` in command, args, env, url, headers | Verified in docs (code.claude.com/docs/en/mcp) |
 | `--mcp-config`, `--strict-mcp-config`, `--settings <file-or-json>`, `--setting-sources`, `--plugin-dir-no-mcp` exist in 2.1.296 | Verified in the installed `claude --help` and binary |
-| `disableClaudeAiConnectors` setting and `ENABLE_CLAUDEAI_MCP_SERVERS=false` turn off claude.ai connectors | Verified in docs and in the installed binary's strings |
-| `enabledMcpjsonServers`, `disabledMcpjsonServers`, `enableAllProjectMcpServers`, `allowedMcpServers`, `deniedMcpServers` are accepted in any settings file; `--settings` overrides project and user values for one session | Verified in docs (settings reference); names present in the binary |
+| `disableClaudeAiConnectors` setting and `ENABLE_CLAUDEAI_MCP_SERVERS=false` turn off claude.ai connectors | Verified in docs and in the installed binary's strings; on claude 2.1.322 (2026-11-13, Linux) each drops the connector from a session's MCP list and tools, and neither drops a user-scope server |
+| `enabledMcpjsonServers`, `disabledMcpjsonServers`, `enableAllProjectMcpServers`, `allowedMcpServers`, `deniedMcpServers` are accepted in any settings file; `--settings` overrides project and user values for one session | Verified in docs (settings reference); names present in the binary. On claude 2.1.322 (2026-11-13), `--settings` with `allowedMcpServers` naming only the `--mcp-config` server left that server alone in the session: user-scope servers and the claude.ai connector were gone too |
 | `headersHelper` for HTTP servers (shell command printing a JSON header object, 10 s limit, not cached) | Verified in docs; present in the binary |
-| `--strict-mcp-config` also excludes claude.ai connectors and plugin MCP servers | **Assumed.** Not stated in the docs, though the binary has a message "MCP servers are restricted to explicitly passed config". The design also sets `disableClaudeAiConnectors` so it does not depend on this. Spike. |
+| `--strict-mcp-config` also excludes claude.ai connectors and plugin MCP servers | **Verified** (B3, #387: claude 2.1.322, 2026-11-13, Linux, the owner's login). One `claude -p` session per case listed its MCP servers and `mcp__*` tools. Without the flag: user servers `cloudflare` and `atlassian` plus the connector `claude.ai Claude Docs` (21 tools), with or without an empty `--mcp-config`. With `--strict-mcp-config` and an empty `--mcp-config`: no server and no `mcp__*` tool; with a one-server config, that server alone; with steward's lane flags (`plain.launch_args`): none; and a `--plugin-dir` plugin's server, listed without the flag, is gone with it. Not run on a Mac |
 | Codex `[mcp_servers.<n>]` keys: command, args, env, env_vars, url, bearer_token_env_var, http_headers, env_http_headers, http_headers_helper, enabled, enabled_tools, disabled_tools, startup_timeout_sec | Verified in docs (learn.chatgpt.com config reference); key names present in the 0.162.1 binary |
 | Codex `--profile <name>` layers `$CODEX_HOME/<name>.config.toml` over the user config; legacy `[profiles.*]` tables are no longer read | Verified in the installed `codex --help` and the docs; not used, because it keeps the user config's servers |
 | Codex `-c mcp_servers.<n>.enabled=false` disables a server per launch | Verified in docs (that exact example), but only for `[mcp_servers.*]` entries: with all five on this host disabled, `codex mcp list` still showed the plugin server `cloudflare` enabled, and disabling it by name made Codex refuse to start (2026-10-15) |
@@ -3461,7 +3479,7 @@ How to handle it flexible?"*
 | `codex mcp list` accepts `--ignore-user-config` | **No** (0.162.1 rejects it), so the S4 live check uses a marker server instead |
 | Codex loads `.codex/config.toml` from the project root down to the cwd, only for trusted projects | Verified in docs |
 | Codex's equivalent of `--strict-mcp-config` is `--ignore-user-config` | Verified (above) |
-| Orca `worker-start --terminal` dispatches into a terminal where steward pre-launched the agent | **Assumed.** Spike; the fallback is above. |
+| Orca `worker-start --terminal` dispatches into a terminal where steward pre-launched the agent | **Verified for Claude** (B3, #387: a scratch `orca-ide serve` 1.4.256 with its own HOME and data, claude 2.1.322, 2026-11-13, Linux). A terminal ran interactive `claude` with steward's lane flags; Orca named it `agentIdentity: claude`. `worker-start --terminal <it> --worktree path:<repo> --from <coordinator terminal>` reused it, launched no agent, and the running session's next prompt was Orca's worker preamble with the task; its `worker_done` reached the coordinator, and no second claude process started. Item 4 lists what the launch must do. Codex and macOS not tested |
 
 ## 8. Rules carry-over
 
@@ -3610,7 +3628,7 @@ Memory defects found (to fix during the switch, not now):
 | --- | --- | --- |
 | 0 | This design; the owner decides §10. | Done 2026-10-15: accepted with the recommended defaults. |
 | 1. Core loop | The slices in [`docs/plan/PHASE-1.md`](../plan/PHASE-1.md), smallest useful first: repo skeleton and CI; `doctor` with environment detection; event log, blobs and cache; `lane start/done/ask` on both backends; the inbox, expectations and stall watchers; the first skills (coordinator loop, briefing, gate, merge); the read-only viewer v1. Tests run against fixtures (a fake `orca-ide`, a fake headless agent). Lanes build it in their own worktrees; it is light on RAM. Steward's own state lives in `~/Projects/steward/state/` from the first slice that writes events. | Tests green; `doctor` passes on an empty project; a steward slice ships through `steward lane start` → gate → merge with its worker_done read by `steward watch inbox`, on each backend. |
-| 1b. Portability and safety | The slices in [`docs/plan/PHASE-1B.md`](../plan/PHASE-1B.md): the lease, `handoff` and `resume`, the `secret` group, `steward report`, MCP rendering and `steward launch`, the GitHub watcher, `gate record` (`pregate` is `steward pr ready`, #359), the generic check runner. The FreightClaims check plugins are out of this repository's scope (the owner's rule: never touch FreightClaims), and phase 1b writes no FreightClaims state; where its logs live before its folder change is decided at phase 2, inside a project root, never under `~/.local/share/steward/`. Spikes:<br>• Claude memory through a symlink (linked, #376; the live recall check is left)<br>• KeePassXC Secret Service with the existing `secret-tool` attributes (answered by B6, #390: they keep working, given the settings and checks in §6.5)<br>• cache rebuild time on 100k events (answered in phase 1: under 4 s, §3)<br>• `--strict-mcp-config` vs claude.ai connectors<br>• Orca dispatch into a pre-launched agent terminal (§7) | Tests green; the spikes have answers. |
+| 1b. Portability and safety | The slices in [`docs/plan/PHASE-1B.md`](../plan/PHASE-1B.md): the lease, `handoff` and `resume`, the `secret` group, `steward report`, MCP rendering and `steward launch`, the GitHub watcher, `gate record` (`pregate` is `steward pr ready`, #359), the generic check runner. The FreightClaims check plugins are out of this repository's scope (the owner's rule: never touch FreightClaims), and phase 1b writes no FreightClaims state; where its logs live before its folder change is decided at phase 2, inside a project root, never under `~/.local/share/steward/`. Spikes:<br>• Claude memory through a symlink (linked, #376; the live recall check is left)<br>• KeePassXC Secret Service with the existing `secret-tool` attributes (answered by B6, #390: they keep working, given the settings and checks in §6.5)<br>• cache rebuild time on 100k events (answered in phase 1: under 4 s, §3)<br>• `--strict-mcp-config` vs claude.ai connectors (answered by B3, #387: it keeps them out, §7)<br>• Orca dispatch into a pre-launched agent terminal (answered by B3, #387, for Claude: Orca dispatches into it, §7 item 4) | Tests green; the spikes have answers. |
 | 2. Import | `steward import freightclaims` reads `~/freightclaims` **read-only**. It is idempotent, keyed by source path + hash, and writes `import` events + blobs:<br>• STATE logs → events<br>• RECEIPTS.md → receipts<br>• reports → reports + blobs<br>• ledger/ → gates and findings<br>• expectations → expectations<br>• worker-specs → lane briefs (matched to dispatch ids through Orca)<br>• the email tracker and support files → cases<br>• owner rulings from memory → decisions | The viewer shows the v1.1.0–v1.1.6 receipts identical to the Markdown; 20 events spot-checked. |
 | 3. Shadow | Watchers run beside today's monitors.<br>• **No second GitHub poller:** in shadow, `watch github` ingests the existing `gh-snapshot.json` instead of calling GitHub.<br>• The inbox stays with today's monitor (one waiter per run). Steward reads with `--peek` and never ACKs.<br>• STATE.md stays authoritative; `steward now` is compared with the STATE head daily. | One release cycle with no drift that matters to root. |
 | 4. Switch | Between releases:<br>• root restarts with the steward skills and takes the lease;<br>• `watch github` takes over polling and `gh_snapshot.py` stops;<br>• `watch inbox` replaces the inbox monitor;<br>• STATE.md gets a frozen pointer line;<br>• bin/ stays untouched for one release as a fallback. | One release shipped with receipts only in steward. |

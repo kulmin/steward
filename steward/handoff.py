@@ -509,7 +509,7 @@ def _resources(root: Path, environ: dict[str, str], parking: set[str]) -> None:
 def _vault(root: Path) -> None:
     """No Syncthing conflict copy of the agent vault exists (§6.5, one writer)."""
     vault = root / "vault" / "agents.kdbx"
-    if copies := sorted(name for name in _listed(vault.parent) if name.startswith("agents.sync-conflict-")):
+    if copies := sorted(name for name in _listed(vault.parent) if syncthing.original(name) == vault.name):
         step = (
             "a Syncthing conflict copy of the vault is there; merge it at your own terminal with "
             f"`keepassxc-cli merge -s {vault} <the copy>`, and archive the copy"

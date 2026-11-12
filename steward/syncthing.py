@@ -9,6 +9,7 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import ssl
 import stat
 import sys
@@ -46,9 +47,10 @@ SUFFIXES = (".db-wal", ".db-shm")
 # the one at the root that its local repository is made in, then renamed to `.git` (`init._repository`)
 STAGING, ROOT_STAGING = ".{}.clone", ".git.partial"
 GO_LOWER = {0x130: "i"}  # where Go's `unicode.ToLower` lowers a character other than `str.lower` does alone
-CONFLICT = (
-    ".sync-conflict-"  # in each conflict copy's name: `<name>.sync-conflict-<date>-<time>-<device><ext>`
-)
+# The one name Syncthing gives a conflict copy of `<stem><ext>` (`conflictName`, v2.1.7): the date and time it
+# made it, the 7 base32 characters of the device that wrote the other version, and Go's `filepath.Ext`, which
+# is empty or one dot and no other; `[0-9]`, as Python's `\d` takes other scripts' digits too
+CONFLICT = re.compile(r"(?s)(?P<stem>.*)\.sync-conflict-[0-9]{8}-[0-9]{6}-[A-Z2-7]{7}(?P<ext>(?:\.[^.]*)?)")
 STOPS = frozenset({".git", "node_modules"})  # what the scan of ~/Projects never enters
 # The areas of a root the next machine needs, which no line of ~/Projects/.stignore may exclude (`unsynced`)
 SYNCED = ("project.toml", "rules", "state", "memory", "vault")
@@ -93,9 +95,16 @@ def needed(path: PurePosixPath, repos: Collection[str]) -> bool:
 
 def copied(path: PurePosixPath, repos: Collection[str]) -> bool:
     """Whether `path`, relative to a project's root whose `[[repos]]` are named `repos`, is a conflict copy
-    (`CONFLICT`) that syncs (`excluded`): the one test of resume's refusal, over all that syncs of the root,
+    (`original`) that syncs (`excluded`): the one test of resume's refusal, over all that syncs of the root,
     and of doctor's, its FAIL over the log, whose copies no view reads (#496), and its WARN over memory."""
-    return CONFLICT in path.name and not excluded(path, repos)
+    return original(path.name) is not None and not excluded(path, repos)
+
+
+def original(name: str) -> str | None:
+    """The name of the file that `name` is Syncthing's conflict copy of, or None when it is no conflict copy
+    (`CONFLICT`): the one test of a conflict copy, whatever else holds `.sync-conflict-` in its name."""
+    match = CONFLICT.fullmatch(name)
+    return match["stem"] + match["ext"] if match else None
 
 
 def merge(copy: Path) -> Marked:
@@ -107,12 +116,12 @@ def merge(copy: Path) -> Marked:
 def own(name: str) -> bool:
     """Whether `name` is one of Syncthing's own, which steward never takes for a project or a file the next
     machine needs: the folder's marker (`.stfolder`), its versions (`.stversions`, which keeps each old copy
-    under its own names, a project.toml too), a conflict copy (`CONFLICT`, which resume refuses until the
+    under its own names, a project.toml too), a conflict copy (`original`, which resume refuses until the
     owner merges it) and a file a pull writes before its rename (`.syncthing.<name>.tmp`). The one
     definition of Syncthing's names, which the needed set (`needed`) and resume's scan of ~/Projects read."""
     return (
         name in (".stfolder", ".stversions")
-        or CONFLICT in name
+        or original(name) is not None
         or (name.startswith(".syncthing.") and name.endswith(".tmp"))
     )
 

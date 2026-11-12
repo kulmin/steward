@@ -948,12 +948,11 @@ def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(pr
     if state == "an unmerged folder":
         unmerged.mkdir()
         (unmerged / "fact.md").write_text("this machine's fact")
-    # Claude names its notes by topic, so a note may share a prefix with an unmerged folder, and doctor would
-    # tell the user to delete it; but resume refuses one whose name holds Syncthing's conflict mark, so doctor
-    # names that one too, by resume's own test (syncthing.copied)
-    note = shared / ("unmerged-prs.md" if "unmerged" in state else "howto.sync-conflict-resolution.md")
+    # Claude names its notes by topic, so a note may share a prefix or a part with these, and doctor would
+    # tell the user to delete it.
     if state.startswith("a note named like"):
-        note.write_text("a note")
+        name = "unmerged-prs.md" if "unmerged" in state else "howto.sync-conflict-resolution.md"
+        (shared / name).write_text("a note")
     report = doctor.diagnose(str(project), dict(os.environ), project)
     assert [
         (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "memory"
@@ -981,13 +980,7 @@ def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(pr
             ("WARN", f"{unmerged} holds notes init moved aside: merge them into {shared}, then delete it"),
         ],
         "a note named like an unmerged folder": [("OK", f"{link} leads to {shared}")],
-        "a note named like a sync conflict": [
-            ("OK", f"{link} leads to {shared}"),
-            (
-                "WARN",
-                f"{note} is a Syncthing conflict copy: merge what it adds into its note, then delete it",
-            ),
-        ],
+        "a note named like a sync conflict": [("OK", f"{link} leads to {shared}")],
     }[state.removesuffix(" in a folder")]
 
 

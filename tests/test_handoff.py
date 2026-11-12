@@ -37,7 +37,7 @@ from steward import (
     watch,
 )
 from steward.project import register
-from steward.syncthing import PAUSED, Unreachable, _paused, excluded, paused, rest, synced, unpause
+from steward.syncthing import PAUSED, Unreachable, _paused, copied, excluded, paused, rest, synced, unpause
 
 
 @pytest.fixture
@@ -847,6 +847,26 @@ def test_a_handoff_checks_the_state_now_in_each_state_a_run_starts_in(
     anew = before == "restarted" and not leased  # with no lease, the watcher's start is new work to hand off
     counts = [len(logged(lab, kind)) for kind in ("handoff", "run.ended", "lease.released")]
     assert counts == [1 + anew, 1 + anew, int(leased)]
+
+
+@pytest.mark.parametrize(
+    ("path", "copy"),
+    [  # what Syncthing's `conflictName` makes of each file, with Go's `filepath.Ext` of its name
+        ("state/log/h/2026-11-06.sync-conflict-20261106-120000-P6VIFU2.jsonl", True),
+        ("memory/x.tar.sync-conflict-20261106-120000-P6VIFU2.gz", True),
+        ("memory/Makefile.sync-conflict-20261106-120000-P6VIFU2", True),
+        ("memory/.sync-conflict-20261106-120000-P6VIFU2.bashrc", True),
+        ("memory/file.sync-conflict-20261106-120000-P6VIFU2.", True),
+        ("vault/agents.sync-conflict-20261106-120000-P6VIFU2.kdbx", True),
+        # and what holds its mark in another name: a note, a folder, the file a pull writes before its rename
+        ("memory/howto.sync-conflict-resolution.md", False),
+        ("memory/notes.sync-conflict-howto", False),
+        ("state/log/h/.syncthing.2026-11-06.sync-conflict-20261106-120000-P6VIFU2.jsonl.tmp", False),
+    ],
+)
+def test_a_conflict_copy_is_exactly_a_name_syncthing_gives_one(path, copy):
+    # Resume refuses a conflict copy and doctor says to delete it once merged, so one that is not is real work
+    assert copied(PurePosixPath(path), {"app"}) is copy
 
 
 @pytest.mark.parametrize("platform", ["darwin", "linux"])

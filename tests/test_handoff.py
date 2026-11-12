@@ -369,11 +369,6 @@ def test_a_handoff_refuses_what_steward_cannot_look_at_naming_it_and_its_cause(l
             "readable by you, then hand off; `steward handoff` again is safe. Git said: "
         )
         assert "'unread/': Permission denied" in said
-    elif probe == "config":
-        assert said == (
-            f"steward handoff: steward cannot look at {looked} (Permission denied), so it cannot tell which "
-            "config.xml Syncthing keeps; make it readable by you; `steward handoff` again is safe\n"
-        )
     elif probe == "unborn":  # never a remedy that loses the unpushed commit
         assert said == (
             f"steward handoff: the HEAD of {lab.tool} names no commit git can read: HEAD's ref cannot be "

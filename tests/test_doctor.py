@@ -548,18 +548,19 @@ def test_the_contract_check_puts_what_orca_said_behind_its_marker(project, fake_
 
 
 @pytest.mark.parametrize(
-    ("error", "own"),
-    [(PermissionError, f"; make {{local}}{RESTORE}"), (OSError, "")],
-    ids=["permission", "loop"],
+    ("code", "own"),
+    [(errno.EACCES, f"; make {{local}}{RESTORE}"), (errno.EPERM, ""), (errno.ELOOP, "")],
+    ids=["permission", "macOS privacy", "loop"],
 )
-def test_a_watcher_lock_doctor_cannot_read_gives_steward_s_cause_first(project, monkeypatch, error, own):
+def test_a_watcher_lock_doctor_cannot_read_gives_steward_s_cause_first(project, monkeypatch, code, own):
     # The system's words, shaped as a step, come behind their marker, after steward's cause and, for a
-    # permission bit, the owner's bits back on `local/` (#356).
-    code, beneath = errno.EACCES if error is PermissionError else errno.ELOOP, events.beneath
+    # permission bit, the owner's bits back on `local/` (#356). No bit of the owner's clears the EPERM of
+    # macOS privacy controls, faked here, so it gets no step (#440).
+    beneath = events.beneath
 
     def refused(top, directory, **kwargs):  # the watchers' locks' directory, as the system refuses it
         if directory == events.local_dir(project) / "monitors":
-            raise error(code, STEP)
+            raise OSError(code, STEP)  # PermissionError for EACCES and EPERM
         return beneath(top, directory, **kwargs)
 
     events.local_dir(project).mkdir(exist_ok=True)  # as it is when the system refuses what lies below it

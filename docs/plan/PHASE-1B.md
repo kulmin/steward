@@ -88,8 +88,10 @@ One GitHub poller per project, so the coordinator stops reading PR state with `g
 reads them without polling GitHub itself.
 - Depends on: nothing.
 - DESIGN: §2, the `watch github` and `pr wait` rows; §3, the cache.
-- Open, for the issue: how `pr wait` and `pr ready` learn which checks to expect on a head, what limit
-  remains, and what a project that names none gets.
+- Answered (#399): one expected-checks rule (`pr.ci`) judges a head for the watcher, `now`, `pr wait` and
+  `pr ready`. A repo's `checks = [...]` names the checks to expect; a project that names none passes once
+  every check seen has passed and none appeared or completed within `checks_settle` (60 s). The limit: a
+  check that starts after that window is missed (DESIGN §2, CI on a head).
 
 ### B3. Spike: MCP isolation and Orca pre-launch
 

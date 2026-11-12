@@ -1484,10 +1484,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     2.1.322 then admits every remote server by its URL alone (§7 item 4). So a server of the owner's user or
     local config, or of a project `.mcp.json` the owner approved, such as one `src/<repo>` tracks, at the
     URL of an http server of the root's set or of a listed connector comes in under its own name, with its
-    own headers or auth (B5's live check on #505, item g). It reaches no endpoint outside the set, but
-    perhaps with other credentials. No allowlist entry keeps it out, as a `deniedMcpServers` URL entry
-    would deny the set's server too. Remedy: a root that needs no connector lists none, and keeps
-    `--strict-mcp-config`; one that does keeps no server of its own at a URL of the set under another name.
+    own headers or auth (B5's live check on #505, item g). As each connector entry names one endpoint
+    (§7 item 4), it reaches no endpoint outside the set, but perhaps with other credentials. No allowlist
+    entry keeps it out, as a `deniedMcpServers` URL entry would deny the set's server too. Remedy: a root
+    that needs no connector lists none, and keeps `--strict-mcp-config`; one that does keeps no server of its
+    own at a URL of the set under another name.
     Lanes are not affected: each keeps `--strict-mcp-config`.
   - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a
     `lane.message` to any lane, including a Claude one, which reads it at its next `lane check` or
@@ -3472,9 +3473,13 @@ How to handle it flexible?"*
      `CLAUDE_CODE_AUTO_CONNECT_IDE=0` and the deny of its question tool in its `--settings`, but keeps the
      claude.ai connectors `[mcp] connectors` lists (decision 18), each by its URL, as the account's connector
      list gives it: Claude 2.1.322 admits a connector by `serverUrl` alone, and blocks one listed by name
-     ("blocked by enterprise policy", B5's live check). An entry that is no `https://` URL, or holds a `*`,
-     which would admit servers nobody listed, refuses the launch before anything is written. With any
-     listed it drops `--strict-mcp-config`, which would keep every connector out, sets
+     ("blocked by enterprise policy", B5's live check). Its URL matcher (`l3` in the bundle) compares a
+     pattern's host and path exactly, but reads `*` as a wildcard and a path that parses to `/` as every
+     path on the host: a bare origin, and with it `?`, `:443`, `#f`, `user@`, a `.` or `..` segment
+     (`%2e` too) and `\`. So an entry must be `https://<host>/<path>` alone: a lowercase host, then
+     `/`-separated segments of letters, digits, `.`, `_`, `~` or `-`, none `.` or `..` (`launch.EXACT_URL`).
+     Every other entry, which would admit servers nobody listed, refuses the launch before anything is
+     written. With any listed it drops `--strict-mcp-config`, which would keep every connector out, sets
      `disableClaudeAiConnectors` false, and lets the `allowedMcpServers` list, the role's servers and those
      connectors, bound the set; a remote server of the owner's own config at one of the set's URLs comes in
      too, under its own name (§2 Known limits). Codex's interactive command takes no `--ignore-user-config`, so a Codex root

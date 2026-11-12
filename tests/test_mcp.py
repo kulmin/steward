@@ -165,8 +165,23 @@ def test_an_http_server_s_header_comes_from_steward_secret_header_at_each_connec
 
 
 DOCS = "https://docs-connector.example/mcp"  # a claude.ai connector's URL, as the account's list holds it
-# A connector by its name, which Claude blocks, and a URL with Claude's wildcard `*`, which admits every match
-REFUSED = ("claude.ai Docs", "https://*.anthropic.com/*")
+# A connector by its name, which Claude blocks, and each URL form Claude 2.1.322's matcher admits past one
+# endpoint: its wildcard `*`, and every form whose path parses to `/`, which it reads as the whole host
+REFUSED = (
+    "claude.ai Docs",
+    "https://*.anthropic.com/*",
+    "https://docs-connector.example",
+    "https://docs-connector.example?",
+    "https://docs-connector.example:443",
+    "https://docs-connector.example/?",
+    "https://docs-connector.example/#f",
+    "https://docs-connector.example#f",
+    "https://user@docs-connector.example",
+    "https://docs-connector.example/.",
+    "https://docs-connector.example/mcp/..",
+    "https://docs-connector.example/%2e",
+    "https://docs-connector.example\\",
+)
 
 
 @pytest.mark.parametrize(
@@ -181,7 +196,8 @@ def test_steward_root_starts_the_coordinator_on_its_set_with_its_config_inside_t
     # keeps only the claude.ai connectors project.toml lists (decision 18), by URL, the one key Claude 2.1.322
     # admits a connector by, and with one URL entry it admits every remote server by URL alone, the root's
     # http servers too. `root.started` records the set and those URLs. A connector listed by name, or by a
-    # URL with a wildcard, which would admit servers nobody listed, refuses before anything is written.
+    # URL Claude matches past its one endpoint, which would admit servers nobody listed, refuses before
+    # anything is written.
     toml = project / "project.toml"
     text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
     text = text.replace("servers = []", 'servers = ["dokploy-staging", "cloudflare"]', 1)

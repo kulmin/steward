@@ -2487,7 +2487,8 @@ def test_a_send_whose_relaunch_failed_leaves_the_next_send_to_try_again(lab, mon
     monkeypatch.setattr(plain, "end_supervisor", end_supervisor)
     watch._tick_lanes(lab.root, dict(os.environ))
     lab.wait_kind(lane, "lane.resumed")
-    (resumed,) = (event for event in lab.events(lane) if event["kind"] == "lane.resumed")
+    # The first relaunch's: this agent reads nothing, so its supervisor delivers them again (MAX_DELIVERIES)
+    resumed = next(event for event in lab.events(lane) if event["kind"] == "lane.resumed")
     assert resumed["data"]["delivered"] == sent
 
 

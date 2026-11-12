@@ -1109,6 +1109,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   the agent ends its turn, for example after `lane ask` exits 3, so nothing would be left to read a late
   reply or message. The tmux session or background process therefore runs `steward lane supervise <lane>`
   (internal), which runs the agent and:
+  - first takes the lane's lock, which its spawn holds until the launch record names it, and starts no agent
+    unless the record names its pid (or a `new-session` that gave no answer, below). Its spawn ends one whose
+    record could not be written, as on a full disk; while steward cannot end it, the spawn refuses saying it
+    may still run, with its pid, the write's error and the owner's step, so `lane start` keeps the lane
+    launched with its tree, and a relaunch counts no failed launch (#489);
   - tees the agent's stdout to `<lane>.log` next to the worktree and records the session id in a
     `lane.session` event: Claude's is the `--session-id` steward passes, and Codex's is the `thread.started`
     id that `codex exec --json` prints after launch, which only the supervisor sees on the tmux path. The tee

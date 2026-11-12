@@ -1213,7 +1213,7 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
         ),
         "unread": (
             "Orca's `worktree list` failed (worktree list: the output is neither ok nor an error)",
-            "run orca-ide 1.4.223, whose answers steward reads, or a steward that reads this Orca's",
+            f"run {orca.READS}, whose answers steward reads, or a steward that reads this Orca's",
         ),
     }[unknown]
     named = f"the worktree {worktree}, its git link whole: {why}; {step}, then retire the lane"
@@ -1321,11 +1321,16 @@ def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_dra
     )
 
 
-def test_the_watchers_holder_keeps_its_run_until_a_pull_reads_what_it_took(lab, monkeypatch):
-    # The watcher's pull leaves a holder on its Run past its wait's timeout (#30): the Run stays kept until a
-    # pull reads what it took, and a batch ends every CLI of the wait it woke, as the watcher's stop between
-    # two ticks ends its holder, with nothing raised (gate review 5757090493). Each wait a holder joins ends
-    # only by a batch or once the row saw the holder wait (FAKE_ORCA_AWAIT), never by a tick (#431).
+def test_the_watchers_holder_takes_nothing_and_keeps_its_run_until_a_pull_reads_what_woke_it(
+    lab, monkeypatch
+):
+    # The watcher's pull leaves a holder on its Run past its wait's timeout (#30). Under orca-ide 1.4.256,
+    # which marks a batch handled as it returns it (FAKE_ORCA_TAKES), the holder only peeks, so a message
+    # that wakes it stays for the next pull, which logs it (#475); the Run stays kept until then. A batch
+    # ends every CLI of the wait it woke, as the watcher's stop between two ticks ends its holder, with
+    # nothing raised (gate review 5757090493). Each wait a holder joins ends only by a batch or once the row
+    # saw the holder wait (FAKE_ORCA_AWAIT), never by a tick (#431).
+    monkeypatch.setenv("FAKE_ORCA_TAKES", "1")
     raw("orchestration", "run-create", "--objective", "steward")
     environ = dict(os.environ)
     held = {**environ, "FAKE_ORCA_AWAIT": "wait"}
@@ -1347,15 +1352,6 @@ def test_the_watchers_holder_keeps_its_run_until_a_pull_reads_what_it_took(lab, 
         else:  # a batch comes as both wait
             raw(*status, "late")
 
-    def took():  # a batch holds it, which only the holder's wait made
-        state = json.loads((lab.orca / "state.json").read_text())
-        subjects = [
-            state["messages"][key]["subject"]
-            for batch in state["deliveries"].values()
-            for key in batch["messages"]
-        ]
-        return "taken" in subjects
-
     def live_tick():  # a pull that starts while the lane is live, and waits 0.6 s
         with monkeypatch.context() as live:
             live.setattr(lanes, "orca_runs", lambda *_: {"run_test": ["lane_x"]})
@@ -1370,15 +1366,41 @@ def test_the_watchers_holder_keeps_its_run_until_a_pull_reads_what_it_took(lab, 
         lanes.write_record(lab.root, "lane_x", {"backend": "orca", "run": "run_test", "retired": True})
         inbox.keep(lab.root, "run_test", True)  # as its retire wrote both while the pull below waited
         live_tick()
-        raw(*status, "taken")  # by the holder that outlived it
-        lab.wait(took, what="the holder's take")
+        raw(*status, "woke")  # the holder that outlived it, which wakes for it
+        lab.wait(lambda: not waiting(holders[-1].pid), what="the holder's wake")
         for _ in range(2):  # the next pull reads it; the one after finds the Run empty, and starts no holder
             inbox._tick(lab.root, environ, 0.05, spare)
         logged = [event["data"]["subject"] for event in lab.events() if event["kind"] == "inbox.message"]
-        assert logged == ["taken"] and not inbox.kept(lab.root) and process._running == set()
+        assert logged == ["woke"] and not inbox.kept(lab.root) and process._running == set()
         live_tick()
         process.cancel()  # as `steward watch` stops
     assert len(holders) == 3 and process._running == set()
+
+
+def test_a_drain_reads_the_batch_behind_one_it_acknowledged_where_orca_answers_that_ack_alone(
+    lab, monkeypatch
+):
+    # Orca-ide 1.4.256 answers a check with `--ack` and no `--wait` with the acknowledgement alone, no batch
+    # (FAKE_ORCA_TAKES): a drain's pull checks again, so a message that landed as it logged the batch before
+    # is logged too, and the Run stops being kept only once its mailbox is empty (#475).
+    monkeypatch.setenv("FAKE_ORCA_TAKES", "1")
+    raw("orchestration", "run-create", "--objective", "steward")
+    lanes.write_record(lab.root, "lane_x", {"backend": "orca", "run": "run_test", "retired": True})
+    inbox.keep(lab.root, "run_test", True)
+    status = ["orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject"]
+    raw(*status, "first")
+    log = OrcaBackend._log
+
+    def landing(self, message, interval):
+        if message.subject == "first":
+            raw(*status, "behind")
+        return log(self, message, interval)
+
+    monkeypatch.setattr(OrcaBackend, "_log", landing)
+    monkeypatch.chdir(lab.root)
+    assert cli.main(["inbox", "drain"]) == 0
+    logged = [event["data"]["subject"] for event in lab.events() if event["kind"] == "inbox.message"]
+    assert logged == ["first", "behind"] and not inbox.kept(lab.root)
 
 
 def test_a_pull_cut_off_before_its_ack_keeps_the_run_its_last_lane_retired_from_and_logs_nothing_twice(

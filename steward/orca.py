@@ -1,11 +1,12 @@
 """The one module that calls the Orca CLI (DESIGN §2), so Orca's version drift can break only here.
 
 Every call runs `$ORCA_CLI_COMMAND`, else `orca-ide` (never bare `orca`), with `--json`, and reads Orca's
-envelope `{"ok": …, "result": …, "error": …}`. The readers below take only the fields steward uses and name
-the one that is missing, so `doctor` can check the installed CLI's real output against them (the contract).
-The shapes were recorded from orca-ide 1.4.223 (`tests/fixtures/orca/`), but for `run-current` and
-`run-create`, read from its source, as recording them would bind a Run, and `terminal close`, whose answer
-steward does not read.
+envelope `{"ok": …, "result": …, "error": …}`; an `orchestration` call also passes `--full`, as orca-ide
+1.4.256 otherwise answers a compact view that leaves fields steward reads out (`worker-list`'s
+`dispatchStatus`, `run-current`'s `run`). The readers below take only the fields steward uses and name the one
+that is missing, so `doctor` can check the installed CLI's real output against them (the contract). The
+shapes were recorded from orca-ide (`tests/fixtures/orca/`), but for `run-create`, read from its source, as
+recording it would bind a Run, and `terminal close`, whose answer steward does not read.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ ASK_MARGIN = 10.0
 SCAN_TTL = 30.0  # seconds Orca keeps a repo's worktree scan before it looks for new worktrees again
 NOT_FOUND = "selector_not_found"  # Orca's error code for a selector that names nothing it knows
 NO_DISPATCH = "dispatch_not_found"  # its code for a dispatch it has no record of (recorded: `error.json`)
-READS = "orca-ide 1.4.223"  # the Orca whose answers steward reads, as recorded (the contract)
+READS = "orca-ide 1.4.256"  # the Orca whose answers steward reads, as recorded (the contract)
 
 
 class OrcaError(Parted):
@@ -200,7 +201,7 @@ def probe(environ: Mapping[str, str]) -> dict | None:
     timeout = float(environ.get("STEWARD_ORCA_TIMEOUT") or REACH_TIMEOUT)
     try:
         code, out, _ = _run(
-            command, ["orchestration", "worker-list", "--limit", "1", "--json"], environ, timeout
+            command, ["orchestration", "worker-list", "--limit", "1", "--full", "--json"], environ, timeout
         )
         return _result("worker-list", code, out, "") if code == 0 else None
     except (OSError, subprocess.TimeoutExpired, OrcaError):
@@ -230,8 +231,9 @@ def call(
             raise Uncalled(*refused.marked("Why", *why))  # what ORCA_* say, behind a marker (#356)
     if command is None:
         raise Uncalled(*Marked(("the Orca CLI is not on PATH",)).marked("Its name", Written(_name(environ))))
+    full = ["--full"] if args[0] == "orchestration" else []  # Orca's whole record, not its compact view
     try:
-        code, out, err = _run(command, [*args, "--json"], environ, timeout, until, every)
+        code, out, err = _run(command, [*args, *full, "--json"], environ, timeout, until, every)
     except OrcaError as error:  # it started no child, or steward could not read it
         raise type(error)(f"{verb}: ", *error.args) from None
     except subprocess.TimeoutExpired:
@@ -721,19 +723,20 @@ def check(
     every: float = 0.0,
     spare: Spare | None = None,
 ) -> tuple[str | None, list[Message]]:
-    """The oldest unacknowledged batch of the caller's mailbox (a lane's, or the coordinator's Run's), after
-    acknowledging `ack`: a batch is returned again until it is acknowledged. With `wait`, a mailbox with no
-    batch is waited on for up to that many seconds, or until `until`, asked every `every` seconds, holds
-    (Ended: Orca may have handed a batch the call was cut off from); when the wait runs out, there is no
-    batch. With `run`, the mailbox is that Run's, which Orca refuses (`consumer_fenced`) before it
-    acknowledges or reads anything unless the caller's terminal is that Run's coordinator (orca-ide
-    1.4.223).
+    """The oldest unread batch of the caller's mailbox (a lane's, or the coordinator's Run's), after
+    acknowledging `ack`. Orca-ide 1.4.256 marks a batch handled as it returns it, so it never returns one
+    again, an `ack` of it changes nothing, and a check with `ack` and no `wait` answers no batch; an older
+    Orca returned a batch again until it was acknowledged. With
+    `wait`, a mailbox with no batch is waited on for up to that many seconds, or until `until`, asked every
+    `every` seconds, holds (Ended: Orca may have handed a batch the call was cut off from); when the wait runs
+    out, there is no batch. With `run`, the mailbox is that Run's, which Orca refuses (`consumer_fenced`)
+    before it acknowledges or reads anything unless the caller's terminal is that Run's coordinator.
 
     With `spare`, the inbox watcher's, a Run wait with `until` (its long wait, not the rest of an interval)
-    starts a holder halfway: the same wait with no `--ack`, whose answer nothing reads, as orca-ide 1.4.245
-    wakes every waiter with the batch, which the next wait then reads (an older Orca refuses it,
-    `waiter_exists`). `spare` keeps it past this wait's timeout, so a waiter holds the Run across the next
-    wait's start (#30); any other end closes it."""
+    starts a holder halfway: the same wait as a `--peek`, whose answer nothing reads and which marks nothing
+    handled, so what wakes it waits unread for the next wait. Orca nudges no terminal for a message while a
+    waiter waits on its mailbox, a peeking one too (orca-ide 1.4.256). `spare` keeps it past this wait's
+    timeout, so a waiter holds the Run across the next wait's start (#30); any other end closes it."""
     args = ["orchestration", "check", *(["--terminal", terminal] if terminal else [])]
     args += ["--run", run] if run else []
     args += ["--wait", "--timeout-ms", str(max(1, int(wait * 1000)))] if wait else []
@@ -741,7 +744,7 @@ def check(
 
     def holding() -> bool:  # the coordinator's evidence (`call`) was read for this call, a moment ago
         if (spare.at or 0) < begun <= time.monotonic() - wait / 2:  # none of this wait's yet
-            spare.hold([cli(environ) or _name(environ), *args, "--json"], environ)
+            spare.hold([cli(environ) or _name(environ), *args, "--peek", "--json"], environ)
         return until()
 
     try:

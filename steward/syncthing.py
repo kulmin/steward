@@ -91,6 +91,19 @@ def needed(path: PurePosixPath, repos: Collection[str]) -> bool:
     )
 
 
+def copied(path: PurePosixPath, repos: Collection[str]) -> bool:
+    """Whether `path`, relative to a project's root whose `[[repos]]` are named `repos`, is a conflict copy
+    (`CONFLICT`) that syncs (`excluded`): the one test of resume's refusal, over all that syncs of the root,
+    and of doctor's FAIL, over the log, whose copies no view reads (#496)."""
+    return CONFLICT in path.name and not excluded(path, repos)
+
+
+def merge(copy: Path) -> Marked:
+    """The step for a conflict copy (`copied`), in the words resume's refusal and doctor's FAIL share."""
+    two = "a Syncthing conflict copy is there, as two machines wrote one file; merge it into that file"
+    return Marked((f"{two}, then remove the copy",)).marked("The copy", Written(str(copy)))
+
+
 def own(name: str) -> bool:
     """Whether `name` is one of Syncthing's own, which steward never takes for a project or a file the next
     machine needs: the folder's marker (`.stfolder`), its versions (`.stversions`, which keeps each old copy

@@ -1879,7 +1879,9 @@ merged. **So the database is never synced.**
 
 - **Conflict-free by construction.** Each log file has exactly one writing machine. A blob's name is its
   hash, so two machines writing the same blob write identical bytes. Syncthing can therefore never
-  produce a conflict copy in `state/`, and `doctor` treats any such copy as a bug and reports it.
+  produce a conflict copy in `state/`; any such copy is a bug, which `events` never reads and `resume`
+  refuses to move the root past (§6.6, resume's step 2), and `doctor` FAILs on one in the log with resume's
+  step to merge it.
 - **One event per line:**
   `{"v":1,"id":"<ulid>","ts":"<UTC>","hlc":"<hybrid logical clock>","host":"<host-id>","epoch":<lease epoch>,"actor":"root|lane:<lane id>|monitor:<name>|owner|import","kind":"lane.started","subject":"pr:1979","data":{…,"spec":"blob:<sha>"}}`.
   `epoch` is the lease epoch current on the writing host: the highest the logs present there hold, read

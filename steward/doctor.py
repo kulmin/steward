@@ -12,7 +12,7 @@ import re
 import shutil
 import subprocess
 import zoneinfo
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from steward import (
     clock,
@@ -161,6 +161,10 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("sync", "OK", f"{config.root} syncs through {syncthing.projects(environ)}")
         for status, detail in _memory(config.root, environ, synced=not unsynced):
             check("memory", status, detail)
+        repos = {repo.name for repo in config.repos}
+        for copy in sorted(events.log_dir(config.root).rglob("*")):  # whose events no view reads (#496)
+            if syncthing.copied(PurePosixPath(*copy.relative_to(config.root).parts), repos):
+                check("log", "FAIL", *syncthing.merge(copy))
         check("root.guard", *_root_guard(config.root))
     if config:
         check("local", *_local(config.root))

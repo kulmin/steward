@@ -984,6 +984,23 @@ def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(pr
     }[state.removesuffix(" in a folder")]
 
 
+@pytest.mark.parametrize("state", ["clean", "a conflict copy"])
+def test_doctor_fails_on_a_conflict_copy_of_a_log_day_file(project, state):
+    # Two machines that append to one day file before Syncthing reconciles them leave a copy beside it, whose
+    # events no view reads; the coordinator, who runs doctor each wake, learns it there, not at resume (#496)
+    events.append(project, "note", actor="root", data={"text": "x"}, environ=os.environ)
+    (day,) = events.log_files(project)
+    copy = day.with_name(f"{day.stem}.sync-conflict-20261106-120000-PEERPEE.jsonl")
+    if state == "a conflict copy":
+        copy.write_bytes(day.read_bytes())
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    found = [(check["status"], check["detail"]) for check in report["checks"] if check["name"] == "log"]
+    step = "a Syncthing conflict copy is there, as two machines wrote one file; merge it into that file"
+    expected = [("FAIL", f"{step}, then remove the copy. The copy: {copy}")]
+    assert found == (expected if state == "a conflict copy" else [])
+    assert report["ok"] == (state == "clean")
+
+
 @pytest.mark.parametrize(
     "override",
     [

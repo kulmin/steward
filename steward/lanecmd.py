@@ -1083,12 +1083,12 @@ def _submodule_work(
     the clone lacks, as its branches gain commits after the lane's setup cloned it, is fetched first, bounded
     by progress (`dispatch.git`'s `grows`), so what it holds counts as pushed; a tag tip never is, as a
     shallow clone lacks its history, which may be long, and one whose commit the clone holds subtracts all
-    the same, the tag itself held or not. In a shallow clone, whose cut history no tip reaches there, each counted commit
-    no other counted one descends from, until one is not, counts as pushed with the commits below it once
-    GitHub's compare API says its repo's default branch reaches it; one only the submodule holds (GitHub's
-    404) or only another branch or a tag reaches stops the asking, as the refusal then stands, and still
-    counts, with the commits below it, pushed or not. A full clone, each branch tip fetched, holds each
-    branch's history, so no answer could change its count, and none is asked.
+    the same, the tag itself held or not. In a shallow clone, whose cut history no tip reaches there, each
+    counted commit no other counted one descends from, until one is not, counts as pushed with the commits
+    below it once GitHub's compare API says its repo's default branch reaches it; one only the submodule
+    holds (GitHub's 404) or only another branch or a tag reaches stops the asking, as the refusal then
+    stands, and still counts, with the commits below it, pushed or not. A full clone, each branch tip
+    fetched, holds each branch's history, so no answer could change its count, and none is asked.
     Apart, what made a check fail, whole behind a marker, as its words may name the submodule's path, which a
     lane chose. Every git reads the submodule's git directory through a common directory of steward's
     (`_scratch`), so none reads its config or hooks, and none writes there."""

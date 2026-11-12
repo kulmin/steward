@@ -1742,15 +1742,16 @@ def probe(kind: Callable[[int], bool], path: Path, *, follow: bool = True) -> bo
         return False
 
 
-def unlooked(error: OSError) -> None:
-    """Refuses a look that failed (`error`), naming its path and cause, unless nothing is there: every probe
-    of steward's (`probe`, handoff's `_listed` and walk of `_carried`, the scan of ~/Projects) decides from a
-    definite answer (DESIGN §6.6)."""
+def unlooked(error: OSError, refusal: Callable[[str], Exception] = Refused) -> None:
+    """Refuses a look that failed (`error`), as `refusal`, naming its path and cause, unless nothing is
+    there: every probe of steward's (`probe`, handoff's `_listed` and walk of `_carried`, the scan of
+    ~/Projects, Syncthing's `config.xml`) decides from a definite answer (DESIGN §6.6). Its step makes the
+    path readable only where the owner's bits clear the error (`restorable`); any other, a file where a
+    directory is looked through (ENOTDIR), a loop of links (ELOOP), macOS privacy's EPERM, is to clear."""
     if not isinstance(error, FileNotFoundError):
-        raise Refused(
-            f"steward cannot look at {error.filename} ({error.strerror}), so it cannot tell what is there; "
-            "make it readable by you"
-        )
+        step = "make it readable by you" if restorable(error) else "clear that"
+        cause = f"steward cannot look at {error.filename} ({error.strerror}), so it cannot tell what is there"
+        raise refusal(f"{cause}; {step}")
 
 
 def other(path: Path, kind: int) -> Refused | None:

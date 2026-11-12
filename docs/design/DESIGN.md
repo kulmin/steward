@@ -749,9 +749,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   said:`, the Run Orca says this terminal coordinates behind `The Run it coordinates:`, a remote's name git
   read behind `The remote:`, and the system's error at a lock under `local/` behind `The system said:`,
   after steward's cause and, for a permission bit, the owner's bits back on `local/`. A permission bit is
-  EACCES alone, in every refusal that gives the owner's bits back (`dispatch.restorable`): no bit of theirs
-  clears EPERM, which a sandbox, a file's flags or macOS privacy controls raise, nor any other errno, so
-  each keeps the system's words with no such step (#440). The words come
+  EACCES alone: every refusal that answers an error with the owner's bits back, or with a path to make
+  readable by them, decides so by `dispatch.restorable` (#440). No bit of theirs clears EPERM, which a
+  sandbox, a file's flags or macOS privacy controls raise, nor any other errno, so each keeps the system's
+  words with no such step. A look decides the others: a mode the owner's bits lack, or a directory another
+  user owns, whose `chown` clears its EPERM too; a step after git's warning reads no errno. The words come
   marked from where they arise: an Orca call's error holds the system's behind `The system said:` and
   what `ORCA_*` say behind `Why:` or `Its name:`, a held batch's dispatch id, which its worker chose, sits
   behind `The dispatch:`. Every lock steward takes or probes, under `local/` or the registry's `init.lock`,
@@ -3157,7 +3159,8 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
 
 **What steward cannot look at is never absent.** Every probe of the filesystem handoff makes decides from a
 definite answer: nothing there is absent, and any other error refuses, naming the path and its cause, with
-the remedy to make it readable, so no run skips what it could not see. The probes: whether a checkout is
+the remedy to make it readable where a permission bit refused it (`dispatch.restorable`), else to clear
+that, so no run skips what it could not see. The probes: whether a checkout is
 cloned here (past its link), whether the tool's project lists it (its `project.toml`), Syncthing's own
 `config.xml` in each place `syncthing.rest` looks for it, so an older one beyond is never asked in its
 place, whether a path Syncthing names for a folder is a directory, the vault's conflict copies and

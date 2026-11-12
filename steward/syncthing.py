@@ -392,8 +392,8 @@ def _config_file(environ: Mapping[str, str]) -> Path | None:
     `$XDG_STATE_HOME/syncthing` when that is an absolute path, else in `~/.local/state/syncthing`. Each is
     cleaned as Go's `filepath.Join` cleans it, lexically (`os.path.normpath`), so a `..` drops the name before
     it whether that is there or a link, and looked at by lstat, as Syncthing does, so a link to nothing is the
-    one found, and reading it refuses. Only one not there is passed by: one steward cannot look at refuses,
-    naming its path and cause, so an older config.xml beyond it is never asked in its place (DESIGN §6.6)."""
+    one found, and reading it refuses. Only one not there is passed by: one steward cannot look at refuses
+    (`dispatch.unlooked`), so an older config.xml beyond it is never asked in its place (DESIGN §6.6)."""
     home = Path(environ.get("HOME") or Path.home())
     if sys.platform == "darwin":
         found = [home / "Library" / "Application Support" / "Syncthing"]
@@ -405,13 +405,9 @@ def _config_file(environ: Mapping[str, str]) -> Path | None:
     for file in (Path(os.path.normpath(folder / "config.xml")) for folder in found):
         try:
             file.lstat()
-        except FileNotFoundError:
-            continue
         except OSError as error:
-            raise Unreachable(
-                f"steward cannot look at {error.filename} ({error.strerror}), so it cannot tell which "
-                "config.xml Syncthing keeps; make it readable by you"
-            ) from None
+            dispatch.unlooked(error, Unreachable)
+            continue
         return file
     return None
 

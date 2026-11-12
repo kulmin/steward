@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from steward import blobs, cache, clock, config, dispatch, events, lanecmd, lanes, log, plain, process
-from steward.dispatch import Denied, Marked, Refusal, Refused, Written
+from steward.dispatch import Denied, Marked, Refusal, Refused, Written, restorable
 from steward.lanes import Lane
 from steward.project import resolve
 
@@ -159,14 +159,15 @@ def locked(path: Path, *, top: Path, cause: str, timeout: float | None = None) -
 
 def refused(cause: str, top: Path, error: OSError) -> tuple[str, ...]:
     """Why a lock or a file below `top`, the root's `local/` or the registry's directory (`locked`, `held`),
-    refused for `error`, in the one form (`Marked`): steward's `cause`, then, when a permission bit refused
-    it, the owner's bits back as its step (`Denied`), and only then the system's words behind their marker.
+    refused for `error`, in the one form (`Marked`): steward's `cause`, then, when the owner's bits back clear
+    it (`restorable`), them as its step (`Denied`), and only then the system's words behind their marker.
+    Any other errno, macOS privacy's EPERM too, gets no step, as no bit of the owner's clears it (#440).
     The step names `top`, or, when the system lets steward reach no `top` (one it could not make, or one in a
     directory it cannot search), the nearest directory above it that it can reach, whose bits refused, so
     the step recovers. It names that directory only when the owner owns it: one they do not (`/` for a
     config home below a missing `HOME`) no bits of theirs restore, so the step only asks them to check the
     path's permissions. Each caller passes a refusal of steward's own, which names no errno, as it is."""
-    if not isinstance(error, PermissionError):
+    if not restorable(error):
         return Marked((cause,)).marked("The system said", Written(str(error)))
     reached = next(directory for directory in (top, *top.parents) if os.path.exists(directory))
     if os.stat(reached).st_uid != os.geteuid():

@@ -7,6 +7,9 @@ refusing a write, and moving the coordinator between machines. The design is
 each slice its goal, what it depends on and the DESIGN sections it implements. A slice's scope and acceptance
 are written in its own issue when it is dispatched, against DESIGN as it stands then.
 
+**Phase 1b is done** (#506): every slice and secret issue has merged, B5 last (#505, 2026-11-12), and every
+spike has its answer. Recall on a second machine waits for phase 4b, as planned.
+
 **What the order follows.** The owner asked whether steward is ready for a real project. The gaps named were
 secrets, moving between machines, a GitHub watcher, per-lane tool access and gate records. The slices go
 smallest and most useful first. One host can run a real project once the secret issues and B1 to B5 have
@@ -31,11 +34,11 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 
 | Item | Issue | State |
 | --- | --- | --- |
-| Project memory in `<root>/memory/`, with Claude's path linked to it | #371 | Done (#376). The coordinator's live check is still pending: a note written through Claude's path lands in `<root>/memory/`, and a new session recalls it. Recall on a second machine waits for phase 4b. |
+| Project memory in `<root>/memory/`, with Claude's path linked to it | #371 | Done (#376). The coordinator's live check is done: this host's coordinator memory resolves through the link into `<root>/memory/`, where its sessions have written notes since. Recall on a second machine waits for phase 4b. |
 | `secret run --env` on Secret Service, the backend setting, the trusted tool path, the prefix allowlist, access events | #372 | Done (#375). It also corrected DESIGN §5's tree, §6.3's `vault/` and §6.5's vault, key file and broker text. |
-| `secret unlock`: the owner-started broker, `secret list`, every `keepassxc-cli` read | #373 | Open, and next: #372 is done. |
-| `secret run --file` | #377 | Done: a file no name reaches, which `<cmd>` inherits at `/dev/fd/<n>`. |
-| `secret set`, `get --to-file`, `show --reveal`, `doctor`'s secret scan | #374 | Open. Follows #373, since writes need the vault password and only the broker holds it. Lands after the lease (B9, #393's amended order), so #374 adds the lease check to its writes. |
+| `secret unlock`: the owner-started broker, `secret list`, every `keepassxc-cli` read | #373 | Done (#384). |
+| `secret run --file` | #377 | Done (#415): a file no name reaches, which `<cmd>` inherits at `/dev/fd/<n>`. |
+| `secret set`, `get --to-file`, `show --reveal`, `doctor`'s secret scan | #374 | Done (#413), after the lease (B9), so its writes check the lease. |
 | Refused oversized events leave no blob | #378, #379 | Done (#380, #381). |
 | `pregate`'s shared gate and CI classifier | #359 | Done as `steward pr ready <N>` (#361). B1 adds recorded verdicts to it. |
 
@@ -43,33 +46,33 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 
 | Spike (DESIGN §9) | State | What is left |
 | --- | --- | --- |
-| Claude memory through a symlink | Link built (#376) | The coordinator's live check; recall on a second machine in phase 4b. |
+| Claude memory through a symlink | Answered: the link is built (#376), and the coordinator's live check found this host's coordinator memory resolving through it into `<root>/memory/` | Recall on a second machine, in phase 4b. |
 | KeePassXC as Secret Service, with the existing `secret-tool` attributes | Answered by B6 (#390): the lookups keep working; DESIGN §6.5 records the order of two matches, `Path`, exposure and the locked case | Nothing: the owner closed it (#447). KeePassXC never serves Secret Service, so no switch is made, and agents.kdbx is reached only through steward's own agent. |
 | Cache rebuild time on 100,000 events | Answered in phase 1 (S3): under 4 s (DESIGN §3) | Nothing. |
 | `--strict-mcp-config` against claude.ai connectors | Answered by B3 (#387): it keeps them out, plugin MCP servers too (claude 2.1.322, Linux; DESIGN §7) | Nothing for B4: plain lanes already launch with it. Not run on a Mac. |
-| Orca dispatch into a pre-launched agent terminal | Answered by B3 (#387) for Claude: `worker-start --terminal` types the preamble and task into the running agent and starts none of its own (Orca 1.4.256, Linux; DESIGN §7 item 4) | B5 builds on it, with the launch rules in §7 item 4. A pre-launched Codex terminal and macOS are not tested. |
+| Orca dispatch into a pre-launched agent terminal | Answered by B3 (#387) for Claude: `worker-start --terminal` types the preamble and task into the running agent and starts none of its own (Orca 1.4.256, Linux; DESIGN §7 item 4) | Nothing for phase 1b: B5 built on it (#505). A pre-launched Codex terminal and macOS are not tested. |
 
 ## Slices
 
-| Slice | Delivers | Depends on | Issue |
+| Slice | Delivers | Depends on | Issue and PR |
 | --- | --- | --- | --- |
-| [B1](#b1-gate-records) | `steward gate record\|show`; `pr ready` reads a recorded verdict | — | new |
-| [B2](#b2-the-github-watcher) | `steward watch github` and `steward pr wait` | — | new |
-| [B3](#b3-spike-mcp-isolation-and-orca-pre-launch) | Answers to the two §7 spikes | — | #387 |
-| [B4](#b4-mcp-catalog-and-rendering-for-plain-lanes) | `catalog/mcp.toml`, `[mcp]` in `project.toml`, `steward mcp list\|render`, plain lanes on their role's set | B3, #372 | #388 |
-| [B5](#b5-steward-launch-steward-root-and-orca-lanes-on-the-rendered-set) | `steward launch`, `steward root`, `steward secret header`, Orca lanes on their role's set | B3, B4, #373 | #389 |
-| [B6](#b6-spike-keepassxc-as-the-secret-service-provider) | The answer to the KeePassXC Secret Service spike | #372 | new |
-| [B7](#b7-steward-report) | `steward report`; the viewer's Reports page | — | new |
-| [B8](#b8-the-host-id-under-the-root) | The host id at `<root>/local/host-id` | — | new |
-| [B9](#b9-the-lease) | `steward lease show\|take\|release` and the lease checks | B8, B2, #374 | new |
-| [B10](#b10-steward-handoff) | `steward handoff` | B9 | new |
-| [B11](#b11-steward-resume) | `steward resume` | B9, B10, #373 | new |
-| [B12](#b12-parking-and-lane-redispatch) | `handoff --park` and `steward lane redispatch` | B7, B10, B11 | new |
-| [B13](#b13-the-generic-check-runner) | `steward watch checks <group>` | — | new |
+| [B1](#b1-gate-records) | `steward gate record\|show`; `pr ready` reads a recorded verdict | — | #385, merged (#398) |
+| [B2](#b2-the-github-watcher) | `steward watch github` and `steward pr wait` | — | #386, merged (#399) |
+| [B3](#b3-spike-mcp-isolation-and-orca-pre-launch) | Answers to the two §7 spikes | — | #387, merged (#503) |
+| [B4](#b4-mcp-catalog-and-rendering-for-plain-lanes) | `catalog/mcp.toml`, `[mcp]` in `project.toml`, `steward mcp list\|render`, plain lanes on their role's set | B3, #372 | #388, merged (#504) |
+| [B5](#b5-steward-launch-steward-root-and-orca-lanes-on-the-rendered-set) | `steward launch`, `steward root`, `steward secret header`, Orca lanes on their role's set | B3, B4, #373 | #389, merged (#505) |
+| [B6](#b6-spike-keepassxc-as-the-secret-service-provider) | The answer to the KeePassXC Secret Service spike | #372 | #390, merged (#409) |
+| [B7](#b7-steward-report) | `steward report`; the viewer's Reports page | — | #391, merged (#401) |
+| [B8](#b8-the-host-id-under-the-root) | The host id at `<root>/local/host-id` | — | #392, merged (#400) |
+| [B9](#b9-the-lease) | `steward lease show\|take\|release` and the lease checks | B8, B2, #374 | #393, merged (#412) |
+| [B10](#b10-steward-handoff) | `steward handoff` | B9 | #394, merged (#414) |
+| [B11](#b11-steward-resume) | `steward resume` | B9, B10, #373 | #395, merged (#424) |
+| [B12](#b12-parking-and-lane-redispatch) | `handoff --park` and `steward lane redispatch` | B7, B10, B11 | #396, merged (#435) |
+| [B13](#b13-the-generic-check-runner) | `steward watch checks <group>` | — | #397, merged (#402) |
 
-B1, B2, B3, B6, B7, B8 and B13 can start at once. The secret issues run beside them in the order #372 (done),
-#373 (next), #377, #374. Phase 1b is done when every slice has merged and every spike has an answer, with CI
-green on `main` (DESIGN §9).
+B1, B2, B3, B6, B7, B8 and B13 could start at once. The secret issues ran beside them in the order #372,
+#373, #377, #374. Phase 1b is done when every slice has merged and every spike has an answer, with CI green on
+`main` (DESIGN §9).
 
 ### B1. Gate records
 
@@ -135,8 +138,10 @@ servers past B5 (DESIGN §2 Known limits): B3 did not test dispatch into a pre-l
   `root.started`. `steward secret header` prints a header server's headers through the broker, and `render`
   takes `header` servers. Codex Orca lanes and a Codex root session keep their user config's servers
   (DESIGN §2 Known limits). Nothing ran against a real Claude, Orca or MCP server, and nothing on a Mac.
-- Open, for the owner: the live check that an Orca lane started with `steward lane start` lists only its
-  role's servers needs a scratch Orca and a logged-in `claude`, so the coordinator runs it, not a lane.
+- Live-checked by the coordinator on #505's head (a scratch Orca 1.4.256, claude 2.1.322): a Claude Orca
+  lane lists only its role's servers, shows no trust dialog, and is dispatched after its `SessionStart`
+  mark; `steward root` keeps exactly its listed connector. One case failed: a root with connectors admits
+  a server at the URL of one of its http servers under another name, now a DESIGN §2 known limit (#506).
 
 ### B6. Spike: KeePassXC as the Secret Service provider
 

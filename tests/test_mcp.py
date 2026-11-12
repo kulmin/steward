@@ -165,11 +165,13 @@ def test_an_http_server_s_header_comes_from_steward_secret_header_at_each_connec
 
 
 DOCS = "https://docs-connector.example/mcp"  # a claude.ai connector's URL, as the account's list holds it
+# A connector by its name, which Claude blocks, and a URL with Claude's wildcard `*`, which admits every match
+REFUSED = ("claude.ai Docs", "https://*.anthropic.com/*")
 
 
 @pytest.mark.parametrize(
     ("agent", "connectors"),
-    [("claude", []), ("claude", [DOCS]), ("codex", []), ("claude", ["claude.ai Docs"])],
+    [("claude", []), ("claude", [DOCS]), ("codex", []), *(("claude", [entry]) for entry in REFUSED)],
 )
 def test_steward_root_starts_the_coordinator_on_its_set_with_its_config_inside_the_root(
     project, fake_bin, tmp_path, agent, connectors
@@ -178,7 +180,8 @@ def test_steward_root_starts_the_coordinator_on_its_set_with_its_config_inside_t
     # root's own local/, never beside a lane's tree or outside the root, reading the vault as no lane. Claude
     # keeps only the claude.ai connectors project.toml lists (decision 18), by URL, the one key Claude 2.1.322
     # admits a connector by, and with one URL entry it admits every remote server by URL alone, the root's
-    # http servers too. `root.started` records the set and those URLs. A connector listed by name refuses.
+    # http servers too. `root.started` records the set and those URLs. A connector listed by name, or by a
+    # URL with a wildcard, which would admit servers nobody listed, refuses before anything is written.
     toml = project / "project.toml"
     text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
     text = text.replace("servers = []", 'servers = ["dokploy-staging", "cloudflare"]', 1)
@@ -187,11 +190,9 @@ def test_steward_root_starts_the_coordinator_on_its_set_with_its_config_inside_t
     write_script(fake_bin / agent, f'printf "%s\\n" "$@" > "{argv_file}"; env > "{env_file}"')
     started = steward("root", "--agent", agent, cwd=project)
     logged = [json.loads(line) for day in events.log_files(project) for line in day.read_text().splitlines()]
-    if connectors == ["claude.ai Docs"]:
-        assert (
-            started.returncode == 1
-            and "lists 'claude.ai Docs': list each claude.ai connector by its URL" in (started.stderr)
-        )
+    if connectors and connectors[0] in REFUSED:
+        assert started.returncode == 1
+        assert f"lists {connectors[0]!r}: list each claude.ai connector by its URL" in started.stderr
         assert not argv_file.exists() and "root.started" not in [event["kind"] for event in logged]
         assert not (project / "local" / "root.mcp.json").exists()
         return

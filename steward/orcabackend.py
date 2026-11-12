@@ -28,7 +28,6 @@ from pathlib import Path
 
 from steward import blobs, cache, events, lanes, log, orca, plain, scrub
 from steward.dispatch import (
-    CHECKOUT,
     NO_ASK_CLAUDE,
     NO_ASK_FILES,
     DispatchBackend,
@@ -50,7 +49,7 @@ from steward.dispatch import (
     worktrees_dir,
 )
 from steward.lanes import Lane
-from steward.mcp import claude_flags
+from steward.mcp import STEWARD, Server, claude_flags
 
 # Orca message type → the steward event a lane's message of that type is.
 INBOX_KINDS = {
@@ -87,21 +86,25 @@ def require(environ: Mapping[str, str], reason: tuple[str, ...]) -> None:
 
 
 def launch_args(
-    root: Path, lane: str, servers: list[str], mcp: list[str], model: str | None, effort: str | None
+    root: Path, lane: str, servers: tuple[Server, ...], mcp: list[str], model: str | None, effort: str | None
 ) -> list[str]:
     """A Claude Orca lane's argv, which `steward launch` runs in the lane's terminal (`_launch`): the
     permission mode Orca gives the agents it launches, which a lane keeps, with only a plain lane's MCP
     isolation added (`mcp.claude_flags`), the deny of its question tool, and a SessionStart hook that marks
     the prompt reached (`READY`), as Claude runs it only past its trust dialog. Interactive Claude also adds
     the IDE's server, past every flag here, which `steward launch` keeps out by the environment it gives it
-    (`launch.NO_IDE`); the model and effort go here, as Orca refuses them for a terminal it did not start."""
+    (`launch.NO_IDE`); the model and effort go here, as Orca refuses them for a terminal it did not start.
+    It reads the user's settings alone, which hold Orca's status hooks: the checkout's project and local
+    settings could bring the IDE's server back through their `env`, ask before a tool past bypass, or turn
+    the hook off (DESIGN §7 item 4)."""
     ready = worktrees_dir(root) / READY.format(lane=lane)
     hook = {
         "matcher": "startup",
         "hooks": [{"type": "command", "command": shlex.join(["touch", str(ready)])}],
     }
     settings = {**NO_ASK_CLAUDE, "hooks": {"SessionStart": [hook]}}
-    argv = ["claude", "--dangerously-skip-permissions", *(["--model", model] if model else [])]
+    argv = ["claude", "--dangerously-skip-permissions", "--setting-sources", "user"]
+    argv += ["--model", model] if model else []
     return [*argv, *(["--effort", effort] if effort else []), *claude_flags(servers, mcp, **settings)]
 
 
@@ -421,7 +424,7 @@ class OrcaBackend(DispatchBackend):
         worktree, ready = Path(record["worktree"]), worktrees_dir(self.root) / READY.format(lane=lane)
         trust(self.environ, worktree)
         ready.unlink(missing_ok=True)  # an earlier launch's, as on a second try
-        launch = [str(CHECKOUT / "bin" / "steward"), "--project", str(self.root), "launch"]
+        launch = [str(STEWARD), "--project", str(self.root), "launch"]
         command = shlex.join(["exec", *launch, "--role", record["kind"]])
         lanes.update_record(self.root, lane, launched=True)  # first: an agent may run there from now on
         terminal = self._orca(orca.create_terminal, worktree, lane, command)
@@ -441,8 +444,9 @@ class OrcaBackend(DispatchBackend):
                 break
             if time.monotonic() > deadline:
                 failed = (
-                    f"Claude did not reach its prompt within {PROMPT_WAIT:g} s, as where it shows a dialog "
-                    "(its trust dialog in a folder it has not trusted), which steward never answers",
+                    f"Claude's SessionStart hook did not mark its prompt reached within {PROMPT_WAIT:g} s: "
+                    "it may wait at a dialog, which steward never answers, or a setting (`disableAllHooks`, "
+                    "`allowManagedHooksOnly`) may keep the hook from running",
                 )
                 break
             time.sleep(0.5)

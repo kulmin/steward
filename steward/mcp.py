@@ -188,17 +188,22 @@ def arguments(project: Config, servers: tuple[Server, ...], agent: str, worktree
 
 
 def claude_flags(
-    servers: list[str], mcp: list[str], connectors: tuple[str, ...] = (), **settings: object
+    servers: tuple[Server, ...], mcp: list[str], connectors: tuple[str, ...] = (), **settings: object
 ) -> list[str]:
-    """Claude's flags that give it the servers named `servers`, whose config `mcp` names (`arguments`), and no
-    other (DESIGN §7 item 4): `--strict-mcp-config` keeps out every server outside that config, the claude.ai
-    connectors among them, and `--settings` allows those servers alone, a second guard, carrying `settings`
-    too; `--no-chrome` keeps out Claude in Chrome's server, which `~/.claude.json` or the environment can turn
-    on past both. The root session keeps the claude.ai `connectors` the owner lists, which only the
-    `--settings` list then bounds (decision 18)."""
+    """Claude's flags that give it `servers`, whose config `mcp` names (`arguments`), and no other (DESIGN §7
+    item 4): `--strict-mcp-config` keeps out every server outside that config, the claude.ai connectors among
+    them, and `--settings` allows those servers alone, a second guard, carrying `settings` too; `--no-chrome`
+    keeps out Claude in Chrome's server, which `~/.claude.json` or the environment can turn on past both. The
+    root session keeps the claude.ai `connectors` the owner lists by URL, which only the `--settings` list
+    then bounds (decision 18). Each entry is as Claude 2.1.322 matches it: a stdio server by name, a remote
+    one by its URL, as a connector by no other, and every remote one by URL alone once one entry is a URL."""
+    entries = [
+        {"serverUrl": server.url} if server.transport == "http" else {"serverName": server.name}
+        for server in servers
+    ]
     allowed = {
         "disableClaudeAiConnectors": not connectors,
-        "allowedMcpServers": [{"serverName": name} for name in (*servers, *connectors)],
+        "allowedMcpServers": [*entries, *({"serverUrl": url} for url in connectors)],
     }
     strict = [] if connectors else ["--strict-mcp-config"]
     flags = json.dumps({**allowed, **settings}, separators=(",", ":"))

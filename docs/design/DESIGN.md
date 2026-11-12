@@ -1083,7 +1083,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `request_user_input` (Plan mode) and `request_user_input_async`, both offered even by `codex exec`, and
   both off with `tools.experimental_request_user_input = { enabled = false }` (Codex's parser refuses a
   bare `false` there). Plain lanes take them as flags: Claude's deny in its `--settings`, Codex's as a
-  `-c`, and so does a Claude Orca lane, which steward launches (§7 item 4). Orca launches a Codex lane's
+  `-c`, and so do a Claude Orca lane, which steward launches (§7 item 4), and the root session `steward root`
+  starts, of either agent, whatever guard files the root has and whatever its cwd. Orca launches a Codex lane's
   agent with flags of its own and passes none of steward's (`--dangerously-bypass-approvals-and-sandbox`),
   so a Codex Orca lane's new tree holds the agent's file, which it reads from its working directory,
   `.codex/config.toml`, written before any agent runs there and once
@@ -1099,7 +1100,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   HEAD tracks nothing at the file's path or where its directory goes, leaves the file out of what git lists
   and counts it only once it holds other bytes; once HEAD does, the path is the repo's, checked as any
   (Known limits). `steward init` writes both
-  files at the root for a coordinator session there, beside what each holds (Claude Code writes its own
+  files at the root for a coordinator session started there some other way than `steward root`, beside what each holds (Claude Code writes its own
   permission grants into Claude's), on a new root and an existing one; a file it cannot read as the agent's
   stays as it is, with a line naming what to add. `steward resume` writes them the same way, as Syncthing
   carries no dot name, and doctor's `root.guard` line is a WARN, naming `steward init`, while either is
@@ -3428,8 +3429,9 @@ How to handle it flexible?"*
    - **Claude Code**: it writes `<worktree>.mcp.json`, next to the worktree and outside the checkout, and
      launches with `--mcp-config <worktree>.mcp.json --strict-mcp-config`. It adds `--settings` carrying
      `disableClaudeAiConnectors: true` (connectors are off unless the role lists one) and an
-     `allowedMcpServers` list equal to the role set (`[{"serverName": "<name>"}, …]`), so nothing else can
-     load. A plain lane keeps its fixed `--allowedTools` list and gains exactly `mcp__<server>`, that
+     `allowedMcpServers` list equal to the role set, so nothing else can load: a stdio server by name
+     (`{"serverName": "<name>"}`), an http one by its URL (`{"serverUrl": "<url>"}`), as Claude 2.1.322
+     matches every remote server by URL alone once one entry is a URL, as the root's connectors are. A plain lane keeps its fixed `--allowedTools` list and gains exactly `mcp__<server>`, that
      server's tools, for each server of the set, and nothing for any other (#388). `--strict-mcp-config` alone
      already keeps out every server not in `--mcp-config`: user, project and plugin servers and the
      claude.ai connectors (B3, claude 2.1.322); the `--settings` keys are a second guard. Two servers Claude
@@ -3458,13 +3460,18 @@ How to handle it flexible?"*
      uses the same generator with the coordinator role and execs the agent at the coordinator's cwd. Claude's
      config is the root's own, `<root>/local/root.mcp.json`, never outside the root, and its servers read
      the vault as no lane (no `STEWARD_LANE`). It takes `claude_flags` as a lane does, with
-     `CLAUDE_CODE_AUTO_CONNECT_IDE=0`, but keeps the claude.ai connectors `[mcp] connectors` lists by name
-     (decision 18): with any listed it drops `--strict-mcp-config`, which would keep every connector out,
-     sets `disableClaudeAiConnectors` false, and lets the `allowedMcpServers` list, the role's servers and
-     those connectors, bound the set. Codex's interactive command takes no `--ignore-user-config`, so a Codex
-     root session gets the coordinator's `-c` overrides with `NO_SERVERS_CODEX` and keeps its user config's
-     servers, model and effort (§2 Known limits). `root.started` records the agent, the set and the
-     connectors kept.
+     `CLAUDE_CODE_AUTO_CONNECT_IDE=0` and the deny of its question tool in its `--settings`, but keeps the
+     claude.ai connectors `[mcp] connectors` lists (decision 18), each by its URL, as the account's connector
+     list gives it: Claude 2.1.322 admits a connector by `serverUrl` alone, and blocks one listed by name
+     ("blocked by enterprise policy", B5's live check). An entry that is no `https://` URL, or holds a `*`,
+     which would admit servers nobody listed, refuses the launch before anything is written. With any
+     listed it drops `--strict-mcp-config`, which would keep every connector out, sets
+     `disableClaudeAiConnectors` false, and lets the `allowedMcpServers` list, the role's servers and those
+     connectors, bound the set. Codex's interactive command takes no `--ignore-user-config`, so a Codex root
+     session gets the coordinator's `-c` overrides with `NO_SERVERS_CODEX` and the deny of its question
+     tools, and keeps its user config's servers, model and effort (§2 Known limits). `root.started` records
+     the agent, the set and the connector URLs its allowlist admits; whether the account holds a connector
+     at each, steward cannot see.
    - **Where it plugs into Orca.** `orca-ide orchestration worker-start` takes no per-launch agent arguments
      or environment (verified in `--help`), so for a Claude lane steward launches the agent and Orca
      dispatches into it (B3, #387). `steward lane start` renders the lane's set and records the launch
@@ -3486,8 +3493,19 @@ How to handle it flexible?"*
        `--settings`, so its tree needs no guard file. A plain lane's `--allowedTools` list and `dontAsk` do
        not apply: B5 changes which servers an Orca lane reaches, not its permission model, and under bypass
        the set is what bounds MCP, so `--allowedTools` would add nothing. Gates need `Agent` for
-       `/code-review`, and lanes use `WebFetch` and `TodoWrite`. No `--setting-sources ""` either: the lane
-       reads its settings as it did under Orca's launch;
+       `/code-review`, and lanes use `WebFetch` and `TodoWrite`;
+     - **nothing in the checkout reaches the launch.** It takes `--setting-sources user`: the owner's user
+       settings, which hold Orca's status hooks, and no project or local settings file of the worktree's.
+       The branch a lane checks out is the lane's, or a PR's under a gate, and its `.claude/settings.json`
+       could bring the IDE's server back through its `env` (Claude applies settings `env` after its launch
+       environment, and neither `CLAUDE_CODE_AUTO_CONNECT_IDE` nor `CLAUDE_CODE_SSE_PORT` is on its list of
+       keys a project may not set), put a permission prompt before a tool with `permissions.ask`, which
+       bypass mode does not skip, or stop the hook below with `disableAllHooks`; steward's trust record
+       makes those settings load with no dialog. The lane gives up with them the project's `CLAUDE.md`,
+       `AGENTS.md`, `.claude/rules`, `.claude/skills` and `.claude/agents`, which Claude 2.1.322 reads only
+       with project settings on (read in the bundle), as a plain lane, which loads no settings file at all
+       (`--setting-sources ""`), does; the user's skills and `CLAUDE.md` stay. The steward repo tracks none
+       of these files at its default branch (B5 fix round, 2026-11-13);
      - **the folder trusted.** Claude in a folder it has not trusted first shows its trust dialog, and typed
        input reaches the dialog, not the agent. Claude 2.1.322 looks for a trust record from the cwd up to
        its git root only (read in the bundle), and a lane's worktree is its own git root, so the project
@@ -3506,7 +3524,8 @@ How to handle it flexible?"*
        hook (matcher `startup`) that makes `<lane>.ready` beside the worktree, which Claude runs only past
        its trust dialog; `lane start` waits for it up to 60 s (`PROMPT_WAIT`) and dispatches only then. A
        terminal that ends first, a prompt that does not come or a failed `terminal show` refuses the start
-       by name: steward closes the terminal, fails the task, and the start's refusal removes the tree; a
+       by name, a missing mark naming both causes it may have, a dialog or a user or managed setting that
+       keeps the hook from running (`disableAllHooks`, `allowManagedHooksOnly`): steward closes the terminal, fails the task, and the start's refusal removes the tree; a
        terminal it cannot close stays on record for `lane retire` to close. Nothing is typed into a dialog.
        A start Orca fails at its agent-readiness stage is tried once more in a fresh terminal (#461);
      - `worker-start` refuses `--model` and `--effort` with `--terminal`, so they go on the launch;
@@ -3580,7 +3599,7 @@ How to handle it flexible?"*
 | Codex 0.167.2's default features `apps` and `plugins` bring in servers past `--ignore-user-config`, and `-c features.apps=false -c features.plugins=false` stops both | **Verified** (fix round 2 of #504, 2026-11-13, Linux): `codex exec` with a lane's flags, a private HOME and CODEX_HOME, a fake ChatGPT login, a local fake Responses API and backend. Without the switches it fetched the installed plugins and opened `/backend-api/ps/mcp` (`initialize`), and offered `list_mcp_resources`, `list_mcp_resource_templates` and `read_mcp_resource`; with `apps` off the apps server and the resource tools were gone but the plugin fetches stayed; with both off, neither. A repo skill naming a stdio server in its `agents/openai.yaml`, mentioned in the prompt, installed and started nothing under `exec` with `skill_mcp_dependency_install` on (the probe's file may not match Codex's format); it is off for what Codex says the feature does, "Install and enable the missing MCP servers in your global config" |
 | An agent starts a stdio server in its own cwd, outside the lane's sandbox | **Verified for Codex** by the gate of #504 on d084b13 (a probe server wrote its `pwd`, the worktree, and wrote outside the profile's roots; `npx -y @dokploy/mcp` ran a package planted in `./node_modules`). Claude's stdio schema has `command`, `args` and `env`, no `cwd` (2.1.322 bundle) |
 | Claude adds the IDE server only from its interactive interface, and Claude in Chrome's from `--chrome`, `CLAUDE_CODE_ENABLE_CFC` or `claudeInChromeDefaultEnabled`, `--no-chrome` overriding both, outside `--strict-mcp-config` | Read in the claude 2.1.322 bundle (2026-11-13); not run |
-| `mcp__<server>` in `--allowedTools` allows every tool of that server and no other's; `allowedMcpServers` takes `{"serverName": "<name>"}` entries | Per the Claude Code docs (permissions; managed MCP settings); not run in B4 |
+| `mcp__<server>` in `--allowedTools` allows every tool of that server and no other's; `allowedMcpServers` takes `{"serverName": "<name>"}` entries | Per the Claude Code docs (permissions; managed MCP settings); not run in B4. B5's live check ran a stdio server by name in a lane |
 | A rendered set's servers start under each agent, a `secret run`-wrapped one with its vault entries | **Assumed.** B4's rows check the rendered config, the overrides and the launch flags; nothing ran against a real MCP server, and nothing on a Mac |
 | `codex mcp list` accepts `--ignore-user-config` | **No** (0.162.1 rejects it), so the S4 live check uses a marker server instead |
 | Codex loads `.codex/config.toml` from the project root down to the cwd, only for trusted projects | Verified in docs |
@@ -3592,7 +3611,7 @@ How to handle it flexible?"*
 | A `SessionStart` hook (matcher `startup`) in `--settings` runs in an interactive session, past the trust dialog and before the prompt takes input | **Assumed** (Claude Code's hooks docs; B5's rows run a fake claude). The post-merge live check verifies it |
 | Codex's `http_headers_helper` is a string | Verified with `codex mcp get` under a private `CODEX_HOME` (codex-cli 0.167.2, 2026-11-13): a string is taken, an array or a table refused. That Codex runs it as a shell command, as Claude does `headersHelper`, is assumed |
 | Interactive `codex` takes `--ignore-user-config` | **No** (codex-cli 0.167.2 refuses it; only `codex exec` takes it), so a Codex root session keeps its user config's servers |
-| `allowedMcpServers` keeps a claude.ai connector the root lists by its name (`claude.ai Google Drive`) | **Assumed** from B3: sessions named the connector so, and a list without it dropped it. Not run with one listed |
+| `allowedMcpServers` keeps a claude.ai connector the root lists by its name (`claude.ai Google Drive`) | **No** (B5's live check, claude 2.1.322, 2026-11-13): an entry by name, display name or tool prefix printed "blocked by enterprise policy"; `{"serverUrl": "https://*.anthropic.com/*"}` admitted the Claude Docs connector and kept the user's servers out. Read in the bundle: once one entry is a `serverUrl`, every remote server is matched by URL alone. So the root lists each connector by its URL; the live recheck confirms one exact URL |
 
 ## 8. Rules carry-over
 

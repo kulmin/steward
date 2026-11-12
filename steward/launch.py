@@ -13,7 +13,7 @@ from pathlib import Path
 
 from steward import config, environment, events, lanes, log, mcp, plain
 from steward.config import AGENTS, LANE_KINDS
-from steward.dispatch import Refused, parts
+from steward.dispatch import NO_ASK_CLAUDE, NO_ASK_CODEX, Refused, parts
 from steward.project import resolve
 
 # Interactive Claude adds the IDE's MCP server past --strict-mcp-config and allowedMcpServers unless this is
@@ -51,22 +51,30 @@ def run(args: argparse.Namespace) -> int:
 
 
 def run_root(args: argparse.Namespace) -> int:
-    """Start the root session on the coordinator's servers: Claude with its config in the root's `local/`
-    and the claude.ai connectors project.toml lists (`[mcp] connectors`, decision 18), or Codex with its
-    `-c` overrides, which skips no user config's servers, as its interactive command takes no
-    `--ignore-user-config` (DESIGN §2, Known limits). `root.started` records the set and the connectors."""
+    """Start the root session on the coordinator's servers, with the deny of its question tool on its own
+    launch, whatever guard file the root has and whatever the cwd (#448): Claude with its config in the
+    root's `local/` and the claude.ai connectors project.toml lists by URL (`[mcp] connectors`, decision 18),
+    as Claude 2.1.322 admits a connector by no other key, or Codex with its `-c` overrides, which skips no
+    user config's servers, as its interactive command takes no `--ignore-user-config` (DESIGN §2, Known
+    limits). `root.started` records the set and the connector URLs its allowlist admits."""
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
         project = config.load(root)
         agent = args.agent or project.agent
-        servers = mcp.rendered(project, "coordinator", agent)
-        rendered, names = mcp.arguments(project, servers, agent, None), [server.name for server in servers]
         kept = list(project.mcp_connectors) if agent == "claude" else []
+        for url in kept:  # a wildcard would admit servers nobody listed, the user config's among them
+            if not url.startswith("https://") or "*" in url:
+                raise Refused(
+                    f"project.toml's mcp.connectors lists {url!r}: list each claude.ai connector by its "
+                    "URL (https://…, no wildcard), the one key Claude admits a connector by"
+                )
+        servers = mcp.rendered(project, "coordinator", agent)
+        rendered = mcp.arguments(project, servers, agent, None)
         if agent == "claude":
-            argv = ["claude", *mcp.claude_flags(names, rendered, tuple(kept))]
+            argv = ["claude", *mcp.claude_flags(servers, rendered, tuple(kept), **NO_ASK_CLAUDE)]
         else:  # its user config, which it reads, sets its model and effort
-            argv = ["codex", *plain.NO_SERVERS_CODEX, *rendered]
-        data = {"agent": agent, "mcp": names, "connectors": kept}
+            argv = ["codex", *plain.NO_SERVERS_CODEX, "-c", NO_ASK_CODEX, *rendered]
+        data = {"agent": agent, "mcp": [server.name for server in servers], "connectors": kept}
         events.append(root, "root.started", actor="root", data=data, environ=os.environ)
         os.execvpe(argv[0], argv, {**os.environ, **NO_IDE})
     except log.ERRORS as error:

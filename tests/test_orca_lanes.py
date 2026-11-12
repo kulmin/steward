@@ -168,8 +168,10 @@ def test_a_claude_orca_lane_runs_on_its_role_s_servers_alone_in_the_permission_m
     # the lane's recorded launch: the permission mode Orca gives the agents it launches, kept, with only a
     # plain lane's MCP isolation added (the role's config alone, strict, the allowedMcpServers guard, no
     # Chrome, and an environment that keeps out the IDE's server, which interactive Claude adds past them),
-    # and the model and effort, which Orca refuses with `--terminal`. Orca dispatches into that terminal and
-    # starts no agent of its own. The project selects two servers; the author's set is one of them.
+    # and the model and effort, which Orca refuses with `--terminal`. It reads the user's settings alone, so
+    # nothing the checkout's .claude/ holds can bring the IDE's server back, ask past bypass or turn its
+    # hooks off. Orca dispatches into that terminal and starts no agent of its own. The project selects two
+    # servers; the author's set is one of them.
     toml = lab.root / "project.toml"
     text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
     text = text.replace("servers = []", 'servers = ["cloudflare", "dokploy-staging"]', 1)
@@ -179,11 +181,12 @@ def test_a_claude_orca_lane_runs_on_its_role_s_servers_alone_in_the_permission_m
     call = lab.wait(lambda: lab.call(1), what="the agent", lane=lane)
     argv, worktree = call["argv"], data_of(lab, lane, "lane.started")["worktree"]
     assert data_of(lab, lane, "lane.started")["mcp"] == ["dokploy-staging"]
-    assert argv[:5] == ["--dangerously-skip-permissions", "--model", "opus", "--effort", "high"]
+    assert argv[:3] == ["--dangerously-skip-permissions", "--setting-sources", "user"]
+    assert argv[3:7] == ["--model", "opus", "--effort", "high"]
     assert "--permission-mode" not in argv and "--allowedTools" not in argv and "-p" not in argv
     assert flag(argv, "--mcp-config") == f"{worktree}.mcp.json"
     assert list(json.loads(Path(flag(argv, "--mcp-config")).read_text())["mcpServers"]) == ["dokploy-staging"]
-    assert "--strict-mcp-config" in argv and "--no-chrome" in argv and "--setting-sources" not in argv
+    assert "--strict-mcp-config" in argv and "--no-chrome" in argv
     settings = json.loads(flag(argv, "--settings"))
     assert settings["allowedMcpServers"] == [{"serverName": "dokploy-staging"}]
     assert (
@@ -211,13 +214,16 @@ def test_no_dispatch_reaches_a_claude_lane_before_it_sits_at_its_prompt(lab, mon
     # Orca types the task into the agent as it finds it, and a dialog of Claude's (its trust dialog first)
     # takes typed input as its answer: the start waits for the prompt, which Claude's SessionStart hook
     # marks, and dispatches only then. A prompt that does not come refuses the start: its terminal closed,
-    # its task failed, nothing typed into the dialog and nothing left.
+    # its task failed, nothing typed into the dialog and nothing left. The refusal names both causes it may
+    # have, a dialog or a setting that keeps the hook from running.
     monkeypatch.setenv("FAKE_CLAUDE_DIALOG", "1")
     monkeypatch.setattr(orcabackend, "PROMPT_WAIT", 1.0)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
-    assert "Claude did not reach its prompt within 1 s" in capsys.readouterr().err
+    refusal = capsys.readouterr().err
+    assert "Claude's SessionStart hook did not mark its prompt reached within 1 s" in refusal
+    assert "a dialog" in refusal and "`disableAllHooks`" in refusal
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     assert lab.kinds(lane)[-2:] == ["lane.refused", "lane.retired"]
     order = commands(lab)
@@ -228,6 +234,30 @@ def test_no_dispatch_reaches_a_claude_lane_before_it_sits_at_its_prompt(lab, mon
     update = next(entry["argv"] for entry in orca_calls(lab) if "task-update" in entry["argv"])
     assert flag(update, "--status") == "failed"
     assert not list(dispatch.worktrees_dir(lab.root).iterdir())
+
+
+def test_a_plain_retire_closes_the_terminal_a_refused_claude_start_could_not_close_before_any_dispatch(
+    lab, monkeypatch, capsys
+):
+    # A start whose prompt never came and whose terminal steward could not close keeps that terminal on
+    # record, with no dispatch: the terminal steward opened names the agent, so a plain `lane retire` closes
+    # it and removes the tree, with no `--agent-stopped`.
+    monkeypatch.setenv("FAKE_CLAUDE_DIALOG", "1")
+    monkeypatch.setenv("FAKE_ORCA_CLOSE_FAILS", "1")
+    monkeypatch.setattr(orcabackend, "PROMPT_WAIT", 1.0)
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
+    assert "`steward lane retire` closes" in capsys.readouterr().err
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    record = lanes.record(lab.root, lane)
+    assert record["opened"] and record["terminal"] and not record.get("dispatch")
+    pid = json.loads((lab.orca / "state.json").read_text())["terminals"][record["terminal"]]["pid"]
+    monkeypatch.delenv("FAKE_ORCA_CLOSE_FAILS")
+    assert cli.main(["lane", "retire", lane]) == 0, capsys.readouterr().err
+    assert lab.status(lane) == "retired" and not Path(record["worktree"]).exists()
+    with pytest.raises(ProcessLookupError):
+        os.killpg(pid, 0)
 
 
 def test_a_claude_lane_s_worktree_is_recorded_trusted_in_claude_s_config_and_nothing_else_changes(lab):

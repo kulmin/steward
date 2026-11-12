@@ -534,9 +534,8 @@ def start(
             session = argv = None
             if not orca_launched:  # steward launches the agent, on its role's servers (DESIGN §7)
                 rendered = mcp.arguments(project, servers, agent, worktree)
-                names = [server.name for server in servers]
             if chosen == "orca" and not orca_launched:  # what `steward launch` runs in the lane's terminal
-                argv = orcabackend.launch_args(root, lane, names, rendered, args.model, args.effort)
+                argv = orcabackend.launch_args(root, lane, servers, rendered, args.model, args.effort)
             elif chosen == "plain":
                 if agent == "claude":  # a version 4 UUID, as uuid.uuid4 makes it; uuid imports platform
                     digits = os.urandom(16).hex()
@@ -548,7 +547,7 @@ def start(
                     config=project,
                     kind=args.kind,
                     session=session,
-                    servers=names,
+                    servers=servers,
                     mcp=rendered,
                     model=args.model,
                     effort=args.effort,

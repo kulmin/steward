@@ -91,7 +91,7 @@ class Config(NamedTuple):
     mcp_roles: dict[
         str, tuple[str, ...]
     ]  # each role's that [mcp.roles] sets; a role it does not gets its default
-    mcp_connectors: tuple[str, ...]  # the claude.ai connectors the root session keeps ([mcp] connectors)
+    mcp_connectors: tuple[str, ...]  # the URLs of the claude.ai connectors the root keeps ([mcp] connectors)
     # Keys this version does not know: a newer steward may have written them, so they warn rather than fail.
     unknown_keys: tuple[str, ...]
 
@@ -386,7 +386,7 @@ backend = "keepassxc"
 # docs; an investigator docs and read; acceptance docs and read, none on prod.
 [mcp]
 servers = []
-connectors = []  # claude.ai connectors `steward root` keeps, by name ("claude.ai Google Drive"); never a lane
+connectors = []  # claude.ai connectors `steward root` keeps, each by its URL ("https://…"); never a lane
 
 [mcp.roles]  # coordinator, author, gate, accept, investigate: each a list of servers, within its hard limit
 """

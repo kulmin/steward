@@ -402,7 +402,8 @@ RECORD = {
     "tmp_env": dict.fromkeys(TMP_NAMES, Path),
     # Whether the start made the agent its own temporary directory (`lanecmd.start`), unrecorded before #427
     # `parking`: whether `handoff --park` told the lane to park (`handoff._park`)
-    **dict.fromkeys(("launched", "retired", "exited", "tmp_own", "parking"), bool),
+    # `opened`: whether steward opened the lane's terminal, a Claude Orca lane's (`orcabackend._launch`)
+    **dict.fromkeys(("launched", "retired", "exited", "tmp_own", "parking", "opened"), bool),
     "argv": [events.ARGUMENT],
     # A pid, as a C int, and whether ps could not tell its start time (`plain._identified`); `sent`, the epoch
     # second before a new-session was sent, whether it relaunched, and the id of the lane's last event then

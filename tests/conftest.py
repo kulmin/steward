@@ -9,7 +9,7 @@ import warnings
 from pathlib import Path
 
 import pytest
-from helpers import ORCA_FAKES, FakeSyncthing, initialised, write_script
+from helpers import ORCA_FAKES, FakeSyncthing, initialised, start_forks, write_script
 from lanefixtures import Watching, orca_lab, plain_lab
 
 from steward import orca, process
@@ -49,6 +49,7 @@ def isolated_env(tmp_path, monkeypatch):
     tmux_tmpdir = tempfile.mkdtemp(prefix="steward-test-", dir="/tmp")
     monkeypatch.setenv("TMUX_TMPDIR", tmux_tmpdir)
     monkeypatch.setenv("NO_COLOR", "1")
+    start_forks(os.environ)  # at the worker's first row, from the environment as isolated
     yield home
     if not Path("/proc").is_dir():
         shutil.rmtree(tmux_tmpdir)

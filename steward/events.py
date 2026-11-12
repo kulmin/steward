@@ -347,20 +347,20 @@ def real(path: Path | str) -> str:
 
 
 def same(one: Path | str, other: Path | str) -> bool:
-    """Whether `one` and `other` name one file, by its identity (`_identity`), never by their text: a
+    """Whether `one` and `other` name one file, by its identity (`identity`), never by their text: a
     filesystem that folds case opens one directory under names that differ in case, a casefold ext4's getcwd
     names it in the case its first lookup used, which a later lookup may change, and macOS's APFS opens a
     name given in NFC for one stored in NFD; git and Orca each name it as they found it (#228)."""
-    return _identity(one) == _identity(other)
+    return identity(one) == identity(other)
 
 
 def within(path: Path | str, top: Path | str) -> bool:
     """Whether `path` is `top` or below it, by identity (`same`), past every link on the way to `path`."""
-    at, key = Path(real(path)), _identity(top)
-    return any(_identity(up) == key for up in (at, *at.parents))
+    at, key = Path(real(path)), identity(top)
+    return any(identity(up) == key for up in (at, *at.parents))
 
 
-def _identity(path: Path | str) -> tuple[tuple[int, int], tuple[str, ...]]:
+def identity(path: Path | str) -> tuple[tuple[int, int], tuple[str, ...]]:
     """The device and inode of the deepest of `path`'s real path (`real`) and its parents that steward can
     stat, and the names below it, as text: a path compared before it is made or after it is gone is the same
     as another only where the names that do not exist yet, or no longer do, are the same text below one

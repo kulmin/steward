@@ -214,12 +214,15 @@ def _refused(store: Path, sha: str) -> BlobError:
 
 def _unusable(path: Path, error: OSError, *, directory: bool = False) -> BlobError:
     """The refusal of `path` in the store, a `directory` or a file, which steward cannot open, make, read or
-    write for `error`. Access refused, its remedy names what steward needs: to read and make files in a
-    directory, to read a file, to make it in the directory it is in, and to reach that one."""
+    write for `error`. Refused where access given back clears it (`dispatch.restorable`), its remedy names
+    what steward needs: to read and make files in a directory, to read a file, to make it in the directory it
+    is in, and to reach that one."""
+    from steward.dispatch import restorable  # which imports this module
+
     remedy = (
         f"give steward's user {'read, write and search' if directory else 'read'} access to it, read, write"
         " and search access to the directory it is in, and search access to every directory above that"
-        if error.errno in (errno.EACCES, errno.EPERM)
+        if restorable(error)
         else "clear that, and run the command again"
     )
     return BlobError(f"steward cannot read or make {path} ({error.strerror}): {remedy}")

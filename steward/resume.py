@@ -48,7 +48,7 @@ from steward import (
     syncthing,
     watch,
 )
-from steward.dispatch import Denied, Marked, Refusal, Refused, Written, parts
+from steward.dispatch import Denied, Marked, Refusal, Refused, Written, parts, restorable
 from steward.project import register, registry_path, resolve
 
 INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `install` at for the project
@@ -404,8 +404,9 @@ def _cloned(root: Path, repo: config.Repo) -> Path:
     into a dot-name beside it (`syncthing.STAGING`), which `.stignore` excludes, that becomes it whole by a
     rename in one directory, so on one filesystem, and a clone cut off leaves nothing a run again reads as the
     checkout. What a clone cut off left there is deleted, never a link, nor through one: a link there, which
-    steward never makes, refuses, and so does what the delete could not remove. The clone is bounded by its
-    progress, the growth of what it makes (`dispatch.git`'s `grows`)."""
+    steward never makes, refuses, and so does what the delete could not remove, with the owner's bits back as
+    its step only where they clear the delete's error (`restorable`), and the first entry left behind its
+    marker. The clone is bounded by its progress, the growth of what it makes (`dispatch.git`'s `grows`)."""
     checkout = root / "src" / repo.name
     # Handoff's probe of whether a checkout is cloned here, a link at `src` or here refused before it
     # (`syncthing.unlinked`); a rename onto anything else that is there (a file) fails, so it is never
@@ -419,10 +420,15 @@ def _cloned(root: Path, repo: config.Repo) -> Path:
                 f"{staging} is a link, which steward never makes there, so it neither deletes it nor clones "
                 "there; move it away"
             )
-        dispatch.delete(Path(events.real(staging.parent)) / staging.name)
+        failed = dispatch.delete(Path(events.real(staging.parent)) / staging.name)
         if dispatch.probe(bool, staging, follow=False):  # anything there still, as a mode is never 0
-            left = f"{staging} holds what a clone cut off left, which steward could not delete"
-            raise Refusal(*Denied((left,), str(staging)).then(", or move it away"))
+            why = f" ({failed[1].strerror or failed[1]})" if failed else ""
+            left = (f"{staging} holds what a clone cut off left, which steward could not delete{why}",)
+            restored = failed is not None and restorable(failed[1])
+            found = (Denied(left, str(staging)) if restored else Marked((*left, "; clear that"))).then(
+                ", or move it away"
+            )
+            raise Refusal(*(found.marked("The first entry left", Written(failed[0])) if failed else found))
         # Named origin, as every read after it names it, whatever the owner's `clone.defaultRemoteName`
         clone = ("clone", "--no-recurse-submodules", "--origin", "origin", url, str(staging))
         dispatch.git(*clone, cwd=checkout.parent, remote=url, grows=staging)
@@ -682,9 +688,9 @@ def _report(root: Path, zone: zoneinfo.ZoneInfo, environ: dict[str, str]) -> Non
 def _written(path: Path, kind: int, write: Callable[[], T]) -> T:
     """`write`, a step of resume's that makes `path` a `kind` or writes it anew, and its result; refused on an
     OSError, never with the system's words alone (B10's rule, a cause only where a check shows it): something
-    else there as a look shows it (`dispatch.other`), else the system's words behind steward's cause, a
-    permission bit's with the owner's bits back as the step (`watch.refused`), any other's with the step to
-    correct it. One of steward's own lines (`events.planted`'s) passes as it is."""
+    else there as a look shows it (`dispatch.other`), else the system's words behind steward's cause, one
+    the owner's bits clear (`restorable`) with them back as the step (`watch.refused`), any other's with the
+    step to correct it. One of steward's own lines (`events.planted`'s) passes as it is."""
     try:
         return write()
     except OSError as error:
@@ -693,6 +699,6 @@ def _written(path: Path, kind: int, write: Callable[[], T]) -> T:
         if (other := dispatch.other(path, kind)) is not None:
             raise other from None
         refusal = Marked(watch.refused(f"steward could not write {path}", path.parent, error))
-        if not isinstance(error, PermissionError):
+        if not restorable(error):
             refusal = refusal.then("; correct what the system says")
         raise Refusal(*refusal) from None

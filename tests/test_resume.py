@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
@@ -1847,8 +1848,9 @@ def test_a_resume_writes_nothing_over_or_through_what_it_did_not_make_and_names_
             locked.chmod(0o755)
         staging = src / ".app.clone"
         assert said == (
-            f"steward resume: {staging} holds what a clone cut off left, which steward could not delete; "
-            f"make {staging}{dispatch.RESTORE}, or move it away{AGAIN}\n"
+            f"steward resume: {staging} holds what a clone cut off left, which steward could not delete "
+            f"(Permission denied); make {staging}{dispatch.RESTORE}, or move it away{AGAIN}. The first entry "
+            f"left: {locked / 'pack'}\n"
         )
         resume(capsys)  # its bits back: deleted, then cloned
         assert (src / "app" / ".git").is_dir() and not staging.exists()
@@ -1894,6 +1896,18 @@ def test_a_resume_refuses_a_checkout_or_a_project_it_cannot_look_at(lab, taker, 
     )
     # Before the clone, or before .stignore is written
     assert not (taker / "src" / "app" if state == "checkout" else lab.projects / ".stignore").exists()
+
+
+def test_a_look_no_bit_of_the_owners_clears_refuses_with_no_step_of_theirs(tmp_path):
+    # Resume's probe of a checkout through a `src` that is a file fails with ENOTDIR, which no bit of the
+    # owner's clears, so the refusal keeps the system's words and asks for no bits (#440)
+    (tmp_path / "src").write_text("")
+    looked = tmp_path / "src" / "app"
+    with pytest.raises(dispatch.Refused) as refused:
+        dispatch.probe(stat.S_ISDIR, looked)
+    assert str(refused.value) == (
+        f"steward cannot look at {looked} (Not a directory), so it cannot tell what is there; clear that"
+    )
 
 
 @pytest.mark.parametrize("limit", [None, "1000"])

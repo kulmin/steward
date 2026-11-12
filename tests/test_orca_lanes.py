@@ -2823,10 +2823,11 @@ def test_a_reply_after_the_lanes_last_check_holds_its_done_so_orca_starts_no_wor
     # orca-ide 1.4.256 stores a reply as a `status` message in the lane's dispatch mailbox, and its report
     # hook starts a new, unbriefed worker for one still unread when the lane's `worker_done` lands (#477). So
     # the lane's done refuses while mail waits unread, and goes through once the lane read it.
-    go, refused, check = lab.tmp / "go", lab.tmp / "refused", lab.tmp / "check"
+    go, refused, check, asked = lab.tmp / "go", lab.tmp / "refused", lab.tmp / "check", lab.tmp / "asked"
     lab.set_behaviour(
         f"""
         steward lane ask --question "Which way?" --wait 0
+        touch {asked}
         while [ ! -e {go} ]; do sleep 0.05; done
         steward lane done --outcome succeeded --body "did it" 2> {refused}
         steward lane check > {check}
@@ -2834,7 +2835,7 @@ def test_a_reply_after_the_lanes_last_check_holds_its_done_so_orca_starts_no_wor
         """
     )
     lane = lab.started("--kind", "investigate")
-    lab.wait_kind(lane, "lane.ask")
+    lab.wait(asked.exists, what="the lane's ask", lane=lane)  # replied after it, the reply stays unread
     ask_id = data_of(lab, lane, "lane.ask")["message"]
     assert steward("lane", "reply", lane, "--body", "left", cwd=lab.root).returncode == 0
     go.touch()

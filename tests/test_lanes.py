@@ -426,7 +426,7 @@ def test_every_lane_verb_logs_its_lane_and_makes_no_host_id(either_lab):
         [ "$2" = codex ] && echo '{{"type":"thread.started","thread_id":"thread-42"}}'
         steward lane heartbeat --phase testing
         steward lane escalate --body "need a token"
-        steward lane ask --question "Which way?" --wait 0 > {asked}
+        steward lane ask --question "Which way?" --wait 0 > {asked}.tmp; mv {asked}.tmp {asked}
         while [ ! -e {replied} ]; do sleep 0.05; done
         steward lane ask --resume "$(cat {asked})" --wait 0
         steward lane check
@@ -462,7 +462,7 @@ def test_every_lane_verb_logs_its_lane_and_makes_no_host_id(either_lab):
         written[relaunched] = [*resumed, "lane.resumed", "lane.exited"]
     else:
         [lane] = started
-        lab.wait_kind(lane, "lane.ask")
+        lab.wait(asked.exists, what="the lane's ask", lane=lane)  # replied after it, the reply stays unread
         dispatched = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.dispatched")
         ask = next(event["data"]["message"] for event in lab.events(lane) if event["kind"] == "lane.ask")
         for argv in [
@@ -700,11 +700,12 @@ def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab
 
 
 def test_a_reply_written_while_the_agent_is_still_exiting_is_delivered_by_its_supervisor(lab):
-    release = lab.tmp / "release"
+    release, asked = lab.tmp / "release", lab.tmp / "asked"
     lab.set_behaviour(
         f"""
         if [ "$1" = 1 ]; then
             steward lane ask --question "ok?" --wait 0
+            touch {asked}
             while [ ! -e {release} ]; do sleep 0.05; done
             exit 0
         fi
@@ -712,7 +713,7 @@ def test_a_reply_written_while_the_agent_is_still_exiting_is_delivered_by_its_su
         """
     )
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.ask")
+    lab.wait(asked.exists, what="the lane's ask", lane=lane)  # replied after it, the reply stays unread
     assert steward("lane", "reply", lane, "--body", "while exiting", cwd=lab.root).returncode == 0
     release.touch()
     lab.wait_kind(lane, "lane.heartbeat")

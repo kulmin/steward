@@ -5,6 +5,7 @@ import json
 import locale
 import os
 import pickle
+import resource
 import select
 import selectors
 import shutil
@@ -71,12 +72,17 @@ def chained(directory: Path, end: Path) -> Path:
 
 
 def steward(*args, cwd=None, env=None, stdin=None, text=True, timeout=TIMEOUT):
-    """Run the launcher, as a user does; `env` adds to (or overrides) the test's environment. Forked by the
-    worker's server (`FORKS`), or run by exec: a command of `EXECED`, or a call that sets what Python reads
-    only as it starts otherwise than the server started with (`STARTUP`)."""
-    argv, environ = [CHECKOUT / "bin" / "steward", *args], {**os.environ, **(env or {})}
-    forked = not any(tuple(map(str, args[: len(command)])) == command for command in EXECED)
-    if forked and (control := _server(environ)):
+    """Run the launcher, as a user does; `env` adds to (or overrides) the test's environment (`run`)."""
+    execed = any(tuple(map(str, args[: len(command)])) == command for command in EXECED)
+    argv = [CHECKOUT / "bin" / "steward", *args]
+    return run(argv, cwd, {**os.environ, **(env or {})}, stdin, text, timeout, execed)
+
+
+def run(argv, cwd, environ, stdin, text, timeout, execed=False):
+    """`subprocess.run(argv, capture_output=True, ...)`'s result, its process forked by the worker's server
+    (`FORKS`) as exec would start it, or run by exec: when `execed`, or when it sets what Python reads only as
+    it starts otherwise than the worker started with (`STARTUP`)."""
+    if not execed and (control := _server(environ)):
         return _forked(control, argv, cwd, environ, stdin, text, timeout)
     return subprocess.run(
         argv, capture_output=True, text=text, cwd=cwd, env=environ, input=stdin, timeout=timeout
@@ -85,14 +91,15 @@ def steward(*args, cwd=None, env=None, stdin=None, text=True, timeout=TIMEOUT):
 
 # A test worker's fork-server of the launcher (`steward`): one Python that has imported steward and run
 # nothing of it, so no cache, lock or descriptor of a command's reaches a child, and forks a child for each
-# call. The child takes the call's stdin, stdout, stderr, cwd and whole environment, closes every other
-# descriptor, as an exec does, and runs bin/steward itself: a call costs a fork, not Python's start and
+# call. The child takes the call's stdin, stdout, stderr, cwd, whole environment, umask, resource limits,
+# ignored signals and signal mask, closes every other descriptor and sets every other signal to its default,
+# as an exec does, and runs bin/steward itself: a call costs a fork, not Python's start and
 # steward's imports, some 60 ms of CPU each on CI's slowest runner, for most of a run's 4,000 calls (#441).
 # Its reply is the child's PID, then its wait status once reaped; a byte from the caller, or the caller gone,
 # SIGKILLs the child first.
 FORKS = """
-import atexit, codecs, gc, importlib, locale, os, pickle, pkgutil, runpy, selectors, signal, socket, sys
-import threading
+import atexit, codecs, gc, importlib, locale, os, pickle, pkgutil, resource, runpy, selectors, signal, socket
+import sys, threading
 
 launcher, control = sys.argv[1], socket.socket(fileno=int(sys.argv[2]))
 sys.path[0] = os.path.dirname(launcher)  # as Python runs the launcher, never -c's '' for the cwd
@@ -128,7 +135,6 @@ def serve():
                 pid = os.fork()
                 if pid == 0:
                     signal.set_wakeup_fd(-1)
-                    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
                     selector.close()
                     for each in (control, reply, *children.values()):
                         each.close()
@@ -157,8 +163,22 @@ def serve():
                 os.kill(key.data, signal.SIGKILL)
 
 
-(args, environ), (stdin, stdout, stderr, cwd) = serve()
+(args, environ, umask, limits, ignored, blocked), (stdin, stdout, stderr, cwd) = serve()
 os.fchdir(cwd)
+os.umask(umask)
+for limit, values in limits:
+    if resource.getrlimit(limit) != values:
+        resource.setrlimit(limit, values)
+# each signal as an exec'd Python's: ignored where the caller ignores it, but for SIGPIPE and SIGXFSZ, which
+# Python ignores itself (and subprocess restores before the exec), its SIGINT handler, every other at default
+for number in signal.valid_signals() - {signal.SIGKILL, signal.SIGSTOP}:
+    if number in (signal.SIGPIPE, signal.SIGXFSZ) or ignored >> (number - 1) & 1:
+        disposition = signal.SIG_IGN
+    else:
+        disposition = signal.default_int_handler if number == signal.SIGINT else signal.SIG_DFL
+    if signal.getsignal(number) != disposition:
+        signal.signal(number, disposition)
+signal.pthread_sigmask(signal.SIG_SETMASK, {n for n in signal.valid_signals() if blocked >> (n - 1) & 1})
 for target, fd in enumerate((stdin, stdout, stderr)):
     os.dup2(fd, target)
 for fd in map(int, os.listdir("/dev/fd")):  # those open, where a range to the limit takes some 60 ms
@@ -199,16 +219,17 @@ gc.collect()
 if interrupted:
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     os.kill(os.getpid(), signal.SIGINT)
-os._exit(code & 0xFF)
+os._exit(130 if interrupted else code & 0xFF)  # as Python's, should the caller's mask block SIGINT
 """
 # The commands whose process others find by its environment or command line in /proc, which a forked child
 # shows as the server's: a lane's supervisor, which a retire identifies, the agent a secret command may leave,
 # which a test's leak check finds by its HOME, and a watcher
 EXECED = (("lane", "supervise"), ("secret",), ("watch",))
 # What Python reads only as it starts, with every LC_* and PYTHON* variable: a call that sets any of them
-# otherwise than the server started with runs the launcher by exec (`steward`)
+# otherwise than the worker started with runs the launcher by exec (`run`)
 STARTUP = ("LANG", "LANGUAGE", "TZ")
-_forks = []  # the server's process, its control socket and the environment it started with, once started
+LIMITS = [getattr(resource, name) for name in dir(resource) if name.startswith("RLIMIT_")]
+_forks = []  # the server's process, its control socket and whether it starts as the worker did, once started
 _starting = threading.Lock()
 
 
@@ -217,28 +238,31 @@ def _startup(environ):
     return {name: environ[name] for name in read}
 
 
+STARTED = _startup(os.environ)  # the worker's own, whichever call is its first
+
+
 def _server(environ):
-    """The control socket of the worker's fork-server (`FORKS`), started at its first call, when it runs a
-    call in `environ` as an exec would; else None. Without HOME, so no test's leak check counts it its own,
-    and without the user's site directory, which no test's HOME holds."""
+    """The control socket of the worker's fork-server (`FORKS`), started at its first call from the worker's
+    own startup variables (`STARTED`), when it runs a call in `environ` as an exec would; else None. Without
+    HOME, so no test's leak check counts it its own, and without the user's site directory, which no test's
+    HOME holds."""
     with _starting:
         if not _forks:
             ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-            start = _startup(environ)
             server = subprocess.Popen(
                 [sys.executable, "-s", "-c", FORKS, CHECKOUT / "bin" / "steward", str(theirs.fileno())],
                 pass_fds=[theirs.fileno()],
-                env=start,
+                env=STARTED,
                 cwd="/",
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
             )
             theirs.close()
             started, utf8 = pickle.loads(ours.recv(1 << 20))
-            _forks.extend((server, ours, start if utf8 and started == start else None))
+            _forks.extend((server, ours, utf8 and started == STARTED))
             atexit.register(lambda: (ours.close(), server.wait(10)))
-    _, control, start = _forks
-    return control if start is not None and _startup(environ) == start else None
+    _, control, alike = _forks
+    return control if alike and _startup(environ) == STARTED else None
 
 
 def _forked(control, argv, cwd, environ, stdin, text, timeout):
@@ -251,12 +275,17 @@ def _forked(control, argv, cwd, environ, stdin, text, timeout):
     encoding = locale.getpreferredencoding(False)
     data = memoryview(stdin.encode(encoding) if text else stdin) if stdin is not None else None
     where = os.open(cwd if cwd is not None else ".", os.O_RDONLY | os.O_DIRECTORY)
+    # the calling thread's umask, ignored signals and signal mask, as an exec'd child of it inherits them
+    status = Path("/proc/thread-self/status").read_text().splitlines()
+    state = {key: value.strip() for key, _, value in (line.partition(":") for line in status)}
+    limits = [(limit, resource.getrlimit(limit)) for limit in LIMITS]
+    process = (int(state["Umask"], 8), limits, int(state["SigIgn"], 16), int(state["SigBlk"], 16))
     reply, theirs = socket.socketpair()
     (out, out_end), (err, err_end) = os.pipe(), os.pipe()
     given, feed = os.pipe() if data is not None else (0, None)  # else the worker's own stdin, as run's
     try:
         fds = [theirs.fileno(), given, out_end, err_end, where]
-        socket.send_fds(control, [pickle.dumps((args, env))], fds)
+        socket.send_fds(control, [pickle.dumps((args, env, *process))], fds)
     finally:
         for fd in (theirs.detach(), out_end, err_end, where, *([given] if feed is not None else [])):
             os.close(fd)
@@ -272,10 +301,10 @@ def _forked(control, argv, cwd, environ, stdin, text, timeout):
                 left = None if deadline is None else deadline - time.monotonic()
                 if left is not None and left <= 0:
                     # as run's kill() and wait(): for the child's end, never for what else holds its output
-                    with contextlib.suppress(BrokenPipeError):  # the server has reaped it already
+                    with contextlib.suppress(BrokenPipeError, ConnectionResetError):  # reaped it already
                         reply.send(b"k")
-                    while reply.recv(64):
-                        pass
+                        while reply.recv(64):
+                            pass
                     stdout, stderr = (b"".join(said[fd]) or None for fd in (out, err))
                     raise subprocess.TimeoutExpired(argv, timeout, stdout, stderr)
                 for key, _ in selector.select(left):

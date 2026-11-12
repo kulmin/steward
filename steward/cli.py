@@ -153,6 +153,12 @@ COMMANDS: list[Command] = [
             "lock": READ,
         },
     ),
+    Command(  # WRITE: render writes a lane's MCP config beside its worktree
+        "mcp",
+        "list a role's MCP servers, or render them for a lane's agent",
+        "mcp",
+        {"list": READ, "render": WRITE},
+    ),
     Command(  # LANE: a lane writes its own reports, root any
         "report",
         "open a report and bank its sections and attachments as you go, or show and list reports",

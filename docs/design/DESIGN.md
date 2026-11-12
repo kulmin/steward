@@ -993,13 +993,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   either (`dispatch.lane_env`), though a supervisor in tmux runs in a pane. What the network grant still
   reaches is a known limit (below). Neither inherits the user-global MCP servers: Claude launches with
   a generated per-role `--mcp-config <worktree>.mcp.json --strict-mcp-config` (next to
-  the worktree, never in it, so it cannot change a tracked file or be committed),
-  connectors off and `--setting-sources ""`, so no user, project or local settings file loads: a gate's
+  the worktree, never in it, so it cannot change a tracked file or be committed), each of the role's servers
+  allowed as `mcp__<server>` after the fixed `--allowedTools` list, `--settings` with an `allowedMcpServers`
+  list of the role's servers, connectors off, `--no-chrome` and `--setting-sources ""`, so no user, project or local settings file loads: a gate's
   checked-out `.claude/settings.json` cannot add permissions or hooks (without the flag it loads, verified
   with a marker `apiKeyHelper` on claude 2.1.296, 2026-10-16). Auth still comes from Claude's stored
   credentials or `ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN`, never from a settings file. Codex launches
   with `codex exec --ignore-user-config`, which skips `$CODEX_HOME/config.toml`
-  (its `[mcp_servers.*]` and the plugins it enables) while auth still comes from `$CODEX_HOME`; it also skips
+  (its `[mcp_servers.*]` and the plugins it enables) while auth still comes from `$CODEX_HOME`, and with the
+  features off that bring in servers past any config (`-c features.apps=false`, `features.plugins=false`,
+  `features.skill_mcp_dependency_install=false`, §7 item 4); it also skips
   a checkout's own `.codex/config.toml`, whose MCP servers otherwise start even in an untrusted project
   (verified with a marker server on codex-cli 0.162.1, 2026-10-16). Disabling servers by name is not enough: a plugin's MCP server has no `[mcp_servers.*]` table, and on 2026-10-15
   `cloudflare` from the `cloudflare@cloudflare` plugin stayed enabled with all five named servers disabled.
@@ -1069,9 +1072,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   a link swapped in meanwhile (#277).
   Because the user config is skipped, steward passes the model and the reasoning effort (`--model` and
   `--effort`, else `plain.codex_model` and `plain.codex_effort` in `project.toml`) and the sandbox
-  settings to Codex explicitly. In phase 1 the generated set is empty for every role; §7's renderer fills
-  it in phase 1b without changing the flags (Codex servers as `-c mcp_servers.<name>.…` overrides, which
-  still load under `--ignore-user-config`, verified 2026-10-15).
+  settings to Codex explicitly. The generated set is the lane's role's (§7 item 4, B4): Codex's servers
+  are `-c mcp_servers.<name>.…` overrides, which still load under `--ignore-user-config` (verified
+  2026-10-15), and an empty set gives either agent no MCP server at all, the ChatGPT apps server and the
+  account's plugins included, which Codex's default features would otherwise add (§7 item 4).
 - **No agent steward launches, nor a coordinator session at the root, can put an interactive question to
   the owner (#448).** Such a question blocks until the owner looks, so it is refused by what steward passes
   or writes, never only by a skill's words (`dispatch.NO_ASK_*`). Claude Code's question tool is
@@ -3381,17 +3385,28 @@ How to handle it flexible?"*
   claude.ai connectors. Nothing records which lane had what.
 
 **Design:**
-1. **One catalog** in the tool repo (`catalog/mcp.toml`), which projects may extend in `project.toml`.
-   Each server entry has:
-   - `name`;
+1. **One catalog** in the tool repo (`catalog/mcp.toml`, decision 17). A project extending it in
+   `project.toml` waits for a project that needs a server it lacks (PHASE-1B, Later). Each server entry,
+   a `[servers.<name>]` table, has:
+   - `name`: lowercase letters and digits joined by single hyphens, so it is a TOML bare key for Codex's
+     `-c mcp_servers.<name>` and `mcp__<name>` allows that server's tools and no other's;
    - `transport` (`stdio` with command and args, or `http` with url);
    - `auth`: `none`, `oauth` (the agent's own login flow), `env` (an env var filled from a secret
-     entry) or `header` (a header filled from a secret entry), naming the vault entry **by name only**;
+     entry, stdio only) or `header` (a header filled from a secret entry, http only), with `entries`
+     naming each variable's or header's vault entry **by name only**, `<entry>[:field]` under the
+     project's `secrets.agent_prefix`, so one catalog serves every project's vault group;
    - `access`: `docs`, `read`, `write` or `prod-write`;
    - `environments` (e.g. `prod`, `staging`);
    - `agents`: `claude`, `codex` or both.
 2. **Each project selects its servers.** `[mcp] servers = ["cloudflare", "dokploy-staging", "resend", …]`.
-3. **Each role gets a subset**, set in `project.toml` and checked by the tool:
+3. **Each role gets a subset**, set in `project.toml` `[mcp.roles]` (`coordinator`, and the lane kinds
+   `author`, `gate`, `investigate` and `accept`) and checked by the tool. A role it does not set gets
+   the project's servers of its default accesses: the coordinator all; an author `docs` and `read`; a gate
+   `docs`; an investigator `docs` and `read`; acceptance `docs` and `read`, none on prod. Steward refuses,
+   naming the server and the rule, a project server the catalog lacks, a role's server the project does
+   not select, and one past the role's hard limit; for acceptance, "no `prod-*`" bars every server whose
+   `environments` hold `prod`, read ones too, as well as `prod-write`. The `ops` role waits for elevation
+   (PHASE-1B, Later).
 
    | Role | Default set | Hard limit enforced by `steward` |
    | --- | --- | --- |
@@ -3403,18 +3418,36 @@ How to handle it flexible?"*
    | ops | named per task | `prod-write` only through an elevation (item 6) |
 
 4. **Agent configs are generated per launch** from catalog × project × role by
-   `steward mcp render --agent claude|codex --role <r> --worktree <path>`. Lanes never inherit user-global
-   servers:
+   `steward mcp render --agent claude|codex --role <r> --worktree <path>`, which prints the arguments it
+   gives the agent, and `steward mcp list --role <r>` shows the role's set (name, access, environments,
+   agents). `render` takes only a lane's worktree, in `<root>/local/worktrees/`, whose name is the lane; a
+   server the catalog marks for the other agent alone is left out. Plain lanes launch on it (B4); the root
+   session and Orca lanes come with B5. Lanes never inherit user-global servers:
    - **Claude Code**: it writes `<worktree>.mcp.json`, next to the worktree and outside the checkout, and
      launches with `--mcp-config <worktree>.mcp.json --strict-mcp-config`. It adds `--settings` carrying
      `disableClaudeAiConnectors: true` (connectors are off unless the role lists one) and an
-     `allowedMcpServers` list equal to the role set, so nothing else can load. `--strict-mcp-config` alone
+     `allowedMcpServers` list equal to the role set (`[{"serverName": "<name>"}, …]`), so nothing else can
+     load. A plain lane keeps its fixed `--allowedTools` list and gains exactly `mcp__<server>`, that
+     server's tools, for each server of the set, and nothing for any other (#388). `--strict-mcp-config` alone
      already keeps out every server not in `--mcp-config`: user, project and plugin servers and the
-     claude.ai connectors (B3, claude 2.1.322); the `--settings` keys are a second guard.
+     claude.ai connectors (B3, claude 2.1.322); the `--settings` keys are a second guard. Two servers Claude
+     adds itself sit outside that flag, as it keeps the session's dynamic config, `--mcp-config`'s and
+     theirs, and the `allowedMcpServers` filter does not cover the IDE's (read in the 2.1.322 bundle). The
+     IDE's (`ide`) is added only by the interactive interface, never under `-p`, so a plain lane never gets
+     it; Orca lanes, which run interactive, take it up with B5. Claude in Chrome's is added at start,
+     under `-p` too, when `--chrome`, `CLAUDE_CODE_ENABLE_CFC=1` or `claudeInChromeDefaultEnabled` in
+     `~/.claude.json` (which `--setting-sources ""` does not skip) turns it on, so a lane launches with
+     `--no-chrome`, which wins over both.
    - **Codex**: it launches with `codex exec --ignore-user-config`, which skips `$CODEX_HOME/config.toml`
      and with it every `[mcp_servers.*]` table and every plugin that config enables, and passes the role's
      servers as `-c mcp_servers.<name>.<key>=…` overrides, plus the model and reasoning effort the skipped
-     config would have set. Disabling global servers by name does not work: a plugin's server has no
+     config would have set. That flag alone does not keep other servers out: Codex 0.167.2 turns on features
+     by default that bring in servers of their own. Under a ChatGPT login, `apps` opens the ChatGPT apps
+     server (`/backend-api/ps/mcp`) and offers its resource tools, and `plugins` fetches the account's
+     installed plugins, whose servers come with them; `skill_mcp_dependency_install` offers to install the
+     servers a skill names as dependencies into the user config. Each launch and relaunch passes
+     `-c features.apps=false`, `-c features.plugins=false` and `-c features.skill_mcp_dependency_install=false`
+     (`plain.NO_SERVERS_CODEX`). Disabling global servers by name does not work: a plugin's server has no
      `[mcp_servers.*]` table, and `-c mcp_servers.cloudflare.enabled=false` against the plugin's
      `cloudflare` server makes Codex refuse to start (`invalid transport`).
    - **The root session** starts through `steward root` (Claude) or `steward root --agent codex`, which
@@ -3441,17 +3474,30 @@ How to handle it flexible?"*
      not needed for Claude. Dispatch into a pre-launched Codex terminal is not yet tested; until it is,
      Codex Orca lanes keep the user config's servers (a project layer cannot drop its plugin servers).
 5. **Tokens are never in config files.**
-   - A stdio server is wrapped: `command = "steward"`,
-     `args = ["secret","run","--env","DOKPLOY_API_KEY=agents/freightclaims/dokploy-staging","--","npx","@dokploy/mcp"]`.
-     The secret reaches only the server process, not the agent and not the transcript.
+   - A stdio server is wrapped: `command` is steward's own launcher (`<checkout>/bin/steward`),
+     `args = ["secret","run","--env","DOKPLOY_API_KEY=agents/<project>/dokploy-staging","--","npx","-y","@dokploy/mcp"]`,
+     run through `/bin/sh -c 'cd / && exec "$@"' sh …` (below), and `env` names the project and the lane (`STEWARD_PROJECT`, `STEWARD_LANE`), which `secret run`
+     needs to read as that lane and Codex would not pass on from its own environment. The secret reaches
+     only the server process, not the agent and not the transcript. `render` refuses such a server while
+     `secrets.agent_prefix` is empty.
+   - **A server never runs code from a directory a lane writes.** The agent starts each stdio server outside
+     the lane's sandbox (Codex too: its profile does not bind the server), in the agent's own cwd, the
+     lane's worktree, where `npx -y @dokploy/mcp` would run a package the lane put in its `node_modules` with
+     the server's vault entries. So every stdio server steward renders, for either agent and whether or not
+     it reads the vault, starts as `/bin/sh -c 'cd / && exec "$@"' sh <command> …` (`mcp.IN_ROOT`): in `/`,
+     which no lane writes and which holds no `package.json` or `node_modules`. Claude's stdio config has no
+     `cwd` key, so the wrapper serves both agents rather than Codex's `mcp_servers.<n>.cwd`.
    - An HTTP server uses a header helper, Claude `headersHelper` or Codex `http_headers_helper`, that runs
-     `steward secret header <entry>`. It prints the header JSON at connection time.
+     `steward secret header <entry>`. It prints the header JSON at connection time. Until B5 delivers that
+     command, `render` refuses a `header` server by name, and writes nothing for it.
    - OAuth servers keep their per-machine login, which is machine-local (§6.1).
    - `.mcp.json` `${VAR}` expansion is used only for non-secret values such as URLs and environment names.
    - The plain-text Dokploy key in `~/.codex/config.toml` moves to the agent vault when this ships.
 6. **Logging and elevation.**
-   - The `lane.started` event records `role`, `mcp: [names]`, `connectors: off|[names]` and the generated
-     config's hash. The viewer shows it per lane.
+   - A plain lane's `lane.started` records `mcp: [names]`, its rendered set, beside its `kind`, the role,
+     so `steward lane show` answers what the lane could reach. Connectors are off for every lane (decision
+     18), so it records none; B5 adds `connectors` for the root session, the one place the owner may list
+     some. No config hash is recorded: nothing would read it, and the set's names are what a reader asks.
    - The MCP set is fixed for the life of a lane. Temporary elevation, such as production read during an
      incident, is an explicit project switch:
      `steward mcp elevate --role investigator --add prod-db-read --reason "<incident>" --until <time>`.
@@ -3476,9 +3522,14 @@ How to handle it flexible?"*
 | Codex `-c mcp_servers.<n>.enabled=false` disables a server per launch | Verified in docs (that exact example), but only for `[mcp_servers.*]` entries: with all five on this host disabled, `codex mcp list` still showed the plugin server `cloudflare` enabled, and disabling it by name made Codex refuse to start (2026-10-15) |
 | `codex exec --ignore-user-config` skips `$CODEX_HOME/config.toml` while auth still uses `CODEX_HOME` | Verified in the installed 0.162.1 `codex exec --help`. On this host a run without it started the config's MCP servers (OAuth refresh errors for `aws-mcp`, `resend`, `bluehost`) and a run with it started none (2026-10-15) |
 | A `-c mcp_servers.<n>.command=…` server still starts under `--ignore-user-config` | Verified 2026-10-15 (a stdio server that creates a marker file) |
+| Codex 0.167.2's default features `apps` and `plugins` bring in servers past `--ignore-user-config`, and `-c features.apps=false -c features.plugins=false` stops both | **Verified** (fix round 2 of #504, 2026-11-13, Linux): `codex exec` with a lane's flags, a private HOME and CODEX_HOME, a fake ChatGPT login, a local fake Responses API and backend. Without the switches it fetched the installed plugins and opened `/backend-api/ps/mcp` (`initialize`), and offered `list_mcp_resources`, `list_mcp_resource_templates` and `read_mcp_resource`; with `apps` off the apps server and the resource tools were gone but the plugin fetches stayed; with both off, neither. A repo skill naming a stdio server in its `agents/openai.yaml`, mentioned in the prompt, installed and started nothing under `exec` with `skill_mcp_dependency_install` on (the probe's file may not match Codex's format); it is off for what Codex says the feature does, "Install and enable the missing MCP servers in your global config" |
+| An agent starts a stdio server in its own cwd, outside the lane's sandbox | **Verified for Codex** by the gate of #504 on d084b13 (a probe server wrote its `pwd`, the worktree, and wrote outside the profile's roots; `npx -y @dokploy/mcp` ran a package planted in `./node_modules`). Claude's stdio schema has `command`, `args` and `env`, no `cwd` (2.1.322 bundle) |
+| Claude adds the IDE server only from its interactive interface, and Claude in Chrome's from `--chrome`, `CLAUDE_CODE_ENABLE_CFC` or `claudeInChromeDefaultEnabled`, `--no-chrome` overriding both, outside `--strict-mcp-config` | Read in the claude 2.1.322 bundle (2026-11-13); not run |
+| `mcp__<server>` in `--allowedTools` allows every tool of that server and no other's; `allowedMcpServers` takes `{"serverName": "<name>"}` entries | Per the Claude Code docs (permissions; managed MCP settings); not run in B4 |
+| A rendered set's servers start under each agent, a `secret run`-wrapped one with its vault entries | **Assumed.** B4's rows check the rendered config, the overrides and the launch flags; nothing ran against a real MCP server, and nothing on a Mac |
 | `codex mcp list` accepts `--ignore-user-config` | **No** (0.162.1 rejects it), so the S4 live check uses a marker server instead |
 | Codex loads `.codex/config.toml` from the project root down to the cwd, only for trusted projects | Verified in docs |
-| Codex's equivalent of `--strict-mcp-config` is `--ignore-user-config` | Verified (above) |
+| Codex's equivalent of `--strict-mcp-config` is `--ignore-user-config` | Only with the default features that add servers off (above) |
 | Orca `worker-start --terminal` dispatches into a terminal where steward pre-launched the agent | **Verified for Claude** (B3, #387: a scratch `orca-ide serve` 1.4.256 with its own HOME and data, claude 2.1.322, 2026-11-13, Linux). A terminal ran interactive `claude` with steward's lane flags; Orca named it `agentIdentity: claude`. `worker-start --terminal <it> --worktree path:<repo> --from <coordinator terminal>` reused it, launched no agent, and the running session's next prompt was Orca's worker preamble with the task; its `worker_done` reached the coordinator, and no second claude process started. Item 4 lists what the launch must do. Codex and macOS not tested |
 
 ## 8. Rules carry-over

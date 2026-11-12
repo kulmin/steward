@@ -78,6 +78,14 @@ TMUX_AGAIN = {
     "new-session": "; do not try again: the session it asked for may still start once a server answers, so "
     "steward takes it to run until tmux names it or answers without it",
 }
+# The Codex features on by default (0.167.2) that bring in MCP servers past `-c mcp_servers.*`: a ChatGPT
+# login's apps server, its plugins' servers, and the servers a skill names as dependencies, which Codex offers
+# to install into the user config
+NO_SERVERS_CODEX = [
+    argument
+    for feature in ("apps", "plugins", "skill_mcp_dependency_install")
+    for argument in ("-c", f"features.{feature}=false")
+]
 # A session id (a UUID, as Claude and Codex make them), never an option, and bounded: the lane may write it,
 # and a relaunch's `lane.resumed` holds it
 SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -95,7 +103,8 @@ def launch_args(
     config: Config,
     kind: str,
     session: str,
-    mcp: Path,
+    servers: list[str],
+    mcp: list[str],
     model: str | None,
     effort: str | None,
     git_dirs: list[Path],
@@ -105,7 +114,11 @@ def launch_args(
     workspace-write`, with `--add-dir`, can deny nothing: it reads everything, writes what that sandbox
     wrote (its worktree, /tmp, its TMPDIR) and the roots steward grants, and reaches the network, but never
     the directory of steward's own tmux server's socket (`server`), so it cannot connect to that server, which
-    would run its commands outside the sandbox (#449)."""
+    would run its commands outside the sandbox (#449). Either agent reaches the MCP servers named `servers`
+    alone, which `mcp` gives it (`mcp.arguments`), and no other (DESIGN §7 item 4): Claude takes only
+    `--mcp-config`'s, with each one's tools allowed, and runs without Claude in Chrome, whose server
+    `~/.claude.json` or the environment can turn on; Codex skips its user config and with it every server that
+    config holds, and runs without the features that bring in servers of their own (`NO_SERVERS_CODEX`)."""
     if agent == "claude":
         argv = [
             executable,
@@ -113,16 +126,23 @@ def launch_args(
             "--permission-mode",
             "dontAsk",
             "--allowedTools",
-            ",".join(config.allowed_tools[kind]),
+            ",".join([*config.allowed_tools[kind], *(f"mcp__{name}" for name in servers)]),
             "--session-id",
             session,
-            "--mcp-config",
-            str(mcp),
+            *mcp,
             "--strict-mcp-config",
+            "--no-chrome",
             "--setting-sources",
             "",  # no user, project or local settings: a checkout's .claude/ cannot widen the lane
             "--settings",
-            json.dumps({"disableClaudeAiConnectors": True, **dispatch.NO_ASK_CLAUDE}, separators=(",", ":")),
+            json.dumps(
+                {
+                    "disableClaudeAiConnectors": True,
+                    "allowedMcpServers": [{"serverName": name} for name in servers],
+                    **dispatch.NO_ASK_CLAUDE,
+                },
+                separators=(",", ":"),
+            ),
         ]
         argv += ["--model", model] if model else []
         argv += ["--effort", effort] if effort else []
@@ -132,7 +152,7 @@ def launch_args(
     paths = [*((directory, "write") for directory in writable), (server(config.root).parent, "deny")]
     entries = ['":root"={"."="read"}', '":workspace_roots"={"."="write"}']
     entries += [f'{_toml(path)}="{access}"' for path, access in paths]
-    argv = [executable, "exec", "--json", "--ignore-user-config"]
+    argv = [executable, "exec", "--json", "--ignore-user-config", *NO_SERVERS_CODEX, *mcp]
     argv += ["-m", model] if model else []
     argv += [
         "-c",

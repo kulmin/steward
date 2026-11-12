@@ -2002,15 +2002,6 @@ def unpushed(record: dict, tips: Mapping[str, str] | None = None) -> list[str]:
     return ["HEAD", *(f"^{revision}" for revision in held if revision)]
 
 
-def write_mcp_config(root: Path, worktree: Path) -> Path:
-    """The lane's generated per-role MCP config, empty for every role in phase 1 (§7 fills it in 1b). It lives
-    next to the worktree, never in it, so it can neither change a tracked file nor be committed."""
-    config = worktree.with_name(f"{worktree.name}.mcp.json")
-    # never into a FIFO or link a lane planted there (#208), nor through one on the way (#227)
-    events.replace(config, '{"mcpServers": {}}\n', top=events.local_dir(root))
-    return config
-
-
 def snippets(config: Config, kind: str) -> list[tuple[str, str]]:
     """The rule snippets for a lane kind, in `project.toml` order; a missing one refuses the start."""
     found = []

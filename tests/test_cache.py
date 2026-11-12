@@ -490,6 +490,14 @@ def test_log_filters(project, filters, expected):
     assert steward("log", *filters, cwd=project, env=now).stdout.count("\n") == len(expected)
 
 
+def test_log_json_escapes_every_character_past_ascii(project):
+    text = "ok \u202eevil\x9b31m red \u200bend \U0001f600"
+    assert steward("note", "--subject", "pr:1", text, cwd=project).returncode == 0
+    result = steward("log", "--json", cwd=project)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.isascii() and json.loads(result.stdout)["data"]["text"] == text
+
+
 @pytest.mark.parametrize(
     "since",
     ["9999-12-31T23:59:59-23:59", "0001-01-01T00:00:00+23:59", "999999999999999999d", "yesterday"],

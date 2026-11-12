@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import json
 import os
 import re
 import sqlite3
@@ -49,7 +50,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         help="only events from then on: a duration back (90m, 2h, 1d) or an ISO "
         "date or time, read in the project's time zone when it has none",
     )
-    parser.add_argument("--json", action="store_true", help="print each event's log line verbatim (JSONL)")
+    parser.add_argument("--json", action="store_true", help="each event's log line, ASCII-escaped (JSONL)")
 
 
 def run(args: argparse.Namespace) -> int:
@@ -71,8 +72,8 @@ def run(args: argparse.Namespace) -> int:
         print(inert(f"steward log: {recordable(*parts(error))}"), file=sys.stderr)
         return 2 if isinstance(error, UsageError) else 1
     for row in rows:
-        if args.json:
-            print(row["line"])
+        if args.json:  # only a JSON string holds a character past ASCII, so escaping it keeps the event
+            print(re.sub(r"[^\x00-\x7f]", lambda char: json.dumps(char[0])[1:-1], row["line"]))
         else:
             print(shown("  ".join(fields(row, zone))))
     return 0

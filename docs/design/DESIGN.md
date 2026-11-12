@@ -887,10 +887,18 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   lacks, and so the tag too, subtracts nothing), by its id, into that scratch store,
   bounded by that store's progress as resume's fetches are, never by a total time; being by id, it writes no
   ref and no `FETCH_HEAD`, and nothing in the submodule's git directory, and runs no git there for the borrowed store's refs (`core.alternateRefsCommand`), which would
-  read its config. So a submodule at the commit the tree records, or at any other commit a branch of its
-  GitHub repo or a tag whose commit its clone holds reaches, however far its branches moved since, with
-  nothing else in it, goes; one at a commit only tags reach whose tag and commit its clone both lack keeps the
-  tree (Known limits); one at a commit
+  read its config. In a shallow clone (`--depth`, `shallow = true`), whose cut history no tip reaches there,
+  each counted commit that no other counted commit descends from (the one it is at, or an earlier one its
+  reflogs hold) also counts as pushed, with the commits below it, once GitHub's compare API says the repo's
+  default branch reaches it (`gh api repos/<repo>/compare/HEAD...<commit>`, `behind` or `identical`), never
+  by deepening the clone (#470). The asking stops at the first commit it does not reach, a 404 being GitHub's
+  word that it lacks the commit, as the refusal then stands; that commit counts with the commits below it,
+  pushed or not, and what gh says when it cannot answer is quoted. A full clone, each branch tip fetched,
+  holds every branch's history, so no answer could change its count, and GitHub is not asked. So a submodule at the commit the tree
+  records, shallow or not, bumped there or not, or at any other commit a branch of its GitHub repo or a tag
+  whose commit its clone holds reaches, however far its branches moved since, with nothing else in it, goes;
+  one at a commit only tags reach whose tag and commit its clone both lack, and a shallow one holding a
+  commit that only another branch or a tag reaches, keep the tree (Known limits); one at a commit
   only it holds keeps the tree, the recorded one too. One whose URL names no GitHub repo counts commits
   steward could not check, so it keeps the tree until the owner removes it. A submodule whose object or ref
   format differs from the tree's fails steward's reading, which reads it by the tree's format, and so
@@ -1572,6 +1580,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     pushed. No work is lost, and a submodule whose repo has no tags is unaffected. The owner pushes a branch
     that contains the commit, or, as the refusal says, removes the tree's directory and its git directory by
     hand, then retires the lane.
+  - A clean shallow submodule (`--depth`, `shallow = true`) at, or holding in its reflogs, a commit that its
+    repo's default branch does not reach, only another branch or a tag, is refused, as "N commits not
+    pushed" (#470): the clone holds no history down to the commit from that branch's tip, and steward asks
+    GitHub only whether the default branch reaches it, never deepening the clone. No work is lost. The owner
+    merges the commit into the default branch, or deepens the clone (`git -C <path> fetch --unshallow`), or,
+    as the refusal says, removes the tree's directory and its git directory by hand, then retires the lane; a
+    setup that clones the submodule at full depth avoids it.
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import functools
 import json
 import os
 import sqlite3
@@ -267,15 +266,18 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
             # Another app's database at steward's version, as a lane's copy leaves, may lack steward's tables
             # or add a trigger or an index steward's writes fail on (#253): only a schema identical to the one
             # `_reset` makes in memory with this SQLite, whatever its objects are named, is current.
+            with contextlib.closing(sqlite3.connect(":memory:")) as memory:
+                _reset(memory)
+                made = _schema(memory)
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            current = version == SCHEMA_VERSION and _schema(connection) == _made()
+            current = version == SCHEMA_VERSION and _schema(connection) == made
             if rebuild or not current or not _ingest(connection, root, warnings):
                 warnings.clear()  # the replay reads every line again, the skipped ones too
                 try:
                     _reset(connection)
                     # What dropping every table leaves (a view, its triggers) each refresh would clear again.
                     why = ", ".join(
-                        f"it keeps the {kind} {name}" for kind, name, *_ in _schema(connection) - _made()
+                        f"it keeps the {kind} {name}" for kind, name, *_ in _schema(connection) - made
                     )
                 except sqlite3.Error as error:
                     # What a database steward did not make raises (a view named like its table, a name it
@@ -310,14 +312,6 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
 def _code(error: BaseException) -> int:
     """The primary SQLite code of `error`; 0 for one CPython raises itself (a column that is not UTF-8)."""
     return getattr(error, "sqlite_errorcode", 0) & 0xFF
-
-
-@functools.cache
-def _made() -> set[tuple[str, str, str, str | None]]:
-    """The schema `_reset` makes with this SQLite (`_schema`), made once a process in memory."""
-    with contextlib.closing(sqlite3.connect(":memory:")) as memory:
-        _reset(memory)
-        return _schema(memory)
 
 
 def _schema(connection: sqlite3.Connection) -> set[tuple[str, str, str, str | None]]:

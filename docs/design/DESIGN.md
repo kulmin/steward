@@ -1167,7 +1167,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`lane send`'s or `lane reply`'s, or a relaunch) replaced it before the watcher's next tick, so the latest
   launch's failure is always said; it judges the lane DEAD once no relaunch is left: past the limit, or at
   once when it has no message to deliver or no session to resume, as after a failed first launch that no
-  message reached since. A
+  message reached since. Past the limit, while nothing runs the agent, it also prints `UNDELIVERED` once per
+  message no relaunch delivers any more, naming the message, why, and the step: fix the cause, then `lane
+  send` it again, or retire the lane (#488). A
   lane that is done, failed, stopped or retired is never relaunched, and
   `lane reply` and `lane send` refuse it. The lane lock is machine-local
   (`<root>/local/lanes/<lane>.lock`); the lane's own commands never take it, so it
@@ -1681,7 +1683,8 @@ and never repeats an unchanged state:
 - `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life for 25
   minutes, `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
   record named it, and for a lane still starting on two ticks in a row) or a plain lane is `exited`, naming
-  the agent's exit code and error, and `UNPUSHED` once per head when
+  the agent's exit code and error, `UNDELIVERED` once per message a plain lane's relaunches gave up,
+  and `UNPUSHED` once per head when
   its oldest commit that neither a remote-tracking ref nor a mirrored head holds is 30 minutes old. A
   mirrored head is the head of an open PR of the lane's own repo in a fresh snapshot (`stale_at`) of `watch
   github`'s `prs` mirror (§3): a lane that pushed by URL (its sandbox cannot use the owner's ssh) moves no

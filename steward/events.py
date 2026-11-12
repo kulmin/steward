@@ -617,6 +617,7 @@ SHAPES = {
     "lane.exited": {"delivered": [str]},
     "lane.read": {"ids": [str]},
     "lane.unpushed": {"head": str},
+    "lane.undelivered": {"messages": [str]},
     "github.head": {"head": str},
     "github.review": {"review": str},
     "run.started": {"run": str, "backend": str},

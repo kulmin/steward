@@ -1399,6 +1399,30 @@ def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(
     assert judged.index("lane.exited") < judged.index("lane.dead"), judged
 
 
+def test_a_message_no_relaunch_delivers_any_more_is_said_once_with_its_step(plain, watching):
+    # Relaunches refused past MAX_DELIVERIES gave the message up, and a lane judged DEAD before it came was
+    # not judged again, as a refused relaunch is no sign of life: nothing told the coordinator (#488). It
+    # reads the message, why, and what to do, once.
+    lab = plain
+    lab.set_behaviour("exit 0")
+    lane = lab.started("--kind", "author")
+    lab.wait_unlocked(lane, "lane.exited")
+    written = lanes.record_path(lab.root, lane)
+    found = json.loads(written.read_text())
+    written.write_text(json.dumps(found | {"argv": [*found["argv"], "--x\0"]}))  # so every relaunch refuses
+    watcher = watching("lanes", lab.root)
+    assert watcher.line() == "START lanes -"
+    assert watcher.line().startswith(f"DEAD {lane} ")
+    message = lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
+    refused = f"lane {lane}'s agent cannot start: an argument in its argv holds a NUL"
+    assert watcher.line() == (
+        f"UNDELIVERED {lane} no relaunch is left to deliver message {message['id']} (its agent exited 0: "
+        f"nothing unread; not relaunched: {refused}): fix the cause, then `steward lane send {lane}` it "
+        "again, or retire the lane"
+    )
+    watcher.quiet()
+
+
 def test_a_heartbeat_that_lands_after_the_watchers_snapshot_is_no_stall(project):
     environ = {**os.environ, **LATER}
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()

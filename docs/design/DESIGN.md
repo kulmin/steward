@@ -1484,11 +1484,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     2.1.322 then admits every remote server by its URL alone (§7 item 4). So a server of the owner's user or
     local config, or of a project `.mcp.json` the owner approved, such as one `src/<repo>` tracks, at the
     URL of an http server of the root's set or of a listed connector comes in under its own name, with its
-    own headers or auth (B5's live check on #505, item g). As each connector entry names one endpoint
-    (§7 item 4), it reaches no endpoint outside the set, but perhaps with other credentials. No allowlist
-    entry keeps it out, as a `deniedMcpServers` URL entry would deny the set's server too. Remedy: a root
-    that needs no connector lists none, and keeps `--strict-mcp-config`; one that does keeps no server of its
-    own at a URL of the set under another name.
+    own headers or auth (B5's live check on #505, item g). As steward refuses a connector entry Claude would
+    match more than one endpoint by (§7 item 4), it reaches no endpoint outside the set, but perhaps with
+    other credentials. No allowlist entry keeps it out, as a `deniedMcpServers` URL entry would deny the
+    set's server too. Remedy: a root that needs no connector lists none, and keeps `--strict-mcp-config`;
+    one that does keeps no server of its own at a URL of the set under another name.
     Lanes are not affected: each keeps `--strict-mcp-config`.
   - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a
     `lane.message` to any lane, including a Claude one, which reads it at its next `lane check` or
@@ -3473,20 +3473,22 @@ How to handle it flexible?"*
      `CLAUDE_CODE_AUTO_CONNECT_IDE=0` and the deny of its question tool in its `--settings`, but keeps the
      claude.ai connectors `[mcp] connectors` lists (decision 18), each by its URL, as the account's connector
      list gives it: Claude 2.1.322 admits a connector by `serverUrl` alone, and blocks one listed by name
-     ("blocked by enterprise policy", B5's live check). Its URL matcher (`l3` in the bundle) compares a
-     pattern's host and path exactly, but reads `*` as a wildcard, and a path that parses to `/` with no
-     query as every path on the host unless the entry as written ends in `/`: a bare origin, and with it
-     `?`, `:443`, `#f`, `user@`, a `.` or `..` segment (`%2e` too) and `\`. So an entry is
-     `https://<host>/` or `https://<host>/<path>`, a trailing `/` allowed: a lowercase host, then
-     `/`-separated segments of letters, digits, `.`, `_`, `~` or `-`, none `.` or `..` (`launch.EXACT_URL`).
-     Claude matches each such entry as that endpoint alone, and the real connectors' URLs take these
-     shapes: a bare origin, listed in its one exact form (Stripe's `https://mcp.stripe.com/`), a path
-     (Claude Docs' `https://api.anthropic.com/v1/pages/mcp`) and a path with a trailing slash (GitHub's
-     `https://api.githubcopilot.com/mcp/`). Fuzzed against the matcher run verbatim, none of 61,004
-     accepted entries matched another endpoint. Every other entry refuses the launch before anything is
-     written: `*` and the host-wide forms because they would admit servers nobody listed, and a query, a
-     port, a user, an escape, an empty segment or an uppercase host, which Claude would match exactly, by
-     steward's choice, to keep the form plain.
+     ("blocked by enterprise policy", B5's live check). The rule: an entry is refused if and only if
+     Claude would match more than one endpoint by it, or it names no network host, which every connector's
+     URL does (`launch.refusal`). Claude's URL matcher (`l3` in the bundle) reads the entry as its WHATWG URL
+     parser does, takes `*` as a wildcard in all but the user and the fragment, and matches every path on
+     the host when the path parses to `/`, there is no query and the entry as written does not end in `/`
+     (a bare origin, and with it `?`, `:443`, `#f`, `user@`, a trailing space, a `.` or `..` segment, `%2e`
+     and `\`); all else it compares exactly, scheme, host, port, path and query. So every connector URL is
+     kept as the account lists it, whatever its form: Claude Docs' `https://api.anthropic.com/v1/pages/mcp`,
+     GitHub's `https://api.githubcopilot.com/mcp/`, Hugging Face's `https://huggingface.co/mcp?login`,
+     Supabase's `https://mcp.supabase.com/mcp?project_ref=<ref>&read_only=true`, and a bare origin in its
+     one exact form (Stripe's `https://mcp.stripe.com/`). Every other entry refuses the launch, by name and
+     reason, before anything is written. Fuzzed against the matcher run verbatim on 476,025 entries
+     (queries, ports, users, case, escapes, dot segments, `\`, `*` in every part): steward refused all
+     140,029 that match more than one endpoint and kept 55,864 of the 75,439 that match one, refusing the
+     19,575 with no network host (a file URL, an opaque `x:y`); of the 260,557 Claude matches nothing by
+     (an unparsable host or port, a name), it refused 223,862.
      With any listed it drops `--strict-mcp-config`, which would keep every connector out, sets
      `disableClaudeAiConnectors` false, and lets the `allowedMcpServers` list, the role's servers and those
      connectors, bound the set; a remote server of the owner's own config at one of the set's URLs comes in

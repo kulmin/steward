@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from helpers import CHECKOUT, steward, write_script
 
-from steward import config, dispatch, events, mcp, plain
+from steward import config, dispatch, events, launch, mcp, plain
 from steward.config import AGENTS, ConfigError
 from steward.dispatch import Refused
 
@@ -164,40 +164,68 @@ def test_an_http_server_s_header_comes_from_steward_secret_header_at_each_connec
     assert shlex.split(helper) == ["cd", "/", "&&", "exec", "env", *named, str(mcp.STEWARD), *header]
 
 
-# Real claude.ai connectors' URLs, as the account's list holds them: Claude Docs, a bare origin's one exact
-# form (Stripe's), and a path with a trailing slash (GitHub's)
+# Real claude.ai connectors' URLs, as the account's list holds them: Claude Docs, Stripe's bare origin in its
+# one exact form, GitHub's with a trailing slash, Hugging Face's and Supabase's with a query; and the other
+# forms Claude reads as one endpoint: case, a user, a port, a `\`, a `*` in the user or fragment or one a
+# `..` removes, a query on the bare origin, a dot segment after `//`, another scheme's escaped host
 ACCEPTED = (
-    ["https://api.anthropic.com/v1/pages/mcp"],
-    ["https://mcp.stripe.com/"],
-    ["https://api.githubcopilot.com/mcp/"],
+    "https://api.anthropic.com/v1/pages/mcp",
+    "https://mcp.stripe.com/",
+    "https://api.githubcopilot.com/mcp/",
+    "https://huggingface.co/mcp?login",
+    "https://mcp.supabase.com/mcp?project_ref=abcdefghijklmnopqrst&read_only=true",
+    "HTTPS://user*@Docs-Connector.example:8443\\mcp#*",
+    "https://docs-connector.example/x/*/..",
+    "https://docs-connector.example?login",
+    "https://docs-connector.example//.",
+    "mcp+x://%2A.Docs-Connector.example/mcp",
 )
-# A connector by its name, which Claude blocks, and each URL form Claude 2.1.322's matcher admits past one
-# endpoint: its wildcard `*`, and every form whose path parses to `/`, not written ending in `/`, which it
-# reads as the whole host
-REFUSED = (
-    "claude.ai Docs",
-    "https://*.anthropic.com/*",
-    "https://docs-connector.example",
-    "https://docs-connector.example?",
-    "https://docs-connector.example:443",
-    "https://docs-connector.example/?",
-    "https://docs-connector.example/#f",
-    "https://docs-connector.example#f",
-    "https://user@docs-connector.example",
-    "https://docs-connector.example/.",
-    "https://docs-connector.example/mcp/..",
-    "https://docs-connector.example/%2e",
-    "https://docs-connector.example\\",
-)
+# Each entry Claude 2.1.322's matcher admits more than one endpoint by, with the reason steward gives: `*`;
+# a `*` in the scheme, host (escaped or fullwidth too), port, path or query; every path that parses to `/`
+# with no query, not written ending in `/`, which it reads as the whole host; and an entry that names no
+# network host, as a connector's name or a file URL
+WILDCARD, HOST_WIDE = "Claude reads its '*' as a wildcard", "Claude would match every path on this host"
+REFUSED = {
+    "*": "Claude matches every server by '*'",
+    "*://docs-connector.example/mcp": WILDCARD,
+    "https://*.docs-connector.example/mcp": WILDCARD,
+    "https://%2A.docs-connector.example/mcp": WILDCARD,
+    "https://\uff0a.docs-connector.example/mcp": WILDCARD,
+    "https://docs-connector.example:*/mcp": WILDCARD,
+    "https://docs-connector.example/mcp/*": WILDCARD,
+    "https://docs-connector.example/mcp?*": WILDCARD,
+    "https://docs-connector.example": HOST_WIDE,
+    "https://docs-connector.example?": HOST_WIDE,
+    "https://docs-connector.example:443": HOST_WIDE,
+    "https://docs-connector.example/?": HOST_WIDE,
+    "https://docs-connector.example/#f": HOST_WIDE,
+    "https://docs-connector.example#f": HOST_WIDE,
+    "https://user@docs-connector.example": HOST_WIDE,
+    "https://docs-connector.example/ ": HOST_WIDE,
+    "https://docs-connector.example/.": HOST_WIDE,
+    "https://docs-connector.example/mcp/.%2E": HOST_WIDE,
+    "https://docs-connector.example/mcp/.\t.": HOST_WIDE,
+    "https://docs-connector.example\\": HOST_WIDE,
+    "claude.ai Docs": "it names no network host",
+    "file://docs-connector.example/mcp": "it names no network host",
+}
+
+
+@pytest.mark.parametrize("url", [*ACCEPTED, *REFUSED])
+def test_a_connector_entry_is_refused_exactly_when_claude_would_match_more_than_one_endpoint_by_it(url):
+    # A wider match would admit servers nobody listed, the user config's among them (decision 18); every
+    # entry Claude matches as one endpoint is kept, whatever its form.
+    reason = launch.refusal(url)
+    assert reason is None if url in ACCEPTED else reason.startswith(REFUSED[url])
 
 
 @pytest.mark.parametrize(
     ("agent", "connectors"),
     [
         ("claude", []),
-        *(("claude", entries) for entries in ACCEPTED),
+        ("claude", list(ACCEPTED)),
         ("codex", []),
-        *(("claude", [entry]) for entry in REFUSED),
+        ("claude", ["https://docs-connector.example"]),
     ],
 )
 def test_steward_root_starts_the_coordinator_on_its_set_with_its_config_inside_the_root(
@@ -220,7 +248,7 @@ def test_steward_root_starts_the_coordinator_on_its_set_with_its_config_inside_t
     logged = [json.loads(line) for day in events.log_files(project) for line in day.read_text().splitlines()]
     if connectors and connectors[0] in REFUSED:
         assert started.returncode == 1
-        assert f"lists {connectors[0]!r}: list each claude.ai connector by its URL" in started.stderr
+        assert f"lists {connectors[0]!r}: {HOST_WIDE}." in started.stderr
         assert not argv_file.exists() and "root.started" not in [event["kind"] for event in logged]
         assert not (project / "local" / "root.mcp.json").exists()
         return

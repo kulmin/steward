@@ -10,7 +10,9 @@ import argparse
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
+from urllib.parse import unquote
 
 from steward import config, environment, events, lanes, log, mcp, plain
 from steward.config import AGENTS, LANE_KINDS
@@ -20,13 +22,47 @@ from steward.project import resolve
 # Interactive Claude adds the IDE's MCP server past --strict-mcp-config and allowedMcpServers unless this is
 # falsy, which wins over `--ide`, `autoConnectIde` and the terminal it runs in (claude 2.1.322 bundle)
 NO_IDE = {"CLAUDE_CODE_AUTO_CONNECT_IDE": "0"}
-# The connector URLs steward lists: `https://<host>/`, or a path of plain segments, a trailing `/` allowed.
-# Claude 2.1.322's `serverUrl` matcher compares host and path exactly, so each matches its own endpoint
-# alone, but reads `*` as a wildcard and a path that parses to `/` with no query as every path on the host,
-# unless the entry as written ends in `/` (a bare origin, `?`, `:443`, `#f`, `user@`, a `.` or `..`
-# segment, `%2e`, `\`). A query, a port, a user, an escape, an empty segment or an uppercase host it would
-# match exactly; steward refuses those only to keep the form plain.
-EXACT_URL = re.compile(r"https://[a-z0-9.-]+(?=/)(?:/(?!\.\.?(?:/|$))[A-Za-z0-9._~-]+)*/?")
+# Claude 2.1.322 matches an `allowedMcpServers` `serverUrl` entry against a server's URL (`l3` in its bundle)
+# as its WHATWG URL parser reads the entry: `*` is a wildcard in all but the user and the fragment, and a path
+# that parses to `/` with no query matches every path on the host unless the entry as written ends in `/`;
+# all else it compares exactly. A connector entry is refused if and only if Claude would match more than one
+# endpoint by it, or it names no network host, which every connector's URL does (DESIGN §7 item 4).
+
+
+def refusal(url: str) -> str | None:
+    """Why Claude would match more than one endpoint, or no connector, by the connector entry `url`, or None
+    when it matches the one endpoint the entry names."""
+    text = url.strip("".join(map(chr, range(33)))).translate(dict.fromkeys((9, 10, 13)))
+    head, _, query = text.partition("#")[0].partition("?")
+    scheme = re.match(r"(\*|[A-Za-z][A-Za-z0-9+.-]*):", head)
+    rest = head[scheme.end() :] if scheme else ""
+    special = scheme and scheme[1].lower() in ("http", "https", "ws", "wss", "ftp")
+    if special:  # any run of `/` or `\` starts the host, and `\` is a `/`
+        rest = rest.replace("\\", "/").lstrip("/")
+    elif scheme and scheme[1].lower() != "file" and rest.startswith("//"):
+        rest = rest[2:]
+    else:
+        rest = ""
+    authority, slash, path = rest.partition("/")
+    host = authority.rpartition("@")[2]  # and its port
+    if not host:
+        return "Claude matches every server by '*'" if url == "*" else "it names no network host"
+    segments: list[str] = []
+    parts = path.split("/") if slash else []
+    for index, part in enumerate(parts):
+        dots = part.lower().replace("%2e", ".")
+        if dots == "..":
+            del segments[-1:]
+        if dots not in (".", ".."):
+            segments.append(part)
+        elif index == len(parts) - 1:  # a dot segment last leaves a `/`
+            segments.append("")
+    decoded = unicodedata.normalize("NFKC", unquote(host)) if special else host
+    if "*" in "".join((scheme[1], decoded, query, *segments)):
+        return "Claude reads its '*' as a wildcard, matching more than one endpoint"
+    if segments in ([], [""]) and not query and not url.endswith("/"):
+        return "Claude would match every path on this host"
+    return None
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -71,15 +107,10 @@ def run_root(args: argparse.Namespace) -> int:
         agent = args.agent or project.agent
         kept = list(project.mcp_connectors) if agent == "claude" else []
         for url in kept:  # a wider match would admit servers nobody listed, the user config's among them
-            if not EXACT_URL.fullmatch(url):
+            if reason := refusal(url):
                 raise Refused(
-                    f"project.toml's mcp.connectors lists {url!r}: list each claude.ai connector by its "
-                    "URL, the one key Claude admits a connector by, as https://<host>/ or "
-                    "https://<host>/<path>, a trailing '/' allowed: a lowercase host, then /-separated "
-                    "segments of letters, digits, '.', '_', '~' or '-', none '.' or '..'. Claude reads '*', "
-                    "and a path that parses to '/' not written ending in '/' (a bare origin, '?', '#', "
-                    "':443', 'user@', '.', '%2e', '\\'), as more than one endpoint; steward refuses the "
-                    "other forms (a query, a port, a user, an escape) to keep the form plain"
+                    f"project.toml's mcp.connectors lists {url!r}: {reason}. Steward refuses an entry Claude "
+                    "would match more than one endpoint by, or no connector by: list the connector's own URL"
                 )
         servers = mcp.rendered(project, "coordinator", agent)
         rendered = mcp.arguments(project, servers, agent, None)

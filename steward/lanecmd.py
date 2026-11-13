@@ -73,6 +73,10 @@ CHANGES = (
     "--ignored=matching",
     "--ignore-submodules=all",
 )
+# The lock Claude Code writes at its session's project root, a lane's tree, while it runs scheduled tasks
+# (2.1.322: `.claude/scheduled_tasks.lock`, its session id, pid and start time), which holds none of the
+# lane's work (`_changed`, #508)
+CLAUDE_LOCK = ".claude/scheduled_tasks.lock"
 NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --resume <id>` later
 # What git and steward leave in a clean tree's git directory on either ref format, by path below it, probed
 # on both with every git feature that writes there, run to its end (#334): an allowlist, as none of it holds
@@ -849,17 +853,25 @@ def _changed(
         # named HEAD (`head` where names fold) never makes git refuse it as ambiguous.
         lane("read-tree", "HEAD", "--", index=head, remote=url)
         tree = lane("ls-tree", "-r", "-z", "HEAD").split("\0")
-        # The guard an Orca start wrote in the tree (`orcabackend.guard`), steward's, never the lane's, while
-        # HEAD tracks nothing at its path or where its directory goes: out of what git lists, and counted only
-        # once it holds other bytes than the record's. Once HEAD tracks it (the lane rebased onto a main that
-        # does, which replaced the guard), the file is the repo's, counted as any.
+        # The files at the tree's top that are never the lane's, while HEAD tracks nothing at their path,
+        # where its directory goes or below it, out of what git lists: the guard an Orca start wrote
+        # (`orcabackend.guard`), steward's, counted only once it holds other bytes than the record's, and
+        # Claude's lock (`CLAUDE_LOCK`), counted only as a directory, which may hold the lane's files. Once
+        # HEAD tracks one (the lane rebased onto a main that does, which replaced the guard), it is the
+        # repo's, counted as any.
+        paths = [entry.partition("\t")[2] for entry in tree]
+
+        def free(name: str) -> bool:
+            return not any(
+                path == name or name.startswith(f"{path}/") or path.startswith(f"{name}/") for path in paths
+            )
+
         guard = None
-        if launch.get("guard") and not sub:
-            name = dispatch.NO_ASK_FILES[launch["agent"]][0]
-            paths = (entry.partition("\t")[2] for entry in tree)
-            if not any(path == name or name.startswith(f"{path}/") for path in paths):
-                guard = (name, launch["guard"])
-        spec = ("--", ".", f":(top,exclude){guard[0]}") if guard else ()
+        if launch.get("guard") and not sub and free(name := dispatch.NO_ASK_FILES[launch["agent"]][0]):
+            guard = (name, launch["guard"])
+        lock = not sub and free(CLAUDE_LOCK)
+        out = [name for name in (guard and guard[0], lock and CLAUDE_LOCK) if name]
+        spec = ("--", ".", *(f":(top,exclude){name}" for name in out)) if out else ()
         if not gone:
             # What the quiet `status` reads of HEAD's blobs (a symlink's, a CRLF file's, a `.gitattributes`
             # the tree lacks), when the clone lacks one, which this `rev-list` lists (`?oid`) from the trees
@@ -893,7 +905,10 @@ def _changed(
         found = [("uncommitted changes",)] if changed or staged != held else []
         if gone:
             return found
-        if guard and not found and _guard_changed(Path(worktree), *guard):
+        if not found and (
+            (guard and _guard_changed(Path(worktree), *guard))
+            or (lock and Path(worktree, CLAUDE_LOCK).is_dir())
+        ):
             found.append(("uncommitted changes",))
         # A submodule's own gitlink paths, whose files no `status` lists (`--ignore-submodules=all`): clear
         # only as empty directories, as the tree's are (`_submodules`)

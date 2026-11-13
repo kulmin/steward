@@ -1489,6 +1489,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     Orca lane runs on its role's set alone (B5, #389). So does a Codex root session (`steward root --agent
     codex`) only in part: interactive `codex` takes no `--ignore-user-config` (refused by codex-cli
     0.167.2), so it gets the coordinator's servers and keeps its user config's too.
+  - A Claude root session started with `[mcp] connectors` runs without `--strict-mcp-config`, and Claude
+    2.1.322 then admits every remote server by its URL alone (§7 item 4). So a server of the owner's user or
+    local config, or of a project `.mcp.json` the owner approved, such as one `src/<repo>` tracks, at the
+    URL of an http server of the root's set or of a listed connector comes in under its own name, with its
+    own headers or auth (B5's live check on #505, item g). As steward refuses a connector entry Claude would
+    match more than one endpoint by (§7 item 4), it reaches no endpoint outside the set, but perhaps with
+    other credentials. No allowlist entry keeps it out, as a `deniedMcpServers` URL entry would deny the
+    set's server too. Remedy: a root that needs no connector lists none, and keeps `--strict-mcp-config`;
+    one that does keeps no server of its own at a URL of the set under another name.
+    Lanes are not affected: each keeps `--strict-mcp-config`.
   - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a
     `lane.message` to any lane, including a Claude one, which reads it at its next `lane check` or
     relaunch. Authenticated delivery is a later decision.
@@ -2587,9 +2597,9 @@ device; Syncthing cannot be asked; or the root is not under `~/Projects`.
     `CLAUDE_CODE_PROJECT_DIR_NAME` with `CLAUDE_CONFIG_DIR` is set, Claude keeps its memory elsewhere and the
     link is unused: `init` and `doctor` warn, naming it, that memory is then not shared.
 
-  The link is built (#376). What is left: the coordinator's live check that Claude Code reads and writes
-  through it and that a new session recalls a note, and recall on a second machine in phase 4b. A bind mount is
-  no fallback: it needs root, and macOS has none. Only the lease holder's root writes memory. Lanes on other machines never run, because handoff
+  The link is built (#376), and the coordinator's live check found this host's coordinator memory resolving
+  through it into `<root>/memory/` (#506). What is left is recall on a second machine, in phase 4b. A bind
+  mount is no fallback: it needs root, and macOS has none. Only the lease holder's root writes memory. Lanes on other machines never run, because handoff
   requires them to be finished.
 - Session transcripts and Codex's own memories stay machine-local. Anything worth keeping becomes a note,
   a decision or a memory fact.
@@ -3472,11 +3482,29 @@ How to handle it flexible?"*
      `CLAUDE_CODE_AUTO_CONNECT_IDE=0` and the deny of its question tool in its `--settings`, but keeps the
      claude.ai connectors `[mcp] connectors` lists (decision 18), each by its URL, as the account's connector
      list gives it: Claude 2.1.322 admits a connector by `serverUrl` alone, and blocks one listed by name
-     ("blocked by enterprise policy", B5's live check). An entry that is no `https://` URL, or holds a `*`,
-     which would admit servers nobody listed, refuses the launch before anything is written. With any
-     listed it drops `--strict-mcp-config`, which would keep every connector out, sets
+     ("blocked by enterprise policy", B5's live check). The rule: an entry is refused if and only if
+     Claude would match more than one endpoint by it, or it names no network host, which every connector's
+     URL does (`launch.refusal`). Claude's URL matcher (`l3` in the bundle) reads the entry as its WHATWG URL
+     parser does, takes `*` as a wildcard in all but the user and the fragment, and matches every path on
+     the host when the path parses to `/`, there is no query and the entry does not end in `/` once its
+     caller has removed every tab, LF and CR (a bare origin, and with it `?`, `:443`, `#f`, `user@`, a
+     trailing space, a `.` or `..` segment, `%2e` and `\`); all else it compares exactly, scheme, host,
+     port, path and query. So a connector URL is kept whatever its form, Claude Docs'
+     `https://api.anthropic.com/v1/pages/mcp`, GitHub's `https://api.githubcopilot.com/mcp/`, Hugging
+     Face's `https://huggingface.co/mcp?login`, Supabase's
+     `https://mcp.supabase.com/mcp?project_ref=<ref>&read_only=true`, with one exception: a bare origin as
+     its provider writes it (Stripe's `https://mcp.stripe.com`) is refused, and kept only in its one exact
+     form, ending in `/` (`https://mcp.stripe.com/`), which the refusal names. Every other entry refuses the
+     launch, by name and reason, before anything is written. Fuzzed against the matcher run verbatim, after
+     its caller's removal of tabs and newlines, on 475,878 entries (queries, ports, users, case, escapes,
+     dot segments, `\`, tabs and newlines, `*` in every part): steward refused all 138,855 that match more
+     than one endpoint and kept 57,117 of the 76,834 that match one, refusing the 19,717 with no network
+     host (a file URL, an opaque `x:y`); of the 260,189 Claude matches nothing by (an unparsable host or
+     port, a name), it refused 223,201.
+     With any listed it drops `--strict-mcp-config`, which would keep every connector out, sets
      `disableClaudeAiConnectors` false, and lets the `allowedMcpServers` list, the role's servers and those
-     connectors, bound the set. Codex's interactive command takes no `--ignore-user-config`, so a Codex root
+     connectors, bound the set; a remote server of the owner's own config at one of the set's URLs comes in
+     too, under its own name (§2 Known limits). Codex's interactive command takes no `--ignore-user-config`, so a Codex root
      session gets the coordinator's `-c` overrides with `NO_SERVERS_CODEX` and the deny of its question
      tools, and keeps its user config's servers, model and effort (§2 Known limits). `root.started` records
      the agent, the set and the connector URLs its allowlist admits; whether the account holds a connector
@@ -3615,12 +3643,12 @@ How to handle it flexible?"*
 | Codex's equivalent of `--strict-mcp-config` is `--ignore-user-config` | Only with the default features that add servers off (above) |
 | Orca `worker-start --terminal` dispatches into a terminal where steward pre-launched the agent | **Verified for Claude** (B3, #387: a scratch `orca-ide serve` 1.4.256 with its own HOME and data, claude 2.1.322, 2026-11-13, Linux). A terminal ran interactive `claude` with steward's lane flags; Orca named it `agentIdentity: claude`. `worker-start --terminal <it> --worktree path:<repo> --from <coordinator terminal>` reused it, launched no agent, and the running session's next prompt was Orca's worker preamble with the task; its `worker_done` reached the coordinator, and no second claude process started. Item 4 lists what the launch must do. Codex and macOS not tested |
 | `CLAUDE_CODE_AUTO_CONNECT_IDE` set falsy (`0`) keeps the IDE's server out of an interactive session, ahead of `--ide`, `autoConnectIde` and the terminal it runs in | Read in the claude 2.1.322 bundle (B5, 2026-11-13: both places that add the `ide` server ask `_ft`, whose first test is that variable); not run |
-| Claude looks for a folder's trust record from the cwd up to its git root only, so a lane's worktree, its own git root, does not take the project root's; Orca writes `projects[<folder>].hasTrustDialogAccepted` for every agent it launches, not for `terminal create` | Read in the claude 2.1.322 bundle (`Wy`, `jy`) and orca-ide 1.4.256's source (`claude-folder-trust-file`); the owner's `~/.claude.json` held a record for each of its 1273 Orca lane worktrees (read-only, 2026-11-13). The post-merge live check confirms a steward-launched lane shows no dialog |
+| Claude looks for a folder's trust record from the cwd up to its git root only, so a lane's worktree, its own git root, does not take the project root's; Orca writes `projects[<folder>].hasTrustDialogAccepted` for every agent it launches, not for `terminal create` | Read in the claude 2.1.322 bundle (`Wy`, `jy`) and orca-ide 1.4.256's source (`claude-folder-trust-file`); the owner's `~/.claude.json` held a record for each of its 1273 Orca lane worktrees (read-only, 2026-11-13). B5's live check on #505 confirmed it: three steward-launched lanes showed no dialog |
 | Claude saves its global config under proper-lockfile's `<file>.lock` directory, as Orca's trust write does | Read in the claude 2.1.322 bundle (`Gi` passes the config's path plus `.lock` as `lockfilePath`) and Orca's source; not run against a live session |
-| A `SessionStart` hook (matcher `startup`) in `--settings` runs in an interactive session, past the trust dialog and before the prompt takes input | **Assumed** (Claude Code's hooks docs; B5's rows run a fake claude). The post-merge live check verifies it |
+| A `SessionStart` hook (matcher `startup`) in `--settings` runs in an interactive session, past the trust dialog and before the prompt takes input | **Verified** (B5's live check on #505: a scratch Orca 1.4.256, claude 2.1.322, Linux). In each of three lanes the mark appeared about 3 s after `lane.started`, and Orca's preamble was the session's first user message |
 | Codex's `http_headers_helper` is a string | Verified with `codex mcp get` under a private `CODEX_HOME` (codex-cli 0.167.2, 2026-11-13): a string is taken, an array or a table refused. That Codex runs it as a shell command, as Claude does `headersHelper`, is assumed |
 | Interactive `codex` takes `--ignore-user-config` | **No** (codex-cli 0.167.2 refuses it; only `codex exec` takes it), so a Codex root session keeps its user config's servers |
-| `allowedMcpServers` keeps a claude.ai connector the root lists by its name (`claude.ai Google Drive`) | **No** (B5's live check, claude 2.1.322, 2026-11-13): an entry by name, display name or tool prefix printed "blocked by enterprise policy"; `{"serverUrl": "https://*.anthropic.com/*"}` admitted the Claude Docs connector and kept the user's servers out. Read in the bundle: once one entry is a `serverUrl`, every remote server is matched by URL alone. So the root lists each connector by its URL; the live recheck confirms one exact URL |
+| `allowedMcpServers` keeps a claude.ai connector the root lists by its name (`claude.ai Google Drive`) | **No** (B5's live check, claude 2.1.322, 2026-11-13): an entry by name, display name or tool prefix printed "blocked by enterprise policy"; `{"serverUrl": "https://*.anthropic.com/*"}` admitted the Claude Docs connector and kept the user's servers out. Read in the bundle: once one entry is a `serverUrl`, every remote server is matched by URL alone. So the root lists each connector by its URL. The live recheck on #505 admitted the one exact URL listed, beside the root's servers, and kept the user's other servers out; a server at a URL of the set under another name came in too (§2 Known limits) |
 
 ## 8. Rules carry-over
 
@@ -3769,7 +3797,7 @@ Memory defects found (to fix during the switch, not now):
 | --- | --- | --- |
 | 0 | This design; the owner decides §10. | Done 2026-10-15: accepted with the recommended defaults. |
 | 1. Core loop | The slices in [`docs/plan/PHASE-1.md`](../plan/PHASE-1.md), smallest useful first: repo skeleton and CI; `doctor` with environment detection; event log, blobs and cache; `lane start/done/ask` on both backends; the inbox, expectations and stall watchers; the first skills (coordinator loop, briefing, gate, merge); the read-only viewer v1. Tests run against fixtures (a fake `orca-ide`, a fake headless agent). Lanes build it in their own worktrees; it is light on RAM. Steward's own state lives in `~/Projects/steward/state/` from the first slice that writes events. | Tests green; `doctor` passes on an empty project; a steward slice ships through `steward lane start` → gate → merge with its worker_done read by `steward watch inbox`, on each backend. |
-| 1b. Portability and safety | The slices in [`docs/plan/PHASE-1B.md`](../plan/PHASE-1B.md): the lease, `handoff` and `resume`, the `secret` group, `steward report`, MCP rendering and `steward launch`, the GitHub watcher, `gate record` (`pregate` is `steward pr ready`, #359), the generic check runner. The FreightClaims check plugins are out of this repository's scope (the owner's rule: never touch FreightClaims), and phase 1b writes no FreightClaims state; where its logs live before its folder change is decided at phase 2, inside a project root, never under `~/.local/share/steward/`. Spikes:<br>• Claude memory through a symlink (linked, #376; the live recall check is left)<br>• KeePassXC Secret Service with the existing `secret-tool` attributes (answered by B6, #390: they keep working, given the settings and checks in §6.5)<br>• cache rebuild time on 100k events (answered in phase 1: under 4 s, §3)<br>• `--strict-mcp-config` vs claude.ai connectors (answered by B3, #387: it keeps them out, §7)<br>• Orca dispatch into a pre-launched agent terminal (answered by B3, #387, for Claude: Orca dispatches into it, §7 item 4) | Tests green; the spikes have answers. |
+| 1b. Portability and safety | The slices in [`docs/plan/PHASE-1B.md`](../plan/PHASE-1B.md): the lease, `handoff` and `resume`, the `secret` group, `steward report`, MCP rendering and `steward launch`, the GitHub watcher, `gate record` (`pregate` is `steward pr ready`, #359), the generic check runner. The FreightClaims check plugins are out of this repository's scope (the owner's rule: never touch FreightClaims), and phase 1b writes no FreightClaims state; where its logs live before its folder change is decided at phase 2, inside a project root, never under `~/.local/share/steward/`. Spikes:<br>• Claude memory through a symlink (answered: linked, #376, and the coordinator's live check found this host's memory resolving through the link into the root; recall on a second machine is phase 4b's)<br>• KeePassXC Secret Service with the existing `secret-tool` attributes (answered by B6, #390: they keep working, given the settings and checks in §6.5)<br>• cache rebuild time on 100k events (answered in phase 1: under 4 s, §3)<br>• `--strict-mcp-config` vs claude.ai connectors (answered by B3, #387: it keeps them out, §7)<br>• Orca dispatch into a pre-launched agent terminal (answered by B3, #387, for Claude: Orca dispatches into it, §7 item 4) | Done 2026-11-12 (#506): every slice merged, B5 last (#505), with tests green and every spike answered. |
 | 2. Import | `steward import freightclaims` reads `~/freightclaims` **read-only**. It is idempotent, keyed by source path + hash, and writes `import` events + blobs:<br>• STATE logs → events<br>• RECEIPTS.md → receipts<br>• reports → reports + blobs<br>• ledger/ → gates and findings<br>• expectations → expectations<br>• worker-specs → lane briefs (matched to dispatch ids through Orca)<br>• the email tracker and support files → cases<br>• owner rulings from memory → decisions | The viewer shows the v1.1.0–v1.1.6 receipts identical to the Markdown; 20 events spot-checked. |
 | 3. Shadow | Watchers run beside today's monitors.<br>• **No second GitHub poller:** in shadow, `watch github` ingests the existing `gh-snapshot.json` instead of calling GitHub.<br>• The inbox stays with today's monitor (one waiter per run). Steward reads with `--peek` and never ACKs.<br>• STATE.md stays authoritative; `steward now` is compared with the STATE head daily. | One release cycle with no drift that matters to root. |
 | 4. Switch | Between releases:<br>• root restarts with the steward skills and takes the lease;<br>• `watch github` takes over polling and `gh_snapshot.py` stops;<br>• `watch inbox` replaces the inbox monitor;<br>• STATE.md gets a frozen pointer line;<br>• bin/ stays untouched for one release as a fallback. | One release shipped with receipts only in steward. |

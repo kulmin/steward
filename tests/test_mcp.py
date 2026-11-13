@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from helpers import CHECKOUT, steward, write_script
 
-from steward import config, dispatch, events, mcp, plain
+from steward import config, dispatch, events, launch, mcp, plain
 from steward.config import AGENTS, ConfigError
 from steward.dispatch import Refused
 
@@ -164,12 +164,72 @@ def test_an_http_server_s_header_comes_from_steward_secret_header_at_each_connec
     assert shlex.split(helper) == ["cd", "/", "&&", "exec", "env", *named, str(mcp.STEWARD), *header]
 
 
-DOCS = "https://docs-connector.example/mcp"  # a claude.ai connector's URL, as the account's list holds it
+# Real claude.ai connectors' URLs, as the account's list holds them: Claude Docs, Stripe's bare origin in its
+# one exact form, GitHub's with a trailing slash, Hugging Face's and Supabase's with a query; and the other
+# forms Claude reads as one endpoint: case, a user, a port, a `\`, a `*` in the user or fragment or one a
+# `..` removes, a query on the bare origin, a dot segment after `//`, another scheme's escaped host, and the
+# bare origin's exact form followed by a newline, which Claude's caller removes before its matcher runs
+ACCEPTED = (
+    "https://api.anthropic.com/v1/pages/mcp",
+    "https://mcp.stripe.com/",
+    "https://api.githubcopilot.com/mcp/",
+    "https://huggingface.co/mcp?login",
+    "https://mcp.supabase.com/mcp?project_ref=abcdefghijklmnopqrst&read_only=true",
+    "HTTPS://user*@Docs-Connector.example:8443\\mcp#*",
+    "https://docs-connector.example/x/*/..",
+    "https://docs-connector.example?login",
+    "https://docs-connector.example//.",
+    "mcp+x://%2A.Docs-Connector.example/mcp",
+    "https://mcp.stripe.com/\n",
+)
+# Each entry Claude 2.1.322's matcher admits more than one endpoint by, with the reason steward gives: `*`;
+# a `*` in the scheme, host (escaped or fullwidth too), port, path or query; every path that parses to `/`
+# with no query, not ending in `/` once tabs and newlines are removed, which it reads as the whole host; and
+# an entry that names no network host, as a connector's name or a file URL
+WILDCARD, HOST_WIDE = "Claude reads its '*' as a wildcard", "Claude would match every path on this host"
+REFUSED = {
+    "*": "Claude matches every server by '*'",
+    "*\n": "Claude matches every server by '*'",
+    "*://docs-connector.example/mcp": WILDCARD,
+    "https://*.docs-connector.example/mcp": WILDCARD,
+    "https://%2A.docs-connector.example/mcp": WILDCARD,
+    "https://\uff0a.docs-connector.example/mcp": WILDCARD,
+    "https://docs-connector.example:*/mcp": WILDCARD,
+    "https://docs-connector.example/mcp/*": WILDCARD,
+    "https://docs-connector.example/mcp?*": WILDCARD,
+    "https://docs-connector.example": HOST_WIDE,
+    "https://docs-connector.example?": HOST_WIDE,
+    "https://docs-connector.example:443": HOST_WIDE,
+    "https://docs-connector.example/?": HOST_WIDE,
+    "https://docs-connector.example/#f": HOST_WIDE,
+    "https://docs-connector.example#f": HOST_WIDE,
+    "https://user@docs-connector.example": HOST_WIDE,
+    "https://docs-connector.example/ ": HOST_WIDE,
+    "https://docs-connector.example/.": HOST_WIDE,
+    "https://docs-connector.example/mcp/.%2E": HOST_WIDE,
+    "https://docs-connector.example/mcp/.\t.": HOST_WIDE,
+    "https://docs-connector.example\\": HOST_WIDE,
+    "claude.ai Docs": "it names no network host",
+    "file://docs-connector.example/mcp": "it names no network host",
+}
+
+
+@pytest.mark.parametrize("url", [*ACCEPTED, *REFUSED])
+def test_a_connector_entry_is_refused_exactly_when_claude_would_match_more_than_one_endpoint_by_it(url):
+    # A wider match would admit servers nobody listed, the user config's among them (decision 18); every
+    # entry Claude matches as one endpoint is kept, whatever its form.
+    reason = launch.refusal(url)
+    assert reason is None if url in ACCEPTED else reason.startswith(REFUSED[url])
 
 
 @pytest.mark.parametrize(
     ("agent", "connectors"),
-    [("claude", []), ("claude", [DOCS]), ("codex", []), ("claude", ["claude.ai Docs"])],
+    [
+        ("claude", []),
+        ("claude", list(ACCEPTED)),
+        ("codex", []),
+        ("claude", ["https://docs-connector.example"]),
+    ],
 )
 def test_steward_root_starts_the_coordinator_on_its_set_with_its_config_inside_the_root(
     project, fake_bin, tmp_path, agent, connectors
@@ -178,7 +238,9 @@ def test_steward_root_starts_the_coordinator_on_its_set_with_its_config_inside_t
     # root's own local/, never beside a lane's tree or outside the root, reading the vault as no lane. Claude
     # keeps only the claude.ai connectors project.toml lists (decision 18), by URL, the one key Claude 2.1.322
     # admits a connector by, and with one URL entry it admits every remote server by URL alone, the root's
-    # http servers too. `root.started` records the set and those URLs. A connector listed by name refuses.
+    # http servers too. `root.started` records the set and those URLs. A connector listed by name, or by a
+    # URL Claude matches past its one endpoint, which would admit servers nobody listed, refuses before
+    # anything is written.
     toml = project / "project.toml"
     text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
     text = text.replace("servers = []", 'servers = ["dokploy-staging", "cloudflare"]', 1)
@@ -187,11 +249,10 @@ def test_steward_root_starts_the_coordinator_on_its_set_with_its_config_inside_t
     write_script(fake_bin / agent, f'printf "%s\\n" "$@" > "{argv_file}"; env > "{env_file}"')
     started = steward("root", "--agent", agent, cwd=project)
     logged = [json.loads(line) for day in events.log_files(project) for line in day.read_text().splitlines()]
-    if connectors == ["claude.ai Docs"]:
-        assert (
-            started.returncode == 1
-            and "lists 'claude.ai Docs': list each claude.ai connector by its URL" in (started.stderr)
-        )
+    if connectors and connectors[0] in REFUSED:
+        assert started.returncode == 1
+        assert f"lists {connectors[0]!r}: {HOST_WIDE}." in started.stderr
+        assert "a bare origin ending in '/', as 'https://mcp.stripe.com/'" in started.stderr
         assert not argv_file.exists() and "root.started" not in [event["kind"] for event in logged]
         assert not (project / "local" / "root.mcp.json").exists()
         return

@@ -3477,18 +3477,21 @@ How to handle it flexible?"*
      Claude would match more than one endpoint by it, or it names no network host, which every connector's
      URL does (`launch.refusal`). Claude's URL matcher (`l3` in the bundle) reads the entry as its WHATWG URL
      parser does, takes `*` as a wildcard in all but the user and the fragment, and matches every path on
-     the host when the path parses to `/`, there is no query and the entry as written does not end in `/`
-     (a bare origin, and with it `?`, `:443`, `#f`, `user@`, a trailing space, a `.` or `..` segment, `%2e`
-     and `\`); all else it compares exactly, scheme, host, port, path and query. So every connector URL is
-     kept as the account lists it, whatever its form: Claude Docs' `https://api.anthropic.com/v1/pages/mcp`,
-     GitHub's `https://api.githubcopilot.com/mcp/`, Hugging Face's `https://huggingface.co/mcp?login`,
-     Supabase's `https://mcp.supabase.com/mcp?project_ref=<ref>&read_only=true`, and a bare origin in its
-     one exact form (Stripe's `https://mcp.stripe.com/`). Every other entry refuses the launch, by name and
-     reason, before anything is written. Fuzzed against the matcher run verbatim on 476,025 entries
-     (queries, ports, users, case, escapes, dot segments, `\`, `*` in every part): steward refused all
-     140,029 that match more than one endpoint and kept 55,864 of the 75,439 that match one, refusing the
-     19,575 with no network host (a file URL, an opaque `x:y`); of the 260,557 Claude matches nothing by
-     (an unparsable host or port, a name), it refused 223,862.
+     the host when the path parses to `/`, there is no query and the entry does not end in `/` once its
+     caller has removed every tab, LF and CR (a bare origin, and with it `?`, `:443`, `#f`, `user@`, a
+     trailing space, a `.` or `..` segment, `%2e` and `\`); all else it compares exactly, scheme, host,
+     port, path and query. So a connector URL is kept whatever its form, Claude Docs'
+     `https://api.anthropic.com/v1/pages/mcp`, GitHub's `https://api.githubcopilot.com/mcp/`, Hugging
+     Face's `https://huggingface.co/mcp?login`, Supabase's
+     `https://mcp.supabase.com/mcp?project_ref=<ref>&read_only=true`, with one exception: a bare origin as
+     its provider writes it (Stripe's `https://mcp.stripe.com`) is refused, and kept only in its one exact
+     form, ending in `/` (`https://mcp.stripe.com/`), which the refusal names. Every other entry refuses the
+     launch, by name and reason, before anything is written. Fuzzed against the matcher run verbatim, after
+     its caller's removal of tabs and newlines, on 475,878 entries (queries, ports, users, case, escapes,
+     dot segments, `\`, tabs and newlines, `*` in every part): steward refused all 138,855 that match more
+     than one endpoint and kept 57,117 of the 76,834 that match one, refusing the 19,717 with no network
+     host (a file URL, an opaque `x:y`); of the 260,189 Claude matches nothing by (an unparsable host or
+     port, a name), it refused 223,201.
      With any listed it drops `--strict-mcp-config`, which would keep every connector out, sets
      `disableClaudeAiConnectors` false, and lets the `allowedMcpServers` list, the role's servers and those
      connectors, bound the set; a remote server of the owner's own config at one of the set's URLs comes in

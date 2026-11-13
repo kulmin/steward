@@ -167,7 +167,8 @@ def test_an_http_server_s_header_comes_from_steward_secret_header_at_each_connec
 # Real claude.ai connectors' URLs, as the account's list holds them: Claude Docs, Stripe's bare origin in its
 # one exact form, GitHub's with a trailing slash, Hugging Face's and Supabase's with a query; and the other
 # forms Claude reads as one endpoint: case, a user, a port, a `\`, a `*` in the user or fragment or one a
-# `..` removes, a query on the bare origin, a dot segment after `//`, another scheme's escaped host
+# `..` removes, a query on the bare origin, a dot segment after `//`, another scheme's escaped host, and the
+# bare origin's exact form followed by a newline, which Claude's caller removes before its matcher runs
 ACCEPTED = (
     "https://api.anthropic.com/v1/pages/mcp",
     "https://mcp.stripe.com/",
@@ -179,14 +180,16 @@ ACCEPTED = (
     "https://docs-connector.example?login",
     "https://docs-connector.example//.",
     "mcp+x://%2A.Docs-Connector.example/mcp",
+    "https://mcp.stripe.com/\n",
 )
 # Each entry Claude 2.1.322's matcher admits more than one endpoint by, with the reason steward gives: `*`;
 # a `*` in the scheme, host (escaped or fullwidth too), port, path or query; every path that parses to `/`
-# with no query, not written ending in `/`, which it reads as the whole host; and an entry that names no
-# network host, as a connector's name or a file URL
+# with no query, not ending in `/` once tabs and newlines are removed, which it reads as the whole host; and
+# an entry that names no network host, as a connector's name or a file URL
 WILDCARD, HOST_WIDE = "Claude reads its '*' as a wildcard", "Claude would match every path on this host"
 REFUSED = {
     "*": "Claude matches every server by '*'",
+    "*\n": "Claude matches every server by '*'",
     "*://docs-connector.example/mcp": WILDCARD,
     "https://*.docs-connector.example/mcp": WILDCARD,
     "https://%2A.docs-connector.example/mcp": WILDCARD,
@@ -249,6 +252,7 @@ def test_steward_root_starts_the_coordinator_on_its_set_with_its_config_inside_t
     if connectors and connectors[0] in REFUSED:
         assert started.returncode == 1
         assert f"lists {connectors[0]!r}: {HOST_WIDE}." in started.stderr
+        assert "a bare origin ending in '/', as 'https://mcp.stripe.com/'" in started.stderr
         assert not argv_file.exists() and "root.started" not in [event["kind"] for event in logged]
         assert not (project / "local" / "root.mcp.json").exists()
         return

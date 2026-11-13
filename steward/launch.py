@@ -24,15 +24,17 @@ from steward.project import resolve
 NO_IDE = {"CLAUDE_CODE_AUTO_CONNECT_IDE": "0"}
 # Claude 2.1.322 matches an `allowedMcpServers` `serverUrl` entry against a server's URL (`l3` in its bundle)
 # as its WHATWG URL parser reads the entry: `*` is a wildcard in all but the user and the fragment, and a path
-# that parses to `/` with no query matches every path on the host unless the entry as written ends in `/`;
-# all else it compares exactly. A connector entry is refused if and only if Claude would match more than one
-# endpoint by it, or it names no network host, which every connector's URL does (DESIGN §7 item 4).
+# that parses to `/` with no query matches every path on the host unless the entry ends in `/` once its
+# caller has removed every tab, LF and CR; all else it compares exactly. A connector entry is refused if and
+# only if Claude would match more than one endpoint by it, or it names no network host, which every
+# connector's URL does (DESIGN §7 item 4).
 
 
 def refusal(url: str) -> str | None:
     """Why Claude would match more than one endpoint, or no connector, by the connector entry `url`, or None
-    when it matches the one endpoint the entry names."""
-    text = url.strip("".join(map(chr, range(33)))).translate(dict.fromkeys((9, 10, 13)))
+    when it matches at most the one endpoint the entry names (none when it cannot parse the entry's host)."""
+    entry = url.translate(dict.fromkeys((9, 10, 13)))  # as Claude's caller hands it to the matcher
+    text = entry.strip("".join(map(chr, range(33))))
     head, _, query = text.partition("#")[0].partition("?")
     scheme = re.match(r"(\*|[A-Za-z][A-Za-z0-9+.-]*):", head)
     rest = head[scheme.end() :] if scheme else ""
@@ -46,7 +48,7 @@ def refusal(url: str) -> str | None:
     authority, slash, path = rest.partition("/")
     host = authority.rpartition("@")[2]  # and its port
     if not host:
-        return "Claude matches every server by '*'" if url == "*" else "it names no network host"
+        return "Claude matches every server by '*'" if entry == "*" else "it names no network host"
     segments: list[str] = []
     parts = path.split("/") if slash else []
     for index, part in enumerate(parts):
@@ -60,7 +62,7 @@ def refusal(url: str) -> str | None:
     decoded = unicodedata.normalize("NFKC", unquote(host)) if special else host
     if "*" in "".join((scheme[1], decoded, query, *segments)):
         return "Claude reads its '*' as a wildcard, matching more than one endpoint"
-    if segments in ([], [""]) and not query and not url.endswith("/"):
+    if segments in ([], [""]) and not query and not entry.endswith("/"):
         return "Claude would match every path on this host"
     return None
 
@@ -109,8 +111,9 @@ def run_root(args: argparse.Namespace) -> int:
         for url in kept:  # a wider match would admit servers nobody listed, the user config's among them
             if reason := refusal(url):
                 raise Refused(
-                    f"project.toml's mcp.connectors lists {url!r}: {reason}. Steward refuses an entry Claude "
-                    "would match more than one endpoint by, or no connector by: list the connector's own URL"
+                    f"project.toml's mcp.connectors lists {url!r}: {reason}. Steward refuses an entry "
+                    "Claude would match more than one endpoint by, or no connector by: list the connector's "
+                    "own URL, and a bare origin ending in '/', as 'https://mcp.stripe.com/'"
                 )
         servers = mcp.rendered(project, "coordinator", agent)
         rendered = mcp.arguments(project, servers, agent, None)

@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 import zlib
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -73,6 +73,10 @@ CHANGES = (
     "--ignored=matching",
     "--ignore-submodules=all",
 )
+# The lock Claude Code writes at its session's project root, a lane's tree, while it runs scheduled tasks
+# (2.1.322: `.claude/scheduled_tasks.lock`), which holds none of the lane's work while it holds Claude's
+# record alone (`_claude_lock`, `_changed`, #508)
+CLAUDE_LOCK = ".claude/scheduled_tasks.lock"
 NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --resume <id>` later
 # What git and steward leave in a clean tree's git directory on either ref format, by path below it, probed
 # on both with every git feature that writes there, run to its end (#334): an allowlist, as none of it holds
@@ -849,17 +853,25 @@ def _changed(
         # named HEAD (`head` where names fold) never makes git refuse it as ambiguous.
         lane("read-tree", "HEAD", "--", index=head, remote=url)
         tree = lane("ls-tree", "-r", "-z", "HEAD").split("\0")
-        # The guard an Orca start wrote in the tree (`orcabackend.guard`), steward's, never the lane's, while
-        # HEAD tracks nothing at its path or where its directory goes: out of what git lists, and counted only
-        # once it holds other bytes than the record's. Once HEAD tracks it (the lane rebased onto a main that
-        # does, which replaced the guard), the file is the repo's, counted as any.
-        guard = None
-        if launch.get("guard") and not sub:
-            name = dispatch.NO_ASK_FILES[launch["agent"]][0]
-            paths = (entry.partition("\t")[2] for entry in tree)
-            if not any(path == name or name.startswith(f"{path}/") for path in paths):
-                guard = (name, launch["guard"])
-        spec = ("--", ".", f":(top,exclude){guard[0]}") if guard else ()
+        # The files at the tree's top that are never the lane's, while HEAD tracks nothing at their path,
+        # where its directory goes or below it, out of what git lists, each with what it holds as theirs: the
+        # guard an Orca start wrote (`orcabackend.guard`), steward's, its record's bytes, and Claude's lock
+        # (`CLAUDE_LOCK`), Claude's record (`_claude_lock`). Anything else at their path counts (`_foreign`).
+        # Once HEAD tracks one (the lane rebased onto a main that does, which replaced the guard), it is the
+        # repo's, counted as any.
+        paths = [entry.partition("\t")[2] for entry in tree]
+
+        def free(name: str) -> bool:
+            return not any(
+                path == name or name.startswith(f"{path}/") or path.startswith(f"{name}/") for path in paths
+            )
+
+        kept: list[tuple[str, Callable[[bytes], bool]]] = []
+        if launch.get("guard") and not sub and free(name := dispatch.NO_ASK_FILES[launch["agent"]][0]):
+            kept.append((name, launch["guard"].encode().__eq__))
+        if not sub and free(CLAUDE_LOCK):
+            kept.append((CLAUDE_LOCK, _claude_lock))
+        spec = ("--", ".", *(f":(top,exclude){name}" for name, _ in kept)) if kept else ()
         if not gone:
             # What the quiet `status` reads of HEAD's blobs (a symlink's, a CRLF file's, a `.gitattributes`
             # the tree lacks), when the clone lacks one, which this `rev-list` lists (`?oid`) from the trees
@@ -893,7 +905,7 @@ def _changed(
         found = [("uncommitted changes",)] if changed or staged != held else []
         if gone:
             return found
-        if guard and not found and _guard_changed(Path(worktree), *guard):
+        if not found and any(_foreign(Path(worktree), *each) for each in kept):
             found.append(("uncommitted changes",))
         # A submodule's own gitlink paths, whose files no `status` lists (`--ignore-submodules=all`): clear
         # only as empty directories, as the tree's are (`_submodules`)
@@ -974,15 +986,29 @@ def _changed(
     return found
 
 
-def _guard_changed(worktree: Path, name: str, text: str) -> bool:
-    """Whether the guard file `name` in a lane's tree holds other bytes than steward wrote there, or cannot be
-    read as a regular file below the tree (a link the lane put on the way counts); gone, it holds nothing."""
+def _foreign(worktree: Path, name: str, theirs: Callable[[bytes], bool]) -> bool:
+    """Whether the file `name` in a lane's tree, steward's or Claude's, holds what `theirs` refuses, or
+    cannot be read as a regular file below the tree (a link or a directory there or on the way counts); gone,
+    it holds nothing."""
     try:
-        return events.contents(worktree / name, whose="steward", top=worktree) != text.encode()
+        return not theirs(events.contents(worktree / name, whose="steward", top=worktree))
     except FileNotFoundError:
         return False
     except OSError:
         return True
+
+
+def _claude_lock(text: bytes) -> bool:
+    """Whether `text` is the record Claude 2.1.322 writes in its lock (`CLAUDE_LOCK`) and no more: a JSON
+    object of its session id, pid, process start (optional) and acquisition time, in at most 512 bytes (Claude
+    writes about 120), so no text of the lane's hides there."""
+    record = events.parsed(text)
+    return (
+        len(text) <= 512
+        and isinstance(record, dict)
+        and record.keys() - {"procStart"} == {"sessionId", "pid", "acquiredAt"}
+        and events.fits(record, {"sessionId": str, "pid": int, "procStart": str, "acquiredAt": int})
+    )
 
 
 def _work(

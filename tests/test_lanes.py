@@ -1544,6 +1544,72 @@ def test_a_retire_counts_no_file_a_tracked_gitignore_or_the_owners_excludes_file
     assert retired.returncode == 0 and not worktree.exists(), retired.stderr
 
 
+# Claude's lock for its scheduled tasks as Claude Code writes it into its session's tree, and the rules it
+# adds to the repository's `info/exclude` when it can (#508)
+LOCK = (
+    """mkdir -p .claude && echo '{"sessionId":"s","pid":1,"procStart":"1","acquiredAt":1}' """
+    "> .claude/scheduled_tasks.lock"
+)
+RUNTIME = (
+    'printf "# claude-code-runtime\\n**/.claude/scheduled_tasks.lock\\n" >> '
+    '"$(git rev-parse --git-common-dir)/info/exclude"'
+)
+
+
+@pytest.mark.parametrize(
+    "plant, refusal",
+    [
+        (f"{RUNTIME} && {LOCK}", None),
+        (LOCK, None),
+        (f"{RUNTIME} && {LOCK} && echo draft > .claude/notes", "uncommitted changes"),
+        (
+            f"{RUNTIME} && mkdir -p .claude && echo draft > .claude/scheduled_tasks.lock",
+            "uncommitted changes",
+        ),
+        (f"{RUNTIME} && " + LOCK.replace("}", ',"notes":"draft"}'), "uncommitted changes"),
+        (f"{RUNTIME} && " + LOCK.replace('"s"', f'"{"draft " * 100}"'), "uncommitted changes"),
+        (f"{RUNTIME} && mkdir -p .claude && ln -s draft .claude/scheduled_tasks.lock", "uncommitted changes"),
+        (
+            "mkdir -p .claude/scheduled_tasks.lock && echo draft > .claude/scheduled_tasks.lock/notes",
+            "uncommitted changes",
+        ),
+        (
+            f"{LOCK} && git add -f .claude && git commit -qm x && git push -q && echo draft >> "
+            ".claude/scheduled_tasks.lock",
+            "uncommitted changes",
+        ),
+    ],
+    ids=[
+        "ignored",
+        "untracked",
+        "beside it",
+        "lane text",
+        "more than the record",
+        "over 512 bytes",
+        "a link",
+        "a directory in its place",
+        "tracked",
+    ],
+)
+def test_a_retire_counts_claudes_lock_as_no_work_and_the_lanes_own_files_as_work(lab, plant, refusal):
+    # Claude Code writes the lock into a lane's tree while it runs scheduled tasks, ignored by its own rules
+    # or not: none of the lane's work, so the retire removes the tree. A file of the lane's own beside it,
+    # anything but Claude's record alone at its path (the lane's text, a record with more keys or over 512
+    # bytes, a dangling link, a directory, which may hold the lane's files) and the lock HEAD tracks, the
+    # repo's, count.
+    lab.set_behaviour(f"{plant}\nsteward lane done --outcome succeeded --body done")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_kind(lane, "lane.exited")
+    worktree = Path(worktree_of(lab, lane))
+    assert os.path.lexists(worktree / ".claude" / "scheduled_tasks.lock")
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    if refusal is None:
+        assert retired.returncode == 0 and not worktree.exists(), retired.stderr
+    else:
+        said = f"; otherwise, its removal deletes the work there ({refusal}); "
+        assert retired.returncode == 1 and said in retired.stderr and worktree.is_dir(), retired.stderr
+
+
 @pytest.mark.parametrize("object_format", ["sha1", "sha256"])
 def test_a_branch_is_made_or_fast_forwarded_only_from_what_the_start_checked(
     tmp_path, monkeypatch, object_format

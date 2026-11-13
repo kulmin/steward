@@ -846,7 +846,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   owner's own excludes file, as git names it, outside every lane's tree and the shared git directory, so a
   `!` rule, a `.gitignore` HEAD lacks or the tree changed, the repository's `info/exclude` and no rule at all count; and an entry named `.git`, which
   git never looks into, below the tree's top or as a directory in place of its git link, unless such a rule
-  ignores it (a clone in an ignored venv). The shared config's settings, `core.fileMode` and
+  ignores it (a clone in an ignored venv). Claude Code's lock for its scheduled tasks,
+  `.claude/scheduled_tasks.lock`, which it writes at its session's project root, the lane's tree, ignored
+  by the rules it adds to `info/exclude` or not, is none of the lane's work (#508): while HEAD tracks
+  nothing at its path, where its directory goes or below it, the check leaves it out of what git lists, as
+  it does Orca's guard (below), and counts it unless it is Claude's record alone: a regular file, no link,
+  of at most 512 bytes, a JSON object of its session id, pid, process start and acquisition time and nothing
+  else, so lane text, a link or a directory written there still counts. The
+  other paths in Claude's rules count: `scheduled_tasks.json` holds the prompts of the lane's durable
+  tasks, `agent-memory-local` its agents' memory and `worktrees/` its agents' trees, all the lane's
+  writing, and the rest appear in Claude 2.1.322 only in those rules. The shared config's settings, `core.fileMode` and
   `core.excludesFile` among them, steward's git never reads (below). The cost: what the owner puts in
   `info/exclude` counts too, since every lane shares that file and steward cannot tell who wrote a line, so
   build output the owner wants ignored goes in a tracked `.gitignore` or the owner's own excludes file

@@ -73,9 +73,19 @@ RETRY = "wait until Orca answers and is done removing it"  # the step, with `lef
 PROMPT_WAIT = 60.0  # seconds from a Claude lane's terminal's start to its agent's prompt (`_launch`)
 TRUST_WAIT = 10.0  # seconds the trust record waits for the lock on Claude's config (`trust`)
 READY = "{lane}.ready"  # beside the worktree: the Claude lane's SessionStart hook makes it (`launch_args`)
-BARE_KEY = re.compile(
-    r"[A-Za-z0-9_-]+"
-)  # a server name `-c mcp_servers.<name>` reaches (`_disabled_tracked`)
+# What `_disabled_tracked` reads in a tracked Codex config: a server name `-c mcp_servers.<name>` reaches,
+# and the keys of a server's table that only a stdio server takes, and only an HTTP one (codex-cli 0.167.2)
+BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
+STDIO_KEYS = {"command", "args", "env", "env_vars", "cwd"}
+HTTP_KEYS = {
+    "url",
+    "bearer_token_env_var",
+    "http_headers",
+    "env_http_headers",
+    "http_headers_helper",
+    "oauth",
+    "oauth_resource",
+}
 # Bytes of a field's JSON that a report cut to fit a line keeps as it is (`_written`): with its text cut to
 # plain.ERROR_BYTES, the four other fields an `inbox.message` has at most and the event around them fit
 # events.MAX_LINE
@@ -142,14 +152,16 @@ def launch_args(
 def _disabled_tracked(worktree: Path, names: set[str]) -> list[str]:
     """The `-c` settings that disable each MCP server the checkout's tracked `.codex/config.toml` names, which
     interactive Codex starts in a trusted folder unless each is disabled by name (C1, #512). Each server's
-    table there also gets a transport of its own kind, a `url` for a server with one, else a `command`, never
-    run: on a ChatGPT login Codex reads the `-c` layer's table alone as a server, and `enabled=false` alone
-    fails its start ("failed to load workspace requirements: invalid data", #515), while a `command` beside a
-    tracked `url` fails on every login. Refused for a file steward cannot read as TOML, or reads only through
-    a link, as it could not tell which servers start; for a name no `-c mcp_servers.<name>` reaches, one that
-    is no TOML bare key or holds no table; and for one that names a server of the role's set, whose keys it
-    would merge into the role's. A `.codex` the checkout tracks as a link or no directory, or a `config.toml`
-    as a link or no regular file, refuses in the repo's terms, before any read."""
+    table there also gets a transport of its own kind, never reached: a `command` for a table with a key only
+    stdio takes, else a `url`. On a ChatGPT login Codex reads the `-c` layer's table alone as a server, and
+    `enabled=false` alone fails its start ("failed to load workspace requirements: invalid data", #515), while
+    a transport beside a key it does not take ("bearer_token_env_var is not supported for stdio") fails on
+    every login. Refused for a file steward cannot read as TOML, or reads only through a link, as it could not
+    tell which servers start; for a name no `-c mcp_servers.<name>` reaches, one that is no TOML bare key or
+    holds no table; for a table with keys of both transports, which Codex rejects; and for one that names a
+    server of the role's set, whose keys it would merge into the role's. A `.codex` the checkout tracks as a
+    link or no directory, or a `config.toml` as a link or no regular file, refuses in the repo's terms, before
+    any read."""
     path = worktree / ".codex" / "config.toml"
     for name, shape, kind in (
         (".codex", stat.S_ISDIR, "directory"),
@@ -166,8 +178,6 @@ def _disabled_tracked(worktree: Path, names: set[str]) -> list[str]:
             return []
     try:
         held = tomllib.loads(events.contents(path, top=worktree).decode()).get("mcp_servers", {})
-    except FileNotFoundError:
-        return []
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         why: tuple[str, ...] = ("steward cannot read it as TOML: ", *parts(error))
     else:
@@ -177,6 +187,10 @@ def _disabled_tracked(worktree: Path, names: set[str]) -> list[str]:
             name for name in held if not (BARE_KEY.fullmatch(name) and isinstance(held[name], dict))
         ]:
             why = ("it names a server no `-c` override can disable: ", Written(repr(unreached[0])))
+        elif mixed := [
+            name for name, table in held.items() if STDIO_KEYS & table.keys() and HTTP_KEYS & table.keys()
+        ]:
+            why = ("it names a server with keys of both stdio and HTTP: ", Written(repr(mixed[0])))
         elif shared := sorted(names & set(held)):
             why = (f"it names {', '.join(shared)} of the role's servers, whose settings it would change",)
         else:
@@ -185,7 +199,7 @@ def _disabled_tracked(worktree: Path, names: set[str]) -> list[str]:
                 for name, table in held.items()
                 for setting in (
                     "enabled=false",
-                    'url="http://127.0.0.1:9/"' if "url" in table else 'command="false"',
+                    'command="false"' if STDIO_KEYS & table.keys() else 'url="http://127.0.0.1:9/"',
                 )
             ]
     raise Refusal("the checkout tracks .codex/config.toml, whose MCP servers Codex starts, and ", *why)

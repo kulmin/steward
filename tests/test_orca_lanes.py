@@ -380,9 +380,28 @@ def test_a_codex_orca_lane_runs_on_its_role_s_servers_alone_on_a_home_of_its_own
     assert len(list(lab.calls.iterdir())) == 1  # no second agent
 
 
+# A tracked server's table, one per key that decides its disable's transport, and the transport it gets: a
+# key only stdio takes keeps it on stdio, any other on HTTP, as Codex refuses a transport beside a key it
+# does not take
+STDIO, HTTP = 'command="false"', 'url="http://127.0.0.1:9/"'
+DUMMIES = {
+    'command = "x"': STDIO,
+    'args = ["a"]': STDIO,
+    'env = { A = "b" }': STDIO,
+    'env_vars = ["A"]': STDIO,
+    'cwd = "/"': STDIO,
+    'url = "u"': HTTP,
+    'bearer_token_env_var = "T"': HTTP,
+    'http_headers = { A = "b" }': HTTP,
+    'env_http_headers = { A = "B" }': HTTP,
+    'http_headers_helper = "h"': HTTP,
+    'oauth = { client_id = "c" }': HTTP,
+    'oauth_resource = "r"': HTTP,
+    'scopes = ["s"]': HTTP,
+}
 # What a checkout's `.codex/config.toml` holds, and what refuses the start, if anything
 TRACKED = {
-    "servers": ('[mcp_servers.repo-own]\ncommand = "x"\n[mcp_servers.web]\nurl = "u"\n', None),
+    "servers": ("".join(f"[mcp_servers.tracked-{i}]\n{key}\n" for i, key in enumerate(DUMMIES)), None),
     "a link": (
         None,
         "the checkout tracks .codex as a link or as no directory, and steward reads .codex/config.toml,"
@@ -394,6 +413,10 @@ TRACKED = {
         "names a server no `-c` override can disable: 'a.b'",
     ),
     "no table": ("[mcp_servers]\nx = 1\n", "names a server no `-c` override can disable: 'x'"),
+    "both transports": (
+        '[mcp_servers.both]\nargs = ["a"]\nbearer_token_env_var = "T"\n',
+        "it names a server with keys of both stdio and HTTP: 'both'",
+    ),
     "a role's server": (
         '[mcp_servers.dokploy-staging]\nurl = "u"\n',
         "it names dokploy-staging of the role's servers, whose settings it would change",
@@ -407,10 +430,10 @@ def test_a_codex_orca_lane_disables_each_server_its_checkout_s_codex_config_name
     # disabled by name (C1, #512): the launch disables each, beside a transport of its own kind, as a ChatGPT
     # login reads the `-c` layer's table alone as a server and fails on `enabled=false` alone (#515), and
     # the lane runs on its role's set and Codex's own server alone. A file steward reads only through a link,
-    # so cannot tell what Codex reads, one that names a server no `-c mcp_servers.<name>` reaches, or one that
-    # names a server of the role's set, whose settings Codex would merge into the role's, refuses the start
-    # before any terminal opens, and leaves no lane's home, also where the owner linked the root's local/
-    # elsewhere.
+    # so cannot tell what Codex reads, one that names a server no `-c mcp_servers.<name>` reaches or one with
+    # keys of both transports, which Codex rejects, or one that names a server of the role's set, whose
+    # settings Codex would merge into the role's, refuses the start before any terminal opens, and leaves no
+    # lane's home, also where the owner linked the root's local/ elsewhere.
     author_set(lab)
     text, refusal = TRACKED[held]
     if text is None:
@@ -430,13 +453,10 @@ def test_a_codex_orca_lane_disables_each_server_its_checkout_s_codex_config_name
     assert started.returncode == 0, started.stderr
     call = lab.wait(lambda: lab.call(1), what="the agent", lane=started.stdout.strip())
     given = settings(call["argv"])
-    assert [
-        setting for setting in given if setting.startswith(("mcp_servers.repo-own.", "mcp_servers.web."))
-    ] == [
-        "mcp_servers.repo-own.enabled=false",
-        'mcp_servers.repo-own.command="false"',
-        "mcp_servers.web.enabled=false",
-        'mcp_servers.web.url="http://127.0.0.1:9/"',
+    assert [setting for setting in given if setting.startswith("mcp_servers.tracked-")] == [
+        setting
+        for i, dummy in enumerate(DUMMIES.values())
+        for setting in (f"mcp_servers.tracked-{i}.enabled=false", f"mcp_servers.tracked-{i}.{dummy}")
     ]
 
 

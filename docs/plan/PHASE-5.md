@@ -65,14 +65,14 @@ Each gap as the code and DESIGN state it at `main` (7430bb5), with the slice tha
 
 | Spike | Questions | State |
 | --- | --- | --- |
-| [C1](#c1-spike-codex-under-orca-and-at-the-root) | Pre-launched Codex terminal; interactive Codex without the user config's servers; a tracked `.codex/config.toml`'s servers; the trust prompt in a login-only home; `ORCA_*` in a Codex worker; `~/.agents/skills`; `$code-review`; `$monitors` | Not started |
+| [C1](#c1-spike-codex-under-orca-and-at-the-root) | Pre-launched Codex terminal; interactive Codex without the user config's servers; a tracked `.codex/config.toml`'s servers; the trust prompt in a login-only home; `ORCA_*` in a Codex worker; `~/.agents/skills`; `$code-review`; `$monitors` | Answered (#512); rules out no slice |
 | [C8](#c8-spike-codexs-macos-sandbox) | Seatbelt and Unix sockets; the Keychain from a Codex lane | Waits for the owner's Mac |
 
 ## Slices
 
 | Slice | Delivers | Depends on | Issue and PR |
 | --- | --- | --- | --- |
-| [C1](#c1-spike-codex-under-orca-and-at-the-root) | Answers to the Linux Codex questions | — | — |
+| [C1](#c1-spike-codex-under-orca-and-at-the-root) | Answers to the Linux Codex questions | — | #512 |
 | [C2](#c2-codex-orca-lanes-on-the-rendered-set) | Codex Orca lanes on their role's set, pre-launched by steward | C1 | — |
 | [C3](#c3-a-codex-root-on-the-coordinators-set) | `steward root --agent codex` without the user config's servers | C1 | — |
 | [C4](#c4-codex-in-install) | `install`'s Codex step, by skill links alone | C1 | — |
@@ -128,6 +128,58 @@ The later slices build on answers, not assumptions. On Linux, launching Codex on
 - Depends on: nothing.
 - DESIGN: §7 item 4 and its "Verified vs assumed" rows; §1; §2, the agent's environment and the monitor
   protocol.
+
+**Answers (#512, codex-cli 0.167.2, orca-ide 1.4.256, Linux, 2026-11-14).** Every Codex ran on a private
+`CODEX_HOME` and HOME, most against a local fake Responses API; Orca was a scratch `orca-ide serve` in its own
+unit; the owner's `~/.codex/config.toml` and plugin list hashed the same before and after. The evidence is
+in DESIGN §7's "Verified vs assumed" rows and the lane's report.
+- **Pre-launched Codex terminal: PASS.** `worker-start --terminal` reused it, started no agent, and typed
+  the preamble and task in as its next prompt; the `worker_done` its shell tool sent reached the
+  coordinator. Orca names it `agentIdentity: codex`. **The prompt mark: NO hook.** Codex's `SessionStart`
+  runs only once the first prompt is submitted; Orca marks the prompt instead (`agentIdentity: codex` at
+  the prompt, none at a dialog, and `worker-start` refuses a dialog at `agent_readiness`).
+- **Interactive Codex without the user config's servers, the login kept: PASS by a login-only home,
+  PARTIAL on the login.** `-c mcp_servers={}` empties nothing (NO); disabling each server by name works; a
+  `CODEX_HOME` whose `auth.json` links the owner's has no user config, needs `NO_SERVERS_CODEX` still, and
+  rotates a (fake) login through the link in the one file. The owner's real login was not run: it had
+  already expired (owner request: `codex login`). **The trust prompt there: shows**, and Orca refuses to
+  type into it; `-c 'projects={"<folder>"={trust_level="trusted"}}'` skips it and writes nothing. So C2 and
+  C3 are not ruled out.
+- **A tracked `.codex/config.toml`'s servers: PARTIAL.** They start in every launch that skips the trust
+  dialog, the login-only home's too; only `-c mcp_servers.<name>.enabled=false` for each keeps one out.
+  Interactive Codex also adds `codex_tui`, its own thread and worktree server, under every launch.
+- **`ORCA_*` in a Codex worker: PASS.** Its own terminal's alone, none of the coordinator's; its shell tool
+  passes all of them to the commands it runs.
+- **`~/.agents/skills`: PASS**, links included.
+- **`$code-review`: NO as a Codex review.** It is the owner's skill (`~/.codex/skills`, loaded only when
+  mentioned), which reviews a PR by number; Codex's built-in review takes a base, a commit or the
+  uncommitted changes. A private home sees the owner's skill only through a link in its `skills/`;
+  `codex exec --ignore-user-config` on a home that holds it sees it. Fallback: C6 builds on the built-in
+  review.
+- **`steward watch inbox` in a Codex root on its own flags: PARTIAL.** It runs as a background terminal of
+  the root's shell tool and keeps every line, but no line wakes the idle root: the model reads them only
+  when a turn polls. **The native no-waiter loop: PASS on Orca**: with no waiter, Orca typed its nudge into
+  the idle Codex coordinator, which took it as a turn. **A plain-backend root: NO**, nothing wakes it.
+  **`$monitors`: NO**, the owner's plugin, gone with plugins off, and without the daemon a `-c` launch
+  lacks; the 30-minute re-arm has nothing to apply to. Fallback: C5 takes the native no-waiter loop.
+
+What the later slices take from this:
+- **C2** launches a Codex Orca lane on a `CODEX_HOME` of the lane's own, in the root's `local/`, holding
+  only a link to the owner's `auth.json`; with `NO_SERVERS_CODEX`, the question-tool deny, the role's
+  `-c mcp_servers`, `-c 'projects={"<worktree>"={trust_level="trusted"}}'`, its model and effort, and
+  Orca's permission flag; it waits for Orca's `agentIdentity: codex` rather than a hook, and lets
+  `worker-start`'s readiness stage refuse a dialog. It clears no `ORCA_*`. A tracked `.codex/config.toml`'s
+  servers are disabled by name or named in `lane.started`, and `codex_tui` is named as Codex's own.
+- **C3** starts the root the same way (its home in the root's `local/`, the root's folder trusted by flag),
+  with `plain.codex_model` and `plain.codex_effort` and the permission mode the skipped user config set;
+  until the owner logs in again it can be run on the fake login only.
+- **C5** arms no `steward watch inbox` waiter in a Codex root on Orca, as its waiter keeps Orca from
+  nudging and its lines wake nothing: the root drains on Orca's nudge. A line of the other watchers, run
+  the same way, would wake nothing either (not run), so C5 decides how a wake reads what they hold; a
+  plain-backend Codex root has no wake, a limit DESIGN states.
+- **C6** names the built-in review (`codex exec review --base <base>` on the PR's checked-out head) in the
+  gate skill's Codex paragraph, in place of `$code-review`, so a gate needs no skill of the owner's on
+  either backend; the gate skill keeps resolving the PR and posting its one verdict review.
 
 ### C2. Codex Orca lanes on the rendered set
 

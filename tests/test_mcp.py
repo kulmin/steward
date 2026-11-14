@@ -1,4 +1,6 @@
+import itertools
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -6,9 +8,9 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, steward, write_script
+from helpers import CHECKOUT, codex_root_env, steward, write_script
 
-from steward import config, dispatch, events, launch, mcp, plain
+from steward import config, dispatch, events, launch, mcp, orcabackend, plain
 from steward.config import AGENTS, ConfigError
 from steward.dispatch import Refused
 
@@ -227,7 +229,6 @@ def test_a_connector_entry_is_refused_exactly_when_claude_would_match_more_than_
     [
         ("claude", []),
         ("claude", list(ACCEPTED)),
-        ("codex", []),
         ("claude", ["https://docs-connector.example"]),
     ],
 )
@@ -264,14 +265,6 @@ def test_steward_root_starts_the_coordinator_on_its_set_with_its_config_inside_t
         "mcp": ["dokploy-staging", "cloudflare"],
         "connectors": connectors,
     }
-    if agent == "codex":
-        overrides = tomllib.loads("\n".join(argv[1::2]))
-        assert argv[::2] == ["-c"] * (len(argv) // 2) and "STEWARD_LANE" not in json.dumps(overrides)
-        assert list(overrides["mcp_servers"]) == ["dokploy-staging", "cloudflare"]
-        assert overrides["features"] == {
-            name: False for name in ("apps", "plugins", "skill_mcp_dependency_install")
-        }
-        return
     config = Path(argv[argv.index("--mcp-config") + 1])
     assert config == project / "local" / "root.mcp.json"
     servers = json.loads(config.read_text())["mcpServers"]
@@ -286,6 +279,95 @@ def test_steward_root_starts_the_coordinator_on_its_set_with_its_config_inside_t
     assert settings["disableClaudeAiConnectors"] is not kept and ("--strict-mcp-config" in argv) is not kept
     assert "--no-chrome" in argv
     assert "CLAUDE_CODE_AUTO_CONNECT_IDE=0" in env_file.read_text().splitlines()
+
+
+def test_a_codex_root_starts_as_a_codex_orca_lane_at_the_root_on_a_home_of_its_own(
+    project, fake_bin, tmp_path
+):
+    # C3 (#516): Codex skips the user config that would bring in its servers, model and effort only on a home
+    # that holds none of it, so the root runs on one in its own local/, whose login is a link to the owner's,
+    # never a copy that a refresh would sign out. It starts as a Codex Orca lane does: the coordinator's set
+    # alone, the features that bring in servers off, the question tools off, the server the root's tracked
+    # .codex/config.toml names disabled, project.toml's model and effort, and the root trusted by the one
+    # override that writes no trust record; at the root, whatever the cwd, so that trust is where it runs.
+    # `root.started` names the set and the server Codex adds of its own. A restart keeps the link.
+    toml = project / "project.toml"
+    text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
+    text = text.replace("servers = []", 'servers = ["dokploy-staging", "cloudflare"]', 1)
+    text = text.replace('codex_model = ""', 'codex_model = "gpt-test"', 1)
+    toml.write_text(re.sub(r"codex_effort = \"\w+\"", 'codex_effort = "low"', text, count=1))
+    with (project / ".codex" / "config.toml").open("a") as tracked:
+        tracked.write('\n[mcp_servers.tracked]\nurl = "https://tracked.example/mcp"\n')
+    login = Path.home() / ".codex" / "auth.json"
+    called = tmp_path / "called"
+    write_script(fake_bin / "codex", f'{{ pwd; printf "%s\\n" "$CODEX_HOME" "$@"; }} > "{called}"')
+    checkout = project / "src" / "app"
+    checkout.mkdir(parents=True)
+    for _ in range(2):
+        started = steward("root", "--agent", "codex", cwd=checkout)
+        assert started.returncode == 0, started.stderr
+    cwd, home, *argv = called.read_text().splitlines()
+    assert Path(cwd) == project and home == str(orcabackend.codex_home(project, "root"))
+    assert os.listdir(home) == ["auth.json"] and os.readlink(Path(home, "auth.json")) == str(login)
+    assert argv[:7] == ["--dangerously-bypass-approvals-and-sandbox", *plain.NO_SERVERS_CODEX]
+    assert argv[argv.index("-m") + 1] == "gpt-test"
+    given = [value for option, value in itertools.pairwise(argv) if option == "-c"]
+    assert dispatch.NO_ASK_CODEX in given and "model_reasoning_effort=low" in given
+    trusted = tomllib.loads(next(setting for setting in given if setting.startswith("projects=")))
+    assert trusted["projects"][str(project)] == {"trust_level": "trusted"}
+    overrides = tomllib.loads("\n".join(setting for setting in given if setting.startswith("mcp_servers.")))
+    assert list(overrides["mcp_servers"]) == ["dokploy-staging", "cloudflare", "tracked"]
+    assert overrides["mcp_servers"]["tracked"] == {"enabled": False, "url": "http://127.0.0.1:9/"}
+    assert "STEWARD_LANE" not in json.dumps(overrides)
+    logged = [json.loads(line) for day in events.log_files(project) for line in day.read_text().splitlines()]
+    recorded = {"agent": "codex", "mcp": ["dokploy-staging", "cloudflare"], "connectors": []}
+    assert [event["data"] for event in logged if event["kind"] == "root.started"] == 2 * [
+        {**recorded, "agent_mcp": ["codex_tui"]}
+    ]
+
+
+def test_a_codex_root_started_inside_a_codex_root_runs_on_the_owner_s_login(project, tmp_path):
+    # The second root finds the owner's home, never the first's (#517): its home's link is to the owner's
+    # login, as the first made it, so it starts, on that home.
+    inside = codex_root_env(project, tmp_path / "first")
+    again = codex_root_env(project, tmp_path / "second", env=inside)
+    home = orcabackend.codex_home(project, "root")
+    assert again["CODEX_HOME"] == inside["CODEX_HOME"] == str(home)
+    assert os.readlink(home / "auth.json") == str(Path.home() / ".codex" / "auth.json")
+
+
+def test_a_codex_root_never_runs_on_a_login_that_is_no_link_to_the_owner_s(project, fake_bin, tmp_path):
+    # A file in the link's place is a copy of a login, or another one, which steward neither deletes nor runs
+    # on: the start is refused before Codex runs or the start is recorded.
+    home = orcabackend.codex_home(project, "root")
+    home.mkdir(parents=True)
+    (home / "auth.json").write_text('{"tokens": "a copy"}')
+    called = tmp_path / "called"
+    write_script(fake_bin / "codex", f'touch "{called}"')
+    started = steward("root", "--agent", "codex", cwd=project)
+    assert started.returncode == 1
+    assert f"{home / 'auth.json'} is no link to the owner's Codex login" in started.stderr
+    assert not called.exists() and (home / "auth.json").read_text() == '{"tokens": "a copy"}'
+    logged = [json.loads(line) for day in events.log_files(project) for line in day.read_text().splitlines()]
+    assert "root.started" not in [event["kind"] for event in logged]
+
+
+@pytest.mark.parametrize("backend", ["plain", "orca"])
+def test_a_codex_root_on_the_plain_backend_says_nothing_will_wake_it_and_still_starts(
+    project, fake_bin, tmp_path, backend
+):
+    # DESIGN §2 Known limits: Orca's nudge wakes an idle Codex root with no inbox waiter (C1), and on plain
+    # nothing does, so a plain one says so, and how to run it on Orca, as it starts.
+    toml = project / "project.toml"
+    toml.write_text(toml.read_text().replace('backend = "auto"', f'backend = "{backend}"', 1))
+    called = tmp_path / "called"
+    write_script(fake_bin / "codex", f'touch "{called}"')
+    started = steward("root", "--agent", "codex", cwd=project)
+    assert started.returncode == 0 and called.exists(), started.stderr
+    notice = "where nothing wakes an idle Codex: it drains only when a turn starts"
+    assert (notice in started.stderr) is (backend == "plain")
+    if backend == "plain":
+        assert "start it in the root's Orca terminal with dispatch.backend auto or orca" in started.stderr
 
 
 @pytest.mark.parametrize("agent", AGENTS)

@@ -25,6 +25,9 @@ def isolated_env(tmp_path, monkeypatch):
     # No git a test runs starts a detached `git maintenance run --auto`, which writes into a .git while the
     # test may be removing it. Dropping inherited `GIT_*` below keeps any GIT_CONFIG_* from overriding this.
     (home / ".gitconfig").write_text("[maintenance]\n\tauto = false\n")
+    # The owner's Codex login, which every Codex steward runs links to and needs (`orcabackend.link_login`)
+    (home / ".codex").mkdir()
+    (home / ".codex" / "auth.json").write_text('{"tokens": "the owner\'s"}')
     monkeypatch.setenv("HOME", str(home))
     for name, sub in [
         ("XDG_CONFIG_HOME", ".config"),

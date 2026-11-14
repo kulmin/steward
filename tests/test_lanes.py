@@ -33,6 +33,7 @@ from helpers import (
     WITHHELD,
     bounded_call,
     chained,
+    codex_root_env,
     fed_after,
     old_host_id,
     skill,
@@ -52,6 +53,7 @@ from steward import (
     lanes,
     log,
     orca,
+    orcabackend,
     plain,
     process,
     scrub,
@@ -433,6 +435,48 @@ def test_a_lane_command_writes_only_as_a_live_lane_of_the_project(lab, command):
         assert result.returncode == 1
         assert f"refused: {says}" in result.stderr, result.stderr
     assert tree(lab) == before
+
+
+def test_a_codex_lane_a_codex_root_starts_runs_on_the_owner_s_login(either_lab, monkeypatch):
+    # A Codex root runs on a home of steward's in the root (C3, #516), whose login is a link to the owner's;
+    # a Codex lane it starts runs on the owner's login all the same (#517): a plain one on the owner's home,
+    # an Orca one on a home of its own whose link is to the owner's file, never to the root's link.
+    lab, owner = either_lab, either_lab.tmp / "owner-codex"
+    owner.mkdir()
+    (owner / "auth.json").write_text("{}")
+    monkeypatch.setenv("CODEX_HOME", str(owner))
+    inside = codex_root_env(lab.root, lab.tmp / "root-bin")
+    lane = lab.started("--kind", "investigate", "--agent", "codex", env=inside)
+    call = lab.wait(lambda: lab.call(1), what="the agent", lane=lane)
+    if hasattr(lab, "orca"):
+        home = orcabackend.codex_home(lab.root, lane)
+        assert call["env"]["CODEX_HOME"] == str(home)
+        assert os.readlink(home / "auth.json") == str(owner / "auth.json")
+    else:
+        assert call["env"]["CODEX_HOME"] == str(owner)
+
+
+@pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
+def test_a_plain_codex_lane_runs_on_the_home_its_start_gives_whoever_started_tmux(lab, monkeypatch):
+    # Every plain lane of a project runs on one tmux server, whose sessions inherit the environment of the
+    # command that started it: a Codex root's, with the root's home and the owner's (#517). A lane started
+    # later from the owner's shell runs on the home that shell gives, or on the default where it gives none.
+    if not HAS_TMUX:
+        pytest.skip("tmux is not on PATH")
+    monkeypatch.delenv("STEWARD_TMUX")
+    first, given = lab.tmp / "first-codex", lab.tmp / "given-codex"
+    first.mkdir()
+    (first / "auth.json").write_text("{}")
+    monkeypatch.setenv("CODEX_HOME", str(first))
+    inside = codex_root_env(lab.root, lab.tmp / "root-bin")
+    lab.set_behaviour('[ "$1" = 1 ] && exec sleep 60; exit 0')  # the first lane keeps the server
+    lab.started("--kind", "investigate", "--agent", "codex", env=inside)
+    lab.wait(lambda: lab.call(1), what="the first agent")
+    lab.started("--kind", "investigate", "--agent", "codex", env={"CODEX_HOME": str(given)})
+    assert lab.wait(lambda: lab.call(2), what="the second agent")["env"]["CODEX_HOME"] == str(given)
+    monkeypatch.delenv("CODEX_HOME")
+    lab.started("--kind", "investigate", "--agent", "codex")
+    assert "CODEX_HOME" not in lab.wait(lambda: lab.call(3), what="the third agent")["env"]
 
 
 def test_every_lane_verb_logs_its_lane_and_makes_no_host_id(either_lab):

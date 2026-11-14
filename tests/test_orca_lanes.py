@@ -460,13 +460,37 @@ def test_a_codex_orca_lane_disables_each_server_its_checkout_s_codex_config_name
     ]
 
 
+@pytest.mark.parametrize(
+    "name, owner, said",
+    [
+        (dispatch.OWNER_CODEX_HOME, "root", "lies in a Codex home of steward's"),
+        ("CODEX_HOME", "root", "lies in a Codex home of steward's"),
+        ("CODEX_HOME", "missing", "is no file"),
+        ("CODEX_HOME", "directory", "is no file"),
+    ],
+)
+def test_a_codex_home_links_only_the_owner_s_own_login_file(project, tmp_path, name, owner, said):
+    # A Codex home's login is a link to the owner's own file alone (#517): never into a home of steward's,
+    # the root's here, whose link it would chain to and which a retire deletes, nor to what is no file, a
+    # stale or wrong owner's home, where it would dangle and leave Codex at its login screen. Each is refused
+    # by name, before anything is made.
+    root = orcabackend.codex_home(project, "root")
+    orcabackend.link_login(os.environ, root)  # the root's, a link to the owner's login
+    if owner == "directory":
+        (tmp_path / owner / "auth.json").mkdir(parents=True)
+    value = str(root if owner == "root" else tmp_path / owner)
+    home = orcabackend.codex_home(project, "lane")
+    with pytest.raises(dispatch.Refused) as refused:
+        orcabackend.link_login({**os.environ, name: value}, home)
+    assert str(refused.value).startswith(f"the owner's Codex login, {value}/auth.json, {said}")
+    assert not home.exists()
+
+
 def test_retire_removes_a_codex_lane_s_home_and_keeps_the_owner_s_login(lab):
     # The lane's home holds Codex's own files (its config.toml and runtime files) beside the link to the
     # owner's login, through which a refreshed token lands in the owner's one file. The retire closes the
     # lane's terminal, which Orca never releases, and deletes the home: the link, never the owner's file.
     login = Path(os.environ["HOME"], ".codex", "auth.json")
-    login.parent.mkdir()
-    login.write_text('{"tokens": "the owner\'s"}')
     lab.set_behaviour("steward lane done --outcome succeeded --body done; exec sleep 60")
     lane = lab.started("--kind", "investigate", "--agent", "codex")
     lab.wait_kind(lane, "lane.done")

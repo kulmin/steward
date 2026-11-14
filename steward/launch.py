@@ -14,9 +14,9 @@ import unicodedata
 from pathlib import Path
 from urllib.parse import unquote
 
-from steward import config, environment, events, lanes, log, mcp, orcabackend, plain
+from steward import config, environment, events, lanes, log, mcp, orca, orcabackend
 from steward.config import AGENTS, LANE_KINDS
-from steward.dispatch import NO_ASK_CLAUDE, NO_ASK_CODEX, Refused, parts
+from steward.dispatch import NO_ASK_CLAUDE, Refused, parts
 from steward.project import resolve
 
 # Interactive Claude adds the IDE's MCP server past --strict-mcp-config and allowedMcpServers unless this is
@@ -91,8 +91,8 @@ def run(args: argparse.Namespace) -> int:
             raise Refused(f"lane {lane} launches as its kind, {record['kind']}, never as {args.role}")
         os.chdir(record["worktree"])
         argv = record["argv"]
-        home = {"CODEX_HOME": str(orcabackend.codex_home(root, lane))}
-        given = NO_IDE if record["agent"] == "claude" else home
+        home = orcabackend.codex_home(root, lane)
+        given = NO_IDE if record["agent"] == "claude" else orcabackend.codex_env(os.environ, home)
         os.execvpe(argv[0], argv, {**os.environ, **given})
     except log.ERRORS as error:
         print(log.inert(f"steward launch: {log.recordable(*parts(error))}"), file=sys.stderr)
@@ -101,11 +101,12 @@ def run(args: argparse.Namespace) -> int:
 
 def run_root(args: argparse.Namespace) -> int:
     """Start the root session on the coordinator's servers, with the deny of its question tool on its own
-    launch, whatever guard file the root has and whatever the cwd (#448): Claude with its config in the
-    root's `local/` and the claude.ai connectors project.toml lists by URL (`[mcp] connectors`, decision 18),
-    as Claude 2.1.322 admits a connector by no other key, or Codex with its `-c` overrides, which skips no
-    user config's servers, as its interactive command takes no `--ignore-user-config` (DESIGN §2, Known
-    limits). `root.started` records the set and the connector URLs its allowlist admits."""
+    launch, whatever guard file the root has (#448): Claude, at any cwd, with its config in the root's
+    `local/` and the claude.ai connectors project.toml lists by URL (`[mcp] connectors`, decision 18), as
+    Claude 2.1.322 admits a connector by no other key; or Codex at the root, as a Codex Orca lane starts
+    (`orcabackend.codex_args`), on a home of its own in the root (`orcabackend.codex_home`). `root.started`
+    records the set, the connector URLs Claude's allowlist admits and the server Codex adds of its own. On
+    the plain backend, nothing wakes an idle Codex root, which it says (DESIGN §2, Known limits)."""
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
         project = config.load(root)
@@ -120,13 +121,29 @@ def run_root(args: argparse.Namespace) -> int:
                 )
         servers = mcp.rendered(project, "coordinator", agent)
         rendered = mcp.arguments(project, servers, agent, None)
+        data = {"agent": agent, "mcp": [server.name for server in servers], "connectors": kept}
         if agent == "claude":
             argv = ["claude", *mcp.claude_flags(servers, rendered, tuple(kept), **NO_ASK_CLAUDE)]
-        else:  # its user config, which it reads, sets its model and effort
-            argv = ["codex", *plain.NO_SERVERS_CODEX, "-c", NO_ASK_CODEX, *rendered]
-        data = {"agent": agent, "mcp": [server.name for server in servers], "connectors": kept}
+            given = NO_IDE
+        else:
+            argv = orcabackend.codex_args(project, root, servers, rendered, None, None)
+            home = orcabackend.codex_home(root, "root")
+            orcabackend.link_login(os.environ, home)
+            given, data["agent_mcp"] = orcabackend.codex_env(os.environ, home), orcabackend.CODEX_OWN
+            os.chdir(root)
         events.append(root, "root.started", actor="root", data=data, environ=os.environ)
-        os.execvpe(argv[0], argv, {**os.environ, **NO_IDE})
+        chosen, reason = environment.backend(project.backend, orca.in_terminal(os.environ, root))
+        if agent == "codex" and chosen == "plain":
+            print(
+                log.inert(
+                    f"steward root: the plain backend runs this root ({log.recordable(*reason)}), where"
+                    " nothing wakes an idle Codex: it drains only when a turn starts (DESIGN §2, Known"
+                    " limits). To be woken, start it in the root's Orca terminal with dispatch.backend auto"
+                    " or orca, and arm no `steward watch inbox` there: Orca's nudge wakes it."
+                ),
+                file=sys.stderr,
+            )
+        os.execvpe(argv[0], argv, {**os.environ, **given})
     except log.ERRORS as error:
         print(log.inert(f"steward root: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1

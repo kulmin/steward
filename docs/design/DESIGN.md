@@ -1129,7 +1129,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   2026-11-08); headless `claude -p` offers no AskUserQuestion at all, and gets the deny all the same. That
   interactive Codex, as an Orca lane runs it, offers neither tool under the `-c` was not probed: it takes the
   `-c` that `steward root --agent codex` passes too. Approval prompts are no question to the owner here:
-  `codex exec` never asks, and an Orca lane runs in the bypass mode Orca gives its agents.
+  `codex exec` never asks, and an Orca lane and a Codex root run in the bypass mode Orca gives its agents.
 - **The agent is chosen, never guessed.** `--agent claude|codex` defaults to `dispatch.agent` in
   `project.toml` (default `claude`), never to the agent the coordinator happens to run in, so a lane started
   from a plain shell is deterministic.
@@ -1495,13 +1495,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     fake Orca and a fake `codex` in the suite: not against a real Codex login, which waits on the owner's
     `codex login` (C1 found the owner's login expired), nor on a Mac. A live check on a scratch Orca with a
     fake API follows its merge.
-  - A Codex root session (`steward root --agent codex`) keeps its user config's servers beside the
-    coordinator's: interactive `codex` takes no `--ignore-user-config` (refused by codex-cli 0.167.2),
-    until C3 launches it on C2's route, a `CODEX_HOME` of its own whose `auth.json` links the owner's login
-    and that holds none of the user config (§7 item 4).
-  - A Codex root on the plain backend has no wake: nothing makes an idle one take a turn, in
-    `steward root --agent codex` as it ships today. Orca's nudge, which wakes an idle Codex coordinator
-    there (C1, #512), does not exist on plain; `$monitors` is gone under the root's own flags
+  - A Codex root session (`steward root --agent codex`) runs on the coordinator's set as a Codex Orca lane
+    runs on its role's (C3, #516): on a `CODEX_HOME` of its own in the root, whose `auth.json` links the
+    owner's login, plus `codex_tui`, which `root.started` names (§7 item 4). Like C2's launch, it ran only
+    against a fake `codex` in the suite: not against a real Codex login, which waits on the owner's `codex
+    login`, nor on a Mac.
+  - A Codex root on the plain backend has no wake: nothing makes an idle one take a turn, which
+    `steward root --agent codex` says as it starts there, naming the Orca route below; it still starts.
+    Orca's nudge, which wakes an idle Codex coordinator there (C1, #512), does not exist on plain; `$monitors` is gone under the root's own flags
     (`-c features.plugins=false`); and a `steward watch inbox` line, held by a background terminal of the
     root's shell tool, reaches the model only when a turn polls it (§7, Verified vs assumed). So such a root
     drains only when a turn starts, the owner's prompt or a turn still running. Remedy: a Codex root runs on
@@ -3524,11 +3525,21 @@ How to handle it flexible?"*
      With any listed it drops `--strict-mcp-config`, which would keep every connector out, sets
      `disableClaudeAiConnectors` false, and lets the `allowedMcpServers` list, the role's servers and those
      connectors, bound the set; a remote server of the owner's own config at one of the set's URLs comes in
-     too, under its own name (§2 Known limits). Codex's interactive command takes no `--ignore-user-config`, so a Codex root
-     session gets the coordinator's `-c` overrides with `NO_SERVERS_CODEX` and the deny of its question
-     tools, and keeps its user config's servers, model and effort (§2 Known limits). `root.started` records
-     the agent, the set and the connector URLs its allowlist admits; whether the account holds a connector
-     at each, steward cannot see.
+     too, under its own name (§2 Known limits). Codex's interactive command takes no
+     `--ignore-user-config`, so a Codex root session starts as a Codex Orca lane does (C3, #516,
+     `orcabackend.codex_args`), at the root whatever the cwd: on `<root>/local/codex/root` as its
+     `CODEX_HOME`, which holds none of the user config and whose `auth.json` links the owner's (a file
+     there that is no such link refuses the start, as steward neither deletes a login nor runs on a copy),
+     with `NO_SERVERS_CODEX`, the coordinator's `-c` overrides
+     and no connector, its question tools off, the root trusted by `-c projects`, each server the root's
+     `.codex/config.toml` names disabled by name, `plain.codex_model` and `plain.codex_effort`, which the
+     skipped user config would have set, and `--dangerously-bypass-approvals-and-sandbox`, the mode the
+     owner's skipped config sets (danger-full-access, approval never), stated on the launch and never read
+     from that config. On the Orca backend it runs no inbox waiter: Orca's nudge wakes it, and it drains
+     (§1, the native no-waiter loop); on plain it says, as it starts, that nothing will wake it (§2 Known
+     limits). `root.started` records the agent, the set and the connector URLs Claude's allowlist admits,
+     whether the account holds a connector at each steward cannot see, and a Codex root's
+     `agent_mcp: ["codex_tui"]`.
    - **Where it plugs into Orca.** `orca-ide orchestration worker-start` takes no per-launch agent arguments
      or environment (verified in `--help`), so steward launches every Orca lane's agent and Orca dispatches
      into it (B3, #387, for Claude; C1, #512, for Codex). `steward lane start` renders the lane's set and records the launch
@@ -3597,7 +3608,7 @@ How to handle it flexible?"*
        mcp_servers={}` empties nothing, as `-c` tables merge into the user config's. So the lane runs on a
        `CODEX_HOME` of its own, `<root>/local/codex/<lane>` (`orcabackend.codex_home`, mode 700), which
        `steward launch` gives it: the start makes it once the worktree is made, its `auth.json` a symlink to
-       the owner's (`$CODEX_HOME/auth.json`, else `~/.codex/auth.json`), never a copy, so it has no user
+       the owner's (`auth.json` in the owner's Codex home, below), never a copy, so it has no user
        config to skip, and Codex rotated a fake login through the link, in the one file (C1; the owner's own
        login was not run). The home does not stay the link alone: at its first launch Codex writes its own
        `config.toml` there, with its interface's keys (`[tui] screen_reader_detection_done`,
@@ -3610,6 +3621,17 @@ How to handle it flexible?"*
        sandbox and approval mode), so the launch passes the model and effort itself, `--model` and
        `--effort`, else `plain.codex_model` and `plain.codex_effort`, the effort with no model too, and
        Orca's permission flag, `--dangerously-bypass-approvals-and-sandbox`, as Orca launches Codex;
+     - **one owner's home, wherever steward runs.** The owner's Codex home is `$CODEX_HOME`, else
+       `~/.codex` (`dispatch.owner_codex_home`), but a Codex steward runs on a home of its own, a lane's or
+       the root's, has steward's in `$CODEX_HOME`. So steward hands that Codex the owner's as well, in
+       `STEWARD_OWNER_CODEX_HOME` (`orcabackend.codex_env`), which the steward commands it runs read first
+       (#517): a lane it starts links the owner's `auth.json`, never the root's link, a plain lane runs on
+       the owner's home (`dispatch.lane_env`), and a root started inside it finds its home's link the
+       owner's. That home comes from the command that starts a lane alone: the tmux server a Codex root
+       starts keeps neither name in the global environment its sessions inherit (`plain._run_tmux`), so a
+       later lane runs on the home its own start gives. A login link is made only to a file that, its links
+       followed, lies outside steward's homes in `<root>/local/codex/` (`orcabackend.link_login`): one that
+       would chain through a home of steward's, or dangle at a stale or wrong home, refuses the start;
      - **the folder trusted by flag.** A home with no trust record for the folder shows Codex's trust
        dialog, `--dangerously-bypass-approvals-and-sandbox` or not; typed text there is lost and its Enter
        trusts the folder, written into that home's `config.toml`. Orca refuses to type into it: `worker-start`
@@ -3684,7 +3706,7 @@ How to handle it flexible?"*
      `steward lane show` answers what the lane could reach, on either backend, of either agent; a Codex Orca
      lane's also records `agent_mcp: ["codex_tui"]`, the server interactive Codex adds of its own (item 4).
      Connectors are off for every lane (decision 18), so it records none; `root.started` records the root session's set and `connectors`, the
-     one place the owner may list some. No config hash is recorded: nothing would read it, and the set's
+     one place the owner may list some, and a Codex root's `agent_mcp`. No config hash is recorded: nothing would read it, and the set's
      names are what a reader asks.
    - The MCP set is fixed for the life of a lane. Temporary elevation, such as production read during an
      incident, is an explicit project switch:
@@ -3724,7 +3746,7 @@ How to handle it flexible?"*
 | Claude saves its global config under proper-lockfile's `<file>.lock` directory, as Orca's trust write does | Read in the claude 2.1.322 bundle (`Gi` passes the config's path plus `.lock` as `lockfilePath`) and Orca's source; not run against a live session |
 | A `SessionStart` hook (matcher `startup`) in `--settings` runs in an interactive session, past the trust dialog and before the prompt takes input | **Verified** (B5's live check on #505: a scratch Orca 1.4.256, claude 2.1.322, Linux). In each of three lanes the mark appeared about 3 s after `lane.started`, and Orca's preamble was the session's first user message |
 | Codex's `http_headers_helper` is a string | Verified with `codex mcp get` under a private `CODEX_HOME` (codex-cli 0.167.2, 2026-11-13): a string is taken, an array or a table refused. That Codex runs it as a shell command, as Claude does `headersHelper`, is assumed |
-| Interactive `codex` takes `--ignore-user-config` | **No** (codex-cli 0.167.2 refuses it; only `codex exec` takes it), so a Codex root session keeps its user config's servers |
+| Interactive `codex` takes `--ignore-user-config` | **No** (codex-cli 0.167.2 refuses it; only `codex exec` takes it), so a Codex root session runs on a home that holds no user config (C3, #516; item 4) |
 | The C1 rows below (#512) ran codex-cli 0.167.2 on Linux, 2026-11-14, in a private tmux or a scratch `orca-ide serve` 1.4.256, each Codex on a private `CODEX_HOME` and HOME with a local fake Responses API that logged each request, and stdio marker servers that record their start; the owner's `~/.codex` was only read (its `config.toml` and plugin list hashed the same before and after) | — |
 | Interactive `codex -c 'mcp_servers={}'` starts none of the user config's servers | **No** (C1): the stand-in user config's marker server started, and a tracked `.codex/config.toml`'s too; `-c` tables merge into the config they override |
 | `-c mcp_servers.<name>.enabled=false` keeps a server out of interactive `codex` | **Verified** (C1) for a user config's `[mcp_servers]` table and a tracked `.codex/config.toml`'s: neither marker started, and `/mcp` listed both "disabled (0 tools)" |

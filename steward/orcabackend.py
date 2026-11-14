@@ -34,6 +34,7 @@ from steward.config import Config
 from steward.dispatch import (
     NO_ASK_CLAUDE,
     NO_ASK_CODEX,
+    OWNER_CODEX_HOME,
     DispatchBackend,
     Marked,
     Refusal,
@@ -45,6 +46,7 @@ from steward.dispatch import (
     lane_git,
     left,
     new_tree,
+    owner_codex_home,
     parts,
     remove_worktree,
     worktrees_dir,
@@ -72,6 +74,7 @@ REMOVAL_WAIT = 60.0  # seconds a removal waits for Orca's own, which runs in the
 RETRY = "wait until Orca answers and is done removing it"  # the step, with `left`'s, of a removal Orca held
 PROMPT_WAIT = 60.0  # seconds from a Claude lane's terminal's start to its agent's prompt (`_launch`)
 TRUST_WAIT = 10.0  # seconds the trust record waits for the lock on Claude's config (`trust`)
+CODEX_OWN = ["codex_tui"]  # the server interactive Codex adds of its own, which no flag turns off (C1)
 READY = "{lane}.ready"  # beside the worktree: the Claude lane's SessionStart hook makes it (`launch_args`)
 # What `_disabled_tracked` reads in a tracked Codex config: a server name `-c mcp_servers.<name>` reaches,
 # and the keys of a server's table that only a stdio server takes, and only an HTTP one (codex-cli 0.167.2)
@@ -120,27 +123,42 @@ def launch_args(
     settings alone, which hold Orca's status hooks: the checkout's project and local settings could bring the
     IDE's server back through their `env`, ask before a tool past bypass, or turn the hook off.
 
-    Codex's, on a home of the lane's own that holds no user config (`codex_home`), which `steward launch`
-    gives it: the features that bring in servers off (`plain.NO_SERVERS_CODEX`), the worktree trusted by the
-    one override that skips Codex's trust dialog and writes no trust record, each server the checkout's
-    tracked `.codex/config.toml` names disabled (`_disabled_tracked`), and the model and effort the skipped
-    user config would have set, project.toml's unless given."""
+    Codex's: `codex_args` for the worktree, on a home of the lane's own (`codex_home`), which `steward
+    launch` gives it."""
     worktree = worktrees_dir(project.root) / lane
-    if agent == "claude":
-        ready = worktree.with_name(READY.format(lane=lane))
-        hook = {
-            "matcher": "startup",
-            "hooks": [{"type": "command", "command": shlex.join(["touch", str(ready)])}],
-        }
-        settings = {**NO_ASK_CLAUDE, "hooks": {"SessionStart": [hook]}}
-        argv = ["claude", "--dangerously-skip-permissions", "--setting-sources", "user"]
-        argv += ["--model", model] if model else []
-        return [*argv, *(["--effort", effort] if effort else []), *claude_flags(servers, mcp, **settings)]
-    folders = dict.fromkeys((str(worktree), os.path.realpath(worktree)))
-    trusted = ", ".join(f'{_string(folder)}={{trust_level="trusted"}}' for folder in folders)
+    if agent == "codex":
+        return codex_args(project, worktree, servers, mcp, model, effort)
+    ready = worktree.with_name(READY.format(lane=lane))
+    hook = {
+        "matcher": "startup",
+        "hooks": [{"type": "command", "command": shlex.join(["touch", str(ready)])}],
+    }
+    settings = {**NO_ASK_CLAUDE, "hooks": {"SessionStart": [hook]}}
+    argv = ["claude", "--dangerously-skip-permissions", "--setting-sources", "user"]
+    argv += ["--model", model] if model else []
+    return [*argv, *(["--effort", effort] if effort else []), *claude_flags(servers, mcp, **settings)]
+
+
+def codex_args(
+    project: Config,
+    folder: Path,
+    servers: tuple[Server, ...],
+    mcp: list[str],
+    model: str | None,
+    effort: str | None,
+) -> list[str]:
+    """Interactive Codex's argv in `folder`, a lane's worktree or the root, on a home that holds no user
+    config (`codex_home`): the permission mode Orca gives the agents it launches, which the owner's skipped
+    config sets too (C1, #512), the features that bring in servers off (`plain.NO_SERVERS_CODEX`), the
+    role's servers (`mcp`), the question tools off, `folder` trusted by the one override that skips Codex's
+    trust dialog and writes no trust record, each server the folder's tracked `.codex/config.toml` names
+    disabled (`_disabled_tracked`), and the model and effort the skipped user config would have set,
+    project.toml's unless given."""
+    folders = dict.fromkeys((str(folder), os.path.realpath(folder)))
+    trusted = ", ".join(f'{_string(each)}={{trust_level="trusted"}}' for each in folders)
     settings = [
         NO_ASK_CODEX,
-        *_disabled_tracked(worktree, {server.name for server in servers}),
+        *_disabled_tracked(folder, {server.name for server in servers}),
         f"projects={{{trusted}}}",
         f"model_reasoning_effort={effort or project.codex_effort}",
     ]
@@ -149,35 +167,35 @@ def launch_args(
     return [*argv, *(argument for setting in settings for argument in ("-c", setting))]
 
 
-def _disabled_tracked(worktree: Path, names: set[str]) -> list[str]:
-    """The `-c` settings that disable each MCP server the checkout's tracked `.codex/config.toml` names, which
-    interactive Codex starts in a trusted folder unless each is disabled by name (C1, #512). Each server's
-    table there also gets a transport of its own kind, never reached: a `command` for a table with a key only
-    stdio takes, else a `url`. On a ChatGPT login Codex reads the `-c` layer's table alone as a server, and
-    `enabled=false` alone fails its start ("failed to load workspace requirements: invalid data", #515), while
-    a transport beside a key it does not take ("bearer_token_env_var is not supported for stdio") fails on
-    every login. Refused for a file steward cannot read as TOML, or reads only through a link, as it could not
-    tell which servers start; for a name no `-c mcp_servers.<name>` reaches, one that is no TOML bare key or
-    holds no table; for a table with keys of both transports, which Codex rejects; and for one that names a
-    server of the role's set, whose keys it would merge into the role's. A `.codex` the checkout tracks as a
-    link or no directory, or a `config.toml` as a link or no regular file, refuses in the repo's terms, before
-    any read."""
-    path = worktree / ".codex" / "config.toml"
+def _disabled_tracked(folder: Path, names: set[str]) -> list[str]:
+    """The `-c` settings that disable each MCP server the tracked `.codex/config.toml` of `folder` (a lane's
+    checkout, or the root) names, which interactive Codex starts in a trusted folder unless each is disabled
+    by name (C1, #512). Each server's table there also gets a transport of its own kind, never reached: a
+    `command` for a table with a key only stdio takes, else a `url`. On a ChatGPT login Codex reads the `-c`
+    layer's table alone as a server, and `enabled=false` alone fails its start ("failed to load workspace
+    requirements: invalid data", #515), while a transport beside a key it does not take ("bearer_token_env_var
+    is not supported for stdio") fails on every login. Refused for a file steward cannot read as TOML, or
+    reads only through a link, as it could not tell which servers start; for a name no `-c mcp_servers.<name>`
+    reaches, one that is no TOML bare key or holds no table; for a table with keys of both transports, which
+    Codex rejects; and for one that names a server of the role's set, whose keys it would merge into the
+    role's. A `.codex` the checkout tracks as a link or no directory, or a `config.toml` as a link or no
+    regular file, refuses in the repo's terms, before any read."""
+    path = folder / ".codex" / "config.toml"
     for name, shape, kind in (
         (".codex", stat.S_ISDIR, "directory"),
         (".codex/config.toml", stat.S_ISREG, "regular file"),
     ):
         try:
-            if not shape(os.lstat(worktree / name).st_mode):
+            if not shape(os.lstat(folder / name).st_mode):
                 raise Refused(
                     f"the checkout tracks {name} as a link or as no {kind}, and steward reads"
                     " .codex/config.toml, whose MCP servers Codex starts, only as a regular file in a"
-                    " directory, never through a link: make the repo track it so, then start the lane again"
+                    " directory, never through a link: make the repo track it so, then start it again"
                 )
         except FileNotFoundError:
             return []
     try:
-        held = tomllib.loads(events.contents(path, top=worktree).decode()).get("mcp_servers", {})
+        held = tomllib.loads(events.contents(path, top=folder).decode()).get("mcp_servers", {})
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         why: tuple[str, ...] = ("steward cannot read it as TOML: ", *parts(error))
     else:
@@ -205,12 +223,54 @@ def _disabled_tracked(worktree: Path, names: set[str]) -> list[str]:
     raise Refusal("the checkout tracks .codex/config.toml, whose MCP servers Codex starts, and ", *why)
 
 
-def codex_home(root: Path, lane: str) -> Path:
-    """A Codex Orca lane's `CODEX_HOME`, in the root's `local/` as it resolves, the owner's link there
-    followed and no other (`events.beneath`), so the path on record has no link a removal refuses
-    (`dispatch.linked`) and none below `local/` leads it out: its login a link to the owner's, and no user
-    config (`OrcaBackend.prepare`)."""
-    return Path(os.path.realpath(events.local_dir(root)), "codex", lane)
+def codex_home(root: Path, name: str) -> Path:
+    """The `CODEX_HOME` of a Codex Orca lane, by its id, or of the root session (`name` "root", which no lane
+    id is), in the root's `local/` as it resolves, the owner's link there followed and no other
+    (`events.beneath`), so the path on record has no link a removal refuses (`dispatch.linked`) and none
+    below `local/` leads it out: its login a link to the owner's, and no user config (`link_login`)."""
+    return Path(os.path.realpath(events.local_dir(root)), "codex", name)
+
+
+def codex_env(environ: Mapping[str, str], home: Path) -> dict[str, str]:
+    """What runs Codex on `home` (`codex_home`): it as `CODEX_HOME`, and the owner's home on record
+    (`dispatch.OWNER_CODEX_HOME`) for the steward commands that Codex runs."""
+    return {"CODEX_HOME": str(home), OWNER_CODEX_HOME: owner_codex_home(environ)}
+
+
+def link_login(environ: Mapping[str, str], home: Path) -> None:
+    """Make `home` (`codex_home`), private, with its `auth.json` a link to the owner's
+    (`dispatch.owner_codex_home`), so a token Codex refreshes through it lands in the one file, never a copy
+    that signs the other out, nor a link of steward's to it. A home made before, the root's, keeps its link to
+    that login; anything else there is refused, as steward deletes no login and runs on none but the owner's
+    own. So is a login that, its links followed, lies in a home of steward's (`<root>/local/codex/`), whose
+    link would chain and which a retire deletes, or is no file, whose link would dangle (#517)."""
+    owner = owner_codex_home(environ)
+    login = os.path.join(owner, "auth.json")
+    if any(Path(os.path.realpath(path)).is_relative_to(home.parent) for path in (owner, login)):
+        raise Refused(
+            f"the owner's Codex login, {login}, lies in a Codex home of steward's, under {home.parent}: start"
+            " again with CODEX_HOME the owner's own home and STEWARD_OWNER_CODEX_HOME unset"
+        )
+    if not os.path.isfile(login):
+        raise Refused(
+            f"the owner's Codex login, {login}, is no file: log in with `codex login` there, or start again"
+            " with CODEX_HOME the owner's home that holds it and STEWARD_OWNER_CODEX_HOME unset"
+        )
+    descriptor = events.beneath(home.parents[1], home, make=True)
+    try:
+        os.fchmod(descriptor, 0o700)
+        try:
+            os.symlink(login, "auth.json", dir_fd=descriptor)
+        except FileExistsError:
+            with contextlib.suppress(OSError):  # no link
+                if os.readlink("auth.json", dir_fd=descriptor) == login:
+                    return
+            raise Refused(
+                f"{home / 'auth.json'} is no link to the owner's Codex login, {login}: steward runs Codex on"
+                " that login alone, through a link, never a copy; remove it, then start again"
+            ) from None
+    finally:
+        os.close(descriptor)
 
 
 def trust(environ: Mapping[str, str], folder: Path) -> None:
@@ -325,8 +385,7 @@ class OrcaBackend(DispatchBackend):
         """The plain backend's worktree, in its repo's Orca project: a repo added to project.toml since Orca
         last saw it is registered, and shows the worktree. A Codex lane's home (`codex_home`) is made once the
         tree is, on its record as its agent's own directory (`tmp`), which every removal of the tree deletes
-        (`lanecmd._remove`); its `auth.json` links the owner's (`$CODEX_HOME`, else `~/.codex`), so a token
-        Codex refreshes through it lands in the one file, never a copy that signs the other out."""
+        (`lanecmd._remove`), its login a link to the owner's (`link_login`)."""
         self._orca(orca.ensure_repo, self.root, source)
         worktree = new_tree(self.root, lane)
         resolved = os.path.realpath(worktree)  # first, as plain's
@@ -335,14 +394,7 @@ class OrcaBackend(DispatchBackend):
         if lanes.owned(self.root, lane)["agent"] == "codex":
             home = codex_home(self.root, lane)
             lanes.update_record(self.root, lane, tmp=[str(home)])  # first, so a removal deletes it
-            owner = self.environ.get("CODEX_HOME") or Path(self.environ.get("HOME") or "~", ".codex")
-            descriptor = events.beneath(home.parents[1], home, make=True)
-            try:
-                os.fchmod(descriptor, 0o700)
-                login = os.path.abspath(os.path.expanduser(Path(owner, "auth.json")))
-                os.symlink(login, "auth.json", dir_fd=descriptor)
-            finally:
-                os.close(descriptor)
+            link_login(self.environ, home)
         return worktree
 
     def remove(self, source: Path, launch: dict) -> list[tuple[str, ...]]:

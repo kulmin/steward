@@ -52,6 +52,10 @@ NO_MAINTENANCE = "'maintenance.auto'='false'"
 # The names an agent's temporary root comes from, first to last: Claude Code's own, then Node's `os.tmpdir()`
 # (`agent_tmp`), which a plain lane's agent gets as its record pins them (`plain.spawn`, #427).
 TMP_NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")
+# The owner's Codex home (`owner_codex_home`), which steward hands every Codex it runs on a home of its own
+# (`orcabackend.codex_env`), whose `$CODEX_HOME` is then steward's: the steward commands that Codex runs find
+# the owner's here, and the plain lanes they start run on it (`lane_env`).
+OWNER_CODEX_HOME = "STEWARD_OWNER_CODEX_HOME"
 # No lane, nor a coordinator session at the root, may block on the owner with an interactive question
 # (#448, DESIGN §2): Claude Code's AskUserQuestion is denied, and Codex's question tools are off
 # (`request_user_input` and its async form, which `codex exec` offers too). Every lane and `steward root` take
@@ -378,14 +382,26 @@ class DispatchBackend(abc.ABC):
 
 
 def lane_env(environ: Mapping[str, str]) -> dict[str, str]:
-    """What the agent runs with: `environ` scrubbed, with git's detached maintenance off."""
+    """What the agent runs with: `environ` scrubbed, on the owner's Codex home (`OWNER_CODEX_HOME`), with
+    git's detached maintenance off."""
     env = {
         name: value
         for name, value in environ.items()
         if not name.startswith(SCRUBBED_PREFIXES) and name not in SCRUBBED_NAMES + TMUX_NAMES
     }
+    if owner := env.pop(OWNER_CODEX_HOME, None):
+        env["CODEX_HOME"] = owner
     env["GIT_CONFIG_PARAMETERS"] = " ".join(filter(None, [env.get("GIT_CONFIG_PARAMETERS"), NO_MAINTENANCE]))
     return env
+
+
+def owner_codex_home(environ: Mapping[str, str]) -> str:
+    """The owner's Codex home, absolute, which every steward command finds the same, in the owner's shell or
+    in a Codex steward runs on a home of its own: `$STEWARD_OWNER_CODEX_HOME` there (`OWNER_CODEX_HOME`),
+    else `$CODEX_HOME`, else `~/.codex`."""
+    default = os.path.join(environ.get("HOME") or "~", ".codex")
+    owner = environ.get(OWNER_CODEX_HOME) or environ.get("CODEX_HOME") or default
+    return os.path.abspath(os.path.expanduser(owner))
 
 
 def worktrees_dir(root: Path) -> Path:

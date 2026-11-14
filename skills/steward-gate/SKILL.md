@@ -108,4 +108,17 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
   to `steward gate record` instead, and once a head holds a recorded verdict, every later gate on it records
   its verdict too (step 8). "migrate back to github for code-review ... and restore the old workflow"
 
-Codex: the review command is `$code-review` instead of `/code-review high <PR>`.
+Codex: no review command takes a PR on Codex, so step 2 is a review you make yourself, in your own turn.
+Start no `codex` of your own: Codex's built-in review takes no PR, fails in a plain gate's sandbox, and starts
+without your launch's flags. In place of step 2, with every other step as written:
+- **Read the exact head.** `gh api repos/<owner>/<repo>/pulls/<N> --jq .base.ref,.body` gives the base and
+  the PR body, and `gh api repos/<owner>/<repo>/issues/<issue> --jq .body` the issue it names. Then
+  `git fetch origin <base>`, `git log --oneline origin/<base>..HEAD` and the whole of
+  `git diff origin/<base>...HEAD`, three dots, so you see only the PR's changes. Read each changed file
+  around every hunk, the callers of each changed function (`git grep -n <name>`, tests included) and the
+  tests that cover it.
+- **Find.** For each hunk, look for the input, state or order that makes it wrong: an edge it misses (empty,
+  absent, a link, an error path, a concurrent caller), a caller it breaks, what the issue or a rule asks
+  that it does not do, and a test that cannot fail. Note each candidate with its file and line.
+- **Probe.** Show a candidate's input by the tests of the changed code, by a probe script in
+  `${TMPDIR:-/tmp}`, never in the worktree, or by a mutant (step 3). Step 7 alone rules it, as for any gate.

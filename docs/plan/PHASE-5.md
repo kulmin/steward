@@ -57,7 +57,7 @@ Each gap as the code and DESIGN state it at `main` (7430bb5), with the slice tha
 | A Codex root keeps its user config's servers, model and effort: interactive `codex` takes no `--ignore-user-config` (since #505) | `steward/launch.py:122`; DESIGN §2 Known limits; §7 item 4, the root session; the "Interactive `codex` takes `--ignore-user-config`" row | C1, C3 (closed, #516) |
 | Watchers under `$monitors`, re-armed at most every 30 minutes, through the `codex-monitors` plugin or the native no-waiter loop: never run against `steward watch`. A Codex root steward starts runs with `-c features.plugins=false`, which stopped Codex fetching its installed plugins in §7's verified row (under `codex exec`) | `skills/steward-coordinator/SKILL.md:34`; `steward/launch.py:123`; DESIGN §1; §2, monitor protocol; decision 10 | C1, C5 |
 | Workers clear the `ORCA_*` identity variables they inherit (the 2026-10-14 test). A plain lane's agent drops them; an Orca lane's environment is Orca's, as `worker-start` passes none, and what a Codex worker there inherits is untested | `steward/dispatch.py:42`, `:380`; DESIGN §2, the role rule and the agent's environment; §9's phase 5 row | C1, C2 |
-| `$code-review` gates: the gate skill names `$code-review` for Codex, and the one `code-review` skill on the coordinator's host (described as for "PR review gates") is the owner's own, in their `$CODEX_HOME/skills`, outside what `install` links; none is under `~/.agents/skills` (listed 2026-11-14, codex-cli 0.167.2). A lane launched on a private `CODEX_HOME`, or without its user config, may not see it | `skills/steward-gate/SKILL.md:111`; DESIGN §1, the `steward-gate` row | C1, C6 |
+| `$code-review` gates: the gate skill names `$code-review` for Codex, and the one `code-review` skill on the coordinator's host (described as for "PR review gates") is the owner's own, in their `$CODEX_HOME/skills`, outside what `install` links; none is under `~/.agents/skills` (listed 2026-11-14, codex-cli 0.167.2). A lane launched on a private `CODEX_HOME`, or without its user config, may not see it | `skills/steward-gate/SKILL.md:111`; DESIGN §1, the `steward-gate` row | C1, C6 (closed, #521) |
 | On macOS, Codex's Seatbelt profile with network on allows every outbound Unix socket, so the tmux deny may not stop a connect (read in Codex's source); neither that nor the Keychain was run on a Mac | DESIGN §2 Known limits (#455) | C8 |
 | `steward memory export`, which renders the project's facts for Codex, does not exist, so nothing gives a Codex root the notes in `<root>/memory/` | DESIGN §1, item 3; §6.4; decision 5 | C7 |
 
@@ -77,7 +77,7 @@ Each gap as the code and DESIGN state it at `main` (7430bb5), with the slice tha
 | [C3](#c3-a-codex-root-on-the-coordinators-set) | `steward root --agent codex` without the user config's servers | C1 | #516 |
 | [C4](#c4-codex-in-install) | `install`'s Codex step, by skill links alone | C1 | #518 |
 | [C5](#c5-codex-watchers) | The coordinator's watchers on Codex | C1 | — |
-| [C6](#c6-codex-gates) | A Codex gate lane that posts its verdict | C1; C2 unless C1 rules it out | — |
+| [C6](#c6-codex-gates) | A Codex gate lane that posts its verdict | C1; C2 unless C1 rules it out | #521 |
 | [C7](#c7-steward-memory-export) | `steward memory export` | — | — |
 | [C8](#c8-spike-codexs-macos-sandbox) | The answer to the macOS sandbox questions | the owner's Mac | — |
 | [C9](#c9-the-acceptance-run) | Dispatch → gate → merge → receipt with a Codex root | C2 to C7, each merged or ruled out | — |
@@ -277,6 +277,16 @@ twice. The gate skill's Codex paragraph carries that review's steps.
 - Depends on: C1; C2 unless C1 rules it out, so a Codex gate on Orca runs on the gate role's set, never its
   user config's.
 - DESIGN: §1, the `steward-gate` row; §7 item 4.
+
+**Built (#521), on C1's answers and C2's launch.** The gate skill's Codex paragraph replaces `$code-review`
+with the review's steps in the gate's own turn: read the exact head (the PR and its issue through `gh api`,
+`git diff origin/<base>...HEAD`, each hunk's file, callers and tests), find, and show a finding's input by a
+test, a probe in `$TMPDIR` or a mutant; then the skill's steps 3 to 9 as written, step 7's bar for REAL and
+`steward gate record` included, and no nested `codex`. The launch did not change: a Codex gate starts as
+every Codex lane of its backend, on the gate role's set. The first check ran it on both (DESIGN §7, Verified
+vs assumed): a scripted fake model drove a Codex gate that steward started on a scratch PR, and on plain, in
+its sandbox, as on Orca, it read the head, ran the tests, killed a mutant, posted its review through the real
+`gh`, recorded its verdict and sent its `lane done`. Not run against a real Codex login, a real GitHub PR, or a Mac.
 
 ### C7. `steward memory export`
 

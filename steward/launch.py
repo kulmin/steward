@@ -14,7 +14,7 @@ import unicodedata
 from pathlib import Path
 from urllib.parse import unquote
 
-from steward import config, environment, events, lanes, log, mcp, orca, orcabackend, watch
+from steward import config, environment, events, lanes, log, mcp, orca, orcabackend, syncthing, watch
 from steward.config import AGENTS, LANE_KINDS
 from steward.dispatch import NO_ASK_CLAUDE, Refused, parts
 from steward.project import resolve
@@ -75,6 +75,20 @@ def configure_root(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--agent", choices=AGENTS, help="the root session's agent (default: dispatch.agent)")
 
 
+def configure_memory(parser: argparse.ArgumentParser) -> None:
+    from steward.cli import global_options
+
+    actions = parser.add_subparsers(title="actions", dest="action", metavar="<action>", required=True)
+    actions.add_parser(
+        "export",
+        parents=[global_options()],
+        help="write the notes in <root>/memory/ where a Codex root loads them",
+        description="Write the index and every note in <root>/memory/, whole, into the AGENTS.md of the "
+        "Codex root's own home, which Codex loads at its start. `steward root --agent codex` runs it before "
+        "each launch.",
+    )
+
+
 def run(args: argparse.Namespace) -> int:
     """Run the lane's recorded launch (`orcabackend.launch_args`) in its worktree: what `lane start` typed
     into the terminal it opened there, as its lane by Orca's `ORCA_WORKTREE_ID`, Codex on the lane's own
@@ -104,7 +118,8 @@ def run_root(args: argparse.Namespace) -> int:
     launch, whatever guard file the root has (#448): Claude, at any cwd, with its config in the root's
     `local/` and the claude.ai connectors project.toml lists by URL (`[mcp] connectors`, decision 18), as
     Claude 2.1.322 admits a connector by no other key; or Codex at the root, as a Codex Orca lane starts
-    (`orcabackend.codex_args`), on a home of its own in the root (`orcabackend.codex_home`). `root.started`
+    (`orcabackend.codex_args`), on a home of its own in the root (`orcabackend.codex_home`) that holds the
+    project's notes as they are now (`export_memory`). `root.started`
     records the set, the connector URLs Claude's allowlist admits and the server Codex adds of its own. On
     the plain backend, nothing wakes an idle Codex root, which it says (DESIGN §2, Known limits); in the
     root's Orca terminal, it arms the watchers whose lines wake a Codex root there (`watch.arm`, C5)."""
@@ -130,6 +145,7 @@ def run_root(args: argparse.Namespace) -> int:
             argv = orcabackend.codex_args(project, root, servers, rendered, None, None)
             home = orcabackend.codex_home(root, "root")
             orcabackend.link_login(os.environ, home)
+            export_memory(root)
             given, data["agent_mcp"] = orcabackend.codex_env(os.environ, home), orcabackend.CODEX_OWN
             os.chdir(root)
         events.append(root, "root.started", actor="root", data=data, environ=os.environ)
@@ -151,3 +167,62 @@ def run_root(args: argparse.Namespace) -> int:
     except log.ERRORS as error:
         print(log.inert(f"steward root: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
+
+
+def run_memory(args: argparse.Namespace) -> int:
+    try:
+        root = resolve(args.project, os.environ, Path.cwd()).root
+        path, count = export_memory(root)
+    except log.ERRORS as error:
+        print(log.inert(f"steward memory export: {log.recordable(*parts(error))}"), file=sys.stderr)
+        return 1
+    print(log.inert(f"exported: {count} notes from {root / 'memory'} to {path}"))
+    return 0
+
+
+def export_memory(root: Path) -> tuple[Path, int]:
+    """Write the project's facts where a Codex root loads them, returning the file and how many notes it
+    holds: each note in `<root>/memory/`, the store a Claude coordinator's memory links to (DESIGN §6.4),
+    whole and as its bytes, under its name, the index `MEMORY.md` first, into `AGENTS.md` of the root's Codex
+    home (`orcabackend.codex_home`), which codex-cli 0.167.2 loads whole at each start, ahead of the
+    project's own (C7, #524). A note is a file named `*.md` there; a folder (init's `unmerged-<host>-<UTC
+    date>/`), a link and a Syncthing conflict copy, which doctor names, are none. It reads the notes and
+    writes the file below the root alone, through no link (`events.contents`, `events.replace`), so nothing
+    else is read or written. A home holding `AGENTS.override.md`, which Codex loads in place of `AGENTS.md`,
+    is refused, as a root started there would run without the notes."""
+    shared, home = root / "memory", orcabackend.codex_home(root, "root")
+    descriptor = events.beneath(home.parents[1], home, make=True)
+    try:
+        os.stat("AGENTS.override.md", dir_fd=descriptor, follow_symlinks=False)
+        overridden = True
+    except FileNotFoundError:
+        overridden = False
+    finally:
+        os.close(descriptor)
+    if overridden:
+        raise Refused(
+            f"{home / 'AGENTS.override.md'} is there, which Codex loads in place of the notes this export"
+            f" writes to {home / 'AGENTS.md'}: move what it says into a note in {shared}, remove it, then"
+            " start again"
+        )
+    with os.scandir(shared) as entries:
+        names = [
+            entry.name
+            for entry in entries
+            if entry.name.endswith(".md")
+            and entry.is_file(follow_symlinks=False)
+            and syncthing.original(entry.name) is None
+        ]
+    names.sort(key=lambda name: (name != "MEMORY.md", name))
+    text = [
+        b"# Project memory\n\nThe project's notes in ",
+        os.fsencode(shared),
+        b", written here by `steward memory export`, which each start of this root runs: the index,"
+        b" MEMORY.md, first, then each note, whole. Save or change a fact in a note there, never here: the"
+        b" next start writes this file again.\n",
+    ]
+    for name in names:
+        body = events.contents(shared / name, top=root)
+        text += [b"\n## ", os.fsencode(name), b"\n\n", body, b"" if body.endswith(b"\n") else b"\n"]
+    events.replace(home / "AGENTS.md", b"".join(text), top=home.parents[1])
+    return home / "AGENTS.md", len(names)

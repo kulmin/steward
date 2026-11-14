@@ -308,7 +308,8 @@ def test_a_codex_root_starts_as_a_codex_orca_lane_at_the_root_on_a_home_of_its_o
         assert started.returncode == 0, started.stderr
     cwd, home, *argv = called.read_text().splitlines()
     assert Path(cwd) == project and home == str(orcabackend.codex_home(project, "root"))
-    assert os.listdir(home) == ["auth.json"] and os.readlink(Path(home, "auth.json")) == str(login)
+    assert sorted(os.listdir(home)) == ["AGENTS.md", "auth.json"]
+    assert os.readlink(Path(home, "auth.json")) == str(login)
     assert argv[:7] == ["--dangerously-bypass-approvals-and-sandbox", *plain.NO_SERVERS_CODEX]
     assert argv[argv.index("-m") + 1] == "gpt-test"
     given = [value for option, value in itertools.pairwise(argv) if option == "-c"]
@@ -324,6 +325,88 @@ def test_a_codex_root_starts_as_a_codex_orca_lane_at_the_root_on_a_home_of_its_o
     assert [event["data"] for event in logged if event["kind"] == "root.started"] == 2 * [
         {**recorded, "agent_mcp": ["codex_tui"]}
     ]
+
+
+def test_the_memory_export_holds_the_index_and_every_note_whole_and_nothing_else(project):
+    # C7 (#524): a Codex root knows the project's facts as a Claude root does, from the notes in memory/: the
+    # index first, then each note, whole and as its bytes. What is no note is left out: a folder init moved a
+    # machine's notes aside into, a Syncthing conflict copy (doctor names both), a link, which could lead to
+    # any file, and a file not named *.md.
+    memory = project / "memory"
+    notes = {
+        "MEMORY.md": b"- [Early](1-early.md) \xe2\x80\x94 hook\n- [Fact](fact.md)\n",
+        "1-early.md": b"---\nname: early\n---\n\nsorts before the index, \xff kept\n",
+        "fact.md": b"---\nname: fact\n---\n\nno newline at its end",
+    }
+    for name, body in notes.items():
+        (memory / name).write_bytes(body)
+    (memory / "unmerged-host-2026-11-15").mkdir()
+    (memory / "unmerged-host-2026-11-15" / "aside.md").write_text("ASIDE")
+    (memory / "fact.sync-conflict-20261115-120000-ABCDEFG.md").write_text("CONFLICT")
+    (project / "outside.md").write_text("OUTSIDE")
+    (memory / "linked.md").symlink_to(project / "outside.md")
+    (memory / "draft.txt").write_text("DRAFT")
+    exported = steward("memory", "export", cwd=project)
+    assert exported.returncode == 0, exported.stderr
+    path = orcabackend.codex_home(project, "root") / "AGENTS.md"
+    assert exported.stdout == f"exported: 3 notes from {memory} to {path}\n"
+    _, *sections = path.read_bytes().split(b"\n## ")
+    ended = {name: body if body.endswith(b"\n") else body + b"\n" for name, body in notes.items()}
+    assert sections == [name.encode() + b"\n\n" + body for name, body in ended.items()]
+
+
+def test_the_memory_export_writes_the_root_s_codex_home_alone_never_the_owner_s_or_through_a_link(
+    project, isolated_env
+):
+    # It writes only the home steward made in the root, whatever CODEX_HOME says, and replaces a link planted
+    # in its file's place rather than writing through it to the owner's Codex home, which stays as it was.
+    owner = isolated_env / ".codex"
+    (owner / "AGENTS.md").write_text("the owner's own")
+    home = orcabackend.codex_home(project, "root")
+    home.mkdir(parents=True)
+    (home / "AGENTS.md").symlink_to(owner / "AGENTS.md")
+    (project / "memory" / "fact.md").write_text("a fact")
+    before = {path: path.read_bytes() for path in owner.iterdir()}
+    exported = steward("memory", "export", cwd=project, env={"CODEX_HOME": str(owner)})
+    assert exported.returncode == 0, exported.stderr
+    assert {path: path.read_bytes() for path in owner.iterdir()} == before
+    assert not (home / "AGENTS.md").is_symlink() and b"a fact" in (home / "AGENTS.md").read_bytes()
+
+
+def test_a_codex_root_starts_on_the_notes_as_they_are_at_each_start(project, fake_bin, tmp_path):
+    # `steward root --agent codex` exports before it launches, so a note saved between two starts is in the
+    # second one's instructions, never only in a stale export.
+    seen = tmp_path / "seen"
+    write_script(fake_bin / "codex", f'cat "$CODEX_HOME/AGENTS.md" >> "{seen}"; echo END >> "{seen}"')
+    (project / "memory" / "MEMORY.md").write_text("- [First](first.md)\n")
+    (project / "memory" / "first.md").write_text("FIRST FACT\n")
+    assert steward("root", "--agent", "codex", cwd=project).returncode == 0
+    (project / "memory" / "second.md").write_text("SECOND FACT\n")
+    started = steward("root", "--agent", "codex", cwd=project)
+    assert started.returncode == 0, started.stderr
+    first, second, _ = seen.read_text().split("END\n")
+    assert "FIRST FACT" in first and "SECOND FACT" not in first
+    assert "FIRST FACT" in second and "SECOND FACT" in second
+
+
+@pytest.mark.parametrize("cause", ["override", "no memory"])
+def test_a_codex_root_starts_on_the_notes_or_not_at_all(project, fake_bin, tmp_path, cause):
+    # Codex loads AGENTS.override.md in place of the home's AGENTS.md, so a root started beside one would run
+    # without the notes: the export refuses, naming it. That refusal, or an error of the export's own (here
+    # memory/ gone), stops the root before Codex starts.
+    called = tmp_path / "called"
+    write_script(fake_bin / "codex", f'touch "{called}"')
+    home = orcabackend.codex_home(project, "root")
+    if cause == "override":
+        home.mkdir(parents=True)
+        named = home / "AGENTS.override.md"
+        named.write_text("standing orders")
+    else:
+        named = project / "memory"
+        named.rename(tmp_path / "aside")
+    started = steward("root", "--agent", "codex", cwd=project)
+    assert started.returncode == 1 and not called.exists()
+    assert started.stderr.startswith("steward root: ") and str(named) in started.stderr
 
 
 def test_a_codex_root_started_inside_a_codex_root_runs_on_the_owner_s_login(project, tmp_path):

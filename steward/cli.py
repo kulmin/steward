@@ -174,6 +174,14 @@ COMMANDS: list[Command] = [
         configure="configure_root",
         run="run_root",
     ),
+    Command(  # WRITE: it writes the Codex root's home, in the root's local/
+        "memory",
+        "write the project's notes where a Codex root loads them",
+        "launch",
+        {"export": WRITE},
+        configure="configure_memory",
+        run="run_memory",
+    ),
     Command(  # LANE: a lane writes its own reports, root any
         "report",
         "open a report and bank its sections and attachments as you go, or show and list reports",

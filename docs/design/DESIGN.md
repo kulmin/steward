@@ -92,7 +92,9 @@ orchestration and orca-cli are today.
 2. Project owner rulings are `decision` events with scope `project`. `steward rules` prints the active ones
    with quotes and dates, and the `steward` skill has root and lanes run it at start.
 3. Project facts stay in the agent's project memory, which moves into the project tree so it syncs
-   (§6.4). `steward memory export` renders the facts for Codex (decision 5).
+   (§6.4). `steward memory export` renders the facts for Codex (decision 5): the notes in `<root>/memory/`,
+   whole, in the root's Codex home's `AGENTS.md`, which `steward root --agent codex` writes again before
+   each launch (C7, #524).
 4. A repo's `AGENTS.md` stays that repo's own contract for commits and PRs, and both agents load it natively.
 5. Project-specific procedures (FreightClaims production, ZITADEL, the legacy levers) become a **project
    skill** in the project's ops repo (`.agents/skills/freightclaims-ops/`), which both agents discover
@@ -2651,6 +2653,19 @@ device; Syncthing cannot be asked; or the root is not under `~/Projects`.
   through it into `<root>/memory/` (#506). What is left is recall on a second machine, in phase 4b. A bind
   mount is no fallback: it needs root, and macOS has none. Only the lease holder's root writes memory. Lanes on other machines never run, because handoff
   requires them to be finished.
+- **A Codex root reads the same notes, by an export.** Codex has no memory directory to link, so
+  `steward memory export` writes the notes into `AGENTS.md` of the root's Codex home,
+  `<root>/local/codex/root` (§7 item 4), which codex-cli 0.167.2 loads whole at each start, ahead of the
+  project's own `AGENTS.md` (Verified vs assumed, §7). The index `MEMORY.md` comes first, then each note,
+  whole and as its bytes, under its name. A note is a file named `*.md` directly in `memory/`; a folder (init's
+  `unmerged-<host>-<UTC date>/`), a link and a Syncthing conflict copy are none, and doctor names the
+  folder and the copy. It reads the notes and writes the file below the root alone, through no link, so it
+  never writes the owner's `~/.codex` or `$CODEX_HOME`. It refuses a home holding `AGENTS.override.md`,
+  which Codex loads in place of `AGENTS.md`, naming it. `steward root --agent codex` runs it before each
+  launch and does not start when it refuses or fails, so a Codex root starts on the notes as they are then
+  or not at all. The export is a copy, never a store: a
+  Codex coordinator saves a fact as a note in `memory/` (index line and note, as Claude's memory does),
+  and reads it back from the export at its next start.
 - Session transcripts and Codex's own memories stay machine-local. Anything worth keeping becomes a note,
   a decision or a memory fact.
 
@@ -3558,8 +3573,9 @@ How to handle it flexible?"*
      `--ignore-user-config`, so a Codex root session starts as a Codex Orca lane does (C3, #516,
      `orcabackend.codex_args`), at the root whatever the cwd: on `<root>/local/codex/root` as its
      `CODEX_HOME`, which holds none of the user config and whose `auth.json` links the owner's (a file
-     there that is no such link refuses the start, as steward neither deletes a login nor runs on a copy),
-     with `NO_SERVERS_CODEX`, the coordinator's `-c` overrides
+     there that is no such link refuses the start, as steward neither deletes a login nor runs on a copy)
+     and whose `AGENTS.md` holds the project's notes, exported again at each start (§6.4), with
+     `NO_SERVERS_CODEX`, the coordinator's `-c` overrides
      and no connector, its question tools off, the root trusted by `-c projects`, each server the root's
      `.codex/config.toml` names disabled by name, `plain.codex_model` and `plain.codex_effort`, which the
      skipped user config would have set, and `--dangerously-bypass-approvals-and-sandbox`, the mode the
@@ -3799,6 +3815,7 @@ How to handle it flexible?"*
 | A Codex gate, launched as steward launches it, reviews a PR in its own turn and posts its verdict, on each backend | **Verified** (C6, #521, codex-cli 0.167.2, gh 2.103.3, Linux, 2026-11-15): a scratch project with a local bare origin and PR #1 on it, its root's verdict on the head recorded first; HOME, the Codex login (fake ChatGPT tokens) and gh's token scratch ones; a local proxy that terminated TLS for the OpenAI hosts and `api.github.com` with a scratch CA (`CODEX_CA_CERTIFICATE`, `SSL_CERT_FILE`) served a fake ChatGPT backend, a Responses API that scripted the model's commands, and a fake GitHub for the PR. `steward lane start --kind gate --agent codex` started each gate; the script ran the gate skill's Codex steps through Codex's `exec_command`. **Plain:** `codex exec` with the lane profile, `CODEX_HOME` the owner's home; a write to HOME and to the root's `rules/` failed ("Read-only file system"), and the rest ran: `git fetch` in the worktree, the real `gh api` reads of the PR and the issue, the PR's tests, a probe in its `$TMPDIR` (`<root>/local/t/<lane>`), a mutant the tests killed and `git checkout` restored, the verdict review (`POST …/pulls/1/reviews`, `commit_id` the head, `event` `COMMENT`), `steward gate record` (the head held a recorded verdict) and `steward lane done`; the retire found the tree clean. **Orca:** a scratch `orca-ide serve` 1.4.256, the gate started from a coordinator terminal there, on its own home (`auth.json` a link to the owner's) with no sandbox, as Orca's bypass mode runs it; the same steps passed, and `lane done` reached Orca (`lane.done` carries its message id). The plain gate was offered no MCP tool, the Orca one `mcp__codex_tui` alone (`lane.started`: `mcp: []`, `agent_mcp: ["codex_tui"]`). Not run against a real Codex login, a real GitHub PR, a model that chose its own steps, or a Mac |
 | Orca's nudge wakes an idle Codex coordinator with no waiter (the native no-waiter loop) | **Verified** (C1): on a worker's `worker_done`, headless orca-ide 1.4.256 typed "You have 1 orchestration message. Run `orca orchestration check --run <run>`." into the idle Codex coordinator, which took it as a new turn; a plain-shell coordinator got nothing typed. A plain-backend root gets no nudge, and nothing else woke an idle Codex root (above) |
 | A message the coordinator's own terminal sends to its Run wakes an idle Codex root there | **Verified** (C5's spike, #519: a scratch orca-ide 1.4.256 serve, codex-cli 0.167.2 on a fake API in the root's Orca terminal): `orchestration send --to run:<run> --type status` from a child carrying that terminal's `ORCA_*`, a `setsid` one with no tty too, was nudged ("You have 1 orchestration message …") and the idle root drained it, its payload whole; `merge_ready` was nudged as well; a `heartbeat` was neither nudged nor returned by a later take. One sent while the root was in a turn was nudged as that turn's tool returned |
+| Codex loads `$CODEX_HOME/AGENTS.md` whole at each start, which `steward memory export` writes for a Codex root (§6.4) | **Verified** (C7, #524, codex-cli 0.167.2, Linux, 2026-11-15; a private HOME and `CODEX_HOME`, mode 700, a local fake Responses API that logged each request, the provider given by `-c`). `codex exec` in a git repo with an `AGENTS.md` of its own, the home's file 102,405 bytes: the first request's user item was `# AGENTS.md instructions for <cwd>`, then `<INSTRUCTIONS>` holding the home's file whole, its first and last line included (not cut at the 32 KiB `project_doc_max_bytes`, which binds project files only), then `--- project-doc ---` and the repo's file. An `AGENTS.override.md` in the home replaced its `AGENTS.md` whole (steward writes none, and the export refuses a home holding one). Interactive `codex` launched as the root launches (`--dangerously-bypass-approvals-and-sandbox`, `-c features.plugins=false`, the `-c projects` trust override) on a home holding only `AGENTS.md`, in a private tmux: both requests of its first turn carried the file. Not run on a Mac |
 | A message Orca nudges for survives the root's agent quitting | **No** (C5's spike): with Codex quit and the terminal's bash at its prompt, Orca still typed its nudge there; bash ran its backticked `orca orchestration check --run <run>` as a command substitution, which took the message (read, its delivery acknowledged) and discarded it ("bash: You: command not found"), and the restarted root never saw it. So a watcher's line is carried by its inbox entry, and the Orca message only wakes |
 | `--retry-request` with a UUID of the caller's own makes a send idempotent | **Yes, not relied on** (C5's spike): a first send with a fresh uuid5 went through, and the same again answered the same message id, one message and one nudge. Its help documents it only for reissuing a request Orca reported, so steward's no-double rests on the entry instead |
 | `allowedMcpServers` keeps a claude.ai connector the root lists by its name (`claude.ai Google Drive`) | **No** (B5's live check, claude 2.1.322, 2026-11-13): an entry by name, display name or tool prefix printed "blocked by enterprise policy"; `{"serverUrl": "https://*.anthropic.com/*"}` admitted the Claude Docs connector and kept the user's servers out. Read in the bundle: once one entry is a `serverUrl`, every remote server is matched by URL alone. So the root lists each connector by its URL. The live recheck on #505 admitted the one exact URL listed, beside the root's servers, and kept the user's other servers out; a server at a URL of the set under another name came in too (§2 Known limits) |
@@ -4010,7 +4027,8 @@ owner's ruling of 2026-10-19.
    lease ref in `kulmin/steward`.
 4. **Attachments:** content-addressed blobs, synced, never inside a database.
 5. **Project facts:** Claude's auto-memory stays the store, moved into the project tree and symlinked, with
-   an export for Codex. Owner rulings are also `decision` events.
+   an export for Codex: `steward memory export`, which a Codex root's start runs, writes the notes into its
+   home's `AGENTS.md` (§6.4; C7, #524). Owner rulings are also `decision` events.
 6. **Switch timing:** shadow during v1.1.6 and switch at the start of v1.1.7; never mid-release.
 7. **Viewer writes:** read-only in v1; an answer form for owner questions in v2.
 8. **Import depth:** all text from `~/freightclaims` is imported; its binaries, runtime and archive (8+ GB)

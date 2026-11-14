@@ -141,10 +141,11 @@ in DESIGN §7's "Verified vs assumed" rows and the lane's report.
 - **Interactive Codex without the user config's servers, the login kept: PASS by a login-only home,
   PARTIAL on the login.** `-c mcp_servers={}` empties nothing (NO); disabling each server by name works; a
   `CODEX_HOME` whose `auth.json` links the owner's has no user config, needs `NO_SERVERS_CODEX` still, and
-  rotates a (fake) login through the link in the one file. The owner's real login was not run: it had
+  rotates a (fake) login through the link in the one file. It does not stay the link alone: Codex writes its
+  interface's keys into a `config.toml` there at the first launch. The owner's real login was not run: it had
   already expired (owner request: `codex login`). **The trust prompt there: shows**, and Orca refuses to
-  type into it; `-c 'projects={"<folder>"={trust_level="trusted"}}'` skips it and writes nothing. So C2 and
-  C3 are not ruled out.
+  type into it; `-c 'projects={"<folder>"={trust_level="trusted"}}'` skips it and writes no trust record.
+  So C2 and C3 are not ruled out.
 - **A tracked `.codex/config.toml`'s servers: PARTIAL.** They start in every launch that skips the trust
   dialog, the login-only home's too; only `-c mcp_servers.<name>.enabled=false` for each keeps one out.
   Interactive Codex also adds `codex_tui`, its own thread and worktree server, under every launch.
@@ -154,18 +155,21 @@ in DESIGN §7's "Verified vs assumed" rows and the lane's report.
 - **`$code-review`: NO as a Codex review.** It is the owner's skill (`~/.codex/skills`, loaded only when
   mentioned), which reviews a PR by number; Codex's built-in review takes a base, a commit or the
   uncommitted changes. A private home sees the owner's skill only through a link in its `skills/`;
-  `codex exec --ignore-user-config` on a home that holds it sees it. Fallback: C6 builds on the built-in
-  review.
+  `codex exec --ignore-user-config` on a home that holds it sees it. The built-in review is no fallback:
+  run from a plain Codex gate's shell tool it fails in the gate's sandbox (below). Fallback: C6's gate
+  reviews in its own turn.
 - **`steward watch inbox` in a Codex root on its own flags: PARTIAL.** It runs as a background terminal of
   the root's shell tool and keeps every line, but no line wakes the idle root: the model reads them only
   when a turn polls. **The native no-waiter loop: PASS on Orca**: with no waiter, Orca typed its nudge into
-  the idle Codex coordinator, which took it as a turn. **A plain-backend root: NO**, nothing wakes it.
+  the idle Codex coordinator, which took it as a turn. **A plain-backend root: NO**, nothing wakes it
+  (DESIGN §2 Known limits).
   **`$monitors`: NO**, the owner's plugin, gone with plugins off, and without the daemon a `-c` launch
   lacks; the 30-minute re-arm has nothing to apply to. Fallback: C5 takes the native no-waiter loop.
 
 What the later slices take from this:
-- **C2** launches a Codex Orca lane on a `CODEX_HOME` of the lane's own, in the root's `local/`, holding
-  only a link to the owner's `auth.json`; with `NO_SERVERS_CODEX`, the question-tool deny, the role's
+- **C2** launches a Codex Orca lane on a `CODEX_HOME` of the lane's own, in the root's `local/`, whose
+  `auth.json` links the owner's and which holds none of the user config (Codex adds its own `config.toml`
+  keys and runtime files there); with `NO_SERVERS_CODEX`, the question-tool deny, the role's
   `-c mcp_servers`, `-c 'projects={"<worktree>"={trust_level="trusted"}}'`, its model and effort, and
   Orca's permission flag; it waits for Orca's `agentIdentity: codex` rather than a hook, and lets
   `worker-start`'s readiness stage refuse a dialog. It clears no `ORCA_*`. A tracked `.codex/config.toml`'s
@@ -176,10 +180,17 @@ What the later slices take from this:
 - **C5** arms no `steward watch inbox` waiter in a Codex root on Orca, as its waiter keeps Orca from
   nudging and its lines wake nothing: the root drains on Orca's nudge. A line of the other watchers, run
   the same way, would wake nothing either (not run), so C5 decides how a wake reads what they hold; a
-  plain-backend Codex root has no wake, a limit DESIGN states.
-- **C6** names the built-in review (`codex exec review --base <base>` on the PR's checked-out head) in the
-  gate skill's Codex paragraph, in place of `$code-review`, so a gate needs no skill of the owner's on
-  either backend; the gate skill keeps resolving the PR and posting its one verdict review.
+  plain-backend Codex root has no wake, a limit DESIGN §2 Known limits states.
+- **C6** has the Codex gate review in its own turn, with no nested `codex`: the gate skill's Codex
+  paragraph, in place of `$code-review`, carries the review steps (the diff of the PR's checked-out head
+  against its base, each finding verified and ruled REAL or THEORETICAL), and the gate follows them itself.
+  The gate brief holds the skill's text, so the steps reach the gate on any home, with no skill of the
+  owner's and no new file. The built-in review does not work there: `codex exec review --base`, run from a
+  plain Codex gate's shell tool, fails in the gate's sandbox ("Read-only file system" on its `CODEX_HOME`,
+  the owner's `~/.codex`, which the gate's profile leaves read-only; DESIGN §7), and under C2 it would start
+  without the gate's `-c` flags. C1 ran no Codex gate, so C6's first check is one: a Codex gate launched as
+  steward launches it, on each backend, follows the steps on a scratch PR and posts its one verdict review.
+  The gate skill keeps resolving the PR and posting that review.
 
 ### C2. Codex Orca lanes on the rendered set
 
@@ -227,9 +238,9 @@ coordinator skill's Codex paragraph and DESIGN §1 name the exact steps, and dec
 ### C6. Codex gates
 
 `steward lane start --kind gate --agent codex` runs the gate skill on Codex, on either backend (on the plain
-backend alone if C1 rules out C2, above): the review command C1 found, REAL and THEORETICAL apart, one
-verdict review naming the head, and `steward gate record` when GitHub refuses it twice. The gate skill's
-Codex paragraph names that command.
+backend alone if C1 rules out C2, above): the review in the gate's own turn that C1's answers name, REAL
+and THEORETICAL apart, one verdict review naming the head, and `steward gate record` when GitHub refuses it
+twice. The gate skill's Codex paragraph carries that review's steps.
 - Depends on: C1; C2 unless C1 rules it out, so a Codex gate on Orca runs on the gate role's set, never its
   user config's.
 - DESIGN: §1, the `steward-gate` row; §7 item 4.

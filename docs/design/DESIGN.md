@@ -124,8 +124,10 @@ interactive Codex run without the shared app-server daemon whose socket the plug
 native no-waiter loop is the coordinator with no watcher waiting on its Orca mailbox, so that Orca types its
 "You have N orchestration messages" nudge into the idle Codex root, which then drains (`steward inbox
 drain`); headless orca-ide 1.4.256 typed it into an idle Codex coordinator in C1. A watcher line does not
-wake an idle Codex, and a plain-backend root has no nudge at all (§7, Verified vs assumed). C5 and C6 build
-on these.
+wake an idle Codex, and a plain-backend root has no nudge at all, so nothing wakes it (§2 Known limits;
+§7, Verified vs assumed). Nor does the built-in review serve a Codex gate: run from a plain Codex gate's
+shell tool, `codex exec review` fails in the gate's sandbox, and on Orca it would start without the gate's
+`-c` flags (§7), so C6's Codex gate reviews in its own turn. C5 and C6 build on these.
 
 ## 2. Tooling: one CLI
 
@@ -1509,7 +1511,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     Orca lane runs on its role's set alone (B5, #389). So does a Codex root session (`steward root --agent
     codex`) only in part: interactive `codex` takes no `--ignore-user-config` (refused by codex-cli
     0.167.2), so it gets the coordinator's servers and keeps its user config's too, until C3 launches it on
-    the route C1 found, a `CODEX_HOME` of its own that holds only a link to the owner's login (§7 item 4).
+    the route C1 found, a `CODEX_HOME` of its own whose `auth.json` links the owner's login and that holds
+    none of the user config (§7 item 4).
+  - A Codex root on the plain backend has no wake: nothing makes an idle one take a turn, in
+    `steward root --agent codex` as it ships today. Orca's nudge, which wakes an idle Codex coordinator
+    there (C1, #512), does not exist on plain; `$monitors` is gone under the root's own flags
+    (`-c features.plugins=false`); and a `steward watch inbox` line, held by a background terminal of the
+    root's shell tool, reaches the model only when a turn polls it (§7, Verified vs assumed). So such a root
+    drains only when a turn starts, the owner's prompt or a turn still running. Remedy: a Codex root runs on
+    the Orca backend, with no inbox waiter, so Orca's nudge wakes it. On plain it would close only with
+    something that types a wake into the root's terminal, as Orca does, which none has built or tested; C5
+    decides whether to build it.
   - A Claude root session started with `[mcp] connectors` runs without `--strict-mcp-config`, and Claude
     2.1.322 then admits every remote server by its URL alone (§7 item 4). So a server of the owner's user or
     local config, or of a project `.mcp.json` the owner approved, such as one `src/<repo>` tracks, at the
@@ -3601,6 +3613,9 @@ How to handle it flexible?"*
        mcp_servers={}` empties nothing, as `-c` tables merge into the user config's. A `CODEX_HOME` of the
        lane's own whose `auth.json` is a symlink to the owner's has no user config to skip, and Codex
        rotated a fake login through the link, in the one file (the owner's own login was not run, below).
+       The home does not stay the link alone: at its first launch Codex writes its own `config.toml` there,
+       with its interface's keys (`[tui] screen_reader_detection_done`, `[tui.model_availability_nux]`),
+       dialog or not, beside its runtime files, so C2 must not expect an empty home.
        It still needs `NO_SERVERS_CODEX`, as the
        login's `apps` and `plugins` bring servers of their own. It loses what the user config set (model,
        effort, sandbox and approval mode), so the launch passes those itself;
@@ -3608,8 +3623,8 @@ How to handle it flexible?"*
        dialog, `--dangerously-bypass-approvals-and-sandbox` or not; typed text there is lost and its Enter
        trusts the folder, written into that home's `config.toml`. Orca refuses to type into it: `worker-start`
        fails at `agent_readiness` with "Agent startup blocked: agent-trust-workspace". `-c
-       'projects={"<worktree>"={trust_level="trusted"}}'` skips the dialog and writes nothing (the dotted
-       form `projects."<p>".trust_level` does not);
+       'projects={"<worktree>"={trust_level="trusted"}}'` skips the dialog and writes no trust record (the
+       dotted form `projects."<p>".trust_level` does not);
      - **the prompt reached, read from Orca.** Codex has no hook that marks its prompt: a `SessionStart` hook
        runs only once the first prompt is submitted, and only past a hook-trust dialog or with
        `--dangerously-bypass-hook-trust`. Orca names the terminal `agentIdentity: codex` at the prompt (none
@@ -3698,7 +3713,7 @@ How to handle it flexible?"*
 | Interactive `codex -c 'mcp_servers={}'` starts none of the user config's servers | **No** (C1): the stand-in user config's marker server started, and a tracked `.codex/config.toml`'s too; `-c` tables merge into the config they override |
 | `-c mcp_servers.<name>.enabled=false` keeps a server out of interactive `codex` | **Verified** (C1) for a user config's `[mcp_servers]` table and a tracked `.codex/config.toml`'s: neither marker started, and `/mcp` listed both "disabled (0 tools)" |
 | A `CODEX_HOME` whose `auth.json` is a symlink to the owner's keeps one login | **Partial** (C1). With a fake stale ChatGPT login and `CODEX_REFRESH_TOKEN_URL_OVERRIDE` at the fake, interactive `codex` refreshed through the link: it locked `<home>/auth.lock` and `<target>.lock`, wrote a temporary file beside the target and renamed it onto the target, so the link stayed a link and the one file held the new refresh token. In the one trace, the token request came before both locks. The owner's own login was not run: its refresh had already failed on its own (HTTP 401, 2026-11-12, in the owner's Codex log), and the linked probe got "Your access token could not be refreshed" and wrote nothing (an owner request: `codex login`) |
-| Interactive `codex` shows a trust dialog for a folder its home has no trust record for, and Orca dispatches past it | **Dialog yes, dispatch no** (C1). The dialog showed with and without `--dangerously-bypass-approvals-and-sandbox`; text typed into it was lost and its Enter wrote `trust_level = "trusted"` into that home's `config.toml`; a `trust_level="untrusted"` override showed a second dialog ("Open restricted"). `worker-start --terminal` into it failed at `agent_readiness`, "Agent startup blocked: agent-trust-workspace", typing nothing. `-c 'projects={"<folder>"={trust_level="trusted"}}'` skipped the dialog and wrote nothing; `-c 'projects."<folder>".trust_level="trusted"'` did not skip it |
+| Interactive `codex` shows a trust dialog for a folder its home has no trust record for, and Orca dispatches past it | **Dialog yes, dispatch no** (C1). The dialog showed with and without `--dangerously-bypass-approvals-and-sandbox`; text typed into it was lost and its Enter wrote `trust_level = "trusted"` into that home's `config.toml`; a `trust_level="untrusted"` override showed a second dialog ("Open restricted"). `worker-start --terminal` into it failed at `agent_readiness`, "Agent startup blocked: agent-trust-workspace", typing nothing. `-c 'projects={"<folder>"={trust_level="trusted"}}'` skipped the dialog and wrote no trust record; `-c 'projects."<folder>".trust_level="trusted"'` did not skip it. A fresh home still gets a `config.toml` at the first launch, holding only Codex's `[tui]` keys (`screen_reader_detection_done`, `model_availability_nux`), as the gate on #513 found and its round 2 rechecked |
 | A Codex `SessionStart` hook marks the prompt reached, as Claude's does | **No** (C1). A `-c hooks.SessionStart=[…]` hook brought a hook-trust dialog; with `--dangerously-bypass-hook-trust` none, but the hook ran 0.13 s after the first prompt's Enter, not at the idle prompt. Orca reads the prompt itself: `terminal show` named the terminal `agentIdentity: codex` at the prompt and none at the trust dialog |
 | A tracked `.codex/config.toml`'s `[mcp_servers]` start under interactive `codex` | **Verified** (C1), once the folder is trusted, which every launch that skips the trust dialog needs, the login-only home's too; only a `-c mcp_servers.<name>.enabled=false` per server kept one out |
 | Interactive `codex` adds an MCP server of its own | **Verified** (C1): `codex_tui` (12 tools: `create_thread`, `create_worktree`, `fork_thread`, `get_worktree_creation_status`, `list_archived_threads`, `list_threads`, `list_worktrees`, `read_thread`, `send_message_to_thread`, `set_thread_archived`, `set_thread_title`, `wait_threads`), offered to the model as `mcp__codex_tui`, with `NO_SERVERS_CODEX` on too |
@@ -3708,6 +3723,7 @@ How to handle it flexible?"*
 | `$code-review` names a review Codex ships | **No** (C1): it is the owner's skill in `~/.codex/skills/code-review`, with `allow_implicit_invocation: false`, so it is never listed and only a `$code-review` mention loads it. In a private home without it the mention went as plain text; with `<home>/skills/code-review` a symlink to it, the mention loaded its body, under `codex exec --ignore-user-config` too. It reviews a PR by number (`gh pr view` in its `resolve-target.sh`) through `codex exec review`, whose own options are `--base`, `--commit` and `--uncommitted`, no PR number |
 | `$monitors` exists in a Codex root on its own flags | **No** (C1): a copy of the owner's `codex-monitors` plugin registered in a private home (which writes `[marketplaces.*]` and `[plugins.*]` into its `config.toml`) listed `codex-monitors:monitors`; with `-c features.plugins=false` it was gone. Neither launch had the daemon socket its helper attaches to (above) |
 | `steward watch inbox` runs in a Codex root launched by `steward root --agent codex` | **Partial** (C1, a scratch project on the scratch Orca, its lease taken; the stand-in user config set `danger-full-access` and approval `never`, as the owner's does). The root's argv was steward's own, and Codex first showed its trust dialog for the root. Its shell tool ran the watcher as a background terminal and handed the model `START inbox -` at its 10 s yield; an entry logged later was delivered 0.65 s on (`inbox.delivery`), but the idle root sent no request in 45 s. The `DELIVERY` line came to the model only when a later turn polled the session (`write_stdin`), so no line was lost and none woke the root |
+| `codex exec review`, run from a plain Codex gate's shell tool, reviews | **No** (the gate on #513, rechecked in its round 2, codex-cli 0.167.2): under `codex sandbox` with steward's lane profile (`:root` read, the workspace and `/tmp` write, network on) and a `CODEX_HOME` outside every writable root, as the owner's `~/.codex` is to a plain gate, it printed "failed to initialize in-process app-server client: Read-only file system (os error 30)" and sent no request; without the sandbox it ran. On Orca (C2) it would start on the lane's home without the gate's `-c` flags (`NO_SERVERS_CODEX`, the role's set), not run. No Codex gate ran in C1 |
 | Orca's nudge wakes an idle Codex coordinator with no waiter (the native no-waiter loop) | **Verified** (C1): on a worker's `worker_done`, headless orca-ide 1.4.256 typed "You have 1 orchestration message. Run `orca orchestration check --run <run>`." into the idle Codex coordinator, which took it as a new turn; a plain-shell coordinator got nothing typed. A plain-backend root gets no nudge, and nothing else woke an idle Codex root (above) |
 | `allowedMcpServers` keeps a claude.ai connector the root lists by its name (`claude.ai Google Drive`) | **No** (B5's live check, claude 2.1.322, 2026-11-13): an entry by name, display name or tool prefix printed "blocked by enterprise policy"; `{"serverUrl": "https://*.anthropic.com/*"}` admitted the Claude Docs connector and kept the user's servers out. Read in the bundle: once one entry is a `serverUrl`, every remote server is matched by URL alone. So the root lists each connector by its URL. The live recheck on #505 admitted the one exact URL listed, beside the root's servers, and kept the user's other servers out; a server at a URL of the set under another name came in too (§2 Known limits) |
 

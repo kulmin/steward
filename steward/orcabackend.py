@@ -73,7 +73,9 @@ RETRY = "wait until Orca answers and is done removing it"  # the step, with `lef
 PROMPT_WAIT = 60.0  # seconds from a Claude lane's terminal's start to its agent's prompt (`_launch`)
 TRUST_WAIT = 10.0  # seconds the trust record waits for the lock on Claude's config (`trust`)
 READY = "{lane}.ready"  # beside the worktree: the Claude lane's SessionStart hook makes it (`launch_args`)
-BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")  # a server name `-c mcp_servers.<name>` reaches (`_tracked_servers`)
+BARE_KEY = re.compile(
+    r"[A-Za-z0-9_-]+"
+)  # a server name `-c mcp_servers.<name>` reaches (`_disabled_tracked`)
 # Bytes of a field's JSON that a report cut to fit a line keeps as it is (`_written`): with its text cut to
 # plain.ERROR_BYTES, the four other fields an `inbox.message` has at most and the event around them fit
 # events.MAX_LINE
@@ -111,7 +113,7 @@ def launch_args(
     Codex's, on a home of the lane's own that holds no user config (`codex_home`), which `steward launch`
     gives it: the features that bring in servers off (`plain.NO_SERVERS_CODEX`), the worktree trusted by the
     one override that skips Codex's trust dialog and writes no trust record, each server the checkout's
-    tracked `.codex/config.toml` names disabled (`_tracked_servers`), and the model and effort the skipped
+    tracked `.codex/config.toml` names disabled (`_disabled_tracked`), and the model and effort the skipped
     user config would have set, project.toml's unless given."""
     worktree = worktrees_dir(project.root) / lane
     if agent == "claude":
@@ -126,10 +128,9 @@ def launch_args(
         return [*argv, *(["--effort", effort] if effort else []), *claude_flags(servers, mcp, **settings)]
     folders = dict.fromkeys((str(worktree), os.path.realpath(worktree)))
     trusted = ", ".join(f'{_string(folder)}={{trust_level="trusted"}}' for folder in folders)
-    tracked = _tracked_servers(worktree, {server.name for server in servers})
     settings = [
         NO_ASK_CODEX,
-        *(f"mcp_servers.{name}.enabled=false" for name in tracked),
+        *_disabled_tracked(worktree, {server.name for server in servers}),
         f"projects={{{trusted}}}",
         f"model_reasoning_effort={effort or project.codex_effort}",
     ]
@@ -138,13 +139,17 @@ def launch_args(
     return [*argv, *(argument for setting in settings for argument in ("-c", setting))]
 
 
-def _tracked_servers(worktree: Path, names: set[str]) -> list[str]:
-    """The MCP servers the checkout's tracked `.codex/config.toml` names, which interactive Codex starts in a
-    trusted folder unless each is disabled by name (C1, #512). Refused for a file steward cannot read as
-    TOML, or reads only through a link, as it could not tell which servers start; for a name no `-c
-    mcp_servers.<name>` reaches, one that is no TOML bare key; and for one that names a server of the role's
-    set, whose keys it would merge into the role's. A `.codex` the checkout tracks as a link or no directory,
-    or a `config.toml` as a link or no regular file, refuses in the repo's terms, before any read."""
+def _disabled_tracked(worktree: Path, names: set[str]) -> list[str]:
+    """The `-c` settings that disable each MCP server the checkout's tracked `.codex/config.toml` names, which
+    interactive Codex starts in a trusted folder unless each is disabled by name (C1, #512). Each server's
+    table there also gets a transport of its own kind, a `url` for a server with one, else a `command`, never
+    run: on a ChatGPT login Codex reads the `-c` layer's table alone as a server, and `enabled=false` alone
+    fails its start ("failed to load workspace requirements: invalid data", #515), while a `command` beside a
+    tracked `url` fails on every login. Refused for a file steward cannot read as TOML, or reads only through
+    a link, as it could not tell which servers start; for a name no `-c mcp_servers.<name>` reaches, one that
+    is no TOML bare key or holds no table; and for one that names a server of the role's set, whose keys it
+    would merge into the role's. A `.codex` the checkout tracks as a link or no directory, or a `config.toml`
+    as a link or no regular file, refuses in the repo's terms, before any read."""
     path = worktree / ".codex" / "config.toml"
     for name, shape, kind in (
         (".codex", stat.S_ISDIR, "directory"),
@@ -168,12 +173,21 @@ def _tracked_servers(worktree: Path, names: set[str]) -> list[str]:
     else:
         if not isinstance(held, dict):
             why = ("its mcp_servers is no table",)
-        elif unreached := [name for name in held if not BARE_KEY.fullmatch(name)]:
+        elif unreached := [
+            name for name in held if not (BARE_KEY.fullmatch(name) and isinstance(held[name], dict))
+        ]:
             why = ("it names a server no `-c` override can disable: ", Written(repr(unreached[0])))
         elif shared := sorted(names & set(held)):
             why = (f"it names {', '.join(shared)} of the role's servers, whose settings it would change",)
         else:
-            return list(held)
+            return [
+                f"mcp_servers.{name}.{setting}"
+                for name, table in held.items()
+                for setting in (
+                    "enabled=false",
+                    'url="http://127.0.0.1:9/"' if "url" in table else 'command="false"',
+                )
+            ]
     raise Refusal("the checkout tracks .codex/config.toml, whose MCP servers Codex starts, and ", *why)
 
 

@@ -393,6 +393,7 @@ TRACKED = {
         '[mcp_servers."a.b"]\ncommand = "x"\n',
         "names a server no `-c` override can disable: 'a.b'",
     ),
+    "no table": ("[mcp_servers]\nx = 1\n", "names a server no `-c` override can disable: 'x'"),
     "a role's server": (
         '[mcp_servers.dokploy-staging]\nurl = "u"\n',
         "it names dokploy-staging of the role's servers, whose settings it would change",
@@ -403,11 +404,13 @@ TRACKED = {
 @pytest.mark.parametrize("held", TRACKED)
 def test_a_codex_orca_lane_disables_each_server_its_checkout_s_codex_config_names(lab, held):
     # Interactive Codex starts the servers a trusted checkout's `.codex/config.toml` names, unless each is
-    # disabled by name (C1, #512): the launch disables each, and the lane runs on its role's set and Codex's
-    # own server alone. A file steward reads only through a link, so cannot tell what Codex reads, one that
-    # names a server no `-c mcp_servers.<name>` reaches, or one that names a server of the role's set, whose
-    # settings Codex would merge into the role's, refuses the start before any terminal opens, and leaves no
-    # lane's home, also where the owner linked the root's local/ elsewhere.
+    # disabled by name (C1, #512): the launch disables each, beside a transport of its own kind, as a ChatGPT
+    # login reads the `-c` layer's table alone as a server and fails on `enabled=false` alone (#515), and
+    # the lane runs on its role's set and Codex's own server alone. A file steward reads only through a link,
+    # so cannot tell what Codex reads, one that names a server no `-c mcp_servers.<name>` reaches, or one that
+    # names a server of the role's set, whose settings Codex would merge into the role's, refuses the start
+    # before any terminal opens, and leaves no lane's home, also where the owner linked the root's local/
+    # elsewhere.
     author_set(lab)
     text, refusal = TRACKED[held]
     if text is None:
@@ -426,8 +429,15 @@ def test_a_codex_orca_lane_disables_each_server_its_checkout_s_codex_config_name
         return
     assert started.returncode == 0, started.stderr
     call = lab.wait(lambda: lab.call(1), what="the agent", lane=started.stdout.strip())
-    disabled = {"mcp_servers.repo-own.enabled=false", "mcp_servers.web.enabled=false"}
-    assert disabled <= set(settings(call["argv"]))
+    given = settings(call["argv"])
+    assert [
+        setting for setting in given if setting.startswith(("mcp_servers.repo-own.", "mcp_servers.web."))
+    ] == [
+        "mcp_servers.repo-own.enabled=false",
+        'mcp_servers.repo-own.command="false"',
+        "mcp_servers.web.enabled=false",
+        'mcp_servers.web.url="http://127.0.0.1:9/"',
+    ]
 
 
 def test_retire_removes_a_codex_lane_s_home_and_keeps_the_owner_s_login(lab):

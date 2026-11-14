@@ -147,7 +147,8 @@ in DESIGN §7's "Verified vs assumed" rows and the lane's report.
   type into it; `-c 'projects={"<folder>"={trust_level="trusted"}}'` skips it and writes no trust record.
   So C2 and C3 are not ruled out.
 - **A tracked `.codex/config.toml`'s servers: PARTIAL.** They start in every launch that skips the trust
-  dialog, the login-only home's too; only `-c mcp_servers.<name>.enabled=false` for each keeps one out.
+  dialog, the login-only home's too; only `-c mcp_servers.<name>.enabled=false` for each keeps one out,
+  and on a ChatGPT login only with the server's own transport in the same `-c` table (#515).
   Interactive Codex also adds `codex_tui`, its own thread and worktree server, under every launch.
 - **`ORCA_*` in a Codex worker: PASS.** Its own terminal's alone, none of the coordinator's; its shell tool
   passes all of them to the commands it runs.

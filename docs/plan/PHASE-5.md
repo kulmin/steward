@@ -268,6 +268,17 @@ coordinator skill's Codex paragraph and DESIGN §1 name the exact steps, and dec
 - Depends on: C1.
 - DESIGN: §2, the monitor protocol; §1, `steward-monitors` and the coordinator skill; decision 10.
 
+**Built (#519), on a spike on a scratch Orca.** Neither route above: the native no-waiter loop wakes the
+root for Orca's own messages alone, and `$monitors` does not exist there (C1). `steward root --agent codex`,
+in the root's Orca terminal, arms `watch lanes`, `expectations`, `github` and each `checks <group>`, never
+`inbox`, as its children with `--wake <its pid>`: each logs a line as an inbox entry (`inbox.line`) and then
+sends the root's Run a `status` message naming it, which Orca nudges the idle root for; a drain delivers the
+line once, and the pull takes the wake and logs nothing of it. The entry carries the line because the spike
+found Orca's nudge, typed into the terminal's shell once the root's agent quit, takes the message and
+discards it. The watchers end with their root and the next start arms them again, their cursors kept, so
+none is re-armed every 30 minutes. A plain-backend root still has no wake. Not run against a real Codex
+login, nor on a Mac; a live check on a scratch Orca with a fake API follows the merge.
+
 ### C6. Codex gates
 
 `steward lane start --kind gate --agent codex` runs the gate skill on Codex, on either backend (on the plain

@@ -8,7 +8,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, steward, write_script
+from helpers import CHECKOUT, codex_root_env, steward, write_script
 
 from steward import config, dispatch, events, launch, mcp, orcabackend, plain
 from steward.config import AGENTS, ConfigError
@@ -324,6 +324,16 @@ def test_a_codex_root_starts_as_a_codex_orca_lane_at_the_root_on_a_home_of_its_o
     assert [event["data"] for event in logged if event["kind"] == "root.started"] == 2 * [
         {**recorded, "agent_mcp": ["codex_tui"]}
     ]
+
+
+def test_a_codex_root_started_inside_a_codex_root_runs_on_the_owner_s_login(project, tmp_path):
+    # The second root finds the owner's home, never the first's (#517): its home's link is to the owner's
+    # login, as the first made it, so it starts, on that home.
+    inside = codex_root_env(project, tmp_path / "first")
+    again = codex_root_env(project, tmp_path / "second", env=inside)
+    home = orcabackend.codex_home(project, "root")
+    assert again["CODEX_HOME"] == inside["CODEX_HOME"] == str(home)
+    assert os.readlink(home / "auth.json") == str(Path.home() / ".codex" / "auth.json")
 
 
 def test_a_codex_root_never_runs_on_a_login_that_is_no_link_to_the_owner_s(project, fake_bin, tmp_path):

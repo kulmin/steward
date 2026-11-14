@@ -91,8 +91,8 @@ def run(args: argparse.Namespace) -> int:
             raise Refused(f"lane {lane} launches as its kind, {record['kind']}, never as {args.role}")
         os.chdir(record["worktree"])
         argv = record["argv"]
-        home = {"CODEX_HOME": str(orcabackend.codex_home(root, lane))}
-        given = NO_IDE if record["agent"] == "claude" else home
+        home = orcabackend.codex_home(root, lane)
+        given = NO_IDE if record["agent"] == "claude" else orcabackend.codex_env(os.environ, home)
         os.execvpe(argv[0], argv, {**os.environ, **given})
     except log.ERRORS as error:
         print(log.inert(f"steward launch: {log.recordable(*parts(error))}"), file=sys.stderr)
@@ -129,7 +129,7 @@ def run_root(args: argparse.Namespace) -> int:
             argv = orcabackend.codex_args(project, root, servers, rendered, None, None)
             home = orcabackend.codex_home(root, "root")
             orcabackend.link_login(os.environ, home)
-            given, data["agent_mcp"] = {"CODEX_HOME": str(home)}, orcabackend.CODEX_OWN
+            given, data["agent_mcp"] = orcabackend.codex_env(os.environ, home), orcabackend.CODEX_OWN
             os.chdir(root)
         events.append(root, "root.started", actor="root", data=data, environ=os.environ)
         chosen, reason = environment.backend(project.backend, orca.in_terminal(os.environ, root))

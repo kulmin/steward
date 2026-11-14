@@ -3528,9 +3528,9 @@ How to handle it flexible?"*
      too, under its own name (§2 Known limits). Codex's interactive command takes no
      `--ignore-user-config`, so a Codex root session starts as a Codex Orca lane does (C3, #516,
      `orcabackend.codex_args`), at the root whatever the cwd: on `<root>/local/codex/root` as its
-     `CODEX_HOME`, which holds none of the user config and whose `auth.json` links the owner's
-     (`$CODEX_HOME`, else `~/.codex`; a file there that is no such link refuses the start, as steward
-     neither deletes a login nor runs on a copy), with `NO_SERVERS_CODEX`, the coordinator's `-c` overrides
+     `CODEX_HOME`, which holds none of the user config and whose `auth.json` links the owner's (a file
+     there that is no such link refuses the start, as steward neither deletes a login nor runs on a copy),
+     with `NO_SERVERS_CODEX`, the coordinator's `-c` overrides
      and no connector, its question tools off, the root trusted by `-c projects`, each server the root's
      `.codex/config.toml` names disabled by name, `plain.codex_model` and `plain.codex_effort`, which the
      skipped user config would have set, and `--dangerously-bypass-approvals-and-sandbox`, the mode the
@@ -3608,7 +3608,7 @@ How to handle it flexible?"*
        mcp_servers={}` empties nothing, as `-c` tables merge into the user config's. So the lane runs on a
        `CODEX_HOME` of its own, `<root>/local/codex/<lane>` (`orcabackend.codex_home`, mode 700), which
        `steward launch` gives it: the start makes it once the worktree is made, its `auth.json` a symlink to
-       the owner's (`$CODEX_HOME/auth.json`, else `~/.codex/auth.json`), never a copy, so it has no user
+       the owner's (`auth.json` in the owner's Codex home, below), never a copy, so it has no user
        config to skip, and Codex rotated a fake login through the link, in the one file (C1; the owner's own
        login was not run). The home does not stay the link alone: at its first launch Codex writes its own
        `config.toml` there, with its interface's keys (`[tui] screen_reader_detection_done`,
@@ -3621,6 +3621,13 @@ How to handle it flexible?"*
        sandbox and approval mode), so the launch passes the model and effort itself, `--model` and
        `--effort`, else `plain.codex_model` and `plain.codex_effort`, the effort with no model too, and
        Orca's permission flag, `--dangerously-bypass-approvals-and-sandbox`, as Orca launches Codex;
+     - **one owner's home, wherever steward runs.** The owner's Codex home is `$CODEX_HOME`, else
+       `~/.codex` (`dispatch.owner_codex_home`), but a Codex steward runs on a home of its own, a lane's or
+       the root's, has steward's in `$CODEX_HOME`. So steward hands that Codex the owner's as well, in
+       `STEWARD_OWNER_CODEX_HOME` (`orcabackend.codex_env`), which the steward commands it runs read first
+       (#517): a lane it starts links the owner's `auth.json`, never the root's link, a plain lane runs on
+       the owner's home (`dispatch.lane_env`), and a root started inside it finds its home's link the
+       owner's;
      - **the folder trusted by flag.** A home with no trust record for the folder shows Codex's trust
        dialog, `--dangerously-bypass-approvals-and-sandbox` or not; typed text there is lost and its Enter
        trusts the folder, written into that home's `config.toml`. Orca refuses to type into it: `worker-start`

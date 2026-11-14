@@ -33,6 +33,7 @@ from helpers import (
     WITHHELD,
     bounded_call,
     chained,
+    codex_root_env,
     fed_after,
     old_host_id,
     skill,
@@ -52,6 +53,7 @@ from steward import (
     lanes,
     log,
     orca,
+    orcabackend,
     plain,
     process,
     scrub,
@@ -433,6 +435,23 @@ def test_a_lane_command_writes_only_as_a_live_lane_of_the_project(lab, command):
         assert result.returncode == 1
         assert f"refused: {says}" in result.stderr, result.stderr
     assert tree(lab) == before
+
+
+def test_a_codex_lane_a_codex_root_starts_runs_on_the_owner_s_login(either_lab, monkeypatch):
+    # A Codex root runs on a home of steward's in the root (C3, #516), whose login is a link to the owner's;
+    # a Codex lane it starts runs on the owner's login all the same (#517): a plain one on the owner's home,
+    # an Orca one on a home of its own whose link is to the owner's file, never to the root's link.
+    lab, owner = either_lab, either_lab.tmp / "owner-codex"
+    monkeypatch.setenv("CODEX_HOME", str(owner))
+    inside = codex_root_env(lab.root, lab.tmp / "root-bin")
+    lane = lab.started("--kind", "investigate", "--agent", "codex", env=inside)
+    call = lab.wait(lambda: lab.call(1), what="the agent", lane=lane)
+    if hasattr(lab, "orca"):
+        home = orcabackend.codex_home(lab.root, lane)
+        assert call["env"]["CODEX_HOME"] == str(home)
+        assert os.readlink(home / "auth.json") == str(owner / "auth.json")
+    else:
+        assert call["env"]["CODEX_HOME"] == str(owner)
 
 
 def test_every_lane_verb_logs_its_lane_and_makes_no_host_id(either_lab):

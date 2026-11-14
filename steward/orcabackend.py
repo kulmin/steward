@@ -34,6 +34,7 @@ from steward.config import Config
 from steward.dispatch import (
     NO_ASK_CLAUDE,
     NO_ASK_CODEX,
+    OWNER_CODEX_HOME,
     DispatchBackend,
     Marked,
     Refusal,
@@ -45,6 +46,7 @@ from steward.dispatch import (
     lane_git,
     left,
     new_tree,
+    owner_codex_home,
     parts,
     remove_worktree,
     worktrees_dir,
@@ -229,13 +231,19 @@ def codex_home(root: Path, name: str) -> Path:
     return Path(os.path.realpath(events.local_dir(root)), "codex", name)
 
 
+def codex_env(environ: Mapping[str, str], home: Path) -> dict[str, str]:
+    """What runs Codex on `home` (`codex_home`): it as `CODEX_HOME`, and the owner's home on record
+    (`dispatch.OWNER_CODEX_HOME`) for the steward commands that Codex runs."""
+    return {"CODEX_HOME": str(home), OWNER_CODEX_HOME: owner_codex_home(environ)}
+
+
 def link_login(environ: Mapping[str, str], home: Path) -> None:
-    """Make `home` (`codex_home`), private, with its `auth.json` a link to the owner's (`$CODEX_HOME`, else
-    `~/.codex`), so a token Codex refreshes through it lands in the one file, never a copy that signs the
-    other out. A home made before, the root's, keeps its link to that login; anything else there is refused,
-    as steward deletes no login and runs on none but the owner's own."""
-    owner = environ.get("CODEX_HOME") or Path(environ.get("HOME") or "~", ".codex")
-    login = os.path.abspath(os.path.expanduser(Path(owner, "auth.json")))
+    """Make `home` (`codex_home`), private, with its `auth.json` a link to the owner's
+    (`dispatch.owner_codex_home`), so a token Codex refreshes through it lands in the one file, never a copy
+    that signs the other out, nor a link of steward's to it. A home made before, the root's, keeps its link to
+    that login; anything else there is refused, as steward deletes no login and runs on none but the owner's
+    own."""
+    login = os.path.join(owner_codex_home(environ), "auth.json")
     descriptor = events.beneath(home.parents[1], home, make=True)
     try:
         os.fchmod(descriptor, 0o700)

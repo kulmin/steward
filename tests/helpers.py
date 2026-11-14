@@ -63,6 +63,21 @@ def write_script(path, body):
     return path
 
 
+def codex_root_env(root: Path, directory: Path, env=None) -> dict[str, str]:
+    """The environment `steward root --agent codex` at `root`, run in `env` (as `steward` takes it), hands its
+    Codex: a `codex` of `directory`, first on PATH, records it. With the test's PATH, so a steward command run
+    in it finds the test's fakes."""
+    recorded = directory / "environ.json"
+    directory.mkdir()
+    write_script(directory / "codex", "").write_text(
+        f"#!{sys.executable}\nimport json, os\njson.dump(dict(os.environ), open({str(recorded)!r}, 'w'))\n"
+    )
+    path = {"PATH": f"{directory}{os.pathsep}{os.environ['PATH']}"}
+    started = steward("root", "--agent", "codex", cwd=root, env={**(env or {}), **path})
+    assert started.returncode == 0, started.stderr
+    return {**json.loads(recorded.read_text()), "PATH": os.environ["PATH"]}
+
+
 def chained(directory: Path, end: Path) -> Path:
     """The first of a chain of links in `directory`, each to the next, past the recursion limit, the last to
     `end`, which Python 3.11's `realpath` recurses through, one level per link."""

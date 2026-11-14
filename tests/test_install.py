@@ -23,8 +23,26 @@ def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, shared, e
     if existing:
         bin_dir.mkdir(parents=True)
         (bin_dir / "steward").symlink_to(existing)
+    # The owner's Codex home, which install leaves as it finds it (decision 24)
+    codex_home = isolated_env / ".codex"
+    (codex_home / "config.toml").write_text('model = "the owner\'s"\n[plugins."theirs"]\nenabled = true\n')
+    (codex_home / "skills" / "theirs").mkdir(parents=True)
+    (codex_home / "skills" / "theirs" / "SKILL.md").write_text("the owner's skill\n")
+
+    def codex_files():
+        return {path: path.is_file() and path.read_bytes() for path in codex_home.rglob("*")}
+
+    before = codex_files()
     for _ in range(2):
-        assert install().returncode == 0
+        result = install()
+        assert result.returncode == 0
+        # Said once, in place of a skipped Codex step
+        assert result.stdout.count("codex: ") == 1
+        assert (
+            f"codex: reads steward's skills from the links in {isolated_env}/.agents/skills\n"
+            in result.stdout
+        )
+        assert codex_files() == before
         assert os.listdir(bin_dir) == ["steward"]
         assert os.readlink(bin_dir / "steward") == str(LAUNCHER)
         # Codex reads ~/.agents/skills; Claude's links point into it, so both read the checkout's files.

@@ -345,10 +345,15 @@ def trust(environ: Mapping[str, str], folder: Path) -> None:
 
 def _subject(prefix: str, body: str) -> str:
     """The subject of a lane's message, which Orca shows and an `inbox.message` records, should no lane here
-    own the message's dispatch: the body's first line, which `scrub.check` passed, cut to SUBJECT characters
-    and before a token shape the line lacks (`log.trimmed`, #276)."""
+    own the message's dispatch: the body's first line, which `scrub.check` passed, `cut`."""
     line = body.strip().splitlines()[0] if body.strip() else ""
-    return f"{prefix}: {log.trimmed(line[:SUBJECT], False, True)}" if line else prefix
+    return f"{prefix}: {cut(line)}" if line else prefix
+
+
+def cut(line: str) -> str:
+    """A line as a subject Orca shows: cut to SUBJECT characters and before a token shape the line lacks
+    (`log.trimmed`, #276)."""
+    return log.trimmed(line[:SUBJECT], False, True)
 
 
 class OrcaBackend(DispatchBackend):
@@ -748,14 +753,18 @@ class OrcaBackend(DispatchBackend):
         return None
 
     def _note(self, message: orca.Message, lane: str | None) -> None:
-        """Log `message` as an `inbox.message` unless one already records it."""
+        """Log `message` as an `inbox.message` unless one already records it, or it is the wake of a
+        watcher's line, whose `inbox.line` the log holds (`inbox.wake`), so that line is delivered once."""
         subject = f"orca:{message.id}"
+        line = message.payload.get("line")
         connection = cache.refresh(self.root)
         try:
             logged = bool(cache.query(connection, subject=subject, fenced=True))  # logged at all
+            entry = "SELECT 1 FROM events WHERE id = ? AND kind = 'inbox.line'"
+            woke = isinstance(line, str) and bool(connection.execute(entry, (line,)).fetchone())
         finally:
             connection.close()
-        if not logged:  # the caller holds the inbox lock, so no other pull logs it meanwhile
+        if not (logged or woke):  # the caller holds the inbox lock, so no other pull logs it meanwhile
             data = {"message": message.id, "type": message.type, "lane": lane}
             data |= {"subject": message.subject, "body": message.body}
             by = lanes.actor(lane)

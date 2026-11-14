@@ -221,7 +221,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if coordinator:  # the coordinator's pull
         check("inbox", *_inbox(runs, environ, reachable))
         inbox = {"chosen": "orca" if runs else "plain", "reason": checks[-1]["detail"]}
-        check("watchers", *_watchers(config.root))
+        check("watchers", *_watchers(config.root, agent))
         check("owner.requests", *_requests(config.root))
 
     return {
@@ -287,13 +287,17 @@ def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool)
     return "OK", *pulled, "; this terminal coordinates it, so its pulls read it"
 
 
-def _watchers(root: Path) -> tuple[str, ...]:
-    """Which of the watchers that wake the coordinator run on this host, by the lock `steward now` reads."""
+def _watchers(root: Path, agent: str) -> tuple[str, ...]:
+    """Which of the watchers that wake the coordinator run on this host, by the lock `steward now` reads. A
+    Codex root runs no `inbox` (C1), and `steward root` arms the others for it (`watch.arm`, C5)."""
     try:
-        names = watch.instances(root)
+        names = [name for name in watch.instances(root) if not (agent == "codex" and name == "inbox")]
         stopped = [name for name in names if not watch.running(root, name)]
     except (dispatch.Refusal, OSError) as error:  # a `local/` that loops or that this user cannot read
         return "WARN", *dispatch.parts(error)
+    if agent == "codex" and stopped:
+        arms = "`steward root --agent codex` arms each in the root's Orca terminal: restart the root there"
+        return "WARN", f"not running: {', '.join(stopped)}; {arms}"
     if stopped:
         return "WARN", f"not running: {', '.join(stopped)}; arm each as a Monitor (`steward watch <name>`)"
     return "OK", f"{', '.join(names)} run"

@@ -707,7 +707,7 @@ def test_a_leased_watcher_stops_with_the_lease_line_once_this_host_no_longer_hol
 
     monkeypatch.setitem(watch.WATCHERS, "leased", watch.Watcher("", {}, tick, interval=0.05, leased=True))
     monkeypatch.chdir(lab.root)
-    action = argparse.Namespace(watcher="leased", group=None, project=None, interval=None)
+    action = argparse.Namespace(watcher="leased", group=None, project=None, interval=None, wake=None)
     assert watch.run(action) == 1
     said = capsys.readouterr().err
     assert re.fullmatch(f"steward watch leased: LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)\n", said)

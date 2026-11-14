@@ -276,15 +276,18 @@ def worktrees(launches: Mapping[str, dict]) -> dict[str, Path]:
 
 def orca_runs(launches: Mapping[str, dict], kept: Collection[str] = ()) -> dict[str, list[str]]:
     """Orca Run → the lanes this host launched on Orca and has not retired that recorded it at their start:
-    the coordinator's Runs, which these lanes report to; and each Run `kept` (`inbox.kept`) once all its
-    lanes retired, with none, so no message names every lane a Run ever had (#149). From the launch records,
-    as `worktrees`, in their order."""
+    the coordinator's Runs, which these lanes report to; and each Run `kept` (`inbox.kept`), with none once
+    all its lanes retired, so no message names every lane a Run ever had (#149), or a watcher's wake went to
+    before any lane recorded it (`inbox.wake`). From the launch records, as `worktrees`, in their order, and
+    then the kept Runs none of them records."""
     runs: dict[str, list[str]] = {}
     for lane, launch in launches.items():
         if launch["backend"] == "orca" and launch.get("run"):
             live = runs.setdefault(launch["run"], [])
             if not launch.get("retired"):
                 live.append(lane)
+    for run in sorted(kept):
+        runs.setdefault(run, [])
     return {run: live for run, live in runs.items() if live or run in kept}
 
 

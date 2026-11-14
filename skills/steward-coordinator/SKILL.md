@@ -31,11 +31,16 @@ judgement. It never does a lane's work itself.
    last line it printed, so a re-arm repeats at most one line, with the same subject; skip a subject you
    already handled.
 
-Codex: arm the watchers through the `codex-monitors` plugin and re-arm each at most every 30 minutes, or use
-the native no-waiter loop.
+Codex: arm no watcher yourself. `steward root --agent codex` arms `watch lanes`, `expectations`, `github` and
+each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries, which `steward
+inbox drain` prints as entries of type `line`, beside the lanes' reports. They run while this root runs and
+are armed again at its next start, so drain as you start, and restart the root when doctor's `watchers` line
+names one stopped. On the plain backend nothing wakes a Codex root (DESIGN §2, Known limits).
 
-Orca: a Codex root arms no `steward watch inbox`, whose waiter keeps Orca from nudging it: Orca's nudge is what
-wakes it, to drain.
+Orca: a Codex root arms no `steward watch inbox`, whose waiter keeps Orca from nudging it. In the root's Orca
+terminal, `steward root --agent codex` arms the other watchers, and each line wakes the root through Orca's
+"You have N orchestration messages" nudge: run the loop below on every such nudge, never the `orca
+orchestration check` it names.
 
 ## The loop: wake, doctor, drain, process, acknowledge, end the turn
 

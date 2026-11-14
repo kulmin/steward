@@ -79,7 +79,7 @@ orchestration and orca-cli are today.
 | `steward-merge` | Merge readiness, `steward pr ready`, overlap prediction, disjoint-behind-main, no stacks (native stacks only when unavoidable), cancel red runs, squash with `--match-head-commit`. | Before every merge. |
 | `steward-release` | A milestone per release, a receipt per merged PR, staging acceptance per merge, a final RC pass on the exact SHA, owner tags SemVer, features finished in the same release, never move a tag. | Release planning, acceptance, tagging. |
 | `steward-acceptance` | Visible-browser evidence, labelled before/after screenshots for visible changes (`gh --attach`), the staging acceptance recipe, and the project's login plug-in. | Acceptance or browser-proof lanes. |
-| `steward-monitors` | The monitor set, the line protocol, re-arming, proving a monitor emits, one GitHub poller, Monitors rather than background shells, and the Codex `$monitors` path. | Arming or debugging any watch. |
+| `steward-monitors` | The monitor set, the line protocol, re-arming, proving a monitor emits, one GitHub poller, Monitors rather than background shells, and a Codex root's watchers, which `steward root` arms (C5). | Arming or debugging any watch. |
 | `steward-state` | What is recorded automatically, what root records by hand (`note`, `decide`, `ask-owner`, `case`, `pin`), `steward now` after compaction, never rebuilding state from a summary, never overstating an outcome. | Any state change root must record; after compaction. |
 | `steward-portability` | Handoff and resume, the lease, Syncthing rules, secrets (§6), and MCP sets per role and elevation (§7). | Moving between machines; a lease refusal; secret setup. |
 | `steward-cleanup` | Retire every worker_done in the same turn (`steward lane retire`); worktree, process and container safety; RAM budget; sweeps. | worker_done, merge, sweep, shutdown. |
@@ -113,8 +113,8 @@ orchestration and orca-cli are today.
 
 **Claude first, Codex parity.** Both agents use the same SKILL.md files. The differences are confined to
 labelled "Codex:" paragraphs: a gate makes its review in its own turn; model choice goes through
-`openai-docs`; monitors are armed through the `codex-monitors` plugin with a re-arm at most every 30
-minutes, or Codex uses the native no-waiter loop proven on 2026-10-09. The parity checklist is phase 5 in §9.
+`openai-docs`; a Codex root on Orca arms no watcher itself, as `steward root` arms them (C5, below). The
+parity checklist is phase 5 in §9.
 C1 (#512, codex-cli 0.167.2, Linux) found what these name. `$code-review` is not Codex's: it is the owner's
 own skill in `$CODEX_HOME/skills`, which only an explicit mention loads (its `allow_implicit_invocation` is
 false), and Codex's built-in review (`/review`, `codex exec review`) takes a base, a commit or the uncommitted
@@ -125,12 +125,14 @@ native no-waiter loop is the coordinator with no watcher waiting on its Orca mai
 "You have N orchestration messages" nudge into the idle Codex root, which then drains (`steward inbox
 drain`); headless orca-ide 1.4.256 typed it into an idle Codex coordinator in C1. A watcher line does not
 wake an idle Codex, and a plain-backend root has no nudge at all, so nothing wakes it (§2 Known limits;
-§7, Verified vs assumed). Nor does the built-in review serve a Codex gate: run from a plain Codex gate's
+§7, Verified vs assumed). C5 (#519) closes the first on Orca: `steward root --agent codex`, in the root's
+Orca terminal, arms `watch lanes`, `expectations`, `github` and each `checks <group>`, never `inbox`, as its
+own children with `--wake`; each logs every line as an inbox entry and sends the root's Run a wake, which
+Orca nudges the root for, and the root drains as for a lane's report (§2, the monitor protocol). Nor does the built-in review serve a Codex gate: run from a plain Codex gate's
 shell tool, `codex exec review` fails in the gate's sandbox, and on Orca it would start without the gate's
 `-c` flags (§7). So a Codex gate reviews in its own turn (C6, #521): the gate skill's Codex paragraph,
 which every gate brief carries, gives the steps, and needs no skill of the owner's. On either backend it
-posts its verdict review, records a verdict and runs the PR's tests (§7, Verified vs assumed). C5 builds on
-the rest.
+posts its verdict review, records a verdict and runs the PR's tests (§7, Verified vs assumed).
 
 ## 2. Tooling: one CLI
 
@@ -1510,8 +1512,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     root's shell tool, reaches the model only when a turn polls it (§7, Verified vs assumed). So such a root
     drains only when a turn starts, the owner's prompt or a turn still running. Remedy: a Codex root runs on
     the Orca backend, with no inbox waiter, so Orca's nudge wakes it. On plain it would close only with
-    something that types a wake into the root's terminal, as Orca does, which none has built or tested; C5
-    decides whether to build it.
+    something that types a wake into the root's terminal, as Orca does, which none has built or tested: C5
+    built the Orca route alone, whose wake is an Orca message to the root's Run, so `steward root` arms the
+    watchers only in the root's Orca terminal, and on plain this limit stands.
   - A Claude root session started with `[mcp] connectors` runs without `--strict-mcp-config`, and Claude
     2.1.322 then admits every remote server by its URL alone (§7 item 4). So a server of the owner's user or
     local config, or of a project `.mcp.json` the owner approved, such as one `src/<repo>` tracks, at the
@@ -1677,7 +1680,8 @@ scripts move to the project skill and plugins.
 | — | `steward init`, `doctor`, `backup`, `search <text>` (FTS5), `view`, `import freightclaims`, `lease`, `handoff`, `resume` |
 
 **Monitor protocol.** It is compatible with both the Claude Monitor and Codex `$monitors` (which, C1 found,
-is the owner's plugin and does not exist under a Codex root's own flags, §1). Each
+is the owner's plugin and does not exist under a Codex root's own flags, §1); a Codex root's watchers run
+with `--wake` (below). Each
 `steward watch …` is a long-running process that prints **one flushed line per event**, edge-triggered,
 and never repeats an unchanged state:
 - The line format is `<TAG> <subject> <short text>`, for example `DELIVERY d_123 2 worker_done,question`,
@@ -1714,6 +1718,28 @@ and never repeats an unchanged state:
   lease and skipped every lease check, so only the lock refused a second inbox watcher, on its own host.
   Now dispatch, the merge check, both watchers and `doctor`'s lease flag check the lease, so a second
   host's watcher refuses too.
+- **A Codex root's watchers (C5, #519).** A Codex root has no Monitor, and an idle one takes a turn only for
+  Orca's nudge, which Orca types for a message to its Run that no waiter waits on (C1). So `steward root
+  --agent codex`, in the root's Orca terminal, arms every watcher but `inbox` before it execs Codex
+  (`watch.arm`): each runs `steward watch <name> --wake <pid>`, `<pid>` the root's, which Codex keeps
+  through the exec, at the root in a session of its own, its stdout discarded and its stderr in
+  `local/monitors/<name>.log`. In place of printing a line, such a watcher logs it once as an inbox entry,
+  `inbox.line` (subject `line:<event id>`), then sends the Run the terminal coordinates (bound as `lane
+  start` binds one, when none is) a `status` message naming that entry, its subject the line as a terminal
+  shows it, cut as a lane message's subject, and marks the Run kept, so a drain pulls it. Its cursor moves
+  past the line once the entry is logged, whether or not the wake is sent: the wake is best effort, sent up
+  to 3 times, 1 s apart, then given up with a line in the watcher's log, so no line Orca cannot take holds
+  the watcher before its later ones; the entry still reaches the root at its next drain, and one logged
+  before the watcher stopped is not logged again. A pull takes the wake and logs nothing of it,
+  as the log holds its entry: `inbox drain` delivers each line once, under `DELIVERY <id> <n> line`, however
+  often its wake is sent. The entry carries the line, never the Orca message: once the root's agent quits,
+  Orca types its nudge into the terminal's shell, whose command substitution runs the nudge's `orca
+  orchestration check`, which takes the message and discards it (C5's spike, §7). Such a watcher ends once
+  its parent is no longer that root, read between ticks, whether the root exits or is killed; each `steward
+  root` start arms them again, and a new one waits up to 120 s for the lock of the one its predecessor
+  armed, which ends within a tick. Its cursor persists, so no line is lost while no root runs: the root
+  drains as it starts. `inbox` is never armed, as its waiter would keep Orca from nudging. One that stops
+  while its root runs stays stopped until the root's next start, and doctor's `watchers` line names it.
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once
@@ -3539,8 +3565,9 @@ How to handle it flexible?"*
      skipped user config would have set, and `--dangerously-bypass-approvals-and-sandbox`, the mode the
      owner's skipped config sets (danger-full-access, approval never), stated on the launch and never read
      from that config. On the Orca backend it runs no inbox waiter: Orca's nudge wakes it, and it drains
-     (§1, the native no-waiter loop); on plain it says, as it starts, that nothing will wake it (§2 Known
-     limits). `root.started` records the agent, the set and the connector URLs Claude's allowlist admits,
+     (§1, the native no-waiter loop); in the root's Orca terminal `steward root` arms its other watchers,
+     whose lines reach it as inbox entries with a wake (§2, the monitor protocol, C5); on plain it says, as
+     it starts, that nothing will wake it (§2 Known limits). `root.started` records the agent, the set and the connector URLs Claude's allowlist admits,
      whether the account holds a connector at each steward cannot see, and a Codex root's
      `agent_mcp: ["codex_tui"]`.
    - **Where it plugs into Orca.** `orca-ide orchestration worker-start` takes no per-launch agent arguments
@@ -3771,6 +3798,9 @@ How to handle it flexible?"*
 | `codex exec review`, run from a plain Codex gate's shell tool, reviews | **No** (the gate on #513, rechecked in its round 2, codex-cli 0.167.2): under `codex sandbox` with steward's lane profile (`:root` read, the workspace and `/tmp` write, network on) and a `CODEX_HOME` outside every writable root, as the owner's `~/.codex` is to a plain gate, it printed "failed to initialize in-process app-server client: Read-only file system (os error 30)" and sent no request; without the sandbox it ran. On Orca (C2) it would start on the lane's home without the gate's `-c` flags (`NO_SERVERS_CODEX`, the role's set), not run. No Codex gate ran in C1; C6's did (below) |
 | A Codex gate, launched as steward launches it, reviews a PR in its own turn and posts its verdict, on each backend | **Verified** (C6, #521, codex-cli 0.167.2, gh 2.103.3, Linux, 2026-11-15): a scratch project with a local bare origin and PR #1 on it, its root's verdict on the head recorded first; HOME, the Codex login (fake ChatGPT tokens) and gh's token scratch ones; a local proxy that terminated TLS for the OpenAI hosts and `api.github.com` with a scratch CA (`CODEX_CA_CERTIFICATE`, `SSL_CERT_FILE`) served a fake ChatGPT backend, a Responses API that scripted the model's commands, and a fake GitHub for the PR. `steward lane start --kind gate --agent codex` started each gate; the script ran the gate skill's Codex steps through Codex's `exec_command`. **Plain:** `codex exec` with the lane profile, `CODEX_HOME` the owner's home; a write to HOME and to the root's `rules/` failed ("Read-only file system"), and the rest ran: `git fetch` in the worktree, the real `gh api` reads of the PR and the issue, the PR's tests, a probe in its `$TMPDIR` (`<root>/local/t/<lane>`), a mutant the tests killed and `git checkout` restored, the verdict review (`POST …/pulls/1/reviews`, `commit_id` the head, `event` `COMMENT`), `steward gate record` (the head held a recorded verdict) and `steward lane done`; the retire found the tree clean. **Orca:** a scratch `orca-ide serve` 1.4.256, the gate started from a coordinator terminal there, on its own home (`auth.json` a link to the owner's) with no sandbox, as Orca's bypass mode runs it; the same steps passed, and `lane done` reached Orca (`lane.done` carries its message id). The plain gate was offered no MCP tool, the Orca one `mcp__codex_tui` alone (`lane.started`: `mcp: []`, `agent_mcp: ["codex_tui"]`). Not run against a real Codex login, a real GitHub PR, a model that chose its own steps, or a Mac |
 | Orca's nudge wakes an idle Codex coordinator with no waiter (the native no-waiter loop) | **Verified** (C1): on a worker's `worker_done`, headless orca-ide 1.4.256 typed "You have 1 orchestration message. Run `orca orchestration check --run <run>`." into the idle Codex coordinator, which took it as a new turn; a plain-shell coordinator got nothing typed. A plain-backend root gets no nudge, and nothing else woke an idle Codex root (above) |
+| A message the coordinator's own terminal sends to its Run wakes an idle Codex root there | **Verified** (C5's spike, #519: a scratch orca-ide 1.4.256 serve, codex-cli 0.167.2 on a fake API in the root's Orca terminal): `orchestration send --to run:<run> --type status` from a child carrying that terminal's `ORCA_*`, a `setsid` one with no tty too, was nudged ("You have 1 orchestration message …") and the idle root drained it, its payload whole; `merge_ready` was nudged as well; a `heartbeat` was neither nudged nor returned by a later take. One sent while the root was in a turn was nudged as that turn's tool returned |
+| A message Orca nudges for survives the root's agent quitting | **No** (C5's spike): with Codex quit and the terminal's bash at its prompt, Orca still typed its nudge there; bash ran its backticked `orca orchestration check --run <run>` as a command substitution, which took the message (read, its delivery acknowledged) and discarded it ("bash: You: command not found"), and the restarted root never saw it. So a watcher's line is carried by its inbox entry, and the Orca message only wakes |
+| `--retry-request` with a UUID of the caller's own makes a send idempotent | **Yes, not relied on** (C5's spike): a first send with a fresh uuid5 went through, and the same again answered the same message id, one message and one nudge. Its help documents it only for reissuing a request Orca reported, so steward's no-double rests on the entry instead |
 | `allowedMcpServers` keeps a claude.ai connector the root lists by its name (`claude.ai Google Drive`) | **No** (B5's live check, claude 2.1.322, 2026-11-13): an entry by name, display name or tool prefix printed "blocked by enterprise policy"; `{"serverUrl": "https://*.anthropic.com/*"}` admitted the Claude Docs connector and kept the user's servers out. Read in the bundle: once one entry is a `serverUrl`, every remote server is matched by URL alone. So the root lists each connector by its URL. The live recheck on #505 admitted the one exact URL listed, beside the root's servers, and kept the user's other servers out; a server at a URL of the set under another name came in too (§2 Known limits) |
 
 ## 8. Rules carry-over
@@ -3926,7 +3956,7 @@ Memory defects found (to fix during the switch, not now):
 | 3. Shadow | Watchers run beside today's monitors.<br>• **No second GitHub poller:** in shadow, `watch github` ingests the existing `gh-snapshot.json` instead of calling GitHub.<br>• The inbox stays with today's monitor (one waiter per run). Steward reads with `--peek` and never ACKs.<br>• STATE.md stays authoritative; `steward now` is compared with the STATE head daily. | One release cycle with no drift that matters to root. |
 | 4. Switch | Between releases:<br>• root restarts with the steward skills and takes the lease;<br>• `watch github` takes over polling and `gh_snapshot.py` stops;<br>• `watch inbox` replaces the inbox monitor;<br>• STATE.md gets a frozen pointer line;<br>• bin/ stays untouched for one release as a fallback. | One release shipped with receipts only in steward. |
 | 4b. Second machine | Install on a second machine. The KeePassXC vault and key file go there, and the Syncthing `~/Projects` folder is set up with its `.stignore` (a scratch project only until phase 6). Rehearse `handoff` → `resume` → dispatch → `handoff` back. | Round trip with no lost lane, receipt or secret. |
-| 5. Codex parity | The slices in [`docs/plan/PHASE-5.md`](../plan/PHASE-5.md). It runs after phase 1b and before phases 2 to 4 and 4b, which keep their numbers and content: phases 2 to 4 concern only the FreightClaims run, which this repository never touches (the owner's rule), and 4b waits on the owner's Mac (#510). A Codex root on a small project:<br>• skills from `~/.agents/skills`;<br>• watchers under `$monitors`, re-armed at most every 30 minutes. Workers clear the `ORCA_*` identity variables they inherit, as the 2026-10-14 test found.<br>• Codex gates, reviewing in their own turn (C6) | Dispatch → gate → merge → receipt on Codex, on steward's own repository and the owner's existing Codex login: steward writes nothing to the owner's Codex config and links skills only into `~/.agents/skills`; Codex itself keeps its own runtime files in its home, as in any run the owner starts. Until phase 2 and the release skill bring receipts, the receipt is the squash's merge record and the lane's logged report. |
+| 5. Codex parity | The slices in [`docs/plan/PHASE-5.md`](../plan/PHASE-5.md). It runs after phase 1b and before phases 2 to 4 and 4b, which keep their numbers and content: phases 2 to 4 concern only the FreightClaims run, which this repository never touches (the owner's rule), and 4b waits on the owner's Mac (#510). A Codex root on a small project:<br>• skills from `~/.agents/skills`;<br>• watchers on C5's route: `steward root` arms them with `--wake` (§2). Workers clear the `ORCA_*` identity variables they inherit, as the 2026-10-14 test found.<br>• Codex gates, reviewing in their own turn (C6) | Dispatch → gate → merge → receipt on Codex, on steward's own repository and the owner's existing Codex login: steward writes nothing to the owner's Codex config and links skills only into `~/.agents/skills`; Codex itself keeps its own runtime files in its home, as in any run the owner starts. Until phase 2 and the release skill bring receipts, the receipt is the squash's merge record and the lane's logged report. |
 | 6. Folder change | Owner go only; the §5 plan; then the FreightClaims project joins the `~/Projects` sync. | `doctor` is clean in the new tree; memory recall verified on both machines. |
 | 7. Second project | Adopt ensombl-auth (decision 12). | No FreightClaims strings needed. |
 
@@ -3987,7 +4017,11 @@ owner's ruling of 2026-10-19.
    stay as a read-only archive.
 9. **Worktree location:** `<root>/local/worktrees/` on both backends (decision 24); an Orca lane's worktree
    is made by steward and shown in Orca, never placed in Orca's global `~/orca/workspaces` (#61).
-10. **Codex monitors:** the installed `codex-monitors` plugin now; the native-monitors fork later.
+10. **Codex monitors:** steward runs a Codex root's watchers itself (C5, #519): `steward root` arms them
+    with `--wake`, whose lines reach the root as inbox entries and wake it through Orca's nudge (§2, the
+    monitor protocol). No `codex-monitors` plugin, which steward never registers in the owner's Codex home
+    and which a root with plugins off lacks. A plain-backend Codex root has no wake (§2 Known limits). The
+    native-monitors fork later.
 11. **FreightClaims production watchers:** phase 1b builds the generic check runner; porting `prod_watch`
     into it as FreightClaims plugins is out of this repository's scope (the owner's rule: never touch
     FreightClaims) and happens in that project when the owner allows it.

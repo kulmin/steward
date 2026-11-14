@@ -20,16 +20,20 @@ import contextlib
 import functools
 import json
 import os
+import re
 import shlex
+import stat
 import time
+import tomllib
 import unicodedata
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from steward import blobs, cache, events, lanes, log, orca, plain, scrub
+from steward.config import Config
 from steward.dispatch import (
     NO_ASK_CLAUDE,
-    NO_ASK_FILES,
+    NO_ASK_CODEX,
     DispatchBackend,
     Marked,
     Refusal,
@@ -37,19 +41,17 @@ from steward.dispatch import (
     Target,
     Written,
     add_worktree,
-    common_dir,
     counts_as_worktrees,
-    guarded,
     lane_git,
     left,
     new_tree,
     parts,
     remove_worktree,
-    source_git,
     worktrees_dir,
 )
 from steward.lanes import Lane
 from steward.mcp import STEWARD, Server, claude_flags
+from steward.project import _string
 
 # Orca message type → the steward event a lane's message of that type is.
 INBOX_KINDS = {
@@ -71,6 +73,19 @@ RETRY = "wait until Orca answers and is done removing it"  # the step, with `lef
 PROMPT_WAIT = 60.0  # seconds from a Claude lane's terminal's start to its agent's prompt (`_launch`)
 TRUST_WAIT = 10.0  # seconds the trust record waits for the lock on Claude's config (`trust`)
 READY = "{lane}.ready"  # beside the worktree: the Claude lane's SessionStart hook makes it (`launch_args`)
+# What `_disabled_tracked` reads in a tracked Codex config: a server name `-c mcp_servers.<name>` reaches,
+# and the keys of a server's table that only a stdio server takes, and only an HTTP one (codex-cli 0.167.2)
+BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
+STDIO_KEYS = {"command", "args", "env", "env_vars", "cwd"}
+HTTP_KEYS = {
+    "url",
+    "bearer_token_env_var",
+    "http_headers",
+    "env_http_headers",
+    "http_headers_helper",
+    "oauth",
+    "oauth_resource",
+}
 # Bytes of a field's JSON that a report cut to fit a line keeps as it is (`_written`): with its text cut to
 # plain.ERROR_BYTES, the four other fields an `inbox.message` has at most and the event around them fit
 # events.MAX_LINE
@@ -86,26 +101,116 @@ def require(environ: Mapping[str, str], reason: tuple[str, ...]) -> None:
 
 
 def launch_args(
-    root: Path, lane: str, servers: tuple[Server, ...], mcp: list[str], model: str | None, effort: str | None
+    project: Config,
+    lane: str,
+    agent: str,
+    servers: tuple[Server, ...],
+    mcp: list[str],
+    model: str | None,
+    effort: str | None,
 ) -> list[str]:
-    """A Claude Orca lane's argv, which `steward launch` runs in the lane's terminal (`_launch`): the
-    permission mode Orca gives the agents it launches, which a lane keeps, with only a plain lane's MCP
-    isolation added (`mcp.claude_flags`), the deny of its question tool, and a SessionStart hook that marks
-    the prompt reached (`READY`), as Claude runs it only past its trust dialog. Interactive Claude also adds
-    the IDE's server, past every flag here, which `steward launch` keeps out by the environment it gives it
-    (`launch.NO_IDE`); the model and effort go here, as Orca refuses them for a terminal it did not start.
-    It reads the user's settings alone, which hold Orca's status hooks: the checkout's project and local
-    settings could bring the IDE's server back through their `env`, ask before a tool past bypass, or turn
-    the hook off (DESIGN §7 item 4)."""
-    ready = worktrees_dir(root) / READY.format(lane=lane)
-    hook = {
-        "matcher": "startup",
-        "hooks": [{"type": "command", "command": shlex.join(["touch", str(ready)])}],
-    }
-    settings = {**NO_ASK_CLAUDE, "hooks": {"SessionStart": [hook]}}
-    argv = ["claude", "--dangerously-skip-permissions", "--setting-sources", "user"]
-    argv += ["--model", model] if model else []
-    return [*argv, *(["--effort", effort] if effort else []), *claude_flags(servers, mcp, **settings)]
+    """An Orca lane's argv, which `steward launch` runs in the lane's terminal (`_launch`): the permission
+    mode Orca gives the agents it launches, which a lane keeps, with only a plain lane's MCP isolation added,
+    the deny of its question tools, and the model and effort, as Orca refuses them for a terminal it did not
+    start (DESIGN §7 item 4).
+
+    Claude's: `mcp.claude_flags`, and a SessionStart hook that marks the prompt reached (`READY`), as Claude
+    runs it only past its trust dialog. Interactive Claude also adds the IDE's server, past every flag here,
+    which `steward launch` keeps out by the environment it gives it (`launch.NO_IDE`). It reads the user's
+    settings alone, which hold Orca's status hooks: the checkout's project and local settings could bring the
+    IDE's server back through their `env`, ask before a tool past bypass, or turn the hook off.
+
+    Codex's, on a home of the lane's own that holds no user config (`codex_home`), which `steward launch`
+    gives it: the features that bring in servers off (`plain.NO_SERVERS_CODEX`), the worktree trusted by the
+    one override that skips Codex's trust dialog and writes no trust record, each server the checkout's
+    tracked `.codex/config.toml` names disabled (`_disabled_tracked`), and the model and effort the skipped
+    user config would have set, project.toml's unless given."""
+    worktree = worktrees_dir(project.root) / lane
+    if agent == "claude":
+        ready = worktree.with_name(READY.format(lane=lane))
+        hook = {
+            "matcher": "startup",
+            "hooks": [{"type": "command", "command": shlex.join(["touch", str(ready)])}],
+        }
+        settings = {**NO_ASK_CLAUDE, "hooks": {"SessionStart": [hook]}}
+        argv = ["claude", "--dangerously-skip-permissions", "--setting-sources", "user"]
+        argv += ["--model", model] if model else []
+        return [*argv, *(["--effort", effort] if effort else []), *claude_flags(servers, mcp, **settings)]
+    folders = dict.fromkeys((str(worktree), os.path.realpath(worktree)))
+    trusted = ", ".join(f'{_string(folder)}={{trust_level="trusted"}}' for folder in folders)
+    settings = [
+        NO_ASK_CODEX,
+        *_disabled_tracked(worktree, {server.name for server in servers}),
+        f"projects={{{trusted}}}",
+        f"model_reasoning_effort={effort or project.codex_effort}",
+    ]
+    argv = ["codex", "--dangerously-bypass-approvals-and-sandbox", *plain.NO_SERVERS_CODEX, *mcp]
+    argv += ["-m", model or project.codex_model] if model or project.codex_model else []
+    return [*argv, *(argument for setting in settings for argument in ("-c", setting))]
+
+
+def _disabled_tracked(worktree: Path, names: set[str]) -> list[str]:
+    """The `-c` settings that disable each MCP server the checkout's tracked `.codex/config.toml` names, which
+    interactive Codex starts in a trusted folder unless each is disabled by name (C1, #512). Each server's
+    table there also gets a transport of its own kind, never reached: a `command` for a table with a key only
+    stdio takes, else a `url`. On a ChatGPT login Codex reads the `-c` layer's table alone as a server, and
+    `enabled=false` alone fails its start ("failed to load workspace requirements: invalid data", #515), while
+    a transport beside a key it does not take ("bearer_token_env_var is not supported for stdio") fails on
+    every login. Refused for a file steward cannot read as TOML, or reads only through a link, as it could not
+    tell which servers start; for a name no `-c mcp_servers.<name>` reaches, one that is no TOML bare key or
+    holds no table; for a table with keys of both transports, which Codex rejects; and for one that names a
+    server of the role's set, whose keys it would merge into the role's. A `.codex` the checkout tracks as a
+    link or no directory, or a `config.toml` as a link or no regular file, refuses in the repo's terms, before
+    any read."""
+    path = worktree / ".codex" / "config.toml"
+    for name, shape, kind in (
+        (".codex", stat.S_ISDIR, "directory"),
+        (".codex/config.toml", stat.S_ISREG, "regular file"),
+    ):
+        try:
+            if not shape(os.lstat(worktree / name).st_mode):
+                raise Refused(
+                    f"the checkout tracks {name} as a link or as no {kind}, and steward reads"
+                    " .codex/config.toml, whose MCP servers Codex starts, only as a regular file in a"
+                    " directory, never through a link: make the repo track it so, then start the lane again"
+                )
+        except FileNotFoundError:
+            return []
+    try:
+        held = tomllib.loads(events.contents(path, top=worktree).decode()).get("mcp_servers", {})
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        why: tuple[str, ...] = ("steward cannot read it as TOML: ", *parts(error))
+    else:
+        if not isinstance(held, dict):
+            why = ("its mcp_servers is no table",)
+        elif unreached := [
+            name for name in held if not (BARE_KEY.fullmatch(name) and isinstance(held[name], dict))
+        ]:
+            why = ("it names a server no `-c` override can disable: ", Written(repr(unreached[0])))
+        elif mixed := [
+            name for name, table in held.items() if STDIO_KEYS & table.keys() and HTTP_KEYS & table.keys()
+        ]:
+            why = ("it names a server with keys of both stdio and HTTP: ", Written(repr(mixed[0])))
+        elif shared := sorted(names & set(held)):
+            why = (f"it names {', '.join(shared)} of the role's servers, whose settings it would change",)
+        else:
+            return [
+                f"mcp_servers.{name}.{setting}"
+                for name, table in held.items()
+                for setting in (
+                    "enabled=false",
+                    'command="false"' if STDIO_KEYS & table.keys() else 'url="http://127.0.0.1:9/"',
+                )
+            ]
+    raise Refusal("the checkout tracks .codex/config.toml, whose MCP servers Codex starts, and ", *why)
+
+
+def codex_home(root: Path, lane: str) -> Path:
+    """A Codex Orca lane's `CODEX_HOME`, in the root's `local/` as it resolves, the owner's link there
+    followed and no other (`events.beneath`), so the path on record has no link a removal refuses
+    (`dispatch.linked`) and none below `local/` leads it out: its login a link to the owner's, and no user
+    config (`OrcaBackend.prepare`)."""
+    return Path(os.path.realpath(events.local_dir(root)), "codex", lane)
 
 
 def trust(environ: Mapping[str, str], folder: Path) -> None:
@@ -218,71 +323,27 @@ class OrcaBackend(DispatchBackend):
 
     def prepare(self, lane: str, source: Path, target: Target) -> Path:
         """The plain backend's worktree, in its repo's Orca project: a repo added to project.toml since Orca
-        last saw it is registered, and shows the worktree. A commit that holds a link or a submodule where
-        the agent's guard goes (`guard`) refuses first, so the refusal makes nothing."""
+        last saw it is registered, and shows the worktree. A Codex lane's home (`codex_home`) is made once the
+        tree is, on its record as its agent's own directory (`tmp`), which every removal of the tree deletes
+        (`lanecmd._remove`); its `auth.json` links the owner's (`$CODEX_HOME`, else `~/.codex`), so a token
+        Codex refreshes through it lands in the one file, never a copy that signs the other out."""
         self._orca(orca.ensure_repo, self.root, source)
-        agent = lanes.owned(self.root, lane)["agent"]
-        name = NO_ASK_FILES[agent][0]
-        on_the_way = (name.rpartition("/")[0], name)
-        # A Claude lane takes the deny as a flag (`launch_args`), so its tree holds no guard to write
-        listed = (
-            ""
-            if agent == "claude"
-            else source_git(source, "ls-tree", "-z", target.sha, "--", *on_the_way, remote=target.url)
-        )
-        for entry in filter(None, listed.split("\0")):
-            meta, _, path = entry.partition("\t")
-            if meta.split(" ")[0] not in (("100644", "100755") if path == name else ("040000",)):
-                raise Refused(
-                    f"its commit holds {path} as no regular file or directory, so steward cannot write its "
-                    "agent's guard there"
-                )
         worktree = new_tree(self.root, lane)
         resolved = os.path.realpath(worktree)  # first, as plain's
         lanes.update_record(self.root, lane, worktree=str(worktree), resolved=resolved)
         add_worktree(source, worktree, target)
+        if lanes.owned(self.root, lane)["agent"] == "codex":
+            home = codex_home(self.root, lane)
+            lanes.update_record(self.root, lane, tmp=[str(home)])  # first, so a removal deletes it
+            owner = self.environ.get("CODEX_HOME") or Path(self.environ.get("HOME") or "~", ".codex")
+            descriptor = events.beneath(home.parents[1], home, make=True)
+            try:
+                os.fchmod(descriptor, 0o700)
+                login = os.path.abspath(os.path.expanduser(Path(owner, "auth.json")))
+                os.symlink(login, "auth.json", dir_fd=descriptor)
+            finally:
+                os.close(descriptor)
         return worktree
-
-    def guard(self, lane: str) -> str | None:
-        """Orca launches a Codex agent with flags of its own, so its tree holds the agent's guard against
-        interactive questions (`NO_ASK_FILES`), written before any agent runs there and once the tree's git
-        directory is on record, so a refusal here removes the tree whole. The new file is ignored by the
-        repository's `info/exclude`, so git never sees it, and a retire counts it only once it holds other
-        bytes than the record's (`lanecmd._changed`). A file the repo tracks there is the repo's: steward
-        writes nothing into it, and returns its name when it does not deny the tool itself, as the tree then
-        has no guard (DESIGN, Known limits)."""
-        record = lanes.owned(self.root, lane)
-        if record["agent"] == "claude":  # steward launches it with the deny (`launch_args`)
-            return None
-        source, worktree = self.root / "src" / record["repo"], Path(record["worktree"])
-        name, text = NO_ASK_FILES[record["agent"]]
-        try:
-            held = events.contents(worktree / name, whose="steward", top=worktree)
-        except FileNotFoundError:
-            held = None
-        if held is not None:
-            with contextlib.suppress(ValueError):  # not UTF-8, no JSON or TOML, or another shape: no guard
-                if guarded(record["agent"], held.decode()) == held.decode():
-                    return None
-            return name
-        lanes.update_record(self.root, lane, guard=text)  # first, so a retire never counts it as the lane's
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-        descriptor = events.regular(worktree / name, flags, whose="steward", top=worktree)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            file.write(text)
-        common = common_dir(source)
-        exclude, line = common / "info" / "exclude", f"/{name}"
-        try:
-            excluded = events.contents(exclude, whose="owner", top=common).decode(errors="replace")
-        except FileNotFoundError:
-            excluded = ""
-        if line not in excluded.splitlines():
-            flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
-            separator = "\n" if excluded and not excluded.endswith("\n") else ""
-            descriptor = events.regular(exclude, flags, whose="owner", top=common)
-            with os.fdopen(descriptor, "a", encoding="utf-8") as file:
-                file.write(f"{separator}{line}\n")
-        return None
 
     def remove(self, source: Path, launch: dict) -> list[tuple[str, ...]]:
         """While Orca keeps the worktree, steward deletes none of it, though a `worktree rm` that failed may
@@ -352,9 +413,9 @@ class OrcaBackend(DispatchBackend):
     # The coordinator's side.
 
     def start(self, lane: str) -> None:
-        """Dispatch the lane's task to its agent: a Codex lane's, which Orca starts; a Claude lane's, which
-        steward starts first in a terminal of its own at the worktree, on the lane's recorded launch
-        (`_launch`), so it runs on its role's MCP servers alone (DESIGN §7 item 4)."""
+        """Dispatch the lane's task to its agent, which steward starts first in a terminal of its own at the
+        worktree, on the lane's recorded launch (`_launch`), so it runs on its role's MCP servers alone
+        (DESIGN §7 item 4)."""
         record = lanes.owned(self.root, lane)
         brief = blobs.get(self.root, record["brief"]).decode()
         title = f"{lane} {record['kind']} {record['repo']}"
@@ -362,27 +423,18 @@ class OrcaBackend(DispatchBackend):
         for retry in (False, True):
             task, run = self._orca(orca.create_task, brief, title)
             # The Run first: the inbox pulls a Run only once a live lane records it (`lanes.orca_runs`), and
-            # the worker may report before `worker-start` returns. A task no record names, or whose Claude
+            # the worker may report before `worker-start` returns. A task no record names, or whose agent
             # did not reach its prompt, is failed, not left ready.
             try:
                 lanes.update_record(self.root, lane, run=run)
-                terminal = self._launch(lane, record) if record["agent"] == "claude" else None
-                lanes.update_record(self.root, lane, launched=True)  # an agent may run there from now on
+                terminal = self._launch(lane, record)
             except BaseException:  # any failure: a refused run id or record too, and an interrupt
                 with contextlib.suppress(orca.OrcaError):
                     orca.fail_task(self.environ, task)
                 raise
             record = lanes.owned(self.root, lane)
             try:
-                worker = orca.start_worker(
-                    self.environ,
-                    task,
-                    Path(record["worktree"]),
-                    record["agent"],
-                    record.get("model"),
-                    record.get("effort"),
-                    terminal,
-                )
+                worker = orca.start_worker(self.environ, task, Path(record["worktree"]), terminal)
                 break
             except orca.OrcaError as error:
                 dispatch = error.dispatch if isinstance(error, orca.StartFailed) else None
@@ -414,39 +466,52 @@ class OrcaBackend(DispatchBackend):
         lanes.append(self.root, lane, "lane.dispatched", data, self.environ, by="root")
 
     def _launch(self, lane: str, record: dict) -> str:
-        """Start the lane's Claude in a terminal of steward's own at its worktree, `steward launch` running
-        its recorded argv there, and return that terminal once Claude sits at its prompt, as its SessionStart
-        hook says (`READY`): Orca types the worker's preamble and task into the agent as it finds it, and
-        what Claude's trust dialog shows takes typed input as its answer (B3, #387). Steward records the
-        folder trusted in Claude's config first (`trust`), as Orca does for every agent it launches. Refused,
-        its terminal closed, when the terminal ends first or the prompt does not come in PROMPT_WAIT; one
-        that steward could not close stays on record, for `lane retire` to close."""
+        """Start the lane's agent in a terminal of steward's own at its worktree, `steward launch` running
+        its recorded argv there, and return that terminal once the agent sits at its prompt: Orca types the
+        worker's preamble and task into the agent as it finds it, and a dialog takes typed input as its
+        answer, or makes Orca refuse to type (B3, #387; C1, #512). Claude's SessionStart hook marks its
+        prompt (`READY`), and steward records the folder trusted in Claude's config first (`trust`), as Orca
+        does for every agent it launches; Codex has no hook that runs there, and Orca names the terminal's
+        agent codex only at its prompt (`orca.terminal_agent`). Refused, its terminal closed, when the
+        terminal ends first or the prompt does not come in PROMPT_WAIT; one that steward could not close
+        stays on record, for `lane retire` to close."""
         worktree, ready = Path(record["worktree"]), worktrees_dir(self.root) / READY.format(lane=lane)
-        trust(self.environ, worktree)
-        ready.unlink(missing_ok=True)  # an earlier launch's, as on a second try
+        claude, name = record["agent"] == "claude", record["agent"].capitalize()
+        if claude:
+            trust(self.environ, worktree)
+            ready.unlink(missing_ok=True)  # an earlier launch's, as on a second try
         launch = [str(STEWARD), "--project", str(self.root), "launch"]
         command = shlex.join(["exec", *launch, "--role", record["kind"]])
         lanes.update_record(self.root, lane, launched=True)  # first: an agent may run there from now on
         terminal = self._orca(orca.create_terminal, worktree, lane, command)
         lanes.update_record(self.root, lane, terminal=terminal, opened=True)
         deadline = time.monotonic() + PROMPT_WAIT
-        while not ready.exists():
+        while not (claude and ready.exists()):
             try:
-                ended = orca.terminal_worktree(self.environ, terminal) is None
+                agent = orca.terminal_agent(self.environ, terminal)
             except orca.OrcaError as error:
                 failed: tuple[str, ...] = Marked(("Orca: ", *said(error)))
                 break
-            if ended:
+            if agent is None:
                 failed = (
-                    "its terminal ended before Claude reached its prompt; `steward launch` or Claude "
-                    "said why there",
+                    f"its terminal ended before {name} reached its prompt; `steward launch` or {name} said "
+                    "why there",
                 )
                 break
+            if agent == "codex" and not claude:
+                return terminal
             if time.monotonic() > deadline:
                 failed = (
-                    f"Claude's SessionStart hook did not mark its prompt reached within {PROMPT_WAIT:g} s: "
-                    "it may wait at a dialog, which steward never answers, or a setting (`disableAllHooks`, "
-                    "`allowManagedHooksOnly`) may keep the hook from running",
+                    (
+                        f"Claude's SessionStart hook did not mark its prompt reached within {PROMPT_WAIT:g} "
+                        "s: it may wait at a dialog, which steward never answers, or a setting "
+                        "(`disableAllHooks`, `allowManagedHooksOnly`) may keep the hook from running",
+                    )
+                    if claude
+                    else (
+                        f"Orca did not name the terminal's agent codex at its prompt within {PROMPT_WAIT:g} "
+                        "s: it may wait at a dialog, such as its sign-in, which steward never answers",
+                    )
                 )
                 break
             time.sleep(0.5)
@@ -468,9 +533,9 @@ class OrcaBackend(DispatchBackend):
     def _fence(
         self, lane: str, record: dict, error: orca.OrcaError, dispatch: str | None
     ) -> tuple[str, ...] | None:
-        """After a failed `worker-start`: stop the dispatch it left and close its agent terminal, which Orca
-        keeps even for a failed start. None when nothing can still write to the worktree, else why not and
-        the remedy, as a refusal's parts. A dispatch Orca answers `dispatch_not_found` (it restarted, or
+        """After a failed `worker-start`: stop the dispatch it left and close the agent's terminal, steward's
+        own, which no release closes (`stop`). None when nothing can still write to the worktree, else why not
+        and the remedy, as a refusal's parts. A dispatch Orca answers `dispatch_not_found` (it restarted, or
         forgot it) leaves no worker to release, but its agent's terminal may still run, which goes as on a
         retire (`_shut`, #305)."""
         stays = ", so the worktree stays: stop the worker first"
@@ -486,11 +551,7 @@ class OrcaBackend(DispatchBackend):
                 answer = said(failure)
             else:
                 released = orca.release_worker(self.environ, dispatch)
-                if record.get("opened"):  # steward's own terminal, which no release closes (`stop`)
-                    return self._shut(lane, record, dispatch, record["terminal"], _release(released))
-                if released in RELEASED:
-                    return None
-                return Marked(("Orca kept its agent terminal (", *_release(released))).then(")", stays)
+                return self._shut(lane, record, dispatch, record["terminal"], _release(released))
         except orca.OrcaError as failure:
             stopping = Marked(("stopping its dispatch failed (", *said(failure))).then(")", stays)
             return stopping.marked("The dispatch", Written(dispatch))
@@ -753,10 +814,11 @@ class OrcaBackend(DispatchBackend):
                     raise
                 answer = said(error)  # no worker to release: only its agent's terminal may still run
             else:
-                # A settled worker's agent still idles in its terminal, which only the release closes. Orca
-                # keeps one it does not close (retained, pending) as such even once it is gone, so the retire
-                # closes that terminal itself while it still runs (`_close`).
-                # Orca never closes a terminal steward opened (`opened`), released or not (B3, #387).
+                # A settled worker's agent still idles in its terminal, which only the release closes, one
+                # Orca started (a Codex lane's, before #514). Orca keeps one it does not close (retained,
+                # pending) as such even once it is gone, so the retire closes that terminal itself while it
+                # still runs (`_close`). Orca never closes a terminal steward opened (`opened`), released or
+                # not (B3, #387).
                 released = orca.release_worker(self.environ, dispatch)
                 if released in RELEASED and not record.get("opened"):
                     return None

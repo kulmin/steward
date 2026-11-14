@@ -3,11 +3,12 @@ answers its whole record, as orca-ide 1.4.256 does with `--full`, which steward 
 
 It keeps the few facts steward reads (worktrees, tasks, dispatches, messages, questions) in a state file and
 answers each command with its recorded fixture, ids and fields replaced. Every invocation is appended to
-`calls.jsonl` with the caller's terminal. `worker-start` records the worker like the fake agents do
-(`calls/<n>.json`, the task spec as its stdin) and runs `behaviour.sh <n> orca` in the worktree as the
-worker's terminal. It, `worktree show` and `worktree rm` answer `selector_not_found` for a path that is no git
-worktree of a repo Orca has, or one git made less than FAKE_ORCA_SCAN_DELAY seconds ago, which Orca has not
-discovered yet (it rescans every 30 s).
+`calls.jsonl` with the caller's terminal. `worker-start --terminal` types the task spec into the fake agent
+`terminal create` started there, which records it as its stdin (`lanefixtures.FAKE_AGENT`), and `terminal
+show` names a terminal's agent once that agent marked its prompt reached, as Orca names it there
+(`agentIdentity`). `worker-start`, `worktree show` and `worktree rm` answer `selector_not_found` for a path
+that is no git worktree of a repo Orca has, or one git made less than FAKE_ORCA_SCAN_DELAY seconds ago, which
+Orca has not discovered yet (it rescans every 30 s).
 
 A mailbox's messages are taken as orca-ide 1.4.256 takes them: a `check` answers the oldest 50 unread at most
 and marks them read as it answers (`takeMailboxDelivery`), and `check --wait` waits for one; `check --peek`
@@ -474,7 +475,7 @@ def terminal_create(args):
     ok({"terminal": {"handle": terminal, "worktreeId": f"repo_fake::{worktree}", "title": args.get("title")}})
 
 
-def worker_start(argv, args):
+def worker_start(args):
     worktree = args["worktree"].removeprefix("path:")
     if not discovered(worktree):
         emit(fixture("worktree-not-found"), 1)
@@ -483,33 +484,18 @@ def worker_start(argv, args):
         spec = data["tasks"][args["task"]]["spec"]
         data["tasks"][args["task"]]["status"] = "dispatched"
         run = data["tasks"][args["task"]]["run"]
-        reused = args.get("terminal")
-        if reused:  # the agent runs there already: Orca types the task into it and starts none (B3, #387)
-            terminal, pid = reused, data["terminals"][reused]["pid"]
-            staging = STATE / f".input-{os.getpid()}"
-            staging.write_text(spec)
-            os.replace(staging, STATE / f"{terminal}.input")
-        else:
-            terminal = new_id(data, "term_worker_")
-            calls = Path(os.environ["FAKE_ORCA_CALLS"])
-            calls.mkdir(parents=True, exist_ok=True)
-            number = len(os.listdir(calls)) + 1
-            env = terminal_env(terminal, worktree)
-            record = {"argv": argv, "stdin": spec, "cwd": worktree, "env": env}
-            staging = calls.parent / f".call-{os.getpid()}.json"  # linked in whole, as the fake agents do
-            staging.write_text(json.dumps(record))
-            os.link(staging, calls / f"{number}.json")
-            staging.unlink()
-            behaviour = os.environ["FAKE_ORCA_BEHAVIOUR"]
-            pid = opened(["sh", behaviour, str(number), "orca"], terminal, worktree, env).pid
+        # The agent runs there already: Orca types the task into it and starts none (B3, #387)
+        terminal = args["terminal"]
+        staging = STATE / f".input-{os.getpid()}"
+        staging.write_text(spec)
+        os.replace(staging, STATE / f"{terminal}.input")
         data["dispatches"][dispatch] = {
             "task": args["task"],
             "run": run,
             "terminal": terminal,
             "worktree": worktree,
             "status": "dispatched",
-            "pid": pid,
-            "reused": bool(reused),
+            "pid": data["terminals"][terminal]["pid"],
         }
     # Orca returns only once the worker took its input, so the worker may already run lane commands.
     time.sleep(float(os.environ.get("FAKE_ORCA_START_DELAY", 0)))
@@ -526,7 +512,7 @@ def worker_start(argv, args):
     for effect in result["effects"] + failed["effects"]:
         if effect["kind"] in ("terminal", "dispatch_input"):
             effect["id"] = terminal
-        if effect["kind"] == "terminal" and reused:
+        if effect["kind"] == "terminal":
             effect["action"] = "reused"
         elif effect["kind"] == "worktree":
             effect["id"] = worktree
@@ -580,9 +566,7 @@ def worker_stop(args):
         if dispatch is None or os.environ.get("FAKE_ORCA_FORGETS_DISPATCHES"):
             emit(fixture("error"), 1)
         settled = dispatch["status"] != "dispatched"
-        if not settled:
-            if not dispatch.get("reused"):  # the agent steward started in its own terminal runs on
-                stop(dispatch)
+        if not settled:  # the agent steward started in its own terminal runs on
             dispatch["status"] = "failed"
     result = fixture("worker-stop")["result"] | {"dispatchId": args["dispatch"], "alreadySettled": settled}
     ok(result | {"state": "succeeded" if dispatch["status"] == "completed" else "stopped"})
@@ -594,8 +578,7 @@ def worker_release(args):
         if dispatch["status"] == "dispatched" or os.environ.get("FAKE_ORCA_RELEASE_RETAINS"):
             kept = os.environ.get("FAKE_ORCA_RELEASE_RETAINS") or "retained"
             ok({"dispatchId": args["dispatch"], "state": kept})  # the terminal stays
-        if not dispatch.get("reused"):  # it says released, but never closes a terminal it did not open
-            close(dispatch)  # Orca closes the settled worker's agent terminal
+    # It says released, but never closes a terminal it did not open
     ok(fixture("worker-release")["result"] | {"dispatchId": args["dispatch"]})
 
 
@@ -627,6 +610,8 @@ def terminal_show(args):
         screen = (STATE / f"{args['terminal']}.log").read_text(errors="replace").splitlines()
         lines = [line.strip() for line in screen if line.strip()]
         result["terminal"]["preview"] = "\n".join(lines[-6:])[-300:]
+        named = STATE / f"{args['terminal']}.agent"  # what the fake agent marks once at its prompt
+        result["terminal"]["agentIdentity"] = named.read_text() if named.exists() else None
         if lines and lines[-1] == "Do you want to proceed?":  # stamped, as Orca does, when the wait began
             wait = {"source": "prompt-text", "reason": "agent-approval-prompt", "since": len(screen)}
             result["terminal"]["agentWait"] = wait
@@ -878,7 +863,7 @@ def main():
         "orchestration run-create": run_create,
         "orchestration task-create": task_create,
         "orchestration task-update": task_update,
-        "orchestration worker-start": lambda args: worker_start(argv, args),
+        "orchestration worker-start": worker_start,
         "orchestration worker-list": worker_list,
         "orchestration worker-stop": worker_stop,
         "orchestration worker-release": worker_release,

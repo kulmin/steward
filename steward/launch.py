@@ -1,5 +1,5 @@
 """`steward launch` and `steward root` (DESIGN §7 item 4): the interactive agents steward starts on a role's
-MCP servers alone, a Claude Orca lane's in its terminal and the root session, rather than the user-global set.
+MCP servers alone, an Orca lane's in its terminal and the root session, rather than the user-global set.
 
 Each execs its agent, so the agent runs as it would on its own: the same process and terminal, every signal
 reaching it, and its exit status the command's."""
@@ -14,7 +14,7 @@ import unicodedata
 from pathlib import Path
 from urllib.parse import unquote
 
-from steward import config, environment, events, lanes, log, mcp, plain
+from steward import config, environment, events, lanes, log, mcp, orcabackend, plain
 from steward.config import AGENTS, LANE_KINDS
 from steward.dispatch import NO_ASK_CLAUDE, NO_ASK_CODEX, Refused, parts
 from steward.project import resolve
@@ -77,20 +77,23 @@ def configure_root(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     """Run the lane's recorded launch (`orcabackend.launch_args`) in its worktree: what `lane start` typed
-    into the terminal it opened there, as its lane by Orca's `ORCA_WORKTREE_ID`. Only this host's launch
-    record, which no lane writes, says what runs, so a lane that runs this gets its own launch and role."""
+    into the terminal it opened there, as its lane by Orca's `ORCA_WORKTREE_ID`, Codex on the lane's own
+    home (`orcabackend.codex_home`). Only this host's launch record, which no lane writes, says what runs,
+    so a lane that runs this gets its own launch and role."""
     try:
         cwd = Path.cwd()
         root = resolve(args.project, os.environ, cwd).root
         lane = environment.role(os.environ, cwd, root, lanes.records(root))[1]
         record = lanes.record(root, lane) if lane else None
         if not (record and record.get("backend") == "orca" and record.get("argv")):
-            raise Refused("steward launch runs a Claude Orca lane's recorded launch, in the lane's terminal")
+            raise Refused("steward launch runs an Orca lane's recorded launch, in the lane's terminal")
         if record["kind"] != args.role:
             raise Refused(f"lane {lane} launches as its kind, {record['kind']}, never as {args.role}")
         os.chdir(record["worktree"])
         argv = record["argv"]
-        os.execvpe(argv[0], argv, {**os.environ, **NO_IDE})
+        home = {"CODEX_HOME": str(orcabackend.codex_home(root, lane))}
+        given = NO_IDE if record["agent"] == "claude" else home
+        os.execvpe(argv[0], argv, {**os.environ, **given})
     except log.ERRORS as error:
         print(log.inert(f"steward launch: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1

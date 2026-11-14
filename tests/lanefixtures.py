@@ -75,9 +75,10 @@ UNCARRIED = {
 
 FAKE_AGENT = """\
 #!{python}
-import json, os, subprocess, sys, time
+import json, os, subprocess, sys, time, tomllib
 calls = {calls!r}
 os.makedirs(calls, exist_ok=True)
+here = (os.getcwd(), os.path.realpath(os.getcwd()))
 if {agent!r} == "claude" and "-p" not in sys.argv:
     # Interactive, as `steward launch` runs it in an Orca lane's terminal: its trust dialog in a folder its
     # config does not trust (or FAKE_CLAUDE_DIALOG), which it shows until it ends; else its SessionStart
@@ -88,7 +89,6 @@ if {agent!r} == "claude" and "-p" not in sys.argv:
             projects = json.load(file).get("projects", {{}})
     except (OSError, ValueError, AttributeError):
         projects = {{}}
-    here = (os.getcwd(), os.path.realpath(os.getcwd()))
     if os.environ.get("FAKE_CLAUDE_DIALOG") or not any(
         projects.get(path, {{}}).get("hasTrustDialogAccepted") for path in here
     ):
@@ -98,6 +98,23 @@ if {agent!r} == "claude" and "-p" not in sys.argv:
     for hook in settings.get("hooks", {{}}).get("SessionStart", []):
         for each in hook["hooks"]:
             subprocess.run(each["command"], shell=True, check=True)
+if {agent!r} == "codex" and "exec" not in sys.argv:
+    # Interactive, as `steward launch` runs it in an Orca lane's terminal: its trust dialog in a folder no
+    # `-c projects` override trusts (or FAKE_CODEX_DIALOG), which it shows until it ends; else its prompt,
+    # where Orca names it codex (`fakeorca`), and the task Orca types into it
+    settings = [value for flag, value in zip(sys.argv, sys.argv[1:]) if flag == "-c"]
+    projects = {{}}
+    for setting in settings:
+        projects |= tomllib.loads(setting).get("projects", {{}}) if setting.startswith("projects=") else {{}}
+    if os.environ.get("FAKE_CODEX_DIALOG") or not any(
+        projects.get(path, {{}}).get("trust_level") == "trusted" for path in here
+    ):
+        print("Do you trust the contents of this directory?", flush=True)
+        time.sleep(3600)
+    marked = os.path.join(os.environ["FAKE_ORCA_STATE"], os.environ["ORCA_TERMINAL_HANDLE"] + ".agent")
+    with open(marked, "w") as at:
+        at.write("codex")
+if "-p" not in sys.argv if {agent!r} == "claude" else "exec" not in sys.argv:
     typed = os.path.join(os.environ["FAKE_ORCA_STATE"], os.environ["ORCA_TERMINAL_HANDLE"] + ".input")
     while not os.path.exists(typed):
         time.sleep(0.05)

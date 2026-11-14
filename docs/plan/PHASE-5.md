@@ -280,13 +280,13 @@ twice. The gate skill's Codex paragraph carries that review's steps.
 
 **Built (#521), on C1's answers and C2's launch.** The gate skill's Codex paragraph replaces `$code-review`
 with the review's steps in the gate's own turn: read the exact head (the PR and its issue through `gh api`,
-`git diff origin/<base>...HEAD`, each hunk's file, callers and tests), find, and rule a finding REAL only once
-a test, a probe in `$TMPDIR` or a mutant shows it; then the skill's steps 3 to 9, `steward gate record`
-included, and no nested `codex`. The launch did not change: a Codex gate starts as every Codex lane of its
-backend, on the gate role's set. The first check ran it on both (DESIGN §7, Verified vs assumed): a scripted
-fake model drove a Codex gate that steward started on a scratch PR, and on plain, in its sandbox, as on Orca,
-it read the head, ran the tests, killed a mutant, posted its review through the real `gh`, recorded its
-verdict and sent its `lane done`. Not run against a real Codex login, a real GitHub PR, or a Mac.
+`git diff origin/<base>...HEAD`, each hunk's file, callers and tests), find, and show a finding's input by a
+test, a probe in `$TMPDIR` or a mutant; then the skill's steps 3 to 9 as written, step 7's bar for REAL and
+`steward gate record` included, and no nested `codex`. The launch did not change: a Codex gate starts as
+every Codex lane of its backend, on the gate role's set. The first check ran it on both (DESIGN §7, Verified
+vs assumed): a scripted fake model drove a Codex gate that steward started on a scratch PR, and on plain, in
+its sandbox, as on Orca, it read the head, ran the tests, killed a mutant, posted its review through the real
+`gh`, recorded its verdict and sent its `lane done`. Not run against a real Codex login, a real GitHub PR, or a Mac.
 
 ### C7. `steward memory export`
 

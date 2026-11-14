@@ -52,7 +52,8 @@ def main() -> int:
             return 1
     if bin_dir not in os.environ.get("PATH", "").split(os.pathsep):
         print(f"note: {bin_dir} is not on PATH; add it to run steward by name")
-    print("skipped: Codex plugin marketplace (no Codex plugin until phase 5)", flush=True)
+    # Nothing goes into the owner's Codex home: a plugin or marketplace writes its config.toml (decision 24)
+    print(f"codex: reads steward's skills from the links in {shared_dir}", flush=True)
     steward = os.path.join(CHECKOUT, "bin", "steward")
     project = os.path.join(home, "Projects", "steward")
     # A refused init is reported, not fatal: on a second machine whose project.toml has yet to sync in, it

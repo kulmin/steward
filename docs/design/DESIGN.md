@@ -5,7 +5,8 @@ with start now"*: every question in §10 took its recommended default (decisions
 the project-root model and the phase split), and the owner's later feedback is folded in (environment
 detection and two dispatch backends in §2, rule snippets in §1, the project-root model in §5).
 The tool and the skill family are named **`steward`**. The phase 1 build order is in
-[`docs/plan/PHASE-1.md`](../plan/PHASE-1.md), and phase 1b's in [`docs/plan/PHASE-1B.md`](../plan/PHASE-1B.md).
+[`docs/plan/PHASE-1.md`](../plan/PHASE-1.md), phase 1b's in [`docs/plan/PHASE-1B.md`](../plan/PHASE-1B.md),
+and phase 5's in [`docs/plan/PHASE-5.md`](../plan/PHASE-5.md).
 
 *"Let's use this workflow to develop the workflow (steward)"*: steward is built with the workflow it describes.
 Every change starts with an issue, one PR per issue, an independent gate (`/code-review high` on the exact head)
@@ -3802,7 +3803,7 @@ Memory defects found (to fix during the switch, not now):
 | 3. Shadow | Watchers run beside today's monitors.<br>• **No second GitHub poller:** in shadow, `watch github` ingests the existing `gh-snapshot.json` instead of calling GitHub.<br>• The inbox stays with today's monitor (one waiter per run). Steward reads with `--peek` and never ACKs.<br>• STATE.md stays authoritative; `steward now` is compared with the STATE head daily. | One release cycle with no drift that matters to root. |
 | 4. Switch | Between releases:<br>• root restarts with the steward skills and takes the lease;<br>• `watch github` takes over polling and `gh_snapshot.py` stops;<br>• `watch inbox` replaces the inbox monitor;<br>• STATE.md gets a frozen pointer line;<br>• bin/ stays untouched for one release as a fallback. | One release shipped with receipts only in steward. |
 | 4b. Second machine | Install on a second machine. The KeePassXC vault and key file go there, and the Syncthing `~/Projects` folder is set up with its `.stignore` (a scratch project only until phase 6). Rehearse `handoff` → `resume` → dispatch → `handoff` back. | Round trip with no lost lane, receipt or secret. |
-| 5. Codex parity | A Codex root on a small project:<br>• skills from `~/.agents/skills`;<br>• watchers under `$monitors`, re-armed at most every 30 minutes. Workers clear the `ORCA_*` identity variables they inherit, as the 2026-10-14 test found.<br>• `$code-review` gates | Dispatch → gate → merge → receipt on Codex. |
+| 5. Codex parity | The slices in [`docs/plan/PHASE-5.md`](../plan/PHASE-5.md). It runs after phase 1b and before phases 2 to 4 and 4b, which keep their numbers and content: phases 2 to 4 concern only the FreightClaims run, which this repository never touches (the owner's rule), and 4b waits on the owner's Mac (#510). A Codex root on a small project:<br>• skills from `~/.agents/skills`;<br>• watchers under `$monitors`, re-armed at most every 30 minutes. Workers clear the `ORCA_*` identity variables they inherit, as the 2026-10-14 test found.<br>• `$code-review` gates | Dispatch → gate → merge → receipt on Codex. |
 | 6. Folder change | Owner go only; the §5 plan; then the FreightClaims project joins the `~/Projects` sync. | `doctor` is clean in the new tree; memory recall verified on both machines. |
 | 7. Second project | Adopt ensombl-auth (decision 12). | No FreightClaims strings needed. |
 

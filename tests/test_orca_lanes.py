@@ -18,6 +18,7 @@ from unittest.mock import ANY
 
 import pytest
 from helpers import (
+    CHECKOUT,
     FIXTURES,
     GITHUB_TOKEN,
     ORCA_FAKES,
@@ -3081,3 +3082,117 @@ def test_a_lane_launched_on_another_host_still_shows_by_its_dispatch(lab):
     shown = steward("lane", "show", dispatch_id, "--json", cwd=lab.root)
     assert shown.returncode == 0 and json.loads(shown.stdout)["lane"]["id"] == lane
     assert lanes.resolve(lab.root, dispatch_id) == dispatch_id  # but no owner action takes it
+
+
+T0 = "2026-10-16T10:00:00Z"
+WATCHED = {"STEWARD_CLOCK": "2026-10-16T11:00:00Z"}  # an hour past T0, past every expectation below
+
+
+def wakes(lab):
+    """The wakes Orca holds: each message to the coordinator's Run whose payload names a line's entry."""
+    state = lab.orca / "state.json"
+    mailbox = json.loads(state.read_text())["messages"].values() if state.exists() else []
+    return [message for message in mailbox if "line" in json.loads(message["payload"] or "{}")]
+
+
+def expect(lab, what, due):
+    added = steward("expect", "add", "--what", what, "--due", due, cwd=lab.root, env={"STEWARD_CLOCK": T0})
+    assert added.returncode == 0, added.stderr
+    return added.stdout.strip()
+
+
+def test_a_watcher_line_reaches_a_codex_root_on_orca_once_by_its_entry_and_its_wake(lab):
+    # C5 (#519): Orca wakes an idle Codex root only for a message to its Run (C1), and once the root's agent
+    # quit, its nudge, typed into the terminal's shell, takes that message and discards it (the spike). So a
+    # watcher `steward root` arms logs each line as an inbox entry, then sends the Run a wake naming it, which
+    # Orca nudges the root for: a drain delivers the line once, and the pull takes the wake and logs nothing
+    # of it, however often it is sent, as a watcher re-armed before it saved its cursor sends it again.
+    late = expect(lab, "the gate", "30m")
+    argv = [
+        CHECKOUT / "bin" / "steward",
+        "watch",
+        "expectations",
+        "--interval",
+        "0.1",
+        "--wake",
+        str(os.getpid()),
+    ]
+    watcher = subprocess.Popen(
+        argv, cwd=lab.root, env={**os.environ, **WATCHED}, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    try:
+        lab.wait(lambda: wakes(lab), what="the wake")
+    finally:
+        watcher.send_signal(signal.SIGTERM)
+        out, err = watcher.communicate(timeout=TIMEOUT)
+    assert out.decode().splitlines() == ["START expectations -"], err  # the line goes to the root alone
+    line = f'OVERDUE {late} "the gate" was due 2026-10-16T10:30:00.000Z'
+    (entry,) = [event for event in lab.events() if event["kind"] == "inbox.line"]
+    assert entry["data"] == {"line": line} and entry["actor"] == "monitor:expectations"
+    (wake,) = wakes(lab)
+    assert (wake["to_handle"], wake["type"], wake["subject"]) == ("run:run_test", "status", line)
+    assert wake["nudged"] and json.loads(wake["payload"]) == {"line": entry["id"]}
+    drained = steward("inbox", "drain", cwd=lab.root)
+    (heading, *entries) = drained.stdout.splitlines()
+    assert re.fullmatch(r"DELIVERY d_\w+ 1 line", heading) and entries == [f"  {line}"], drained.stderr
+    assert steward("inbox", "drain", "--ack", heading.split()[1], cwd=lab.root).stdout == ""
+    inbox.wake(lab.root, dict(os.environ), event=entry["subject"][5:], line=line, actor=entry["actor"])
+    assert len(wakes(lab)) == 2 and [e["kind"] for e in lab.events()].count("inbox.line") == 1
+    assert steward("inbox", "drain", cwd=lab.root).stdout == ""
+    assert all(message["read"] for message in wakes(lab))
+    assert "inbox.message" not in [event["kind"] for event in lab.events()]
+
+
+def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_and_resume_at_its_restart(
+    lab, fake_bin
+):
+    # A Codex root has no Monitor: `steward root` arms every watcher that wakes the coordinator, a group's
+    # checks too, as its own children, but `inbox`, whose waiter would keep Orca from nudging it (C1). They
+    # end with that root, so the next start arms them again, and each resumes after the last line it
+    # delivered: no line is lost while no root runs, and none is delivered twice.
+    check = '\n[[checks]]\nname = "health"\ngroup = "prod"\ncommand = ["false"]\ninterval = 1\n'
+    lab.configure(agent="codex", extra=check)
+    first = expect(lab, "the gate", "30m")
+    quit_flag = lab.tmp / "quit"
+    write_script(fake_bin / "codex", f'while [ ! -e "{quit_flag}" ]; do sleep 0.05; done')
+    armed = [name for name in watch.instances(lab.root) if name != "inbox"]
+    assert armed == ["checks prod", "expectations", "github", "lanes"]
+
+    def running():
+        return [name for name in watch.instances(lab.root) if watch.running(lab.root, name)]
+
+    def root():
+        return subprocess.Popen(
+            [CHECKOUT / "bin" / "steward", "root", "--agent", "codex"],
+            cwd=lab.root,
+            env={**os.environ, **WATCHED},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+
+    def lines():
+        return sorted(message["subject"] for message in wakes(lab))
+
+    started = root()
+    try:
+        lab.wait(lambda: len(lines()) == 2, what="the first root's two wakes")
+        assert running() == armed
+    finally:
+        quit_flag.touch()
+        assert started.wait(timeout=TIMEOUT) == 0, started.stderr.read().decode()
+    lab.wait(lambda: not running(), what="the watchers to end with their root")
+    alert, overdue = lines()
+    assert alert.startswith("ALERT health ") and overdue.startswith(f"OVERDUE {first} ")
+    second = expect(lab, "the merge", "20m")  # overdue while no root runs
+    quit_flag.unlink()
+    again = root()
+    try:
+        lab.wait(lambda: len(lines()) == 3, what="the restarted root's wake")
+        assert running() == armed
+    finally:
+        quit_flag.touch()
+        assert again.wait(timeout=TIMEOUT) == 0, again.stderr.read().decode()
+    lab.wait(lambda: not running(), what="the watchers to end with their root")
+    assert lines()[2].startswith(f"OVERDUE {second} ")
+    drained = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
+    assert sorted(line.strip() for line in drained if line.startswith("  ")) == lines()

@@ -1,9 +1,10 @@
 """`steward inbox drain` and `steward watch inbox`: lane reports reach the coordinator as deliveries.
 
-An inbox entry is a lane's `lane.done`, `lane.ask` or `lane.escalation`, or an `inbox.message`: a message in
-the coordinator's Orca mailbox that is none of these. The Orca backend first pulls its mailbox into the log
-(DESIGN §2), so both backends deliver the same entries. A delivery (`inbox.delivery`) groups the entries no
-earlier delivery holds, and stays pending until `inbox drain --ack <delivery>` acknowledges it
+An inbox entry is a lane's `lane.done`, `lane.ask` or `lane.escalation`, an `inbox.message`: a message in
+the coordinator's Orca mailbox that is none of these, or an `inbox.line`: a watcher's line that `steward
+watch --wake` delivers to a Codex coordinator on Orca (`wake`). The Orca backend first pulls its mailbox into
+the log (DESIGN §2), so both backends deliver the same entries. A delivery (`inbox.delivery`) groups the
+entries no earlier delivery holds, and stays pending until `inbox drain --ack <delivery>` acknowledges it
 (`inbox.acked`): the coordinator acknowledges only what it processed, so a delivery that lands meanwhile is
 drained again. Delivery is at least once; the coordinator skips a delivery id it has already handled.
 
@@ -29,7 +30,7 @@ from steward.orcabackend import OrcaBackend, said
 from steward.project import resolve
 
 TYPES = {"lane.done": "worker_done", "lane.ask": "question", "lane.escalation": "escalation"}
-ENTRY_KINDS = (*TYPES, "inbox.message")
+ENTRY_KINDS = (*TYPES, "inbox.message", "inbox.line")
 KEPT = "inbox.kept"  # the Runs `kept`; not `.json`, which names a watcher's file here (`cache`)
 
 
@@ -156,6 +157,35 @@ def deliver(
                 root, "inbox.delivery", actor=actor, subject=f"delivery:{ident}", data=data, environ=environ
             )
     return unpulled, remedies, answered
+
+
+def wake(root: Path, environ: Mapping[str, str], *, event: str, line: str, actor: str) -> None:
+    """Deliver `line`, the one a watcher prints for its event `event`, to the Codex coordinator on Orca whose
+    terminal this watcher runs from (`steward watch --wake`, C5): log it as an inbox entry once
+    (`inbox.line`), which `inbox drain` delivers as any other, then send the coordinator's Run a wake that
+    names that entry, which Orca nudges the idle root for. The entry carries the line, never the Orca
+    message: once the root's agent quits, Orca types its nudge into the terminal's shell, which runs the
+    nudge's `orca orchestration check` and discards what it took (#519). A pull takes the wake and logs
+    nothing of it (`OrcaBackend._note`), so the line is delivered once, however often its wake is sent. The
+    Run is kept once the wake is sent, so a drain pulls it, as it pulls no Run without lanes otherwise."""
+    subject = f"line:{event}"
+    connection = cache.refresh(root)
+    try:
+        logged = cache.query(connection, kind="inbox.line", subject=subject)
+    finally:
+        connection.close()
+    data = {"line": line}
+    entry = (
+        logged[0]["id"]
+        if logged
+        else events.append(root, "inbox.line", actor=actor, subject=subject, data=data, environ=environ)["id"]
+    )
+    try:
+        run = orca.ensure_run(environ, root, f"steward {root.name}")
+        orca.wake(environ, run=run, line=line, entry=entry)
+    except orca.OrcaError as error:  # the watcher says it and tries again on its next tick
+        raise Refusal("Orca did not take the wake: ", *said(error)) from None
+    keep(root, run, True)
 
 
 def _pull(
@@ -343,13 +373,18 @@ def _list(root: Path, row: sqlite3.Row, key: str) -> list[str]:
 
 
 def _type(row: sqlite3.Row) -> str:
+    if row["kind"] == "inbox.line":
+        return "line"
     return TYPES.get(row["kind"]) or str(lanes.event_data(row).get("type"))
 
 
 def _describe(root: Path, row: sqlite3.Row) -> str:
-    """One entry as the coordinator reads it: the lane, the type, and what it says."""
+    """One entry as the coordinator reads it: the lane, the type, and what it says; a watcher's line as the
+    watcher prints it."""
     data = lanes.event_data(row)
     kind = row["kind"]
+    if kind == "inbox.line":
+        return _text(root, data.get("line"))
     if kind == "inbox.message":
         subject = _text(root, data.get("subject"))
         heading = f"{data.get('lane') or '-'} {data.get('type')} {data.get('message')}: {subject}"

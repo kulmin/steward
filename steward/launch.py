@@ -14,7 +14,7 @@ import unicodedata
 from pathlib import Path
 from urllib.parse import unquote
 
-from steward import config, environment, events, lanes, log, mcp, orca, orcabackend
+from steward import config, environment, events, lanes, log, mcp, orca, orcabackend, watch
 from steward.config import AGENTS, LANE_KINDS
 from steward.dispatch import NO_ASK_CLAUDE, Refused, parts
 from steward.project import resolve
@@ -106,7 +106,8 @@ def run_root(args: argparse.Namespace) -> int:
     Claude 2.1.322 admits a connector by no other key; or Codex at the root, as a Codex Orca lane starts
     (`orcabackend.codex_args`), on a home of its own in the root (`orcabackend.codex_home`). `root.started`
     records the set, the connector URLs Claude's allowlist admits and the server Codex adds of its own. On
-    the plain backend, nothing wakes an idle Codex root, which it says (DESIGN §2, Known limits)."""
+    the plain backend, nothing wakes an idle Codex root, which it says (DESIGN §2, Known limits); in the
+    root's Orca terminal, it arms the watchers whose lines wake a Codex root there (`watch.arm`, C5)."""
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
         project = config.load(root)
@@ -132,7 +133,10 @@ def run_root(args: argparse.Namespace) -> int:
             given, data["agent_mcp"] = orcabackend.codex_env(os.environ, home), orcabackend.CODEX_OWN
             os.chdir(root)
         events.append(root, "root.started", actor="root", data=data, environ=os.environ)
-        chosen, reason = environment.backend(project.backend, orca.in_terminal(os.environ, root))
+        terminal = orca.in_terminal(os.environ, root)
+        chosen, reason = environment.backend(project.backend, terminal)
+        if agent == "codex" and chosen == "orca" and terminal[0]:  # Orca nudges it there for each line (C5)
+            watch.arm(root, dict(os.environ))
         if agent == "codex" and chosen == "plain":
             print(
                 log.inert(

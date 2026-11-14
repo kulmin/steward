@@ -29,6 +29,8 @@ name. `worker-start` records when it answered, as its dispatch's `answered` (`ti
 by FAKE_ORCA_START_DELAY can tell that load lost that order.
 
 Like the real CLI, it answers in text without `--json`, and refuses a `worker_done` without `--outcome`.
+A `send --to run:<id>`, the coordinator's to its own Run, stores the message there with its `--payload` as
+sent, as orca-ide 1.4.256 did in C5's spike (#519).
 A `send --to dispatch:<id>` to a settled dispatch does what orca-ide 1.4.256's runtime does (its follow-up
 planner, then its `dispatch_inactive` check): a `status`, `dispatch` or `handoff` starts a follow-up worker,
 recorded in the state's `followUps` and answered as a worker-start receipt with no `message`, and any other
@@ -661,6 +663,17 @@ def send(args):
         error = {"code": "invalid_argument", "message": "worker_done requires --outcome succeeded or failed"}
         emit({"id": "fake", "ok": False, "error": error}, 1)
     with state() as data:
+        if args.get("to", "").startswith("run:"):  # the coordinator to its own Run: a watcher line's wake
+            entry = message(
+                data,
+                sender=caller(args),
+                to=args["to"],
+                kind=args["type"],
+                subject=args["subject"],
+                body=args.get("body", ""),
+                payload=args.get("payload"),
+            )
+            ok(fixture("send")["result"] | {"message": public(entry)})
         if "to" in args:  # the coordinator to one dispatch
             to = args["to"].removeprefix("dispatch:")
             status = data["dispatches"].get(to, {}).get("status", "dispatched")

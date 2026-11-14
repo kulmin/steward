@@ -748,14 +748,18 @@ class OrcaBackend(DispatchBackend):
         return None
 
     def _note(self, message: orca.Message, lane: str | None) -> None:
-        """Log `message` as an `inbox.message` unless one already records it."""
+        """Log `message` as an `inbox.message` unless one already records it, or it is the wake of a
+        watcher's line, whose `inbox.line` the log holds (`inbox.wake`), so that line is delivered once."""
         subject = f"orca:{message.id}"
+        line = message.payload.get("line")
         connection = cache.refresh(self.root)
         try:
             logged = bool(cache.query(connection, subject=subject, fenced=True))  # logged at all
+            entry = "SELECT 1 FROM events WHERE id = ? AND kind = 'inbox.line'"
+            woke = isinstance(line, str) and bool(connection.execute(entry, (line,)).fetchone())
         finally:
             connection.close()
-        if not logged:  # the caller holds the inbox lock, so no other pull logs it meanwhile
+        if not (logged or woke):  # the caller holds the inbox lock, so no other pull logs it meanwhile
             data = {"message": message.id, "type": message.type, "lane": lane}
             data |= {"subject": message.subject, "body": message.body}
             by = lanes.actor(lane)

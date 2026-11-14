@@ -463,13 +463,15 @@ def current_run(environ: Mapping[str, str], pull: bool = False) -> str | None:
     return None if run is None else _get(run, "id", str, "run-current: run")
 
 
-def ensure_run(environ: Mapping[str, str], root: Path, objective: str) -> None:
-    """Create and bind a Run for the caller's coordinator terminal of the project at `root` unless one is
-    bound: `run-create` always makes a new Run and rebinds to it, which would leave every running lane's
-    messages in the old one."""
+def ensure_run(environ: Mapping[str, str], root: Path, objective: str) -> str:
+    """The id of the Run bound to the caller's coordinator terminal of the project at `root`, which it
+    creates and binds unless one is: `run-create` always makes a new Run and rebinds to it, which would
+    leave every running lane's messages in the old one."""
     with _alone(root, "it cannot check the coordinator's Run in Orca"):
-        if current_run(environ) is None:
-            call(environ, "orchestration", "run-create", "--objective", objective)
+        if (run := current_run(environ)) is None:
+            result = call(environ, "orchestration", "run-create", "--objective", objective)
+            run = _get(result, "run.id", str, "run-create")
+    return run
 
 
 def fresh_run(environ: Mapping[str, str], root: Path, objective: str, kept: str | None) -> str:
@@ -696,6 +698,17 @@ def message(environ: Mapping[str, str], *, run: str, dispatch: str, subject: str
     lifecycle types report a worker's own state, and a `question` awaits a reply."""
     args = ["orchestration", "send", "--to", f"dispatch:{dispatch}", "--run", run, "--type", "merge_ready"]
     return _get(call(environ, *args, "--subject", subject, "--body", body), "message.id", str, "send")
+
+
+def wake(environ: Mapping[str, str], *, run: str, line: str, entry: str) -> str:
+    """The coordinator's message to its own Run, which Orca nudges an idle agent there for, as for a lane's
+    (C5, #519): a `status`, which orca-ide 1.4.256 nudges for as for `merge_ready`, never a `heartbeat`,
+    which no take returns. Its payload names the inbox entry (`entry`) that carries `line`, so a pull logs
+    it as nothing more (`OrcaBackend._log`)."""
+    args = ["orchestration", "send", "--to", f"run:{run}", "--type", "status", "--subject", line]
+    args += ["--body", "a watcher line: `steward inbox drain` prints it"]
+    args += ["--payload", json.dumps({"line": entry})]
+    return _get(call(environ, *args), "message.id", str, "send")
 
 
 class Asked(NamedTuple):

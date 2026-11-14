@@ -29,15 +29,17 @@ answer, with its evidence, in DESIGN's "Verified vs assumed" rows, and changes n
 nothing of steward lives outside the project root, apart from decision 24's exceptions; steward supports macOS,
 and each PR names what was not run on a real Mac; no process a lane starts prompts for, or holds, the vault
 password; the CPU rule on local test runs (DESIGN §8); no slice touches FreightClaims; GitHub writes are paced.
-And for this phase: **the owner's Codex home (`~/.codex`, or `$CODEX_HOME`) is read-only to steward**
-(decision 24). Steward, its slices and C1's probes write nothing there: not its `config.toml`, so steward
-registers no Codex plugin marketplace or plugin; not its skills, as `install` links steward's skills into
-`~/.agents/skills` alone, outside that home, under decision 24's skill-link exception; not its login. So
-every Codex route a slice builds works with nothing registered there. C1 reads it (the skills it holds, the
-servers its config starts) to say what a lane launched without it would miss. C1 launches Codex only with
+And for this phase, in the owner's Codex home (`~/.codex`, or `$CODEX_HOME`): **steward writes nothing to
+the owner's Codex config** (`config.toml`, plugins, marketplaces), and links skills only into
+`~/.agents/skills`, outside that home, under decision 24's skill-link exception; **Codex itself keeps its
+own runtime files in its home** (session rollouts, its state and log databases, `skills/.system`), as in any
+run the owner starts, the lanes and gates steward launches there included. So every Codex route a slice
+builds works with nothing registered there. C1 reads that home (the skills it holds, the servers its config
+starts) to say what a lane launched without it would miss. C1 launches Codex only with
 a private `CODEX_HOME` and a scratch Orca (`orca-ide serve` with its own HOME and data), as B3 did, never
 the owner's Orca, and records how that home got a login without signing the owner's out. C9 runs on the
-owner's existing Codex login on this host, read-only to its config ([Rulings](#rulings)).
+owner's existing Codex login on this host: steward writes nothing to the owner's Codex config, and Codex
+itself keeps its own runtime files in its home ([Rulings](#rulings)).
 
 ## The Codex gaps today
 
@@ -201,7 +203,8 @@ directory, as Codex guards its own daemon's socket directory, is its candidate r
 The phase's exit: a Codex root on steward's own repository dispatches a Codex lane for one small real issue,
 a Codex gate passes its PR, the coordinator merges it with its merge record, and the watchers on C5's
 route (the checks watchers included) carry each step. It runs on the owner's existing Codex login on this
-host, writing nothing in its Codex home, and its receipt is the one the [rulings](#rulings) define. The
+host, where steward writes nothing to the owner's Codex config and Codex itself keeps its own runtime files
+in its home, as in any run the owner starts; its receipt is the one the [rulings](#rulings) define. The
 coordinator runs it as B5's live check was run, and a PR records the run in DESIGN §9 and here, naming each
 slice C1 ruled out and the limit the run kept for it.
 - Depends on: C2 to C7, each merged or ruled out by C1.
@@ -215,8 +218,9 @@ The coordinator's rulings, which C9 runs on; none waits on the owner.
   so it registers no Codex plugin marketplace or plugin there: C4 installs the skills by link alone, and C5's
   watchers take a route that needs no config write. DESIGN states this beside decision 24's exceptions.
 - **C9's project and login.** C9 runs on steward's own repository, with one small real issue, on the owner's
-  existing Codex login on this host, read-only to its config: steward writes nothing in the owner's Codex
-  home, not its `config.toml`, its skills or its login.
+  existing Codex login on this host: steward writes nothing to the owner's Codex config (`config.toml`,
+  plugins, marketplaces), and links skills only into `~/.agents/skills`; Codex itself keeps its own runtime
+  files in its home, as in any run the owner starts.
 - **"Receipt" in §9's exit.** Receipts come with phase 2 (its import of `RECEIPTS.md`) and the
   `steward-release` skill (PHASE-1B's Later), which run after phase 5. Until then a receipt is the squash's
   merge record (`steward-merge`) and the lane's logged report.

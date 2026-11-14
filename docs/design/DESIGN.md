@@ -3805,7 +3805,7 @@ Memory defects found (to fix during the switch, not now):
 | 3. Shadow | Watchers run beside today's monitors.<br>• **No second GitHub poller:** in shadow, `watch github` ingests the existing `gh-snapshot.json` instead of calling GitHub.<br>• The inbox stays with today's monitor (one waiter per run). Steward reads with `--peek` and never ACKs.<br>• STATE.md stays authoritative; `steward now` is compared with the STATE head daily. | One release cycle with no drift that matters to root. |
 | 4. Switch | Between releases:<br>• root restarts with the steward skills and takes the lease;<br>• `watch github` takes over polling and `gh_snapshot.py` stops;<br>• `watch inbox` replaces the inbox monitor;<br>• STATE.md gets a frozen pointer line;<br>• bin/ stays untouched for one release as a fallback. | One release shipped with receipts only in steward. |
 | 4b. Second machine | Install on a second machine. The KeePassXC vault and key file go there, and the Syncthing `~/Projects` folder is set up with its `.stignore` (a scratch project only until phase 6). Rehearse `handoff` → `resume` → dispatch → `handoff` back. | Round trip with no lost lane, receipt or secret. |
-| 5. Codex parity | The slices in [`docs/plan/PHASE-5.md`](../plan/PHASE-5.md). It runs after phase 1b and before phases 2 to 4 and 4b, which keep their numbers and content: phases 2 to 4 concern only the FreightClaims run, which this repository never touches (the owner's rule), and 4b waits on the owner's Mac (#510). A Codex root on a small project:<br>• skills from `~/.agents/skills`;<br>• watchers under `$monitors`, re-armed at most every 30 minutes. Workers clear the `ORCA_*` identity variables they inherit, as the 2026-10-14 test found.<br>• `$code-review` gates | Dispatch → gate → merge → receipt on Codex, on steward's own repository and the owner's existing Codex login, read-only to its config. Until phase 2 and the release skill bring receipts, the receipt is the squash's merge record and the lane's logged report. |
+| 5. Codex parity | The slices in [`docs/plan/PHASE-5.md`](../plan/PHASE-5.md). It runs after phase 1b and before phases 2 to 4 and 4b, which keep their numbers and content: phases 2 to 4 concern only the FreightClaims run, which this repository never touches (the owner's rule), and 4b waits on the owner's Mac (#510). A Codex root on a small project:<br>• skills from `~/.agents/skills`;<br>• watchers under `$monitors`, re-armed at most every 30 minutes. Workers clear the `ORCA_*` identity variables they inherit, as the 2026-10-14 test found.<br>• `$code-review` gates | Dispatch → gate → merge → receipt on Codex, on steward's own repository and the owner's existing Codex login: steward writes nothing to the owner's Codex config and links skills only into `~/.agents/skills`; Codex itself keeps its own runtime files in its home, as in any run the owner starts. Until phase 2 and the release skill bring receipts, the receipt is the squash's merge record and the lane's logged report. |
 | 6. Folder change | Owner go only; the §5 plan; then the FreightClaims project joins the `~/Projects` sync. | `doctor` is clean in the new tree; memory recall verified on both machines. |
 | 7. Second project | Adopt ensombl-auth (decision 12). | No FreightClaims strings needed. |
 
@@ -3918,10 +3918,11 @@ owner's ruling of 2026-10-19.
     record steward writes into another tool's own file: a Claude Orca lane's worktree marked trusted in
     Claude's config, as Orca marks the folder of every agent it launches (§7 item 4). The owner's Codex home
     (`~/.codex`, or `$CODEX_HOME`) gets no such record (the coordinator's ruling for phase 5, #510): steward
-    writes nothing there, not its `config.toml`, its skills or its login. Codex gets steward's skills only
-    through the skill links in `~/.agents/skills`, outside that home, and steward registers no Codex plugin
-    marketplace or plugin, which would write its `config.toml`. Where heavy slots and dev-stack
-    locks live is open (§2).
+    writes nothing to the owner's Codex config (`config.toml`, plugins, marketplaces), so it registers no
+    Codex plugin marketplace or plugin, and links skills only into `~/.agents/skills`, outside that home.
+    Codex itself keeps its own runtime files in its home (session rollouts, its state and log databases,
+    `skills/.system`), as in any run the owner starts, the lanes and gates steward launches there included.
+    Where heavy slots and dev-stack locks live is open (§2).
 
 Side findings for the owner (no action taken):
 - `~/.codex/config.toml` stores a Dokploy API key in plain text, and every Codex lane inherits that

@@ -34,6 +34,9 @@ judgement. It never does a lane's work itself.
 Codex: arm the watchers through the `codex-monitors` plugin and re-arm each at most every 30 minutes, or use
 the native no-waiter loop.
 
+Orca: a Codex root arms no `steward watch inbox`, whose waiter keeps Orca from nudging it: Orca's nudge is what
+wakes it, to drain.
+
 ## The loop: wake, doctor, drain, process, acknowledge, end the turn
 
 Every wake runs the same steps, in one turn:

@@ -581,8 +581,7 @@ def start(
                 "effort": args.effort,
                 "session": session,
                 "mcp": [server.name for server in servers],
-                # The server interactive Codex adds of its own, which nothing turns off (C1, #512)
-                **({"agent_mcp": ["codex_tui"]} if chosen == "orca" and agent == "codex" else {}),
+                **({"agent_mcp": orcabackend.CODEX_OWN} if chosen == "orca" and agent == "codex" else {}),
                 "argv": blobs.ref(contents[0]),
                 "spec": blobs.ref(spec.encode()),
                 "brief": brief,

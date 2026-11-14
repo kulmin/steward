@@ -54,7 +54,7 @@ Each gap as the code and DESIGN state it at `main` (7430bb5), with the slice tha
 | A Codex Orca lane's `lane.started` records no MCP set, so `lane show` cannot say what it could reach | DESIGN §7 item 6 | C2 (closed, #514) |
 | A Codex Orca lane's question-tool deny is a guard file in its tree, so a repo that tracks `.codex/config.toml` runs it without the deny, unless the file denies them itself | `steward/orcabackend.py:246`; `steward/dispatch.py:65`; DESIGN §2 Known limits | C2 (closed, #514) |
 | An Orca-launched Codex lane takes `--effort` only with `--model` | `steward/lanecmd.py:391`, `:396` | C2 (closed, #514) |
-| A Codex root keeps its user config's servers, model and effort: interactive `codex` takes no `--ignore-user-config` (since #505) | `steward/launch.py:122`; DESIGN §2 Known limits; §7 item 4, the root session; the "Interactive `codex` takes `--ignore-user-config`" row | C1, C3 |
+| A Codex root keeps its user config's servers, model and effort: interactive `codex` takes no `--ignore-user-config` (since #505) | `steward/launch.py:122`; DESIGN §2 Known limits; §7 item 4, the root session; the "Interactive `codex` takes `--ignore-user-config`" row | C1, C3 (closed, #516) |
 | Watchers under `$monitors`, re-armed at most every 30 minutes, through the `codex-monitors` plugin or the native no-waiter loop: never run against `steward watch`. A Codex root steward starts runs with `-c features.plugins=false`, which stopped Codex fetching its installed plugins in §7's verified row (under `codex exec`) | `skills/steward-coordinator/SKILL.md:34`; `steward/launch.py:123`; DESIGN §1; §2, monitor protocol; decision 10 | C1, C5 |
 | Workers clear the `ORCA_*` identity variables they inherit (the 2026-10-14 test). A plain lane's agent drops them; an Orca lane's environment is Orca's, as `worker-start` passes none, and what a Codex worker there inherits is untested | `steward/dispatch.py:42`, `:380`; DESIGN §2, the role rule and the agent's environment; §9's phase 5 row | C1, C2 |
 | `$code-review` gates: the gate skill names `$code-review` for Codex, and the one `code-review` skill on the coordinator's host (described as for "PR review gates") is the owner's own, in their `$CODEX_HOME/skills`, outside what `install` links; none is under `~/.agents/skills` (listed 2026-11-14, codex-cli 0.167.2). A lane launched on a private `CODEX_HOME`, or without its user config, may not see it | `skills/steward-gate/SKILL.md:111`; DESIGN §1, the `steward-gate` row | C1, C6 |
@@ -74,7 +74,7 @@ Each gap as the code and DESIGN state it at `main` (7430bb5), with the slice tha
 | --- | --- | --- | --- |
 | [C1](#c1-spike-codex-under-orca-and-at-the-root) | Answers to the Linux Codex questions | — | #512 |
 | [C2](#c2-codex-orca-lanes-on-the-rendered-set) | Codex Orca lanes on their role's set, pre-launched by steward | C1 | #514 |
-| [C3](#c3-a-codex-root-on-the-coordinators-set) | `steward root --agent codex` without the user config's servers | C1 | — |
+| [C3](#c3-a-codex-root-on-the-coordinators-set) | `steward root --agent codex` without the user config's servers | C1 | #516 |
 | [C4](#c4-codex-in-install) | `install`'s Codex step, by skill links alone | C1 | — |
 | [C5](#c5-codex-watchers) | The coordinator's watchers on Codex | C1 | — |
 | [C6](#c6-codex-gates) | A Codex gate lane that posts its verdict | C1; C2 unless C1 rules it out | — |
@@ -228,6 +228,17 @@ the way C1 finds, with its model and effort from `project.toml` (`plain.codex_mo
 out and the known limit stays as DESIGN states it.
 - Depends on: C1.
 - DESIGN: §7 item 4, the root session; §2 Known limits.
+
+**Built (#516), on C1's answers and C2's launch.** The root starts as a Codex Orca lane does, by the same
+`orcabackend.codex_args`, at the root whatever the cwd, on `<root>/local/codex/root` as its `CODEX_HOME`,
+whose `auth.json` links the owner's (a file there that is no such link refuses the start): the coordinator's
+set, `NO_SERVERS_CODEX`, the question tools off, the root trusted by `-c projects`, each server the root's
+`.codex/config.toml` names disabled, `plain.codex_model` and `plain.codex_effort`, and
+`--dangerously-bypass-approvals-and-sandbox`, the mode the owner's skipped config sets, stated on the launch.
+`root.started` names the set and `agent_mcp: ["codex_tui"]`. On Orca it runs no inbox waiter, as the
+coordinator skill's Orca paragraph says, and Orca's nudge wakes it; on plain it says, as it starts, that
+nothing will wake it and how to run it on Orca. Not run against a real Codex login, which waits on the owner's
+`codex login`, nor on a Mac.
 
 ### C4. Codex in `install`
 

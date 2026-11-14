@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import time
 import tomllib
 import unicodedata
@@ -142,8 +143,22 @@ def _tracked_servers(worktree: Path, names: set[str]) -> list[str]:
     trusted folder unless each is disabled by name (C1, #512). Refused for a file steward cannot read as
     TOML, or reads only through a link, as it could not tell which servers start; for a name no `-c
     mcp_servers.<name>` reaches, one that is no TOML bare key; and for one that names a server of the role's
-    set, whose keys it would merge into the role's."""
+    set, whose keys it would merge into the role's. A `.codex` the checkout tracks as a link or no directory,
+    or a `config.toml` as a link or no regular file, refuses in the repo's terms, before any read."""
     path = worktree / ".codex" / "config.toml"
+    for name, shape, kind in (
+        (".codex", stat.S_ISDIR, "directory"),
+        (".codex/config.toml", stat.S_ISREG, "regular file"),
+    ):
+        try:
+            if not shape(os.lstat(worktree / name).st_mode):
+                raise Refused(
+                    f"the checkout tracks {name} as a link or as no {kind}, and steward reads"
+                    " .codex/config.toml, whose MCP servers Codex starts, only as a regular file in a"
+                    " directory, never through a link: make the repo track it so, then start the lane again"
+                )
+        except FileNotFoundError:
+            return []
     try:
         held = tomllib.loads(events.contents(path, top=worktree).decode()).get("mcp_servers", {})
     except FileNotFoundError:
@@ -163,9 +178,11 @@ def _tracked_servers(worktree: Path, names: set[str]) -> list[str]:
 
 
 def codex_home(root: Path, lane: str) -> Path:
-    """A Codex Orca lane's `CODEX_HOME`, inside the root: its login a link to the owner's, and no user
+    """A Codex Orca lane's `CODEX_HOME`, in the root's `local/` as it resolves, the owner's link there
+    followed and no other (`events.beneath`), so the path on record has no link a removal refuses
+    (`dispatch.linked`) and none below `local/` leads it out: its login a link to the owner's, and no user
     config (`OrcaBackend.prepare`)."""
-    return events.local_dir(root) / "codex" / lane
+    return Path(os.path.realpath(events.local_dir(root)), "codex", lane)
 
 
 def trust(environ: Mapping[str, str], folder: Path) -> None:
@@ -291,7 +308,7 @@ class OrcaBackend(DispatchBackend):
             home = codex_home(self.root, lane)
             lanes.update_record(self.root, lane, tmp=[str(home)])  # first, so a removal deletes it
             owner = self.environ.get("CODEX_HOME") or Path(self.environ.get("HOME") or "~", ".codex")
-            descriptor = events.beneath(events.local_dir(self.root), home, make=True)
+            descriptor = events.beneath(home.parents[1], home, make=True)
             try:
                 os.fchmod(descriptor, 0o700)
                 login = os.path.abspath(os.path.expanduser(Path(owner, "auth.json")))

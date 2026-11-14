@@ -385,7 +385,9 @@ TRACKED = {
     "servers": ('[mcp_servers.repo-own]\ncommand = "x"\n[mcp_servers.web]\nurl = "u"\n', None),
     "a link": (
         None,
-        "the checkout tracks .codex/config.toml, whose MCP servers Codex starts, and steward cannot",
+        "the checkout tracks .codex as a link or as no directory, and steward reads .codex/config.toml,"
+        " whose MCP servers Codex starts, only as a regular file in a directory, never through a link:"
+        " make the repo track it so",
     ),
     "a dotted name": (
         '[mcp_servers."a.b"]\ncommand = "x"\n',
@@ -404,18 +406,23 @@ def test_a_codex_orca_lane_disables_each_server_its_checkout_s_codex_config_name
     # disabled by name (C1, #512): the launch disables each, and the lane runs on its role's set and Codex's
     # own server alone. A file steward reads only through a link, so cannot tell what Codex reads, one that
     # names a server no `-c mcp_servers.<name>` reaches, or one that names a server of the role's set, whose
-    # settings Codex would merge into the role's, refuses the start before any terminal opens.
+    # settings Codex would merge into the role's, refuses the start before any terminal opens, and leaves no
+    # lane's home, also where the owner linked the root's local/ elsewhere.
     author_set(lab)
     text, refusal = TRACKED[held]
     if text is None:
         pushed(lab, ".codex", link="elsewhere")
     else:
         pushed(lab, ".codex/config.toml", text)
+    if refusal:
+        (lab.root / "local").rename(lab.tmp / "local")
+        (lab.root / "local").symlink_to(lab.tmp / "local")
     lab.set_behaviour("exec sleep 60")
     started = lab.start("--kind", "author", "--agent", "codex")
     if refusal:
         assert started.returncode == 1 and refusal in started.stderr, started.stderr
         assert "terminal create" not in commands(lab) and not list(dispatch.worktrees_dir(lab.root).iterdir())
+        assert not list((lab.tmp / "local" / "codex").iterdir())
         return
     assert started.returncode == 0, started.stderr
     call = lab.wait(lambda: lab.call(1), what="the agent", lane=started.stdout.strip())

@@ -3602,9 +3602,10 @@ How to handle it flexible?"*
        login was not run). The home does not stay the link alone: at its first launch Codex writes its own
        `config.toml` there, with its interface's keys (`[tui] screen_reader_detection_done`,
        `[tui.model_availability_nux]`), dialog or not, beside its runtime files. The home is on the launch
-       record as the agent's own directory (`tmp`), so every removal of the tree, a refused start's and a
-       retire's, deletes it whole (`dispatch.delete`), the link alone, never the owner's file it leads to,
-       and `doctor`'s `lane.tmp` names one a retire left. It still needs `NO_SERVERS_CODEX`, as the login's
+       record as the agent's own directory (`tmp`), at `local/` as it resolves, the owner's link there
+       followed and no other, so every removal of the tree, a refused start's and a retire's, deletes it
+       whole (`dispatch.delete`) where `local/` is a link too, the link alone, never the owner's file it
+       leads to, and `doctor`'s `lane.tmp` names one a retire left. It still needs `NO_SERVERS_CODEX`, as the login's
        `apps` and `plugins` bring servers of their own. It loses what the user config set (model, effort,
        sandbox and approval mode), so the launch passes the model and effort itself, `--model` and
        `--effort`, else `plain.codex_model` and `plain.codex_effort`, the effort with no model too, and
@@ -3629,8 +3630,9 @@ How to handle it flexible?"*
        disables each by name (`-c mcp_servers.<name>.enabled=false`, which also works on the user config's
        `[mcp_servers]` tables). So the start reads the checkout's `.codex/config.toml`, which Codex loads
        from the project root down to the cwd, both the worktree, and disables each server its `mcp_servers`
-       names. A file it cannot read as TOML, or reads only through a link, as steward could not tell what
-       Codex reads, one that names a server no `-c mcp_servers.<name>` reaches (a name that is no TOML bare
+       names. A `.codex` the checkout tracks as a link or no directory, or a `config.toml` as a link or no
+       regular file, which steward never follows nor reads, one it cannot read as TOML, as steward could not
+       tell what Codex reads, one that names a server no `-c mcp_servers.<name>` reaches (a name that is no TOML bare
        key, such as `"a.b"`), and one that names a server of the role's set, whose keys Codex would merge
        into the role's, refuse the start by name before any terminal opens;
      - **one server of Codex's own:** the interactive interface adds `codex_tui` (its thread and worktree

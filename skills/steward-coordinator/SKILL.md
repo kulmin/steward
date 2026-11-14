@@ -39,7 +39,8 @@ names one stopped. On the plain backend nothing wakes a Codex root (DESIGN §2, 
 facts are the notes in `<root>/memory/`, as a Claude root's memory: `steward root --agent codex` runs
 `steward memory export` before it launches you, which writes them into your home's `AGENTS.md`, so you
 start with them. Save a fact as a note there (a line in `MEMORY.md` and one file per fact), never in the
-export, which the next start writes again.
+export, which the next start writes again, nor in an `AGENTS.override.md` in your home, which Codex would load
+in place of the notes and so stops your next start.
 
 Orca: a Codex root arms no `steward watch inbox`, whose waiter keeps Orca from nudging it. In the root's Orca
 terminal, `steward root --agent codex` arms the other watchers, and each line wakes the root through Orca's

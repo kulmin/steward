@@ -188,8 +188,23 @@ def export_memory(root: Path) -> tuple[Path, int]:
     project's own (C7, #524). A note is a file named `*.md` there; a folder (init's `unmerged-<host>-<UTC
     date>/`), a link and a Syncthing conflict copy, which doctor names, are none. It reads the notes and
     writes the file below the root alone, through no link (`events.contents`, `events.replace`), so nothing
-    else is read or written."""
+    else is read or written. A home holding `AGENTS.override.md`, which Codex loads in place of `AGENTS.md`,
+    is refused, as a root started there would run without the notes."""
     shared, home = root / "memory", orcabackend.codex_home(root, "root")
+    descriptor = events.beneath(home.parents[1], home, make=True)
+    try:
+        os.stat("AGENTS.override.md", dir_fd=descriptor, follow_symlinks=False)
+        overridden = True
+    except FileNotFoundError:
+        overridden = False
+    finally:
+        os.close(descriptor)
+    if overridden:
+        raise Refused(
+            f"{home / 'AGENTS.override.md'} is there, which Codex loads in place of the notes this export"
+            f" writes to {home / 'AGENTS.md'}: move what it says into a note in {shared}, remove it, then"
+            " start again"
+        )
     with os.scandir(shared) as entries:
         names = [
             entry.name

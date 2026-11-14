@@ -389,6 +389,26 @@ def test_a_codex_root_starts_on_the_notes_as_they_are_at_each_start(project, fak
     assert "FIRST FACT" in second and "SECOND FACT" in second
 
 
+@pytest.mark.parametrize("cause", ["override", "no memory"])
+def test_a_codex_root_starts_on_the_notes_or_not_at_all(project, fake_bin, tmp_path, cause):
+    # Codex loads AGENTS.override.md in place of the home's AGENTS.md, so a root started beside one would run
+    # without the notes: the export refuses, naming it. That refusal, or an error of the export's own (here
+    # memory/ gone), stops the root before Codex starts.
+    called = tmp_path / "called"
+    write_script(fake_bin / "codex", f'touch "{called}"')
+    home = orcabackend.codex_home(project, "root")
+    if cause == "override":
+        home.mkdir(parents=True)
+        named = home / "AGENTS.override.md"
+        named.write_text("standing orders")
+    else:
+        named = project / "memory"
+        named.rename(tmp_path / "aside")
+    started = steward("root", "--agent", "codex", cwd=project)
+    assert started.returncode == 1 and not called.exists()
+    assert started.stderr.startswith("steward root: ") and str(named) in started.stderr
+
+
 def test_a_codex_root_started_inside_a_codex_root_runs_on_the_owner_s_login(project, tmp_path):
     # The second root finds the owner's home, never the first's (#517): its home's link is to the owner's
     # login, as the first made it, so it starts, on that home.

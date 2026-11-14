@@ -35,7 +35,11 @@ Codex: arm no watcher yourself. `steward root --agent codex` arms `watch lanes`,
 each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries, which `steward
 inbox drain` prints as entries of type `line`, beside the lanes' reports. They run while this root runs and
 are armed again at its next start, so drain as you start, and restart the root when doctor's `watchers` line
-names one stopped. On the plain backend nothing wakes a Codex root (DESIGN §2, Known limits).
+names one stopped. On the plain backend nothing wakes a Codex root (DESIGN §2, Known limits). Your project
+facts are the notes in `<root>/memory/`, as a Claude root's memory: `steward root --agent codex` runs
+`steward memory export` before it launches you, which writes them into your home's `AGENTS.md`, so you
+start with them. Save a fact as a note there (a line in `MEMORY.md` and one file per fact), never in the
+export, which the next start writes again.
 
 Orca: a Codex root arms no `steward watch inbox`, whose waiter keeps Orca from nudging it. In the root's Orca
 terminal, `steward root --agent codex` arms the other watchers, and each line wakes the root through Orca's

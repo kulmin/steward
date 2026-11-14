@@ -142,8 +142,10 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
 `install` is idempotent and does seven things:
 1. Links `~/.local/bin/steward`.
 2. Links the skills into `~/.agents/skills` and `~/.claude/skills`.
-3. Registers the Codex plugin marketplace, from the phase that first ships a Codex plugin in this repo
-   (phase 5, Codex parity); until then `install` skips this step and says so.
+3. Writes nothing in the owner's Codex home (decision 24): Codex gets the skills only through step 2's links
+   in `~/.agents/skills`, and `install` registers no Codex plugin marketplace or plugin, which would write
+   `~/.codex/config.toml`. Until phase 5's C4 (`docs/plan/PHASE-5.md`) it still prints that it skipped a
+   marketplace step.
 4. Has `init` (step 5) write steward's block of `~/Projects/.stignore` (§6.3) from every `project.toml`
    found under `~/Projects`, plus steward's own block, and make `~/Projects` a Syncthing folder of its own
    (§6.3, #454), before the root's local repository is made and before anything is shared.
@@ -3914,7 +3916,11 @@ owner's ruling of 2026-10-19.
     (`~/.local/bin/steward`, the skill links, Claude's memory link, `~/Projects/.stignore`, a user service
     unit, the tmux socket `steward-<hash>` in tmux's directory of a lane started before #449, §2), and the one
     record steward writes into another tool's own file: a Claude Orca lane's worktree marked trusted in
-    Claude's config, as Orca marks the folder of every agent it launches (§7 item 4). Where heavy slots and dev-stack
+    Claude's config, as Orca marks the folder of every agent it launches (§7 item 4). The owner's Codex home
+    (`~/.codex`, or `$CODEX_HOME`) gets no such record (the coordinator's ruling for phase 5, #510): steward
+    writes nothing there, not its `config.toml`, its skills or its login. Codex gets steward's skills only
+    through the skill links in `~/.agents/skills`, outside that home, and steward registers no Codex plugin
+    marketplace or plugin, which would write its `config.toml`. Where heavy slots and dev-stack
     locks live is open (§2).
 
 Side findings for the owner (no action taken):

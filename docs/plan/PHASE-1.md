@@ -59,8 +59,8 @@ read by `steward watch inbox` → gate → merge), visible in `steward view`.
   a subcommand registry, `--version` and the global `--project`.
 - `bin/steward`: a launcher that resolves its own symlink and runs the package from the checkout.
 - `install`: idempotent, links `~/.local/bin/steward`. Later slices add their steps to it. Registering the
-  Codex plugin marketplace (DESIGN §2, install step 3) waits for the phase that ships a Codex plugin;
-  phase 1's `install` prints that it skipped the step.
+  Codex plugin marketplace (DESIGN §2, install step 3) waited for the phase that ships a Codex plugin, until
+  phase 5 ruled it out (decision 24); phase 1's `install` prints that it skipped the step.
 - `.github/workflows/ci.yml`: **one job** on Python 3.11 running `ruff check`, `ruff format --check` and
   `pytest` (the owner wants fewer, faster CI jobs).
 - `.gitignore` additions: `.pytest_cache/`, `.ruff_cache/`.

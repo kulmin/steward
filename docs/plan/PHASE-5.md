@@ -236,7 +236,8 @@ set, `NO_SERVERS_CODEX`, the question tools off, the root trusted by `-c project
 `.codex/config.toml` names disabled, `plain.codex_model` and `plain.codex_effort`, and
 `--dangerously-bypass-approvals-and-sandbox`, the mode the owner's skipped config sets, stated on the launch.
 `root.started` names the set and `agent_mcp: ["codex_tui"]`. Steward hands it, as each Codex Orca lane, the
-owner's Codex home in `STEWARD_OWNER_CODEX_HOME`, so the commands it runs find the owner's, not its own (#517).
+owner's Codex home in `STEWARD_OWNER_CODEX_HOME`, so the commands it runs find the owner's, not its own (#517);
+a login that would chain through a home of steward's or dangle refuses the start.
 On Orca it runs no inbox waiter, as the
 coordinator skill's Orca paragraph says, and Orca's nudge wakes it; on plain it says, as it starts, that
 nothing will wake it and how to run it on Orca. Not run against a real Codex login, which waits on the owner's

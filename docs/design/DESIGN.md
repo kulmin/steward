@@ -3627,7 +3627,11 @@ How to handle it flexible?"*
        `STEWARD_OWNER_CODEX_HOME` (`orcabackend.codex_env`), which the steward commands it runs read first
        (#517): a lane it starts links the owner's `auth.json`, never the root's link, a plain lane runs on
        the owner's home (`dispatch.lane_env`), and a root started inside it finds its home's link the
-       owner's;
+       owner's. That home comes from the command that starts a lane alone: the tmux server a Codex root
+       starts keeps neither name in the global environment its sessions inherit (`plain._run_tmux`), so a
+       later lane runs on the home its own start gives. A login link is made only to a file that, its links
+       followed, lies outside steward's homes in `<root>/local/codex/` (`orcabackend.link_login`): one that
+       would chain through a home of steward's, or dangle at a stale or wrong home, refuses the start;
      - **the folder trusted by flag.** A home with no trust record for the folder shows Codex's trust
        dialog, `--dangerously-bypass-approvals-and-sandbox` or not; typed text there is lost and its Enter
        trusts the folder, written into that home's `config.toml`. Orca refuses to type into it: `worker-start`

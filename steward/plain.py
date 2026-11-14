@@ -35,6 +35,7 @@ from steward import blobs, cache, dispatch, events, lanes, process, project
 from steward.config import Config
 from steward.dispatch import (
     CHECKOUT,
+    OWNER_CODEX_HOME,
     TMP_NAMES,
     DispatchBackend,
     Marked,
@@ -287,13 +288,16 @@ class Unanswered(Refusal):
 def _run_tmux(record: dict, environ: Mapping[str, str], *command: str) -> tuple[int, bytes, bytes]:
     """Run the tmux `command` on steward's server for the lane (`socket`) as `dispatch.git` runs git: in a
     process group of its own that ends with the call (`process.group`), refused in one line once TMUX_WAIT
-    seconds pass (`Unanswered`) or when it cannot run. Returns its exit code, stdout and stderr."""
+    seconds pass (`Unanswered`) or when it cannot run. Returns its exit code, stdout and stderr. A server it
+    starts keeps its environment as the global one every session inherits, but never the owner's Codex home
+    in either name: a session's comes from the command that starts it (`spawn`'s `-e`, #517)."""
     path = socket(record, environ)
     argv = [tmux(environ) or "tmux", *(("-S", str(path)) if record.get("server") else ("-L", path.name))]
     argv += command
+    env = {name: value for name, value in environ.items() if name not in ("CODEX_HOME", OWNER_CODEX_HOME)}
     try:
         with process.group(
-            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(environ)
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
         ) as child:
             try:
                 out, err = child.communicate(timeout=TMUX_WAIT)

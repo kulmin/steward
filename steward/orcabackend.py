@@ -242,8 +242,20 @@ def link_login(environ: Mapping[str, str], home: Path) -> None:
     (`dispatch.owner_codex_home`), so a token Codex refreshes through it lands in the one file, never a copy
     that signs the other out, nor a link of steward's to it. A home made before, the root's, keeps its link to
     that login; anything else there is refused, as steward deletes no login and runs on none but the owner's
-    own."""
-    login = os.path.join(owner_codex_home(environ), "auth.json")
+    own. So is a login that, its links followed, lies in a home of steward's (`<root>/local/codex/`), whose
+    link would chain and which a retire deletes, or is no file, whose link would dangle (#517)."""
+    owner = owner_codex_home(environ)
+    login = os.path.join(owner, "auth.json")
+    if any(Path(os.path.realpath(path)).is_relative_to(home.parent) for path in (owner, login)):
+        raise Refused(
+            f"the owner's Codex login, {login}, lies in a Codex home of steward's, under {home.parent}: start"
+            " again with CODEX_HOME the owner's own home and STEWARD_OWNER_CODEX_HOME unset"
+        )
+    if not os.path.isfile(login):
+        raise Refused(
+            f"the owner's Codex login, {login}, is no file: log in with `codex login` there, or start again"
+            " with CODEX_HOME the owner's home that holds it and STEWARD_OWNER_CODEX_HOME unset"
+        )
     descriptor = events.beneath(home.parents[1], home, make=True)
     try:
         os.fchmod(descriptor, 0o700)

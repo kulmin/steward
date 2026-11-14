@@ -626,7 +626,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   cannot be known, each of `TMP`, `TEMP` and `/tmp`, under each of which a retire deletes that slug alone;
   each resolved; its slug the tree's real path, the agent's cwd, with each UTF-16 unit but an ASCII letter or
   digit a `-`, cut past 200 units to its first 200, a `-` and the path's 32-bit Java-style hash in base 36.
-  Codex 0.166.0 keeps none of its own. The deletion
+  Codex 0.166.0 keeps none of its own; a Codex Orca lane's `CODEX_HOME` in the root is on its record
+  as its agent's own directory too (§7 item 4). The deletion
   is the tree's, never through a link, and gives the owner's bits back on each directory in it first, so a
   subtree at mode 000 goes too (a link swapped in between the look at one it cannot open and its chmod gets
   the owner's bits added to what it leads to, never anything deleted). What it cannot delete keeps the lane
@@ -867,7 +868,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `.claude/scheduled_tasks.lock`, which it writes at its session's project root, the lane's tree, ignored
   by the rules it adds to `info/exclude` or not, is none of the lane's work (#508): while HEAD tracks
   nothing at its path, where its directory goes or below it, the check leaves it out of what git lists, as
-  it does Orca's guard (below), and counts it unless it is Claude's record alone: a regular file, no link,
+  it does a Codex Orca lane's guard from before #514 (below), and counts it unless it is Claude's record alone: a regular file, no link,
   of at most 512 bytes, a JSON object of its session id, pid, process start and acquisition time and nothing
   else, so lane text, a link or a directory written there still counts. The
   other paths in Claude's rules count: `scheduled_tasks.json` holds the prompts of the lane's durable
@@ -1108,24 +1109,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   AskUserQuestion, denied by `{"permissions":{"deny":["AskUserQuestion"]}}`; Codex has two,
   `request_user_input` (Plan mode) and `request_user_input_async`, both offered even by `codex exec`, and
   both off with `tools.experimental_request_user_input = { enabled = false }` (Codex's parser refuses a
-  bare `false` there). Plain lanes take them as flags: Claude's deny in its `--settings`, Codex's as a
-  `-c`, and so do a Claude Orca lane, which steward launches (§7 item 4), and the root session `steward root`
-  starts, of either agent, whatever guard files the root has and whatever its cwd. Orca launches a Codex lane's
-  agent with flags of its own and passes none of steward's (`--dangerously-bypass-approvals-and-sandbox`),
-  so a Codex Orca lane's new tree holds the agent's file, which it reads from its working directory,
-  `.codex/config.toml`, written before any agent runs there and once
-  the tree's git directory is on record, so a refusal of the start removes the tree whole. A file the repo
-  tracks there is the repo's: steward writes nothing into it, so the lane rebases on, edits and commits it as
-  any file. Unless it denies the tool itself, that tree has no guard: the start prints a WARN naming the file,
-  and `lane.started` holds it as `unguarded` (Known limits). A commit that holds a link or a submodule there,
-  or where its directory goes, refuses, read from the commit before anything is made (`ls-tree`), so that
-  refusal leaves no tree or registration. Git never sees steward's guard: the new file is ignored by the
-  repository's `info/exclude` (`/<path>`, which every tree of the repo and the owner's checkout share, as git
-  has no exclude per tree), so a lane's `git add -A` stages none of it. It is steward's, never
-  the lane's work: the launch record holds what the start wrote (`guard`), and `lane retire`'s check, while
-  HEAD tracks nothing at the file's path or where its directory goes, leaves the file out of what git lists
-  and counts it only once it holds other bytes; once HEAD does, the path is the repo's, checked as any
-  (Known limits). `steward init` writes both
+  bare `false` there). Every lane takes them as flags: Claude's deny in its `--settings`, Codex's as a
+  `-c`, a plain lane and an Orca lane of either agent, which steward launches (§7 item 4), and so does the
+  root session `steward root` starts, of either agent, whatever guard files the root has and whatever its
+  cwd. So no lane's tree holds a guard file, and a repo that tracks the agent's own config file
+  (`.claude/settings.local.json`, `.codex/config.toml`) keeps the deny all the same (C2, #514). Before C2,
+  Orca launched a Codex lane's agent with flags of its own, and its tree held a guard file, ignored by the
+  repository's `info/exclude`; `lane retire`'s check still leaves such a file out of what git lists while
+  it holds the bytes its record names (`guard`), for a lane a steward before #514 started. `steward init`
+  writes both
   files at the root for a coordinator session started there some other way than `steward root`, beside what each holds (Claude Code writes its own
   permission grants into Claude's), on a new root and an existing one; a file it cannot read as the agent's
   stays as it is, with a line naming what to add. `steward resume` writes them the same way, as Syncthing
@@ -1134,10 +1126,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   probed with the agent against a local fake API that records the tools a request offers (Claude Code
   2.1.316 interactive with `--dangerously-skip-permissions`, project, local, worktree and root files and
   both flags; Codex 0.166.0, exec, with the flag and with a trusted and an untrusted project file;
-  2026-11-08); headless `claude -p` offers no AskUserQuestion at all, and gets the deny all the same. Approval
-  prompts are no question to the owner here: `codex exec` never asks, and Orca bypasses them. On a host
-  whose Claude Code stops reading a worktree's `.claude/settings.local.json` (2.1.316 still reads it, as a
-  legacy path), an Orca Claude lane loses the guard: the rows check the file, not the agent's reading of it.
+  2026-11-08); headless `claude -p` offers no AskUserQuestion at all, and gets the deny all the same. That
+  interactive Codex, as an Orca lane runs it, offers neither tool under the `-c` was not probed: it takes the
+  `-c` that `steward root --agent codex` passes too. Approval prompts are no question to the owner here:
+  `codex exec` never asks, and an Orca lane runs in the bypass mode Orca gives its agents.
 - **The agent is chosen, never guessed.** `--agent claude|codex` defaults to `dispatch.agent` in
   `project.toml` (default `claude`), never to the agent the coordinator happens to run in, so a lane started
   from a plain shell is deterministic.
@@ -1496,23 +1488,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     trades that for autonomy. The agent vault's own password, never reused (§6.5), bounds
     what it opens; `steward secret forget` and a new password end it. Codex's macOS sandbox (Seatbelt) and
     the Keychain were not probed.
-  - An integrator whose repo tracks Codex's own config file (`.codex/config.toml`) runs a Codex lane on
-    Orca without the deny of its question tools, unless the
-    file denies them itself: steward writes nothing into a tracked file, as a change git must not see breaks
-    the lane's rebase, its own edits to the file and its retire. The start warns of it, and the lane
-    contract still forbids asking the owner. A plain lane takes the deny as a flag either way. When main
-    starts tracking the file while an Orca lane runs, the lane's rebase replaces steward's ignored guard
-    with it, so the deny is gone for the rest of that run with no WARN; from then on the file is the
-    repo's, which the retire counts as any file. When main stops tracking a file that held the deny, the
-    lane's rebase deletes it, and the deny is gone for the rest of that run with no WARN too.
-  - A Codex Orca lane keeps the user config's MCP servers, its plugins' included, as Orca launches its
-    agent with that config, so a Codex Orca gate can reach every server `~/.codex/config.toml` lists, until
-    C2 pre-launches it: dispatch into a pre-launched Codex terminal works (C1, #512; §7 item 4). A Claude
-    Orca lane runs on its role's set alone (B5, #389). So does a Codex root session (`steward root --agent
-    codex`) only in part: interactive `codex` takes no `--ignore-user-config` (refused by codex-cli
-    0.167.2), so it gets the coordinator's servers and keeps its user config's too, until C3 launches it on
-    the route C1 found, a `CODEX_HOME` of its own whose `auth.json` links the owner's login and that holds
-    none of the user config (§7 item 4).
+  - A Codex Orca lane runs on its role's set (C2, #514), as a Claude Orca lane does (B5, #389), plus
+    `codex_tui`, the thread and worktree server interactive Codex adds of its own, which no flag turns off
+    (C1); its `lane.started` names it (`agent_mcp`, §7 item 6). What its tools reach from a lane was not
+    run. C2's launch ran only against the
+    fake Orca and a fake `codex` in the suite: not against a real Codex login, which waits on the owner's
+    `codex login` (C1 found the owner's login expired), nor on a Mac. A live check on a scratch Orca with a
+    fake API follows its merge.
+  - A Codex root session (`steward root --agent codex`) keeps its user config's servers beside the
+    coordinator's: interactive `codex` takes no `--ignore-user-config` (refused by codex-cli 0.167.2),
+    until C3 launches it on C2's route, a `CODEX_HOME` of its own whose `auth.json` links the owner's login
+    and that holds none of the user config (§7 item 4).
   - A Codex root on the plain backend has no wake: nothing makes an idle one take a turn, in
     `steward root --agent codex` as it ships today. Orca's nudge, which wakes an idle Codex coordinator
     there (C1, #512), does not exist on plain; `$monitors` is gone under the root's own flags
@@ -1660,7 +1646,7 @@ scripts move to the project skill and plugins.
 | Today | Becomes |
 | --- | --- |
 | worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout (above), whose `setup` the preamble has the lane run first, starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. |
-| re-dispatching after a reboot or move | `steward lane redispatch <old lane> [--head <sha>] [--model <m>] [--effort <e>]`: for a lane the lease's release vouched for, the brief its vouched `lane.started` names + one resume preamble, with that event's kind, repo, PR, agent, model and effort (§2), on the lane's pushed branch from its base, a PR's read from origin, at exactly the head its park recorded, or the one `--head` names, in a fresh worktree; a gate on the head its brief names, which `--head` cannot change; it refuses a lane that is not parked, a branch or a gate's PR whose head moved, an effort with no model on Orca, naming `--model`, and a lane redispatched already (its vouch used, naming the new lane, as `lane start --resume` records `resumed_by`) |
+| re-dispatching after a reboot or move | `steward lane redispatch <old lane> [--head <sha>] [--model <m>] [--effort <e>]`: for a lane the lease's release vouched for, the brief its vouched `lane.started` names + one resume preamble, with that event's kind, repo, PR, agent, model and effort (§2), on the lane's pushed branch from its base, a PR's read from origin, at exactly the head its park recorded, or the one `--head` names, in a fresh worktree; a gate on the head its brief names, which `--head` cannot change; it refuses a lane that is not parked, a branch or a gate's PR whose head moved, and a lane redispatched already (its vouch used, naming the new lane, as `lane start --resume` records `resumed_by`) |
 | `resolve_lane.py`, `live_lanes.py`, `lane_sample.py`, `worker_status.py`, `worktree-free.sh` | `steward lane list\|show\|resolve\|free\|cpu`: one worker-list parser (the inventory found six that disagree) |
 | `retire-worker.sh`, `sweep-retired.sh` | `steward lane retire <lane>` and `steward lane sweep [--no-release]`, using the union of both scripts' safety tests |
 | `orca_inbox_monitor.py` | `steward watch inbox` (either backend) |
@@ -3477,8 +3463,8 @@ How to handle it flexible?"*
    gives the agent, and `steward mcp list --role <r>` shows the role's set (name, access, environments,
    agents). `render` takes only a lane's worktree, in `<root>/local/worktrees/`, whose name is the lane; a
    server the catalog marks for the other agent alone is left out. Plain lanes launch on it (B4), and so do
-   Claude Orca lanes and the root session (B5). Lanes never inherit user-global servers, a Codex Orca lane's
-   aside (§2 Known limits):
+   Claude Orca lanes and the root session (B5), and Codex Orca lanes (C2, #514). Lanes never inherit
+   user-global servers:
    - **Claude Code**: it writes `<worktree>.mcp.json`, next to the worktree and outside the checkout, and
      launches with `--mcp-config <worktree>.mcp.json --strict-mcp-config`. It adds `--settings` carrying
      `disableClaudeAiConnectors: true` (connectors are off unless the role lists one) and an
@@ -3544,8 +3530,8 @@ How to handle it flexible?"*
      the agent, the set and the connector URLs its allowlist admits; whether the account holds a connector
      at each, steward cannot see.
    - **Where it plugs into Orca.** `orca-ide orchestration worker-start` takes no per-launch agent arguments
-     or environment (verified in `--help`), so for a Claude lane steward launches the agent and Orca
-     dispatches into it (B3, #387). `steward lane start` renders the lane's set and records the launch
+     or environment (verified in `--help`), so steward launches every Orca lane's agent and Orca dispatches
+     into it (B3, #387, for Claude; C1, #512, for Codex). `steward lane start` renders the lane's set and records the launch
      (`orcabackend.launch_args`) with the lane, as it does a plain lane's argv, in the launch record no lane
      writes and in `lane.started` (`argv`, `mcp`); creates the worktree; opens a terminal there with
      `terminal create --command "exec steward --project <root> launch --role <kind>"`, which Orca types into
@@ -3556,7 +3542,7 @@ How to handle it flexible?"*
      that runs it gets its own launch alone. Orca takes that terminal as it is: it starts no agent of its
      own (`launch.effective.agent: null`, the terminal `reused`), types its worker preamble and the task
      into the running agent as its next prompt, and sees the turn start; the agent keeps the flags it was
-     launched with. What this asks of the launch:
+     launched with. What this asks of a Claude lane's launch:
      - **the permission mode Orca gives its agents, kept.** The lane launches with
        `--dangerously-skip-permissions`, as Orca launches Claude, and only the MCP isolation of a plain lane
        added (`mcp.claude_flags`: `--mcp-config`, `--strict-mcp-config`, `--settings` with
@@ -3605,36 +3591,55 @@ How to handle it flexible?"*
        closes the terminal steward opened (`terminal close`, the record's `opened`), whatever the release
        answers, once Orca shows it at the lane's worktree, as it closes one Orca kept (#241).
      The fallback this replaces, writing `.claude/settings.local.json` and `.mcp.json` into the worktree, is
-     not needed for Claude. Dispatch into a pre-launched Codex terminal works (C1, #512); until C2 builds
-     that launch, Codex Orca lanes keep Orca's launch and the user config's servers (a project layer cannot
-     drop its plugin servers), and their guard file (§2). What C1 found the Codex launch must do, in place
-     of Claude's points above (the rows below hold the evidence):
+     not needed. A Codex lane's launch (C2, #514) does in place of Claude's points above what C1 found it
+     must (the rows below hold the evidence):
      - **no user config, the login kept.** Interactive `codex` skips no user config by flag, and a `-c
-       mcp_servers={}` empties nothing, as `-c` tables merge into the user config's. A `CODEX_HOME` of the
-       lane's own whose `auth.json` is a symlink to the owner's has no user config to skip, and Codex
-       rotated a fake login through the link, in the one file (the owner's own login was not run, below).
-       The home does not stay the link alone: at its first launch Codex writes its own `config.toml` there,
-       with its interface's keys (`[tui] screen_reader_detection_done`, `[tui.model_availability_nux]`),
-       dialog or not, beside its runtime files, so C2 must not expect an empty home.
-       It still needs `NO_SERVERS_CODEX`, as the
-       login's `apps` and `plugins` bring servers of their own. It loses what the user config set (model,
-       effort, sandbox and approval mode), so the launch passes those itself;
+       mcp_servers={}` empties nothing, as `-c` tables merge into the user config's. So the lane runs on a
+       `CODEX_HOME` of its own, `<root>/local/codex/<lane>` (`orcabackend.codex_home`, mode 700), which
+       `steward launch` gives it: the start makes it once the worktree is made, its `auth.json` a symlink to
+       the owner's (`$CODEX_HOME/auth.json`, else `~/.codex/auth.json`), never a copy, so it has no user
+       config to skip, and Codex rotated a fake login through the link, in the one file (C1; the owner's own
+       login was not run). The home does not stay the link alone: at its first launch Codex writes its own
+       `config.toml` there, with its interface's keys (`[tui] screen_reader_detection_done`,
+       `[tui.model_availability_nux]`), dialog or not, beside its runtime files. The home is on the launch
+       record as the agent's own directory (`tmp`), so every removal of the tree, a refused start's and a
+       retire's, deletes it whole (`dispatch.delete`), the link alone, never the owner's file it leads to,
+       and `doctor`'s `lane.tmp` names one a retire left. It still needs `NO_SERVERS_CODEX`, as the login's
+       `apps` and `plugins` bring servers of their own. It loses what the user config set (model, effort,
+       sandbox and approval mode), so the launch passes the model and effort itself, `--model` and
+       `--effort`, else `plain.codex_model` and `plain.codex_effort`, the effort with no model too, and
+       Orca's permission flag, `--dangerously-bypass-approvals-and-sandbox`, as Orca launches Codex;
      - **the folder trusted by flag.** A home with no trust record for the folder shows Codex's trust
        dialog, `--dangerously-bypass-approvals-and-sandbox` or not; typed text there is lost and its Enter
        trusts the folder, written into that home's `config.toml`. Orca refuses to type into it: `worker-start`
-       fails at `agent_readiness` with "Agent startup blocked: agent-trust-workspace". `-c
-       'projects={"<worktree>"={trust_level="trusted"}}'` skips the dialog and writes no trust record (the
-       dotted form `projects."<p>".trust_level` does not);
+       fails at `agent_readiness` with "Agent startup blocked: agent-trust-workspace". So the launch passes
+       `-c 'projects={"<worktree>"={trust_level="trusted"}}'`, keyed by the worktree's path and its real
+       path, which skips the dialog and writes no trust record (the dotted form `projects."<p>".trust_level`
+       does not);
+     - **the question tools off**, by `-c tools.experimental_request_user_input={enabled=false}`
+       (`NO_ASK_CODEX`), so its tree holds no guard file (§2);
      - **the prompt reached, read from Orca.** Codex has no hook that marks its prompt: a `SessionStart` hook
        runs only once the first prompt is submitted, and only past a hook-trust dialog or with
        `--dangerously-bypass-hook-trust`. Orca names the terminal `agentIdentity: codex` at the prompt (none
-       while the trust dialog shows), and `worker-start`'s own readiness stage refuses a dialog;
+       while the trust dialog shows), so `lane start` reads `terminal show` until it does, up to
+       `PROMPT_WAIT`, and dispatches only then: a terminal that ends first, a prompt that does not come
+       (naming a dialog, such as Codex's sign-in) or a failed `terminal show` refuses the start by name, as
+       for Claude, and `worker-start`'s own readiness stage refuses a dialog after;
      - **a tracked `.codex/config.toml`'s servers start**, the folder being trusted, unless the launch
        disables each by name (`-c mcp_servers.<name>.enabled=false`, which also works on the user config's
-       `[mcp_servers]` tables);
+       `[mcp_servers]` tables). So the start reads the checkout's `.codex/config.toml`, which Codex loads
+       from the project root down to the cwd, both the worktree, and disables each server its `mcp_servers`
+       names. A file it cannot read as TOML, or reads only through a link, as steward could not tell what
+       Codex reads, one that names a server no `-c mcp_servers.<name>` reaches (a name that is no TOML bare
+       key, such as `"a.b"`), and one that names a server of the role's set, whose keys Codex would merge
+       into the role's, refuse the start by name before any terminal opens;
      - **one server of Codex's own:** the interactive interface adds `codex_tui` (its thread and worktree
        tools: `create_thread`, `send_message_to_thread`, `create_worktree` and nine more), offered to the
-       model, as Claude adds its IDE's.
+       model, as Claude adds its IDE's, which nothing turns off: `lane.started` names it beside the set
+       (item 6; §2 Known limits);
+     - **the rest as Claude's:** Orca refuses `--model` and `--effort` with `--terminal`, and `lane retire`
+       closes the terminal steward opened, as above. It clears no `ORCA_*`: the lane's terminal has its own
+       alone (C1).
 5. **Tokens are never in config files.**
    - A stdio server is wrapped: `command` is steward's own launcher (`<checkout>/bin/steward`),
      `args = ["secret","run","--env","DOKPLOY_API_KEY=agents/<project>/dokploy-staging","--","npx","-y","@dokploy/mcp"]`,
@@ -3665,9 +3670,9 @@ How to handle it flexible?"*
    - The plain-text Dokploy key in `~/.codex/config.toml` moves to the agent vault when this ships.
 6. **Logging and elevation.**
    - A lane's `lane.started` records `mcp: [names]`, its rendered set, beside its `kind`, the role, so
-     `steward lane show` answers what the lane could reach: a plain lane's and a Claude Orca lane's (a Codex
-     Orca lane's set is its user config's, which steward does not read). Connectors are off for every lane
-     (decision 18), so it records none; `root.started` records the root session's set and `connectors`, the
+     `steward lane show` answers what the lane could reach, on either backend, of either agent; a Codex Orca
+     lane's also records `agent_mcp: ["codex_tui"]`, the server interactive Codex adds of its own (item 4).
+     Connectors are off for every lane (decision 18), so it records none; `root.started` records the root session's set and `connectors`, the
      one place the owner may list some. No config hash is recorded: nothing would read it, and the set's
      names are what a reader asks.
    - The MCP set is fixed for the life of a lane. Temporary elevation, such as production read during an

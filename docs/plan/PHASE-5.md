@@ -49,11 +49,11 @@ Each gap as the code and DESIGN state it at `main` (7430bb5), with the slice tha
 | --- | --- | --- |
 | `install` prints that it skipped the Codex plugin marketplace until phase 5, while steward registers none, as it writes nothing in the owner's Codex home | `install:55`; DESIGN §2, install step 3; decision 24 | C4 |
 | Codex reads the skills from `~/.agents/skills` natively: stated, with no "Verified vs assumed" row behind it | `install:40`; DESIGN §1; §9's phase 5 row | C1, C4 |
-| A Codex Orca lane keeps its user config's MCP servers, its plugins' included, as Orca launches its agent: steward renders no set for it and pre-launches only Claude | `steward/lanecmd.py:389`, `:406`; `steward/orcabackend.py:369`; `steward/launch.py:87`-`:88`; DESIGN §2 Known limits (since #503); §7 item 4 | C2 |
+| A Codex Orca lane keeps its user config's MCP servers, its plugins' included, as Orca launches its agent: steward renders no set for it and pre-launches only Claude | `steward/lanecmd.py:389`, `:406`; `steward/orcabackend.py:369`; `steward/launch.py:87`-`:88`; DESIGN §2 Known limits (since #503); §7 item 4 | C2 (closed, #514) |
 | Dispatch into a pre-launched Codex terminal is untested; the readiness mark steward waits for is a Claude `SessionStart` hook | DESIGN §7 item 4 and its "Verified vs assumed" row ("Codex and macOS not tested"); `steward/orcabackend.py:416` | C1 |
-| A Codex Orca lane's `lane.started` records no MCP set, so `lane show` cannot say what it could reach | DESIGN §7 item 6 | C2 |
-| A Codex Orca lane's question-tool deny is a guard file in its tree, so a repo that tracks `.codex/config.toml` runs it without the deny, unless the file denies them itself | `steward/orcabackend.py:246`; `steward/dispatch.py:65`; DESIGN §2 Known limits | C2 |
-| An Orca-launched Codex lane takes `--effort` only with `--model` | `steward/lanecmd.py:391`, `:396` | C2 |
+| A Codex Orca lane's `lane.started` records no MCP set, so `lane show` cannot say what it could reach | DESIGN §7 item 6 | C2 (closed, #514) |
+| A Codex Orca lane's question-tool deny is a guard file in its tree, so a repo that tracks `.codex/config.toml` runs it without the deny, unless the file denies them itself | `steward/orcabackend.py:246`; `steward/dispatch.py:65`; DESIGN §2 Known limits | C2 (closed, #514) |
+| An Orca-launched Codex lane takes `--effort` only with `--model` | `steward/lanecmd.py:391`, `:396` | C2 (closed, #514) |
 | A Codex root keeps its user config's servers, model and effort: interactive `codex` takes no `--ignore-user-config` (since #505) | `steward/launch.py:122`; DESIGN §2 Known limits; §7 item 4, the root session; the "Interactive `codex` takes `--ignore-user-config`" row | C1, C3 |
 | Watchers under `$monitors`, re-armed at most every 30 minutes, through the `codex-monitors` plugin or the native no-waiter loop: never run against `steward watch`. A Codex root steward starts runs with `-c features.plugins=false`, which stopped Codex fetching its installed plugins in §7's verified row (under `codex exec`) | `skills/steward-coordinator/SKILL.md:34`; `steward/launch.py:123`; DESIGN §1; §2, monitor protocol; decision 10 | C1, C5 |
 | Workers clear the `ORCA_*` identity variables they inherit (the 2026-10-14 test). A plain lane's agent drops them; an Orca lane's environment is Orca's, as `worker-start` passes none, and what a Codex worker there inherits is untested | `steward/dispatch.py:42`, `:380`; DESIGN §2, the role rule and the agent's environment; §9's phase 5 row | C1, C2 |
@@ -73,7 +73,7 @@ Each gap as the code and DESIGN state it at `main` (7430bb5), with the slice tha
 | Slice | Delivers | Depends on | Issue and PR |
 | --- | --- | --- | --- |
 | [C1](#c1-spike-codex-under-orca-and-at-the-root) | Answers to the Linux Codex questions | — | #512 |
-| [C2](#c2-codex-orca-lanes-on-the-rendered-set) | Codex Orca lanes on their role's set, pre-launched by steward | C1 | — |
+| [C2](#c2-codex-orca-lanes-on-the-rendered-set) | Codex Orca lanes on their role's set, pre-launched by steward | C1 | #514 |
 | [C3](#c3-a-codex-root-on-the-coordinators-set) | `steward root --agent codex` without the user config's servers | C1 | — |
 | [C4](#c4-codex-in-install) | `install`'s Codex step, by skill links alone | C1 | — |
 | [C5](#c5-codex-watchers) | The coordinator's watchers on Codex | C1 | — |
@@ -205,6 +205,19 @@ names them beside the role's set. If C1 finds no launch without the user config'
 slice out (above).
 - Depends on: C1.
 - DESIGN: §2 Known limits; §7 items 4 and 6; decision 18.
+
+**Built (#514), on C1's answers.** The lane runs on `<root>/local/codex/<lane>` as its `CODEX_HOME`, whose
+`auth.json` links the owner's and which a retire deletes with the tree (on the record as the agent's own
+directory, `tmp`), with `NO_SERVERS_CODEX`, the role's `-c mcp_servers`, the question tools off by `-c`, the
+worktree trusted by `-c projects`, the model and effort (`plain.codex_model` and `plain.codex_effort` unless
+given) and `--dangerously-bypass-approvals-and-sandbox`. Steward waits for Orca to name the terminal's agent
+`codex`, then dispatches with `--terminal`. It clears no `ORCA_*` (C1: the terminal's own alone). A tracked
+`.codex/config.toml`'s servers are disabled by name, and a file steward cannot read as TOML, reads only through
+a link, or that names a server no `-c` reaches or one of the role's set refuses the start. `lane.started` names the set and
+`agent_mcp: ["codex_tui"]`. With every Orca lane launched by steward, no lane's tree gets a guard file, and
+`worker-start` always takes `--terminal`. Not run against a real Codex login, which waits on the owner's
+`codex login`, nor on a Mac; a live check on a scratch Orca with a fake API follows the merge (DESIGN §2
+Known limits).
 
 ### C3. A Codex root on the coordinator's set
 

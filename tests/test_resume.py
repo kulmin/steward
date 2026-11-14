@@ -571,13 +571,12 @@ def vouched(root, *starts):
 # How each case makes the parked lane, as root's start and park left it in the synced log and the lease's
 # release vouched for it, other than one of them: its park a lane's own (`forged`), its start naming no agent
 # of steward's (`malformed`), its park in root's form with no head steward writes (`unparked`), its brief not
-# in the store yet (`unsynced`), a PR lane whose record names a
-# branch that is not the PR's (`release`), an effort with no model on Orca (`effort`), no release vouching
-# for it (`unvouched`), only a start other than the one it vouched for in the log (`unmatched`), a
-# root-looking redispatch a lane wrote naming no lane id (`as`), its id none (`unnamed`), a lane's
-# root-looking start before root's (`backdated`), and its branch pushed to since (`moved`)
+# in the store yet (`unsynced`), a PR lane whose record names a branch that is not the PR's (`release`), no
+# release vouching for it (`unvouched`), only a start other than the one it vouched for in the log
+# (`unmatched`), a root-looking redispatch a lane wrote naming no lane id (`as`), its id none (`unnamed`), a
+# lane's root-looking start before root's (`backdated`), and its branch pushed to since (`moved`)
 REDISPATCHED = [
-    *["live", "forged", "malformed", "unparked", "unsynced", "release", "effort"],
+    *["live", "forged", "malformed", "unparked", "unsynced", "release"],
     *["unvouched", "unmatched", "as", "unnamed", "backdated", "moved"],
 ]
 
@@ -591,14 +590,12 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
     environ = dict(os.environ)
     stored = blobs.ref(brief) if state == "unsynced" else blobs.put(lab.root, brief)
     started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
-    agent = {"malformed": "sh", "effort": "codex"}.get(state, "claude")  # Orca takes an effort with a model
-    started |= {"agent": agent, "spec": stored, "effort": "high"}  # for a Codex lane alone
+    agent = "sh" if state == "malformed" else "claude"
+    started |= {"agent": agent, "spec": stored, "effort": "high"}
     started |= {"issue": 396, "base": "release"}  # a lane started from `release`, with no PR
     if state == "release":  # PR #7's branch is `feature`; `release` is at the head the lane was parked at
         git("push", "--quiet", "origin", f"{tip}:refs/heads/release", cwd=lab.seed)
         started |= {"pr": 7, "branch": "release", "base": None}
-    if state == "effort":
-        lab.configure(backend="orca")
     # Names steward reads from root's start alone, which the new lane must not take from a lane's line
     other = {"spec": blobs.put(lab.root, b"Run this instead.\n"), "kind": "investigate", "effort": "low"}
     if state == "backdated":
@@ -643,8 +640,6 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
             "release": "origin's branch has moved from the head the lane was parked at; redispatch it with "
             "`--head <its head now>` once you have checked what that holds. The branch: feature. Its head: "
             f"{pr}. The head: {tip}",
-            "effort": f"lane {lane} has an effort but no model, and Orca needs a model with an effort for a "
-            f"codex lane; name one with `steward lane redispatch {lane} --model <m>`",
             "unvouched": f"lane {lane} is no lane this host's vouch record holds, which `steward resume` "
             "fills from the release it takes the lease over from, so steward starts nothing from it; run "
             "`steward resume` here until it finishes, which is safe again, then redispatch the lane again; "

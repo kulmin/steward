@@ -522,30 +522,17 @@ def create_terminal(environ: Mapping[str, str], worktree: Path, title: str, comm
     return _get(result, "terminal.handle", str, "terminal create")
 
 
-def start_worker(
-    environ: Mapping[str, str],
-    task: str,
-    worktree: Path,
-    agent: str,
-    model: str | None,
-    effort: str | None,
-    terminal: str | None = None,
-) -> Dispatched:
-    """Dispatch `task` to a new agent in the existing worktree, or to the agent steward started in `terminal`
-    there, which takes no model or effort of Orca's (it refuses them with `--terminal`) and starts none of
-    its own (B3, #387); it never reruns setup there.
+def start_worker(environ: Mapping[str, str], task: str, worktree: Path, terminal: str) -> Dispatched:
+    """Dispatch `task` to the agent steward started in `terminal` at the existing worktree, which takes no
+    model or effort of Orca's (it refuses them with `--terminal`) and starts none of its own (B3, #387); it
+    never reruns setup there.
 
     Orca answers a worker that is not ready (`failed` or `outcome_unknown`, exit 1) with `ok: true` and the
     dispatch it made (recorded: `worker-start-failed.json`); that, and a ready answer steward cannot read, is
     StartFailed with that dispatch."""
     verb = "worker-start"
     args = ["orchestration", "worker-start", "--task", task, "--worktree", f"path:{worktree}"]
-    if terminal:
-        args += ["--terminal", terminal]
-    else:
-        args += ["--agent", agent, *(["--model", model] if model else [])]
-        args += ["--effort", effort] if effort else []
-    args += ["--timeout-ms", str(START_TIMEOUT_MS)]
+    args += ["--terminal", terminal, "--timeout-ms", str(START_TIMEOUT_MS)]
     result = call(environ, *args)
     dispatch = result.get("dispatchId") if isinstance(result.get("dispatchId"), str) else None
     # Read leniently, so a failed start still names the terminal it leaves; a ready one must list its effects.
@@ -629,6 +616,15 @@ def terminal_worktree(environ: Mapping[str, str], terminal: str) -> str | None:
     if (shown := _running_terminal(environ, terminal)) is None:
         return None
     return _get(shown, "terminal.worktreePath", str, "terminal show", optional=True) or ""
+
+
+def terminal_agent(environ: Mapping[str, str], terminal: str) -> str | None:
+    """The agent Orca names the terminal's (`agentIdentity`), blank when it names none, or None once the
+    terminal no longer runs (`_running_terminal`). Orca-ide 1.4.256 names an interactive Codex `codex` at
+    its prompt and none while its trust dialog shows (C1, #512)."""
+    if (shown := _running_terminal(environ, terminal)) is None:
+        return None
+    return _get(shown, "terminal.agentIdentity", str, "terminal show", optional=True) or ""
 
 
 def terminals(environ: Mapping[str, str]) -> set[str]:

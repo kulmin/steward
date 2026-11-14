@@ -57,6 +57,7 @@ STARTED_INLINE = (
     "agent",
     "session",
     "mcp",
+    "agent_mcp",
 )
 LANE_HELP = "the lane id, or its Orca dispatch id"
 # A tree's uncommitted changes but what its index stages (`_changed`), read without a submodule's git, which
@@ -189,7 +190,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     )
     start.add_argument("--agent", choices=config.AGENTS, help="default: dispatch.agent in project.toml")
     start.add_argument("--model", help="the agent's model")
-    start.add_argument("--effort", help="the agent's reasoning effort (Orca needs --model with it)")
+    start.add_argument("--effort", help="the agent's reasoning effort")
     start.add_argument("--spec", required=True, metavar="<file>|-", help="the brief, from a file or stdin")
 
     listing = action("list", "list lanes that are not retired")
@@ -385,25 +386,15 @@ def start(
     lease.hold(root, environ)
     agent = args.agent or project.agent
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
-    # Orca launches a Codex lane's agent, and takes an effort only with a model; steward a Claude lane's
-    orca_launched = chosen == "orca" and agent == "codex"
     if chosen == "orca":
-        if args.effort and not args.model and redispatched and orca_launched:
-            raise Refused(
-                f"lane {redispatched.lane} has an effort but no model, and Orca needs a model with an effort "
-                f"for a {agent} lane; name one with `steward lane redispatch {redispatched.lane} --model <m>`"
-            )
-        if args.effort and not args.model and orca_launched:
-            raise UsageError(f"--effort needs --model for a {agent} lane on the orca backend")
         orcabackend.require(environ, reason)  # never falls back to plain
-        executable = None  # Orca, or `steward launch` in the lane's terminal, finds it
+        executable = None  # `steward launch` in the lane's terminal finds it
     else:
         executable = shutil.which(agent, path=environ.get("PATH"))
         if executable is None:
             raise Refused(f"{agent} is not on PATH")
-    # The lane's MCP servers, its role's (DESIGN §7), refused before anything is made; a Codex Orca lane's
-    # agent keeps its user config's (DESIGN §2, Known limits)
-    servers = () if orca_launched else mcp.rendered(project, args.kind, agent)
+    # The lane's MCP servers, its role's (DESIGN §7), refused before anything is made
+    servers = mcp.rendered(project, args.kind, agent)
     backend = BACKENDS[chosen](root, environ)
     if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
         try:
@@ -532,15 +523,13 @@ def start(
             # Where every tmux call of steward's for the lane reaches its server, whoever calls (#449)
             server = str(plain.server(root)) if chosen == "plain" else None
             lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=made, server=server)
-            # A Codex Orca lane's agent reads its guard from its tree (`orcabackend.guard`); none in a file
-            # the repo tracks, which `lane.started` names.
-            unguarded = backend.guard(lane) if chosen != "plain" else None
-            session = argv = None
-            if not orca_launched:  # steward launches the agent, on its role's servers (DESIGN §7)
-                rendered = mcp.arguments(project, servers, agent, worktree)
-            if chosen == "orca" and not orca_launched:  # what `steward launch` runs in the lane's terminal
-                argv = orcabackend.launch_args(root, lane, servers, rendered, args.model, args.effort)
-            elif chosen == "plain":
+            session = None
+            rendered = mcp.arguments(project, servers, agent, worktree)  # on its role's servers (DESIGN §7)
+            if chosen == "orca":  # what `steward launch` runs in the lane's terminal
+                argv = orcabackend.launch_args(
+                    project, lane, agent, servers, rendered, args.model, args.effort
+                )
+            else:
                 if agent == "claude":  # a version 4 UUID, as uuid.uuid4 makes it; uuid imports platform
                     digits = os.urandom(16).hex()
                     digits = f"{digits[:12]}4{digits[13:16]}{'89ab'[int(digits[16], 16) % 4]}{digits[17:]}"
@@ -576,7 +565,7 @@ def start(
             due_at = clock.iso(clock.now(environ) + datetime.timedelta(seconds=due))
             # Named by their hash and stored by the append once the event fits, so a refused one leaves none
             # of them behind (#379).
-            contents = (*([json.dumps(argv).encode()] if argv else []), spec.encode())
+            contents = (json.dumps(argv).encode(), spec.encode())
             contents += tuple(text.encode() for _, text in rules)
             started = {
                 "lane": lane,
@@ -591,13 +580,14 @@ def start(
                 "model": args.model,
                 "effort": args.effort,
                 "session": session,
-                **({"mcp": [server.name for server in servers]} if argv else {}),
-                **({"argv": blobs.ref(contents[0])} if argv else {}),
+                "mcp": [server.name for server in servers],
+                # The server interactive Codex adds of its own, which nothing turns off (C1, #512)
+                **({"agent_mcp": ["codex_tui"]} if chosen == "orca" and agent == "codex" else {}),
+                "argv": blobs.ref(contents[0]),
                 "spec": blobs.ref(spec.encode()),
                 "brief": brief,
                 "rules": [{"name": name, "blob": blobs.ref(text.encode())} for name, text in rules],
                 "due_at": due_at,
-                **({"unguarded": unguarded} if unguarded else {}),
             }
             # `started`: the digest of the start a park vouches for (`digested`), which no lane can write here
             lanes.update_record(
@@ -634,9 +624,6 @@ def start(
         expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
         expectation |= {"what": "worker_done by due", "due_at": due_at}
         lanes.append(root, lane, "expect.added", expectation, environ, by="root")
-    if unguarded:
-        said = f"{repo.name} tracks {unguarded}, so this lane's agent runs without steward's guard"
-        print(log.inert(f"WARN: {said} against asking the owner"), file=sys.stderr)
     print(lane)
     return 0
 
@@ -855,7 +842,7 @@ def _changed(
         tree = lane("ls-tree", "-r", "-z", "HEAD").split("\0")
         # The files at the tree's top that are never the lane's, while HEAD tracks nothing at their path,
         # where its directory goes or below it, out of what git lists, each with what it holds as theirs: the
-        # guard an Orca start wrote (`orcabackend.guard`), steward's, its record's bytes, and Claude's lock
+        # guard a Codex Orca start before #514 wrote, steward's, its record's bytes, and Claude's lock
         # (`CLAUDE_LOCK`), Claude's record (`_claude_lock`). Anything else at their path counts (`_foreign`).
         # Once HEAD tracks one (the lane rebased onto a main that does, which replaced the guard), it is the
         # repo's, counted as any.

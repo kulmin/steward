@@ -54,10 +54,10 @@ NO_MAINTENANCE = "'maintenance.auto'='false'"
 TMP_NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")
 # No lane, nor a coordinator session at the root, may block on the owner with an interactive question
 # (#448, DESIGN §2): Claude Code's AskUserQuestion is denied, and Codex's question tools are off
-# (`request_user_input` and its async form, which `codex exec` offers too). A plain lane takes them as flags
-# (`plain.launch_args`); an agent Orca or the owner launches takes no flag of steward's, so it reads them
-# from its file, relative to its working directory: the lane's tree (`orcabackend.guard`) or the root
-# (`init`). Probed on Claude Code 2.1.316 and Codex 0.166.
+# (`request_user_input` and its async form, which `codex exec` offers too). Every lane and `steward root` take
+# them as flags (`plain.launch_args`, `orcabackend.launch_args`); a session the owner launches at the root
+# takes no flag of steward's, so it reads them from its file there (`init`). Probed on Claude Code 2.1.316
+# and Codex 0.166.
 NO_ASK_CLAUDE = {"permissions": {"deny": ["AskUserQuestion"]}}
 NO_ASK_CODEX = "tools.experimental_request_user_input={enabled=false}"  # as Codex's `-c` takes it
 NO_ASK_FILES = {

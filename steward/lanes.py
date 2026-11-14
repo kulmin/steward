@@ -390,7 +390,7 @@ RECORD = {
     # `parked`: origin's tip of the lane's branch, which its park checked holds its HEAD (`lanecmd._retire`)
     # `started`: the digest of its `lane.started` (`lanecmd.digested`), which a park vouches for
     # `redispatching`: the parked lane a redispatch started this one in place of (`lanecmd.start`)
-    # `guard`: what an Orca start wrote at its agent's guard file in the tree (`orcabackend.guard`)
+    # `guard`: what a Codex Orca start before #514 wrote at its agent's guard file in the tree
     **dict.fromkeys(
         ("session", "brief", "resumed_by", "removing", "parked", "started", "redispatching", "guard"), str
     ),
@@ -402,7 +402,7 @@ RECORD = {
     "tmp_env": dict.fromkeys(TMP_NAMES, Path),
     # Whether the start made the agent its own temporary directory (`lanecmd.start`), unrecorded before #427
     # `parking`: whether `handoff --park` told the lane to park (`handoff._park`)
-    # `opened`: whether steward opened the lane's terminal, a Claude Orca lane's (`orcabackend._launch`)
+    # `opened`: whether steward opened the lane's terminal, an Orca lane's (`orcabackend._launch`)
     **dict.fromkeys(("launched", "retired", "exited", "tmp_own", "parking", "opened"), bool),
     "argv": [events.ARGUMENT],
     # A pid, as a C int, and whether ps could not tell its start time (`plain._identified`); `sent`, the epoch

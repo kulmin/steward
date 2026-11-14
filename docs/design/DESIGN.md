@@ -158,8 +158,8 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
 2. Links the skills into `~/.agents/skills` and `~/.claude/skills`.
 3. Writes nothing in the owner's Codex home (decision 24): Codex gets the skills only through step 2's links
    in `~/.agents/skills`, and `install` registers no Codex plugin marketplace or plugin, which would write
-   `~/.codex/config.toml`. Until phase 5's C4 (`docs/plan/PHASE-5.md`) it still prints that it skipped a
-   marketplace step.
+   `~/.codex/config.toml`. It says so once: `codex: reads steward's skills from the links in
+   <HOME>/.agents/skills`.
 4. Has `init` (step 5) write steward's block of `~/Projects/.stignore` (§6.3) from every `project.toml`
    found under `~/Projects`, plus steward's own block, and make `~/Projects` a Syncthing folder of its own
    (§6.3, #454), before the root's local repository is made and before anything is shared.

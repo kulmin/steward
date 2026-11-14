@@ -47,8 +47,8 @@ Each gap as the code and DESIGN state it at `main` (7430bb5), with the slice tha
 
 | Gap | Where it lives | Slice |
 | --- | --- | --- |
-| `install` prints that it skipped the Codex plugin marketplace until phase 5, while steward registers none, as it writes nothing in the owner's Codex home | `install:55`; DESIGN §2, install step 3; decision 24 | C4 |
-| Codex reads the skills from `~/.agents/skills` natively: stated, with no "Verified vs assumed" row behind it | `install:40`; DESIGN §1; §9's phase 5 row | C1, C4 |
+| `install` prints that it skipped the Codex plugin marketplace until phase 5, while steward registers none, as it writes nothing in the owner's Codex home | `install:55`; DESIGN §2, install step 3; decision 24 | C4 (closed, #518) |
+| Codex reads the skills from `~/.agents/skills` natively: stated, with no "Verified vs assumed" row behind it | `install:40`; DESIGN §1; §9's phase 5 row | C1, C4 (closed, #518) |
 | A Codex Orca lane keeps its user config's MCP servers, its plugins' included, as Orca launches its agent: steward renders no set for it and pre-launches only Claude | `steward/lanecmd.py:389`, `:406`; `steward/orcabackend.py:369`; `steward/launch.py:87`-`:88`; DESIGN §2 Known limits (since #503); §7 item 4 | C2 (closed, #514) |
 | Dispatch into a pre-launched Codex terminal is untested; the readiness mark steward waits for is a Claude `SessionStart` hook | DESIGN §7 item 4 and its "Verified vs assumed" row ("Codex and macOS not tested"); `steward/orcabackend.py:416` | C1 |
 | A Codex Orca lane's `lane.started` records no MCP set, so `lane show` cannot say what it could reach | DESIGN §7 item 6 | C2 (closed, #514) |
@@ -75,7 +75,7 @@ Each gap as the code and DESIGN state it at `main` (7430bb5), with the slice tha
 | [C1](#c1-spike-codex-under-orca-and-at-the-root) | Answers to the Linux Codex questions | — | #512 |
 | [C2](#c2-codex-orca-lanes-on-the-rendered-set) | Codex Orca lanes on their role's set, pre-launched by steward | C1 | #514 |
 | [C3](#c3-a-codex-root-on-the-coordinators-set) | `steward root --agent codex` without the user config's servers | C1 | #516 |
-| [C4](#c4-codex-in-install) | `install`'s Codex step, by skill links alone | C1 | — |
+| [C4](#c4-codex-in-install) | `install`'s Codex step, by skill links alone | C1 | #518 |
 | [C5](#c5-codex-watchers) | The coordinator's watchers on Codex | C1 | — |
 | [C6](#c6-codex-gates) | A Codex gate lane that posts its verdict | C1; C2 unless C1 rules it out | — |
 | [C7](#c7-steward-memory-export) | `steward memory export` | — | — |
@@ -251,6 +251,11 @@ writes the owner's `~/.codex/config.toml`, and it stops printing that it skipped
 not read the links there, C4 states that limit in DESIGN and links nothing into the owner's Codex home.
 - Depends on: C1.
 - DESIGN: §2, install step 3; §1; decision 24.
+
+**Built (#518), on C1's answer that Codex reads the links.** `install` prints, once, that Codex reads
+steward's skills from the links in `~/.agents/skills`, in place of the skipped marketplace step, and writes
+nothing in the owner's Codex home: `tests/test_install.py` checks a fake one's files are unchanged after two
+runs. Doctor prints no skills line, so none names Codex. Not run on a Mac.
 
 ### C5. Codex watchers
 

@@ -406,8 +406,9 @@ def _emit(
     """Print the watcher's events after its cursor, a grouped one's of its group alone, moving the cursor past
     each once it is printed, or once it is passed over as another group's, so a tick reads only the rows
     logged since the last; `last_event` stays the last printed. With `wakes`, the environment of a watcher
-    `steward root` armed, each line is delivered to that Codex root (`inbox.wake`) in place of printing it,
-    and a delivery that fails leaves the cursor before it, for the next tick."""
+    `steward root` armed, each line is delivered to that Codex root (`inbox.wake`) in place of printing it:
+    once it is its inbox entry, whose wake only tries, the cursor moves past it; an entry that cannot be
+    logged leaves the cursor before it, for the next tick."""
     kinds = list(watcher.tags)
     connection = cache.refresh(root)
     try:

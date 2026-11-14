@@ -41,6 +41,7 @@ from steward import (
     inbox,
     lanecmd,
     lanes,
+    log,
     orca,
     orcabackend,
     plain,
@@ -3095,6 +3096,25 @@ def wakes(lab):
     return [message for message in mailbox if "line" in json.loads(message["payload"] or "{}")]
 
 
+def waking(lab, watcher, until, what, env=None):
+    """Run `steward watch <watcher> --wake` as this process's child, as `steward root` arms it, until `until`
+    holds; its stdout and stderr."""
+    argv = [CHECKOUT / "bin" / "steward", "watch", *watcher, "--interval", "0.1", "--wake", str(os.getpid())]
+    env = {**os.environ, **WATCHED, **(env or {})}
+    child = subprocess.Popen(argv, cwd=lab.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        lab.wait(until, what=what)
+    finally:
+        child.send_signal(signal.SIGTERM)
+        out, err = child.communicate(timeout=TIMEOUT)
+    return out.decode(), err.decode()
+
+
+def lined(lab):
+    """The lines a watcher logged as inbox entries, in the log's order."""
+    return [event["data"]["line"] for event in lab.events() if event["kind"] == "inbox.line"]
+
+
 def expect(lab, what, due):
     added = steward("expect", "add", "--what", what, "--due", due, cwd=lab.root, env={"STEWARD_CLOCK": T0})
     assert added.returncode == 0, added.stderr
@@ -3108,29 +3128,14 @@ def test_a_watcher_line_reaches_a_codex_root_on_orca_once_by_its_entry_and_its_w
     # Orca nudges the root for: a drain delivers the line once, and the pull takes the wake and logs nothing
     # of it, however often it is sent, as a watcher re-armed before it saved its cursor sends it again.
     late = expect(lab, "the gate", "30m")
-    argv = [
-        CHECKOUT / "bin" / "steward",
-        "watch",
-        "expectations",
-        "--interval",
-        "0.1",
-        "--wake",
-        str(os.getpid()),
-    ]
-    watcher = subprocess.Popen(
-        argv, cwd=lab.root, env={**os.environ, **WATCHED}, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-    )
-    try:
-        lab.wait(lambda: wakes(lab), what="the wake")
-    finally:
-        watcher.send_signal(signal.SIGTERM)
-        out, err = watcher.communicate(timeout=TIMEOUT)
-    assert out.decode().splitlines() == ["START expectations -"], err  # the line goes to the root alone
+    out, err = waking(lab, ["expectations"], lambda: wakes(lab), "the wake")
+    assert out.splitlines() == ["START expectations -"], err  # the line goes to the root alone
     line = f'OVERDUE {late} "the gate" was due 2026-10-16T10:30:00.000Z'
     (entry,) = [event for event in lab.events() if event["kind"] == "inbox.line"]
     assert entry["data"] == {"line": line} and entry["actor"] == "monitor:expectations"
     (wake,) = wakes(lab)
-    assert (wake["to_handle"], wake["type"], wake["subject"]) == ("run:run_test", "status", line)
+    shown = orcabackend.cut(log.shown(line))
+    assert (wake["to_handle"], wake["type"], wake["subject"]) == ("run:run_test", "status", shown)
     assert wake["nudged"] and json.loads(wake["payload"]) == {"line": entry["id"]}
     drained = steward("inbox", "drain", cwd=lab.root)
     (heading, *entries) = drained.stdout.splitlines()
@@ -3199,4 +3204,54 @@ def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_a
     overdue = sorted(line.split()[1] for line in lines() if line.startswith("OVERDUE "))
     assert overdue == sorted([first, second])
     drained = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
-    assert sorted(line.strip() for line in drained if line.startswith("  ")) == lines()
+    assert sorted(line.strip() for line in drained if line.startswith("  ")) == sorted(lined(lab))
+
+
+def test_a_line_with_a_nul_reaches_a_codex_root_and_so_does_every_later_line_of_its_group(lab):
+    # A check's output is the check's own: a NUL in it, which no argv carries, must neither fail the wake
+    # nor hold the watcher before its line, so the group's next ALERT still reaches the root (#519). Orca
+    # shows the wake's subject as `log.shown` renders the line, cut as a lane message's subject.
+    flag = lab.tmp / "failing"
+    nul = ["sh", "-c", r"printf 'disk\000full\n'; exit 1"]
+    later = ["sh", "-c", f"test ! -e {shlex.quote(str(flag))}"]
+    checks = "".join(
+        f'\n[[checks]]\nname = "{name}"\ngroup = "prod"\ncommand = {json.dumps(command)}\ninterval = 1\n'
+        for name, command in (("disk", nul), ("later", later))
+    )
+    lab.configure(extra=checks)
+
+    def arrived(count):
+        return len(lined(lab)) == count and len(wakes(lab)) == count
+
+    def later_too():
+        if arrived(1):  # the NUL line's entry and wake: the later check now fails
+            flag.touch()
+        return arrived(2)
+
+    waking(lab, ["checks", "prod"], later_too, "the later line's entry and wake")
+    first, second = lined(lab)
+    assert first.startswith("ALERT disk disk\x00full") and second.startswith("ALERT later")
+    subjects = [message["subject"] for message in wakes(lab)]
+    assert subjects == [orcabackend.cut(log.shown(line)) for line in lined(lab)]
+    assert "\\x00" in subjects[0]
+
+
+def test_a_wake_orca_refuses_is_given_up_and_never_holds_a_later_line_from_its_entry(lab):
+    # A wake is best effort: the line is an inbox entry first, which the next drain delivers, so a wake Orca
+    # refuses for good is retried a bounded number of times, then given up with a note in the watcher's log,
+    # and the watcher goes on to its next line (#519).
+    first, second = expect(lab, "the gate", "30m"), expect(lab, "the merge", "20m")
+    refused = {"FAKE_ORCA_FAILS": "orchestration send: Orca is down"}
+
+    def passed():  # both lines are entries, and the watcher's cursor is past the second, its wake given up
+        events = [event for event in lab.events() if event["kind"] == "inbox.line"]
+        if len(events) < 2:  # the watcher saved its file before it logged the first
+            return False
+        monitor = json.loads((cache.monitors_dir(lab.root) / "expectations.json").read_text())
+        return monitor["last_event"] == events[1]["subject"].removeprefix("line:")
+
+    _, err = waking(lab, ["expectations"], passed, "the watcher past both lines", refused)
+    assert sorted(line.split()[1] for line in lined(lab)) == sorted([first, second])
+    assert wakes(lab) == [] and err.count("gave up waking the root") == 2, err
+    sends = [json.loads(line)["argv"][:2] for line in (lab.orca / "calls.jsonl").open()]
+    assert sends.count(["orchestration", "send"]) == 2 * inbox.WAKE_TRIES

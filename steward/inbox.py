@@ -21,16 +21,19 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
 from steward import blobs, cache, clock, events, lanes, log, orca, plain, watch
 from steward.dispatch import Marked, Refusal, Refused, Written, parts
-from steward.orcabackend import OrcaBackend, said
+from steward.orcabackend import OrcaBackend, cut, said
 from steward.project import resolve
 
 TYPES = {"lane.done": "worker_done", "lane.ask": "question", "lane.escalation": "escalation"}
 ENTRY_KINDS = (*TYPES, "inbox.message", "inbox.line")
+WAKE_TRIES = 3  # times `wake` sends a line's wake that Orca refuses before it gives it up
+WAKE_PAUSE = 1.0  # seconds between them
 KEPT = "inbox.kept"  # the Runs `kept`; not `.json`, which names a watcher's file here (`cache`)
 
 
@@ -167,7 +170,12 @@ def wake(root: Path, environ: Mapping[str, str], *, event: str, line: str, actor
     message: once the root's agent quits, Orca types its nudge into the terminal's shell, which runs the
     nudge's `orca orchestration check` and discards what it took (#519). A pull takes the wake and logs
     nothing of it (`OrcaBackend._note`), so the line is delivered once, however often its wake is sent. The
-    Run is kept once the wake is sent, so a drain pulls it, as it pulls no Run without lanes otherwise."""
+    Run is kept once the wake is sent, so a drain pulls it, as it pulls no Run without lanes otherwise. The
+    wake is best effort, as the entry already holds the line: one Orca refuses is tried WAKE_TRIES times, then
+    given up with a note on stderr, the watcher's log, so it never holds the watcher before its later lines.
+    Orca shows the line as its subject, as a terminal shows it (`log.shown`) and cut as a lane message's
+    subject is (`orcabackend.cut`): the line is a check's output, a lane's text, which an argv may not
+    carry as it is (a NUL)."""
     subject = f"line:{event}"
     connection = cache.refresh(root)
     try:
@@ -180,12 +188,20 @@ def wake(root: Path, environ: Mapping[str, str], *, event: str, line: str, actor
         if logged
         else events.append(root, "inbox.line", actor=actor, subject=subject, data=data, environ=environ)["id"]
     )
-    try:
-        run = orca.ensure_run(environ, root, f"steward {root.name}")
-        orca.wake(environ, run=run, line=line, entry=entry)
-    except orca.OrcaError as error:  # the watcher says it and tries again on its next tick
-        raise Refusal("Orca did not take the wake: ", *said(error)) from None
-    keep(root, run, True)
+    shown = cut(log.shown(line))
+    for tries in range(1, WAKE_TRIES + 1):
+        try:
+            run = orca.ensure_run(environ, root, f"steward {root.name}")
+            orca.wake(environ, run=run, line=shown, entry=entry)
+        except orca.OrcaError as error:
+            if tries == WAKE_TRIES:
+                gave_up = f"steward: gave up waking the root for {entry} after {tries} tries: "
+                print(log.shown(gave_up + log.recordable(*said(error))), file=sys.stderr, flush=True)
+                return
+            time.sleep(WAKE_PAUSE)
+        else:
+            keep(root, run, True)
+            return
 
 
 def _pull(

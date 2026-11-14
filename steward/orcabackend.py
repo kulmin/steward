@@ -345,10 +345,15 @@ def trust(environ: Mapping[str, str], folder: Path) -> None:
 
 def _subject(prefix: str, body: str) -> str:
     """The subject of a lane's message, which Orca shows and an `inbox.message` records, should no lane here
-    own the message's dispatch: the body's first line, which `scrub.check` passed, cut to SUBJECT characters
-    and before a token shape the line lacks (`log.trimmed`, #276)."""
+    own the message's dispatch: the body's first line, which `scrub.check` passed, `cut`."""
     line = body.strip().splitlines()[0] if body.strip() else ""
-    return f"{prefix}: {log.trimmed(line[:SUBJECT], False, True)}" if line else prefix
+    return f"{prefix}: {cut(line)}" if line else prefix
+
+
+def cut(line: str) -> str:
+    """A line as a subject Orca shows: cut to SUBJECT characters and before a token shape the line lacks
+    (`log.trimmed`, #276)."""
+    return log.trimmed(line[:SUBJECT], False, True)
 
 
 class OrcaBackend(DispatchBackend):

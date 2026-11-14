@@ -1723,9 +1723,12 @@ and never repeats an unchanged state:
   through the exec, at the root in a session of its own, its stdout discarded and its stderr in
   `local/monitors/<name>.log`. In place of printing a line, such a watcher logs it once as an inbox entry,
   `inbox.line` (subject `line:<event id>`), then sends the Run the terminal coordinates (bound as `lane
-  start` binds one, when none is) a `status` message naming that entry, and marks the Run kept, so a drain
-  pulls it; only then does its cursor move past the line. So a wake Orca did not take is sent again on the
-  next tick, and an entry already logged is not logged again. A pull takes the wake and logs nothing of it,
+  start` binds one, when none is) a `status` message naming that entry, its subject the line as a terminal
+  shows it, cut as a lane message's subject, and marks the Run kept, so a drain pulls it. Its cursor moves
+  past the line once the entry is logged, whether or not the wake is sent: the wake is best effort, sent up
+  to 3 times, 1 s apart, then given up with a line in the watcher's log, so no line Orca cannot take holds
+  the watcher before its later ones; the entry still reaches the root at its next drain, and one logged
+  before the watcher stopped is not logged again. A pull takes the wake and logs nothing of it,
   as the log holds its entry: `inbox drain` delivers each line once, under `DELIVERY <id> <n> line`, however
   often its wake is sent. The entry carries the line, never the Orca message: once the root's agent quits,
   Orca types its nudge into the terminal's shell, whose command substitution runs the nudge's `orca

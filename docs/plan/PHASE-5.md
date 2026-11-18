@@ -330,14 +330,15 @@ slice C1 ruled out and the limit the run kept for it.
 
 **Run (#526, 2026-11-18, codex-cli 0.167.2, orca-ide 1.4.256, Linux; times in the project's zone).** Issue
 #527 (lanes keep to DRY and KISS) went from dispatch to merge under a Codex root, with no hand in it but the
-prompts typed into that root as the owner's. C1 ruled out no slice, so the run used C2's Orca lanes and C3's root on Orca. The rig
-was B5's: a scratch `orca-ide serve` in its own unit and HOME, and a scratch root made by `steward init` whose
-one repo is `kulmin/steward`, with this project's `project.toml` (only `dispatch.agent = "codex"` changed)
+prompts typed into that root as the owner's. C1 ruled out no slice, so the run used C2's Orca lanes and C3's
+root on Orca. The rig: a scratch `orca-ide serve` in its own unit and HOME, and a scratch root made by
+`steward init` whose one repo is `kulmin/steward`, with this project's `project.toml` (only `dispatch.agent = "codex"` changed)
 and its `rules/`, the DRY and KISS rule included. Its terminals ran on the owner's login. The root had this
 host's id, so it held the project lease by reading it from origin and never wrote it (`refs/steward/lease`
 stayed at its commit).
-- **Start.** At 22:25:37, `steward root --agent codex` in the root's Orca terminal logged `root.started`
-  (no servers, `agent_mcp: ["codex_tui"]`) and armed `watch lanes`, `expectations` and `github` with `--wake`.
+- **Start.** `steward root --agent codex` in the root's Orca terminal logged `root.started` at 22:25:37
+  (no servers, `agent_mcp: ["codex_tui"]`) and armed `watch lanes`, `expectations` and `github` with `--wake`
+  by 22:25:38.
   The project declares no `[[checks]]`, so no checks watcher ran.
 - **One stall, steered.** Asked to run #527, the root stopped on doctor's `sync` FAIL (a scratch root outside
   `~/Projects`), since the coordinator skill clears a FAIL before dispatching. An owner ruling typed into the
@@ -356,24 +357,26 @@ stayed at its commit).
   net lines, the gate verdict's head SHA, and `Closes #527`.
 - **The receipt.** The squash's merge record, and the author lane's logged report, which the recording lane's
   report keeps, as the scratch root is gone.
-- **Watcher lines.** Orca nudged the idle root for each one, and its scratch database shows every message read.
+- **Watcher lines.** Each one has a `status` message in Orca's scratch database, and the database shows every
+  one read.
 
   | Line (watcher) | Logged | The root's step |
   | --- | --- | --- |
   | `HEAD steward#528 f3c2d27` (github) | 22:31:46 | drained at 22:31:54; first gate at 22:32:12 |
-  | `MET` the first gate's done (expectations) | 22:36:40 | with its `worker_done`: retired at 22:37:03 |
-  | `REVIEW steward#528 … CHANGES REQUESTED` (github) | 22:36:52 | the finding sent to the author at 22:37:23 |
-  | `HEAD steward#528 540a7ca` (github) | 22:38:54 | second gate at 22:39:21 |
-  | `MET` the second gate's done (expectations) | 22:42:22 | with its `worker_done`: retired at 22:42:40 |
-  | `REVIEW steward#528 … CLEAN` (github) | 22:43:00 | drained; waits for CI and the author |
-  | `MET` ×2, the author's done (expectations) | 22:52:45 | with its `worker_done`: retired; merged at 22:53:27 |
+  | `MET` the first gate's done (expectations) | 22:36:40 | drained at 22:36:49, after the gate's `worker_done` (drained at 22:36:38); retired at 22:37:03 |
+  | `REVIEW steward#528 … CHANGES REQUESTED` (github) | 22:36:52 | drained at 22:37:11; the finding sent to the author at 22:37:23 |
+  | `HEAD steward#528 540a7ca` (github) | 22:38:54 | drained at 22:39:02; second gate at 22:39:21 |
+  | `MET` the second gate's done (expectations) | 22:42:22 | drained with its `worker_done` at 22:42:30; retired at 22:42:40 |
+  | `REVIEW steward#528 … CLEAN` (github) | 22:43:00 | drained at 22:43:06; after its acknowledgement at 22:43:10, the root logged nothing until 22:52:55 |
+  | `MET` ×2, the author's done (expectations) | 22:52:45 | drained with its `worker_done` at 22:52:55; retired at 22:53:04; merged at 22:53:27 |
   | `CI steward#528 passed on 540a7ca` (github) | 22:53:11 | drained at 22:53:37, after the merge; CI ended at 22:51:44 |
-  | `MERGED steward#528 as bb698e7` (github) | 22:54:13 | drained; nothing left |
-- **The owner's files.** The owner's `~/.codex/config.toml`, `hooks.json` and `plugins/` (marketplaces
-  included), `~/.claude/settings.json` and `~/.claude.json`'s `mcpServers` hashed the same before and after
-  the run. The Codex login (`auth.json`) was not refreshed. `~/.config/orca`, read by stat, changed only in
-  what the owner's own Orca writes as it runs (caches, its terminals' history, the existing devices' last
-  seen). Nothing there names the scratch run.
+  | `MERGED steward#528 as bb698e7` (github) | 22:54:13 | drained at 22:54:20; acknowledged at 22:54:24, the log's last event |
+- **The owner's files.** The owner's `~/.codex/config.toml`, `hooks.json` and `plugins/`,
+  `~/.claude/settings.json` and `~/.claude.json`'s `mcpServers` hashed the same before and after the run.
+  The Codex login's `auth.json` kept its 22:14 mtime through the run. `~/.config/orca`, read by stat,
+  changed only in what the owner's own Orca writes as it runs (caches, its terminals' history, its plugins'
+  data, its stats, and one existing device's last seen); none of it names the scratch run's directories or
+  its Orca runtime.
 - **Limits kept.** C8: not run on a Mac (Seatbelt, the Keychain). The plain-backend wake: the run's root was
   on Orca, while a Codex root on the plain backend still has no wake (DESIGN §2, Known limits). And the root
   was a scratch one, not this project's own.

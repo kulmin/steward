@@ -37,18 +37,9 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
    When no such test exists (for example, only a costly end-to-end test would kill it), or the survivor is
    detail-level or equivalent, it gets a one-line note in the summary, never a pinning test and never a
    REAL finding.
-4. **Check the simplicity rule** (lane contract above) on the diff. Flag each of these:
-   - a new file, and whether the PR body gives its one-line reason;
-   - a new exported or public symbol with a single caller (a one-use wrapper, a helper that belongs in its
-     consumer);
-   - a helper that duplicates an existing shared one;
-   - an option, flag or parameter that no caller passes;
-   - a defensive branch the types already exclude;
-   - flat module growth: a module folder gaining top-level entries where an existing sub-folder fits;
-   - a PR body without the net line count.
-
-   A violation that adds avoidable structure is **REAL**: ask for the fold or the delete in the same PR,
-   never a follow-up.
+4. **Check the diff and PR body** against the lane contract's **Simplicity at the source** section. Every
+   DRY or KISS violation is **REAL** and requires a **CHANGES REQUESTED** verdict. Name each instance and
+   the shared or simpler form the author must use in this PR.
 5. **Check the tests the PR adds or touches** against the six test-worth criteria. A new test that fails one
    is REAL (ask for its deletion); an absence guard is REAL wherever the PR touches it.
 6. **Check the project rules appended to your brief**, each one, on the diff.

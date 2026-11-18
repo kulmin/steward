@@ -38,8 +38,8 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
    detail-level or equivalent, it gets a one-line note in the summary, never a pinning test and never a
    REAL finding.
 4. **Check the diff and PR body** against the lane contract's **Simplicity at the source** section. Every
-   DRY or KISS violation is **REAL** and requires a **CHANGES REQUESTED** verdict. Name each instance and
-   the shared or simpler form the author must use in this PR.
+   DRY or KISS violation is **REAL** and requires a **CHANGES REQUESTED** verdict. Specify the shared or
+   simpler form the author must use in this PR.
 5. **Check the tests the PR adds or touches** against the six test-worth criteria. A new test that fails one
    is REAL (ask for its deletion); an absence guard is REAL wherever the PR touches it.
 6. **Check the project rules appended to your brief**, each one, on the diff.

@@ -82,9 +82,12 @@ Each rule carries its reason and, where there is one, the owner's words.
 
 ## Simplicity at the source
 
-The owner: "include our simplification ... so it won't create slop like this in the first place". Every new
-or changed line must already pass the clean-up bar, so no later PR has to remove it. This section is the one
-copy of the rule: briefs carry it through this contract, and gates enforce it from here.
+Every new or changed line must follow DRY and KISS. Check your diff against both before every push.
+
+- **DRY.** Keep logic, knowledge and text in one place. Reuse or extract what already exists instead of
+  copying it.
+- **KISS.** Use the simplest design that meets the issue. Omit speculative generality and any layer,
+  option, flag, abstraction or indirection the issue does not need.
 
 1. **Earn its place.** Every new or changed file, class, function and method has a distinct responsibility
    and a real caller now. No speculative helpers, no one-use wrappers that only forward, no defensive
@@ -93,8 +96,7 @@ copy of the rule: briefs carry it through this contract, and gates enforce it fr
 3. **Put code where a reader looks for it.** New code goes into the module's existing sub-folder by concern,
    under a name that says what it does without repeating the folder; never a new flat file beside dozens of
    others.
-4. **Prefer deleting or reusing over adding.** Use the existing shared helper instead of writing a new copy.
-5. **State the cost.** The PR body states the net lines added and removed and, for each new file, one line
+4. **State the cost.** The PR body states the net lines added and removed and, for each new file, one line
    saying why it exists.
 
 ## Test worth

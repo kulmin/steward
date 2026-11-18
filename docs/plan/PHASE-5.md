@@ -76,7 +76,7 @@ Each gap as the code and DESIGN state it at `main` (7430bb5), with the slice tha
 | [C2](#c2-codex-orca-lanes-on-the-rendered-set) | Codex Orca lanes on their role's set, pre-launched by steward | C1 | #514 |
 | [C3](#c3-a-codex-root-on-the-coordinators-set) | `steward root --agent codex` without the user config's servers | C1 | #516 |
 | [C4](#c4-codex-in-install) | `install`'s Codex step, by skill links alone | C1 | #518 |
-| [C5](#c5-codex-watchers) | The coordinator's watchers on Codex | C1 | — |
+| [C5](#c5-codex-watchers) | The coordinator's watchers on Codex | C1 | #519 |
 | [C6](#c6-codex-gates) | A Codex gate lane that posts its verdict | C1; C2 unless C1 rules it out | #521 |
 | [C7](#c7-steward-memory-export) | `steward memory export` | — | #524 |
 | [C8](#c8-spike-codexs-macos-sandbox) | The answer to the macOS sandbox questions | the owner's Mac | — |
@@ -216,9 +216,8 @@ given) and `--dangerously-bypass-approvals-and-sandbox`. Steward waits for Orca 
 `.codex/config.toml`'s servers are disabled by name, and a file steward cannot read as TOML, reads only through
 a link, or that names a server no `-c` reaches or one of the role's set refuses the start. `lane.started` names the set and
 `agent_mcp: ["codex_tui"]`. With every Orca lane launched by steward, no lane's tree gets a guard file, and
-`worker-start` always takes `--terminal`. Not run against a real Codex login, which waits on the owner's
-`codex login`, nor on a Mac; a live check on a scratch Orca with a fake API follows the merge (DESIGN §2
-Known limits).
+`worker-start` always takes `--terminal`. Run on the owner's real Codex login in C9 (#526), on a scratch
+Orca; not run on a Mac (DESIGN §2 Known limits).
 
 ### C3. A Codex root on the coordinator's set
 
@@ -240,8 +239,8 @@ owner's Codex home in `STEWARD_OWNER_CODEX_HOME`, so the commands it runs find t
 a login that would chain through a home of steward's or dangle refuses the start.
 On Orca it runs no inbox waiter, as the
 coordinator skill's Orca paragraph says, and Orca's nudge wakes it; on plain it says, as it starts, that
-nothing will wake it and how to run it on Orca. Not run against a real Codex login, which waits on the owner's
-`codex login`, nor on a Mac.
+nothing will wake it and how to run it on Orca. Run on the owner's real Codex login in C9 (#526); not run
+on a Mac.
 
 ### C4. Codex in `install`
 
@@ -276,8 +275,8 @@ sends the root's Run a `status` message naming it, which Orca nudges the idle ro
 line once, and the pull takes the wake and logs nothing of it. The entry carries the line because the spike
 found Orca's nudge, typed into the terminal's shell once the root's agent quit, takes the message and
 discards it. The watchers end with their root and the next start arms them again, their cursors kept, so
-none is re-armed every 30 minutes. A plain-backend root still has no wake. Not run against a real Codex
-login, nor on a Mac; a live check on a scratch Orca with a fake API follows the merge.
+none is re-armed every 30 minutes. A plain-backend root still has no wake. Run on the owner's real Codex
+login in C9 (#526), on a scratch Orca; not run on a Mac.
 
 ### C6. Codex gates
 
@@ -297,7 +296,8 @@ test, a probe in `$TMPDIR` or a mutant; then the skill's steps 3 to 9 as written
 every Codex lane of its backend, on the gate role's set. The first check ran it on both (DESIGN §7, Verified
 vs assumed): a scripted fake model drove a Codex gate that steward started on a scratch PR, and on plain, in
 its sandbox, as on Orca, it read the head, ran the tests, killed a mutant, posted its review through the real
-`gh`, recorded its verdict and sent its `lane done`. Not run against a real Codex login, a real GitHub PR, or a Mac.
+`gh`, recorded its verdict and sent its `lane done`. Run on the owner's real Codex login and a real GitHub PR
+in C9 (#526); not run on a Mac.
 
 ### C7. `steward memory export`
 
@@ -346,13 +346,12 @@ stayed at its commit).
 - **Gates.** The first Codex gate on `f3c2d27`, started at 22:32:12, found one REAL duplication: CHANGES
   REQUESTED ([review](https://github.com/kulmin/steward/pull/528#pullrequestreview-5958694579)). The root sent
   the finding to the author, which pushed `540a7ca`. The second gate, started at 22:39:21, posted CLEAN on
-  `540a7ca` ([review](https://github.com/kulmin/steward/pull/528#pullrequestreview-5958799042)). GitHub files
-  both verdicts as COMMENTED, because the PR's author and the reviewer are the same account. The root retired
-  each gate within 35 s of its done.
+  `540a7ca` ([review](https://github.com/kulmin/steward/pull/528#pullrequestreview-5958799042)). The root
+  retired each gate within 35 s of its done.
 - **The lane's done.** At 22:52:43, once CI run 44326493668 had passed on `540a7ca`, the author reported done.
   The root retired it at 22:53:04.
-- **Merge.** After `steward pr ready 528`, the root squashed #528 at 22:53:27 with `--match-head-commit
-  540a7ca` and the base pinned, as `bb698e7`, and #527 closed. The commit message is the merge record: summary,
+- **Merge.** After the CLEAN verdict and CI's pass on `540a7ca`, the root squashed #528 at 22:53:27 with
+  `--match-head-commit 540a7ca` and the base pinned, as `bb698e7`, and #527 closed. The commit message is the merge record: summary,
   net lines, the gate verdict's head SHA, and `Closes #527`.
 - **The receipt.** The squash's merge record, and the author lane's logged report, which the recording lane's
   report keeps, as the scratch root is gone.
@@ -366,8 +365,8 @@ stayed at its commit).
   | `HEAD steward#528 540a7ca` (github) | 22:38:54 | second gate at 22:39:21 |
   | `MET` the second gate's done (expectations) | 22:42:22 | with its `worker_done`: retired at 22:42:40 |
   | `REVIEW steward#528 … CLEAN` (github) | 22:43:00 | drained; waits for CI and the author |
-  | `MET` ×2, the author's done (expectations) | 22:52:45 | with its `worker_done`: retired, `pr ready`, merged at 22:53:27 |
-  | `CI steward#528 passed on 540a7ca` (github) | 22:53:11 | drained after the merge, as `pr ready` reads GitHub itself; CI ended at 22:51:44 |
+  | `MET` ×2, the author's done (expectations) | 22:52:45 | with its `worker_done`: retired; merged at 22:53:27 |
+  | `CI steward#528 passed on 540a7ca` (github) | 22:53:11 | drained at 22:53:37, after the merge; CI ended at 22:51:44 |
   | `MERGED steward#528 as bb698e7` (github) | 22:54:13 | drained; nothing left |
 - **The owner's files.** The owner's `~/.codex/config.toml`, `hooks.json` and `plugins/` (marketplaces
   included), `~/.claude/settings.json` and `~/.claude.json`'s `mcpServers` hashed the same before and after

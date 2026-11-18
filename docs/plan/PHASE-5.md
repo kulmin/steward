@@ -50,13 +50,13 @@ Each gap as the code and DESIGN state it at `main` (7430bb5), with the slice tha
 | `install` prints that it skipped the Codex plugin marketplace until phase 5, while steward registers none, as it writes nothing in the owner's Codex home | `install:55`; DESIGN §2, install step 3; decision 24 | C4 (closed, #518) |
 | Codex reads the skills from `~/.agents/skills` natively: stated, with no "Verified vs assumed" row behind it | `install:40`; DESIGN §1; §9's phase 5 row | C1, C4 (closed, #518) |
 | A Codex Orca lane keeps its user config's MCP servers, its plugins' included, as Orca launches its agent: steward renders no set for it and pre-launches only Claude | `steward/lanecmd.py:389`, `:406`; `steward/orcabackend.py:369`; `steward/launch.py:87`-`:88`; DESIGN §2 Known limits (since #503); §7 item 4 | C2 (closed, #514) |
-| Dispatch into a pre-launched Codex terminal is untested; the readiness mark steward waits for is a Claude `SessionStart` hook | DESIGN §7 item 4 and its "Verified vs assumed" row ("Codex and macOS not tested"); `steward/orcabackend.py:416` | C1 |
+| Dispatch into a pre-launched Codex terminal is untested; the readiness mark steward waits for is a Claude `SessionStart` hook | DESIGN §7 item 4 and its "Verified vs assumed" row ("Codex and macOS not tested"); `steward/orcabackend.py:416` | C1 (closed, #512) |
 | A Codex Orca lane's `lane.started` records no MCP set, so `lane show` cannot say what it could reach | DESIGN §7 item 6 | C2 (closed, #514) |
 | A Codex Orca lane's question-tool deny is a guard file in its tree, so a repo that tracks `.codex/config.toml` runs it without the deny, unless the file denies them itself | `steward/orcabackend.py:246`; `steward/dispatch.py:65`; DESIGN §2 Known limits | C2 (closed, #514) |
 | An Orca-launched Codex lane takes `--effort` only with `--model` | `steward/lanecmd.py:391`, `:396` | C2 (closed, #514) |
 | A Codex root keeps its user config's servers, model and effort: interactive `codex` takes no `--ignore-user-config` (since #505) | `steward/launch.py:122`; DESIGN §2 Known limits; §7 item 4, the root session; the "Interactive `codex` takes `--ignore-user-config`" row | C1, C3 (closed, #516) |
-| Watchers under `$monitors`, re-armed at most every 30 minutes, through the `codex-monitors` plugin or the native no-waiter loop: never run against `steward watch`. A Codex root steward starts runs with `-c features.plugins=false`, which stopped Codex fetching its installed plugins in §7's verified row (under `codex exec`) | `skills/steward-coordinator/SKILL.md:34`; `steward/launch.py:123`; DESIGN §1; §2, monitor protocol; decision 10 | C1, C5 |
-| Workers clear the `ORCA_*` identity variables they inherit (the 2026-10-14 test). A plain lane's agent drops them; an Orca lane's environment is Orca's, as `worker-start` passes none, and what a Codex worker there inherits is untested | `steward/dispatch.py:42`, `:380`; DESIGN §2, the role rule and the agent's environment; §9's phase 5 row | C1, C2 |
+| Watchers under `$monitors`, re-armed at most every 30 minutes, through the `codex-monitors` plugin or the native no-waiter loop: never run against `steward watch`. A Codex root steward starts runs with `-c features.plugins=false`, which stopped Codex fetching its installed plugins in §7's verified row (under `codex exec`) | `skills/steward-coordinator/SKILL.md:34`; `steward/launch.py:123`; DESIGN §1; §2, monitor protocol; decision 10 | C1, C5 (closed, #519) |
+| Workers clear the `ORCA_*` identity variables they inherit (the 2026-10-14 test). A plain lane's agent drops them; an Orca lane's environment is Orca's, as `worker-start` passes none, and what a Codex worker there inherits is untested | `steward/dispatch.py:42`, `:380`; DESIGN §2, the role rule and the agent's environment; §9's phase 5 row | C1, C2 (closed, #514) |
 | `$code-review` gates: the gate skill names `$code-review` for Codex, and the one `code-review` skill on the coordinator's host (described as for "PR review gates") is the owner's own, in their `$CODEX_HOME/skills`, outside what `install` links; none is under `~/.agents/skills` (listed 2026-11-14, codex-cli 0.167.2). A lane launched on a private `CODEX_HOME`, or without its user config, may not see it | `skills/steward-gate/SKILL.md:111`; DESIGN §1, the `steward-gate` row | C1, C6 (closed, #521) |
 | On macOS, Codex's Seatbelt profile with network on allows every outbound Unix socket, so the tmux deny may not stop a connect (read in Codex's source); neither that nor the Keychain was run on a Mac | DESIGN §2 Known limits (#455) | C8 |
 | `steward memory export`, which renders the project's facts for Codex, does not exist, so nothing gives a Codex root the notes in `<root>/memory/` | DESIGN §1, item 3; §6.4; decision 5 | C7 (closed, #524) |
@@ -239,8 +239,8 @@ owner's Codex home in `STEWARD_OWNER_CODEX_HOME`, so the commands it runs find t
 a login that would chain through a home of steward's or dangle refuses the start.
 On Orca it runs no inbox waiter, as the
 coordinator skill's Orca paragraph says, and Orca's nudge wakes it; on plain it says, as it starts, that
-nothing will wake it and how to run it on Orca. Run on the owner's real Codex login in C9 (#526); not run
-on a Mac.
+nothing will wake it and how to run it on Orca. Run on a scratch Orca on the owner's real Codex login in
+C9 (#526); the plain root not, nor on a Mac.
 
 ### C4. Codex in `install`
 
@@ -276,7 +276,8 @@ line once, and the pull takes the wake and logs nothing of it. The entry carries
 found Orca's nudge, typed into the terminal's shell once the root's agent quit, takes the message and
 discards it. The watchers end with their root and the next start arms them again, their cursors kept, so
 none is re-armed every 30 minutes. A plain-backend root still has no wake. Run on the owner's real Codex
-login in C9 (#526), on a scratch Orca; not run on a Mac.
+login in C9 (#526), on a scratch Orca, with no checks watcher, as the project declares no `[[checks]]`;
+not run on a Mac.
 
 ### C6. Codex gates
 
@@ -296,8 +297,8 @@ test, a probe in `$TMPDIR` or a mutant; then the skill's steps 3 to 9 as written
 every Codex lane of its backend, on the gate role's set. The first check ran it on both (DESIGN §7, Verified
 vs assumed): a scripted fake model drove a Codex gate that steward started on a scratch PR, and on plain, in
 its sandbox, as on Orca, it read the head, ran the tests, killed a mutant, posted its review through the real
-`gh`, recorded its verdict and sent its `lane done`. Run on the owner's real Codex login and a real GitHub PR
-in C9 (#526); not run on a Mac.
+`gh`, recorded its verdict and sent its `lane done`. Run on a scratch Orca on the owner's real Codex login
+and a real GitHub PR in C9 (#526); the plain gate not, nor on a Mac.
 
 ### C7. `steward memory export`
 
@@ -329,7 +330,7 @@ slice C1 ruled out and the limit the run kept for it.
 
 **Run (#526, 2026-11-18, codex-cli 0.167.2, orca-ide 1.4.256, Linux; times in the project's zone).** Issue
 #527 (lanes keep to DRY and KISS) went from dispatch to merge under a Codex root, with no hand in it but the
-prompts typed into that root as the owner's. C1 ruled out no slice, so the run used C2's Orca lanes and C3's root. The rig
+prompts typed into that root as the owner's. C1 ruled out no slice, so the run used C2's Orca lanes and C3's root on Orca. The rig
 was B5's: a scratch `orca-ide serve` in its own unit and HOME, and a scratch root made by `steward init` whose
 one repo is `kulmin/steward`, with this project's `project.toml` (only `dispatch.agent = "codex"` changed)
 and its `rules/`, the DRY and KISS rule included. Its terminals ran on the owner's login. The root had this

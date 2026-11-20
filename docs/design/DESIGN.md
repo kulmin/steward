@@ -2596,7 +2596,9 @@ all decide by, each reason with the one fix that clears it, in the same words:
 - no name on this disk under `~/Projects` differs only by case, folded as a macOS peer folds it
   (`syncthing.folded`), from one the folder holds: each project here and each directory on its way, and each
   name at the top of the folder's index (`syncthing.indexed`, `/rest/db/browse`), which holds the names of
-  every device that shares it, unless the folder is paused (#471). A case-insensitive disk, as a Mac's,
+  every device that shares it, unless the folder is paused (#471). The index is browsed only while it counts
+  more items than this device has (`/rest/db/status`, a read of Syncthing's counts), as only then does it hold
+  a name this disk lacks; a browse walks the whole index (#530). A case-insensitive disk, as a Mac's,
   holds the two as one entry. Syncthing then brings neither beside the other: a remote file that would
   clash with a local one "cannot be synchronized to such a system and will be reported as a case conflict",
   in its GUI alone (Syncthing docs, Understanding Synchronization, case sensitivity). So a Mac's
@@ -3321,8 +3323,9 @@ so a `..` drops the name before it whether that is there or a link, and looked a
 does, so a link to nothing is the one found and refuses; one steward cannot look at refuses, naming its path
 and cause. It is read for each call alone, and the key is sent only to a loopback address (one that listens
 on every address is asked at its loopback one); any other address refuses, naming it. The key is never
-printed, logged or put in argv. Each call has a 5 s bound (a scan 120 s), so an offline or unreachable
-Syncthing refuses, never hangs.
+printed, logged or put in argv. Each call has a 5 s bound, but 120 s for one that walks the folder (a scan,
+a browse, the need list or a completion: Syncthing v2 took 12 s to browse 66,000 entries on a busy host,
+#530), so an offline or unreachable Syncthing refuses, never hangs.
 
 `steward resume [--steal --reason …]` runs on the machine taking over. Every run makes every step, in this
 order, each against the state at that moment and safe to make again, so a run again after any refusal checks

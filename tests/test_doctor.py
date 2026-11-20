@@ -796,11 +796,14 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
     ],
 )
 def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
-    project, shared, isolated_env, tmp_path, made, case
+    project, shared, isolated_env, tmp_path, made, monkeypatch, case
 ):
     # DESIGN §6.3: ~/Projects is the Syncthing folder, shared with another device, its .stignore holding
     # steward's block as steward writes it now; else memory, the log and the vault stay on this machine (#454)
     root, projects = project, isolated_env / "Projects"
+    # A busy host's Syncthing, whose browse of the folder's whole index takes longer than another call may
+    monkeypatch.setattr(syncthing, "TIMEOUT", 1.0)
+    shared.slow = 1.5
     run = f"run `steward init '{project}'`"
     lacks = f"{projects / '.stignore'} lacks steward's block as steward writes it now; {run}"
     last = 0  # the number of the owner's line that excludes the root's memory, once written
@@ -904,6 +907,7 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
     if nowhere is None:
         assert found == [("OK", f"{root} syncs through {projects}")]
         assert (memory["status"], report["ok"]) == ("OK", True)
+        assert not shared.asked("/rest/db/browse")  # its index holds no name of another device's (#530)
     else:
         assert found == [("FAIL", detail) for detail in nowhere]
         assert not report["ok"]

@@ -604,7 +604,7 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
     unless, once it has scanned the project (`scan`), its index holds the file at its size and time here, not
     ignored, nor only another device's copy. One listing per area, however many files: of the root itself, its
     own entries alone."""
-    syncthing.rest(environ, "/rest/db/scan", post=True, timeout=syncthing.SCAN_WAIT, **scan)
+    syncthing.rest(environ, "/rest/db/scan", post=True, **scan)
     try:
         for area, files in areas.items():
             if not files:
@@ -734,7 +734,7 @@ def _synced(scan: dict[str, str], devices: dict[str, str], to: str | None, envir
     names = ", ".join(sorted(devices.values()))
     behind: dict[str, str] = {}
     try:
-        syncthing.rest(environ, "/rest/db/scan", post=True, timeout=syncthing.SCAN_WAIT, **scan)
+        syncthing.rest(environ, "/rest/db/scan", post=True, **scan)
         deadline = time.monotonic() + SYNC_WAIT
         while True:
             behind = {}

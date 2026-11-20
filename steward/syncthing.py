@@ -25,7 +25,10 @@ from steward.project import registered
 
 WILDCARDS = frozenset("*?[]{}\\")
 TIMEOUT = 5.0  # seconds a REST call may take, so a Syncthing that hangs never hangs steward
-SCAN_WAIT = 120.0  # seconds a scan, the one REST call that waits on the folder's files, may take
+# The REST calls that walk the folder, a scan its files and the others its whole index (Syncthing v2 took 12 s
+# to browse 66,000 entries on a host at load 22, #530), and the seconds one of them may take
+WALKS = frozenset({"/rest/db/scan", "/rest/db/browse", "/rest/db/need", "/rest/db/completion"})
+WALK_WAIT = 120.0
 # A GUI that listens on every address is asked at its loopback one
 UNSPECIFIED = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}
 # §6.3's whole-tree exclusions, which `.stignore` writes first: each name at any depth (`(?d)**/<name>`), and
@@ -419,13 +422,13 @@ def rest(
     post: bool = False,
     patch: bool = False,
     body: object = None,
-    timeout: float = TIMEOUT,
     **query: str,
 ) -> object:
     """What Syncthing's REST API answers to `path` with `query`, and `body` sent as JSON, as JSON (None for an
     empty answer). The API key is read from config.xml for this call alone and sent only to a loopback
     address, never printed, logged or put in argv; a GUI that listens on any other address refuses, naming
-    it. Unreachable for whatever stops the call, within `timeout`."""
+    it. Unreachable for whatever stops the call, within TIMEOUT, or WALK_WAIT for one of the WALKS."""
+    timeout = WALK_WAIT if path in WALKS else TIMEOUT
     file = _config_file(environ)
     if file is None:
         raise Unreachable("Syncthing's config.xml is not found, so steward cannot ask Syncthing")
@@ -582,10 +585,16 @@ def unsynced(
 def indexed(environ: Mapping[str, str], projects: Path, folders: list[dict]) -> list[str]:
     """The names at the top of Syncthing's index of the folder at `projects` (`/rest/db/browse`), each
     device's that shares it, which `unsynced` compares by case with this disk's: none while no folder in
-    `folders` is there, or while it is paused, as Syncthing then keeps no index of it."""
+    `folders` is there, or while it is paused, as Syncthing then keeps no index of it; nor while the index
+    counts as many items as this device has (`/rest/db/status`), as it then holds no name of another device's
+    that this one lacks, and `unsynced` lists this disk itself. The counts cost Syncthing the same however
+    large the folder, where a browse walks its whole index (#530)."""
     for each in folders:
         if each.get("path") and events.same(Path(each["path"]).expanduser(), projects):
             if each.get("paused"):
+                return []
+            counts = rest(environ, "/rest/db/status", folder=each["id"])
+            if counts["globalTotalItems"] == counts["localTotalItems"]:
                 return []
             tree = rest(environ, "/rest/db/browse", folder=each["id"], levels="0")
             return [str(entry["name"]) for entry in tree]

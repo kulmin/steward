@@ -524,8 +524,10 @@ class FakeSyncthing:
     shares the folder back as `remote` says (`remoteState`). `completion` is what each look at the completion
     after a scan answers in turn, its percentage and the items left, the last one again. `need` names, by path
     in the folder, what this device has yet to get from its peers, as `/rest/db/need` lists it, by pages.
-    `browsed`, when set, is what each `/rest/db/browse` answers, as it is; `unscanned` the same until a scan
-    ends, as a folder resumed answers from the index it kept across the pause. With `scan_fails` a scan
+    `browsed`, when set, is what each `/rest/db/browse` answers, as it is, after `slow` seconds, as on a busy
+    host; `unscanned` the same until a scan ends, as a folder resumed answers from the index it kept across
+    the pause. `/rest/db/status` counts the index one item more than this device has for each name of `need`
+    and while `browsed` is set, as both hold another device's names. With `scan_fails` a scan
     answers HTTP 500. A folder POSTed is added to
     `folders`, and to `posted` with what its `.stignore` held then (None for none). A PATCH sets a folder's
     fields, by its ID, and adds to `patched` its ID, its `paused` and what the `.stignore` held then."""
@@ -533,7 +535,7 @@ class FakeSyncthing:
     def __init__(self, home, folder):
         self.top, self.requests, self.completion, self.files, self.posted = folder, [], [(100.0, 0)], {}, []
         self.connected, self.remote, self.need, self.browsed, self.patched = True, "valid", [], None, []
-        self.unscanned, self.scan_fails = None, False
+        self.unscanned, self.scan_fails, self.slow = None, False, 0.0
         self.folders = [
             {
                 "id": "projects",
@@ -575,6 +577,7 @@ class FakeSyncthing:
                 if path == "/rest/db/browse":
                     asked = dict(urllib.parse.parse_qsl(query))
                     tree = fake.tree(asked.get("prefix", ""), int(asked.get("levels", -1)))
+                    time.sleep(fake.slow)
                     return self.send(200, fake.unscanned or fake.browsed or json.dumps(tree).encode())
                 if path == "/rest/config/folders" and self.command == "POST":  # adds one, as Syncthing does
                     folder = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -601,6 +604,10 @@ class FakeSyncthing:
                     ],
                     "/rest/system/connections": {"connections": {PEER: {"connected": fake.connected}}},
                     "/rest/db/scan": None,
+                    "/rest/db/status": {
+                        "localTotalItems": 4,
+                        "globalTotalItems": 4 + len(fake.need) + (fake.browsed is not None),
+                    },
                     "/rest/db/completion": {
                         "completion": fake.completion[0][0],
                         "globalBytes": 4096,

@@ -527,17 +527,18 @@ class FakeSyncthing:
     `browsed`, when set, is what each `/rest/db/browse` answers, as it is, after `slow` seconds, as on a busy
     host; `unscanned` the same until a scan ends, as a folder resumed answers from the index it kept across
     the pause. `/rest/db/status` counts the index, and what this device needs, one item more than this device
-    has for each name of `need` and while `browsed` is set, as both hold another device's names; with
-    `deleted`, this device counts that item too, as Syncthing counts a name it holds only as a deleted record
-    while another device has it. With `scan_fails` a scan
-    answers HTTP 500. A folder POSTed is added to
-    `folders`, and to `posted` with what its `.stignore` held then (None for none). A PATCH sets a folder's
-    fields, by its ID, and adds to `patched` its ID, its `paused` and what the `.stignore` held then."""
+    has for each name of `need` and while `browsed` is set, as both hold another device's names. `held` is
+    how this device holds the browsed one, as Syncthing v2.1.7 counts it: `deleted`, as a deleted record,
+    which this device counts too, and still needs; `ignored`, as an ignored row at the other device's
+    version, which this device neither counts nor needs. With `scan_fails` a scan answers HTTP 500. A folder
+    POSTed is added to `folders`, and to `posted` with what its `.stignore` held then (None for none). A PATCH
+    sets a folder's fields, by its ID, and adds to `patched` its ID, its `paused` and what the `.stignore`
+    held then."""
 
     def __init__(self, home, folder):
         self.top, self.requests, self.completion, self.files, self.posted = folder, [], [(100.0, 0)], {}, []
         self.connected, self.remote, self.need, self.browsed, self.patched = True, "valid", [], None, []
-        self.unscanned, self.scan_fails, self.slow, self.deleted = None, False, 0.0, False
+        self.unscanned, self.scan_fails, self.slow, self.held = None, False, 0.0, None
         self.folders = [
             {
                 "id": "projects",
@@ -607,9 +608,11 @@ class FakeSyncthing:
                     "/rest/system/connections": {"connections": {PEER: {"connected": fake.connected}}},
                     "/rest/db/scan": None,
                     "/rest/db/status": {
-                        "localTotalItems": 4 + fake.deleted,
+                        "localTotalItems": 4 + (fake.held == "deleted"),
                         "globalTotalItems": 4 + len(fake.need) + (fake.browsed is not None),
-                        "needTotalItems": len(fake.need) + (fake.browsed is not None),
+                        "needTotalItems": (
+                            len(fake.need) + (fake.browsed is not None) - (fake.held == "ignored")
+                        ),
                     },
                     "/rest/db/completion": {
                         "completion": fake.completion[0][0],

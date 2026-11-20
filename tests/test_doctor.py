@@ -796,6 +796,7 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
         "another device's name in another case, deleted here",
         "two of the owner's folders by case",
         "two of the owner's folders by case, ignored",
+        "another device's folder by case, ignored here",
     ],
 )
 def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
@@ -845,6 +846,12 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
             with (projects / ".stignore").open("a") as file:
                 file.write("/[Nn]otes\n")
             shared.files |= {"Notes": "ignored", "notes": "ignored"}
+    elif case == "another device's folder by case, ignored here":  # its Notes, counted but not needed here
+        (projects / "notes").mkdir()
+        with (projects / ".stignore").open("a") as file:
+            file.write("/Notes\n")
+        shared.browsed = json.dumps([{"name": name} for name in ("Notes", "notes", "my project")]).encode()
+        shared.held = "ignored"
     elif "in another case" in case:  # one directory on a case-insensitive disk, as a Mac's (#471)
         if not case.startswith("another device's"):  # a folder of the owner's, no checkout
             (projects / "FreightClaims").mkdir()
@@ -856,8 +863,8 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         else:  # the folder's index, which holds another device's names too
             theirs = "freightclaims" if case == "a Mac's name in another case" else "My Project"
             shared.browsed = json.dumps([{"name": name} for name in (theirs, "my project")]).encode()
-            # A Mac renamed it, so its deleted record counts here as the live name does in the index (#530)
-            shared.deleted = case.endswith("deleted here")
+            if case.endswith("deleted here"):  # a Mac renamed it; its deleted record counts here (#530)
+                shared.held = "deleted"
     report = doctor.diagnose(str(root), dict(os.environ), root)
     found = [(check["status"], check["detail"]) for check in report["checks"] if check["name"] == "sync"]
     memory = next(check for check in report["checks"] if check["name"] == "memory")
@@ -918,6 +925,10 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         "two of the owner's folders by case": [
             f"{projects / 'notes'} differs from {projects / 'Notes'} only by case{clash}rename or move "
             f"{projects / 'notes'} out of {projects}"
+        ],
+        "another device's folder by case, ignored here": [
+            f"{projects / 'notes'} differs from {projects / 'Notes'}, which another device has in the "
+            f"folder, only by case{clash}rename or move {projects / 'notes'} out of {projects}"
         ],
     }.get(case.removesuffix(", deleted here"))  # the same name, its record here deleted
     if nowhere is None:

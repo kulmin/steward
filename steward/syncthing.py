@@ -585,17 +585,18 @@ def unsynced(
 def indexed(environ: Mapping[str, str], projects: Path, folders: list[dict]) -> list[str]:
     """The names at the top of Syncthing's index of the folder at `projects` (`/rest/db/browse`), each
     device's that shares it, which `unsynced` compares by case with this disk's: none while no folder in
-    `folders` is there, or while it is paused, as Syncthing then keeps no index of it; nor while the index
-    counts as many items as this device has (`/rest/db/status`), as it then holds no name of another device's
-    that this one lacks, and `unsynced` lists this disk itself. The counts cost Syncthing the same however
-    large the folder, where a browse walks its whole index (#530)."""
+    `folders` is there, or while it is paused, as Syncthing then keeps no index of it. While the index counts
+    as many items as this device has and this device needs none (`/rest/db/status`), each of its names is
+    this device's at its global version, so the names are this disk's at the top of `projects` that the
+    folder does not ignore, as the browse would list them. The counts cost Syncthing the same however large
+    the folder, where a browse walks its whole index (#530)."""
     for each in folders:
         if each.get("path") and events.same(Path(each["path"]).expanduser(), projects):
             if each.get("paused"):
                 return []
             counts = rest(environ, "/rest/db/status", folder=each["id"])
-            if counts["globalTotalItems"] == counts["localTotalItems"]:
-                return []
+            if counts["globalTotalItems"] == counts["localTotalItems"] and not counts["needTotalItems"]:
+                return [name for name in os.listdir(projects) if not _ignored(projects, (name,))]
             tree = rest(environ, "/rest/db/browse", folder=each["id"], levels="0")
             return [str(entry["name"]) for entry in tree]
     return []

@@ -793,6 +793,8 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
         "a Mac's name in another case",
         "a project's name in another case",
         "another device's name in another case",
+        "another device's name in another case, deleted here",
+        "two of the owner's folders by case",
     ],
 )
 def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
@@ -835,8 +837,11 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
     elif case == "outside ~/Projects":
         root = initialised(tmp_path / "project", made)
         init.link_memory(root, os.environ)
-    elif case.endswith("in another case"):  # one directory on a case-insensitive disk, as a Mac's (#471)
-        if case != "another device's name in another case":  # a folder of the owner's, no checkout
+    elif case == "two of the owner's folders by case":  # neither a project, nor in a browse (#530)
+        (projects / "Notes").mkdir()
+        (projects / "notes").mkdir()
+    elif "in another case" in case:  # one directory on a case-insensitive disk, as a Mac's (#471)
+        if not case.startswith("another device's"):  # a folder of the owner's, no checkout
             (projects / "FreightClaims").mkdir()
             (projects / "FreightClaims" / ".mcp.json").write_text("{}\n")
         if case == "a project's name in another case":  # beside it here, as a case-sensitive disk holds them
@@ -846,6 +851,8 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         else:  # the folder's index, which holds another device's names too
             theirs = "freightclaims" if case == "a Mac's name in another case" else "My Project"
             shared.browsed = json.dumps([{"name": name} for name in (theirs, "my project")]).encode()
+            # A Mac renamed it, so its deleted record counts here as the live name does in the index (#530)
+            shared.deleted = case.endswith("deleted here")
     report = doctor.diagnose(str(root), dict(os.environ), root)
     found = [(check["status"], check["detail"]) for check in report["checks"] if check["name"] == "sync"]
     memory = next(check for check in report["checks"] if check["name"] == "memory")
@@ -903,7 +910,11 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
             f"{projects / 'My Project'}, which another device has in the folder, differs from {root} only by "
             f"case{clash}on the device that has it, rename or move it out of the folder"
         ],
-    }.get(case)
+        "two of the owner's folders by case": [
+            f"{projects / 'notes'} differs from {projects / 'Notes'} only by case{clash}rename or move "
+            f"{projects / 'notes'} out of {projects}"
+        ],
+    }.get(case.removesuffix(", deleted here"))  # the same name, its record here deleted
     if nowhere is None:
         assert found == [("OK", f"{root} syncs through {projects}")]
         assert (memory["status"], report["ok"]) == ("OK", True)

@@ -2596,9 +2596,12 @@ all decide by, each reason with the one fix that clears it, in the same words:
 - no name on this disk under `~/Projects` differs only by case, folded as a macOS peer folds it
   (`syncthing.folded`), from one the folder holds: each project here and each directory on its way, and each
   name at the top of the folder's index (`syncthing.indexed`, `/rest/db/browse`), which holds the names of
-  every device that shares it, unless the folder is paused (#471). The index is browsed only while it counts
-  more items than this device has (`/rest/db/status`, a read of Syncthing's counts), as only then does it hold
-  a name this disk lacks; a browse walks the whole index (#530). A case-insensitive disk, as a Mac's,
+  every device that shares it, unless the folder is paused (#471). While the index counts as many items as
+  this device has and this device needs none (`/rest/db/status`, a read of Syncthing's counts), each name in
+  it is this device's at its global version, so its top names are this disk's in `~/Projects` that the
+  folder does not ignore, and steward reads those instead of browsing it: a browse walks the whole index
+  (#530). Equal totals alone do not suffice, as Syncthing counts a name this device holds only as a deleted
+  record on both sides while another device has it live. A case-insensitive disk, as a Mac's,
   holds the two as one entry. Syncthing then brings neither beside the other: a remote file that would
   clash with a local one "cannot be synchronized to such a system and will be reported as a case conflict",
   in its GUI alone (Syncthing docs, Understanding Synchronization, case sensitivity). So a Mac's

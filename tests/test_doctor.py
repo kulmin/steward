@@ -795,6 +795,7 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
         "another device's name in another case",
         "another device's name in another case, deleted here",
         "two of the owner's folders by case",
+        "two of the owner's folders by case, ignored",
     ],
 )
 def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
@@ -837,9 +838,13 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
     elif case == "outside ~/Projects":
         root = initialised(tmp_path / "project", made)
         init.link_memory(root, os.environ)
-    elif case == "two of the owner's folders by case":  # neither a project, nor in a browse (#530)
+    elif case.startswith("two of the owner's folders by case"):  # neither a project (#530)
         (projects / "Notes").mkdir()
         (projects / "notes").mkdir()
+        if case.endswith("ignored"):  # by a line steward cannot prove, so Syncthing's own matcher decides
+            with (projects / ".stignore").open("a") as file:
+                file.write("/[Nn]otes\n")
+            shared.files |= {"Notes": "ignored", "notes": "ignored"}
     elif "in another case" in case:  # one directory on a case-insensitive disk, as a Mac's (#471)
         if not case.startswith("another device's"):  # a folder of the owner's, no checkout
             (projects / "FreightClaims").mkdir()
@@ -918,7 +923,8 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
     if nowhere is None:
         assert found == [("OK", f"{root} syncs through {projects}")]
         assert (memory["status"], report["ok"]) == ("OK", True)
-        assert not shared.asked("/rest/db/browse")  # its index holds no name of another device's (#530)
+        # A browse only for two names here that fold alike, as the index then holds no other clash (#530)
+        assert bool(shared.asked("/rest/db/browse")) == case.endswith("ignored")
     else:
         assert found == [("FAIL", detail) for detail in nowhere]
         assert not report["ok"]

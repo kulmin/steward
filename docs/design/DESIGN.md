@@ -2596,12 +2596,16 @@ all decide by, each reason with the one fix that clears it, in the same words:
 - no name on this disk under `~/Projects` differs only by case, folded as a macOS peer folds it
   (`syncthing.folded`), from one the folder holds: each project here and each directory on its way, and each
   name at the top of the folder's index (`syncthing.indexed`, `/rest/db/browse`), which holds the names of
-  every device that shares it, unless the folder is paused (#471). While the index counts as many items as
-  this device has and this device needs none (`/rest/db/status`, a read of Syncthing's counts), each name in
-  it is this device's at its global version, so its top names are this disk's in `~/Projects` that the
-  folder does not ignore, and steward reads those instead of browsing it: a browse walks the whole index
-  (#530). Equal totals alone do not suffice, as Syncthing counts a name this device holds only as a deleted
-  record on both sides while another device has it live. A case-insensitive disk, as a Mac's,
+  every device that shares it, unless the folder is paused (#471). A browse walks the whole index (#530), so
+  steward skips it while the index counts as many items as this device has, this device needs none
+  (`/rest/db/status`, a read of Syncthing's counts) and no two names at the top of `~/Projects` on this
+  disk fold alike: each name the browse would list is then this device's at its global version, on this
+  disk as its last scan found it, so none can clash. Where two names here fold alike, steward browses, and
+  Syncthing's own matcher decides which of them it carries, whatever the ignore patterns. Equal totals alone
+  do not suffice, as Syncthing counts a name this device holds only as a deleted record on both sides while
+  another device has it live. Until a scan ends, the index can hold a name this disk no longer has, as a
+  resumed folder's holds the root's old one: the browse would list it, so `init` scans each folder it
+  resumes before resume reads the index. A case-insensitive disk, as a Mac's,
   holds the two as one entry. Syncthing then brings neither beside the other: a remote file that would
   clash with a local one "cannot be synchronized to such a system and will be reported as a case conflict",
   in its GUI alone (Syncthing docs, Understanding Synchronization, case sensitivity). So a Mac's

@@ -282,7 +282,7 @@ def _resume_sync(root: Path, environ: Mapping[str, str]) -> None:
     """Resume the Syncthing folders `handoff --here` paused for the move (`syncthing.pause`), once `_synced`
     has written the block, but one that would send what steward excludes of the root, which stays paused
     with the step that clears it. A Syncthing that cannot be asked keeps them paused and the record, for an
-    init again that finds it answering: doctor's `moved` line names them. Then waits, SCAN_WAIT at most, on a
+    init again that finds it answering: doctor's `moved` line names them. Then waits, WALK_WAIT at most, on a
     scan of each one resumed: until its scan ends Syncthing's index holds the root's old name, which resume
     and doctor would take for another device's (`syncthing.unsynced`); one that does not end has its step."""
     try:
@@ -307,7 +307,7 @@ def _resume_sync(root: Path, environ: Mapping[str, str]) -> None:
         return
     for folder in resumed:
         try:
-            syncthing.rest(environ, "/rest/db/scan", post=True, timeout=syncthing.SCAN_WAIT, folder=folder)
+            syncthing.rest(environ, "/rest/db/scan", post=True, folder=folder)
         except syncthing.Unreachable as error:
             said = (
                 f"todo: Syncthing did not finish scanning folder {folder}, so `steward resume` may refuse on "

@@ -793,14 +793,21 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
         "a Mac's name in another case",
         "a project's name in another case",
         "another device's name in another case",
+        "another device's name in another case, deleted here",
+        "two of the owner's folders by case",
+        "two of the owner's folders by case, ignored",
+        "another device's folder by case, ignored here",
     ],
 )
 def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
-    project, shared, isolated_env, tmp_path, made, case
+    project, shared, isolated_env, tmp_path, made, monkeypatch, case
 ):
     # DESIGN §6.3: ~/Projects is the Syncthing folder, shared with another device, its .stignore holding
     # steward's block as steward writes it now; else memory, the log and the vault stay on this machine (#454)
     root, projects = project, isolated_env / "Projects"
+    # A busy host's Syncthing, whose browse of the folder's whole index takes longer than another call may
+    monkeypatch.setattr(syncthing, "TIMEOUT", 1.0)
+    shared.slow = 1.5
     run = f"run `steward init '{project}'`"
     lacks = f"{projects / '.stignore'} lacks steward's block as steward writes it now; {run}"
     last = 0  # the number of the owner's line that excludes the root's memory, once written
@@ -832,8 +839,21 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
     elif case == "outside ~/Projects":
         root = initialised(tmp_path / "project", made)
         init.link_memory(root, os.environ)
-    elif case.endswith("in another case"):  # one directory on a case-insensitive disk, as a Mac's (#471)
-        if case != "another device's name in another case":  # a folder of the owner's, no checkout
+    elif case.startswith("two of the owner's folders by case"):  # neither a project (#530)
+        (projects / "Notes").mkdir()
+        (projects / "notes").mkdir()
+        if case.endswith("ignored"):  # by a line steward cannot prove, so Syncthing's own matcher decides
+            with (projects / ".stignore").open("a") as file:
+                file.write("/[Nn]otes\n")
+            shared.files |= {"Notes": "ignored", "notes": "ignored"}
+    elif case == "another device's folder by case, ignored here":  # its Notes, counted but not needed here
+        (projects / "notes").mkdir()
+        with (projects / ".stignore").open("a") as file:
+            file.write("/Notes\n")
+        shared.browsed = json.dumps([{"name": name} for name in ("Notes", "notes", "my project")]).encode()
+        shared.held = "ignored"
+    elif "in another case" in case:  # one directory on a case-insensitive disk, as a Mac's (#471)
+        if not case.startswith("another device's"):  # a folder of the owner's, no checkout
             (projects / "FreightClaims").mkdir()
             (projects / "FreightClaims" / ".mcp.json").write_text("{}\n")
         if case == "a project's name in another case":  # beside it here, as a case-sensitive disk holds them
@@ -843,6 +863,8 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         else:  # the folder's index, which holds another device's names too
             theirs = "freightclaims" if case == "a Mac's name in another case" else "My Project"
             shared.browsed = json.dumps([{"name": name} for name in (theirs, "my project")]).encode()
+            if case.endswith("deleted here"):  # a Mac renamed it; its deleted record counts here (#530)
+                shared.held = "deleted"
     report = doctor.diagnose(str(root), dict(os.environ), root)
     found = [(check["status"], check["detail"]) for check in report["checks"] if check["name"] == "sync"]
     memory = next(check for check in report["checks"] if check["name"] == "memory")
@@ -900,10 +922,20 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
             f"{projects / 'My Project'}, which another device has in the folder, differs from {root} only by "
             f"case{clash}on the device that has it, rename or move it out of the folder"
         ],
-    }.get(case)
+        "two of the owner's folders by case": [
+            f"{projects / 'notes'} differs from {projects / 'Notes'} only by case{clash}rename or move "
+            f"{projects / 'notes'} out of {projects}"
+        ],
+        "another device's folder by case, ignored here": [
+            f"{projects / 'notes'} differs from {projects / 'Notes'}, which another device has in the "
+            f"folder, only by case{clash}rename or move {projects / 'notes'} out of {projects}"
+        ],
+    }.get(case.removesuffix(", deleted here"))  # the same name, its record here deleted
     if nowhere is None:
         assert found == [("OK", f"{root} syncs through {projects}")]
         assert (memory["status"], report["ok"]) == ("OK", True)
+        # A browse only for two names here that fold alike, as the index then holds no other clash (#530)
+        assert bool(shared.asked("/rest/db/browse")) == case.endswith("ignored")
     else:
         assert found == [("FAIL", detail) for detail in nowhere]
         assert not report["ok"]

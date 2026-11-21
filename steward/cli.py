@@ -145,11 +145,11 @@ COMMANDS: list[Command] = [
     Command(
         "secret",
         "run a command with vault entries in its environment, print them as an MCP server's headers, read,"
-        " write or list them, create, unlock or lock the vault, or keep its password in the OS keyring or"
-        " forget it",
+        " write or list them, print an entry's TOTP code, create, unlock or lock the vault, or keep its"
+        " password in the OS keyring or forget it",
         "secret",
         {
-            **dict.fromkeys(("run", "header", "get", "show", "list"), LANE),
+            **dict.fromkeys(("run", "header", "get", "show", "totp", "list"), LANE),
             **dict.fromkeys(("set", "create", "unlock", "remember", "forget"), WRITE),
             "lock": READ,
         },

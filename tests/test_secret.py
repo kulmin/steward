@@ -60,7 +60,7 @@ OTP = f"otpauth://totp/api?secret={SEED}&period=2000000000"
 # and its export as `keepassxc-cli export -f csv` prints it, its root group's name first in each group path
 ENTRIES = [
     ("agents/app", "api", "2026-10-01T10:00:00Z", "", OTP),
-    ("agents/app", "bad", "2026-10-01T11:00:00Z", "", f"{OTP}&digits=9"),
+    ("agents/app", "bad", "2026-10-01T11:00:00Z", "", f"{OTP}&digits=11"),
     ("agents/app/db", "main", "2026-10-02T10:00:00Z", "a\nnote", ""),
     ("agents/app", TOKEN, "2026-10-03T10:00:00Z", "", ""),
     ("agents/apple", "x", "2026-10-04T10:00:00Z", "", ""),
@@ -86,8 +86,8 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     export, each entry's value VALUE or the one a row gives (`given`); both know `agents/app/db/main`,
     whose value is OTHER; it edits `agents/app/api` and adds
     `agents/app/new`, keeping the line after the password in `written`; it exports `export.<format>`; on
-    `import`, with the password repeated on the next line, it keeps the XML it reads in `imported.xml` and
-    makes the vault it names, which `merge` must find; on `db-create`, with the password
+    `import`, with the password repeated on the next line, it keeps the XML it reads, from a pipe alone, in
+    `imported.xml` and makes the vault it names, which `merge` must find; on `db-create`, with the password
     repeated on the next line, as keepassxc-cli 2.8 does, it refuses a vault already there and keeps a key
     file already there, else makes one, keeping its mode at its making in `made-mode` and then leaving it
     400, then makes a vault with KDBX's signature; and then, while a file `hold` is there, writes its
@@ -131,7 +131,8 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         f'"edit agents/app/api"|"add agents/app/new") IFS= read -r line; printf %s "$line" > "{written}";;\n'
         f'show*|edit*|add*) exit 1;; export*) cat "{tmp_path}/export.$6";;\n'
         'import*) IFS= read -r again; [ "$again" = "$typed" ] || exit 1\n'
-        f'cat "$6" > "{tmp_path / "imported.xml"}"; : > "$last";; merge*) [ -e "$last" ] || exit 1;;\n'
+        f'[ -p "$6" ] || exit 1; cat "$6" > "{tmp_path / "imported.xml"}"; : > "$last";;\n'
+        'merge*) [ -e "$last" ] || exit 1;;\n'
         f'db-create*) IFS= read -r again; [ "$again" = "$typed" ] && [ ! -e "$last" ] || exit 1\n'
         f'[ -e "$4" ] || {{ printf key > "$4"; stat -c %a "$4" > "{tmp_path / "made-mode"}"\n'
         'chmod 400 "$4"; }\n'
@@ -2813,12 +2814,15 @@ RFC_6238 = [  # its Appendix B: the time, then the 8-digit code for each algorit
     + [
         (f"otpauth://totp/x?secret={SEED}", 59, "287082"),
         (f"otpauth://totp/x?secret={SEED}&period=60", 119, "287082"),
+        (f"otpauth://totp/x?secret={SEED}&digits=10", 59, "1094287082"),
     ],
-    ids=[f"{name} at {at}" for at, *_ in RFC_6238 for name in KEYS] + ["defaults", "a period of 60"],
+    ids=[f"{name} at {at}" for at, *_ in RFC_6238 for name in KEYS]
+    + ["defaults", "a period of 60", "10 digits"],
 )
 def test_totp_codes_are_rfc_6238_s_with_the_uri_s_digits_period_and_algorithm(uri, at, code):
     # RFC 6238's vectors, 8 digits each; then its defaults when the URI names none (6 digits, 30 seconds,
-    # SHA1), and a period of its own: count 1 at 119 seconds of 60, as at 59 of 30.
+    # SHA1), a period of its own: count 1 at 119 seconds of 60, as at 59 of 30; and 10 digits, the most
+    # KeePassXC's setup offers, RFC 4226 Appendix D's whole truncated value for count 1.
     assert secret.code(uri, at) == code
 
 
@@ -2829,7 +2833,7 @@ def test_totp_codes_are_rfc_6238_s_with_the_uri_s_digits_period_and_algorithm(ur
         (f"https://totp/x?secret={SEED}", "it is no otpauth://totp/ URI"),
         (f"otpauth://[totp/x?secret={SEED}", "it is no otpauth://totp/ URI"),
         (f"{OTP}&encoder=steam", "it names an encoder, as Steam's codes do, which RFC 6238 does not"),
-        (f"{OTP}&digits=9", "its digits are not 6, 7 or 8"),
+        (f"{OTP}&digits=11", "its digits are not 6 to 10"),
         (f"otpauth://totp/x?secret={SEED}&period=0", "its period is no whole number of seconds from 1 up"),
         (f"{OTP}&algorithm=MD5", "its algorithm is not SHA1, SHA256 or SHA512"),
         ("otpauth://totp/x?secret=0189", "its secret is no base32 key"),
@@ -2840,7 +2844,7 @@ def test_totp_codes_are_rfc_6238_s_with_the_uri_s_digits_period_and_algorithm(ur
         "another scheme",
         "a URI Python cannot split",
         "Steam's",
-        "9 digits",
+        "11 digits",
         "a period of 0",
         "MD5",
         "not base32",
@@ -2860,11 +2864,15 @@ def test_a_lane_gets_an_entry_s_current_totp_code_and_never_its_secret(vault, pr
     # for the entry, after a `secret.read` event naming the entry and the field `totp`. An entry without a
     # secret, one whose secret is malformed and one the vault lacks each refuse, naming it and why. No read
     # hands out the secret itself, under any case of KeePassXC's attribute names, and such a read refuses
-    # before any event.
+    # before any event. The field `totp` in any case, as keepassxc-cli matches names, reads the code.
     configure(project, "keepassxc")
     names = ["api", "db/main", "bad", "gone"]
     with unlocked(project, tmp_path):
         done = [steward("secret", "totp", f"agents/app/{name}", cwd=project) for name in names]
+        script = 'printf %s "$C"'
+        cased = steward(
+            "secret", "run", "--env", "C=agents/app/api:TOTP", "--", "sh", "-c", script, cwd=project
+        )
         seeds = [
             steward("secret", "run", "--env", f"S=agents/app/api:{field}", "--", "true", cwd=project)
             for field in ("OTP", "TOTP Seed")
@@ -2881,7 +2889,7 @@ def test_a_lane_gets_an_entry_s_current_totp_code_and_never_its_secret(vault, pr
         (
             1,
             "",
-            f"{refused}the entry's TOTP secret is malformed: its digits are not 6, 7 or 8. The entry: "
+            f"{refused}the entry's TOTP secret is malformed: its digits are not 6 to 10. The entry: "
             "agents/app/bad\n",
         ),
         (1, "", f"{refused}the vault holds no such entry. The entry: agents/app/gone\n"),
@@ -2890,10 +2898,12 @@ def test_a_lane_gets_an_entry_s_current_totp_code_and_never_its_secret(vault, pr
     assert [(each.returncode, each.stdout, each.stderr) for each in seeds] == [
         (1, "", f"steward secret run: {hidden}{field}\n") for field in ("OTP", "TOTP Seed")
     ]
+    assert (cased.returncode, cased.stdout, cased.stderr) == (0, "755224", "")
     reads = [event["data"]["reads"] for event in kinds(project) if event["kind"] == "secret.read"]
-    assert reads == [[{"entry": f"agents/app/{name}", "field": "totp"}] for name in names]
+    fields = [(name, "totp") for name in names] + [("api", "TOTP")]
+    assert reads == [[{"entry": f"agents/app/{name}", "field": field}] for name, field in fields]
     export = keepassxc(project, "export", "-f", "csv", "")
-    assert vault.read_text() == keepassxc(project, "ls", "") + export * len(names)
+    assert vault.read_text() == keepassxc(project, "ls", "") + export * len(fields)
     assert SEED.encode() not in logged(project)
     assert not [each for each in done + seeds if SEED in each.stdout + each.stderr]
 
@@ -2908,16 +2918,17 @@ def test_set_stores_a_totp_secret_as_keepassxc_keeps_it(vault, project, tmp_path
     # the entry of the vault's XML export as KeePassXC's own setup does: an otpauth URI in the protected
     # attribute `otp`, dropping the legacy `TOTP Seed` and `TOTP Settings`, which KeePassXC reads first; and
     # with a modified time past both the old one and now, so the merge takes the entry. It imports that,
-    # read on a descriptor, with the vault's password and key file into a vault beside the socket, merges it
-    # in and removes it. The write is logged by entry and field; the seed and the password reach no argv,
-    # output or log. A value that holds no TOTP secret refuses before the event, an entry the vault lacks
-    # after it, each naming the entry and why.
+    # read from a pipe, never a file, though it is more than a pipe holds, with the vault's password and key
+    # file into a vault beside the socket, merges it in and removes it. The write is logged by entry and
+    # field; the seed and the password reach no argv, output or log. A value that holds no TOTP secret
+    # refuses before the event, an entry the vault lacks after it, each naming the entry and why.
     configure(project, "keepassxc")
     (tmp_path / "export.xml").write_text(
         "<KeePassFile><Root><Group><Name>Root</Name><Group><Name>agents</Name><Group><Name>app</Name><Entry>"
         "<String><Key>Title</Key><Value>api</Value></String>"
         '<String><Key>TOTP Seed</Key><Value ProtectInMemory="True">OLD</Value></String>'
         "<String><Key>TOTP Settings</Key><Value>30;6</Value></String>"
+        f"<String><Key>Notes</Key><Value>{'n' * 200000}</Value></String>"
         f"<Times><LastModificationTime>{modified}</LastModificationTime></Times>"
         "</Entry></Group></Group></Group></Root></KeePassFile>"
     )
@@ -2933,7 +2944,7 @@ def test_set_stores_a_totp_secret_as_keepassxc_keeps_it(vault, project, tmp_path
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
     entry = ET.parse(tmp_path / "imported.xml").find("Root/Group/Group/Group/Entry")
     strings = {string.findtext("Key"): string.find("Value") for string in entry.iter("String")}
-    assert sorted(strings) == ["Title", "otp"]
+    assert sorted(strings) == ["Notes", "Title", "otp"]
     otp = (strings["otp"].text, strings["otp"].attrib)
     assert otp == (f"otpauth://totp/api?secret={SEED}", {"ProtectInMemory": "True"})
     stamp = entry.findtext("Times/LastModificationTime")

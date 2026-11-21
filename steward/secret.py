@@ -44,6 +44,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import warnings
@@ -1591,11 +1592,11 @@ def _otp(uri: str) -> tuple[bytes, int, int, str]:
     query = dict(urllib.parse.parse_qsl(url.query))
     digits, period = query.get("digits", "6"), query.get("period", "30")
     algorithm = query.get("algorithm", "SHA1").upper()
-    secret = "".join(query.get("secret", "").split()).upper().rstrip("=")
+    secret = _base32(query.get("secret", ""))
     if "encoder" in query:  # KeePassXC's mark of Steam's codes
         raise ValueError("it names an encoder, as Steam's codes do, which RFC 6238 does not")
-    if digits not in ("6", "7", "8"):
-        raise ValueError("its digits are not 6, 7 or 8")
+    if not re.fullmatch(r"[6-9]|10", digits):  # as KeePassXC's setup offers, up to RFC 4226's 31 bits
+        raise ValueError("its digits are not 6 to 10")
     if not re.fullmatch(r"[1-9][0-9]{0,9}", period):
         raise ValueError("its period is no whole number of seconds from 1 up")
     if algorithm not in ("SHA1", "SHA256", "SHA512"):
@@ -1609,13 +1610,18 @@ def _otp(uri: str) -> tuple[bytes, int, int, str]:
     return key, int(digits), int(period), algorithm.lower()
 
 
+def _base32(secret: str) -> str:
+    """A base32 secret as a site may show it, spaced, in lower case or padded, as RFC 4648 decodes it."""
+    return "".join(secret.split()).upper().rstrip("=")
+
+
 def _stored(entry: str, given: str) -> str:
     """The otpauth URI `set --field totp` stores for `given`: the URI itself, or for a bare base32 seed one
     labelled with the entry's title, with RFC 6238's defaults; refused, naming the entry and why, unless it
     holds a TOTP secret (`_otp`)."""
     uri = given
     if not given.lower().startswith("otpauth:"):
-        secret = urllib.parse.urlencode({"secret": "".join(given.split()).upper().rstrip("=")})
+        secret = urllib.parse.urlencode({"secret": _base32(given)})
         uri = f"otpauth://{TOTP}/{urllib.parse.quote(entry.rpartition('/')[2])}?{secret}"
     try:
         _otp(uri)
@@ -1688,7 +1694,7 @@ class KeePassXC:
         for read, fd in zip(data["reads"], filed, strict=True):
             if not live():
                 break
-            if read["field"] == TOTP:
+            if read["field"].casefold() == TOTP:
                 said = self._code(read["entry"], by).encode()
             else:
                 entry, shown = read["entry"], ["show", "-s", "-a", read["field"]]
@@ -1732,8 +1738,9 @@ class KeePassXC:
         writes no attribute, so the agent exports the vault as XML, sets them on the entry with a later
         modified time, imports that into a vault of its own with the same password and key file, and merges
         that in: the merge takes the newer entry alone, keeping the one it replaces in the entry's history.
-        The export is in a file no name reaches (`_filed`), the imported vault in a folder of its own beside
-        the socket, removed after. An entry the export lacks refuses: `set` makes one with its password. The
+        The export reaches the import through a pipe alone, never a file, whose blocks would keep the whole
+        vault in plain text after its unlink; the imported vault is in a folder of its own beside the socket,
+        removed after. An entry the export lacks refuses: `set` makes one with its password. The
         import and the merge each start only while `live()` holds, as the export did (`answer`)."""
         tree = ET.fromstring(self.call(["export", "-f", "xml"], [], "entry", entry, by))
         *groups, title = entry.split("/")
@@ -1754,13 +1761,29 @@ class KeePassXC:
         modified, form = found[0].find("Times/LastModificationTime"), "%Y-%m-%dT%H:%M:%SZ"
         then = datetime.datetime.strptime(modified.text or "", form) + datetime.timedelta(seconds=1)
         modified.text = max(then, datetime.datetime.now(datetime.UTC).replace(tzinfo=None)).strftime(form)
-        folder = _folder(self.root)
-        with _filed(folder) as export, tempfile.TemporaryDirectory(dir=folder) as made:
-            _filled(export, ET.tostring(tree))
-            imported, fd = str(Path(made, "totp.kdbx")), export.fileno()
-            argv = [self.path, "import", "-q", "--set-key-file", str(self.key_file), "-p", f"/dev/fd/{fd}"]
-            if live():  # import reads the password twice, as typed and repeated
-                _called(self.name, [*argv, imported], self.password * 2, "entry", entry, by, "write", (fd,))
+        xml, (read, write) = ET.tostring(tree), os.pipe()
+        with (
+            open(read, "rb") as source,
+            open(write, "wb") as pipe,
+            tempfile.TemporaryDirectory(dir=_folder(self.root)) as made,
+        ):
+
+            def fed() -> None:
+                with contextlib.suppress(BrokenPipeError), pipe:  # an import that ended reads no more
+                    pipe.write(xml)
+
+            feeder = threading.Thread(target=fed)  # the XML may be more than the pipe holds
+            feeder.start()
+            imported = str(Path(made, "totp.kdbx"))
+            argv = [self.path, "import", "-q", "--set-key-file", str(self.key_file), "-p", f"/dev/fd/{read}"]
+            try:
+                if live():  # import reads the password twice, as typed and repeated
+                    _called(
+                        self.name, [*argv, imported], self.password * 2, "entry", entry, by, "write", (read,)
+                    )
+            finally:
+                source.close()  # so a write the import never read ends, and the thread with it
+                feeder.join()
             if live():
                 self.call(["merge", "-s"], [imported], "entry", entry, by)
 

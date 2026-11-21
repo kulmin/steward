@@ -2810,7 +2810,10 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     terminal, when it leads its own session (as `ssh -t host steward secret unlock` runs it, whose session
     ends with it and would end the agent at once; run it from a shell instead), when `secrets.backend` is not
     `keepassxc`, when no `keepassxc-cli` is found where the caller has no say, and when another holds the
-    vault's lock. That lock is an exclusive `flock` on `<root>/local/secret/agent.lock`, taken as every lock
+    vault's lock. The first two refusals, which `create`, `remember` and `show` share, lead with the fix
+    (open a terminal outside Orca and any agent, `cd` to the root, run the same command), say why in one
+    clause, then name the command as typed and only the first marker, never all of an Orca terminal's
+    (#534). That lock is an exclusive `flock` on `<root>/local/secret/agent.lock`, taken as every lock
     of steward's is (`watch.locked`), so a link or any other file planted at its name refuses. `unlock` takes
     it before its prompt and the agent holds it for its life: so one agent per root, and a second `unlock`,
     while one prompts or an agent runs, refuses without a prompt. It then opens the directory it runs in and

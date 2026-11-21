@@ -45,6 +45,19 @@ UNLOCKED = (
     "unlocked: the agent holds the vault until `steward secret lock`, an hour without a request, or the "
     "end of this terminal's session\n"
 )
+# Why an action at the owner's own terminal refuses under an agent's or Orca's markers (`secret._owned`)
+SEEN = "a terminal Orca or an agent can read would see the vault's password"
+
+
+def owned(command, why, marker=None):
+    """The refusal of `command`, as typed, outside the owner's own terminal: the fix, `why`, and `marker`."""
+    fix = (
+        "open a terminal outside Orca and any agent, `cd` to the project root and run the same command there"
+    )
+    named = f". The first agent marker: {marker}" if marker else ""
+    return f"refused: {fix}; {why}. The command: {command}{named}"
+
+
 # A token-shaped name, which no event may hold
 TOKEN = "ghp_" + "A1b2" * 9
 # The value a row of `set`, `get` or `show` gives the fake tools (`given`): token-shaped too, so the scrub
@@ -1215,18 +1228,29 @@ def test_a_keepassxc_read_with_no_agent_refuses_before_any_prompt(vault, project
     assert not [event for event in kinds(project) if event["kind"].startswith("secret.")]
 
 
-@pytest.mark.parametrize("marker", ["CLAUDECODE", "CODEX_THREAD_ID", "ORCA_PANE_KEY", None])
+@pytest.mark.parametrize(
+    "markers",
+    [
+        ("CLAUDECODE",),
+        ("CODEX_THREAD_ID",),
+        ("ORCA_PANE_KEY",),
+        ("ORCA_PANE_KEY", "CODEX_SESSION_ID", "CLAUDECODE"),
+        (),
+    ],
+    ids=["CLAUDECODE", "CODEX_THREAD_ID", "ORCA_PANE_KEY", "several", "none"],
+)
 def test_unlock_refuses_under_an_agent_s_markers_or_without_a_terminal(
-    vault, project, tmp_path, monkeypatch, marker
+    vault, project, tmp_path, monkeypatch, markers
 ):
     # A lane can start `unlock` too, and show its prompt: under an agent's or Orca's environment, or with no
-    # terminal on stdin, it refuses before any prompt (OWNER's raises), any tool and any socket.
+    # terminal on stdin, it refuses before any prompt (OWNER's raises), any tool and any socket. It leads with
+    # the fix and names the first marker alone, however many an Orca terminal holds (#534).
     configure(project, "keepassxc")
-    if marker:
+    for marker in markers:
         monkeypatch.setenv(marker, "1")
-    owners = "refused: the owner unlocks the vault at a terminal of their own, outside Orca and any agent"
-    refusal = f"{owners}. Agent markers: {marker}" if marker else f"{owners}, and stdin is no terminal"
-    with terminal(project, tmp_path, "secret", "unlock", tty=bool(marker), prompt=False) as session:
+    command = "steward secret unlock"
+    refusal = owned(command, SEEN, min(markers)) if markers else owned(command, "stdin is no terminal")
+    with terminal(project, tmp_path, "secret", "unlock", tty=bool(markers), prompt=False) as session:
         assert session.done() == (1, "", f"steward secret unlock: {refusal}\n")
     assert not vault.exists() and not (project / "local" / "secret").exists()
 
@@ -1590,14 +1614,10 @@ def test_remember_keeps_only_a_password_that_opens_the_vault(vault, project, tmp
         if asks:
             session.type("not-" + PASSWORD)
         status, out, err = session.done()
-    owners = (
-        "refused: the owner keeps the vault's password in the OS keyring at a terminal of their own, outside "
-        "Orca and any agent"
-    )
     vault_path = project / "vault" / "agents.kdbx"
     assert (status, out) == (1, "") and err == "steward secret remember: " + {
-        "agent markers": f"{owners}. Agent markers: CLAUDECODE",
-        "no terminal": f"{owners}, and stdin is no terminal",
+        "agent markers": owned("steward secret remember", SEEN, "CLAUDECODE"),
+        "no terminal": owned("steward secret remember", "stdin is no terminal"),
         "unreachable": f"refused: gdbus could not look for it (exit 1). The vault: {vault_path}",
         "wrong password": f"refused: keepassxc-cli could not read it (exit 1). The vault: {vault_path}",
     }[case] + "\n"
@@ -1700,10 +1720,9 @@ def test_create_refuses_before_its_prompt_and_makes_nothing(vault, project, tmp_
     there = sorted([*kdbx.parent.iterdir(), *key.parent.iterdir()])
     with terminal(project, tmp_path, "secret", "create", tty=case != "no terminal", prompt=False) as session:
         status, out, err = session.done()
-    owners = "refused: the owner makes the vault at a terminal of their own, outside Orca and any agent"
     assert (status, out) == (1, "") and err == "steward secret create: " + {
-        "agent markers": f"{owners}. Agent markers: CLAUDECODE",
-        "no terminal": f"{owners}, and stdin is no terminal",
+        "agent markers": owned("steward secret create", SEEN, "CLAUDECODE"),
+        "no terminal": owned("steward secret create", "stdin is no terminal"),
         "no prefix": "refused: secrets.agent_prefix is empty, so agents could read no group of the vault; "
         'set it in project.toml first, for example "agents/<project>/"',
         "vault": f"refused: a vault is already at {kdbx}{NEXT}",
@@ -3103,15 +3122,16 @@ def revealed(project, entry="agents/app/api", *, tty_in=True, tty_out=True):
     return child.returncode, shown, err.decode()
 
 
-OWNERS = "refused: the owner reveals a value at a terminal of their own, outside Orca and any agent"
+SHOW = "steward secret show agents/app/api --reveal"
+SHOWN = "a terminal Orca or an agent can read would see the entry's password"
 
 
 @pytest.mark.parametrize(
     "marker, tty_in, tty_out, entry, refusal",
     [
-        *((marker, True, True, "agents/app/api", f"{OWNERS}. Agent markers: {marker}") for marker in MARKERS),
-        (None, False, True, "agents/app/api", f"{OWNERS}, and stdin and stdout are not both a terminal"),
-        (None, True, False, "agents/app/api", f"{OWNERS}, and stdin and stdout are not both a terminal"),
+        *((marker, True, True, "agents/app/api", owned(SHOW, SHOWN, marker)) for marker in MARKERS),
+        (None, False, True, "agents/app/api", owned(SHOW, "stdin and stdout are not both a terminal")),
+        (None, True, False, "agents/app/api", owned(SHOW, "stdin and stdout are not both a terminal")),
         (
             None,
             True,

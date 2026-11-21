@@ -84,8 +84,9 @@ KEEPASSXC_APP = "/Applications/KeePassXC.app/Contents/MacOS"  # where KeePassXC.
 COLUMNS = ("Group", "Title", "Last Modified", "TOTP")  # what the agent reads of an export
 TOTP = "totp"  # the field whose value is an entry's current TOTP code, never its secret (#532)
 # The attributes, matched as keepassxc-cli matches them, regardless of case, that hold an entry's TOTP secret
-# in KeePassXC: `otp` and the legacy `TOTP Seed` beside `TOTP Settings`. No read hands them out
-SEEDS = ("otp", "totp seed", "totp settings")
+# in KeePassXC 2.8 (`Entry::updateTotp`): `otp`, the legacy `TOTP Settings` (an otpauth URI, KeeOTP's form
+# or a period beside `TOTP Seed`) and KeePass 2.x's `TimeOtp-Secret-Base32`. No read hands them out
+SEEDS = ("otp", "totp seed", "totp settings", "timeotp-secret-base32")
 VAULT = Path("vault", "agents.kdbx")  # below the root
 # In `local/`, where no Codex lane writes: the resolved path of each file a `get --to-file` of this host
 # made, which doctor flags while it names a file through no link (`left`): never a path a log names (#451)
@@ -1734,14 +1735,15 @@ class KeePassXC:
 
     def _totp(self, entry: str, uri: str, live: Callable[[], bool], by: float) -> None:
         """Make `uri` the entry's TOTP secret as KeePassXC's own setup keeps it: in the protected attribute
-        `otp`, without the legacy `TOTP Seed` and `TOTP Settings`, which KeePassXC reads first. keepassxc-cli
-        writes no attribute, so the agent exports the vault as XML, sets them on the entry with a later
-        modified time, imports that into a vault of its own with the same password and key file, and merges
-        that in: the merge takes the newer entry alone, keeping the one it replaces in the entry's history.
-        The export reaches the import through a pipe alone, never a file, whose blocks would keep the whole
-        vault in plain text after its unlink; the imported vault is in a folder of its own beside the socket,
-        removed after. An entry the export lacks refuses: `set` makes one with its password. The
-        import and the merge each start only while `live()` holds, as the export did (`answer`)."""
+        `otp`, dropping every other attribute that holds a secret (SEEDS): KeePassXC reads the legacy
+        `TOTP Settings` first, and an old secret must not stay beside the new one. keepassxc-cli writes no
+        attribute, so the agent exports the vault as XML, sets it on the entry with a later modified time,
+        imports that into a vault of its own with the same password and key file, and merges that in: the
+        merge takes the newer entry alone, keeping the one it replaces in the entry's history. The export
+        reaches the import through a pipe alone, never a file, whose blocks would keep the whole vault in
+        plain text after its unlink; the imported vault is in a folder of its own beside the socket, removed
+        after. An entry the export lacks refuses: `set` makes one with its password. The import and the
+        merge each start only while `live()` holds, as the export did (`answer`)."""
         tree = ET.fromstring(self.call(["export", "-f", "xml"], [], "entry", entry, by))
         *groups, title = entry.split("/")
         nodes = tree.findall("Root/Group")  # the root group, whose name no path holds

@@ -75,6 +75,15 @@ EXPORT = (
     )
 )
 
+# The fake vault's export as `keepassxc-cli export -f xml` prints it: agents/app/api alone, with a Notes
+# field more than a pipe holds (64 KiB), so an import that reads none of it leaves the pipe's writer blocked
+PIPEFUL = (
+    "<KeePassFile><Root><Group><Name>Root</Name><Group><Name>agents</Name><Group><Name>app</Name><Entry>"
+    f"<String><Key>Title</Key><Value>api</Value></String><String><Key>Notes</Key><Value>{'n' * 200000}"
+    "</Value></String><Times><LastModificationTime>2026-10-01T10:00:00Z</LastModificationTime></Times>"
+    "</Entry></Group></Group></Group></Root></KeePassFile>"
+)
+
 
 @pytest.fixture
 def vault(project, fake_bin, tmp_path, monkeypatch):
@@ -86,8 +95,9 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     export, each entry's value VALUE or the one a row gives (`given`); both know `agents/app/db/main`,
     whose value is OTHER; it edits `agents/app/api` and adds
     `agents/app/new`, keeping the line after the password in `written`; it exports `export.<format>`; on
-    `import`, with the password repeated on the next line, it keeps the XML it reads, from a pipe alone, in
-    `imported.xml` and makes the vault it names, which `merge` must find; on `db-create`, with the password
+    `import`, with the password repeated on the next line, it runs a row's `importing` script first, then
+    keeps the XML it reads, from a pipe alone, in `imported.xml` and makes the vault it names, which `merge`
+    must find; on `db-create`, with the password
     repeated on the next line, as keepassxc-cli 2.8 does, it refuses a vault already there and keeps a key
     file already there, else makes one, keeping its mode at its making in `made-mode` and then leaving it
     400, then makes a vault with KDBX's signature; and then, while a file `hold` is there, writes its
@@ -131,6 +141,7 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         f'"edit agents/app/api"|"add agents/app/new") IFS= read -r line; printf %s "$line" > "{written}";;\n'
         f'show*|edit*|add*) exit 1;; export*) cat "{tmp_path}/export.$6";;\n'
         'import*) IFS= read -r again; [ "$again" = "$typed" ] || exit 1\n'
+        f'[ -e "{tmp_path / "importing"}" ] && . "{tmp_path / "importing"}"\n'
         f'[ -p "$6" ] || exit 1; cat "$6" > "{tmp_path / "imported.xml"}"; : > "$last";;\n'
         'merge*) [ -e "$last" ] || exit 1;;\n'
         f'db-create*) IFS= read -r again; [ "$again" = "$typed" ] && [ ! -e "$last" ] || exit 1\n'
@@ -163,6 +174,24 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
 def given(tmp_path, value=SHAPED):
     """`value` as the fake tools' value of each entry they know, from now on."""
     (tmp_path / "value").write_text(value)
+
+
+def ended(call):
+    """What `call()` returned or raised, in a thread the row waits 20 seconds for, so a call that hangs fails
+    the row then, not at the suite's timeout."""
+    done = []
+
+    def run():
+        try:
+            done.append(call())
+        except Exception as error:
+            done.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(20)
+    assert done, "the call still runs after 20 seconds"
+    return done[0]
 
 
 def configure(project, backend, prefix="agents/app/"):
@@ -1109,19 +1138,44 @@ def test_a_write_starts_no_call_once_the_session_ended_during_the_last(
     vault, project, tmp_path, request_, lives, calls
 ):
     # `edit` refuses a missing entry; the session ended while it ran, so `add` never starts. A TOTP secret's
-    # write, likewise, starts neither its import nor its merge once the session ended during the call before.
+    # write, likewise, starts neither its import nor its merge once the session ended during the call before;
+    # with no import, the export, more than a pipe holds, has no reader, and the write still ends.
     configure(project, "keepassxc")
-    (tmp_path / "export.xml").write_text(
-        "<KeePassFile><Root><Group><Name>Root</Name><Group><Name>agents</Name><Group><Name>app</Name><Entry>"
-        "<String><Key>Title</Key><Value>api</Value></String><Times><LastModificationTime>"
-        "2026-10-01T10:00:00Z</LastModificationTime></Times></Entry></Group></Group></Group></Root></KeePassFile>"
-    )
-    ended = iter([True] * lives)  # live before the first call (and the import), ended after
+    (tmp_path / "export.xml").write_text(PIPEFUL)
+    lived = iter([True] * lives)  # live before the first call (and the import), ended after
     by = time.monotonic() + secret.WAIT
     held = secret.KeePassXC(config.load(project))
     held.password = PASSWORD.encode() + b"\n"
-    assert held.answer({**request_, "lane": None}, lambda: next(ended, False), by) == {}
+    assert ended(lambda: held.answer({**request_, "lane": None}, lambda: next(lived, False), by)) == {}
     assert [line.split()[1] for line in vault.read_text().splitlines()] == calls
+
+
+@pytest.mark.parametrize(
+    "importing, wait, refused",
+    [
+        ("exit 1", secret.WAIT, "could not write it (exit 1)"),
+        ("sleep 60", 2, "gave no answer in time; it may be locked or waiting on a prompt"),
+    ],
+    ids=["the import refuses at once", "the import is killed at its deadline"],
+)
+def test_a_totp_write_whose_import_reads_nothing_refuses_and_ends(
+    vault, project, tmp_path, importing, wait, refused
+):
+    # An import that ends without reading the export, more than a pipe holds, at once or killed at the
+    # deadline, leaves the pipe's writer no reader: the write still ends, refusing, merges nothing and
+    # removes the imported vault's folder. The agent answers one request at a time, so a write that hung
+    # there would leave every lane unanswered.
+    configure(project, "keepassxc")
+    (tmp_path / "export.xml").write_text(PIPEFUL)
+    (tmp_path / "importing").write_text(importing)
+    held = secret.KeePassXC(config.load(project))
+    held.password = PASSWORD.encode() + b"\n"
+    request_ = {"write": "agents/app/api", "totp": SEED, "lane": None}
+    error = ended(lambda: held.answer(request_, lambda: True, time.monotonic() + wait))
+    assert isinstance(error, Refusal)
+    assert str(error) == f"refused: keepassxc-cli {refused}. The entry: agents/app/api"
+    assert [line.split()[1] for line in vault.read_text().splitlines()] == ["export", "import"]
+    assert not list((project / "local" / "secret").iterdir())
 
 
 @pytest.mark.parametrize(
@@ -2863,10 +2917,12 @@ def test_a_lane_gets_an_entry_s_current_totp_code_and_never_its_secret(vault, pr
     # `secret totp` prints the code alone, which the agent reckons from the secret KeePassXC's export shows
     # for the entry, after a `secret.read` event naming the entry and the field `totp`. An entry without a
     # secret, one whose secret is malformed and one the vault lacks each refuse, naming it and why. No read
-    # hands out the secret itself, under any case of KeePassXC's attribute names, and such a read refuses
-    # before any event. The field `totp` in any case, as keepassxc-cli matches names, reads the code.
+    # hands out the secret itself, from any attribute KeePassXC 2.8 reads it from, under any case of its
+    # name, and such a read refuses before any event. The field `totp` in any case, as keepassxc-cli matches
+    # names, reads the code.
     configure(project, "keepassxc")
     names = ["api", "db/main", "bad", "gone"]
+    forms = ("OTP", "TOTP Seed", "TOTP Settings", "TimeOtp-Secret-Base32")  # `Entry::updateTotp` reads them
     with unlocked(project, tmp_path):
         done = [steward("secret", "totp", f"agents/app/{name}", cwd=project) for name in names]
         script = 'printf %s "$C"'
@@ -2875,7 +2931,7 @@ def test_a_lane_gets_an_entry_s_current_totp_code_and_never_its_secret(vault, pr
         )
         seeds = [
             steward("secret", "run", "--env", f"S=agents/app/api:{field}", "--", "true", cwd=project)
-            for field in ("OTP", "TOTP Seed")
+            for field in forms
         ]
     refused = "steward secret totp: refused: "
     assert [(each.returncode, each.stdout, each.stderr) for each in done] == [
@@ -2896,7 +2952,7 @@ def test_a_lane_gets_an_entry_s_current_totp_code_and_never_its_secret(vault, pr
     ]
     hidden = "refused: no read hands out a TOTP secret; `steward secret totp` prints its code. The field: "
     assert [(each.returncode, each.stdout, each.stderr) for each in seeds] == [
-        (1, "", f"steward secret run: {hidden}{field}\n") for field in ("OTP", "TOTP Seed")
+        (1, "", f"steward secret run: {hidden}{field}\n") for field in forms
     ]
     assert (cased.returncode, cased.stdout, cased.stderr) == (0, "755224", "")
     reads = [event["data"]["reads"] for event in kinds(project) if event["kind"] == "secret.read"]
@@ -2916,22 +2972,21 @@ def test_a_lane_gets_an_entry_s_current_totp_code_and_never_its_secret(vault, pr
 def test_set_stores_a_totp_secret_as_keepassxc_keeps_it(vault, project, tmp_path, modified, stamped):
     # The owner pipes a bare base32 seed as a site shows it, in lower case and groups. The agent sets it on
     # the entry of the vault's XML export as KeePassXC's own setup does: an otpauth URI in the protected
-    # attribute `otp`, dropping the legacy `TOTP Seed` and `TOTP Settings`, which KeePassXC reads first; and
+    # attribute `otp`, dropping the legacy `TOTP Seed` and `TOTP Settings`, which KeePassXC reads first, and
+    # KeePass 2.x's `TimeOtp-Secret-Base32`, so no old secret stays beside the new; and
     # with a modified time past both the old one and now, so the merge takes the entry. It imports that,
     # read from a pipe, never a file, though it is more than a pipe holds, with the vault's password and key
     # file into a vault beside the socket, merges it in and removes it. The write is logged by entry and
     # field; the seed and the password reach no argv, output or log. A value that holds no TOTP secret
     # refuses before the event, an entry the vault lacks after it, each naming the entry and why.
     configure(project, "keepassxc")
-    (tmp_path / "export.xml").write_text(
-        "<KeePassFile><Root><Group><Name>Root</Name><Group><Name>agents</Name><Group><Name>app</Name><Entry>"
-        "<String><Key>Title</Key><Value>api</Value></String>"
+    seeds = (
         '<String><Key>TOTP Seed</Key><Value ProtectInMemory="True">OLD</Value></String>'
         "<String><Key>TOTP Settings</Key><Value>30;6</Value></String>"
-        f"<String><Key>Notes</Key><Value>{'n' * 200000}</Value></String>"
-        f"<Times><LastModificationTime>{modified}</LastModificationTime></Times>"
-        "</Entry></Group></Group></Group></Root></KeePassFile>"
+        '<String><Key>TimeOtp-Secret-Base32</Key><Value ProtectInMemory="True">OLD</Value></String>'
     )
+    stale = PIPEFUL.replace("<Times>", f"{seeds}<Times>").replace("2026-10-01T10:00:00Z", modified)
+    (tmp_path / "export.xml").write_text(stale)
     typed = " ".join(SEED.lower()[start : start + 4] for start in range(0, len(SEED), 4))
     with unlocked(project, tmp_path):
         before = int(time.time())

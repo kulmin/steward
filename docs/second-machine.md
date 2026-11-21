@@ -60,8 +60,8 @@ Doctor's `sync` line FAILs, naming why, until `~/Projects` is shared with anothe
 says WARN instead of OK while that is so: the memory it links to syncs nowhere.
 
 A new project has no vault yet. Once `secrets.agent_prefix` in its `project.toml` names its group, such as
-`agents/<project>/`, make the vault once, on this host, in a terminal of your own outside Orca, as `create`
-refuses in Orca's or an agent's:
+`agents/<project>/`, make the vault once, on this host, in a terminal of your own outside any agent (an Orca
+terminal will do), as `create` refuses in an agent's:
 
 ```sh
 cd ~/Projects/steward
@@ -175,8 +175,8 @@ stands when init runs, so `~/Projects` is settled first.
 8. If the project has a vault, copy its key file now (step 1).
 9. If the project has a vault, keep its password in the Mac's login Keychain, so that after a restart or a
    logout the coordinator unlocks the vault with no prompt. A keyring entry is the machine's own and never
-   syncs, so the Linux host's does not carry over. Run this once, in a terminal of your own outside Orca
-   (Terminal.app), as `remember` refuses in Orca's or an agent's:
+   syncs, so the Linux host's does not carry over. Run this once, in a terminal of your own outside any
+   agent (Terminal.app or an Orca terminal), as `remember` refuses in an agent's:
 
    ```sh
    cd ~/Projects/steward

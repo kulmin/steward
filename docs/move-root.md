@@ -94,7 +94,7 @@ Resume then keeps the lease, fetches every repo, rebuilds the cache, starts a co
 
 A vault password remembered in the OS keyring is keyed by the root's absolute path, so at the new path it no
 longer starts the vault's agent, and lanes read no secret. If this machine had one remembered, remember it
-again at the new path, in a terminal outside Orca, as the command refuses inside it:
+again at the new path, in a terminal outside any agent, as the command refuses in an agent's:
 
 ```sh
 cd ~/Projects/FreightClaims

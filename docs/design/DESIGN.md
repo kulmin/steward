@@ -2805,17 +2805,17 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     the whole agent vault, outside `agent_prefix` too. An agent the OS keyring starts (below) reads the
     password without asking, as a lane could read that entry itself (§2 Known limits).
   - **The owner types the vault's password only into a `steward secret unlock` they started in their own
-    terminal**, from the root, outside Orca and any agent. `unlock` refuses before any prompt when agent
-    markers are set (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`, any `ORCA_*`), when stdin is not a
-    terminal, when it leads its own session (as `ssh -t host steward secret unlock` runs it, whose session
-    ends with it and would end the agent at once; run it from a shell instead), when `secrets.backend` is not
-    `keepassxc`, when no `keepassxc-cli` is found where the caller has no say, and when another holds the
-    vault's lock. The first two refusals, which `create`, `remember` and `show` share, lead with the fix
-    (open a terminal outside Orca and any agent, `cd` to the root, run the same command), say why in one
-    clause, then name the command as typed and only the first marker, never all of an Orca terminal's
-    (#534). That lock is an exclusive `flock` on `<root>/local/secret/agent.lock`, taken as every lock
-    of steward's is (`watch.locked`), so a link or any other file planted at its name refuses. `unlock` takes
-    it before its prompt and the agent holds it for its life: so one agent per root, and a second `unlock`,
+    terminal**, from the root, outside any agent (their own Orca terminal will do, #536). `unlock` refuses
+    before any prompt when agent markers are set (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`), when
+    stdin is not a terminal, when it leads its own session (as `ssh -t host steward secret unlock` runs it,
+    whose session ends with it and would end the agent at once; run it from a shell instead), when
+    `secrets.backend` is not `keepassxc`, when no `keepassxc-cli` is found where the caller has no say, and
+    when another holds the vault's lock. The first two refusals, which `create`, `remember` and `show` share,
+    lead with the fix (open a terminal outside any agent, `cd` to the root, run the same command), say why in
+    one clause, then name the command as typed and only the first marker, never all of them (#534). That lock
+    is an exclusive `flock` on `<root>/local/secret/agent.lock`, taken as every lock of steward's is
+    (`watch.locked`), so a link or any other file planted at its name refuses. `unlock` takes it before its
+    prompt and the agent holds it for its life: so one agent per root, and a second `unlock`,
     while one prompts or an agent runs, refuses without a prompt. It then opens the directory it runs in and
     enters `local/secret/`, each refusing as its step of the tables below. Its last refusals are its own, as
     those above, outside the tables, which cover the way to an agent and not its making. One is anything but
@@ -3114,7 +3114,7 @@ attribute to a read that names it.
 | `steward secret create` | Run by the owner at their own terminal, once per project: asks twice for a new password and makes the vault with `keepassxc-cli db-create`, its new key file (mode 600, never synced) and a group for each level of `secrets.agent_prefix`; it refuses before its prompt where a vault or a key file is already there (#466, above). |
 | `steward secret remember` | Run by the owner at their own terminal: asks once for the vault's password, checks it with `keepassxc-cli ls` and keeps it in the OS keyring, so a command that needs the vault starts the agent from it with no prompt (#447, above). |
 | `steward secret forget` | Removes the vault's password from the OS keyring; an agent it started keeps it until it ends. |
-| `steward secret show <entry> --reveal` | Prints the password only with the explicit flag, which it requires, **and** an interactive TTY on stdin and stdout. It also refuses when agent markers are present in the environment, those `unlock` refuses under (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`, any `ORCA_*`). Both refusals come before any event and any read. Its `secret.reveal` event names the entry and field as a read's does (`reads`). This exists for the owner at a terminal. |
+| `steward secret show <entry> --reveal` | Prints the password only with the explicit flag, which it requires, **and** an interactive TTY on stdin and stdout. It also refuses when agent markers are present in the environment, those `unlock` refuses under (`CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SESSION_ID`). Both refusals come before any event and any read. Its `secret.reveal` event names the entry and field as a read's does (`reads`). This exists for the owner at a terminal. |
 
 **Guardrails:**
 - **Values are never in argv.** No subcommand accepts a value argument, and `keepassxc-cli` gets its

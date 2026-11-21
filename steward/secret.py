@@ -58,7 +58,7 @@ from typing import BinaryIO, NoReturn
 # (`watch.refused`) can load no module to word itself (#417)
 from steward import config, environment, events, lanes, lease, log, process, watch
 from steward.config import Config, ConfigError
-from steward.dispatch import SCRUBBED_NAMES, SCRUBBED_PREFIXES, Marked, Refusal, Refused, Written, parts
+from steward.dispatch import SCRUBBED_NAMES, Marked, Refusal, Refused, Written, parts
 from steward.events import EventError
 from steward.project import ProjectError, resolve
 from steward.scrub import SecretError
@@ -606,20 +606,18 @@ def _totp(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def _owned(environ: dict[str, str], seen: str, *streams: int) -> None:
-    """Refuse unless the owner runs this at a terminal of their own: under an agent's or Orca's markers in
-    `environ`, where a terminal they read would see `seen`, or when one of `streams` is no terminal. The
-    refusal leads with the fix, says why in one clause, then names the command as typed and only the first
-    marker, never all of them (#534)."""
-    markers = sorted(name for name in environ if name in SCRUBBED_NAMES or name.startswith(SCRUBBED_PREFIXES))
+    """Refuse unless the owner runs this at a terminal of their own: under an agent's markers in `environ`,
+    where a terminal it reads would see `seen`, or when one of `streams` is no terminal. Orca's `ORCA_*` are
+    no marker: the owner's own Orca terminal will do (#536). The refusal leads with the fix, says why in one
+    clause, then names the command as typed and only the first marker, never all of them (#534)."""
+    markers = sorted(name for name in environ if name in SCRUBBED_NAMES)
     if markers:
-        why = f"a terminal Orca or an agent can read would see {seen}"
+        why = f"a terminal an agent can read would see {seen}"
     elif not all(map(os.isatty, streams)):
         why = "stdin is no terminal" if streams == (0,) else "stdin and stdout are not both a terminal"
     else:
         return
-    fix = (
-        "open a terminal outside Orca and any agent, `cd` to the project root and run the same command there"
-    )
+    fix = "open a terminal outside any agent, `cd` to the project root and run the same command there"
     typed = Written(shlex.join(["steward", *sys.argv[1:]]))
     refused = Marked((f"refused: {fix}; {why}",)).marked("The command", typed)
     raise Refusal(*refused.marked("The first agent marker", *map(Written, markers[:1])))

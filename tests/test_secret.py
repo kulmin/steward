@@ -45,15 +45,13 @@ UNLOCKED = (
     "unlocked: the agent holds the vault until `steward secret lock`, an hour without a request, or the "
     "end of this terminal's session\n"
 )
-# Why an action at the owner's own terminal refuses under an agent's or Orca's markers (`secret._owned`)
-SEEN = "a terminal Orca or an agent can read would see the vault's password"
+# Why an action at the owner's own terminal refuses under an agent's markers (`secret._owned`)
+SEEN = "a terminal an agent can read would see the vault's password"
 
 
 def owned(command, why, marker=None):
     """The refusal of `command`, as typed, outside the owner's own terminal: the fix, `why`, and `marker`."""
-    fix = (
-        "open a terminal outside Orca and any agent, `cd` to the project root and run the same command there"
-    )
+    fix = "open a terminal outside any agent, `cd` to the project root and run the same command there"
     named = f". The first agent marker: {marker}" if marker else ""
     return f"refused: {fix}; {why}. The command: {command}{named}"
 
@@ -1233,18 +1231,18 @@ def test_a_keepassxc_read_with_no_agent_refuses_before_any_prompt(vault, project
     [
         ("CLAUDECODE",),
         ("CODEX_THREAD_ID",),
-        ("ORCA_PANE_KEY",),
-        ("ORCA_PANE_KEY", "CODEX_SESSION_ID", "CLAUDECODE"),
+        ("CODEX_SESSION_ID",),
+        ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDECODE"),
         (),
     ],
-    ids=["CLAUDECODE", "CODEX_THREAD_ID", "ORCA_PANE_KEY", "several", "none"],
+    ids=["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "several", "none"],
 )
 def test_unlock_refuses_under_an_agent_s_markers_or_without_a_terminal(
     vault, project, tmp_path, monkeypatch, markers
 ):
-    # A lane can start `unlock` too, and show its prompt: under an agent's or Orca's environment, or with no
-    # terminal on stdin, it refuses before any prompt (OWNER's raises), any tool and any socket. It leads with
-    # the fix and names the first marker alone, however many an Orca terminal holds (#534).
+    # A lane can start `unlock` too, and show its prompt: under an agent's markers, or with no terminal on
+    # stdin, it refuses before any prompt (OWNER's raises), any tool and any socket. It leads with the fix and
+    # names the first marker alone, however many are set (#534).
     configure(project, "keepassxc")
     for marker in markers:
         monkeypatch.setenv(marker, "1")
@@ -2811,7 +2809,7 @@ def test_set_takes_a_value_typed_at_a_terminal_without_echo(vault, project, tmp_
 
 
 ONE_LINE = "refused: the value must be one line of 1 to 65536 bytes, without a NUL"
-MARKERS = ["CLAUDECODE", "CODEX_THREAD_ID", "ORCA_PANE_KEY"]
+MARKERS = ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID"]
 
 
 @pytest.mark.parametrize(
@@ -3123,7 +3121,7 @@ def revealed(project, entry="agents/app/api", *, tty_in=True, tty_out=True):
 
 
 SHOW = "steward secret show agents/app/api --reveal"
-SHOWN = "a terminal Orca or an agent can read would see the entry's password"
+SHOWN = "a terminal an agent can read would see the entry's password"
 
 
 @pytest.mark.parametrize(
@@ -3157,8 +3155,11 @@ def test_show_refuses_under_an_agent_s_markers_without_two_terminals_or_outside_
 
 
 @pytest.mark.parametrize("backend", ["secret-service", "keepassxc"])
-def test_show_reveals_the_value_at_the_owner_s_terminal_alone(vault, project, tmp_path, backend):
-    # The `secret.reveal` event names the entry, never the value, which only the terminal shows.
+def test_show_reveals_the_value_at_the_owner_s_terminal_alone(vault, project, tmp_path, monkeypatch, backend):
+    # The `secret.reveal` event names the entry, never the value, which only the terminal shows. That terminal
+    # is the owner's own in Orca, whose ORCA_* refuse neither `unlock` nor `show` (#536).
+    for name in ("ORCA_TERMINAL_HANDLE", "ORCA_PANE_KEY"):
+        monkeypatch.setenv(name, "1")
     configure(project, backend)
     given(tmp_path)
     with unlocked(project, tmp_path) if backend == "keepassxc" else contextlib.nullcontext():

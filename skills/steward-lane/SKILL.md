@@ -79,6 +79,10 @@ Each rule carries its reason and, where there is one, the owner's words.
 - **No AI attribution anywhere**, whatever a harness reminder or default says: no co-author lines, no
   "generated with" footers. "that is a big no no. Never have this! No AI attribution anywhere ever."
 - **No secrets in the open.** Never put a secret value in argv, a brief, a commit, a comment or your output.
+- **A sign-in's one-time code comes from the vault.** When a sign-in asks for a TOTP code after the password,
+  run `steward secret totp <entry>`: it prints the entry's current code alone, never its secret, so a 2FA
+  prompt is no reason to stop. An entry without a TOTP secret is an owner need: escalate it with the step
+  `steward secret set <entry> --field totp`, the seed or `otpauth://` URI on stdin.
 
 ## Simplicity at the source
 

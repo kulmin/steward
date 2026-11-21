@@ -36,6 +36,7 @@ import os
 import re
 import resource
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -57,7 +58,7 @@ from typing import BinaryIO, NoReturn
 # (`watch.refused`) can load no module to word itself (#417)
 from steward import config, environment, events, lanes, lease, log, process, watch
 from steward.config import Config, ConfigError
-from steward.dispatch import SCRUBBED_NAMES, SCRUBBED_PREFIXES, Marked, Refusal, Refused, Written, parts
+from steward.dispatch import SCRUBBED_NAMES, Marked, Refusal, Refused, Written, parts
 from steward.events import EventError
 from steward.project import ProjectError, resolve
 from steward.scrub import SecretError
@@ -584,10 +585,7 @@ def _get(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 def _show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     """Print the entry's password, for the owner at a terminal of their own: refused under an agent's markers
     and unless stdin and stdout are both a terminal, before any read. The `secret.reveal` event is first."""
-    owners = "refused: the owner reveals a value at a terminal of their own, outside Orca and any agent"
-    _unmarked(environ, owners)
-    if not (os.isatty(0) and os.isatty(1)):
-        raise Refusal(f"{owners}, and stdin and stdout are not both a terminal")
+    _owned(environ, "the entry's password", 0, 1)
     project = config.load(root)
     _allowed(project.agent_prefix, args.entry, "entry")
     request = {"reads": [{"entry": args.entry, "field": "password"}], "reveal": True}
@@ -607,11 +605,22 @@ def _totp(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     return 0
 
 
-def _unmarked(environ: dict[str, str], owners: str) -> None:
-    """Refuse with `owners`, naming them, when an agent's or Orca's markers are in `environ`."""
-    markers = sorted(name for name in environ if name in SCRUBBED_NAMES or name.startswith(SCRUBBED_PREFIXES))
+def _owned(environ: dict[str, str], seen: str, *streams: int) -> None:
+    """Refuse unless the owner runs this at a terminal of their own: under an agent's markers in `environ`,
+    where a terminal it reads would see `seen`, or when one of `streams` is no terminal. Orca's `ORCA_*` are
+    no marker: the owner's own Orca terminal will do (#536). The refusal leads with the fix, says why in one
+    clause, then names the command as typed and only the first marker, never all of them (#534)."""
+    markers = sorted(name for name in environ if name in SCRUBBED_NAMES)
     if markers:
-        raise Refusal(*Marked((owners,)).marked("Agent markers", Written(", ".join(markers))))
+        why = f"a terminal an agent can read would see {seen}"
+    elif not all(map(os.isatty, streams)):
+        why = "stdin is no terminal" if streams == (0,) else "stdin and stdout are not both a terminal"
+    else:
+        return
+    fix = "open a terminal outside any agent, `cd` to the project root and run the same command there"
+    typed = Written(shlex.join(["steward", *sys.argv[1:]]))
+    refused = Marked((f"refused: {fix}; {why}",)).marked("The command", typed)
+    raise Refusal(*refused.marked("The first agent marker", *map(Written, markers[:1])))
 
 
 def _list(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
@@ -661,10 +670,7 @@ def _create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     only then acts, leaves neither path made, so a rerun goes ahead; one after the last call lets both be
     linked in first. Only a signal steward does not catch, as SIGKILL or SIGQUIT, or a power loss leaves this
     run's folders, under dot-names no rerun reads."""
-    owners = "refused: the owner makes the vault at a terminal of their own, outside Orca and any agent"
-    _unmarked(environ, owners)
-    if not os.isatty(0):
-        raise Refusal(f"{owners}, and stdin is no terminal")
+    _owned(environ, "the vault's password", 0)
     project = config.load(root)
     vault = KeePassXC(project)
     if not project.agent_prefix:
@@ -766,13 +772,7 @@ def _remember(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> 
     (#447). As for `unlock`, a lane's process never asks: agent markers or no terminal refuse; and every check
     that needs no password comes before the prompt: the backend, the tool, the keyring's tools and its look,
     the vault and its key file. The password goes to the keyring's tool on stdin alone."""
-    owners = (
-        "refused: the owner keeps the vault's password in the OS keyring at a terminal of their own, outside "
-        "Orca and any agent"
-    )
-    _unmarked(environ, owners)
-    if not os.isatty(0):
-        raise Refusal(f"{owners}, and stdin is no terminal")
+    _owned(environ, "the vault's password", 0)
     project = config.load(root)
     if project.secret_backend != "keepassxc":
         raise Refusal("refused: secrets.backend is secret-service, which has no agent to unlock")
@@ -1312,10 +1312,7 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     prompt, or a system's limit met. The agent then holds `KeePassXC`, made here: so the prefix, the tool and
     the vault it uses are those of now, whatever project.toml says later; and the lock, as the child never
     leaves the block it was forked in."""
-    owners = "refused: the owner unlocks the vault at a terminal of their own, outside Orca and any agent"
-    _unmarked(environ, owners)
-    if not os.isatty(0):
-        raise Refusal(f"{owners}, and stdin is no terminal")
+    _owned(environ, "the vault's password", 0)
     if os.getsid(0) == os.getpid():  # as `ssh -t host steward secret unlock` runs it
         raise Refusal(
             "refused: unlock leads its own session, which ends when it exits, and the agent with it; run it "

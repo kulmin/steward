@@ -61,7 +61,7 @@ PR, never an issue for anything that needs doing.
    repository (`kulmin/steward`), whichever project it shows up in, and a steward PR links it.
 3. **What only the owner can do on a machine** (pair Syncthing, create or unlock the vault, sign in, join a
    machine): an owner request (Never block on the owner), never an issue.
-4. **Coordinator housekeeping** (re-arm a watcher, retire a lane, edit `project.toml` or a rules snippet,
+4. **Coordinator housekeeping** (re-arm the relay, retire a lane, edit `project.toml` or a rules snippet,
    local files): root does it and records it with `steward note`. No issue, no PR.
 
 Steward's environment (Syncthing, the vault, the lease, the dispatch backend, a doctor FAIL) is no project

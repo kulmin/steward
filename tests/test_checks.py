@@ -16,7 +16,7 @@ import types
 from contextlib import closing
 
 import pytest
-from helpers import CHECKOUT, steward, write_script
+from helpers import CHECKOUT, RESTART, steward, write_script
 
 from steward import cache, checks, events, process, watch
 from steward.plain import CUT, ERROR_BYTES
@@ -119,10 +119,7 @@ def test_a_check_alerts_once_as_it_fails_and_clears_once_as_it_recovers_across_a
     def runs():
         return len((project / "runs").read_text().splitlines())
 
-    assert watchers() == (
-        "not running: checks g, checks h, expectations, github, inbox, lanes; "
-        "arm each as a Monitor (`steward watch <name>`)"
-    )
+    assert watchers() == f"not running: checks g, checks h, expectations, github, inbox, lanes; {RESTART}"
     first = watching("checks g", project, interval=0.2, stdin=subprocess.PIPE)
     other = watching("checks h", project, interval=0.2)
     assert first.line() == "START checks g -"
@@ -186,7 +183,7 @@ def test_a_runner_prints_its_groups_line_past_one_nested_deeper_than_sqlite_read
     monitor = {"host": real["host"], "cursor": None}
     file = cache.monitors_dir(project) / "checks g.json"
     with contextlib.redirect_stdout(io.StringIO()) as printed:
-        watch._emit(project, watch.WATCHERS["checks"], "monitor:checks", "g", monitor, file)
+        watch._emit(project, watch.WATCHERS["checks"], "monitor:checks", "g", monitor, file, lambda: False)
     assert printed.getvalue() == "ALERT api down\n"
 
 
@@ -205,7 +202,7 @@ def test_a_runners_cursor_passes_another_groups_lines_so_a_tick_reads_only_new_o
     monitor = {"host": own["host"], "cursor": None, "last_event": None}
     file = cache.monitors_dir(project) / "checks g.json"
     with contextlib.redirect_stdout(io.StringIO()) as printed:
-        watch._emit(project, watch.WATCHERS["checks"], "monitor:checks", "g", monitor, file)
+        watch._emit(project, watch.WATCHERS["checks"], "monitor:checks", "g", monitor, file, lambda: False)
     assert printed.getvalue() == "ALERT api down\n"
     assert monitor["cursor"] == [other["hlc"], other["host"], other["id"]]
     assert monitor["last_event"] == own["id"]  # START names the last line it printed

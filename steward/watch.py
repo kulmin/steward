@@ -17,11 +17,12 @@ import json
 import math
 import os
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -32,10 +33,17 @@ from steward.project import resolve
 
 ERRORS = (*log.ERRORS, ValueError)
 INTERVAL = 10.0  # seconds between ticks
+RELAYED = 2.0  # seconds between the relay's reads of the log
 STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
 UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
 PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` probe holds for an instant
-WAKE_LOCK = 120.0  # seconds a watcher `steward root` arms waits for its lock (`_watch`)
+RELAY = "relay.cursor"  # the relay's cursor; not `.json`, which names a watcher's file here (`cache`)
+ROOT = "root.armed"  # the root `steward root` last armed the watchers for (`arm`), which a relay re-arms for
+ARMED = {"pid": range(1, 2**31), "started": str, "agent": str}  # what that file holds
+LINE = "watch.line"  # a line a watcher a Claude root armed gives outside its events (`deliver`)
+Armed = tuple[
+    str, dict[str, str]
+]  # the agent of the root that armed a watcher, and the watcher's environment
 _GONE: set[str] = set()  # the lanes `watch lanes` last found gone
 _UNCHECKED: set[str] = set()  # and those whose git it last could not run, which it said once
 _UNSTARTED: dict[str, str] = {}  # and the failed launch of each whose agent it last said could not start
@@ -51,7 +59,7 @@ class Watcher(NamedTuple):
     tags: dict[str, str]  # the kind of each event the watcher writes → the tag of its line
     # Write the events of what changed, given the interval, which a tick that waits for a change scales, what
     # `owns` made of the root, the group and the environment: what one tick leaves to the next, which the
-    # watcher closes as it ends however it ends, and the `wakes` a line it gives itself goes by (`deliver`).
+    # watcher closes as it ends however it ends, and the `armed` a line it gives itself goes by (`deliver`).
     tick: Callable[..., None]
     owns: Callable[[Path, str | None, dict[str, str]], contextlib.AbstractContextManager] = lambda *_: (
         contextlib.nullcontext()
@@ -59,6 +67,10 @@ class Watcher(NamedTuple):
     interval: float = INTERVAL  # the default seconds between its ticks
     grouped: bool = False  # one runs per group project.toml declares: `steward watch <name> <group>`
     leased: bool = False  # it acts on shared external state, so it starts only where the lease is held
+    # The lines it gives by `deliver` alone, not as events of its own, by key, as this host's own record holds
+    # them (`expect`'s owner requests): the only lines of a `LINE` a relay prints, so one a lane logs in that
+    # form prints nothing it did not give.
+    lines: Callable[[Path], dict[str, str]] = lambda root: {}
 
 
 WATCHERS: dict[str, Watcher] = {}  # each watcher's module registers it (`names`); `lanes` is below
@@ -83,22 +95,31 @@ def instances(root: Path) -> list[str]:
     ]
 
 
-def arm(root: Path, environ: dict[str, str]) -> None:
-    """Start every watcher that wakes the coordinator but `inbox`, each with `--wake` naming this process, as
-    `steward root` does for a Codex root on Orca before it execs Codex, which keeps this pid (C5, #519):
-    each runs at the root in a session of its own, so no signal of the terminal's reaches it, and ends with
-    that root. Never `inbox`, whose waiter would keep Orca from nudging the root (C1). One that already runs
-    for an earlier root ends within a tick, which a new one waits for (`WAKE_LOCK`); one that runs for
-    another reason keeps its lock, and the new one refuses. Each one's stderr is its log in `local/monitors/`
-    (`<name>.log`), as nothing of the terminal's is read once Codex draws there."""
+def arm(root: Path, environ: dict[str, str], agent: str) -> None:
+    """Start every watcher that wakes the coordinator, naming this process, as `steward root` does before it
+    execs the root's agent, which keeps this pid: each runs at the root in a session of its own, so no signal
+    of the terminal's, nor the end of a Claude root's Monitor, reaches it, and ends with that root. A Codex
+    root's (C5, #519) run with `--wake`, never `inbox`, whose waiter would keep Orca from nudging the root
+    (C1); a Claude root's with `--parent`, `inbox` too, their lines printed by the relay its one Monitor
+    runs (`relay`, #540), which arms again each one that stopped since (`_rearm`), for the root this records
+    (`ROOT`). One that still runs for an earlier root ends within a tick, and a new one waits for its lock
+    however long that takes (`_watch`)."""
+    pid = os.getpid()
+    armed = {"pid": pid, "started": process.start_time(pid), "agent": agent}
+    events.replace(cache.monitors_dir(root) / ROOT, json.dumps(armed), top=events.local_dir(root))
+    names = [name for name in instances(root) if not (agent == "codex" and name == "inbox")]
+    _start(root, environ, names, "--wake" if agent == "codex" else "--parent", pid)
+
+
+def _start(root: Path, environ: dict[str, str], names: list[str], flag: str, pid: int) -> None:
+    """Start each watcher of `names` for the root `pid` (`arm`), in a session of its own, its stderr its log
+    in `local/monitors/` (`<name>.log`), as nothing of the terminal's is read once the agent draws there."""
     launcher = [sys.executable, str(dispatch.CHECKOUT / "bin" / "steward"), "--project", str(root), "watch"]
-    for name in instances(root):
-        if name == "inbox":
-            continue
+    for name in names:
         log_file = cache.monitors_dir(root) / f"{name}.log"
         with os.fdopen(events.own_file(log_file, "data", top=events.local_dir(root)), "ab") as stderr:
             subprocess.Popen(
-                [*launcher, *name.split(), "--wake", str(os.getpid())],
+                [*launcher, *name.split(), flag, str(pid)],
                 cwd=root,
                 env=environ,
                 stdin=subprocess.DEVNULL,
@@ -110,8 +131,11 @@ def arm(root: Path, environ: dict[str, str]) -> None:
 
 def configure(parser: argparse.ArgumentParser) -> None:
     every = names()
+    relays = "relay: a Claude root's one Monitor, printing every line of the watchers `steward root` arms"
     parser.add_argument(
-        "watcher", choices=every, help="; ".join(f"{name}: {WATCHERS[name].help}" for name in every)
+        "watcher",
+        choices=[*every, "relay"],
+        help="; ".join([*(f"{name}: {WATCHERS[name].help}" for name in every), relays]),
     )
     parser.add_argument(
         "group", nargs="?", help="the group of checks `checks` runs, as project.toml names it"
@@ -123,13 +147,20 @@ def configure(parser: argparse.ArgumentParser) -> None:
         help=f"seconds between ticks (github: {WATCHERS['github'].interval:g}; checks: "
         f"{WATCHERS['checks'].interval:g}; the others: {INTERVAL:g})",
     )
-    parser.add_argument(
+    armed = parser.add_mutually_exclusive_group()
+    armed.add_argument(
         "--wake",
         type=int,
         metavar="<pid>",
-        help="deliver each line to the Codex root on Orca that is this watcher's parent, process <pid>, as "
-        "an inbox entry, and wake it through its Orca Run; end once that process ends (`steward root` "
-        "arms it)",
+        help="deliver each line to the Codex root on Orca, process <pid>, as an inbox entry, and wake it "
+        "through its Orca Run; end once that process ends (`steward root` arms it)",
+    )
+    armed.add_argument(
+        "--parent",
+        type=int,
+        metavar="<pid>",
+        help="run for the Claude root, process <pid>, whose relay prints its lines; end once that process "
+        "ends (`steward root` and the relay arm it)",
     )
 
 
@@ -144,18 +175,27 @@ def _interval(text: str) -> float:
 
 
 def run(args: argparse.Namespace) -> int:
-    environ, watcher = dict(os.environ), WATCHERS[args.watcher]
-    if watcher.grouped != bool(args.group):
+    environ, watcher, parent = dict(os.environ), WATCHERS.get(args.watcher), args.wake or args.parent
+    if watcher is None and (args.group or parent):
+        takes = "takes no group, --wake or --parent"
+    elif watcher and watcher.grouped != bool(args.group):
         takes = "takes the group of checks it runs" if watcher.grouped else "takes no group"
+    else:
+        takes = None
+    if takes:
         print(f"steward watch: usage error: `steward watch {args.watcher}` {takes}", file=sys.stderr)
         return 2
+
+    ended = process.ends(parent) if parent else None  # the root that armed it has ended
+    if ended and ended():
+        return 0
     try:
         root = resolve(args.project, environ, Path.cwd()).root
-        if watcher.leased:
-            from steward import lease  # which imports the cache, which imports this module
-
-            lease.hold(root, environ)
-        return _watch(root, args.watcher, args.group, args.interval or watcher.interval, environ, args.wake)
+        if watcher is None:
+            return relay(root, environ, args.interval or RELAYED)
+        interval = args.interval or watcher.interval
+        agent = "codex" if args.wake else "claude" if args.parent else None
+        return _watch(root, args.watcher, args.group, interval, environ, ended, agent)
     except ERRORS as error:  # a refusal may name what a lane or Orca wrote
         print(
             log.inert(f"steward watch {args.watcher}: {log.recordable(*dispatch.parts(error))}"),
@@ -165,11 +205,20 @@ def run(args: argparse.Namespace) -> int:
 
 
 @contextlib.contextmanager
-def locked(path: Path, *, top: Path, cause: str, timeout: float | None = None) -> Iterator[bool]:
-    """Hold an exclusive lock on `path`, below `top` (`events.own_file`); with a `timeout`, yields False when
-    another still holds it after that many seconds. Every lock steward takes is taken here, and a lock the
-    system refuses takes the one form (`refused`), so every command and watcher that prints it gives
-    steward's `cause` first; a planted or linked file's refusal, steward's own, stays the OSError it is."""
+def locked(
+    path: Path,
+    *,
+    top: Path,
+    cause: str,
+    timeout: float | None = None,
+    shared: bool = False,
+    until: Callable[[], bool] = lambda: False,
+) -> Iterator[bool]:
+    """Hold an exclusive lock on `path`, below `top` (`events.own_file`), or a `shared` one; with a `timeout`,
+    yields False when another still holds it after that many seconds, or once `until`. Every lock steward
+    takes is taken here, and a lock the system refuses takes the one form (`refused`), so every command and
+    watcher that prints it gives steward's `cause` first; a planted or linked file's refusal, steward's own,
+    stays the OSError it is."""
     try:
         descriptor = events.own_file(path, "lock", top=top)
     except OSError as error:
@@ -180,10 +229,11 @@ def locked(path: Path, *, top: Path, cause: str, timeout: float | None = None) -
         deadline = time.monotonic() + (timeout or 0)
         while True:
             try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | (0 if timeout is None else fcntl.LOCK_NB))
+                mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+                fcntl.flock(descriptor, mode | (0 if timeout is None else fcntl.LOCK_NB))
                 break
             except BlockingIOError:
-                if time.monotonic() >= deadline:
+                if time.monotonic() >= deadline or until():
                     yield False
                     return
                 time.sleep(0.02)
@@ -211,17 +261,18 @@ def refused(cause: str, top: Path, error: OSError) -> tuple[str, ...]:
     return Denied((cause,), str(reached)).marked("The system said", Written(str(error)))
 
 
-def held(path: Path, *, top: Path, cause: str) -> bool:
+def held(path: Path, *, top: Path, cause: str, exclusive: bool = False) -> bool:
     """Whether a process holds the lock on `path` now (`locked`), which the kernel releases however that
-    process ends, a kill -9 too. The probe only reads, so it writes nothing, even in a lane that may not
-    write there; it holds the lock for an instant, so a starting watcher retries it for PROBED seconds
-    before it refuses. Only a regular file is probed: a link, a FIFO, a socket or any other file a lane
-    planted there is held by no watcher, as `locked` refuses each (`events.own_file`), so it reads as free,
-    never probed through to another file's lock (#225), and `now`, `doctor` and the viewer finish (#206). A
-    regular file is probed whatever other names it has: its lock is the same under each, and a name added
-    after a watcher took it (a lane's `ln`, the owner's `cp -al`) leaves it held, so no pull runs beside
-    it. Its directory is reached from `top`, so a link in place of one on the way refuses (`events.beneath`).
-    A probe the system refuses takes `locked`'s form (`refused`), steward's `cause` first."""
+    process ends, a kill -9 too; probed `exclusive`ly, a lock held shared (the relay's) counts too. The probe
+    only reads, so it writes nothing, even in a lane that may not write there; it holds the lock for an
+    instant, so a starting watcher retries it for PROBED seconds before it refuses. Only a regular file is
+    probed: a link, a FIFO, a socket or any other file a lane planted there is held by no watcher, as
+    `locked` refuses each (`events.own_file`), so it reads as free, never probed through to another file's
+    lock (#225), and `now`, `doctor` and the viewer finish (#206). A regular file is probed whatever other
+    names it has: its lock is the same under each, and a name added after a watcher took it (a lane's `ln`,
+    the owner's `cp -al`) leaves it held, so no pull runs beside it. Its directory is reached from `top`, so
+    a link in place of one on the way refuses (`events.beneath`). A probe the system refuses takes
+    `locked`'s form (`refused`), steward's `cause` first."""
     try:
         directory = events.beneath(top, path.parent)
         try:
@@ -239,7 +290,7 @@ def held(path: Path, *, top: Path, cause: str) -> bool:
             raise
         raise Refusal(*refused(cause, top, error)) from None
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        fcntl.flock(descriptor, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
         return False
     except BlockingIOError:
         return True
@@ -254,8 +305,117 @@ def running(root: Path, name: str) -> bool:
     return held(_lock(root, name), top=events.local_dir(root), cause=cause)
 
 
+def relaying(root: Path) -> bool:
+    """Whether a relay runs on this host, by the lock each holds shared while it runs (`relay`)."""
+    cause = "steward cannot read the relay's lock, so it cannot tell whether one runs"
+    return held(_lock(root, "relay"), top=events.local_dir(root), cause=cause, exclusive=True)
+
+
 def _lock(root: Path, name: str) -> Path:
     return cache.monitors_dir(root) / f"{name}.lock"
+
+
+def relay(root: Path, environ: dict[str, str], interval: float) -> int:
+    """`steward watch relay`, the one Monitor a Claude root arms (#540): print each line the watchers of this
+    host wrote since the relay's cursor, as each prints it, moving the cursor past it once it is printed and
+    flushed, until it is stopped. It prints no START, so a re-arm wakes the root for nothing, and takes no
+    watcher's lock, only its own, shared, which doctor probes (`relaying`): a re-arm never refuses, and two
+    relays at once only repeat a line, with its subject. As it starts, it arms each watcher of its root that
+    does not run (`_rearm`), so a re-arm brings back one that stopped. It starts after its cursor
+    (`_relay_start`)."""
+    local, file = events.local_dir(root), cache.monitors_dir(root) / RELAY
+    host = events.host_id(root, environ, create=True)
+    watchers = {f"monitor:{name}": WATCHERS[name] for name in names()}
+    kinds = sorted({LINE, *(kind for watcher in watchers.values() for kind in watcher.tags)})
+    cause = "steward cannot take the relay's lock, so it does not run"
+    with locked(_lock(root, "relay"), top=local, cause=cause, shared=True):
+        stopped = _stopped()  # the Monitor's end: between a line and its cursor, it would repeat that line
+        _attempt("relay", lambda: _rearm(root, environ))
+        cursor = _relay_start(root, host, events.stored(file, (str, str, str), top=local))
+
+        def tick() -> None:
+            nonlocal cursor
+            for row in _after(root, host, kinds, cursor):
+                if stopped():  # the Monitor has ended, maybe before this tick did: no line reaches it now
+                    return
+                # An event of a watcher's kind by another actor, which a lane may forge: passed over.
+                watcher = watchers.get(row["actor"])
+                if watcher and (line := _line(root, watcher, row)):
+                    print(log.shown(line), flush=True)
+                cursor = [row["hlc"], row["host"], row["id"]]
+                events.replace(file, json.dumps(cursor), top=local)
+
+        try:
+            while not stopped():
+                started = time.monotonic()
+                _attempt("relay", tick)
+                _rest(started, interval, stopped)
+        except BrokenPipeError:  # the reader is gone: the relay ends
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    return 0
+
+
+def claude_root(root: Path) -> dict | None:
+    """The Claude root `steward root` armed the watchers for last (`ROOT`), while it runs: the one root for
+    which a relay arms them (`_rearm`), so doctor names the relay as a remedy only while there is one. None
+    once that root ended, so for a root session `steward root` did not start, as `claude --resume` starts."""
+    armed = events.stored(cache.monitors_dir(root) / ROOT, ARMED, top=events.local_dir(root))
+    if armed and armed["agent"] == "claude" and process.alive(armed["pid"], armed["started"]):
+        return armed
+    return None
+
+
+def _rearm(root: Path, environ: dict[str, str]) -> None:
+    """Start each watcher that does not run for the Claude root `steward root` armed them for last, while that
+    root runs (`claude_root`): one that crashed or stopped since, or a group of checks added since. Each is
+    started from a child that ends at once, so it is in no process tree of the relay's, which the end of its
+    Monitor ends, and ends with that root (`--parent`)."""
+    if not (armed := claude_root(root)):
+        return
+    stopped = [name for name in instances(root) if not running(root, name)]
+    if not stopped:
+        return
+    child = os.fork()
+    if child == 0:
+        try:
+            _attempt("relay", lambda: _start(root, environ, stopped, "--parent", armed["pid"]))
+        finally:
+            os._exit(0)
+    os.waitpid(child, 0)
+
+
+def _relay_start(root: Path, host: str, cursor: list[str] | None) -> list[str]:
+    """Where a relay starts: at its `cursor`, or later at the `root.started` of the root that followed this
+    host's last Codex root, as that one's watchers gave each line until then as an inbox entry (C5), or at the
+    log's end while it is the last root; never at a Claude root's start, whose relay may have left lines
+    unprinted. With no cursor yet, at this host's last `root.started`, else at the log's end, so the history
+    of watchers that printed their own lines is never printed again."""
+    connection = cache.refresh(root)
+    try:
+        later = None  # the start of the root that followed the one at hand
+        for row in connection.execute(
+            "SELECT * FROM events WHERE host = ? AND kind = 'root.started'"
+            " ORDER BY hlc DESC, host DESC, id DESC",
+            (host,),
+        ):
+            at = [row["hlc"], row["host"], row["id"]]
+            if not cursor:  # none yet: this host's last root
+                return at
+            if at <= cursor:
+                return cursor
+            if lanes.event_data(row).get("agent") == "codex":
+                cursor = later
+                break
+            later = at
+        if cursor:
+            return cursor
+        last = connection.execute(
+            "SELECT hlc, host, id FROM events ORDER BY hlc DESC, host DESC, id DESC LIMIT 1"
+        )
+        found = last.fetchone()
+    finally:
+        connection.close()
+    return list(found) if found else ["", "", ""]
 
 
 def _watch(
@@ -264,23 +424,30 @@ def _watch(
     group: str | None,
     interval: float,
     environ: dict[str, str],
-    wake: int | None = None,
+    ended: Callable[[], bool] | None = None,
+    agent: str | None = None,
 ) -> int:
     """Run `steward watch <kind> [<group>]`, the watcher `name` (`instances`), whose events are its kind's
-    (`monitor:<kind>`) and, for a grouped one, of its group alone. With `wake`, the pid of the Codex root on
-    Orca that armed it as its child (`arm`), it delivers each line to that root (`inbox.wake`) in place of
-    printing it, and ends once that process does, which it reads as its parent changing, a kill -9 too;
-    its lock it waits for a tick's time, which a watcher armed by that root's predecessor ends within."""
+    (`monitor:<kind>`) and, for a grouped one, of its group alone. With `ended`, whether the root that armed
+    it (`arm`, `_rearm`) has ended, it ends once that root does, a kill -9 too, and never stops before: it
+    waits for its lock however long another holds it, as one armed by that root's predecessor ends within a
+    tick, and a leased one waits for the lease, as the root may take it later or lose it for a while, holding
+    its lock meanwhile, so it reads as running (#540). With `agent` too, that root's, it gives each line to
+    that root (`deliver`) in place of printing it."""
     watcher, directory = WATCHERS[kind], cache.monitors_dir(root)
     name = f"{kind} {group}" if group else kind
     runs = f"steward cannot take the lock of `steward watch {name}`, so it does not run"
     owns = watcher.owns(root, group, environ)  # first, so a group it refuses leaves no lock file behind
-    waits = PROBED if wake is None else WAKE_LOCK
-    lock = locked(_lock(root, name), top=events.local_dir(root), timeout=waits, cause=runs)
-    wakes = environ if wake else None
+    waits = {"timeout": PROBED} if ended is None else {"timeout": math.inf, "until": ended}
+    lock = locked(_lock(root, name), top=events.local_dir(root), cause=runs, **waits)
+    armed = (agent, environ) if agent else None
     with lock as alone, owns as owned:
+        if ended and ended():  # while it waited for its lock
+            return 0
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
+        said: list[str] = []  # why the last tick was skipped for the lease (`_holds`)
+        holds = not watcher.leased or _holds(root, name, environ, said, ended is not None)
         file, actor = directory / f"{name}.json", f"monitor:{kind}"
         host = events.host_id(root, environ, create=True)
         # none yet, or one written by hand
@@ -296,39 +463,26 @@ def _watch(
                 root, "monitor.started", actor=actor, subject=f"monitor:{name}", data=data, environ=environ
             ),
         )
-        # A stop sets a flag, which the loop reads between ticks: one raised mid-tick could land inside a
-        # write or a cache transaction, or be taken for a failed tick and swallowed. It also cancels the
-        # tick's process group, an Orca call that may wait for minutes (the inbox's pull) or a check, so the
-        # tick ends at once and records nothing of it.
-        stops: list[int] = []
-
-        def stop(signum: int, frame: object) -> None:
-            stops.append(signum)
-            process.cancel()
-
-        process.catch(stop, signal.SIGTERM, signal.SIGINT)
+        stopped = _stopped()
 
         def done() -> bool:
-            return bool(stops) or (wake is not None and os.getppid() != wake)
+            return stopped() or bool(ended and ended())
 
         try:
             print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
-            holds = True  # `run` read the lease before the start
             while not done():
                 started = time.monotonic()
                 if holds:
                     _attempt(
                         name,
-                        lambda: watcher.tick(root, environ, interval, owned, wakes),
-                        lambda: _emit(root, watcher, actor, group, monitor, file, wakes),
+                        lambda: watcher.tick(root, environ, interval, owned, armed),
+                        lambda: _emit(root, watcher, actor, group, monitor, file, done, armed),
                     )
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(root, file, monitor)
-                deadline = started + interval  # so a tick that waited for a change is not followed by a sleep
-                while not done() and time.monotonic() < deadline:
-                    time.sleep(min(0.1, interval))
+                _rest(started, interval, done)
                 if watcher.leased and not done():
-                    holds = _holds(root, name, environ)
+                    holds = _holds(root, name, environ, said, ended is not None)
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         finally:  # information only: a watcher a signal's default action ends records no stop (`running`)
@@ -347,23 +501,53 @@ def _watch(
         return 0
 
 
-def _holds(root: Path, name: str, environ: dict[str, str]) -> bool:
-    """Whether this host still holds the lease, read from origin again before each tick of a leased watcher:
-    one whose host released it, or lost it to a steal, stops with the LEASE line (`lease.Unheld`), so it
-    never polls beside the new holder's (DESIGN §6.2); a read that fails skips the tick, unchecked."""
+def _stopped() -> Callable[[], bool]:
+    """Whether a SIGTERM or SIGINT came, for a watcher's or the relay's loop, which reads it between ticks: a
+    stop raised mid-tick could land inside a write or a cache transaction, between a line and its cursor, or
+    be taken for a failed tick and swallowed. A stop also cancels the tick's process group, an Orca call that
+    may wait for minutes (the inbox's pull) or a check, so the tick ends at once and records nothing of it."""
+    stops: list[int] = []
+
+    def stop(signum: int, frame: object) -> None:
+        stops.append(signum)
+        process.cancel()
+
+    process.catch(stop, signal.SIGTERM, signal.SIGINT)
+    return lambda: bool(stops)
+
+
+def _rest(started: float, interval: float, done: Callable[[], bool]) -> None:
+    """Sleep until `interval` past `started`, the tick's start, so a tick that waited for a change is not
+    followed by a sleep, or until `done`."""
+    while not done() and time.monotonic() < started + interval:
+        time.sleep(min(0.1, interval))
+
+
+def _holds(root: Path, name: str, environ: dict[str, str], said: list[str], armed: bool) -> bool:
+    """Whether this host holds the lease, read from origin as a leased watcher starts and again before each
+    tick. On a host that does not hold it, one started by hand refuses, or stops, with the LEASE line
+    (`lease.Unheld`), so it never polls beside the holder's (DESIGN §6.2), while one a root `armed` skips the
+    tick and waits for it, as no one would start it again before the root's restart (#540). A read that fails
+    skips the tick, unchecked. Each reason to skip is said on stderr once, until a tick runs (`said`)."""
     from steward import lease  # which imports the cache, which imports this module
 
     try:
         lease.hold(root, environ)
-    except lease.Unheld:
-        raise
+    except lease.Unheld as error:
+        if not armed:
+            raise
+        failure = log.recordable(*dispatch.parts(error))
     except process.Cancelled:  # the watcher stops
         return False
     except ERRORS as error:
         failure = log.recordable(*dispatch.parts(error))
+    else:
+        said.clear()
+        return True
+    if said != [failure]:
         print(log.shown(f"steward watch {name}: skipped a tick: {failure}"), file=sys.stderr, flush=True)
-        return False
-    return True
+        said[:] = [failure]
+    return False
 
 
 def _cursor(monitor: dict) -> str | None:
@@ -402,46 +586,85 @@ def _emit(
     group: str | None,
     monitor: dict,
     file: Path,
-    wakes: dict[str, str] | None = None,
+    done: Callable[[], bool],
+    armed: Armed | None = None,
 ) -> None:
     """Print the watcher's events after its cursor, a grouped one's of its group alone, moving the cursor past
-    each once it is printed, or once it is passed over as another group's, so a tick reads only the rows
-    logged since the last; `last_event` stays the last printed. With `wakes`, the environment of a watcher
-    `steward root` armed, each line is delivered to that Codex root (`inbox.wake`) in place of printing it:
-    once it is its inbox entry, whose wake only tries, the cursor moves past it; an entry that cannot be
-    logged leaves the cursor before it, for the next tick."""
-    kinds = list(watcher.tags)
-    connection = cache.refresh(root)
-    try:
-        rows = connection.execute(
-            f"SELECT * FROM events WHERE actor = ? AND host = ? AND kind IN ({','.join('?' * len(kinds))})"
-            " AND (hlc, host, id) > (?, ?, ?) ORDER BY hlc, host, id",
-            (actor, monitor["host"], *kinds, *(monitor["cursor"] or ("", "", ""))),
-        ).fetchall()
-    finally:
-        connection.close()
-    for row in rows:
+    each once it is printed and flushed, or once it is passed over as another group's, so a tick reads only
+    the rows logged since the last; `last_event` stays the last printed. Once `done`, it prints nothing more:
+    a Monitor's end may come mid-tick, and a line printed after it would reach no one. `armed` by a Codex
+    root, it delivers each line to that root (`deliver`) in place of printing it: once it is its inbox entry,
+    whose wake only tries, the cursor moves past it; an entry that cannot be logged leaves the cursor before
+    it, for the next tick. `armed` by a Claude root, it gives none, as that root's relay prints each event."""
+    for row in _after(root, monitor["host"], list(watcher.tags), monitor["cursor"], actor):
+        if done():
+            return
         at = [row["hlc"], row["host"], row["id"]]
         # Not SQLite's json_extract, which raises on data nested past its limit, as a lane may forge it:
         # `lanes.event_data` never raises. The tick's own save keeps a cursor moved past a row passed over.
-        if group and lanes.event_data(row).get("group") != group:
+        line = None if group and lanes.event_data(row).get("group") != group else _line(root, watcher, row)
+        if line is None:
             monitor["cursor"] = at
             continue
-        line = f"{watcher.tags[row['kind']]} {row['subject'].partition(':')[2]} {row['text'] or ''}"
-        deliver(root, line, wakes, event=row["id"], actor=actor)
+        if not armed or armed[0] == "codex":
+            deliver(root, line, armed, event=row["id"], actor=actor)
         monitor["cursor"], monitor["last_event"] = at, row["id"]
         _save(root, file, monitor)
 
 
-def deliver(root: Path, line: str, wakes: dict[str, str] | None, *, event: str, actor: str) -> None:
-    """Print a watcher's `line`, or with `wakes`, the environment of a watcher `steward root` armed, deliver
-    it to that Codex root (`inbox.wake`) as the line of `event`, whose stdout nobody reads."""
-    if wakes is None:
+def _after(
+    root: Path, host: str, kinds: list[str], cursor: list[str] | None, actor: str | None = None
+) -> list[sqlite3.Row]:
+    """This host's events of `kinds`, of `actor` alone when given, after `cursor`, in the log's order: what
+    the watcher (`_emit`) and the relay print."""
+    mine = " AND actor = ?" if actor else ""
+    connection = cache.refresh(root)
+    try:
+        return connection.execute(
+            f"SELECT * FROM events WHERE host = ?{mine} AND kind IN ({','.join('?' * len(kinds))})"
+            " AND (hlc, host, id) > (?, ?, ?) ORDER BY hlc, host, id",
+            (host, *([actor] if actor else []), *kinds, *(cursor or ("", "", ""))),
+        ).fetchall()
+    finally:
+        connection.close()
+
+
+def _line(root: Path, watcher: Watcher, row: sqlite3.Row) -> str | None:
+    """The line of a watcher's event, as the watcher (`_emit`) and the relay print it; of a `LINE`, the one
+    this host's record holds under its key (`Watcher.lines`), whatever the event says; else None."""
+    ident = row["subject"].partition(":")[2]
+    if row["kind"] == LINE:
+        return watcher.lines(root).get(ident)
+    return f"{watcher.tags[row['kind']]} {ident} {row['text'] or ''}" if row["kind"] in watcher.tags else None
+
+
+def deliver(root: Path, line: str, armed: Armed | None, *, event: str, actor: str) -> None:
+    """Give a watcher's `line`, the line of `event`: print it, or `armed` by a root, which names that root's
+    agent and this watcher's environment (`_watch`), log it once (`entry`), as nobody reads this watcher's
+    stdout: a Codex root's as its inbox entry, which `inbox.wake` wakes it for (C5), a Claude root's as a
+    `LINE`, which its relay prints (`relay`, #540)."""
+    if armed is None:
         print(log.shown(line), flush=True)
-    else:
+    elif armed[0] == "codex":
         from steward import inbox  # which imports this module
 
-        inbox.wake(root, wakes, event=event, line=line, actor=actor)
+        inbox.wake(root, armed[1], event=event, line=line, actor=actor)
+    else:
+        entry(root, armed[1], LINE, event=event, line=line, actor=actor)
+
+
+def entry(root: Path, environ: Mapping[str, str], kind: str, *, event: str, line: str, actor: str) -> str:
+    """The id of the `kind` event holding `line`, the line of `event`, logged here unless it is already, so a
+    line is logged once however often it is given (`deliver`)."""
+    subject = f"line:{event}"
+    connection = cache.refresh(root)
+    try:
+        logged = cache.query(connection, kind=kind, subject=subject)
+    finally:
+        connection.close()
+    if logged:
+        return logged[0]["id"]
+    return events.append(root, kind, actor=actor, subject=subject, data={"line": line}, environ=environ)["id"]
 
 
 def _save(root: Path, file: Path, monitor: dict) -> None:

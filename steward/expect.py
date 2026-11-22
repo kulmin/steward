@@ -60,6 +60,8 @@ REQUEST = {
     # a step that fails is done again under the same key and never twice (`_requests_tick`, `_settle`)
     "pending": (str, str),
     "resolve": (str, str),
+    # The key and text of the last such line it gave, which a Claude root's relay prints (`_lines`)
+    "last": (str, str),
 }
 LOGGED = ("id", "need", "why", "step", "at")  # what `owner.requested` logs of a request
 PASSED = "its check passed"  # the reason of a request the watcher resolves
@@ -365,16 +367,17 @@ def take(root: Path, carried: tuple[tuple[str, str], ...], released_at: str) -> 
 
 
 def _requests_tick(
-    root: Path, environ: Mapping[str, str], given: set[str], wakes: dict[str, str] | None
+    root: Path, environ: Mapping[str, str], given: set[str], armed: watch.Armed | None
 ) -> None:
     """MET for each open owner request whose check passes, which resolves it, then OWNER for each other one
     whose reminder is due (REMIND), given here from this host's record alone, never from the log, and
     delivered as `_emit` delivers a line (`watch.deliver`), each exactly once whatever single step fails
     (#541). Each line is decided under the lock and stored, with the request's new state, as `pending`
     under a fresh key; delivered outside the lock, as delivering to a Codex root waits on Orca for minutes;
-    then cleared under the lock again. A line whose delivery failed is delivered at the next tick under the
-    same key, which `inbox.wake` logs as one entry, and one delivered whose clearing failed is not given
-    again by this watcher, which remembers its key (`given`)."""
+    then cleared under the lock again, kept as the request's `last`, which a Claude root's relay prints from
+    (`_lines`). A line whose delivery failed is delivered at the next tick under the same key, which
+    `watch.entry` logs as one entry, and one delivered whose clearing failed is not given again by this
+    watcher, which remembers its key (`given`)."""
     passed = {
         each["id"]
         for each in open_requests(root)
@@ -400,13 +403,14 @@ def _requests_tick(
                 each |= {"reminded_at": clock.iso(now), "reminders": count + 1}
             else:
                 continue
-            # Under a key no lane can know ahead, as a lane may log an `inbox.line` under one of its own.
+            # Under a key no lane can know ahead, as a lane may log an entry of a line (`watch.entry`) under
+            # one of its own.
             each["pending"], decided = [events.ulid(clock.millis(now)), line], True
         if decided:
             _store(root, found)
     for key, line in (each["pending"] for each in found if each.get("pending")):
         if key not in given:
-            watch.deliver(root, line, wakes, event=key, actor="monitor:expectations")
+            watch.deliver(root, line, armed, event=key, actor="monitor:expectations")
             given.add(key)
     with _locked(root):
         found = requests(root)
@@ -414,7 +418,7 @@ def _requests_tick(
         for each in found:
             if each.get("pending") and each["pending"][0] in given:
                 cleared.add(each["pending"][0])
-                each["pending"] = None
+                each["last"], each["pending"] = each["pending"], None
         if cleared or any(each.get("resolve") for each in found):
             _settle(root, environ, found)
     given -= cleared
@@ -445,7 +449,7 @@ def _settle(root: Path, environ: Mapping[str, str], found: list[dict]) -> None:
 
 
 def tick(
-    root: Path, environ: Mapping[str, str], wakes: dict[str, str] | None = None, given: set[str] | None = None
+    root: Path, environ: Mapping[str, str], armed: watch.Armed | None = None, given: set[str] | None = None
 ) -> None:
     """MET for an open or overdue expectation whose lane reported done or whose check passes, else OVERDUE
     once for an open one past its due time; then the owner requests' lines, of which the watcher remembers
@@ -487,7 +491,14 @@ def tick(
             raise  # the cache's, not the expectation's: every other one would wait for it too
         except Exception as error:
             watch.say(row["id"], error, "expectations")
-    _requests_tick(root, environ, set() if given is None else given, wakes)
+    _requests_tick(root, environ, set() if given is None else given, armed)
+
+
+def _lines(root: Path) -> dict[str, str]:
+    """Each owner request's OWNER or MET line by its key, pending or the last given (`_requests_tick`), the
+    only lines of the watcher's own a Claude root's relay prints (`watch.Watcher.lines`)."""
+    given = (pair for each in requests(root) for pair in (each.get("pending"), each.get("last")) if pair)
+    return dict(given)
 
 
 def _check_path(root: Path, ident: str, shape: re.Pattern = IDENT) -> Path | None:
@@ -541,8 +552,9 @@ watch.WATCHERS["expectations"] = watch.Watcher(
     "OVERDUE once past the due time, MET when the lane reports done or the check passes, MET when an open "
     f"owner request's check passes, and OWNER for each other one {_SCHEDULE}",
     {"expect.overdue": "OVERDUE", "expect.met": "MET"},
-    lambda root, environ, _, given, wakes: tick(root, environ, wakes, given),
+    lambda root, environ, _, given, armed: tick(root, environ, armed, given),
     lambda *_: contextlib.nullcontext(set()),  # the keys of the owner requests' lines it gave
+    lines=_lines,
 )
 
 

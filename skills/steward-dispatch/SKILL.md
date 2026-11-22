@@ -10,8 +10,9 @@ mechanism instead of a property, or an instruction nobody checked.
 
 ## Before you dispatch
 
-1. **File the issue first,** with a milestone, before any fix lane. The issue holds the scope and the
-   acceptance criteria; the brief points at it. "Always file an issue first"
+1. **File the issue first,** with a milestone, before any fix lane, in the repository whose PR closes it
+   (`steward` › Where a need goes). The issue holds the scope and the acceptance criteria; the brief points
+   at it. "Always file an issue first"
 2. **Simplify rather than file.** When the fix is to delete code with no future, the lane deletes it; never
    file an issue against code that should not exist. "move towards simplification always."
 3. **Check for a live lane on the PR or issue** with `steward lane list`. A second lane on the same branch

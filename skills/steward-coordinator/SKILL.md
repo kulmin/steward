@@ -142,7 +142,7 @@ last retire keeps that Run, which may still hold such a message, and it stays na
 once more as kept when its last lane retires, by a retire or drain only while no inbox watcher runs, and by
 doctor's `inbox` line) until a pull finds it empty or you drop it. While the old terminal is open, stop the
 detached `inbox` watcher, if one runs (`kill` the pid in `local/monitors/inbox.json`), drain there, then
-re-arm the relay, which arms it again (step 5): that logs what the Run holds and ends it. Only once that
+re-arm the relay, which arms it again (Start, step 5): that logs what the Run holds and ends it. Only once that
 terminal is closed, run `steward inbox drain --drop <run>` from your terminal: the drop discards what the Run
 holds, and steward refuses it only in the terminal that coordinates that Run or when Orca cannot say which Run
 this terminal coordinates, never knowing whether that one is still open. A kept Run named as one this terminal

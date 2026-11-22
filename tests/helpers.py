@@ -57,10 +57,8 @@ def skill(name):
     return (CHECKOUT / "skills" / name / "SKILL.md").read_text()
 
 
-ARMS = (  # doctor's remedy for a Claude root's watchers that do not run, and for no relay
-    "`steward root` arms each: restart the root with it; "
-    "no relay runs; arm it as your one Monitor (`steward watch relay`)"
-)
+# doctor's remedy for a Claude root's watchers that do not run, with no relay
+ARMS = "no relay runs; arm it as your one Monitor (`steward watch relay`), which arms each"
 
 
 def write_script(path, body):

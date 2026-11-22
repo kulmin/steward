@@ -48,7 +48,10 @@ REQUEST_ID = re.compile(f"req_[{events.CROCKFORD}]{{26}}")  # as `owner request`
 # In `local/monitors/`, no lane's to write: every owner request of this host's, by `owner request`, `resolve`,
 # the reminders and `resume` (`take`), each written whole by rename under the expectations' lock
 REQUESTS = "owner.requests"
-REQUEST = dict.fromkeys(("id", "need", "why", "step", "at", "reminded_at", "state", "reason"), str)
+# `reminder` names the last reminder's event (`remind`)
+REQUEST = dict.fromkeys(
+    ("id", "need", "why", "step", "at", "reminded_at", "state", "reason", "reminder"), str
+)
 LOGGED = ("id", "need", "why", "step", "at")  # what `owner.requested` logs of a request
 
 
@@ -333,8 +336,11 @@ def take(root: Path, carried: tuple[tuple[str, str], ...], released_at: str) -> 
 
 
 def remind(root: Path, environ: Mapping[str, str]) -> None:
-    """OWNER for each open owner request REMIND seconds after it was recorded or last reminded of, printed
-    here from this host's record alone, never from the log."""
+    """OWNER for each open owner request REMIND seconds after it was recorded or last reminded of: an event of
+    this watcher's (`expect.reminded`), so the watcher gives it as it gives every line, and a Claude root's
+    relay prints it (#540). Its text comes from this host's record alone, never from the log (`_text`): the
+    record is stored first, naming the reminder by a fresh key no lane can know ahead, so an event a lane
+    logs in its form gives no line, and a lane's copy of a reminder gives no line it did not."""
     now = clock.now(environ)
     due = clock.iso(now - datetime.timedelta(seconds=REMIND))
     with _locked(root):
@@ -345,11 +351,32 @@ def remind(root: Path, environ: Mapping[str, str]) -> None:
             if each["state"] == "open" and (each.get("reminded_at") or each["at"]) <= due
         ]
         for each in reminded:
-            text = plain.fitted(Written(each["need"]), ": ", Written(each["step"]))
-            print(log.shown(f"OWNER {each['id']} {text}"), flush=True)
-            each["reminded_at"] = clock.iso(now)
+            each |= {"reminded_at": clock.iso(now), "reminder": events.ulid(clock.millis(now))}
         if reminded:
             _store(root, found)
+        for each in reminded:
+            data = {"id": each["id"], "reminder": each["reminder"]}
+            subject = f"request:{each['id']}"
+            events.append(
+                root,
+                "expect.reminded",
+                actor="monitor:expectations",
+                subject=subject,
+                data=data,
+                environ=environ,
+            )
+
+
+def _text(root: Path, row: sqlite3.Row) -> str | None:
+    """The text of the expectations watcher's line of `row`: an OWNER line's from this host's record of its
+    request (`remind`), only while it is open and names this reminder last; every other line's its event's."""
+    if row["kind"] != "expect.reminded":
+        return row["text"] or ""
+    ident, reminder = row["subject"].partition(":")[2], lanes.event_data(row).get("reminder")
+    for each in requests(root) if isinstance(reminder, str) else ():
+        if (each["id"], each["state"], each.get("reminder")) == (ident, "open", reminder):
+            return plain.fitted(Written(each["need"]), ": ", Written(each["step"]))
+    return None
 
 
 def tick(root: Path, environ: Mapping[str, str]) -> None:
@@ -444,8 +471,9 @@ def _write(root: Path, environ: Mapping[str, str], kind: str, ident: str, text: 
 watch.WATCHERS["expectations"] = watch.Watcher(
     "OVERDUE once past the due time, MET when the lane reports done or the check passes, and OWNER for "
     f"each open owner request every {REMIND // 60} minutes",
-    {"expect.overdue": "OVERDUE", "expect.met": "MET"},
+    {"expect.overdue": "OVERDUE", "expect.met": "MET", "expect.reminded": "OWNER"},
     lambda root, environ, *_: tick(root, environ),
+    text=_text,
 )
 
 

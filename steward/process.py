@@ -116,6 +116,27 @@ def _launchers() -> set[int]:
     return mine
 
 
+def ends(pid: int) -> Callable[[], bool]:
+    """A test of whether process `pid`, as it is now, has ended, a kill -9 too: through a pidfd on Linux, a
+    kqueue elsewhere, held from now on, so a later process under its reused PID never passes for it, and
+    read with no /proc read or ps, so a watcher may ask ten times a second (#540)."""
+    try:
+        if sys.platform.startswith("linux"):
+            descriptor = os.pidfd_open(pid)
+            return lambda: bool(select.select([descriptor], [], [], 0)[0])
+        queue = select.kqueue()
+        queue.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)], 0)
+    except ProcessLookupError:
+        return lambda: True
+    seen: list[object] = []  # the kqueue reports the exit once
+
+    def ended() -> bool:
+        seen.extend(() if seen else queue.control(None, 1, 0))
+        return bool(seen)
+
+    return ended
+
+
 def alive(pid: int | None, started: str | None) -> bool:
     """Whether the process recorded as (`pid`, `started`) still runs: same PID and same start time."""
     return bool(pid and started) and start_time(pid) == started

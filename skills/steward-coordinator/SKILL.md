@@ -29,12 +29,12 @@ judgement. It never does a lane's work itself.
 5. **Re-arm** the relay when its Monitor ends at the 30-minute cap, or when doctor's `watchers` line says
    no relay runs: run the same Monitor again, one call in that wake. It never refuses, resumes after
    the last line it printed, and prints at most one line twice, with the same subject; skip a subject you
-   already handled. The watchers run on meanwhile. When doctor's `watchers` line names a watcher not
-   running, `steward root` arms it at its next start: ask the owner to restart the root with it (an owner
-   request), and meanwhile arm that watcher as a Monitor of its own (`steward watch <name>`), whose lines
-   the relay prints again.
+   already handled. The watchers run on meanwhile. As it starts, the relay arms each watcher of yours that
+   does not run (one that crashed, a `checks` group added since): when doctor's `watchers` line names one
+   not running, stop the relay's Monitor and arm it again. Never arm a watcher as a Monitor of its own: the
+   relay would print its lines twice.
 
-Codex: arm no watcher and no relay yourself. `steward root --agent codex` arms `watch lanes`, `expectations`, `github` and
+Codex: arm no watcher yourself. `steward root --agent codex` arms `watch lanes`, `expectations`, `github` and
 each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries, which `steward
 inbox drain` prints as entries of type `line`, beside the lanes' reports. They run while this root runs and
 are armed again at its next start, so drain as you start, and restart the root when doctor's `watchers` line

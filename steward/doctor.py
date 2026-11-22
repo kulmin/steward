@@ -290,7 +290,9 @@ def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool)
 def _watchers(root: Path, agent: str) -> tuple[str, ...]:
     """Which of the watchers that wake the coordinator run on this host, by the lock `steward now` reads, all
     of them detached, as `steward root` arms them (`watch.arm`), and for a Claude root whether its relay runs.
-    A Codex root runs no `inbox` (C1) and no relay, as Orca's nudge wakes it (C5)."""
+    One that waits for its lock or the lease holds it, so only one that stopped is named. A Claude root's
+    relay arms each that stopped as it starts (`watch._rearm`), so a re-arm of the relay, which the root runs
+    itself, is the remedy. A Codex root runs no `inbox` (C1) and no relay, as Orca's nudge wakes it (C5)."""
     codex = agent == "codex"
     try:
         names = [name for name in watch.instances(root) if not (codex and name == "inbox")]
@@ -298,16 +300,18 @@ def _watchers(root: Path, agent: str) -> tuple[str, ...]:
         relayed = codex or watch.relaying(root)
     except (dispatch.Refusal, OSError) as error:  # a `local/` that loops or that this user cannot read
         return "WARN", *dispatch.parts(error)
-    problems = []
-    if stopped:
-        arms = "`steward root` arms each: restart the root with it"
-        if codex:
-            arms = "`steward root --agent codex` arms each in the root's Orca terminal: restart it there"
-        problems.append(f"not running: {', '.join(stopped)}; {arms}")
-    if not relayed:
-        problems.append("no relay runs; arm it as your one Monitor (`steward watch relay`)")
-    if problems:
-        return "WARN", "; ".join(problems)
+    said = [f"not running: {', '.join(stopped)}"] if stopped else []
+    if codex and stopped:
+        said.append("`steward root --agent codex` arms each in the root's Orca terminal: restart it there")
+    elif not relayed:
+        arm = "no relay runs; arm it as your one Monitor (`steward watch relay`)"
+        said.append(arm + (", which arms each" if stopped else ""))
+    elif stopped:
+        said.append(
+            "the relay arms each as it starts: stop its Monitor and arm it again (`steward watch relay`)"
+        )
+    if said:
+        return "WARN", "; ".join(said)
     return "OK", f"{', '.join(names)} run detached" + ("" if codex else "; the relay runs")
 
 

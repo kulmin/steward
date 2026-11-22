@@ -68,14 +68,16 @@ steward pr merge <N> --record <file>
 
 It runs every `pr ready` check above, and checks the record: a `Closes #N` or `Refs #N` line, the net lines,
 no attribution line, no closing keyword (`Closes`, `Fixes`, `Resolves` and their forms) in the record, the
-title or the body, which GitHub all closes from, for an issue one of them only refs (any issue on a `Refs`
-line), which the merge would close though it is partly done, no control or format character in the record or
-the title, and no secret. Each failure prints a `BLOCKED` line and nothing merges. When all pass, it squashes
-with `--match-head-commit` at the head it checked, the PR's title and number the subject (one argument, never
+title or the body, which GitHub all closes from, for an issue one of them only refs (any issue a `Refs` link
+lists, in any form a closing keyword takes: `#N`, `<owner>/<repo>#N`, `GH-N` or the issue's URL), which the
+merge would close though it is partly done, no control or format character in the record or the title, and
+no secret. Each failure prints a `BLOCKED` line and nothing merges. When all pass, it squashes with
+`--match-head-commit` at the head it checked, the PR's title and number the subject (one argument, never
 through a shell, since anyone who can edit the PR chooses the title) and the record the body, and prints
-`MERGED: PR #<N> at <sha>, squashed onto its base at <base-sha>`. It refuses, merging nothing, when the PR's
-base branch, or that branch's SHA, changed since its check; GitHub refuses when the head did. Either way, run it again. `--record -` reads the
-record from stdin.
+`MERGED: PR #<N> at <sha>, squashed onto its base at <base-sha>`. It refuses, merging nothing, when what
+GitHub reads as it merges changed since its check: the PR's base branch or that branch's SHA, its head, its
+title or its body; GitHub refuses a head that moves after that. Either way, run it again. `--record -` reads
+the record from stdin.
 
 The record is the PR's summary, its net line count, the one-line reason for each new file, the gate
 verdict's head SHA and the `Closes`/`Refs` line.

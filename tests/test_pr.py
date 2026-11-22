@@ -25,8 +25,8 @@ from steward import blobs, cache, config, events, lanes, pr, watch
 # review that is a string fails that read with it. The base's ref and each comparison are answered from the
 # lab's origin repository, $FAKE_ORIGIN, as GitHub answers them: the three-dot diff, renames detected, at most
 # 300 files; a read of the base's ref after the first is served `moved` instead, when it is set, as a base
-# that moved meanwhile; a `pr view` after the first names the base `retarget` instead, when it is set, as a PR
-# retargeted meanwhile. `pr merge` writes its arguments to $FAKE_GH.merged as JSON, and merges nothing. Every
+# that moved meanwhile; a `pr view` after the first serves the fields of `later` instead, when it is set, as a
+# PR edited meanwhile. `pr merge` writes its arguments to $FAKE_GH.merged as JSON, and merges nothing. Every
 # call is logged, one line each, in $FAKE_GH.calls. Any other call, such as another write, fails.
 FAKE_GH = f"""#!{sys.executable}
 import json, os, re, subprocess, sys, urllib.parse
@@ -79,8 +79,8 @@ elif args[:2] == ["api", "graphql"] and any("on PullRequest" in arg for arg in a
     paged(next(pull["reviews"]["nodes"] for pull in served["pulls"] if pull["id"] == node), "reviews")
 elif args[:2] == ["pr", "view"]:
     view = served["view"]
-    if served.get("retarget") and open(os.environ["FAKE_GH"] + ".calls").read().count("pr view") > 1:
-        view = {{**view, "baseRefName": served["retarget"]}}
+    if open(os.environ["FAKE_GH"] + ".calls").read().count("pr view") > 1:
+        view = {{**view, **served.get("later", {{}})}}
     print(json.dumps(view))
 elif args == ["api", "user", "--jq", ".login"]:
     print(served["login"])
@@ -585,6 +585,26 @@ UNMERGED = {
         {"body": BODY.replace("Closes #12", "Refs #12, #13")},
         PARTLY.format("#13"),
     ),
+    "a Refs link by URL": (
+        RECORD.replace("Closes #12", "Closes #12\n\nRefs #11, https://github.com/kulmin/app/issues/13"),
+        {"body": BODY.replace("Closes #12", "Closes #12, fixes #13")},
+        PARTLY.format("#13"),
+    ),
+    "a Refs link by owner/repo#N": (
+        RECORD.replace("Closes #12", "Closes #12\n\nRefs kulmin/app#13"),
+        {"body": BODY.replace("Closes #12", "Closes #12, fixes #13")},
+        PARTLY.format("#13"),
+    ),
+    "a Refs link with a colon": (
+        RECORD.replace("Closes #12", "Closes #12\n\nRefs: #13"),
+        {"body": BODY.replace("Closes #12", "Closes #12, fixes #13")},
+        PARTLY.format("#13"),
+    ),
+    "a Refs link by GH-N, and a closing keyword by it": (
+        RECORD.replace("Closes #12", "Closes #12\n\nRefs #11 and GH-13"),
+        {"body": BODY.replace("Closes #12", "Closes #12, fixes GH-13")},
+        PARTLY.format("#13"),
+    ),
     "a format character": (
         RECORD.replace("thing", "thi\N{ZERO WIDTH SPACE}ng"),
         {},
@@ -617,30 +637,24 @@ def test_pr_merge_merges_nothing_that_pr_ready_blocks(lab):
     )
 
 
-def test_pr_merge_refuses_when_the_base_moved_since_its_check(lab):
-    lab.served["moved"] = "b" * 40
+# What GitHub reads of the PR as it merges, as the fake gh serves it changed after `pr ready`'s reads: the
+# base branch (retargeted to one at the checked SHA), the base's SHA, the head, the title and the body.
+CHANGED = {
+    "base branch": {"later": {"baseRefName": "release"}},
+    "base branch's SHA": {"moved": "b" * 40},
+    "head": {"later": {"headRefOid": "c" * 40}},
+    "title": {"later": {"title": "fix: #13 the parser"}},
+    "body": {"later": {"body": BODY + "\nIt fixes #13 too.\n"}},
+}
+
+
+@pytest.mark.parametrize("changed", CHANGED)
+def test_pr_merge_refuses_a_pr_that_changed_since_its_check(lab, changed):
+    git("branch", "release", "main", cwd=lab.origin)
+    lab.served.update(CHANGED[changed])
     result, ran = merged(lab)
-    refusal = (
-        "steward pr merge: refused: PR #7's base moved since its check, so nothing is merged. Its base: "
-    )
-    refusal += f"main at {'b' * 40}\n"
+    refusal = f"steward pr merge: refused: PR #7's {changed} changed since its check, so nothing is merged\n"
     assert (result.returncode, result.stdout, result.stderr, ran) == (1, "", refusal, None)
-
-
-def test_pr_merge_refuses_a_pr_retargeted_since_its_check(lab):
-    git("branch", "release", "main", cwd=lab.origin)  # a base whose SHA is the one checked
-    lab.served["retarget"] = "release"
-    result, ran = merged(lab)
-    base = git("rev-parse", "main", cwd=lab.seed)
-    refusal = (
-        "steward pr merge: refused: PR #7's base moved since its check, so nothing is merged. Its base: "
-    )
-    assert (result.returncode, result.stdout, result.stderr, ran) == (
-        1,
-        "",
-        f"{refusal}release at {base}\n",
-        None,
-    )
 
 
 def test_pr_merge_refuses_a_record_with_a_secret_before_reading_github(lab):

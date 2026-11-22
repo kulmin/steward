@@ -385,10 +385,9 @@ def start(
     # Dispatch: re-read from origin each time, once the source's own refusals are past, before anything
     # changes or a Run is bound.
     lease.hold(root, environ)
-    resumed = lanes.resolve(root, args.resume) if args.resume else None
-    with contextlib.closing(cache.refresh(root)) as connection:
-        if refused := now.budget(project, connection, besides=resumed)[1]:
-            raise Refused("; ".join(refused))
+    # The memory floor, before anything is made; the lane cap as the launch record is written, below
+    if project.min_available_mb and (low := now.memory(project.min_available_mb)[1]):
+        raise Refused(low)
     agent = args.agent or project.agent
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":
@@ -406,6 +405,7 @@ def start(
             orca.ensure_run(environ, root, f"steward {root.name}")
         except orca.OrcaError as error:
             raise Refusal("Orca: ", *orcabackend.said(error)) from None
+    resumed = lanes.resolve(root, args.resume) if args.resume else None
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
     # A start again of a lane whose new-session gave no answer would run a second agent beside the one that
     # may still start there (#231): refused until a retire or resume of it finds out, or `--agent-stopped`.
@@ -467,10 +467,21 @@ def start(
         "source": os.path.realpath(source),
         **({"redispatching": redispatched.lane} if redispatched else {}),
     }
-    try:
-        lanes.write_record(root, lane, launch)
-    except OSError as error:
-        raise refuse("the launch record could not be written: ", *dispatch.parts(error)) from None
+    # The lane slots are counted and this lane's taken, by its record, under one lock, so two starts never
+    # both take the last (`now.slots`); counted, from the cache, only while `[lanes] max` is set. A resume's
+    # lane is stopped by now (`_hand_over`), so this one takes its slot.
+    from steward import watch  # which imports this module
+
+    cause = "steward cannot take the lock of the lane slots, so it starts no lane"
+    with watch.locked(lanes.state_dir(root) / "slots.lock", top=events.local_dir(root), cause=cause):
+        if project.lanes_max:
+            with contextlib.closing(cache.refresh(root)) as connection:
+                if full := now.slots(project, connection)[1]:
+                    raise refuse(full)
+        try:
+            lanes.write_record(root, lane, launch)
+        except OSError as error:
+            raise refuse("the launch record could not be written: ", *dispatch.parts(error)) from None
 
     def abandon(error: Exception) -> Refused:
         """The one end of a start refused once its record exists: remove the worktree it made unless an agent

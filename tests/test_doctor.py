@@ -162,7 +162,7 @@ def test_now_and_doctor_show_the_lane_slots_in_use_and_the_available_memory_agai
     with contextlib.closing(cache.refresh(project)) as connection:
         assert now.sections(project, connection, zoneinfo.ZoneInfo("UTC"), {})["Lane budget"] == shown
     refuses = (
-        "every lane slot is in use (2 live, [lanes] max 2): wait for one to settle; the host has 12000 MiB "
+        "every lane slot is in use (2 of [lanes] max 2): wait for one to settle; the host has 12000 MiB "
         "of memory available, below the floor of 15000 MiB ([lanes] min_available_mb)"
     )
     checks = doctor.diagnose(None, dict(os.environ), project)["checks"]

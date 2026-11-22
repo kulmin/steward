@@ -385,8 +385,9 @@ codex = {DEFAULT_ASK_WAIT["codex"]}
 # How long a lane of each kind has before its worker_done is overdue.
 [due]
 {per_kind["due"]}
-# `steward lane start` refuses past `max` live lanes, or while the host's available memory (the available
-# column of `free -m`, in MiB) is below `min_available_mb`. Unset: no cap, no floor.
+# `steward lane start` refuses past `max` lanes live or starting, or while the host's available memory in
+# MiB (the available column of `free -m` on Linux; vm_stat's pages free, inactive and speculative on macOS)
+# is below `min_available_mb`. Unset: no cap, no floor.
 [lanes]
 # max = 4
 # min_available_mb = 15000

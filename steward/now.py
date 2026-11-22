@@ -16,8 +16,10 @@ import argparse
 import contextvars
 import datetime
 import os
+import re
 import shlex
 import sqlite3
+import subprocess
 import sys
 import zoneinfo
 from collections.abc import Mapping
@@ -29,7 +31,11 @@ from steward.lanes import as_text
 from steward.project import resolve
 
 LIVE = ("starting", "running", "asked")
-MEMINFO = "/proc/meminfo"  # where Linux says how much memory is available, which the floor is held against
+# Where the host says how much memory is available, which the floor is held against (`memory`): Linux; and
+# macOS, which has no /proc, in pages of the size vm_stat's first line names
+MEMINFO = "/proc/meminfo"
+VM_STAT = "/usr/bin/vm_stat"
+VM_COUNTS = (b"page size of", b"Pages free:", b"Pages inactive:", b"Pages speculative:")
 # While `steward view` renders a page: every text `text` returns, which that page's version is made of.
 SHOWN: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("shown", default=None)
 
@@ -109,13 +115,9 @@ def sections(
             if state.reply_to(ask) is None:
                 waiting = " (waiting)" if row["status"] == "asked" and ask == state.open_ask() else ""
                 questions.append(f"{row['id']}{waiting}  ask {ask}: {text(root, data.get('question'))}")
-    # A start killed before its lane.started (in its checkout, say) logged nothing; only its launch record
-    # names it.
-    started = {row["id"] for row in connection.execute("SELECT id FROM lanes")}
     unfinished = [
         f"{lane}  {record['kind']}  {record.get('worktree') or '-'}"
-        for lane, record in lanes.records(root).items()
-        if lane not in started and not record.get("retired")
+        for lane, record in _unfinished(root, connection).items()
     ]
     from steward import checks, expect, lease, pr  # which import this module
 
@@ -154,42 +156,68 @@ def sections(
     return {title: [log.shown(line) for line in lines] for title, lines in found.items()}
 
 
-def budget(
-    project: config.Config, connection: sqlite3.Connection, besides: str | None = None
-) -> tuple[list[str], list[str]]:
-    """The lane slots in use and the host's available memory against the floor (`[lanes]` in project.toml),
-    each a line, as `steward now` and doctor show them; and why `lane start` refuses, if it does. A slot is a
-    live lane's, but for `besides`, the lane a resume stops. The memory is read only while a floor is set, as
-    the available column of `free`, never its free one, which leaves out the cache the kernel gives back."""
+def _unfinished(root: Path, connection: sqlite3.Connection) -> dict[str, dict]:
+    """This host's starts with no `lane.started` in the log and not retired, by lane id: one under way, or one
+    killed before it (in its checkout, say), which logged nothing, so only its launch record names it."""
+    started = {row["id"] for row in connection.execute("SELECT id FROM lanes")}
+    return {
+        lane: record
+        for lane, record in lanes.records(root).items()
+        if lane not in started and not record.get("retired")
+    }
+
+
+def budget(project: config.Config, connection: sqlite3.Connection) -> tuple[list[str], list[str]]:
+    """The lane slots in use and, with a floor, the host's available memory against it (`[lanes]` in
+    project.toml), each a line, as `steward now`, doctor and the view show them; and why `lane start` refuses,
+    if it does."""
+    found = [slots(project, connection)]
+    if project.min_available_mb:
+        found.append(memory(project.min_available_mb))
+    return [line for line, _ in found], [why for _, why in found if why]
+
+
+def slots(project: config.Config, connection: sqlite3.Connection) -> tuple[str, str | None]:
+    """The lane slots in use, a line, and why `lane start` refuses one more past `[lanes] max`, if it does. A
+    slot is a live lane's, or this host's unfinished start's (`_unfinished`): a start takes its slot as it
+    writes its launch record, under the lock it counts under (`lanecmd.start`)."""
     live = connection.execute(
-        f"SELECT count(*) FROM lanes WHERE status IN ({', '.join('?' * len(LIVE))}) AND id IS NOT ?",
-        (*LIVE, besides),
+        f"SELECT count(*) FROM lanes WHERE status IN ({', '.join('?' * len(LIVE))})", LIVE
     ).fetchone()[0]
-    most, floor = project.lanes_max, project.min_available_mb
-    shown = [f"{live} of {most} lane slots in use" if most else f"{live} lane slots in use, no [lanes] max"]
-    refused = []
-    if most and live >= most:
-        refused.append(f"every lane slot is in use ({live} live, [lanes] max {most}): wait for one to settle")
-    if floor:
-        try:
-            with open(MEMINFO, "rb") as file:
-                available = int(next(line for line in file if line.startswith(b"MemAvailable:")).split()[1])
-            available //= 1024
-        except (OSError, ValueError, IndexError, StopIteration) as error:  # no /proc on macOS
-            said = f"{MEMINFO}: {error.strerror if isinstance(error, OSError) else 'no MemAvailable count'}"
-            shown.append(f"available memory unreadable ({said}), floor {floor} MiB")
-            refused.append(
-                f"the host's available memory cannot be read ({said}), so its floor ([lanes] "
-                "min_available_mb) cannot be checked"
-            )
+    used, most = live + len(_unfinished(project.root, connection)), project.lanes_max
+    if not most:
+        return f"{used} lane slots in use, no [lanes] max", None
+    full = f"every lane slot is in use ({used} of [lanes] max {most}): wait for one to settle"
+    return f"{used} of {most} lane slots in use", full if used >= most else None
+
+
+def memory(floor: int) -> tuple[str, str | None]:
+    """The host's available memory against `floor` MiB (`[lanes] min_available_mb`), a line, and why `lane
+    start` refuses, if it does: below the floor, or unreadable. Available as `free` and psutil count it, never
+    as free memory alone, which leaves out the cache the kernel gives back: Linux's MemAvailable, `free`'s
+    available column; on macOS, vm_stat's pages free, inactive and speculative."""
+    source = VM_STAT if sys.platform == "darwin" else MEMINFO
+    try:
+        if source == VM_STAT:
+            said = subprocess.run([VM_STAT], capture_output=True).stdout
+            found = dict(re.findall(rb"(page size of|Pages \w+:) +(\d+)", said))
+            page, *pages = (int(found[key]) for key in VM_COUNTS)
+            available = page * sum(pages) // 2**20
         else:
-            shown.append(f"{available} MiB of memory available, floor {floor} MiB")
-            if available < floor:
-                refused.append(
-                    f"the host has {available} MiB of memory available, below the floor of {floor} MiB "
-                    "([lanes] min_available_mb)"
-                )
-    return shown, refused
+            with open(MEMINFO, "rb") as file:
+                line = next(line for line in file if line.startswith(b"MemAvailable:"))
+            available = int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError, KeyError, StopIteration) as error:
+        why = f"{source}: {error.strerror if isinstance(error, OSError) else 'no count of available memory'}"
+        return f"available memory unreadable ({why}), floor {floor} MiB", (
+            f"the host's available memory cannot be read ({why}), so its floor ([lanes] min_available_mb) "
+            "cannot be checked"
+        )
+    below = (
+        f"the host has {available} MiB of memory available, below the floor of {floor} MiB ([lanes] "
+        "min_available_mb)"
+    )
+    return f"{available} MiB of memory available, floor {floor} MiB", below if available < floor else None
 
 
 def text(root: Path, value: object) -> str:

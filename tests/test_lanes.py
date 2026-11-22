@@ -50,6 +50,7 @@ from steward import (
     config,
     dispatch,
     doctor,
+    events,
     lanecmd,
     lanes,
     log,
@@ -2055,51 +2056,110 @@ def test_a_refused_lane_started_stores_no_blob_that_nothing_names(lab, monkeypat
     assert stored and {sha for sha in stored if blobs.PREFIX + sha not in named} == set()
 
 
+FULL = "every lane slot is in use (1 of [lanes] max 1): wait for one to settle"
+
+
 def test_lane_start_refuses_past_the_lane_cap_and_a_resume_takes_the_slot_of_the_lane_it_stops(lab):
-    # `[lanes] max` counts the live lanes (#543): a start past it is refused by name and makes nothing, while
-    # a resume stops the lane it takes over, so it takes that lane's slot rather than another.
+    # `[lanes] max` counts the lanes live or starting (#543): a start past it is refused by name and writes no
+    # launch record, while a resume stops the lane it takes over, so it takes that lane's slot.
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author", "--pr", "7")
     limit_lanes(lab.root, max=1)
     refused = lab.start("--kind", "author")
-    reason = "every lane slot is in use (1 live, [lanes] max 1): wait for one to settle"
-    assert (refused.returncode, refused.stderr) == (1, f"steward lane start: {reason}\n")
+    assert refused.returncode == 1
+    assert re.fullmatch(rf"steward lane start: lane_\w+: {re.escape(FULL)}\n", refused.stderr)
     assert list(lanes.records(lab.root)) == [lane]
     resumed = lab.started("--kind", "author", "--pr", "7", "--resume", lane)
     assert lanes.owned(lab.root, lane)["resumed_by"] == resumed
 
 
+def test_two_starts_never_both_take_the_last_lane_slot(lab):
+    # A start counts the slots and takes one, by its launch record, under one lock (#543): one that counts
+    # while another takes the last slot waits, then counts that start's record, which holds a slot before
+    # its `lane.started` is logged.
+    limit_lanes(lab.root, max=1)
+    (spec := lab.tmp / "spec.md").write_text("Do the thing.")
+    lock, said = lanes.state_dir(lab.root) / "slots.lock", lab.tmp / "stderr"
+    with watch.locked(lock, top=events.local_dir(lab.root), cause="the test's"), said.open("w") as stderr:
+        argv = [CHECKOUT / "bin" / "steward", "lane", "start", "--kind", "author", "--spec", spec]
+        second = subprocess.Popen(argv, cwd=lab.root, stdin=subprocess.DEVNULL, stdout=stderr, stderr=stderr)
+        waiting, deadline = f":{os.stat(lock).st_ino} ", time.monotonic() + TIMEOUT
+        # Until the kernel lists the start as waiting for the lock
+        while not any(
+            "->" in line and waiting in line for line in Path("/proc/locks").read_text().splitlines()
+        ):
+            assert second.poll() is None and time.monotonic() < deadline, (
+                "the start never waited for the lock"
+            )
+            time.sleep(0.02)
+        lanes.write_record(lab.root, "lane_first", {"backend": "plain", "kind": "author"})
+    assert second.wait(TIMEOUT) == 1
+    assert re.fullmatch(rf"steward lane start: lane_\w+: {re.escape(FULL)}\n", said.read_text())
+    assert list(lanes.records(lab.root)) == ["lane_first"]
+
+
+# macOS's vm_stat: 900000 pages free, inactive and speculative, of 16 KiB, are 14062 MiB available
+VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                              100000.
+Pages active:                            500000.
+Pages inactive:                          700000.
+Pages speculative:                       100000.
+Pages throttled:                              0.
+Pages wired down:                        200000."""
+
+
 @pytest.mark.parametrize(
-    ("meminfo", "refused"),
+    ("platform", "reading", "refused"),
     [
-        ("MemFree:         1024000 kB\nMemAvailable:   20480000 kB\n", None),
+        ("linux", "MemFree:         1024000 kB\nMemAvailable:   20480000 kB\n", None),
         (
+            "linux",
             "MemFree:         9216000 kB\nMemAvailable:   10240000 kB\n",
             "the host has 10000 MiB of memory available, below the floor of 15000 MiB ([lanes] "
             "min_available_mb)",
         ),
         (
+            "linux",
             None,
             "the host's available memory cannot be read ({}: No such file or directory), so its floor "
             "([lanes] min_available_mb) cannot be checked",
         ),
+        (
+            "darwin",
+            VM_STAT,
+            "the host has 14062 MiB of memory available, below the floor of 15000 MiB ([lanes] "
+            "min_available_mb)",
+        ),
     ],
-    ids=["available-above-though-free-below", "available-below", "unreadable"],
+    ids=["available-above-though-free-below", "available-below", "unreadable", "macos-vm-stat"],
 )
 def test_lane_start_holds_the_memory_floor_against_the_available_memory(
-    lab, monkeypatch, capsys, meminfo, refused
+    lab, monkeypatch, capsys, platform, reading, refused
 ):
-    # `[lanes] min_available_mb` is held against the memory `free` shows as available, never as free, which
-    # leaves out the cache the kernel gives back (#543); a host whose memory cannot be read, as macOS has no
-    # /proc, refuses every start while a floor is set. The memory is faked, never the host's.
-    fake = lab.tmp / "meminfo"
-    if meminfo:
-        fake.write_text(meminfo)
-    monkeypatch.setattr(now, "MEMINFO", str(fake))
+    # `[lanes] min_available_mb` is held against the memory the host counts as available, never as free,
+    # which leaves out the cache the kernel gives back (#543): Linux's MemAvailable, or on macOS, which has no
+    # /proc, vm_stat's pages free, inactive and speculative; a host whose memory cannot be read refuses every
+    # start while a floor is set. The floor needs no cache, so a start reads none. The memory and the platform
+    # are faked, never the host's.
+    fake = lab.tmp / "memory"
+    if platform == "darwin":
+        monkeypatch.setattr(now, "VM_STAT", str(write_script(fake, f"cat <<'EOF'\n{reading}\nEOF")))
+        monkeypatch.setattr(now, "MEMINFO", str(lab.tmp / "no-proc"))
+    else:
+        if reading:
+            fake.write_text(reading)
+        monkeypatch.setattr(now, "MEMINFO", str(fake))
     limit_lanes(lab.root, min_available_mb=15000)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    code = cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
+
+    def unread(root, **_):
+        raise AssertionError("lane start read the cache")
+
+    with monkeypatch.context() as start:  # only for the start, never the lab's own steps
+        start.setattr(sys, "platform", platform)
+        start.setattr(cache, "refresh", unread)
+        code = cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
     said = capsys.readouterr().err
     if refused is None:
         assert code == 0, said

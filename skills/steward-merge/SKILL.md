@@ -71,14 +71,15 @@ no attribution line, no issue the merge would close that the record, the title o
 issue a `Refs` link lists), as partly done, no control or format character in the record or the title, and no
 secret. The merge closes the issues GitHub links to the PR (by a closing keyword in its body, or by hand in
 the Development sidebar), read from GitHub, and those a closing keyword (`Closes`, `Fixes`, `Resolves` and
-their forms) in the record or the title links; an issue is its repo and number, in any form GitHub links one
-(`#N`, `<owner>/<repo>#N`, `GH-N` or the URL), so `#013` is `#13`. Each failure prints a `BLOCKED` line and
-nothing merges. When all pass, it squashes with `--match-head-commit` at the head it checked, the PR's title
-and number the subject (one argument, never through a shell, since anyone who can edit the PR chooses the
-title) and the record the body, and prints `MERGED: PR #<N> at <sha>, squashed onto its base at <base-sha>`.
-It refuses, merging nothing, when what GitHub reads as it merges changed since its check: the PR's base branch
-or that branch's SHA, its head, its title, its body or the issues linked to it; GitHub refuses a head that
-moves after that. Either way, run it again. `--record -` reads the record from stdin.
+their forms) in the record or the title links; an issue is its repo, by the name GitHub gives it now (after a
+rename or a transfer), and its number, in any form GitHub links one (`#N`, `<owner>/<repo>#N`, `GH-N` or the
+URL), so `#013` is `#13`. Each failure prints a `BLOCKED` line and nothing merges. When all pass, it squashes
+with `--match-head-commit` at the head it checked, the PR's title and number the subject (one argument, never
+through a shell, since anyone who can edit the PR chooses the title) and the record the body, and prints
+`MERGED: PR #<N> at <sha>, squashed onto its base at <base-sha>`. It refuses, merging nothing, when what
+GitHub reads as it merges changed since its check: the PR's base branch or that branch's SHA, its head, its
+title, its body or the issues linked to it; GitHub refuses a head that moves after that.
+Either way, run it again. `--record -` reads the record from stdin.
 
 The record is the PR's summary, its net line count, the one-line reason for each new file, the gate
 verdict's head SHA and the `Closes`/`Refs` line.

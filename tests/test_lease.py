@@ -2,6 +2,7 @@
 compare-and-swap, the events and the `lease` table they project, fencing, and the holder-only checks."""
 
 import argparse
+import datetime
 import http.client
 import json
 import os
@@ -10,14 +11,31 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
+import zoneinfo
 
 import pytest
 from helpers import CHECKOUT, limited, on_host, steward, write_script
 from lanefixtures import build, git, hold
 
-from steward import cache, checks, config, dispatch, doctor, events, expect, inbox, lease, pr, process, watch
+from steward import (
+    cache,
+    checks,
+    clock,
+    config,
+    dispatch,
+    doctor,
+    events,
+    expect,
+    inbox,
+    lease,
+    log,
+    pr,
+    process,
+    watch,
+)
 from steward.clock import Hlc
 from steward.project import register
 from steward.view import Viewer
@@ -968,3 +986,52 @@ def test_no_reader_of_current_state_applies_a_fenced_event_and_the_log_views_mar
         project, lambda connection: [row["fenced"] for row in cache.query(connection, kind=kind, fenced=True)]
     )
     assert marked == [1]
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+@pytest.mark.parametrize("state", ["beating", "stopped", "unacknowledged", "acknowledged", "elsewhere"])
+def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_coordinator_looks_down(
+    lab, state, platform, monkeypatch, capsys
+):
+    # #545: a usage limit leaves the root's process, so its watchers, beating; only its inbox shows it idle
+    hold(lab.origin, OTHER if state == "elsewhere" else host(lab.root))
+    at = clock.now(os.environ) + datetime.timedelta(seconds=doctor.DOWN + 60)
+    beat = clock.iso(
+        at - datetime.timedelta(seconds=doctor.DOWN + 1) if state in ("stopped", "elsewhere") else at
+    )
+    cache.monitors_dir(lab.root).mkdir(parents=True, exist_ok=True)
+    monitor = {"host": host(lab.root), "pid": 1, "started_at": beat, "last_beat": beat}
+    (cache.monitors_dir(lab.root) / "lanes.json").write_text(json.dumps(monitor))
+    if state in ("unacknowledged", "acknowledged"):  # logged now, so DOWN and a minute before the alarm runs
+        entry = events.append(
+            lab.root, "inbox.message", actor="monitor:inbox", data={}, environ=dict(os.environ)
+        )
+    if state == "acknowledged":
+        inbox.deliver(lab.root, os.environ, actor="root", pull=False)
+        (delivery,) = [
+            row["subject"].removeprefix("delivery:")
+            for row in read(lab.root, lambda connection: cache.query(connection, kind="inbox.delivery"))
+        ]
+        events.append(
+            lab.root, "inbox.acked", actor="root", data={"deliveries": [delivery]}, environ=dict(os.environ)
+        )
+    register(lab.tmp / "gone", os.environ)
+    notified = lab.tmp / "notified"
+    for name in ("notify-send", "osascript"):
+        write_script(lab.bin / name, f'printf "%s\\0" "$(basename "$0")" "$@" >> "{notified}"')
+    monkeypatch.setenv("STEWARD_CLOCK", clock.iso(at))
+    monkeypatch.setattr(sys, "platform", platform)
+    assert doctor.run_alarm(argparse.Namespace(project=None)) == 0
+    out, err = capsys.readouterr()
+    if state in ("stopped", "unacknowledged"):
+        why = "no watcher has beaten for 10m"
+        if state == "unacknowledged":
+            since = log.local(entry["ts"], zoneinfo.ZoneInfo(config.load(lab.root).timezone))
+            why = f"an inbox entry has waited unacknowledged since {since}"
+        body = f"{lab.root}: {why}; look at its terminal, or start it again there with `steward root`"
+        notify = list(doctor.NOTIFY) if platform == "darwin" else ["notify-send", "--app-name=steward"]
+        title = f"steward: {lab.root.name}'s coordinator looks down"
+        assert (out, notified.read_text().split("\0")) == (f"DOWN {body}\n", [*notify, title, body, ""])
+    else:
+        assert (out, notified.exists()) == ("", False)
+    assert err.startswith(f"steward alarm: {lab.tmp / 'gone'}: ")  # a root moved away, named and passed

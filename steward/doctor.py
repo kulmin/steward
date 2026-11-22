@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import zoneinfo
 from pathlib import Path, PurePosixPath
 
@@ -35,7 +37,7 @@ from steward import (
 )
 from steward.config import Config, ConfigError, load
 from steward.dispatch import Marked, Written
-from steward.inbox import cannot_pull, coordinates, kept
+from steward.inbox import cannot_pull, coordinates, kept, unacknowledged
 from steward.init import (
     MOVED,
     ORCA_REMOVE,
@@ -66,6 +68,20 @@ SCAN = {"path": str, "size": int, "mtime": int, "inode": int, "scrub": str, "fou
 # A JSON escape, which a day file, a Codex lane's log (`codex exec --json`) and a moved field's blob hold for
 # the character it stands for
 ESCAPE = re.compile(rb'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
+# How long a coordinator's watchers may go unbeaten, or an inbox entry unacknowledged, before `steward alarm`
+# says it looks down: a watcher beats every few seconds, and a root drains each delivery as it wakes
+DOWN = 10 * 60
+# A desktop notification on macOS, its title and body the arguments that follow, which AppleScript then reads
+# as text, never as script
+NOTIFY = (
+    "osascript",
+    "-e",
+    "on run argv",
+    "-e",
+    "display notification (item 2 of argv) with title (item 1 of argv)",
+    "-e",
+    "end run",
+)
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -80,6 +96,62 @@ def run(args: argparse.Namespace) -> int:
         for check in report["checks"]:
             print(log.inert(f"{check['status']:<4}  {check['name']:<16}  {check['detail']}"))
     return 0 if report["ok"] else 1
+
+
+def run_alarm(args: argparse.Namespace) -> int:
+    """`steward alarm`, which the timer `install --timer` places runs every few minutes (#545), outside every
+    coordinator's session: a desktop notification for each project registered here whose coordinator looks
+    down (`_down`), naming it; with `--project`, for that project alone."""
+    environ = dict(os.environ)
+    try:
+        roots = [resolve(args.project, environ, Path.cwd()).root] if args.project else registered(environ)
+    except ProjectError as error:
+        print(log.inert(f"steward alarm: {log.recordable(*dispatch.parts(error))}"), file=sys.stderr)
+        return 1
+    for root in roots:
+        try:
+            why = _down(root, environ)
+        except watch.ERRORS as error:  # a root moved away, or one it cannot read: the others are still told
+            print(
+                log.inert(f"steward alarm: {root}: {log.recordable(*dispatch.parts(error))}"), file=sys.stderr
+            )
+            continue
+        if why:
+            body = f"{root}: {why}; look at its terminal, or start it again there with `steward root`"
+            print(log.inert(f"DOWN {body}"), flush=True)
+            notify = NOTIFY if sys.platform == "darwin" else ("notify-send", "--app-name=steward")
+            try:
+                subprocess.run([*notify, f"steward: {root.name}'s coordinator looks down", body], timeout=30)
+            except (OSError, subprocess.SubprocessError) as error:
+                print(log.inert(f"steward alarm: {notify[0]}: {error}"), file=sys.stderr)
+    return 0
+
+
+def _down(root: Path, environ: dict[str, str]) -> str | None:
+    """Why the coordinator of `root` looks down, or None. Only where this host holds the lease, or no repo
+    arbitrates one, as the holder's own timer speaks for the others: no watcher has beaten for DOWN, which
+    catches a root that ended (an Orca restart, a closed terminal), as its watchers end with it, or an inbox
+    entry (a lane's report) has waited that long unacknowledged, which catches a root whose process lives but
+    cannot act (a usage limit, a sign-in), as its watchers still beat."""
+    from steward import lease  # which imports the cache, which imports what imports this module
+
+    try:
+        lease.hold(root, environ, reconcile=False)
+    except lease.Unheld:
+        return None
+    since = clock.iso(clock.now(environ) - datetime.timedelta(seconds=DOWN))
+    connection = cache.refresh(root)
+    try:
+        beats = [row["last_beat"] for row in connection.execute("SELECT last_beat FROM monitors")]
+        waiting = unacknowledged(root, connection)
+    finally:
+        connection.close()
+    if not any(beat and beat >= since for beat in beats):
+        return f"no watcher has beaten for {clock.span(DOWN)}"
+    if waiting and waiting < since:
+        zone = zoneinfo.ZoneInfo(load(root).timezone)
+        return f"an inbox entry has waited unacknowledged since {log.local(waiting, zone)}"
+    return None
 
 
 def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:

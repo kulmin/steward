@@ -61,6 +61,15 @@ COMMANDS: list[Command] = [
         "doctor",
         READ,
     ),
+    Command(  # every project registered here, not one: the timer `install --timer` places runs it
+        "alarm",
+        "notify the desktop of each project this host leases whose coordinator looks down: no watcher"
+        " beating, or an inbox entry unacknowledged, for 10 minutes",
+        "doctor",
+        READ,
+        configure=None,
+        run="run_alarm",
+    ),
     Command("log", "show the project's events in log order, optionally filtered", "log", READ),
     Command(  # by `$STEWARD_LANE` when set
         "note",

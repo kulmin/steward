@@ -15,6 +15,7 @@ import zoneinfo
 from pathlib import Path, PurePosixPath
 
 from steward import (
+    cache,
     clock,
     dispatch,
     environment,
@@ -24,6 +25,7 @@ from steward import (
     lanecmd,
     lanes,
     log,
+    now,
     orca,
     plain,
     scrub,
@@ -175,6 +177,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("host-id", status, *detail)
     if coordinator:  # what the coordinator's dispatch, merge checks and watchers need (DESIGN §6.2)
         check("lease", *_lease(config, environ))
+    if coordinator:  # what `lane start` refuses past
+        check("lanes", *_budget(config))
     if coordinator:  # every lane's worktree, and the Orca registrations, which only the coordinator writes
         for missing in _missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)
@@ -301,6 +305,19 @@ def _watchers(root: Path, agent: str) -> tuple[str, ...]:
     if stopped:
         return "WARN", f"not running: {', '.join(stopped)}; arm each as a Monitor (`steward watch <name>`)"
     return "OK", f"{', '.join(names)} run"
+
+
+def _budget(config: Config) -> tuple[str, ...]:
+    """The lane slots in use and the available memory against the floor (`now.budget`), warned of while
+    `lane start` refuses."""
+    try:
+        with contextlib.closing(cache.refresh(config.root)) as connection:
+            shown, refused = now.budget(config, connection)
+    except log.ERRORS as error:  # a cache this user cannot write, say
+        return "WARN", *dispatch.parts(error)
+    if refused:
+        return "WARN", f"{'; '.join(shown)}; so `lane start` refuses: {'; '.join(refused)}"
+    return "OK", "; ".join(shown)
 
 
 def _requests(root: Path) -> tuple[str, ...]:

@@ -1767,10 +1767,12 @@ and never repeats an unchanged state:
   root runs: one that crashed, or a group of `[[checks]]` added since. It starts each from a child that
   ends at once, so none is in the process tree the end of its Monitor ends, and each ends with the root
   (`--parent`). So the coordinator brings back a stopped watcher itself, by re-arming the relay, and
-  doctor's `watchers` line says so. An owner request's OWNER or MET line, which no event backs, such a
-  watcher logs once as a `watch.line` (subject `line:<fresh id>`), as a Codex root's logs an `inbox.line`;
-  the relay prints one only as the line this host's record holds under that id (below), so one a lane logs
-  in that form prints nothing it did not give.
+  doctor's `watchers` line says so. While the record names no live Claude root (a root session `steward root`
+  did not start, as `claude --resume` starts one, or one from before #540), the relay arms none, so doctor's
+  line names the one remedy that does: a restart of the root with `steward root`, an owner step. An owner
+  request's OWNER or MET line, which no event backs, such a watcher logs once as a `watch.line` (subject
+  `line:<fresh id>`), as a Codex root's logs an `inbox.line`; the relay prints one only as the line this
+  host's record holds under that id (below), so one a lane logs in that form prints nothing it did not give.
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once
@@ -2415,7 +2417,8 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   - write `project.toml` or the vault.
 
   Elsewhere, those commands refuse with `LEASE: held by <host> since <time> (epoch N)`, and where no machine
-  holds it (no lease yet, or one released) with a LEASE line that says so and names `steward lease take`.
+  holds it (no lease yet, or one released) with a LEASE line that says so and names `steward lease take`;
+  a `watch github` or `watch inbox` that `steward root` arms skips its ticks instead, holding its lock (§2).
   Read-only commands, the viewer and `secret run` (reads) work everywhere. Since B9 the commands that check
   are `lane start`, `pr ready` (the merge check), `pr merge`, `watch github` and `watch inbox` (before each
   tick), `lease take` without `--steal`, `lease release`, `handoff` and `secret set` (#374, the one vault

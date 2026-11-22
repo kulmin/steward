@@ -355,13 +355,22 @@ def relay(root: Path, environ: dict[str, str], interval: float) -> int:
     return 0
 
 
+def claude_root(root: Path) -> dict | None:
+    """The Claude root `steward root` armed the watchers for last (`ROOT`), while it runs: the one root for
+    which a relay arms them (`_rearm`), so doctor names the relay as a remedy only while there is one. None
+    once that root ended, so for a root session `steward root` did not start, as `claude --resume` starts."""
+    armed = events.stored(cache.monitors_dir(root) / ROOT, ARMED, top=events.local_dir(root))
+    if armed and armed["agent"] == "claude" and process.alive(armed["pid"], armed["started"]):
+        return armed
+    return None
+
+
 def _rearm(root: Path, environ: dict[str, str]) -> None:
     """Start each watcher that does not run for the Claude root `steward root` armed them for last, while that
-    root runs (`ROOT`): one that crashed or stopped since, or a group of checks added since. Each is started
-    from a child that ends at once, so it is in no process tree of the relay's, which the end of its Monitor
-    ends, and ends with that root (`--parent`)."""
-    armed = events.stored(cache.monitors_dir(root) / ROOT, ARMED, top=events.local_dir(root))
-    if not armed or armed["agent"] != "claude" or not process.alive(armed["pid"], armed["started"]):
+    root runs (`claude_root`): one that crashed or stopped since, or a group of checks added since. Each is
+    started from a child that ends at once, so it is in no process tree of the relay's, which the end of its
+    Monitor ends, and ends with that root (`--parent`)."""
+    if not (armed := claude_root(root)):
         return
     stopped = [name for name in instances(root) if not running(root, name)]
     if not stopped:

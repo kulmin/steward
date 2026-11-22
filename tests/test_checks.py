@@ -16,7 +16,7 @@ import types
 from contextlib import closing
 
 import pytest
-from helpers import ARMS, CHECKOUT, steward, write_script
+from helpers import CHECKOUT, RESTART, steward, write_script
 
 from steward import cache, checks, events, process, watch
 from steward.plain import CUT, ERROR_BYTES
@@ -119,7 +119,7 @@ def test_a_check_alerts_once_as_it_fails_and_clears_once_as_it_recovers_across_a
     def runs():
         return len((project / "runs").read_text().splitlines())
 
-    assert watchers() == f"not running: checks g, checks h, expectations, github, inbox, lanes; {ARMS}"
+    assert watchers() == f"not running: checks g, checks h, expectations, github, inbox, lanes; {RESTART}"
     first = watching("checks g", project, interval=0.2, stdin=subprocess.PIPE)
     other = watching("checks h", project, interval=0.2)
     assert first.line() == "START checks g -"

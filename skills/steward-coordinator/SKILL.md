@@ -31,8 +31,11 @@ judgement. It never does a lane's work itself.
    the last line it printed, and prints at most one line twice, with the same subject; skip a subject you
    already handled. The watchers run on meanwhile. As it starts, the relay arms each watcher of yours that
    does not run (one that crashed, a `checks` group added since): when doctor's `watchers` line names one
-   not running, stop the relay's Monitor and arm it again. Never arm a watcher as a Monitor of its own: the
-   relay would print its lines twice.
+   not running, stop the relay's Monitor and arm it again. It arms them only for the root `steward root`
+   started, while that root runs: when doctor's line says no live root `steward root` armed them for (this
+   session was resumed with `claude --resume`, or started some other way), no relay brings them back, so
+   record an owner request whose step is to quit this session and start the root again with `steward root`.
+   Never arm a watcher as a Monitor of its own: the relay would print its lines twice.
 
 Codex: arm no watcher yourself. `steward root --agent codex` arms `watch lanes`, `expectations`, `github` and
 each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries, which `steward
@@ -137,15 +140,17 @@ terminals after those lanes started, and your terminal cannot pull their Run: th
 messages they sent Orca directly stay unread in that Run. Retire such a lane once it settled, as any other. Its
 last retire keeps that Run, which may still hold such a message, and it stays named (by `NOPULL` once, and
 once more as kept when its last lane retires, by a retire or drain only while no inbox watcher runs, and by
-doctor's `inbox` line) until a pull finds it empty or you drop it. While the old terminal is open, stop
-`watch inbox`, drain there and arm it again: that logs what the Run holds and ends it. Only once that terminal
-is closed, run `steward inbox drain --drop <run>` from your terminal: the drop discards what the Run holds,
-and steward refuses it only in the terminal that coordinates that Run or when Orca cannot say which Run this
-terminal coordinates, never knowing whether that one is still open. A kept Run named as one this terminal
+doctor's `inbox` line) until a pull finds it empty or you drop it. While the old terminal is open, stop the
+detached `inbox` watcher, if one runs (`kill` the pid in `local/monitors/inbox.json`), drain there, then
+re-arm the relay, which arms it again (step 5): that logs what the Run holds and ends it. Only once that
+terminal is closed, run `steward inbox drain --drop <run>` from your terminal: the drop discards what the Run
+holds, and steward refuses it only in the terminal that coordinates that Run or when Orca cannot say which Run
+this terminal coordinates, never knowing whether that one is still open. A kept Run named as one this terminal
 coordinates, which Orca refused all the same, needs no drop: the next pull here (the watcher's, or `steward
-inbox drain` while none runs) logs what it holds once Orca gives it. For any other reason, this process is
-not your terminal: run `steward watch inbox` and `steward inbox drain` from your terminal (a tmux started
-there will do).
+inbox drain` while none runs) logs what it holds once Orca gives it. For any other reason, this process is not
+your terminal: the watchers run where `steward root` started this root, so record an owner request whose step
+is to start the root again with `steward root` from your terminal (a tmux started there will do), and run
+`steward inbox drain` there meanwhile.
 
 ## Talking to the owner
 

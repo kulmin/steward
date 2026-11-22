@@ -295,18 +295,26 @@ def _watchers(root: Path, agent: str) -> tuple[str, ...]:
     """Which of the watchers that wake the coordinator run on this host, by the lock `steward now` reads, all
     of them detached, as `steward root` arms them (`watch.arm`), and for a Claude root whether its relay runs.
     One that waits for its lock or the lease holds it, so only one that stopped is named. A Claude root's
-    relay arms each that stopped as it starts (`watch._rearm`), so a re-arm of the relay, which the root runs
-    itself, is the remedy. A Codex root runs no `inbox` (C1) and no relay, as Orca's nudge wakes it (C5)."""
+    relay arms each that stopped as it starts, for the root `steward root` armed them for while it runs
+    (`watch.claude_root`), so a re-arm of the relay, which the root runs itself, is the remedy; with no such
+    root, only a restart through `steward root`, which the owner makes. A Codex root runs no `inbox` (C1)
+    and no relay, as Orca's nudge wakes it (C5)."""
     codex = agent == "codex"
     try:
         names = [name for name in watch.instances(root) if not (codex and name == "inbox")]
         stopped = [name for name in names if not watch.running(root, name)]
         relayed = codex or watch.relaying(root)
+        rearms = codex or watch.claude_root(root) is not None
     except (dispatch.Refusal, OSError) as error:  # a `local/` that loops or that this user cannot read
         return "WARN", *dispatch.parts(error)
     said = [f"not running: {', '.join(stopped)}"] if stopped else []
     if codex and stopped:
         said.append("`steward root --agent codex` arms each in the root's Orca terminal: restart it there")
+    elif stopped and not rearms:
+        said.append(
+            "no live root `steward root` armed them for, so no relay arms them: record an owner request"
+            " to restart the root with `steward root`"
+        )
     elif not relayed:
         arm = "no relay runs; arm it as your one Monitor (`steward watch relay`)"
         said.append(arm + (", which arms each" if stopped else ""))

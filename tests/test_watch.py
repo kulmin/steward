@@ -22,7 +22,7 @@ import types
 from pathlib import Path
 
 import pytest
-from helpers import ARMS, CHECKOUT, STEP, on_host, steward, write_script
+from helpers import CHECKOUT, RESTART, STEP, on_host, steward, write_script
 from lanefixtures import git, orca_lab, plain_lab
 
 from steward import blobs, cache, events, inbox, init, lanecmd, lanes, process, watch
@@ -503,6 +503,8 @@ def test_a_claude_root_s_watchers_run_detached_and_its_one_relay_prints_their_li
         assert doctor() == ("WARN", f"not running: checks g, lanes; {rearm}")
         second.stop()
         third.stop()
+        arm = "no relay runs; arm it as your one Monitor (`steward watch relay`), which arms each"
+        assert doctor() == ("WARN", f"not running: checks g, lanes; {arm}")
         fourth = watching("relay", project)
         soon(lambda: running() == ["checks g", *names], "the re-armed watchers")
         assert doctor() == ("OK", f"{', '.join(['checks g', *names])} run detached; the relay runs")
@@ -511,6 +513,9 @@ def test_a_claude_root_s_watchers_run_detached_and_its_one_relay_prints_their_li
         quit_flag.touch()
         assert root.wait(timeout=20) == 0, root.stderr.read().decode()
     soon(lambda: running() == [], "the watchers to end with their root")
+    # Once that root ended, as for a root session `steward root` did not start (`claude --resume`), no relay
+    # arms them: only a restart through `steward root` does.
+    assert doctor() == ("WARN", f"not running: {', '.join(['checks g', *names])}; {RESTART}")
 
 
 def soon(condition, what, timeout=20):
@@ -540,7 +545,7 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
         first.process.send_signal(number)
         assert first.process.wait(timeout=20) == (0 if number == signal.SIGTERM else -number)
     assert watchers() == (
-        f"not running: expectations, github, inbox, lanes; {ARMS}",
+        f"not running: expectations, github, inbox, lanes; {RESTART}",
         [("expectations", "stopped"), ("github", "stopped"), ("inbox", "stopped"), ("lanes", "stopped")],
     )
     assert not (cache.monitors_dir(project) / "lanes.lock").exists()  # their probe only reads
@@ -548,7 +553,7 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
     then = watching("inbox", project)
     assert then.line() == "START inbox -"
     assert watchers() == (
-        f"not running: expectations, github, lanes; {ARMS}",
+        f"not running: expectations, github, lanes; {RESTART}",
         [("expectations", "stopped"), ("github", "stopped"), ("inbox", "running"), ("lanes", "stopped")],
     )
     then.stop()

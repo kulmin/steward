@@ -61,12 +61,14 @@ Every wake runs the same steps, in one turn:
 2. **Drain.** `steward inbox drain` prints every pending delivery under its `DELIVERY <id> <count> <types>`
    line: worker_done reports, asks and escalations.
 3. **Process** each entry:
-   - a lane's done: read its body and the PR it names, then retire the lane in this same turn with
-     `steward lane retire <lane>` (retire, never just release), and dispatch what comes next: a gate for a new
-     head, an author round for REAL findings, the merge for a clean gate. "you had the directive to clean
-     after you but you seem to ignore it" A paused round's retire stops its lane for unpushed commits; resume
-     it with `steward lane start --kind author --pr <N> --resume <lane> --spec brief.md`, then retire the
-     stopped lane.
+   - a lane's done: read its body and the PR it names, and dispatch what comes next: a gate for a new head,
+     an author round for REAL findings, the merge for a clean gate. Its ack (step 5), in this same turn,
+     retires the lane: it stops the worker, closes the lane's terminal itself and removes the worktree, so
+     never release a worker or close a terminal yourself. "you had the directive to clean after you but you
+     seem to ignore it" A tree that holds work is kept, the lane stopped, and the ack prints `steward lane
+     retire: stopped <lane>, not retired: <why>`: a paused round's, with unpushed commits; resume it with
+     `steward lane start --kind author --pr <N> --resume <lane> --spec brief.md`, then retire the stopped
+     lane with `steward lane retire <lane>`.
    - an ask: answer it with `steward lane reply <lane> --body "<answer>"`;
    - an escalation: act on it, or answer why not.
    - `OVERDUE`, `STALL`, `DEAD` or `UNPUSHED` from the other watchers: read the lane's last events
@@ -93,8 +95,9 @@ Every wake runs the same steps, in one turn:
    CI on a head from the same cache, and `steward pr ready <N>` reads the rest before a merge. The project
    root is a local git repository with no remote and no code, so every `gh` command you run names its
    repository with `-R`.
-5. **Acknowledge** only what you processed: `steward inbox drain --ack <delivery>`. A delivery that arrived
-   meanwhile stays pending and is printed by the next drain.
+5. **Acknowledge** only what you processed: `steward inbox drain --ack <delivery>`, which retires each lane
+   whose done the delivery holds and prints `retired <lane>`. A delivery that arrived meanwhile stays pending
+   and is printed by the next drain.
 6. **End the turn.** Nothing waits in your turn: the watchers wake you.
 
 ## Rules

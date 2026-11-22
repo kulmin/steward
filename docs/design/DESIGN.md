@@ -1722,7 +1722,8 @@ and never repeats an unchanged state:
   (`watch.arm`): each runs `steward watch <name> --wake <pid>`, `<pid>` the root's, which Codex keeps
   through the exec, at the root in a session of its own, its stdout discarded and its stderr in
   `local/monitors/<name>.log`. In place of printing a line, such a watcher logs it once as an inbox entry,
-  `inbox.line` (subject `line:<event id>`), then sends the Run the terminal coordinates (bound as `lane
+  `inbox.line` (subject `line:<event id>`, or a fresh id for an owner request's OWNER or MET, which no event
+  backs), then sends the Run the terminal coordinates (bound as `lane
   start` binds one, when none is) a `status` message naming that entry, its subject the line as a terminal
   shows it, cut as a lane message's subject, and marks the Run kept, so a drain pulls it. Its cursor moves
   past the line once the entry is logged, whether or not the wake is sent: the wake is best effort, sent up
@@ -1764,9 +1765,16 @@ and never repeats an unchanged state:
   refused), and works on meanwhile, on the safe interim path when there is one. An open request shows in
   `steward now` (Owner requests, with why and the step) and on doctor's `owner.requests` line (WARN while
   any is open). `steward watch expectations`, which root already arms, prints `OWNER <id> <need>: <step>`
-  for each open request once every hour (`expect.REMIND`, 3,600 s) from when it was recorded or last
-  reminded of, so root repeats it to the owner without polling. `steward owner resolve <id> --reason <how>`
-  ends it, given or withdrawn (`owner.resolved`): it leaves `now` and doctor and is reminded of no more.
+  for each open request 1 h after it was recorded, 4 h after that reminder, then every 24 h
+  (`expect.REMIND`, counted by the record's `reminders`), so root repeats it to the owner without polling
+  and a request nobody answers for days wakes root daily, not hourly (#541). `steward owner resolve <id>
+  --reason <how>` ends it, given or withdrawn (`owner.resolved`): it leaves `now` and doctor and is
+  reminded of no more. A request given `--check <command>` is also ended by the watcher once that command
+  exits 0 in the project root, which prints `MET <id> "<need>": its check passed` and logs `owner.resolved`
+  as `monitor:expectations`, so root never polls the owner's step by hand. The check runs as the owner, so,
+  as `expect add`'s, only this host's copy `owner request` wrote to machine-local monitor state runs; it is
+  not logged and does not move with the lease, so a request taken over on another machine is reminded of
+  there until root resolves it.
   Each request, its resolve and its last reminder live in this host's machine-local monitor state
   (`local/monitors/owner.requests`, written whole by rename under the expectations' lock), which no lane
   may write, as `expect add`'s check commands do; `now`, doctor and the watcher read that record alone, and
@@ -1774,6 +1782,16 @@ and never repeats an unchanged state:
   OVERDUE. The log's `owner.requested` and `owner.resolved` are information only, as a Codex lane may write
   the log and the cache in root's form: a lane that writes one there neither puts a step before the owner
   nor hides, resolves or silences a request, and the OWNER lines come from the record, never from the log.
+  Each OWNER and MET line reaches root once, and each resolve logs `owner.resolved` once, whatever single
+  step fails: the watcher stores a line it decides in the request's entry, with its new state, under a
+  fresh key no lane can know (`pending`), gives it outside the expectations' lock, which every `owner` and
+  `expect` command waits on (a delivery to a Codex root waits on Orca for minutes), and clears it under the
+  lock again. A line whose giving failed is given at the next tick under the same key, which an inbox entry
+  is logged under once, and one given whose clearing failed is not given again, as the watcher remembers
+  its key. A resolve, by `owner resolve` or the watcher's MET, is stored with a fresh key of its own
+  (`resolve`) and logged under it after that store, unless the log holds it already: a resolve whose log
+  write or clearing failed is logged at the next try of either, never twice. Under `--wake` the watcher
+  delivers each such line to the root as an inbox entry, as it does the lines of its events.
   The requests move with the lease (§6.6): every release (`lease release`, `handoff`) carries each request
   open on its host as `<id>:<digest>` (`requests`, the digest of what its `owner.requested` logged, §6.2),
   and `steward resume`'s step 3 takes over from the release it took over from each one its record lacks,

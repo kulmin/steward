@@ -81,12 +81,15 @@ and in a coordinator session at the root. "That must never happen."
   production write, spending money) root records, never asks:
   `steward owner request --need <what> --why <what it unblocks> --step <the owner's exact step>`, such as
   "put the archive bucket's credentials in the vault as entry X with `steward secret set`". A lane that
-  needs one escalates it to root (`steward lane escalate`), with the step.
+  needs one escalates it to root (`steward lane escalate`), with the step. When a command can tell that the
+  owner took the step (a login works, a folder is gone), add `--check <command>`: the watcher resolves the
+  request once it exits 0, so you never poll the step by hand. It must fail until then: run it once first.
 - **Keep working.** Go on with everything that does not depend on the answer, on the safe interim path when
   there is one.
 - **Remind until resolved.** Repeat every open request (`steward now`, doctor's `owner.requests` line) in
-  each reply to the owner, and relay each `OWNER` line `steward watch expectations` prints every hour. Once
-  the owner gave it or withdrew it, run `steward owner resolve <id> --reason <how>`.
+  each reply to the owner, and relay each `OWNER` line `steward watch expectations` prints (1 h after the
+  request, 4 h after that, then daily). Once the owner gave it or withdrew it, run
+  `steward owner resolve <id> --reason <how>`; a request whose check passed is resolved already (`MET`).
 
 ## Talking to the owner
 

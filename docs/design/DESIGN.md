@@ -1708,7 +1708,9 @@ and never repeats an unchanged state:
   whether a watcher runs is read from its lock alone, which the kernel releases however the watcher ends
   (#174). `steward now`, the viewer and the coordinator's `doctor` (`watchers`) say running or stopped by it.
 - A second copy of a watcher for the project on the same host refuses to start. It retries the first's
-  lock for a second before it refuses, since `inbox drain` probes that lock for an instant.
+  lock for a second before it refuses, since `inbox drain` probes that lock for an instant. One that
+  `steward root` arms (below) never refuses: it waits for the lock however long another holds it, as the
+  one its root's predecessor armed may be ending a tick, an inbox pull of up to 120 s among them (#540).
 - Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease
   (§6.2): each reads it from origin as it starts and again before each tick, and on a host that does not
   hold it refuses with the LEASE line, or stops with it once this host released the lease or lost it to a
@@ -1734,10 +1736,24 @@ and never repeats an unchanged state:
   Orca types its nudge into the terminal's shell, whose command substitution runs the nudge's `orca
   orchestration check`, which takes the message and discards it (C5's spike, §7). Such a watcher ends once
   its parent is no longer that root, read between ticks, whether the root exits or is killed; each `steward
-  root` start arms them again, and a new one waits up to 120 s for the lock of the one its predecessor
-  armed, which ends within a tick. Its cursor persists, so no line is lost while no root runs: the root
+  root` start arms them again, and a new one waits for the lock of the one its predecessor armed, which
+  ends within a tick, and for the lease, while the root has not taken it yet. Its cursor persists, so no line is lost while no root runs: the root
   drains as it starts. `inbox` is never armed, as its waiter would keep Orca from nudging. One that stops
   while its root runs stays stopped until the root's next start, and doctor's `watchers` line names it.
+- **A Claude root's watchers and its relay (#540).** A Claude Monitor ends at 30 minutes, so a watcher per
+  Monitor cost the root a re-arm, and two wakes (the end, then `START`), every 30 minutes per watcher:
+  the #538 audit counted 65% of the root's API calls for it. So `steward root` arms a Claude root's
+  watchers too (`watch.arm`), every one, `inbox` among them, each `steward watch <name> --parent <pid>`:
+  detached as above, so the end of the root's Monitor never reaches them, and ending with the root, but
+  printing their lines to no one. The root's one Monitor runs `steward watch relay`, which prints each line
+  of this host's watchers since its own cursor (`local/monitors/relay.cursor`), as each watcher prints it,
+  and saves the cursor past it: no `START`, so the Monitor's end and its re-arm are one wake and one call.
+  It holds no watcher's lock, only `relay.lock`, shared, so two relays at once (one ending, one re-armed)
+  both run and only repeat a line, with its subject; doctor probes that lock to say whether one runs. A
+  stop ends it between reads, never between a line and its cursor, so a re-arm repeats nothing. With no
+  cursor yet it starts at this host's last `root.started`, else at the log's end. A watcher `steward root`
+  arms before the root took the lease (`github`, `inbox`) waits for it, read again each interval, so the
+  root never restarts for the lease.
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once

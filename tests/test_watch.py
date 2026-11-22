@@ -21,7 +21,7 @@ import types
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, STEP, on_host, steward, write_script
+from helpers import ARMS, CHECKOUT, STEP, on_host, steward, write_script
 from lanefixtures import git, orca_lab, plain_lab
 
 from steward import blobs, cache, events, inbox, init, lanecmd, lanes, process, watch
@@ -371,6 +371,73 @@ def test_one_watcher_of_each_name_per_project(project, watching, name):
     first.stop()
 
 
+def test_a_watcher_a_root_arms_waits_for_the_lock_an_ending_one_still_holds(project, watching):
+    # A re-arm never refuses for a watcher that is ending (#540): one whose root ended finishes its tick
+    # first, and the inbox's pull may wait for minutes. A watcher a root arms waits for the lock as long.
+    with watch.locked(
+        cache.monitors_dir(project) / "lanes.lock", top=events.local_dir(project), cause="held"
+    ):
+        armed = watching(f"lanes --parent {os.getpid()}", project)
+        time.sleep(watch.PROBED + 1)
+        assert armed.process.poll() is None
+    assert armed.line() == "START lanes -"
+
+
+def test_a_claude_root_s_watchers_run_detached_and_its_one_relay_prints_only_their_lines(
+    project, watching, fake_bin, tmp_path
+):
+    # A Claude Monitor ends at 30 minutes (#540): `steward root` arms the watchers of a Claude root as its
+    # own children in sessions of their own, as for a Codex root, so they outlive the root's Monitor and end
+    # with the root. Its one Monitor runs the relay, which prints each of their lines, never a START, and
+    # takes no watcher's lock, so a re-arm is one call that wakes the root for nothing and never refuses, and
+    # resumes after the last line it printed. Doctor's watchers line names the watchers and the relay.
+    quit_flag = tmp_path / "quit"
+    write_script(fake_bin / "claude", f'while [ ! -e "{quit_flag}" ]; do sleep 0.05; done')
+    names = watch.instances(project)
+
+    def running():
+        return [name for name in names if watch.running(project, name)]
+
+    def doctor():
+        report = json.loads(steward("doctor", "--json", cwd=project).stdout)
+        (line,) = (check for check in report["checks"] if check["name"] == "watchers")
+        return line["status"], line["detail"]
+
+    first = watching("relay", project)
+    soon(lambda: watch.relaying(project), "the relay's lock")
+    assert running() == []  # it takes no watcher's lock
+    root = subprocess.Popen(
+        [CHECKOUT / "bin" / "steward", "root"],
+        cwd=project,
+        env={**os.environ, **LATER},
+        stderr=subprocess.PIPE,
+    )
+    try:
+        soon(lambda: running() == names, "the root's watchers")
+        assert doctor() == ("OK", f"{', '.join(names)} run detached; the relay runs")
+        late = expect(project, "--what", "the gate", "--due", "30m")
+        assert first.line() == f'OVERDUE {late} "the gate" was due 2026-10-16T10:30:00.000Z'  # no START
+        first.stop()  # the Monitor ends, between ticks: the watchers run on
+        assert running() == names
+        assert doctor() == ("WARN", "no relay runs; arm it as your one Monitor (`steward watch relay`)")
+        later = expect(project, "--what", "the merge", "--due", "20m")
+        second, third = watching("relay", project), watching("relay", project)  # neither refuses
+        merge = f'OVERDUE {later} "the merge" was due 2026-10-16T10:20:00.000Z'
+        assert second.line() == third.line() == merge
+        second.quiet()
+    finally:
+        quit_flag.touch()
+        assert root.wait(timeout=20) == 0, root.stderr.read().decode()
+    soon(lambda: running() == [], "the watchers to end with their root")
+
+
+def soon(condition, what, timeout=20):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, f"no {what} within {timeout} s"
+        time.sleep(0.05)
+
+
 @pytest.mark.parametrize(
     "number", [signal.SIGHUP, signal.SIGTERM, signal.SIGKILL], ids=["HUP", "TERM", "KILL"]
 )
@@ -391,7 +458,7 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
         first.process.send_signal(number)
         assert first.process.wait(timeout=20) == (0 if number == signal.SIGTERM else -number)
     assert watchers() == (
-        "not running: expectations, github, inbox, lanes; arm each as a Monitor (`steward watch <name>`)",
+        f"not running: expectations, github, inbox, lanes; {ARMS}",
         [("expectations", "stopped"), ("github", "stopped"), ("inbox", "stopped"), ("lanes", "stopped")],
     )
     assert not (cache.monitors_dir(project) / "lanes.lock").exists()  # their probe only reads
@@ -399,7 +466,7 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
     then = watching("inbox", project)
     assert then.line() == "START inbox -"
     assert watchers() == (
-        "not running: expectations, github, lanes; arm each as a Monitor (`steward watch <name>`)",
+        f"not running: expectations, github, lanes; {ARMS}",
         [("expectations", "stopped"), ("github", "stopped"), ("inbox", "running"), ("lanes", "stopped")],
     )
     then.stop()

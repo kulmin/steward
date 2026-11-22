@@ -16,23 +16,25 @@ judgement. It never does a lane's work itself.
 2. `steward now`: the lanes, open owner requests and lane questions, expectations, watchers and pins.
    **Never rebuild state from a compaction summary:** this is the state you work from, and you read the log
    span (`steward log --since <when>`) before you replace what you believed.
-3. **The lease, before you arm a watcher or bind the run** (your first `steward lane start` binds it):
+3. **The lease, before you bind the run** (your first `steward lane start` binds it):
    doctor's `lease` line must be OK, `held by <this host> ... here`. When no machine holds it, take it with
    `steward lease take`. When another machine holds it, stop: this host coordinates nothing, and only the
    owner's explicit OK allows a steal (`steward-portability`).
-4. **Arm the watchers,** each as a Monitor (never a background shell) that wakes you on every line:
-   `steward watch inbox`, `steward watch expectations`, `steward watch lanes` and `steward watch github`,
-   the one GitHub poller, for every repo project.toml marks `watch = true`, and `steward watch checks
-   <group>` for each group of `[[checks]]` project.toml declares (doctor's `watchers` line names each one
-   not running). Each prints a `START`
-   line first; a watcher that has not printed it is not armed. "the background shell make a monitor please
-   not a background shell"
-5. Re-arm a watcher when its Monitor ends, or when doctor's `watchers` line or `steward now` says it is
-   stopped (they read the lock a running watcher holds, however it ended). The watcher resumes after the
-   last line it printed, so a re-arm repeats at most one line, with the same subject; skip a subject you
-   already handled.
+4. **Arm the relay,** your one Monitor (never a background shell), at its longest timeout: `steward watch
+   relay`. `steward root` already runs the watchers detached, each for as long as you run: `inbox`,
+   `expectations`, `lanes`, `github` (the one GitHub poller, for every repo project.toml marks `watch =
+   true`) and `checks <group>` for each group of `[[checks]]`; `github` and `inbox` start once this host
+   holds the lease. The relay prints each line they write and nothing else, never a `START`, so each
+   notification is a line to act on. "the background shell make a monitor please not a background shell"
+5. **Re-arm** the relay when its Monitor ends at the 30-minute cap, or when doctor's `watchers` line says
+   no relay runs: run the same Monitor again, one call in that wake. It never refuses, resumes after
+   the last line it printed, and prints at most one line twice, with the same subject; skip a subject you
+   already handled. The watchers run on meanwhile. When doctor's `watchers` line names a watcher not
+   running, `steward root` arms it at its next start: ask the owner to restart the root with it (an owner
+   request), and meanwhile arm that watcher as a Monitor of its own (`steward watch <name>`), whose lines
+   the relay prints again.
 
-Codex: arm no watcher yourself. `steward root --agent codex` arms `watch lanes`, `expectations`, `github` and
+Codex: arm no watcher and no relay yourself. `steward root --agent codex` arms `watch lanes`, `expectations`, `github` and
 each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries, which `steward
 inbox drain` prints as entries of type `line`, beside the lanes' reports. They run while this root runs and
 are armed again at its next start, so drain as you start, and restart the root when doctor's `watchers` line

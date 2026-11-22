@@ -707,10 +707,23 @@ def test_a_leased_watcher_stops_with_the_lease_line_once_this_host_no_longer_hol
 
     monkeypatch.setitem(watch.WATCHERS, "leased", watch.Watcher("", {}, tick, interval=0.05, leased=True))
     monkeypatch.chdir(lab.root)
-    action = argparse.Namespace(watcher="leased", group=None, project=None, interval=None, wake=None)
+    action = argparse.Namespace(
+        watcher="leased", group=None, project=None, interval=None, wake=None, parent=None
+    )
     assert watch.run(action) == 1
     said = capsys.readouterr().err
     assert re.fullmatch(f"steward watch leased: LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)\n", said)
+
+
+def test_a_leased_watcher_a_root_armed_before_it_took_the_lease_starts_once_it_does(lab, watching):
+    # `steward root` arms the watchers as it starts, and the root takes the lease after: one that refused
+    # would stay stopped until the root restarted, which a Claude root cannot do itself (#540). So one a root
+    # armed waits for the lease, ticking nothing meanwhile.
+    armed = watching(f"github --parent {os.getpid()}", lab.root)
+    armed.quiet(2)
+    assert armed.process.poll() is None and not watch.running(lab.root, "github")
+    assert steward("lease", "take", cwd=lab.root).returncode == 0
+    assert armed.line() == "START github -"
 
 
 @pytest.mark.parametrize("kind", ["blob", "tree", "tag"])

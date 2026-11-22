@@ -288,19 +288,27 @@ def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool)
 
 
 def _watchers(root: Path, agent: str) -> tuple[str, ...]:
-    """Which of the watchers that wake the coordinator run on this host, by the lock `steward now` reads. A
-    Codex root runs no `inbox` (C1), and `steward root` arms the others for it (`watch.arm`, C5)."""
+    """Which of the watchers that wake the coordinator run on this host, by the lock `steward now` reads, all
+    of them detached, as `steward root` arms them (`watch.arm`), and for a Claude root whether its relay runs.
+    A Codex root runs no `inbox` (C1) and no relay, as Orca's nudge wakes it (C5)."""
+    codex = agent == "codex"
     try:
-        names = [name for name in watch.instances(root) if not (agent == "codex" and name == "inbox")]
+        names = [name for name in watch.instances(root) if not (codex and name == "inbox")]
         stopped = [name for name in names if not watch.running(root, name)]
+        relayed = codex or watch.relaying(root)
     except (dispatch.Refusal, OSError) as error:  # a `local/` that loops or that this user cannot read
         return "WARN", *dispatch.parts(error)
-    if agent == "codex" and stopped:
-        arms = "`steward root --agent codex` arms each in the root's Orca terminal: restart the root there"
-        return "WARN", f"not running: {', '.join(stopped)}; {arms}"
+    problems = []
     if stopped:
-        return "WARN", f"not running: {', '.join(stopped)}; arm each as a Monitor (`steward watch <name>`)"
-    return "OK", f"{', '.join(names)} run"
+        arms = "`steward root` arms each: restart the root with it"
+        if codex:
+            arms = "`steward root --agent codex` arms each in the root's Orca terminal: restart it there"
+        problems.append(f"not running: {', '.join(stopped)}; {arms}")
+    if not relayed:
+        problems.append("no relay runs; arm it as your one Monitor (`steward watch relay`)")
+    if problems:
+        return "WARN", "; ".join(problems)
+    return "OK", f"{', '.join(names)} run detached" + ("" if codex else "; the relay runs")
 
 
 def _requests(root: Path) -> tuple[str, ...]:

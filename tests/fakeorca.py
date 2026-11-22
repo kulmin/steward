@@ -15,8 +15,13 @@ and marks them read as it answers (`takeMailboxDelivery`), and `check --wait` wa
 answers the unread messages and marks none read, and with `--wait` it waits, a waiter as any other, until one
 is unread or one arrives; `check --all` answers every message and marks none read. A `worker_done` marks its
 dispatch's unread heartbeats read. A message to the Run is marked `nudged` when no live waiter waits on the
-Run's mailbox, as Orca then wakes the coordinator's terminal for it. FAKE_ORCA_CHECK_DELAY is the seconds a
-`check` takes to start, as the CLI's start-up, before it reads or waits.
+Run's mailbox, as Orca then wakes the coordinator's terminal for it, and, with FAKE_ORCA_REPOINT, when a take
+that began after it landed takes it that many seconds after it landed (`repointed`). FAKE_ORCA_CHECK_DELAY is
+the seconds a `check` takes to start, as the CLI's start-up, before it reads or waits. A `check
+--retry-request <id>` keeps its answer under its caller and id, as orca-ide 1.4.269 does: the same check again
+answers it again, waits with the first while that one waits, and answers `cancelled` with no message once
+the first was killed first; one with other arguments is refused `request_mismatch`, and one whose id
+is no UUID is refused, as Orca refuses it (the code is the fake's own).
 
 FAKE_ORCA_AWAIT names, comma-separated, steps the fake holds until the other side's step reached it, so a row
 orders them by events rather than by a delay: each step waits for the file `await.<step>.<key>` in the state
@@ -93,6 +98,7 @@ import copy
 import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -203,6 +209,7 @@ def message(data, *, sender, to, kind, subject, body, thread=None, payload=None)
         "thread_id": thread,
         "payload": json.dumps(payload) if isinstance(payload, dict) else payload,
         "read": False,
+        "at": time.time(),  # when it landed
     }
     if to.startswith("run:"):
         entry["nudged"] = not held(data, to)
@@ -215,15 +222,19 @@ def run_of(data, dispatch):
 
 
 def held(data, mailbox):
-    for waiter in data["waiters"].get(mailbox, []):
-        with contextlib.suppress(ProcessLookupError):  # a waiter killed while it waited holds nothing
-            os.kill(waiter["pid"], 0)
-            return True
-    return False
+    return any(live(waiter["pid"]) for waiter in data["waiters"].get(mailbox, []))  # a killed one, nothing
+
+
+def live(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def public(entry):
-    return {key: value for key, value in entry.items() if key not in ("read", "nudged")}
+    return {key: value for key, value in entry.items() if key not in ("read", "nudged", "at")}
 
 
 def repos():
@@ -795,7 +806,8 @@ def reply(args):
 def check(args):
     time.sleep(float(os.environ.get("FAKE_ORCA_CHECK_DELAY", 0)))
     deadline = time.monotonic() + int(args.get("timeout-ms", 0)) / 1000
-    peek, since = "peek" in args, None
+    peek, since, begun = "peek" in args, None, None
+    asked = {key: value for key, value in args.items() if key not in ("retry-request", "json", "full")}
     while True:
         with state() as data:
             handle = caller(args)
@@ -818,6 +830,26 @@ def check(args):
 
                 error["message"] += f" Orchestration mutation request ID: {uuid.uuid4()}."  # as Orca's
                 emit({"id": "fake", "ok": False, "error": error}, 1)
+            receipt = None
+            if "retry-request" in args:  # Orca's receipt, by its caller and id; none of a refusal
+                uuid_form = r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+                if not re.fullmatch(uuid_form, args["retry-request"], re.I):
+                    error = {"code": "invalid_argument", "message": "--retry-request must be a UUID."}
+                    emit({"id": "fake", "ok": False, "error": error}, 1)
+                receipt = data.setdefault("receipts", {}).setdefault(f"{handle} {args['retry-request']}", {})
+                if receipt.setdefault("args", asked) != asked:
+                    said = f"Mutation request {args['retry-request']} was already used with other input."
+                    error = {"code": "request_mismatch", "message": said}
+                    emit({"id": "fake", "ok": False, "error": error}, 1)
+                if "result" in receipt:  # the same answer again
+                    ok(receipt["result"])
+                if receipt.setdefault("pid", os.getpid()) != os.getpid():
+                    if live(receipt["pid"]):  # its first call waits still: this one waits with it
+                        time.sleep(0.02)
+                        continue
+                    cut = {"messages": [], "count": 0, "cancelled": True, "connectionLost": True}
+                    receipt["result"] = fixture("check-empty")["result"] | {"acknowledged": None} | cut
+                    ok(receipt["result"])  # cut off: Orca took nothing under it, and says so
             if not (dispatch or run):  # the terminal's own mailbox, which steward never sends to
                 ok(fixture("check-empty")["result"] | {"acknowledged": None, "timedOut": False})
             mailbox = f"dispatch:{dispatch}" if dispatch else f"run:{run}"
@@ -829,6 +861,7 @@ def check(args):
             waiters = data["waiters"].setdefault(mailbox, [])
             due = time.monotonic() >= deadline and awaited("wait", os.getpid())
             since = data["seq"] if since is None else since
+            begun = time.time() if begun is None else begun
             if unread or "wait" not in args or due or (peek and data["seq"] > since):
                 waiters[:] = [waiter for waiter in waiters if waiter["pid"] != os.getpid()]
                 messages = [public(data["messages"][key]) for key in unread]
@@ -836,17 +869,33 @@ def check(args):
                     ok({"runId": run, "messages": messages, "count": len(messages), "acknowledged": None})
                 if not unread:
                     timed_out = "wait" in args
-                    ok(fixture("check-empty")["result"] | {"acknowledged": None, "timedOut": timed_out})
-                for key in unread:  # as orca-ide 1.4.256 marks a batch read as it returns it
-                    data["messages"][key]["read"] = True
-                template = fixture("check-lane" if dispatch else "check")["result"]
-                delivery = new_id(data, "delivery_")
-                ok(template | {"deliveryId": delivery, "messages": messages, "replayed": False})
+                    result = fixture("check-empty")["result"] | {"acknowledged": None, "timedOut": timed_out}
+                else:
+                    for key in unread:  # as orca-ide 1.4.256 marks a batch read as it returns it
+                        data["messages"][key]["read"] = True
+                        repointed(data["messages"][key], begun)
+                    template = fixture("check-lane" if dispatch else "check")["result"]
+                    delivery = new_id(data, "delivery_")
+                    result = template | {"deliveryId": delivery, "messages": messages, "replayed": False}
+                if receipt is not None:
+                    receipt["result"] = result
+                ok(result)
             if os.getpid() not in [waiter["pid"] for waiter in waiters]:
                 # When it times out, in wall-clock time, so a test can send while it surely waits.
                 until = time.time() + deadline - time.monotonic()
                 waiters.append({"pid": os.getpid(), "until": until})
         time.sleep(0.02)
+
+
+def repointed(entry, begun):
+    """Mark a Run message nudged as orca-ide 1.4.269's re-point does (FAKE_ORCA_REPOINT): a take that began
+    after it landed is no wait that took it at its arrival, and one that takes it that many seconds after it
+    landed finds it unread with no waiter. Never a heartbeat's, which Orca never nudges for."""
+    repoint = os.environ.get("FAKE_ORCA_REPOINT")
+    if repoint is None or not entry["to_handle"].startswith("run:") or entry["type"] == "heartbeat":
+        return
+    if entry["at"] <= begun and time.time() - entry["at"] >= float(repoint):
+        entry["nudged"] = True
 
 
 def main():

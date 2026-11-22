@@ -553,10 +553,8 @@ def start(
                     project, lane, agent, servers, rendered, args.model, args.effort
                 )
             else:
-                if agent == "claude":  # a version 4 UUID, as uuid.uuid4 makes it; uuid imports platform
-                    digits = os.urandom(16).hex()
-                    digits = f"{digits[:12]}4{digits[13:16]}{'89ab'[int(digits[16], 16) % 4]}{digits[17:]}"
-                    session = f"{digits[:8]}-{digits[8:12]}-{digits[12:16]}-{digits[16:20]}-{digits[20:]}"
+                if agent == "claude":
+                    session = events.uuid4()
                 argv = plain.launch_args(
                     agent,
                     executable=executable,

@@ -665,6 +665,7 @@ def test_events_carry_their_host_s_epoch_and_one_written_under_an_older_epoch_is
 HOLDER_ONLY = {
     "lane start": ("lane", "start", "--kind", "author", "--spec", "-"),
     "pr ready": ("pr", "ready", "7"),
+    "pr merge": ("pr", "merge", "7", "--record", "-"),
     "watch github": ("watch", "github"),
     "watch inbox": ("watch", "inbox"),
     "lease take": ("lease", "take"),

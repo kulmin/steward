@@ -3178,7 +3178,7 @@ def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_a
     armed = [name for name in watch.instances(lab.root) if name != "inbox"]
     assert armed == ["checks prod", "expectations", "github", "lanes"]
 
-    def running():
+    def running():  # each watcher a root arms takes its lock in its own time, after or before a wake
         return [name for name in watch.instances(lab.root) if watch.running(lab.root, name)]
 
     def root():
@@ -3196,7 +3196,7 @@ def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_a
     started = root()
     try:
         lab.wait(lambda: len(lines()) == 2, what="the first root's two wakes")
-        assert running() == armed
+        lab.wait(lambda: running() == armed, what="every watcher armed")
         report = json.loads(steward("doctor", "--json", cwd=lab.root, env={"CODEX_THREAD_ID": "t"}).stdout)
         (line,) = (check for check in report["checks"] if check["name"] == "watchers")
         assert (line["status"], line["detail"]) == ("OK", f"{', '.join(armed)} run")  # no inbox to arm
@@ -3211,7 +3211,7 @@ def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_a
     again = root()
     try:
         lab.wait(lambda: len(lines()) == 3, what="the restarted root's wake")
-        assert running() == armed
+        lab.wait(lambda: running() == armed, what="every watcher armed")
     finally:
         quit_flag.touch()
         assert again.wait(timeout=TIMEOUT) == 0, again.stderr.read().decode()

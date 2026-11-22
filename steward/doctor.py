@@ -71,6 +71,7 @@ ESCAPE = re.compile(rb'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
 # How long a coordinator's watchers may go unbeaten, or an inbox entry unacknowledged, before `steward alarm`
 # says it looks down: a watcher beats every few seconds, and a root drains each delivery as it wakes
 DOWN = 10 * 60
+ALARMED = "alarmed"  # in `local/`: when `steward alarm` last found the root down (`_down`)
 # A desktop notification on macOS, its title and body the arguments that follow, which AppleScript then reads
 # as text, never as script
 NOTIFY = (
@@ -132,26 +133,43 @@ def _down(root: Path, environ: dict[str, str]) -> str | None:
     arbitrates one, as the holder's own timer speaks for the others: no watcher has beaten for DOWN, which
     catches a root that ended (an Orca restart, a closed terminal), as its watchers end with it, or an inbox
     entry (a lane's report) has waited that long unacknowledged, which catches a root whose process lives but
-    cannot act (a usage limit, a sign-in), as its watchers still beat."""
+    cannot act (a usage limit, a sign-in), as its watchers still beat. Said only when a run in the DOWN before
+    found it down too (ALARMED): the first run after a suspend reads every age as long, a healthy root's too,
+    before its watchers beat again, and a run after a longer gap is a first one again."""
     from steward import lease  # which imports the cache, which imports what imports this module
 
+    offline = False
     try:
         lease.hold(root, environ, reconcile=False)
     except lease.Unheld:
         return None
-    since = clock.iso(clock.now(environ) - datetime.timedelta(seconds=DOWN))
+    except dispatch.Refused:  # origin cannot be read (offline, no credentials here): the log's lease decides
+        offline = True
+    moment = clock.now(environ)
+    since = clock.iso(moment - datetime.timedelta(seconds=DOWN))
     connection = cache.refresh(root)
     try:
+        if offline:
+            newest = "SELECT host, released_at FROM lease ORDER BY epoch DESC LIMIT 1"
+            latest = connection.execute(newest).fetchone()
+            here = events.host_id(root, environ, create=True)
+            if not latest or latest["released_at"] or latest["host"] != here:
+                return None
         beats = [row["last_beat"] for row in connection.execute("SELECT last_beat FROM monitors")]
         waiting = unacknowledged(root, connection)
     finally:
         connection.close()
     if not any(beat and beat >= since for beat in beats):
-        return f"no watcher has beaten for {clock.span(DOWN)}"
-    if waiting and waiting < since:
+        why = f"no watcher has beaten for {clock.span(DOWN)}"
+    elif waiting and waiting < since:
         zone = zoneinfo.ZoneInfo(load(root).timezone)
-        return f"an inbox entry has waited unacknowledged since {log.local(waiting, zone)}"
-    return None
+        why = f"an inbox entry has waited unacknowledged since {log.local(waiting, zone)}"
+    else:
+        return None
+    local = events.local_dir(root)
+    previous = events.stored(local / ALARMED, str, top=local)
+    events.replace(local / ALARMED, json.dumps(clock.iso(moment)), top=local)
+    return why if previous and previous >= since else None
 
 
 def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:

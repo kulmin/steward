@@ -74,17 +74,22 @@ def test_install_places_and_removes_the_alarm_timer_through_the_platform_s_servi
     faked = "import runpy, sys; sys.platform = sys.argv.pop(1); sys.argv.pop(0); "
     faked += "runpy.run_path(sys.argv[0], run_name='__main__')"
 
-    def install_timer(flag):
+    def install_timer(*flags):
         calls.unlink(missing_ok=True)
         result = subprocess.run(
-            [sys.executable, "-c", faked, platform, CHECKOUT / "install", flag],
+            [sys.executable, "-c", faked, platform, CHECKOUT / "install", *flags],
             capture_output=True,
             text=True,
             env=env,
             timeout=TIMEOUT,
         )
         assert result.returncode == 0, result.stderr
-        return calls.read_text().splitlines()
+        return calls.read_text().splitlines() if calls.exists() else []
+
+    def left_alone(*placed):  # by a plain install, as `steward resume` and every update run
+        before = {path: path.read_bytes() for path in placed}
+        assert install_timer() == []
+        assert {path: path.read_bytes() for path in placed} == before
 
     domain, units = f"gui/{os.getuid()}", isolated_env / ".config" / "systemd" / "user"
     if platform == "darwin":
@@ -98,6 +103,7 @@ def test_install_places_and_removes_the_alarm_timer_through_the_platform_s_servi
             "ProgramArguments": [sys.executable, str(LAUNCHER), "alarm"],
             "StartInterval": 300,
         }
+        left_alone(plist)
         assert install_timer("--no-timer") == [f"launchctl bootout {domain}/steward-alarm"]
         assert not plist.exists()
         return
@@ -111,6 +117,7 @@ def test_install_places_and_removes_the_alarm_timer_through_the_platform_s_servi
     assert (units / "steward-alarm.timer").read_text() == (
         f"{about}[Timer]\nOnStartupSec=300\nOnUnitActiveSec=300\n\n[Install]\nWantedBy=timers.target\n"
     )
+    left_alone(units / "steward-alarm.service", units / "steward-alarm.timer")
     assert install_timer("--no-timer") == [
         "systemctl --user disable --now steward-alarm.timer",
         "systemctl --user daemon-reload",

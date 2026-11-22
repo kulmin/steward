@@ -1780,12 +1780,15 @@ and never repeats an unchanged state:
   `steward alarm` every 5 minutes, by install's Python; `install --no-timer` removes it, and an `install`
   with neither leaves it as it is. The alarm reads each project the registry holds and raises a desktop
   notification (`notify-send`, or `osascript`'s `display notification`) naming the root of each whose
-  lease this host holds, or that has no arbiter, where for 10 minutes either no watcher has beaten (a
-  monitor file's `last_beat`), which catches a root that ended (an Orca restart, a closed terminal or a
-  crash) as its watchers end with it, or an inbox entry no acknowledged delivery holds has waited, which
-  catches a root whose process lives but cannot act (a usage limit, a sign-in), as its watchers still beat.
-  It repeats each run until the root runs or drains again, and writes nothing to GitHub; the sign-in or
-  the usage limit itself stays the owner's.
+  lease this host holds (as origin says, or the log when origin cannot be read), or that has no arbiter,
+  where for 10 minutes either no watcher has beaten (a monitor file's `last_beat`), which catches a root
+  that ended (an Orca restart, a closed terminal or a crash) as its watchers end with it, or an inbox entry
+  no acknowledged delivery holds has waited, delivered or not, which catches a root whose process lives but
+  cannot act (a usage limit, a sign-in), as its watchers still beat. It notifies only when a run in the 10
+  minutes before found the root down too: the first run after a suspend (launchd runs a missed interval at
+  wake) reads every age as long, a healthy root's too, before its watchers beat again. It repeats each run
+  until the root runs or drains again, and writes nothing to GitHub; the sign-in or the usage limit itself
+  stays the owner's.
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once

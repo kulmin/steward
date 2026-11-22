@@ -1722,7 +1722,8 @@ and never repeats an unchanged state:
   (`watch.arm`): each runs `steward watch <name> --wake <pid>`, `<pid>` the root's, which Codex keeps
   through the exec, at the root in a session of its own, its stdout discarded and its stderr in
   `local/monitors/<name>.log`. In place of printing a line, such a watcher logs it once as an inbox entry,
-  `inbox.line` (subject `line:<event id>`), then sends the Run the terminal coordinates (bound as `lane
+  `inbox.line` (subject `line:<event id>`, or a fresh id for an owner request's OWNER or MET, which no event
+  backs), then sends the Run the terminal coordinates (bound as `lane
   start` binds one, when none is) a `status` message naming that entry, its subject the line as a terminal
   shows it, cut as a lane message's subject, and marks the Run kept, so a drain pulls it. Its cursor moves
   past the line once the entry is logged, whether or not the wake is sent: the wake is best effort, sent up
@@ -1781,6 +1782,10 @@ and never repeats an unchanged state:
   OVERDUE. The log's `owner.requested` and `owner.resolved` are information only, as a Codex lane may write
   the log and the cache in root's form: a lane that writes one there neither puts a step before the owner
   nor hides, resolves or silences a request, and the OWNER lines come from the record, never from the log.
+  The watcher stores each request's new state before it gives its OWNER or MET line, and logs a resolve
+  after that line, so a write that fails after it never repeats the line, nor does a failed resolve lose a
+  MET; under `--wake` it
+  delivers each such line to the root as an inbox entry, as it does the lines of its events.
   The requests move with the lease (§6.6): every release (`lease release`, `handoff`) carries each request
   open on its host as `<id>:<digest>` (`requests`, the digest of what its `owner.requested` logged, §6.2),
   and `steward resume`'s step 3 takes over from the release it took over from each one its record lacks,

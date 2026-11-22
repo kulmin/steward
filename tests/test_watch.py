@@ -513,7 +513,8 @@ def test_an_owner_request_entry_of_another_shape_is_skipped_alone_and_stops_no_w
     ident = owner_request(project)
     record = project / "local" / "monitors" / "owner.requests"
     other = {"id": "req_" + events.ulid(0), "need": "n", "why": "w", "step": "s", "state": "open"}
-    entries = [{**other, "at": None}, {**other, "at": T0, "need": 7}, *json.loads(record.read_text())]
+    entries = [{**other, "at": None}, {**other, "at": T0, "need": 7}, {**other, "at": T0, "reminders": "1"}]
+    entries += json.loads(record.read_text())
     record.write_text(json.dumps(entries))
     added = steward("expect", "add", "--what", "x", "--due", "1m", cwd=project, env={"STEWARD_CLOCK": T0})
     assert added.returncode == 0, added.stderr
@@ -563,6 +564,22 @@ def test_an_owner_request_whose_check_passes_is_resolved_by_the_watcher(project,
     later = watching("expectations", project, {"STEWARD_CLOCK": "2026-10-20T10:00:00Z"})
     assert later.line().startswith("START expectations ")
     later.quiet()  # resolved: reminded of no more
+
+
+def test_a_log_write_that_fails_in_a_tick_repeats_no_owner_or_met_line(project, monkeypatch, capsys):
+    # Each request's new state is stored before its line is given, so a later write that fails, here the
+    # resolve's event of a request whose check passed, never gives a line again at the next tick (#541).
+    reminded, met = owner_request(project), owner_request(project, "--check", "true")
+
+    def refused(*_, **__):
+        raise OSError("the log cannot be written")
+
+    monkeypatch.setattr(events, "append", refused)
+    for _ in range(2):  # two ticks, the first failing as `_attempt` reports it and the watcher goes on
+        with contextlib.suppress(OSError):
+            expectations_tick(project, {**os.environ, **LATER})
+    met_line = f'MET {met} "the archive bucket\'s key": its check passed'
+    assert capsys.readouterr().out.splitlines() == [f"OWNER {reminded} {REMINDER}", met_line]
 
 
 def test_a_resolved_owner_request_leaves_now_and_doctor_and_is_reminded_of_no_more(project, watching):

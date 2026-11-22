@@ -423,7 +423,7 @@ def _text(root: Path, value: object) -> str:
 _SAID: dict[str, str] = {}  # the Runs this watcher said it cannot pull, and still cannot, with their remedy
 
 
-def _tick(root: Path, environ: dict[str, str], interval: float, spare: orca.Spare | None = None) -> None:
+def _tick(root: Path, environ: dict[str, str], interval: float, spare: orca.Spare | None = None, *_) -> None:
     """Deliver, and say in the log (`inbox.nopull`) why this watcher cannot pull a Run, once per Run and
     remedy until a pull Orca answered leaves it out: Orca's refusal names a new request each time, and doctor
     says why, but a Run whose last lane retired is then kept, with a remedy of its own (#153). The holder of

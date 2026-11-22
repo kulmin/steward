@@ -49,9 +49,9 @@ _UNSTAMPED: dict[str, tuple[str, str]] = {}  # and each one's unstamped wait: it
 class Watcher(NamedTuple):
     help: str
     tags: dict[str, str]  # the kind of each event the watcher writes → the tag of its line
-    # Write the events of what changed, given the interval, which a tick that waits for a change scales, and
-    # what `owns` made of the root, the group and the environment: what one tick leaves to the next, which
-    # the watcher closes as it ends however it ends.
+    # Write the events of what changed, given the interval, which a tick that waits for a change scales, what
+    # `owns` made of the root, the group and the environment: what one tick leaves to the next, which the
+    # watcher closes as it ends however it ends, and the `wakes` a line it gives itself goes by (`deliver`).
     tick: Callable[..., None]
     owns: Callable[[Path, str | None, dict[str, str]], contextlib.AbstractContextManager] = lambda *_: (
         contextlib.nullcontext()
@@ -277,6 +277,7 @@ def _watch(
     owns = watcher.owns(root, group, environ)  # first, so a group it refuses leaves no lock file behind
     waits = PROBED if wake is None else WAKE_LOCK
     lock = locked(_lock(root, name), top=events.local_dir(root), timeout=waits, cause=runs)
+    wakes = environ if wake else None
     with lock as alone, owns as owned:
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
@@ -318,8 +319,8 @@ def _watch(
                 if holds:
                     _attempt(
                         name,
-                        lambda: watcher.tick(root, environ, interval, owned),
-                        lambda: _emit(root, watcher, actor, group, monitor, file, environ if wake else None),
+                        lambda: watcher.tick(root, environ, interval, owned, wakes),
+                        lambda: _emit(root, watcher, actor, group, monitor, file, wakes),
                     )
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(root, file, monitor)
@@ -427,14 +428,20 @@ def _emit(
             monitor["cursor"] = at
             continue
         line = f"{watcher.tags[row['kind']]} {row['subject'].partition(':')[2]} {row['text'] or ''}"
-        if wakes is None:
-            print(log.shown(line), flush=True)
-        else:
-            from steward import inbox  # which imports this module
-
-            inbox.wake(root, wakes, event=row["id"], line=line, actor=actor)
+        deliver(root, line, wakes, event=row["id"], actor=actor)
         monitor["cursor"], monitor["last_event"] = at, row["id"]
         _save(root, file, monitor)
+
+
+def deliver(root: Path, line: str, wakes: dict[str, str] | None, *, event: str, actor: str) -> None:
+    """Print a watcher's `line`, or with `wakes`, the environment of a watcher `steward root` armed, deliver
+    it to that Codex root (`inbox.wake`) as the line of `event`, whose stdout nobody reads."""
+    if wakes is None:
+        print(log.shown(line), flush=True)
+    else:
+        from steward import inbox  # which imports this module
+
+        inbox.wake(root, wakes, event=event, line=line, actor=actor)
 
 
 def _save(root: Path, file: Path, monitor: dict) -> None:

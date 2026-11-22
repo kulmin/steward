@@ -57,6 +57,7 @@ REQUEST = {
     "reminders": range(2**31),  # how many it had; none in a record from before #541
 }
 LOGGED = ("id", "need", "why", "step", "at")  # what `owner.requested` logs of a request
+PASSED = "its check passed"  # the reason of a request the watcher resolves
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -219,8 +220,8 @@ def configure_owner(parser: argparse.ArgumentParser) -> None:
     request.add_argument(
         "--check",
         metavar="<command>",
-        help="a shell command, run in the project root, that exits 0 once the owner took the step, for "
-        "example `test -s ~/.codex/auth.json`",
+        help="a shell command, run in the project root, that exits 0 once the owner took the step and not "
+        "before, for example `test ! -e <old folder>` after a rename",
     )
     resolved = actions.add_parser(
         "resolve",
@@ -258,9 +259,10 @@ def run_owner(args: argparse.Namespace) -> int:
             request = next((each for each in found if each["id"] == args.id), None)
             if request is None:
                 raise Refused(f"no owner request {args.id}")
-            if request["state"] == "open":
-                _resolve(root, request, args.reason, environ, "root")
+            if request["state"] == "open":  # stored first, as the watcher's MET (`_requests_tick`)
+                request |= {"state": "resolved", "reason": args.reason}
                 _store(root, found)
+                _logged(root, "owner.resolved", {"id": args.id, "reason": args.reason}, environ)
     except (*log.ERRORS, ValueError) as error:
         print(log.inert(f"steward owner {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
@@ -272,12 +274,6 @@ def _logged(
 ) -> None:
     subject = f"request:{data['id']}"
     events.append(root, kind, actor=actor, subject=subject, data=data, environ=environ, **how)
-
-
-def _resolve(root: Path, request: dict, reason: str, environ: Mapping[str, str], actor: str) -> None:
-    """Resolve the open `request`, an entry of this host's record, which the caller then stores."""
-    _logged(root, "owner.resolved", {"id": request["id"], "reason": reason}, environ, actor)
-    request |= {"state": "resolved", "reason": reason}
 
 
 def requests(root: Path) -> list[dict]:
@@ -359,9 +355,11 @@ def take(root: Path, carried: tuple[tuple[str, str], ...], released_at: str) -> 
     return taken, skipped
 
 
-def _requests_tick(root: Path, environ: Mapping[str, str]) -> None:
+def _requests_tick(root: Path, environ: Mapping[str, str], wakes: dict[str, str] | None) -> None:
     """MET for each open owner request whose check passes, which resolves it, then OWNER for each other one
-    whose reminder is due (REMIND), printed here from this host's record alone, never from the log."""
+    whose reminder is due (REMIND), given here from this host's record alone, never from the log, and
+    delivered as `_emit` delivers a line (`watch.deliver`). Each request's new state is stored before its line
+    is given, so a step that fails after it never gives that line again (#541)."""
     passed = {
         each["id"]
         for each in open_requests(root)
@@ -370,26 +368,29 @@ def _requests_tick(root: Path, environ: Mapping[str, str]) -> None:
     now = clock.now(environ)
     with _locked(root):  # decided on the record as it is now: a check may run a minute
         found = requests(root)
-        changed = False
         for each in (each for each in found if each["state"] == "open"):
             count = each.get("reminders") or 0
             due = clock.iso(now - datetime.timedelta(seconds=REMIND[min(count, len(REMIND) - 1)]))
             if each["id"] in passed:
-                _resolve(root, each, "its check passed", environ, "monitor:expectations")
-                text = plain.fitted('"', Written(each["need"]), '": its check passed')
-                print(log.shown(f"MET {each['id']} {text}"), flush=True)
+                text = plain.fitted('"', Written(each["need"]), f'": {PASSED}')
+                line = f"MET {each['id']} {text}"
+                each |= {"state": "resolved", "reason": PASSED}
             elif (each.get("reminded_at") or each["at"]) <= due:
                 text = plain.fitted(Written(each["need"]), ": ", Written(each["step"]))
-                print(log.shown(f"OWNER {each['id']} {text}"), flush=True)
+                line = f"OWNER {each['id']} {text}"
                 each |= {"reminded_at": clock.iso(now), "reminders": count + 1}
             else:
                 continue
-            changed = True
-        if changed:
             _store(root, found)
+            # Under a key no lane can know ahead, as a lane may log an `inbox.line` under one of its own.
+            event = events.ulid(clock.millis(now))
+            watch.deliver(root, line, wakes, event=event, actor="monitor:expectations")
+            if each["state"] == "resolved":  # after its MET, which a failed write then does not lose
+                data = {"id": each["id"], "reason": PASSED}
+                _logged(root, "owner.resolved", data, environ, "monitor:expectations")
 
 
-def tick(root: Path, environ: Mapping[str, str]) -> None:
+def tick(root: Path, environ: Mapping[str, str], wakes: dict[str, str] | None = None) -> None:
     """MET for an open or overdue expectation whose lane reported done or whose check passes, else OVERDUE
     once for an open one past its due time."""
     now = clock.iso(clock.now(environ))
@@ -429,7 +430,7 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
             raise  # the cache's, not the expectation's: every other one would wait for it too
         except Exception as error:
             watch.say(row["id"], error, "expectations")
-    _requests_tick(root, environ)
+    _requests_tick(root, environ, wakes)
 
 
 def _check_path(root: Path, ident: str, shape: re.Pattern = IDENT) -> Path | None:
@@ -483,7 +484,7 @@ watch.WATCHERS["expectations"] = watch.Watcher(
     "OVERDUE once past the due time, MET when the lane reports done or the check passes, MET when an open "
     f"owner request's check passes, and OWNER for each other one {_SCHEDULE}",
     {"expect.overdue": "OVERDUE", "expect.met": "MET"},
-    lambda root, environ, *_: tick(root, environ),
+    lambda root, environ, _, __, wakes: tick(root, environ, wakes),
 )
 
 

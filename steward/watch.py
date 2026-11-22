@@ -36,6 +36,7 @@ INTERVAL = 10.0  # seconds between ticks
 RELAYED = 2.0  # seconds between the relay's reads of the log
 STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
 UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
+HELD = 10 * 60  # seconds a leased watcher trusts its last read of the lease here while its reads fail
 PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` probe holds for an instant
 RELAY = "relay.cursor"  # the relay's cursor; not `.json`, which names a watcher's file here (`cache`)
 ROOT = "root.armed"  # the root `steward root` last armed the watchers for (`arm`), which a relay re-arms for
@@ -446,8 +447,8 @@ def _watch(
             return 0
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
-        said: list[str] = []  # why the last read of the lease failed or refused (`_holds`)
-        holds = not watcher.leased or _holds(root, name, environ, said, ended is not None, False)
+        said: list[str] = []  # the line said for the last read of the lease that failed or refused (`_holds`)
+        since = _holds(root, name, environ, said, ended is not None, None) if watcher.leased else None
         file, actor = directory / f"{name}.json", f"monitor:{kind}"
         host = events.host_id(root, environ, create=True)
         # none yet, or one written by hand
@@ -472,7 +473,7 @@ def _watch(
             print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
             while not done():
                 started = time.monotonic()
-                if holds:
+                if not watcher.leased or since is not None:
                     _attempt(
                         name,
                         lambda: watcher.tick(root, environ, interval, owned, armed),
@@ -482,7 +483,7 @@ def _watch(
                 _save(root, file, monitor)
                 _rest(started, interval, done)
                 if watcher.leased and not done():
-                    holds = _holds(root, name, environ, said, ended is not None, holds)
+                    since = _holds(root, name, environ, said, ended is not None, since)
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         finally:  # information only: a watcher a signal's default action ends records no stop (`running`)
@@ -523,34 +524,41 @@ def _rest(started: float, interval: float, done: Callable[[], bool]) -> None:
         time.sleep(min(0.1, interval))
 
 
-def _holds(root: Path, name: str, environ: dict[str, str], said: list[str], armed: bool, held: bool) -> bool:
-    """Whether this host holds the lease, read from origin as a leased watcher starts and again before each
-    tick. On a host that does not hold it, one started by hand refuses, or stops, with the LEASE line
-    (`lease.Unheld`), so it never polls beside the holder's (DESIGN §6.2), while one a root `armed` skips the
-    tick and waits for it, as no one would start it again before the root's restart (#540). A read that fails
-    keeps what the last one found, `held`, so a watcher that holds the lease does its own work on, and one
-    that has not read it held yet skips the tick (#548). Each failure, or reason to skip, is said on stderr
-    once, until a read succeeds (`said`)."""
+def _holds(
+    root: Path, name: str, environ: dict[str, str], said: list[str], armed: bool, since: float | None
+) -> float | None:
+    """When (`time.monotonic`) the read that last found the lease held here began, or None to skip the tick:
+    read from origin as a leased watcher starts and again before each tick. On a host that does not hold it,
+    one started by hand refuses, or stops, with the LEASE line (`lease.Unheld`), so it never polls beside the
+    holder's (DESIGN §6.2), while one a root `armed` skips the tick and waits for it, as no one would start it
+    again before the root's restart (#540). A read that fails keeps `since` for `HELD` after it, so a watcher
+    that holds the lease does its own work on through a stall (#548), while one that lost it unseen (a steal,
+    its own release, a change read and then a fetch or log that failed) polls beside the holder's no longer;
+    past it, or before any read found the lease here, it skips the tick. Each line, a failure and whether it
+    ticks on or skips, is said on stderr once, until a read succeeds (`said`)."""
     from steward import lease  # which imports the cache, which imports this module
 
+    asked = time.monotonic()
     try:
         lease.hold(root, environ)
     except lease.Unheld as error:
         if not armed:
             raise
-        held, failure = False, log.recordable(*dispatch.parts(error))
+        since, failure = None, log.recordable(*dispatch.parts(error))
     except process.Cancelled:  # the watcher stops
-        return False
+        return None
     except ERRORS as error:
         failure = log.recordable(*dispatch.parts(error))
+        since = since if since is not None and asked < since + HELD else None
     else:
         said.clear()
-        return True
-    if said != [failure]:
-        what = "ticks on the lease it last read" if held else "skipped a tick"
-        print(log.shown(f"steward watch {name}: {what}: {failure}"), file=sys.stderr, flush=True)
-        said[:] = [failure]
-    return held
+        return asked
+    what = "skipped a tick" if since is None else "ticks on the lease it last read"
+    line = log.shown(f"steward watch {name}: {what}: {failure}")
+    if said != [line]:
+        print(line, file=sys.stderr, flush=True)
+        said[:] = [line]
+    return since
 
 
 def _cursor(monitor: dict) -> str | None:

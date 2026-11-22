@@ -94,14 +94,15 @@ def origin(root: Path, repo: config.Repo) -> tuple[Path, str]:
 def read(source: Path, url: str) -> Lease | None:
     """The lease origin holds now, read by `git ls-remote` and, when the checkout lacks its commit, fetched
     with no ref written; None when origin has no lease ref. Asked of GitHub by https first, as a lane's push
-    reaches it (the owner's credential helper), and by `url`, origin's own, only when that fails, so an ssh
-    origin whose identities are absent never holds a read until `GIT_WAIT` (#548), while a host with no https
-    credentials still reads by ssh."""
-    https = f"https://github.com/{GITHUB_REMOTE.fullmatch(url).group(1)}.git"
+    reaches it (the owner's credential helper), and by `url`, origin's own, only when that fails or gives
+    no answer, so an ssh origin whose identities are absent never holds a read until `GIT_WAIT` (#548), while
+    a host with no https credentials, or whose https asks hang (a credential helper waiting on a locked
+    keyring), still reads by ssh. Where both routes hang, a read refuses after twice `GIT_WAIT`."""
+    https = dispatch.https_url(GITHUB_REMOTE.fullmatch(url).group(1))
     try:
         listed = dispatch.source_git(source, "ls-remote", https, REF, remote=https)
         url = https
-    except dispatch.Failed:
+    except Refusal:
         if url == https:
             raise
         listed = dispatch.source_git(source, "ls-remote", url, REF, remote=url)

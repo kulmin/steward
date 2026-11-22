@@ -788,22 +788,31 @@ def test_a_leased_watcher_a_root_armed_waits_for_the_lease_holding_its_lock_and_
     assert re.fullmatch(f"LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)", said[2])
 
 
-@pytest.mark.parametrize("answers", ["https", "ssh"])
-def test_an_ssh_origin_s_lease_is_read_by_https_and_by_ssh_only_where_https_fails(lab, monkeypatch, answers):
+@pytest.mark.parametrize("answers", ["https", "ssh", "ssh-as-https-hangs"])
+def test_an_ssh_origin_s_lease_is_read_by_https_and_by_ssh_only_where_https_fails_or_hangs(
+    lab, monkeypatch, answers
+):
     # An ssh origin whose identities are absent gave no answer, and each watcher tick waited `GIT_WAIT` on it
     # (#548). So the read asks by https first, as a lane's push reaches GitHub, and by ssh only where https
-    # fails, as on a host with no https credentials. The checkout lacks the lease commit: its fetch too.
+    # fails, as on a host with no https credentials, or hangs, as a credential helper on a locked keyring
+    # does (an ssh host that never answers stands in for it). The checkout lacks the lease commit: its fetch
+    # too.
     hold(lab.origin, host(lab.root))
     git("config", "remote.origin.url", "git@github.com:kulmin/app.git", cwd=lab.source)
-    ssh = write_script(
-        lab.tmp / "ssh", f'exec git-upload-pack "{lab.origin}"' if answers == "ssh" else "sleep 60"
-    )
+    serves = "sleep 60" if answers == "https" else f'exec git-upload-pack "{lab.origin}"'
+    ssh = write_script(lab.tmp / "ssh", f'case "$1" in hang.invalid) exec sleep 60 ;; esac\n{serves}')
     for key, value in {"core.sshCommand": ssh, "ssh.variant": "simple"}.items():
         git("config", "--global", key, value, cwd=lab.tmp)
-    if answers == "ssh":  # https refuses at once
-        nowhere = f"url.{lab.tmp / 'nowhere'}.insteadOf"
-        git("config", "--global", nowhere, "https://github.com/kulmin/app.git", cwd=lab.tmp)
-    monkeypatch.setattr(dispatch, "GIT_WAIT", 10)
+    https = {"ssh": lab.tmp / "nowhere", "ssh-as-https-hangs": "ssh://hang.invalid/kulmin/app.git"}
+    if answers in https:
+        git(
+            "config",
+            "--global",
+            f"url.{https[answers]}.insteadOf",
+            "https://github.com/kulmin/app.git",
+            cwd=lab.tmp,
+        )
+    monkeypatch.setattr(dispatch, "GIT_WAIT", 3 if answers == "ssh-as-https-hangs" else 10)
     assert lease.hold(lab.root, dict(os.environ)).host == host(lab.root)
 
 
@@ -842,6 +851,43 @@ def test_a_leased_watcher_whose_lease_read_fails_ticks_on_the_hold_it_last_read_
     assert len(said) == 1, said
     assert said[0].startswith("steward watch leased: ticks on the lease it last read: git ls-remote ")
     assert "failed" in said[0]
+
+
+def test_a_leased_watcher_whose_lease_reads_keep_failing_skips_its_ticks_past_the_bound_and_says_so_once(
+    lab, monkeypatch, capsys
+):
+    # One that lost the lease unseen while its reads fail (a steal, its own release) must not poll beside the
+    # holder's for longer than `HELD` after the last read that found the lease here (#548, DESIGN §6.2).
+    hold(lab.origin, host(lab.root))
+    ticks = []
+
+    def tick(*_):
+        ticks.append(time.monotonic())
+        if len(ticks) == 1:
+            lab.origin.rename(lab.tmp / "away")  # offline from here on: every read fails
+
+    monkeypatch.setitem(watch.WATCHERS, "leased", watch.Watcher("", {}, tick, interval=0.05, leased=True))
+    monkeypatch.setattr(watch, "HELD", 0.5)
+    monkeypatch.setattr(process, "cancelled", False)  # which the stop sets
+    monkeypatch.chdir(lab.root)
+    action = argparse.Namespace(
+        watcher="leased", group=None, project=None, interval=None, wake=None, parent=None
+    )
+    handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+    stop = threading.Timer(5, os.kill, (os.getpid(), signal.SIGTERM))
+    stop.start()
+    try:
+        assert watch.run(action) == 0
+    finally:
+        stop.cancel()
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+    assert len(ticks) > 1 and ticks[-1] < ticks[0] + 2.5  # it ticked on through the bound, then no more
+    said = capsys.readouterr().err.splitlines()
+    assert [line.split(": git ls-remote ")[0] for line in said] == [
+        "steward watch leased: ticks on the lease it last read",
+        "steward watch leased: skipped a tick",
+    ], said
 
 
 @pytest.mark.parametrize("kind", ["blob", "tree", "tag"])

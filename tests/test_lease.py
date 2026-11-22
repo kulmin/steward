@@ -8,14 +8,16 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import threading
+import time
 
 import pytest
 from helpers import CHECKOUT, limited, on_host, steward, write_script
 from lanefixtures import build, git, hold
 
-from steward import cache, checks, config, dispatch, doctor, events, expect, inbox, lease, pr, watch
+from steward import cache, checks, config, dispatch, doctor, events, expect, inbox, lease, pr, process, watch
 from steward.clock import Hlc
 from steward.project import register
 from steward.view import Viewer
@@ -708,10 +710,82 @@ def test_a_leased_watcher_stops_with_the_lease_line_once_this_host_no_longer_hol
 
     monkeypatch.setitem(watch.WATCHERS, "leased", watch.Watcher("", {}, tick, interval=0.05, leased=True))
     monkeypatch.chdir(lab.root)
-    action = argparse.Namespace(watcher="leased", group=None, project=None, interval=None, wake=None)
+    action = argparse.Namespace(
+        watcher="leased", group=None, project=None, interval=None, wake=None, parent=None
+    )
     assert watch.run(action) == 1
     said = capsys.readouterr().err
     assert re.fullmatch(f"steward watch leased: LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)\n", said)
+
+
+def test_a_leased_watcher_a_root_armed_waits_for_the_lease_holding_its_lock_and_never_stops_for_it(
+    lab, monkeypatch, capsys
+):
+    # `steward root` arms the watchers before the root takes the lease, and one that stopped comes back only
+    # by a re-arm (#540). So one a root armed takes its lock first, which doctor reads as running, and skips
+    # each tick while origin cannot be read or this host does not hold the lease, saying why once.
+    reads, ticks, failed = [], [], []
+    read = lease.hold
+
+    def holding(*args):
+        try:
+            read(*args)
+        except lease.Unheld:
+            reads.append("unheld")
+            raise
+        except BaseException:
+            reads.append("failed")
+            raise
+        reads.append("held")
+
+    def tick(*_):
+        ticks.append(None)
+        hold(lab.origin, OTHER, epoch=2)  # released here and taken there, or stolen
+
+    def steps():
+        try:
+            for done, then in [
+                (lambda: "failed" in reads, lambda: away.rename(lab.origin)),
+                (lambda: "unheld" in reads, lambda: hold(lab.origin, host(lab.root))),
+                (lambda: ticks and reads[-1] == "unheld" and reads.count("unheld") > 1, lambda: None),
+            ]:
+                deadline = time.monotonic() + 20
+                while not done():
+                    assert time.monotonic() < deadline, f"stuck after {reads}"
+                    time.sleep(0.02)
+                assert watch.running(lab.root, "leased")  # doctor's "not running" would send for the owner
+                then()
+            time.sleep(0.5)  # ten ticks' time, none of which runs without the lease
+        except BaseException as error:
+            failed.append(error)
+        finally:
+            os.kill(os.getpid(), signal.SIGTERM)  # the root's end would do as well
+
+    monkeypatch.setattr(lease, "hold", holding)
+    monkeypatch.setitem(watch.WATCHERS, "leased", watch.Watcher("", {}, tick, interval=0.05, leased=True))
+    monkeypatch.setattr(process, "cancelled", False)  # which the stop sets
+    monkeypatch.chdir(lab.root)
+    away = lab.tmp / "away"
+    lab.origin.rename(away)  # offline: the read fails
+    action = argparse.Namespace(
+        watcher="leased", group=None, project=None, interval=None, wake=None, parent=os.getpid()
+    )
+    handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+    helper = threading.Thread(target=steps)
+    helper.start()
+    try:
+        assert watch.run(action) == 0
+    finally:
+        helper.join()
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+    assert not failed, failed
+    assert len(ticks) == 1
+    said = capsys.readouterr().err.splitlines()
+    said = [line.removeprefix("steward watch leased: skipped a tick: ") for line in said]
+    assert len(said) == 3 and said[0].startswith("git ls-remote ") and "failed" in said[0], said
+    assert said[1].startswith("LEASE: no machine holds it, as origin has no refs/steward/lease: take it")
+    assert re.fullmatch(f"LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)", said[2])
 
 
 @pytest.mark.parametrize("kind", ["blob", "tree", "tag"])

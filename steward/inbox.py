@@ -176,18 +176,7 @@ def wake(root: Path, environ: Mapping[str, str], *, event: str, line: str, actor
     Orca shows the line as its subject, as a terminal shows it (`log.shown`) and cut as a lane message's
     subject is (`orcabackend.cut`): the line is a check's output, a lane's text, which an argv may not
     carry as it is (a NUL)."""
-    subject = f"line:{event}"
-    connection = cache.refresh(root)
-    try:
-        logged = cache.query(connection, kind="inbox.line", subject=subject)
-    finally:
-        connection.close()
-    data = {"line": line}
-    entry = (
-        logged[0]["id"]
-        if logged
-        else events.append(root, "inbox.line", actor=actor, subject=subject, data=data, environ=environ)["id"]
-    )
+    entry = watch.entry(root, environ, "inbox.line", event=event, line=line, actor=actor)
     shown = cut(log.shown(line))
     for tries in range(1, WAKE_TRIES + 1):
         try:

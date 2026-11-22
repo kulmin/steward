@@ -249,7 +249,7 @@ def _pull(
     cannot = {run: cannot_pull(run, runs[run], why, coordinated) for run, why in unpulled.items()}
     remedies = {run: _remedy(run, runs[run], coordinated) for run in unpulled}
     if held and not interval:  # a command says what it held
-        later = Marked(("Orca keeps its batch for a later pull, which logs it, as ", *held))
+        later = Marked(("a later pull asks Orca for its batch again, as ", *held))
         cannot[mine] = later.then(" (drain again)")
     return cannot, remedies, answered
 

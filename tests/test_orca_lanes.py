@@ -644,7 +644,7 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
     ids = ["--task-id", "task_x", "--dispatch-id", STEP, "--from", "term_x"]
     raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "early", *ids)
     says = (
-        "steward inbox drain: Orca's Run run_test: Orca keeps its batch for a later pull, which logs it, as "
+        "steward inbox drain: Orca's Run run_test: a later pull asks Orca for its batch again, as "
         f"a message waits for a lane's start to record its dispatch (drain again). The dispatch: {STEP}\n"
     )
     with lanes.locked(lab.root, lane):
@@ -1803,24 +1803,68 @@ def test_a_batch_the_watcher_holds_is_logged_once_after_a_pull_of_the_run_the_co
     assert lab.kinds(lane).count("lane.escalation") == 1
 
 
-def test_a_drain_asks_again_for_a_wait_on_record_only_for_a_moment_and_logs_what_came_since_next_time(lab):
-    # A pull put its long wait on record and died before Orca saw it. A drain, which never waits, asks for
-    # that wait again only for a moment and keeps it on record, held; the next drain finds it cut off and
-    # logs the message that came since (#547).
+SLOW = str(orcabackend.REPLAY_WAIT + 0.5)  # seconds Orca's CLI takes to start a `check`, past a drain's bound
+
+
+@pytest.mark.parametrize("record", ["no wait", "waiting"])
+@pytest.mark.parametrize("pull", ["drain", "retire", "watcher"])
+def test_a_batch_orca_took_is_logged_once_by_the_next_pull_however_slowly_orcas_cli_starts(
+    lab, monkeypatch, pull, record
+):
+    # A pull's check takes a lane's message and its answer is lost: a drain's check, which does not wait, or
+    # the watcher's, which does. Orca's CLI then starts more slowly than a drain's replay bound. Whichever
+    # pull comes next, a drain, the retire's own or the watcher's, asks the check on record again as first
+    # asked, reaches Orca, and logs the message once (#547).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    dispatched = data_of(lab, lane, "lane.dispatched")
+    ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
+    raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
+    check = orca.check
+
+    def lost(environ, **kwargs):
+        check(environ, **kwargs)  # Orca takes the batch; its answer is lost
+        raise orca.Unanswered("no answer in time")
+
+    first = {"actor": "root"} if record == "no wait" else {"actor": "monitor:inbox", "interval": 0.1}
+    with monkeypatch.context() as patched:
+        patched.setattr(orca, "check", lost)
+        inbox.deliver(lab.root, dict(os.environ), **first)
+    assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))  # taken
+    assert "lane.escalation" not in lab.kinds(lane)
+    monkeypatch.setenv("FAKE_ORCA_CHECK_DELAY", SLOW)
+    if pull == "watcher":
+        inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    else:
+        pulled = steward(*(["inbox", "drain"] if pull == "drain" else ["lane", "retire", lane]), cwd=lab.root)
+        assert (pulled.returncode, pulled.stderr) == (0, "")
+    assert lab.kinds(lane).count("lane.escalation") == 1
+
+
+@pytest.mark.parametrize("pull", ["drain", "retire"])
+def test_a_pull_with_no_interval_asks_a_wait_on_record_again_briefly_and_the_next_drain_logs_what_came(
+    lab, monkeypatch, pull
+):
+    # The watcher put its long wait on record and died before Orca saw it, and Orca's CLI starts more slowly
+    # than a drain's replay bound. A pull with no interval, a drain's or the retire's own, asks that wait
+    # again only for as long as a check that does not wait takes, plus a moment, and so ends a few seconds
+    # after its own call; it keeps the check on record, held, and says why. The next drain finds that check
+    # cut off and logs the message that came since (#547).
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
     record = cache.monitors_dir(lab.root) / orcabackend.REQUEST
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps({"run_test": [events.uuid4(), 60_000]}))
+    monkeypatch.setenv("FAKE_ORCA_CHECK_DELAY", SLOW)
     begun = time.monotonic()
+    pulled = steward(*(["inbox", "drain"] if pull == "drain" else ["lane", "retire", lane]), cwd=lab.root)
+    assert pulled.returncode == 0 and time.monotonic() - begun < 3 * float(SLOW) + orcabackend.REPLAY_WAIT
+    held = r"a later pull asks Orca for its batch again, as the check on record did not answer in [\d.]+ s"
+    assert re.search(held + r" \(drain again\)\n\Z", pulled.stderr)
+    raw("orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "since")
     drained = steward("inbox", "drain", cwd=lab.root)
-    assert drained.returncode == 0 and time.monotonic() - begun < 30
-    assert drained.stderr.endswith("as an earlier pull's wait may still be open (drain again)\n")
-    dispatched = data_of(lab, lane, "lane.dispatched")
-    ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
-    raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
-    drained = steward("inbox", "drain", cwd=lab.root)
-    assert (drained.returncode, drained.stderr) == (0, "") and lab.kinds(lane).count("lane.escalation") == 1
+    logged = [event["data"]["subject"] for event in lab.events() if event["kind"] == "inbox.message"]
+    assert (drained.returncode, drained.stderr, logged) == (0, "", ["since"])
 
 
 @pytest.mark.parametrize(

@@ -1415,8 +1415,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   with the first while that one waits, or answers none once it was cut off or timed out, and other
   arguments are refused. So a batch the pull holds, a wait cut off (`until`), and a pull that dies before
   it logged the batch leave the id on record, and the next pull asks again under it, as first asked, and
-  logs what no event records yet. A drain's pull, which never waits, asks again for at most 3 s, and a
-  wait it cuts off (one the watcher left waiting, say) stays on record, held. Steward's own
+  logs what no event records yet. A drain's pull, which never waits, asks a check on record that did not
+  wait again as any check, and one that waits (the watcher's, say) only for as long as a check that does
+  not wait takes it, plus 3 s, so a slow CLI start still reaches Orca; a check it cuts off stays on record,
+  held. Steward's own
   acknowledgements, not Orca's, decide what the coordinator processed. A message of a lane whose
   `lane.dispatched` is not written yet holds the pull. That is a
   message of no dispatch on record while an Orca lane's start is in `worker-start`: its launch record names

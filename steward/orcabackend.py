@@ -74,7 +74,9 @@ REQUEST = "inbox.request"  # the pull's check of each Run on record (`OrcaBacken
 # `orca.check` sends, below a JavaScript timer's bound
 REQUEST_ID = re.compile("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 REQUEST_WAIT = range(2**31)
-REPLAY_WAIT = 3.0  # seconds a pull with no interval (a drain's) waits on a check on record, kept after
+# Seconds of a waiting check on record that a pull with no interval (a drain's) asks again, after the CLI's
+# start and round trip, which it times first; the check stays on record after
+REPLAY_WAIT = 3.0
 RESTART_WAIT = 5.0  # seconds before the one retry of a start Orca failed at its agent-readiness stage
 REMOVAL_WAIT = 60.0  # seconds a removal waits for Orca's own, which runs in the background, to be done
 RETRY = "wait until Orca answers and is done removing it"  # the step, with `left`'s, of a removal Orca held
@@ -688,14 +690,15 @@ class OrcaBackend(DispatchBackend):
         once it logged every message of the batch, a lane's as the lane's event and any other as an
         `inbox.message` (`_request`). A message it holds, a wait cut off (`orca.Ended`) and a pull that dies
         before it logged the batch leave the id on record, and the next pull asks Orca again under it, which
-        answers the same batch, and logs what no event records yet; a drain's pull, which never waits, asks
-        for REPLAY_WAIT at most, and a wait it cuts off stays on record, held. A message of a lane whose
-        `lane.dispatched` is not written yet holds the batch, so it is never logged without its lane, and so
-        does, in the watcher's pull, one of a lane whose lock is still held after its wait (`_record`); a
-        drain's refuses, naming the lane, as any command does (`lanes.locked`). It calls `keep(True)` when a
-        batch holds a message, before it logs any, and `keep(False)` only once Orca shows none and leaves no
-        holder (`spare`): so the Run stays kept (`inbox.kept`) while a message it read may not be all logged,
-        or more may wait behind it, until a pull finds the mailbox empty.
+        answers the same batch, and logs what no event records yet; a drain's pull, which never waits, asks a
+        check on record that waits only for as long as a check that does not wait takes, plus REPLAY_WAIT, so
+        it reaches Orca however slowly the CLI starts, and a check it cuts off stays on record, held. A
+        message of a lane whose `lane.dispatched` is not written yet holds the batch, so it is never logged
+        without its lane, and so does, in the watcher's pull, one of a lane whose lock is still held after its
+        wait (`_record`); a drain's refuses, naming the lane, as any command does (`lanes.locked`). It calls
+        `keep(True)` when a batch holds a message, before it logs any, and `keep(False)` only once Orca shows
+        none and leaves no holder (`spare`): so the Run stays kept (`inbox.kept`) while a message it read may
+        not be all logged, or more may wait behind it, until a pull finds the mailbox empty.
 
         Orca nudges the coordinator's terminal for a message no waiter waits for, so the inbox watcher's pull
         (`interval`, its tick) keeps a waiter there: it waits up to WAITS intervals for each message, with a
@@ -712,8 +715,10 @@ class OrcaBackend(DispatchBackend):
             until = None if due or not interval else undelivered  # a drain's pull (no interval) never waits
             request, span, replay = self._request(run, span)
             every = interval
-            if replay and not interval:  # a wait on record, maybe the watcher's long one: only a moment
-                until, every = (lambda: True), REPLAY_WAIT
+            if replay and span and not interval:  # a wait on record, maybe the watcher's long one
+                begun = time.monotonic()
+                orca.check(self.environ, run=run, peek=True)  # how long the CLI takes to start and answer
+                until, every = (lambda: True), time.monotonic() - begun + REPLAY_WAIT
             try:
                 messages = orca.check(
                     self.environ,
@@ -725,7 +730,7 @@ class OrcaBackend(DispatchBackend):
                     request=request,
                 )
             except orca.Ended:  # its id stays on record, so the next pull asks for what it took
-                return None if interval else Marked(("an earlier pull's wait may still be open",))
+                return None if interval else Marked((f"the check on record did not answer in {every:.1f} s",))
             if messages:
                 keep(True)
             for message in messages:

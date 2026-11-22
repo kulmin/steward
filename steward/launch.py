@@ -122,7 +122,8 @@ def run_root(args: argparse.Namespace) -> int:
     project's notes as they are now (`export_memory`). `root.started`
     records the set, the connector URLs Claude's allowlist admits and the server Codex adds of its own. On
     the plain backend, nothing wakes an idle Codex root, which it says (DESIGN §2, Known limits); in the
-    root's Orca terminal, it arms the watchers whose lines wake a Codex root there (`watch.arm`, C5)."""
+    root's Orca terminal, it arms the watchers whose lines wake a Codex root there (`watch.arm`, C5). It
+    arms a Claude root's watchers on either backend, whose lines its relay prints (#540)."""
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
         project = config.load(root)
@@ -151,8 +152,9 @@ def run_root(args: argparse.Namespace) -> int:
         events.append(root, "root.started", actor="root", data=data, environ=os.environ)
         terminal = orca.in_terminal(os.environ, root)
         chosen, reason = environment.backend(project.backend, terminal)
-        if agent == "codex" and chosen == "orca" and terminal[0]:  # Orca nudges it there for each line (C5)
-            watch.arm(root, dict(os.environ))
+        # A Claude root's relay prints their lines on either backend (#540); Orca nudges a Codex root (C5)
+        if agent == "claude" or (chosen == "orca" and terminal[0]):
+            watch.arm(root, dict(os.environ), agent)
         if agent == "codex" and chosen == "plain":
             print(
                 log.inert(

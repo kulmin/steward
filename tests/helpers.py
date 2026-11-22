@@ -68,6 +68,13 @@ def skill(name):
     return (CHECKOUT / "skills" / name / "SKILL.md").read_text()
 
 
+# doctor's remedy for a Claude root's stopped watchers, with no live root `steward root` armed them for
+RESTART = (
+    "no live root `steward root` armed them for, so no relay arms them: record an owner request"
+    " to restart the root with `steward root`"
+)
+
+
 def write_script(path, body):
     path.write_text(f"#!/bin/sh\n{body}\n")
     path.chmod(0o755)

@@ -3259,7 +3259,7 @@ def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_a
         lab.wait(lambda: running() == armed, what="every watcher armed")
         report = json.loads(steward("doctor", "--json", cwd=lab.root, env={"CODEX_THREAD_ID": "t"}).stdout)
         (line,) = (check for check in report["checks"] if check["name"] == "watchers")
-        assert (line["status"], line["detail"]) == ("OK", f"{', '.join(armed)} run")  # no inbox to arm
+        assert (line["status"], line["detail"]) == ("OK", f"{', '.join(armed)} run detached")  # no relay
     finally:
         quit_flag.touch()
         assert started.wait(timeout=TIMEOUT) == 0, started.stderr.read().decode()

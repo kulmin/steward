@@ -1723,12 +1723,18 @@ and never repeats an unchanged state:
   whether a watcher runs is read from its lock alone, which the kernel releases however the watcher ends
   (#174). `steward now`, the viewer and the coordinator's `doctor` (`watchers`) say running or stopped by it.
 - A second copy of a watcher for the project on the same host refuses to start. It retries the first's
-  lock for a second before it refuses, since `inbox drain` probes that lock for an instant.
+  lock for a second before it refuses, since `inbox drain` probes that lock for an instant. One that
+  `steward root` arms (below) never refuses: it waits for the lock however long another holds it, as the
+  one its root's predecessor armed may be ending a tick, an inbox pull of up to 120 s among them, but
+  ends once its root ends meanwhile, never starting (#540).
 - Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease
   (§6.2): each reads it from origin as it starts and again before each tick, and on a host that does not
   hold it refuses with the LEASE line, or stops with it once this host released the lease or lost it to a
-  steal; a tick whose read fails is skipped. **The phase 1 exception has ended (B9):** phase 1 had no
-  lease and skipped every lease check, so only the lock refused a second inbox watcher, on its own host.
+  steal; a tick whose read fails is skipped. One `steward root` arms (below) never stops for the lease: it
+  holds its lock, so it reads as running, and skips each tick while this host does not hold the lease,
+  which the root may take after it starts, or while the read fails, saying why once in its log (#540).
+  **The phase 1 exception has ended (B9):** phase 1 had no lease and skipped every lease check, so only
+  the lock refused a second inbox watcher, on its own host.
   Now dispatch, the merge check, both watchers and `doctor`'s lease flag check the lease, so a second
   host's watcher refuses too.
 - **A Codex root's watchers (C5, #519).** A Codex root has no Monitor, and an idle one takes a turn only for
@@ -1749,11 +1755,38 @@ and never repeats an unchanged state:
   often its wake is sent. The entry carries the line, never the Orca message: once the root's agent quits,
   Orca types its nudge into the terminal's shell, whose command substitution runs the nudge's `orca
   orchestration check`, which takes the message and discards it (C5's spike, §7). Such a watcher ends once
-  its parent is no longer that root, read between ticks, whether the root exits or is killed; each `steward
-  root` start arms them again, and a new one waits up to 120 s for the lock of the one its predecessor
-  armed, which ends within a tick. Its cursor persists, so no line is lost while no root runs: the root
-  drains as it starts. `inbox` is never armed, as its waiter would keep Orca from nudging. One that stops
-  while its root runs stays stopped until the root's next start, and doctor's `watchers` line names it.
+  the process `<pid>` ends, whether the root exits or is killed, read through a pidfd (a kqueue off Linux)
+  it opens as it starts, so a reused pid never passes for the root; each `steward root` start arms them
+  again, and a new one waits for the lock of the one its predecessor armed, which ends within a tick. Its
+  cursor persists, so no line is lost while no root runs: the root drains as it starts. `inbox` is never
+  armed, as its waiter would keep Orca from nudging. One that stops while its root runs stays stopped
+  until the root's next start, and doctor's `watchers` line names it.
+- **A Claude root's watchers and its relay (#540).** A Claude Monitor ends at 30 minutes, so a watcher per
+  Monitor cost the root a re-arm, and two wakes (the end, then `START`), every 30 minutes per watcher:
+  the #538 audit counted 65% of the root's API calls for it. So `steward root` arms a Claude root's
+  watchers too (`watch.arm`), every one, `inbox` among them, each `steward watch <name> --parent <pid>`:
+  detached as above, so the end of the root's Monitor never reaches them, and ending with the root, but
+  printing their lines to no one. The root's one Monitor runs `steward watch relay`, which prints each line
+  of this host's watchers since its own cursor (`local/monitors/relay.cursor`), as each watcher prints it,
+  and saves the cursor past it: no `START`, so the Monitor's end and its re-arm are one wake and one call.
+  It holds no watcher's lock, only `relay.lock`, shared, so two relays at once (one ending, one re-armed)
+  both run and only repeat a line, with its subject; doctor probes that lock to say whether one runs. A
+  line counts as given once it is printed and flushed: a stop, which Claude Code sends after it posted the
+  expiry notice and may land mid-read, ends the relay before its next line, never between a line and its
+  cursor, so a re-arm neither repeats nor loses one; a watcher printing its own lines stops so too. With no
+  cursor yet it starts at this host's last `root.started`, else at the log's end; with one, never before
+  the start of the root that followed this host's last Codex root, whose watchers gave the lines until then
+  as inbox entries. As it starts, the relay arms each watcher that does not run for the Claude root
+  `steward root` recorded last (`local/monitors/root.armed`: its pid, start time and agent), while that
+  root runs: one that crashed, or a group of `[[checks]]` added since. It starts each from a child that
+  ends at once, so none is in the process tree the end of its Monitor ends, and each ends with the root
+  (`--parent`). So the coordinator brings back a stopped watcher itself, by re-arming the relay, and
+  doctor's `watchers` line says so. While the record names no live Claude root (a root session `steward root`
+  did not start, as `claude --resume` starts one, or one from before #540), the relay arms none, so doctor's
+  line names the one remedy that does: a restart of the root with `steward root`, an owner step. An owner
+  request's OWNER or MET line, which no event backs, such a watcher logs once as a `watch.line` (subject
+  `line:<fresh id>`), as a Codex root's logs an `inbox.line`; the relay prints one only as the line this
+  host's record holds under that id (below), so one a lane logs in that form prints nothing it did not give.
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once
@@ -1806,7 +1839,9 @@ and never repeats an unchanged state:
   its key. A resolve, by `owner resolve` or the watcher's MET, is stored with a fresh key of its own
   (`resolve`) and logged under it after that store, unless the log holds it already: a resolve whose log
   write or clearing failed is logged at the next try of either, never twice. Under `--wake` the watcher
-  delivers each such line to the root as an inbox entry, as it does the lines of its events.
+  delivers each such line to the root as an inbox entry, as it does the lines of its events; under
+  `--parent` it logs it as a `watch.line` (above), and the record keeps the line it gave last (`last`),
+  which the relay prints from, under its key and with the record's need and step, never the event's text.
   The requests move with the lease (§6.6): every release (`lease release`, `handoff`) carries each request
   open on its host as `<id>:<digest>` (`requests`, the digest of what its `owner.requested` logged, §6.2),
   and `steward resume`'s step 3 takes over from the release it took over from each one its record lacks,
@@ -2396,7 +2431,8 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   - write `project.toml` or the vault.
 
   Elsewhere, those commands refuse with `LEASE: held by <host> since <time> (epoch N)`, and where no machine
-  holds it (no lease yet, or one released) with a LEASE line that says so and names `steward lease take`.
+  holds it (no lease yet, or one released) with a LEASE line that says so and names `steward lease take`;
+  a `watch github` or `watch inbox` that `steward root` arms skips its ticks instead, holding its lock (§2).
   Read-only commands, the viewer and `secret run` (reads) work everywhere. Since B9 the commands that check
   are `lane start`, `pr ready` (the merge check), `pr merge`, `watch github` and `watch inbox` (before each
   tick), `lease take` without `--steal`, `lease release`, `handoff` and `secret set` (#374, the one vault

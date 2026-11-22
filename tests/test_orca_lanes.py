@@ -3099,6 +3099,21 @@ def test_a_watcher_line_reaches_a_codex_root_on_orca_once_by_its_entry_and_its_w
     assert "inbox.message" not in [event["kind"] for event in lab.events()]
 
 
+def test_an_owner_request_s_met_and_owner_lines_reach_a_codex_root_on_orca(lab):
+    # The watcher gives an owner request's lines from this host's record, with no event behind them, and
+    # still delivers each to a Codex root as an inbox entry, as its other lines (#541).
+    requested = []
+    for check in [(), ("--check", "true")]:
+        argv = ["owner", "request", "--need", "a key", "--why", "the backup", "--step", "set it", *check]
+        made = steward(*argv, cwd=lab.root, env={"STEWARD_CLOCK": T0})
+        assert made.returncode == 0, made.stderr
+        requested.append(made.stdout.strip())
+    out, err = waking(lab, ["expectations"], lambda: len(wakes(lab)) == 2, "both wakes")
+    assert out.splitlines() == ["START expectations -"], err
+    reminded, met = requested
+    assert lined(lab) == [f"OWNER {reminded} a key: set it", f'MET {met} "a key": its check passed']
+
+
 def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_and_resume_at_its_restart(
     lab, fake_bin
 ):

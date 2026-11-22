@@ -139,7 +139,7 @@ class Runs:
             watch.say(", ".join(self.ended), error, f"checks {self.group}")
 
 
-def _tick(root: Path, environ: dict[str, str], interval: float, runs: Runs) -> None:
+def _tick(root: Path, environ: dict[str, str], interval: float, runs: Runs, *_) -> None:
     """Take the outcome of each run that exited or passed its timeout and write each outcome's transition,
     then start each check of the group that is due. A run that exited is judged by its exit status however
     late the runner looks, as nothing the runner does reaches it. The outcomes are written before

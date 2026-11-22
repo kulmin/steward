@@ -7,16 +7,17 @@ projection.
 
 An owner request is what root needs that only the owner can give (a secret steward does not hold, a
 production write, money), with why and the exact step for the owner (#448). Root records it instead of
-asking, works on meanwhile, and the watcher repeats it every REMIND seconds until root resolves it. Each
-request, its resolve and its last reminder live in machine-local state no lane may write (`REQUESTS`), the
-one record `steward now`, doctor and the watcher read: the log's `owner.*` events, which a Codex lane may
-write, are information only, so a lane never puts a step before the owner nor hides one. A lease release
-carries each open one's digest to the next machine, whose `resume` takes it from the log (`carry`, `take`).
+asking, works on meanwhile, and the watcher repeats it, further apart each time (REMIND), until root resolves
+it or the check command it was given passes (#541). Each request, its resolve and its last reminder live in
+machine-local state no lane may write (`REQUESTS`), the one record `steward now`, doctor and the watcher
+read: the log's `owner.*` events, which a Codex lane may write, are information only, so a lane never puts a
+step before the owner nor hides one. A lease release carries each open one's digest to the next machine,
+whose `resume` takes it from the log (`carry`, `take`); its check stays on the host where it was given.
 
 A check command runs as the owner, outside any lane's sandbox, so the watcher runs only this host's copy of
-it, which `expect add` writes to machine-local state no lane may write. The log and the cache record it too,
-but a Codex lane may write both, so a command found only there never runs. Nor may an id found there name
-another file: only an id `expect add` could have made leads to a check.
+it, which `expect add` or `owner request` writes to machine-local state no lane may write. The log and the
+cache record an expectation's too, but a Codex lane may write both, so a command found only there never runs.
+Nor may an id found there name another file: only an id `expect add` could have made leads to a check.
 """
 
 from __future__ import annotations
@@ -42,13 +43,19 @@ from steward.lanes import as_text
 from steward.project import resolve
 
 CHECK_TIMEOUT = 60  # seconds a check command may run
-REMIND = 3600  # seconds from an open owner request, or its last reminder, to its next reminder
+# Seconds from an open owner request to its first reminder, from that to the second, and between each later
+# one: nobody may read root's terminal for days (#541)
+REMIND = (3600, 4 * 3600, 24 * 3600)
+_SCHEDULE = "{} h after it is recorded, {} h after that, then every {} h".format(*(s // 3600 for s in REMIND))
 IDENT = re.compile(f"exp_[{events.CROCKFORD}]{{26}}")  # as `expect add` makes them: never a path
 REQUEST_ID = re.compile(f"req_[{events.CROCKFORD}]{{26}}")  # as `owner request` makes them
 # In `local/monitors/`, no lane's to write: every owner request of this host's, by `owner request`, `resolve`,
 # the reminders and `resume` (`take`), each written whole by rename under the expectations' lock
 REQUESTS = "owner.requests"
-REQUEST = dict.fromkeys(("id", "need", "why", "step", "at", "reminded_at", "state", "reason"), str)
+REQUEST = {
+    **dict.fromkeys(("id", "need", "why", "step", "at", "reminded_at", "state", "reason"), str),
+    "reminders": range(2**31),  # how many it had; none in a record from before #541
+}
 LOGGED = ("id", "need", "why", "step", "at")  # what `owner.requested` logs of a request
 
 
@@ -104,10 +111,7 @@ def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if lane and lanes.read(root, lane) is None:
         raise Refused(f"no lane {args.lane} in {root}")
     if args.check:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL  # never through a link, here or on the way
-        descriptor = events.regular(_check_path(root, ident), flags, 0o600, top=events.local_dir(root))
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            file.write(args.check)
+        _write_check(root, _check_path(root, ident), args.check)
     data = {"id": ident, "lane": lane, "what": args.what, "check": args.check}
     data["due_at"] = clock.iso(now + datetime.timedelta(seconds=args.due))
     subject = lanes.subject(lane) if lane else f"expect:{ident}"
@@ -118,6 +122,14 @@ def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     )
     print(ident)
     return 0
+
+
+def _write_check(root: Path, path: Path | None, command: str) -> None:
+    """This host's copy of a check command, at its `_check_path`."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL  # never through a link, here or on the way
+    descriptor = events.regular(path, flags, 0o600, top=events.local_dir(root))
+    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+        file.write(command)
 
 
 def close(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
@@ -193,8 +205,8 @@ def configure_owner(parser: argparse.ArgumentParser) -> None:
         parents=[global_options()],
         help="record what only the owner can give; prints its id",
         description="Record what only the owner can give, instead of asking them. `steward now` and doctor "
-        f"show it, and `steward watch expectations` repeats it every {REMIND // 60} minutes until it is "
-        "resolved.",
+        f"show it, and `steward watch expectations` repeats it {_SCHEDULE} until it is resolved, by "
+        "`steward owner resolve` or once its --check command exits 0.",
     )
     request.add_argument("--need", required=True, help="what only the owner can give")
     request.add_argument("--why", required=True, help="what it unblocks")
@@ -203,6 +215,12 @@ def configure_owner(parser: argparse.ArgumentParser) -> None:
         required=True,
         help="the exact step for the owner, for example \"put the bucket's key in the vault as entry X with "
         '`steward secret set`"',
+    )
+    request.add_argument(
+        "--check",
+        metavar="<command>",
+        help="a shell command, run in the project root, that exits 0 once the owner took the step, for "
+        "example `test -s ~/.codex/auth.json`",
     )
     resolved = actions.add_parser(
         "resolve",
@@ -230,6 +248,8 @@ def run_owner(args: argparse.Namespace) -> int:
                     "step": args.step,
                     "at": clock.iso(now),
                 }
+                if args.check:
+                    _write_check(root, _check_path(root, ident, REQUEST_ID), args.check)
                 # Inline, so a request too long for one event is refused, not shown as a blob reference.
                 _logged(root, "owner.requested", data, environ, inline=tuple(data))
                 _store(root, [*found, {**data, "state": "open"}])
@@ -239,8 +259,7 @@ def run_owner(args: argparse.Namespace) -> int:
             if request is None:
                 raise Refused(f"no owner request {args.id}")
             if request["state"] == "open":
-                _logged(root, "owner.resolved", {"id": args.id, "reason": args.reason}, environ)
-                request |= {"state": "resolved", "reason": args.reason}
+                _resolve(root, request, args.reason, environ, "root")
                 _store(root, found)
     except (*log.ERRORS, ValueError) as error:
         print(log.inert(f"steward owner {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
@@ -248,9 +267,17 @@ def run_owner(args: argparse.Namespace) -> int:
     return 0
 
 
-def _logged(root: Path, kind: str, data: dict, environ: Mapping[str, str], **how: tuple[str, ...]) -> None:
+def _logged(
+    root: Path, kind: str, data: dict, environ: Mapping[str, str], actor: str = "root", **how: tuple[str, ...]
+) -> None:
     subject = f"request:{data['id']}"
-    events.append(root, kind, actor="root", subject=subject, data=data, environ=environ, **how)
+    events.append(root, kind, actor=actor, subject=subject, data=data, environ=environ, **how)
+
+
+def _resolve(root: Path, request: dict, reason: str, environ: Mapping[str, str], actor: str) -> None:
+    """Resolve the open `request`, an entry of this host's record, which the caller then stores."""
+    _logged(root, "owner.resolved", {"id": request["id"], "reason": reason}, environ, actor)
+    request |= {"state": "resolved", "reason": reason}
 
 
 def requests(root: Path) -> list[dict]:
@@ -332,23 +359,33 @@ def take(root: Path, carried: tuple[tuple[str, str], ...], released_at: str) -> 
     return taken, skipped
 
 
-def remind(root: Path, environ: Mapping[str, str]) -> None:
-    """OWNER for each open owner request REMIND seconds after it was recorded or last reminded of, printed
-    here from this host's record alone, never from the log."""
+def _requests_tick(root: Path, environ: Mapping[str, str]) -> None:
+    """MET for each open owner request whose check passes, which resolves it, then OWNER for each other one
+    whose reminder is due (REMIND), printed here from this host's record alone, never from the log."""
+    passed = {
+        each["id"]
+        for each in open_requests(root)
+        if _passes(root, _check_path(root, each["id"], REQUEST_ID), environ)
+    }
     now = clock.now(environ)
-    due = clock.iso(now - datetime.timedelta(seconds=REMIND))
-    with _locked(root):
+    with _locked(root):  # decided on the record as it is now: a check may run a minute
         found = requests(root)
-        reminded = [
-            each
-            for each in found
-            if each["state"] == "open" and (each.get("reminded_at") or each["at"]) <= due
-        ]
-        for each in reminded:
-            text = plain.fitted(Written(each["need"]), ": ", Written(each["step"]))
-            print(log.shown(f"OWNER {each['id']} {text}"), flush=True)
-            each["reminded_at"] = clock.iso(now)
-        if reminded:
+        changed = False
+        for each in (each for each in found if each["state"] == "open"):
+            count = each.get("reminders") or 0
+            due = clock.iso(now - datetime.timedelta(seconds=REMIND[min(count, len(REMIND) - 1)]))
+            if each["id"] in passed:
+                _resolve(root, each, "its check passed", environ, "monitor:expectations")
+                text = plain.fitted('"', Written(each["need"]), '": its check passed')
+                print(log.shown(f"MET {each['id']} {text}"), flush=True)
+            elif (each.get("reminded_at") or each["at"]) <= due:
+                text = plain.fitted(Written(each["need"]), ": ", Written(each["step"]))
+                print(log.shown(f"OWNER {each['id']} {text}"), flush=True)
+                each |= {"reminded_at": clock.iso(now), "reminders": count + 1}
+            else:
+                continue
+            changed = True
+        if changed:
             _store(root, found)
 
 
@@ -392,13 +429,14 @@ def tick(root: Path, environ: Mapping[str, str]) -> None:
             raise  # the cache's, not the expectation's: every other one would wait for it too
         except Exception as error:
             watch.say(row["id"], error, "expectations")
-    remind(root, environ)
+    _requests_tick(root, environ)
 
 
-def _check_path(root: Path, ident: str) -> Path | None:
-    """This host's copy of an expectation's check command, beside the watchers' cursors. None for an id that
-    `expect add` never makes, such as `/abs/file` or `../x` in a forged line: it would name a lane's file."""
-    if not IDENT.fullmatch(ident):
+def _check_path(root: Path, ident: str, shape: re.Pattern = IDENT) -> Path | None:
+    """This host's copy of the check command of an expectation, or with REQUEST_ID of an owner request, beside
+    the watchers' cursors. None for an id not of that `shape`, such as `/abs/file` or `../x` in a forged line:
+    it would name a lane's file, or a forged expectation an owner request's check."""
+    if not shape.fullmatch(ident):
         return None
     return cache.monitors_dir(root) / "checks" / ident
 
@@ -442,8 +480,8 @@ def _write(root: Path, environ: Mapping[str, str], kind: str, ident: str, text: 
 
 
 watch.WATCHERS["expectations"] = watch.Watcher(
-    "OVERDUE once past the due time, MET when the lane reports done or the check passes, and OWNER for "
-    f"each open owner request every {REMIND // 60} minutes",
+    "OVERDUE once past the due time, MET when the lane reports done or the check passes, MET when an open "
+    f"owner request's check passes, and OWNER for each other one {_SCHEDULE}",
     {"expect.overdue": "OVERDUE", "expect.met": "MET"},
     lambda root, environ, *_: tick(root, environ),
 )

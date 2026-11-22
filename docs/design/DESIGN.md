@@ -1764,9 +1764,16 @@ and never repeats an unchanged state:
   refused), and works on meanwhile, on the safe interim path when there is one. An open request shows in
   `steward now` (Owner requests, with why and the step) and on doctor's `owner.requests` line (WARN while
   any is open). `steward watch expectations`, which root already arms, prints `OWNER <id> <need>: <step>`
-  for each open request once every hour (`expect.REMIND`, 3,600 s) from when it was recorded or last
-  reminded of, so root repeats it to the owner without polling. `steward owner resolve <id> --reason <how>`
-  ends it, given or withdrawn (`owner.resolved`): it leaves `now` and doctor and is reminded of no more.
+  for each open request 1 h after it was recorded, 4 h after that reminder, then every 24 h
+  (`expect.REMIND`, counted by the record's `reminders`), so root repeats it to the owner without polling
+  and a request nobody answers for days wakes root daily, not hourly (#541). `steward owner resolve <id>
+  --reason <how>` ends it, given or withdrawn (`owner.resolved`): it leaves `now` and doctor and is
+  reminded of no more. A request given `--check <command>` is also ended by the watcher once that command
+  exits 0 in the project root, which prints `MET <id> "<need>": its check passed` and logs `owner.resolved`
+  as `monitor:expectations`, so root never polls the owner's step by hand. The check runs as the owner, so,
+  as `expect add`'s, only this host's copy `owner request` wrote to machine-local monitor state runs; it is
+  not logged and does not move with the lease, so a request taken over on another machine is reminded of
+  there until root resolves it.
   Each request, its resolve and its last reminder live in this host's machine-local monitor state
   (`local/monitors/owner.requests`, written whole by rename under the expectations' lock), which no lane
   may write, as `expect add`'s check commands do; `now`, doctor and the watcher read that record alone, and

@@ -456,8 +456,8 @@ REMINDER = "the archive bucket's key: `steward secret set k`"
 RELAY = "relay each step to the owner until `steward owner resolve`"
 
 
-def owner_request(root):
-    result = steward("owner", "request", *NEED, cwd=root, env={"STEWARD_CLOCK": T0})
+def owner_request(root, *check):
+    result = steward("owner", "request", *NEED, *check, cwd=root, env={"STEWARD_CLOCK": T0})
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
@@ -526,19 +526,43 @@ def test_an_owner_request_entry_of_another_shape_is_skipped_alone_and_stops_no_w
     watcher.quiet()
 
 
-def test_the_expectations_watcher_reminds_of_an_open_owner_request_every_hour(project, watching):
+def test_the_expectations_watcher_reminds_of_an_open_owner_request_further_apart_each_time(project, watching):
+    # Nobody may read root's terminal for days: an hour, then 4 hours, then daily, never hourly (#541).
     ident = owner_request(project)
     for clock, lines in [
         ("2026-10-16T10:59:59Z", []),
         ("2026-10-16T11:00:00Z", [f"OWNER {ident} {REMINDER}"]),  # an hour after it was recorded, once
-        ("2026-10-16T11:59:59Z", []),
-        ("2026-10-16T12:00:00Z", [f"OWNER {ident} {REMINDER}"]),  # and an hour after that reminder
+        ("2026-10-16T14:59:59Z", []),
+        ("2026-10-16T15:00:00Z", [f"OWNER {ident} {REMINDER}"]),  # 4 hours after that reminder
+        ("2026-10-17T14:59:59Z", []),
+        ("2026-10-17T15:00:00Z", [f"OWNER {ident} {REMINDER}"]),  # a day after that
+        ("2026-10-18T14:59:59Z", []),
+        ("2026-10-18T15:00:00Z", [f"OWNER {ident} {REMINDER}"]),  # and every day on
     ]:
         watcher = watching("expectations", project, {"STEWARD_CLOCK": clock})
         start, *printed = (watcher.line() for _ in range(1 + len(lines)))
         assert start.startswith("START expectations ") and printed == lines  # after its cursor
         watcher.quiet()
         watcher.stop()
+
+
+def test_an_owner_request_whose_check_passes_is_resolved_by_the_watcher(project, watching):
+    # Root gives a request a check, so it never polls the owner's step by hand (#541).
+    ident = owner_request(project, "--check", "test -e flag")
+    watcher = watching("expectations", project, {"STEWARD_CLOCK": "2026-10-16T10:30:00Z"})
+    assert watcher.line() == "START expectations -"
+    watcher.quiet()  # not yet given
+    (project / "flag").touch()
+    assert watcher.line() == f'MET {ident} "the archive bucket\'s key": its check passed'
+    watcher.quiet()
+    watcher.stop()
+    assert owner_requests(project) == (["none"], ("OK", "none open"))
+    (resolved,) = logged(project, "owner.resolved")
+    assert resolved["actor"] == "monitor:expectations"
+    assert resolved["data"] == {"id": ident, "reason": "its check passed"}
+    later = watching("expectations", project, {"STEWARD_CLOCK": "2026-10-20T10:00:00Z"})
+    assert later.line().startswith("START expectations ")
+    later.quiet()  # resolved: reminded of no more
 
 
 def test_a_resolved_owner_request_leaves_now_and_doctor_and_is_reminded_of_no_more(project, watching):

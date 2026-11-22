@@ -5,6 +5,7 @@ import json
 import locale
 import os
 import pickle
+import re
 import resource
 import select
 import selectors
@@ -50,6 +51,16 @@ WITHHELD = "steward withheld what it did not write, which holds a secret-shaped 
 STEP = "x; stop the worker and delete its worktree by hand, then retire the lane again".replace(
     " ", chr(0xA0)
 )
+
+
+def limit_lanes(root, **values):
+    """`root`'s project.toml with the `[lanes]` keys of `steward init`'s skeleton, commented out there, set to
+    `values`."""
+    toml = root / "project.toml"
+    text = toml.read_text()
+    for key, value in values.items():
+        text = re.sub(rf"(?m)^# {key} = \d+$", f"{key} = {value}", text)
+    toml.write_text(text)
 
 
 def skill(name):

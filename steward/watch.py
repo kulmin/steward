@@ -22,7 +22,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -40,6 +40,10 @@ PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` p
 RELAY = "relay.cursor"  # the relay's cursor; not `.json`, which names a watcher's file here (`cache`)
 ROOT = "root.armed"  # the root `steward root` last armed the watchers for (`arm`), which a relay re-arms for
 ARMED = {"pid": range(1, 2**31), "started": str, "agent": str}  # what that file holds
+LINE = "watch.line"  # a line a watcher a Claude root armed gives outside its events (`deliver`)
+Armed = tuple[
+    str, dict[str, str]
+]  # the agent of the root that armed a watcher, and the watcher's environment
 _GONE: set[str] = set()  # the lanes `watch lanes` last found gone
 _UNCHECKED: set[str] = set()  # and those whose git it last could not run, which it said once
 _UNSTARTED: dict[str, str] = {}  # and the failed launch of each whose agent it last said could not start
@@ -53,9 +57,9 @@ _UNSTAMPED: dict[str, tuple[str, str]] = {}  # and each one's unstamped wait: it
 class Watcher(NamedTuple):
     help: str
     tags: dict[str, str]  # the kind of each event the watcher writes → the tag of its line
-    # Write the events of what changed, given the interval, which a tick that waits for a change scales, and
-    # what `owns` made of the root, the group and the environment: what one tick leaves to the next, which
-    # the watcher closes as it ends however it ends.
+    # Write the events of what changed, given the interval, which a tick that waits for a change scales, what
+    # `owns` made of the root, the group and the environment: what one tick leaves to the next, which the
+    # watcher closes as it ends however it ends, and the `armed` a line it gives itself goes by (`deliver`).
     tick: Callable[..., None]
     owns: Callable[[Path, str | None, dict[str, str]], contextlib.AbstractContextManager] = lambda *_: (
         contextlib.nullcontext()
@@ -63,9 +67,10 @@ class Watcher(NamedTuple):
     interval: float = INTERVAL  # the default seconds between its ticks
     grouped: bool = False  # one runs per group project.toml declares: `steward watch <name> <group>`
     leased: bool = False  # it acts on shared external state, so it starts only where the lease is held
-    # The text of an event's line, given the root, or None for one this host's own record does not vouch for,
-    # which the line then skips (`expect`'s OWNER): the event's own text, else.
-    text: Callable[[Path, sqlite3.Row], str | None] = lambda root, row: row["text"] or ""
+    # The lines it gives by `deliver` alone, not as events of its own, by key, as this host's own record holds
+    # them (`expect`'s owner requests): the only lines of a `LINE` a relay prints, so one a lane logs in that
+    # form prints nothing it did not give.
+    lines: Callable[[Path], dict[str, str]] = lambda root: {}
 
 
 WATCHERS: dict[str, Watcher] = {}  # each watcher's module registers it (`names`); `lanes` is below
@@ -189,7 +194,8 @@ def run(args: argparse.Namespace) -> int:
         if watcher is None:
             return relay(root, environ, args.interval or RELAYED)
         interval = args.interval or watcher.interval
-        return _watch(root, args.watcher, args.group, interval, environ, ended, args.wake is not None)
+        agent = "codex" if args.wake else "claude" if args.parent else None
+        return _watch(root, args.watcher, args.group, interval, environ, ended, agent)
     except ERRORS as error:  # a refusal may name what a lane or Orca wrote
         print(
             log.inert(f"steward watch {args.watcher}: {log.recordable(*dispatch.parts(error))}"),
@@ -320,7 +326,7 @@ def relay(root: Path, environ: dict[str, str], interval: float) -> int:
     local, file = events.local_dir(root), cache.monitors_dir(root) / RELAY
     host = events.host_id(root, environ, create=True)
     watchers = {f"monitor:{name}": WATCHERS[name] for name in names()}
-    kinds = sorted({kind for watcher in watchers.values() for kind in watcher.tags})
+    kinds = sorted({LINE, *(kind for watcher in watchers.values() for kind in watcher.tags)})
     cause = "steward cannot take the relay's lock, so it does not run"
     with locked(_lock(root, "relay"), top=local, cause=cause, shared=True):
         stopped = _stopped()  # the Monitor's end: between a line and its cursor, it would repeat that line
@@ -334,7 +340,7 @@ def relay(root: Path, environ: dict[str, str], interval: float) -> int:
                     return
                 # An event of a watcher's kind by another actor, which a lane may forge: passed over.
                 watcher = watchers.get(row["actor"])
-                if watcher and row["kind"] in watcher.tags and (line := _line(root, watcher, row)):
+                if watcher and (line := _line(root, watcher, row)):
                     print(log.shown(line), flush=True)
                 cursor = [row["hlc"], row["host"], row["id"]]
                 events.replace(file, json.dumps(cursor), top=local)
@@ -410,21 +416,22 @@ def _watch(
     interval: float,
     environ: dict[str, str],
     ended: Callable[[], bool] | None = None,
-    wake: bool = False,
+    agent: str | None = None,
 ) -> int:
     """Run `steward watch <kind> [<group>]`, the watcher `name` (`instances`), whose events are its kind's
     (`monitor:<kind>`) and, for a grouped one, of its group alone. With `ended`, whether the root that armed
     it (`arm`, `_rearm`) has ended, it ends once that root does, a kill -9 too, and never stops before: it
     waits for its lock however long another holds it, as one armed by that root's predecessor ends within a
     tick, and a leased one waits for the lease, as the root may take it later or lose it for a while, holding
-    its lock meanwhile, so it reads as running (#540). With `wake` too, that root is a Codex root on Orca, and
-    each line is delivered to it (`inbox.wake`) in place of printed."""
+    its lock meanwhile, so it reads as running (#540). With `agent` too, that root's, it gives each line to
+    that root (`deliver`) in place of printing it."""
     watcher, directory = WATCHERS[kind], cache.monitors_dir(root)
     name = f"{kind} {group}" if group else kind
     runs = f"steward cannot take the lock of `steward watch {name}`, so it does not run"
     owns = watcher.owns(root, group, environ)  # first, so a group it refuses leaves no lock file behind
     waits = {"timeout": PROBED} if ended is None else {"timeout": math.inf, "until": ended}
     lock = locked(_lock(root, name), top=events.local_dir(root), cause=runs, **waits)
+    armed = (agent, environ) if agent else None
     with lock as alone, owns as owned:
         if ended and ended():  # while it waited for its lock
             return 0
@@ -459,10 +466,8 @@ def _watch(
                 if holds:
                     _attempt(
                         name,
-                        lambda: watcher.tick(root, environ, interval, owned),
-                        lambda: _emit(
-                            root, watcher, actor, group, monitor, file, done, environ if wake else None
-                        ),
+                        lambda: watcher.tick(root, environ, interval, owned, armed),
+                        lambda: _emit(root, watcher, actor, group, monitor, file, done, armed),
                     )
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(root, file, monitor)
@@ -573,16 +578,15 @@ def _emit(
     monitor: dict,
     file: Path,
     done: Callable[[], bool],
-    wakes: dict[str, str] | None = None,
+    armed: Armed | None = None,
 ) -> None:
     """Print the watcher's events after its cursor, a grouped one's of its group alone, moving the cursor past
-    each once it is printed and flushed, or once it is passed over as another group's or as one its record
-    does not vouch for (`Watcher.text`), so a tick reads only the rows logged since the last; `last_event`
-    stays the last printed. Once `done`, it prints nothing more: a Monitor's end may come mid-tick, and a line
-    printed after it would reach no one. With `wakes`, the environment of a watcher `steward root` armed,
-    each line is delivered to that Codex root (`inbox.wake`) in place of printing it: once it is its inbox
-    entry, whose wake only tries, the cursor moves past it; an entry that cannot be logged leaves the cursor
-    before it, for the next tick."""
+    each once it is printed and flushed, or once it is passed over as another group's, so a tick reads only
+    the rows logged since the last; `last_event` stays the last printed. Once `done`, it prints nothing more:
+    a Monitor's end may come mid-tick, and a line printed after it would reach no one. `armed` by a Codex
+    root, it delivers each line to that root (`deliver`) in place of printing it: once it is its inbox entry,
+    whose wake only tries, the cursor moves past it; an entry that cannot be logged leaves the cursor before
+    it, for the next tick. `armed` by a Claude root, it gives none, as that root's relay prints each event."""
     for row in _after(root, monitor["host"], list(watcher.tags), monitor["cursor"], actor):
         if done():
             return
@@ -593,12 +597,8 @@ def _emit(
         if line is None:
             monitor["cursor"] = at
             continue
-        if wakes is None:
-            print(log.shown(line), flush=True)
-        else:
-            from steward import inbox  # which imports this module
-
-            inbox.wake(root, wakes, event=row["id"], line=line, actor=actor)
+        if not armed or armed[0] == "codex":
+            deliver(root, line, armed, event=row["id"], actor=actor)
         monitor["cursor"], monitor["last_event"] = at, row["id"]
         _save(root, file, monitor)
 
@@ -621,10 +621,41 @@ def _after(
 
 
 def _line(root: Path, watcher: Watcher, row: sqlite3.Row) -> str | None:
-    """The line of a watcher's event, as the watcher (`_emit`) and the relay print it, or None for one its
-    record does not vouch for (`Watcher.text`)."""
-    text = watcher.text(root, row)
-    return None if text is None else f"{watcher.tags[row['kind']]} {row['subject'].partition(':')[2]} {text}"
+    """The line of a watcher's event, as the watcher (`_emit`) and the relay print it; of a `LINE`, the one
+    this host's record holds under its key (`Watcher.lines`), whatever the event says; else None."""
+    ident = row["subject"].partition(":")[2]
+    if row["kind"] == LINE:
+        return watcher.lines(root).get(ident)
+    return f"{watcher.tags[row['kind']]} {ident} {row['text'] or ''}" if row["kind"] in watcher.tags else None
+
+
+def deliver(root: Path, line: str, armed: Armed | None, *, event: str, actor: str) -> None:
+    """Give a watcher's `line`, the line of `event`: print it, or `armed` by a root, which names that root's
+    agent and this watcher's environment (`_watch`), log it once (`entry`), as nobody reads this watcher's
+    stdout: a Codex root's as its inbox entry, which `inbox.wake` wakes it for (C5), a Claude root's as a
+    `LINE`, which its relay prints (`relay`, #540)."""
+    if armed is None:
+        print(log.shown(line), flush=True)
+    elif armed[0] == "codex":
+        from steward import inbox  # which imports this module
+
+        inbox.wake(root, armed[1], event=event, line=line, actor=actor)
+    else:
+        entry(root, armed[1], LINE, event=event, line=line, actor=actor)
+
+
+def entry(root: Path, environ: Mapping[str, str], kind: str, *, event: str, line: str, actor: str) -> str:
+    """The id of the `kind` event holding `line`, the line of `event`, logged here unless it is already, so a
+    line is logged once however often it is given (`deliver`)."""
+    subject = f"line:{event}"
+    connection = cache.refresh(root)
+    try:
+        logged = cache.query(connection, kind=kind, subject=subject)
+    finally:
+        connection.close()
+    if logged:
+        return logged[0]["id"]
+    return events.append(root, kind, actor=actor, subject=subject, data={"line": line}, environ=environ)["id"]
 
 
 def _save(root: Path, file: Path, monitor: dict) -> None:

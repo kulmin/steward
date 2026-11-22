@@ -176,18 +176,7 @@ def wake(root: Path, environ: Mapping[str, str], *, event: str, line: str, actor
     Orca shows the line as its subject, as a terminal shows it (`log.shown`) and cut as a lane message's
     subject is (`orcabackend.cut`): the line is a check's output, a lane's text, which an argv may not
     carry as it is (a NUL)."""
-    subject = f"line:{event}"
-    connection = cache.refresh(root)
-    try:
-        logged = cache.query(connection, kind="inbox.line", subject=subject)
-    finally:
-        connection.close()
-    data = {"line": line}
-    entry = (
-        logged[0]["id"]
-        if logged
-        else events.append(root, "inbox.line", actor=actor, subject=subject, data=data, environ=environ)["id"]
-    )
+    entry = watch.entry(root, environ, "inbox.line", event=event, line=line, actor=actor)
     shown = cut(log.shown(line))
     for tries in range(1, WAKE_TRIES + 1):
         try:
@@ -423,7 +412,7 @@ def _text(root: Path, value: object) -> str:
 _SAID: dict[str, str] = {}  # the Runs this watcher said it cannot pull, and still cannot, with their remedy
 
 
-def _tick(root: Path, environ: dict[str, str], interval: float, spare: orca.Spare | None = None) -> None:
+def _tick(root: Path, environ: dict[str, str], interval: float, spare: orca.Spare | None = None, *_) -> None:
     """Deliver, and say in the log (`inbox.nopull`) why this watcher cannot pull a Run, once per Run and
     remedy until a pull Orca answered leaves it out: Orca's refusal names a new request each time, and doctor
     says why, but a Run whose last lane retired is then kept, with a remedy of its own (#153). The holder of

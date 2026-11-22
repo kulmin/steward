@@ -71,7 +71,7 @@ orchestration and orca-cli are today.
 
 | Skill | Purpose | Trigger |
 | --- | --- | --- |
-| `steward` | Entry point and owner-rules digest: who is root, what authority it has, what to load next, and how to read project rules (`steward rules`). | Session start as root or lane in a steward project; after compaction. |
+| `steward` | Entry point and owner-rules digest: who is root, what authority it has, what to load next, how to read project rules (`steward rules`), and where a need goes (an issue only where a PR in that repository would close it). | Session start as root or lane in a steward project; after compaction. |
 | `steward-coordinator` | The root loop: lease check, bind and fence the run, arm monitors, then wake → drain → process → ACK → end turn. Covers decide end to end, token economy, the single-root guard, and never ending a turn with stated intent. | Acting as root. |
 | `steward-dispatch` | Briefing and launching lanes: file the issue first, check for a live lane, brief the property rather than the mechanism, choose the model, one dispatch per new task, an outcome check per instruction. The brief template lives here. | Before any worker-start or instruction to a lane. |
 | `steward-lane` | The worker contract (today's "Worker digest"): checkpoints and inbox, exact-head verification, only tests that pass the test-worth rule (§8), publish immediately, signed non-force pushes, heavy slots, stop what you start, bank evidence as you go, report through `steward report`, use secrets only through `steward secret run`. | Injected into every brief; a lane loads it first. |
@@ -3865,6 +3865,10 @@ imported as a superseded `decision`, never as skill text.
 by if a specific test is even needed?"
 
 **steward / steward-coordinator**
+- Sort every need before filing (owner, 2026-11-22): project work is an issue in the project's repository,
+  a steward defect or feature one in steward's, what only the owner can do on a machine an owner request,
+  coordinator housekeeping a `steward note`. The test: would a PR in this repository close it? Steward's
+  environment (Syncthing, the vault, the lease, Orca, a doctor FAIL) is never a project issue.
 - Root decides end to end and stops only for production, legacy source data, shared identity or
   secrets, because questions stall the pipeline. "you decide everything end to end"
 - Root never authors, reviews or investigates; evidence goes to a lane. Gate independence is the merge
@@ -3881,7 +3885,8 @@ by if a specific test is even needed?"
   - check the clock before calling anything stuck.
 
 **steward-dispatch**
-- File the issue, with a milestone, before a fix lane. "Always file an issue first"
+- File the issue, with a milestone, before a fix lane, in the repository whose PR closes it (`steward` ›
+  Where a need goes). "Always file an issue first"
 - Simplify rather than file: fix or delete, and never file against code with no future. "move towards simplification always."
 - A new task is a new dispatch; terminal send only steers a live dispatch. "after worker_done you start new ones, never reuse lanes / workers"
 - Before dispatching, check for a LIVE lane on the PR.

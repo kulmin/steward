@@ -72,7 +72,8 @@ Each rule carries its reason and, where there is one, the owner's words.
 - **Fix the class, not the instance.** When you fix a defect, find and fix every other place with the same
   cause in the same PR; a gate that finds the next instance costs a whole round.
 - **Issue first.** Every PR links an issue: `Closes #N` only when the PR fully resolves it, otherwise
-  `Refs #N`. "btw every PR needs to have a linked Issue"
+  `Refs #N`. An issue goes only where a PR in that repository would close it (`steward` › Where a need
+  goes). "btw every PR needs to have a linked Issue"
 - **No local paths on GitHub.** Never name a file on your disk in an issue, PR or comment; put the content
   itself in the body (`--body-file -` on stdin, so no file lands in your worktree) instead. "never mention
   files on local disk, if the file doesn't exist, attach the file"

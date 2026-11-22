@@ -41,12 +41,32 @@ contract for commits and PRs.
 Each rule is stated once, with its reason and the owner's words, in the skill that owns it. The rules in
 `steward-lane` › Rules bind root as much as a lane. The ones that apply everywhere, and where they live:
 
-- **Issue first:** `steward-dispatch` › Before you dispatch 1, and `steward-lane` › Rules for the PR link.
+- **Issue first, and only where a PR would close it:** Where a need goes, below; `steward-dispatch` › Before
+  you dispatch 1 for when, and `steward-lane` › Rules for the PR link.
 - **An independent gate on the exact head, then the coordinator merges:** `steward-gate`, `steward-merge`.
 - **Simplicity at the source** and **test worth:** `steward-lane`.
 - **Pace GitHub writes, no AI attribution, no local paths on GitHub, never overstate:** `steward-lane` › Rules.
 - **Never rebuild state from a compaction summary:** `steward-coordinator` › Start.
 - **Never block on the owner:** below.
+
+## Where a need goes
+
+Sort every need into one of four kinds before you file anything; only the first two get an issue. The test:
+would a PR in this repository close it? If not, it is no issue there. "Issue first" means an issue before a
+PR, never an issue for anything that needs doing.
+
+1. **Project work:** a change to a project repository's code or docs that a lane makes and a PR delivers.
+   An issue in that repository, and the PR links it.
+2. **A steward defect or feature:** something steward itself does wrong or lacks. An issue in steward's own
+   repository (`kulmin/steward`), whichever project it shows up in, and a steward PR links it.
+3. **What only the owner can do on a machine** (pair Syncthing, create or unlock the vault, sign in, join a
+   machine): an owner request (Never block on the owner), never an issue.
+4. **Coordinator housekeeping** (re-arm a watcher, retire a lane, edit `project.toml` or a rules snippet,
+   local files): root does it and records it with `steward note`. No issue, no PR.
+
+Steward's environment (Syncthing, the vault, the lease, the dispatch backend, a doctor FAIL) is no project
+work, even when the project is steward itself: a defect in steward is the second kind and goes to steward's
+repository, the rest is the third kind or the fourth.
 
 ## Never block on the owner
 
@@ -61,12 +81,15 @@ and in a coordinator session at the root. "That must never happen."
   production write, spending money) root records, never asks:
   `steward owner request --need <what> --why <what it unblocks> --step <the owner's exact step>`, such as
   "put the archive bucket's credentials in the vault as entry X with `steward secret set`". A lane that
-  needs one escalates it to root (`steward lane escalate`), with the step.
+  needs one escalates it to root (`steward lane escalate`), with the step. When a command can tell that the
+  owner took the step (a login works, a folder is gone), add `--check <command>`: the watcher resolves the
+  request once it exits 0, so you never poll the step by hand. It must fail until then: run it once first.
 - **Keep working.** Go on with everything that does not depend on the answer, on the safe interim path when
   there is one.
 - **Remind until resolved.** Repeat every open request (`steward now`, doctor's `owner.requests` line) in
-  each reply to the owner, and relay each `OWNER` line `steward watch expectations` prints every hour. Once
-  the owner gave it or withdrew it, run `steward owner resolve <id> --reason <how>`.
+  each reply to the owner, and relay each `OWNER` line `steward watch expectations` prints (1 h after the
+  request, 4 h after that, then daily). Once the owner gave it or withdrew it, run
+  `steward owner resolve <id> --reason <how>`; a request whose check passed is resolved already (`MET`).
 
 ## Talking to the owner
 

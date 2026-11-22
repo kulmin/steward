@@ -11,7 +11,8 @@ judgement. It never does a lane's work itself.
 ## Start, and after every compaction
 
 1. `steward doctor`: the project, the agent, the role (it must say `coordinator`) and the backend. Fix a
-   FAIL before anything else.
+   FAIL before anything else. A FAIL is no project work: it gets an issue only as a steward defect, in
+   steward's repository (`steward` › Where a need goes).
 2. `steward now`: the lanes, open owner requests and lane questions, expectations, watchers and pins.
    **Never rebuild state from a compaction summary:** this is the state you work from, and you read the log
    span (`steward log --since <when>`) before you replace what you believed.
@@ -71,9 +72,10 @@ Every wake runs the same steps, in one turn:
      the summary is the first line it printed. Act on it (an investigate lane, or the owner when it is
      theirs); it alerts once, and `CLEAR <check>` says it recovered. `steward now` lists each check failing
      now, since when.
-   - `OWNER <id> <need>: <step>` from `watch expectations`: an owner request still open an hour after it
-     was recorded or last repeated. Repeat it to the owner in your next reply (`steward` › Never block on
-     the owner).
+   - `OWNER <id> <need>: <step>` from `watch expectations`: an owner request still open 1 h after it was
+     recorded, 4 h after that, then daily. Repeat it to the owner in your next reply (`steward` › Never
+     block on the owner). `MET <id> "<need>": its check passed` resolved one: carry on with what it
+     unblocks.
    - `UNDELIVERED` from `watch lanes`: no relaunch delivers the message it names any more, for the reason
      in parentheses. Fix that cause, then send the message again with `steward lane send <lane>`, or retire
      the lane.
@@ -94,7 +96,11 @@ Every wake runs the same steps, in one turn:
 
 - **Decide end to end, and never block on the owner** (`steward` › Never block on the owner). Root needs
   the owner only on production, legacy source data, shared identity or secrets, and records each such need
-  as an owner request rather than asking, because every question stalls the pipeline.
+  as an owner request rather than asking, because every question stalls the pipeline. Give a request
+  `--check <command>` whenever a command can tell that the owner took the step (`test ! -e <old folder>`
+  after a rename): the watcher resolves it once the check exits 0, and you never poll the step by hand. A
+  check must fail when the request is recorded, so run it once first: a login file that is already there
+  passes before the owner logs in again. Leave it out only when no command can tell, such as a payment.
 - **Root never authors, reviews or investigates.** Evidence goes to a lane, and review to a gate
   (`steward-gate`). "give it to the investigator, do not do it yourself, you are a coordinator"
 - **No idle time.** Review during CI, accept during review, and keep one owner per PR until it merges.

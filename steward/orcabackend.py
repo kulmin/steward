@@ -602,7 +602,7 @@ class OrcaBackend(DispatchBackend):
         own, which no release closes (`stop`). None when nothing can still write to the worktree, else why not
         and the remedy, as a refusal's parts. A dispatch Orca answers `dispatch_not_found` (it restarted, or
         forgot it) leaves no worker to release, but its agent's terminal may still run, which goes as on a
-        retire (`_shut`, #305)."""
+        retire (`_shut`, #305), as does one whose release Orca refuses as `dispatch_inactive` (`_release`)."""
         stays = ", so the worktree stays: stop the worker first"
         if dispatch is None:
             unknown = isinstance(error, orca.Unanswered)
@@ -615,8 +615,8 @@ class OrcaBackend(DispatchBackend):
                     raise
                 answer = said(failure)
             else:
-                released = orca.release_worker(self.environ, dispatch)
-                return self._shut(lane, record, dispatch, record["terminal"], _release(released))
+                answer = _release(self.environ, dispatch)[1]
+                return self._shut(lane, record, dispatch, record["terminal"], answer)
         except orca.OrcaError as failure:
             stopping = Marked(("stopping its dispatch failed (", *said(failure))).then(")", stays)
             return stopping.marked("The dispatch", Written(dispatch))
@@ -652,7 +652,7 @@ class OrcaBackend(DispatchBackend):
                     self.environ, run=record["run"], dispatch=record["dispatch"], subject=subject, body=text
                 )
             except orca.OrcaError as error:
-                if error.code != "dispatch_inactive":  # Orca's own refusal of a settled dispatch (`message`)
+                if error.code != orca.INACTIVE:  # Orca's own refusal of a settled dispatch (`message`)
                     raise Refusal("Orca: ", *said(error)) from None
                 raise Refusal(
                     f"lane {lane} is {state.status} here, but its Orca worker has finished, so nothing reads "
@@ -911,7 +911,8 @@ class OrcaBackend(DispatchBackend):
         (#115), unless the owner stopped the agent (`agent_stopped`), as on plain (#231). A `worker-stop` that
         never ran (`orca.Uncalled`) refuses, as nothing stopped; once it ran, any later failure is recorded,
         `Uncalled` too. One that Orca answers `dispatch_not_found` (Orca restarted, or forgot it) leaves no
-        worker to release, but its agent's terminal may still run (#298)."""
+        worker to release, but its agent's terminal may still run (#298), as does a release Orca refuses as
+        `dispatch_inactive` (`_release`, #544)."""
         record = lanes.owned(self.root, lane)
         dispatch, terminal = record.get("dispatch"), record.get("terminal")
         if not dispatch:  # a start refused before its dispatch may leave the terminal it opened (`_launch`)
@@ -935,10 +936,9 @@ class OrcaBackend(DispatchBackend):
                 # pending) as such even once it is gone, so the retire closes that terminal itself while it
                 # still runs (`_close`). Orca never closes a terminal steward opened (`opened`), released or
                 # not (B3, #387).
-                released = orca.release_worker(self.environ, dispatch)
+                released, answer = _release(self.environ, dispatch)
                 if released in RELEASED and not record.get("opened"):
                     return None
-                answer = _release(released)
             kept = self._shut(lane, record, dispatch, terminal, answer)
         except orca.OrcaError as error:
             kept = _unstopped(lane, error)
@@ -1124,9 +1124,18 @@ def _retried(error: orca.OrcaError) -> str:
     return RETRY if isinstance(error, orca.Unanswered) else "clear that"
 
 
-def _release(released: str) -> Marked:
-    """A `worker-release` that kept the agent's terminal, as `said` gives a failed call: Orca's state last."""
-    return Marked(("worker-release",)).marked("Orca said", Written(released))
+def _release(environ: Mapping[str, str], dispatch: str) -> tuple[str | None, Marked]:
+    """Release the stopped worker of `dispatch`: Orca's release state, and its answer as `said` gives a failed
+    call, Orca's state last, for a release that kept the agent's terminal. Orca refuses to release a dispatch
+    whose stop it could not confirm (`dispatch_inactive`: `stop_unknown`), which leaves no worker to release,
+    as one it forgot does, only its agent's terminal: so no state, and Orca's refusal as the answer (#544)."""
+    try:
+        released = orca.release_worker(environ, dispatch)
+    except orca.OrcaError as error:
+        if error.code != orca.INACTIVE:
+            raise
+        return None, said(error)
+    return released, Marked(("worker-release",)).marked("Orca said", Written(released))
 
 
 def _unstopped(lane: str, error: orca.OrcaError) -> Marked:

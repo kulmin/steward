@@ -473,19 +473,23 @@ def start(
         **({"redispatching": redispatched.lane} if redispatched else {}),
     }
     # This lane's slot, taken by its record under the lock it is counted under, so a start that took the last
-    # since the count above refuses this one. A resume's lane is stopped by now (`_hand_over`): a start that
-    # took the slot it freed refuses the resume, which is then run again, rather than every start waiting on
-    # the lock through each other's fetches.
-    with _slots(root, project) as full:
-        if full and resumed:
-            again = f"`steward lane start --resume {resumed}` again, as before, once a slot is free"
-            full += f"; lane {resumed} is stopped, its worktree detached with nothing lost: run {again}"
-        if full:
-            raise refuse(full)
-        try:
-            lanes.write_record(root, lane, launch)
-        except OSError as error:
-            raise refuse("the launch record could not be written: ", *dispatch.parts(error)) from None
+    # since the count above refuses this one. A resume's lane is stopped by now (`_hand_over`): whatever
+    # refuses here (a start that took the slot it freed, the lock, the cache, the record) refuses the resume,
+    # which is then run again, rather than every start waiting on the lock through each other's fetches.
+    full = None
+    try:
+        with _slots(root, project) as full:
+            if full:
+                raise Refusal(full)
+            try:
+                lanes.write_record(root, lane, launch)
+            except OSError as error:
+                raise Refusal("the launch record could not be written: ", *dispatch.parts(error)) from None
+    except ERRORS as error:
+        again = f"run `steward lane start --resume {resumed}` again, as before"
+        stopped = f"; lane {resumed} is stopped, its worktree detached with nothing lost: "
+        step = (stopped, "once a slot is free, " if full else "", again) if resumed else ()
+        raise refuse(*_denied(source, error, step)) from None
 
     def abandon(error: Exception) -> Refused:
         """The one end of a start refused once its record exists: remove the worktree it made unless an agent

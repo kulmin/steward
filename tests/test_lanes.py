@@ -2111,6 +2111,12 @@ def test_a_start_refused_for_the_lane_slots_stops_no_lane(lab, monkeypatch, caps
     assert lab.status(lane) == status and "lane.stopped" not in lab.kinds(lane)
 
 
+def _stopped(lane, when=""):
+    """The words of a resume refused once it has stopped `lane`: how to run it again, `when`."""
+    again = f"run `steward lane start --resume {lane}` again, as before"
+    return f"; lane {lane} is stopped, its worktree detached with nothing lost: {when}{again}"
+
+
 def test_a_start_that_takes_the_slot_a_resume_freed_refuses_the_resume_with_how_to_run_it_again(
     lab, monkeypatch, capsys
 ):
@@ -2149,15 +2155,46 @@ def test_a_start_that_takes_the_slot_a_resume_freed_refuses_the_resume_with_how_
     code = _resume(lab, lane)
     finished.set()
     taker.join(TIMEOUT)
-    again = f"`steward lane start --resume {lane}` again, as before, once a slot is free"
     said = capsys.readouterr().err
     assert code == 1, said
     assert re.fullmatch(
-        rf"steward lane start: lane_\w+: {re.escape(FULL)}; lane {lane} is stopped, its worktree detached "
-        rf"with nothing lost: run {re.escape(again)}\n",
-        said,
+        rf"steward lane start: lane_\w+: {re.escape(FULL + _stopped(lane, 'once a slot is free, '))}\n", said
     )
     assert set(lanes.records(lab.root)) == {lane, "lane_other"} and lab.status(lane) == "stopped"
+
+
+@pytest.mark.parametrize("cause", ["lock", "cache"])
+def test_a_resume_refused_by_the_second_count_says_how_to_run_it_again(lab, monkeypatch, capsys, cause):
+    # The slots' lock or the cache they are counted from may refuse the count a start takes its slot by, too
+    # (#543): a resume refused there has stopped its lane, so it says the lane lost nothing and how to resume
+    # it again, with no word of a slot, as none is full.
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    limit_lanes(lab.root, max=1)
+    monkeypatch.chdir(lab.root)
+    lock, real = lanes.state_dir(lab.root) / "slots.lock", dispatch.resolve_target
+
+    def busy(root, **_):
+        raise cache.Busy("database is locked")
+
+    def resolve_target(*args, **kwargs):  # once the resume has stopped its lane, before the second count
+        if cause == "lock":  # as a lane may plant one
+            lock.unlink()
+            lock.symlink_to(lab.tmp / "elsewhere")
+        else:
+            start.setattr(cache, "refresh", busy)
+        return real(*args, **kwargs)
+
+    records = lanes.records(lab.root)
+    with monkeypatch.context() as start:  # only for the start, never the lab's own steps
+        start.setattr(dispatch, "resolve_target", resolve_target)
+        code = _resume(lab, lane)
+    said = capsys.readouterr().err
+    assert code == 1, said
+    assert _stopped(lane) in said and "slot is free" not in said
+    if cause == "cache":
+        assert said.startswith("steward lane start: lane_") and "database is locked" in said
+    assert lanes.records(lab.root) == records and lab.status(lane) == "stopped"
 
 
 # macOS's vm_stat: 900000 pages free, inactive and speculative, of 16 KiB, are 14062 MiB available

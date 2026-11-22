@@ -126,11 +126,12 @@ COMMANDS: list[Command] = [
         run="run_pin",
     ),
     Command("unpin", "remove a pin", "now", WRITE, configure="configure_unpin", run="run_unpin"),
-    Command(  # ready is WRITE: the coordinator's merge check, run under the lease (`lease.hold`)
+    Command(  # ready and merge are WRITE: the coordinator's merge check and merge, under the lease
         "pr",
-        "check a PR's merge readiness, reading GitHub only, or wait for CI on its head, reading the cache",
+        "check a PR's merge readiness or squash it, reading GitHub, or wait for CI on its head, reading the"
+        " cache",
         "pr",
-        {"ready": WRITE, "wait": READ},
+        {"ready": WRITE, "merge": WRITE, "wait": READ},
     ),
     Command(  # LANE: the gate lane on the PR records, or root
         "gate",

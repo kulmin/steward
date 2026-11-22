@@ -24,7 +24,9 @@ from steward import blobs, cache, config, events, lanes, pr, watch
 # and a string fails it all. The checks on a head and the reviews of a PR are paged too, and a check or a
 # review that is a string fails that read with it. The base's ref and each comparison are answered from the
 # lab's origin repository, $FAKE_ORIGIN, as GitHub answers them: the three-dot diff, renames detected, at most
-# 300 files. Every call is logged, one line each, in $FAKE_GH.calls. Any other call, such as a write, fails.
+# 300 files; a read of the base's ref after the first is served `moved` instead, when it is set, as a base
+# that moved meanwhile. `pr merge` writes its arguments to $FAKE_GH.merged as JSON, and merges nothing. Every
+# call is logged, one line each, in $FAKE_GH.calls. Any other call, such as another write, fails.
 FAKE_GH = f"""#!{sys.executable}
 import json, os, re, subprocess, sys, urllib.parse
 args, served = sys.argv[1:], json.load(open(os.environ["FAKE_GH"]))
@@ -78,9 +80,15 @@ elif args[:2] == ["pr", "view"]:
     print(json.dumps(served["view"]))
 elif args == ["api", "user", "--jq", ".login"]:
     print(served["login"])
+elif args[:2] == ["pr", "merge"]:
+    with open(os.environ["FAKE_GH"] + ".merged", "w") as merged:
+        json.dump(args, merged)
 elif args[0] == "api" and "/git/ref/heads/" in args[1]:
     name = "refs/heads/" + urllib.parse.unquote(args[1].split("/git/ref/heads/", 1)[1])
-    print(json.dumps({{"ref": name, "object": {{"sha": origin("rev-parse", "--verify", name).strip()}}}}))
+    sha = origin("rev-parse", "--verify", name).strip()
+    if served.get("moved") and open(os.environ["FAKE_GH"] + ".calls").read().count("/git/ref/heads/") > 1:
+        sha = served["moved"]
+    print(json.dumps({{"ref": name, "object": {{"sha": sha}}}}))
 elif args[0] == "api" and "/compare/" in args[1]:
     since, tip = args[1].split("/compare/", 1)[1].split("?")[0].split("...")
     merge_base = origin("merge-base", since, tip).strip()
@@ -104,6 +112,7 @@ else:
 """
 LOGIN = "steward-bot"
 BODY = "Does the thing.\n\nNet **+3 / \N{MINUS SIGN}1** lines, no new files.\n\nCloses #12\n"
+TITLE = 'feat: ships "it" $(touch pwned) `id`'  # a title a shell would run
 
 
 def review(verdict, head, login=LOGIN):
@@ -129,7 +138,14 @@ def served(head):
     resolved."""
     reply = {**review("", head), "body": "Thanks, fixed."}
     return {
-        "view": {"state": "OPEN", "headRefOid": head, "baseRefName": "main", "isDraft": False, "body": BODY},
+        "view": {
+            "state": "OPEN",
+            "headRefOid": head,
+            "baseRefName": "main",
+            "isDraft": False,
+            "body": BODY,
+            "title": TITLE,
+        },
         "login": LOGIN,
         "reviews": [[review("CHANGES REQUESTED", head)], [review("CLEAN", head), reply]],
         "runs": [{"workflow_runs": []}],
@@ -492,6 +508,103 @@ def test_pr_text_adds_no_line_and_a_secret_in_it_is_withheld(lab):
         f"{blocked}CI has not passed on the head. The checks: lint\\n{forged} (failure)\n"
         f"{WITHHELD}{blocked}the body has an attribution line. The line: withheld\n",
     ), result.stdout + result.stderr
+
+
+RECORD = (
+    f"Does the thing (#7).\n\nNet +3 / {chr(0x2212)}1 lines, no new files.\n\nGated CLEAN.\n\nCloses #12\n"
+)
+
+
+def merged(lab, record=RECORD):
+    """`pr merge` on PR #7 with `record` in a file, and the arguments of the `gh pr merge` it ran, or None."""
+    lab.gh.write_text(json.dumps(lab.served))
+    (lab.tmp / "record").write_text(record)
+    result = steward("pr", "merge", "7", "--record", str(lab.tmp / "record"), cwd=lab.root)
+    ran = Path(f"{lab.gh}.merged")
+    return result, json.loads(ran.read_text()) if ran.exists() else None
+
+
+def test_pr_merge_squashes_a_ready_pr_pinned_to_its_head_with_its_title_and_the_record(lab):
+    result, ran = merged(lab)
+    base = git("rev-parse", "main", cwd=lab.seed)
+    assert (result.returncode, result.stdout) == (
+        0,
+        f"MERGED: PR #7 at {lab.head}, squashed onto its base at {base}. The base: main\n",
+    ), result.stderr
+    squash = ["--squash", f"--match-head-commit={lab.head}", f"--subject={TITLE} (#7)", f"--body={RECORD}"]
+    assert ran == ["pr", "merge", "7", "-R", "kulmin/app", *squash]
+
+
+# A merge record that fails one check, beside a PR body, and the blocker `pr merge` prints.
+UNMERGED = {
+    "no issue link": (
+        RECORD.replace("Closes #12", "About #12"),
+        BODY,
+        "the record links no issue: it needs a `Closes #N` or `Refs #N` line",
+    ),
+    "no net lines": (
+        RECORD.replace("Net +3", "Plus 3"),
+        BODY,
+        "the record states no net lines added and removed",
+    ),
+    "an attribution line": (
+        RECORD + "\nGenerated with an agent\n",
+        BODY,
+        "the record has an attribution line. The line: Generated with an agent",
+    ),
+    "a closing keyword for an issue the record refs": (
+        RECORD.replace("Closes #12", "Refs #12, and fixed: kulmin/app#12"),
+        BODY,
+        "the record would close #12, which it or the body only refs",
+    ),
+    "a closing keyword for an issue the body refs": (
+        RECORD.replace(
+            "Closes #12", "Closes #12, Refs #13, resolves https://github.com/kulmin/app/issues/13"
+        ),
+        BODY.replace("Closes #12", "Refs #12"),
+        "the record would close #12, #13, which it or the body only refs",
+    ),
+    "a format character": (
+        RECORD.replace("thing", "thi\N{ZERO WIDTH SPACE}ng"),
+        BODY,
+        "the record holds a control or format character, at line 1, column 13: U+200B",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", UNMERGED)
+def test_pr_merge_merges_nothing_for_a_record_that_fails_a_check(lab, case):
+    record, body, blocker = UNMERGED[case]
+    lab.served["view"]["body"] = body
+    result, ran = merged(lab, record)
+    expected = f"BLOCKED: PR #7 at {lab.head}: {blocker}\n"
+    assert (result.returncode, result.stdout, ran) == (1, expected, None), result.stdout + result.stderr
+
+
+def test_pr_merge_merges_nothing_that_pr_ready_blocks(lab):
+    lab.served["view"]["isDraft"] = True
+    result, ran = merged(lab)
+    assert (result.returncode, result.stdout, ran) == (
+        1,
+        f"BLOCKED: PR #7 at {lab.head}: the PR is a draft\n",
+        None,
+    )
+
+
+def test_pr_merge_refuses_when_the_base_moved_since_its_check(lab):
+    lab.served["moved"] = "b" * 40
+    result, ran = merged(lab)
+    refusal = (
+        "steward pr merge: refused: PR #7's base moved since its check, so nothing is merged. Its base: "
+    )
+    refusal += f"{'b' * 40}\n"
+    assert (result.returncode, result.stdout, result.stderr, ran) == (1, "", refusal, None)
+
+
+def test_pr_merge_refuses_a_record_with_a_secret_before_reading_github(lab):
+    result, ran = merged(lab, f"{RECORD}\n{GITHUB_TOKEN}\n")
+    assert (result.returncode, ran, Path(f"{lab.gh}.calls").exists()) == (1, None, False)
+    assert "refused: the content holds a secret-shaped string" in result.stderr
 
 
 def test_a_repo_project_toml_does_not_name_is_a_usage_error(lab):

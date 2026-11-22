@@ -1,6 +1,6 @@
 ---
 name: steward-merge
-description: Merge readiness for a steward PR - gate verdict, CI and conflict check agreeing on one commit, threads, signatures, no stacks, cancelling red runs, squash with --match-head-commit and the merge record. Use before every merge.
+description: Merge readiness for a steward PR - gate verdict, CI and conflict check agreeing on one commit, threads, signatures, no stacks, cancelling red runs, `steward pr merge` and the merge record. Use before every merge.
 ---
 
 # Steward merge
@@ -59,27 +59,25 @@ gated head, not the PR title.
 
 ## Merging
 
-The merge is a GitHub write: pace it (`steward-lane` › Rules).
-
-Squash, pinned to the head and the base READY named (`<sha>`, `<base-sha>`), and carry the merge record
-into the commit:
+The merge is a GitHub write: pace it (`steward-lane` › Rules). Whether to merge, and the record's text, are
+yours; the command does the rest:
 
 ```sh
-base=$(git -C src/<repo> ls-remote origin refs/heads/<base> | cut -f1)
-subject="$(gh pr view <N> -R <owner>/<repo> --json title --jq .title) (#<N>)"
-if [ "$base" = <base-sha> ]; then
-  gh pr merge <N> -R <owner>/<repo> --squash --match-head-commit <sha> \
-    --subject "$subject" --body-file <record>
-else
-  echo "base moved to $base"
-fi
+steward pr merge <N> --record <file>
 ```
 
+It runs every `pr ready` check above, and checks the record: a `Closes #N` or `Refs #N` line, the net lines,
+no attribution line, no closing keyword (`Closes`, `Fixes`, `Resolves` and their forms) for an issue the
+record or the body only refs, which the merge would close though it is partly done, no control or format
+character, and no secret. Each failure prints a `BLOCKED` line and nothing merges. When all pass, it squashes
+with `--match-head-commit` at the head it checked, the PR's title and number the subject (one argument, never
+through a shell, since anyone who can edit the PR chooses the title) and the record the body, and prints
+`MERGED: PR #<N> at <sha>, squashed onto its base at <base-sha>`. It refuses, merging nothing, when the base
+moved since its check; GitHub refuses when the head did. Either way, run it again. `--record -` reads the
+record from stdin.
+
 The record is the PR's summary, its net line count, the one-line reason for each new file, the gate
-verdict's head SHA and the `Closes`/`Refs` line. `--match-head-commit` makes GitHub refuse the merge if the
-head moved after your check, and the base test skips it if the base moved: either way, run `steward pr ready`
-again. The title reaches `gh` through a variable, never typed into the command, because anyone who can edit
-the PR chooses it and the shell would run a `$(...)` inside it.
+verdict's head SHA and the `Closes`/`Refs` line.
 
 ## Rules
 

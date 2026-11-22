@@ -63,47 +63,22 @@ def test_a_skill_names_orca_only_in_an_orca_paragraph_and_no_project_term(path):
             assert not ORCA.search(paragraph), paragraph
 
 
-# The skills' own snippets, run against a fake gh and git that serve one PR.
-FAKES = {
-    "gh": """#!/bin/sh
-case "$1 $2" in
-  "pr view") printf '%s\\n' "$TITLE" ;;
-  "pr merge") printf '%s\\n' "$@" > merged ;;
-esac
-""",
-    "git": """#!/bin/sh
-printf '%s\\trefs/heads/main\\n' "$BASE"
-""",
-}
+# The skills' own snippets, run against fakes that serve one PR.
 SHELL = re.compile(r"^ *```sh\n(.*?)^ *```", re.MULTILINE | re.DOTALL)  # indented under a list item too
-HEAD, BASE = "a" * 40, "b" * 40
-TITLE = 'fix $(touch pwned) `touch pwned` "quoted" $HOME'  # also <title>, so a skill typing it in fails
-VALUES = {"N": "18", "owner": "o", "repo": "r", "sha": HEAD,
-          "base": "main", "base-sha": BASE, "record": "record.md", "title": TITLE}  # fmt: skip
+HEAD = "a" * 40
+VALUES = {"N": "18", "owner": "o", "repo": "r", "sha": HEAD}
 
 
-def run_snippet(tmp_path, skill, containing, fakes=FAKES, cwd=None, **env):
+def run_snippet(tmp_path, skill, containing, fakes, cwd=None):
     blocks = SHELL.findall((SKILLS / skill / "SKILL.md").read_text())
     (block,) = [block for block in blocks if containing in block]
     script = re.sub(r"<([a-zA-Z-]+)>", lambda m: VALUES.get(m[1], m[0]), textwrap.dedent(block))
     for name, body in fakes.items():
         (tmp_path / name).write_text(body)
         (tmp_path / name).chmod(0o755)
-    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "BASE": BASE, **env}
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
     cwd = cwd or tmp_path
     return subprocess.run(["bash", "-c", script], cwd=cwd, env=env, capture_output=True, text=True)
-
-
-def test_the_merge_skill_passes_a_hostile_title_to_gh_without_running_it(tmp_path):
-    run_snippet(tmp_path, "steward-merge", "gh pr merge", TITLE=TITLE)
-    argv = (tmp_path / "merged").read_text().splitlines()
-    assert not (tmp_path / "pwned").exists() and argv[argv.index("--match-head-commit") + 1] == HEAD
-    assert argv[argv.index("--subject") + 1] == f"{TITLE} (#18)"
-
-
-def test_the_merge_skill_does_not_merge_when_the_base_moved(tmp_path):
-    result = run_snippet(tmp_path, "steward-merge", "gh pr merge", TITLE="t", BASE="c" * 40)
-    assert not (tmp_path / "merged").exists() and "base moved" in result.stdout
 
 
 def test_the_gate_skill_posts_its_verdict_and_leaves_the_worktree_clean(tmp_path):

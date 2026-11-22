@@ -788,6 +788,62 @@ def test_a_leased_watcher_a_root_armed_waits_for_the_lease_holding_its_lock_and_
     assert re.fullmatch(f"LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)", said[2])
 
 
+@pytest.mark.parametrize("answers", ["https", "ssh"])
+def test_an_ssh_origin_s_lease_is_read_by_https_and_by_ssh_only_where_https_fails(lab, monkeypatch, answers):
+    # An ssh origin whose identities are absent gave no answer, and each watcher tick waited `GIT_WAIT` on it
+    # (#548). So the read asks by https first, as a lane's push reaches GitHub, and by ssh only where https
+    # fails, as on a host with no https credentials. The checkout lacks the lease commit: its fetch too.
+    hold(lab.origin, host(lab.root))
+    git("config", "remote.origin.url", "git@github.com:kulmin/app.git", cwd=lab.source)
+    ssh = write_script(
+        lab.tmp / "ssh", f'exec git-upload-pack "{lab.origin}"' if answers == "ssh" else "sleep 60"
+    )
+    for key, value in {"core.sshCommand": ssh, "ssh.variant": "simple"}.items():
+        git("config", "--global", key, value, cwd=lab.tmp)
+    if answers == "ssh":  # https refuses at once
+        nowhere = f"url.{lab.tmp / 'nowhere'}.insteadOf"
+        git("config", "--global", nowhere, "https://github.com/kulmin/app.git", cwd=lab.tmp)
+    monkeypatch.setattr(dispatch, "GIT_WAIT", 10)
+    assert lease.hold(lab.root, dict(os.environ)).host == host(lab.root)
+
+
+def test_a_leased_watcher_whose_lease_read_fails_ticks_on_the_hold_it_last_read_and_says_why_once(
+    lab, monkeypatch, capsys
+):
+    # A read that fails says why, once, and skips none of the watcher's own work while the last read found
+    # the lease here (#548); one that never found it here skips its ticks (the armed watcher's test above).
+    hold(lab.origin, host(lab.root))
+    ticks = []
+
+    def tick(*_):
+        ticks.append(None)
+        if len(ticks) == 1:
+            lab.origin.rename(lab.tmp / "away")  # offline from here on: every read fails
+        if len(ticks) == 3:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setitem(watch.WATCHERS, "leased", watch.Watcher("", {}, tick, interval=0.05, leased=True))
+    monkeypatch.setattr(process, "cancelled", False)  # which the stop sets
+    monkeypatch.chdir(lab.root)
+    action = argparse.Namespace(
+        watcher="leased", group=None, project=None, interval=None, wake=None, parent=None
+    )
+    handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+    stuck = threading.Timer(20, os.kill, (os.getpid(), signal.SIGTERM))  # a watcher that skips its ticks
+    stuck.start()
+    try:
+        assert watch.run(action) == 0
+    finally:
+        stuck.cancel()
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+    assert len(ticks) == 3
+    said = capsys.readouterr().err.splitlines()
+    assert len(said) == 1, said
+    assert said[0].startswith("steward watch leased: ticks on the lease it last read: git ls-remote ")
+    assert "failed" in said[0]
+
+
 @pytest.mark.parametrize("kind", ["blob", "tree", "tag"])
 def test_a_lease_ref_at_anything_but_a_commit_refuses_as_no_lease_commit(lab, kind):
     made = hold(lab.origin, OTHER)  # a lease commit, which only the annotated tag points to

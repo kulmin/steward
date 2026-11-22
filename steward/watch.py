@@ -446,8 +446,8 @@ def _watch(
             return 0
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
-        said: list[str] = []  # why the last tick was skipped for the lease (`_holds`)
-        holds = not watcher.leased or _holds(root, name, environ, said, ended is not None)
+        said: list[str] = []  # why the last read of the lease failed or refused (`_holds`)
+        holds = not watcher.leased or _holds(root, name, environ, said, ended is not None, False)
         file, actor = directory / f"{name}.json", f"monitor:{kind}"
         host = events.host_id(root, environ, create=True)
         # none yet, or one written by hand
@@ -482,7 +482,7 @@ def _watch(
                 _save(root, file, monitor)
                 _rest(started, interval, done)
                 if watcher.leased and not done():
-                    holds = _holds(root, name, environ, said, ended is not None)
+                    holds = _holds(root, name, environ, said, ended is not None, holds)
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         finally:  # information only: a watcher a signal's default action ends records no stop (`running`)
@@ -523,12 +523,14 @@ def _rest(started: float, interval: float, done: Callable[[], bool]) -> None:
         time.sleep(min(0.1, interval))
 
 
-def _holds(root: Path, name: str, environ: dict[str, str], said: list[str], armed: bool) -> bool:
+def _holds(root: Path, name: str, environ: dict[str, str], said: list[str], armed: bool, held: bool) -> bool:
     """Whether this host holds the lease, read from origin as a leased watcher starts and again before each
     tick. On a host that does not hold it, one started by hand refuses, or stops, with the LEASE line
     (`lease.Unheld`), so it never polls beside the holder's (DESIGN §6.2), while one a root `armed` skips the
     tick and waits for it, as no one would start it again before the root's restart (#540). A read that fails
-    skips the tick, unchecked. Each reason to skip is said on stderr once, until a tick runs (`said`)."""
+    keeps what the last one found, `held`, so a watcher that holds the lease does its own work on, and one
+    that has not read it held yet skips the tick (#548). Each failure, or reason to skip, is said on stderr
+    once, until a read succeeds (`said`)."""
     from steward import lease  # which imports the cache, which imports this module
 
     try:
@@ -536,7 +538,7 @@ def _holds(root: Path, name: str, environ: dict[str, str], said: list[str], arme
     except lease.Unheld as error:
         if not armed:
             raise
-        failure = log.recordable(*dispatch.parts(error))
+        held, failure = False, log.recordable(*dispatch.parts(error))
     except process.Cancelled:  # the watcher stops
         return False
     except ERRORS as error:
@@ -545,9 +547,10 @@ def _holds(root: Path, name: str, environ: dict[str, str], said: list[str], arme
         said.clear()
         return True
     if said != [failure]:
-        print(log.shown(f"steward watch {name}: skipped a tick: {failure}"), file=sys.stderr, flush=True)
+        what = "ticks on the lease it last read" if held else "skipped a tick"
+        print(log.shown(f"steward watch {name}: {what}: {failure}"), file=sys.stderr, flush=True)
         said[:] = [failure]
-    return False
+    return held
 
 
 def _cursor(monitor: dict) -> str | None:

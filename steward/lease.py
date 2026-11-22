@@ -28,7 +28,7 @@ from typing import NamedTuple
 from steward import cache, clock, config, dispatch, events, lanes, log, scrub
 from steward.clock import Hlc
 from steward.dispatch import Refusal, Refused, Written, parts
-from steward.project import resolve
+from steward.project import GITHUB_REMOTE, resolve
 
 REF = "refs/steward/lease"
 EPOCH = re.compile(r"[1-9][0-9]{0,17}")  # below `events.MAX_EPOCH`
@@ -93,8 +93,18 @@ def origin(root: Path, repo: config.Repo) -> tuple[Path, str]:
 
 def read(source: Path, url: str) -> Lease | None:
     """The lease origin holds now, read by `git ls-remote` and, when the checkout lacks its commit, fetched
-    with no ref written; None when origin has no lease ref."""
-    listed = dispatch.source_git(source, "ls-remote", url, REF, remote=url)
+    with no ref written; None when origin has no lease ref. Asked of GitHub by https first, as a lane's push
+    reaches it (the owner's credential helper), and by `url`, origin's own, only when that fails, so an ssh
+    origin whose identities are absent never holds a read until `GIT_WAIT` (#548), while a host with no https
+    credentials still reads by ssh."""
+    https = f"https://github.com/{GITHUB_REMOTE.fullmatch(url).group(1)}.git"
+    try:
+        listed = dispatch.source_git(source, "ls-remote", https, REF, remote=https)
+        url = https
+    except dispatch.Failed:
+        if url == https:
+            raise
+        listed = dispatch.source_git(source, "ls-remote", url, REF, remote=url)
     sha = next((line.split("\t")[0] for line in listed.split("\n") if line.endswith(f"\t{REF}")), None)
     if sha is None:
         return None

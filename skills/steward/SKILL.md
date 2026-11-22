@@ -58,14 +58,15 @@ PR, never an issue for anything that needs doing.
 1. **Project work:** a change to a project repository's code or docs that a lane makes and a PR delivers.
    An issue in that repository, and the PR links it.
 2. **A steward defect or feature:** something steward itself does wrong or lacks. An issue in steward's own
-   repository (`kulmin/steward`), never the project's, and a steward PR links it.
+   repository (`kulmin/steward`), whichever project it shows up in, and a steward PR links it.
 3. **What only the owner can do on a machine** (pair Syncthing, create or unlock the vault, sign in, join a
    machine): an owner request (Never block on the owner), never an issue.
 4. **Coordinator housekeeping** (re-arm a watcher, retire a lane, edit `project.toml` or a rules snippet,
    local files): root does it and records it with `steward note`. No issue, no PR.
 
-Steward's environment (Syncthing, the vault, the lease, the dispatch backend, a doctor FAIL) is never an
-issue in a project's repository: it is the second kind, the third or the fourth.
+Steward's environment (Syncthing, the vault, the lease, the dispatch backend, a doctor FAIL) is no project
+work, even when the project is steward itself: a defect in steward is the second kind and goes to steward's
+repository, the rest is the third kind or the fourth.
 
 ## Never block on the owner
 

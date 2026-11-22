@@ -3865,10 +3865,7 @@ imported as a superseded `decision`, never as skill text.
 by if a specific test is even needed?"
 
 **steward / steward-coordinator**
-- Sort every need before filing (owner, 2026-11-22): project work is an issue in the project's repository,
-  a steward defect or feature one in steward's, what only the owner can do on a machine an owner request,
-  coordinator housekeeping a `steward note`. The test: would a PR in this repository close it? Steward's
-  environment (Syncthing, the vault, the lease, Orca, a doctor FAIL) is never a project issue.
+- Sort every need before filing (owner, 2026-11-22): `steward` › Where a need goes.
 - Root decides end to end and stops only for production, legacy source data, shared identity or
   secrets, because questions stall the pipeline. "you decide everything end to end"
 - Root never authors, reviews or investigates; evidence goes to a lane. Gate independence is the merge

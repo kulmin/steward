@@ -80,7 +80,7 @@ class Config(NamedTuple):
     allowed_tools: dict[str, tuple[str, ...]]
     rules: dict[str, tuple[str, ...]]
     due: dict[str, int]
-    lanes_max: int | None  # the most live lanes `lane start` allows ([lanes] max); None: no cap
+    lanes_max: int | None  # the most lane slots in use `lane start` allows ([lanes] max); None: no cap
     # The host's available memory in MiB below which `lane start` refuses ([lanes] min_available_mb); None: no
     # floor
     min_available_mb: int | None

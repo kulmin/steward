@@ -177,14 +177,18 @@ def budget(project: config.Config, connection: sqlite3.Connection) -> tuple[list
     return [line for line, _ in found], [why for _, why in found if why]
 
 
-def slots(project: config.Config, connection: sqlite3.Connection) -> tuple[str, str | None]:
+def slots(
+    project: config.Config, connection: sqlite3.Connection, besides: str | None = None
+) -> tuple[str, str | None]:
     """The lane slots in use, a line, and why `lane start` refuses one more past `[lanes] max`, if it does. A
-    slot is a live lane's, or this host's unfinished start's (`_unfinished`): a start takes its slot as it
-    writes its launch record, under the lock it counts under (`lanecmd.start`)."""
+    slot is a live lane's, or this host's unfinished start's (`_unfinished`), but for `besides`, the lane a
+    resume stops, whose slot it takes: a start takes its slot as it writes its launch record, under the lock
+    it counts under (`lanecmd._slots`)."""
     live = connection.execute(
-        f"SELECT count(*) FROM lanes WHERE status IN ({', '.join('?' * len(LIVE))})", LIVE
+        f"SELECT count(*) FROM lanes WHERE status IN ({', '.join('?' * len(LIVE))}) AND id IS NOT ?",
+        (*LIVE, besides),
     ).fetchone()[0]
-    used, most = live + len(_unfinished(project.root, connection)), project.lanes_max
+    used, most = live + len(_unfinished(project.root, connection).keys() - {besides}), project.lanes_max
     if not most:
         return f"{used} lane slots in use, no [lanes] max", None
     full = f"every lane slot is in use ({used} of [lanes] max {most}): wait for one to settle"

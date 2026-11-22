@@ -385,9 +385,15 @@ def start(
     # Dispatch: re-read from origin each time, once the source's own refusals are past, before anything
     # changes or a Run is bound.
     lease.hold(root, environ)
-    # The memory floor, before anything is made; the lane cap as the launch record is written, below
+    # The memory floor and the lane slots, their lock and the cache they are counted from, before anything is
+    # made or a resumed lane is stopped, which frees the slot the resume takes; counted again as the launch
+    # record takes this lane's (below)
     if project.min_available_mb and (low := now.memory(project.min_available_mb)[1]):
         raise Refused(low)
+    resumed = lanes.resolve(root, args.resume) if args.resume else None
+    with _slots(root, project, besides=resumed) as full:
+        if full:
+            raise Refused(full)
     agent = args.agent or project.agent
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":
@@ -405,7 +411,6 @@ def start(
             orca.ensure_run(environ, root, f"steward {root.name}")
         except orca.OrcaError as error:
             raise Refusal("Orca: ", *orcabackend.said(error)) from None
-    resumed = lanes.resolve(root, args.resume) if args.resume else None
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
     # A start again of a lane whose new-session gave no answer would run a second agent beside the one that
     # may still start there (#231): refused until a retire or resume of it finds out, or `--agent-stopped`.
@@ -467,17 +472,16 @@ def start(
         "source": os.path.realpath(source),
         **({"redispatching": redispatched.lane} if redispatched else {}),
     }
-    # The lane slots are counted and this lane's taken, by its record, under one lock, so two starts never
-    # both take the last (`now.slots`); counted, from the cache, only while `[lanes] max` is set. A resume's
-    # lane is stopped by now (`_hand_over`), so this one takes its slot.
-    from steward import watch  # which imports this module
-
-    cause = "steward cannot take the lock of the lane slots, so it starts no lane"
-    with watch.locked(lanes.state_dir(root) / "slots.lock", top=events.local_dir(root), cause=cause):
-        if project.lanes_max:
-            with contextlib.closing(cache.refresh(root)) as connection:
-                if full := now.slots(project, connection)[1]:
-                    raise refuse(full)
+    # This lane's slot, taken by its record under the lock it is counted under, so a start that took the last
+    # since the count above refuses this one. A resume's lane is stopped by now (`_hand_over`): a start that
+    # took the slot it freed refuses the resume, which is then run again, rather than every start waiting on
+    # the lock through each other's fetches.
+    with _slots(root, project) as full:
+        if full and resumed:
+            again = f"`steward lane start --resume {resumed}` again, as before, once a slot is free"
+            full += f"; lane {resumed} is stopped, its worktree detached with nothing lost: run {again}"
+        if full:
+            raise refuse(full)
         try:
             lanes.write_record(root, lane, launch)
         except OSError as error:
@@ -640,6 +644,22 @@ def start(
         lanes.append(root, lane, "expect.added", expectation, environ, by="root")
     print(lane)
     return 0
+
+
+@contextlib.contextmanager
+def _slots(root: Path, project: config.Config, besides: str | None = None) -> Iterator[str | None]:
+    """Under the lock of the lane slots, why `lane start` refuses one more lane past `[lanes] max`, if it does
+    (`now.slots`, `besides` the lane a resume stops): counted from the cache only while it is set, so two
+    starts never both take the last slot, which a start takes by its launch record before it lets go."""
+    from steward import watch  # which imports this module
+
+    cause = "steward cannot take the lock of the lane slots, so it starts no lane"
+    with watch.locked(lanes.state_dir(root) / "slots.lock", top=events.local_dir(root), cause=cause):
+        full = None
+        if project.lanes_max:
+            with contextlib.closing(cache.refresh(root)) as connection:
+                full = now.slots(project, connection, besides)[1]
+        yield full
 
 
 def _denied(source: Path, error: Exception, step: tuple[str, ...] = ()) -> Marked:

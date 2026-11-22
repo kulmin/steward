@@ -2066,36 +2066,98 @@ def test_lane_start_refuses_past_the_lane_cap_and_a_resume_takes_the_slot_of_the
     lane = lab.started("--kind", "author", "--pr", "7")
     limit_lanes(lab.root, max=1)
     refused = lab.start("--kind", "author")
-    assert refused.returncode == 1
-    assert re.fullmatch(rf"steward lane start: lane_\w+: {re.escape(FULL)}\n", refused.stderr)
+    assert (refused.returncode, refused.stderr) == (1, f"steward lane start: {FULL}\n")
     assert list(lanes.records(lab.root)) == [lane]
     resumed = lab.started("--kind", "author", "--pr", "7", "--resume", lane)
     assert lanes.owned(lab.root, lane)["resumed_by"] == resumed
 
 
-def test_two_starts_never_both_take_the_last_lane_slot(lab):
-    # A start counts the slots and takes one, by its launch record, under one lock (#543): one that counts
-    # while another takes the last slot waits, then counts that start's record, which holds a slot before
-    # its `lane.started` is logged.
-    limit_lanes(lab.root, max=1)
+def _resume(lab, lane):
+    """`lane start --resume lane`, in this process, as its patches leave it: its exit code."""
     (spec := lab.tmp / "spec.md").write_text("Do the thing.")
-    lock, said = lanes.state_dir(lab.root) / "slots.lock", lab.tmp / "stderr"
-    with watch.locked(lock, top=events.local_dir(lab.root), cause="the test's"), said.open("w") as stderr:
-        argv = [CHECKOUT / "bin" / "steward", "lane", "start", "--kind", "author", "--spec", spec]
-        second = subprocess.Popen(argv, cwd=lab.root, stdin=subprocess.DEVNULL, stdout=stderr, stderr=stderr)
-        waiting, deadline = f":{os.stat(lock).st_ino} ", time.monotonic() + TIMEOUT
-        # Until the kernel lists the start as waiting for the lock
-        while not any(
-            "->" in line and waiting in line for line in Path("/proc/locks").read_text().splitlines()
-        ):
-            assert second.poll() is None and time.monotonic() < deadline, (
-                "the start never waited for the lock"
-            )
-            time.sleep(0.02)
-        lanes.write_record(lab.root, "lane_first", {"backend": "plain", "kind": "author"})
-    assert second.wait(TIMEOUT) == 1
-    assert re.fullmatch(rf"steward lane start: lane_\w+: {re.escape(FULL)}\n", said.read_text())
-    assert list(lanes.records(lab.root)) == ["lane_first"]
+    argv = ["lane", "start", "--kind", "author", "--pr", "7", "--resume", lane, "--spec", str(spec)]
+    return cli.main(argv)
+
+
+@pytest.mark.parametrize("cause", ["cap", "lock", "cache"])
+def test_a_start_refused_for_the_lane_slots_stops_no_lane(lab, monkeypatch, capsys, cause):
+    # A start refused for the lane slots, at the cap, by their lock or by the cache they are counted from,
+    # changes nothing (#543): they are counted before anything is made, so a resume refused stops no lane. At
+    # the cap, the slots but the resumed lane's are full, here with a start left unfinished.
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    limit_lanes(lab.root, max=1)
+    monkeypatch.chdir(lab.root)
+    status, lock = lab.status(lane), lanes.state_dir(lab.root) / "slots.lock"
+    if cause == "cap":
+        lanes.write_record(lab.root, "lane_unfinished", {"backend": "plain", "kind": "author"})
+    elif cause == "lock":  # as a lane may plant one
+        lock.unlink()
+        lock.symlink_to(lab.tmp / "elsewhere")
+    records = lanes.records(lab.root)
+
+    def busy(root, **_):
+        raise cache.Busy("database is locked")
+
+    with monkeypatch.context() as start:  # only for the start, never the lab's own steps
+        if cause == "cache":
+            start.setattr(cache, "refresh", busy)
+        code = _resume(lab, lane)
+    said = capsys.readouterr().err
+    assert code == 1, said
+    if cause == "cap":
+        assert said == f"steward lane start: {FULL}\n"
+    assert lanes.records(lab.root) == records
+    assert lab.status(lane) == status and "lane.stopped" not in lab.kinds(lane)
+
+
+def test_a_start_that_takes_the_slot_a_resume_freed_refuses_the_resume_with_how_to_run_it_again(
+    lab, monkeypatch, capsys
+):
+    # A start counts the slots again as it takes one, by its launch record, under their lock (#543), so two
+    # starts never both take the last: here one takes the slot a resume freed as it stopped its lane, holding
+    # the lock while the resume waits for it, and the resume, refused once it has stopped that lane, says the
+    # lane lost nothing and how to resume it again.
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    limit_lanes(lab.root, max=1)
+    monkeypatch.chdir(lab.root)
+    lock, real = lanes.state_dir(lab.root) / "slots.lock", dispatch.resolve_target
+    held, finished = threading.Event(), threading.Event()
+
+    def other():
+        with watch.locked(lock, top=events.local_dir(lab.root), cause="the test's"):
+            held.set()
+            waiting, deadline = f":{os.stat(lock).st_ino} ", time.monotonic() + TIMEOUT
+            # Until the kernel lists the resume as waiting for the lock
+            while not finished.is_set() and time.monotonic() < deadline:
+                if any(
+                    "->" in line and waiting in line for line in Path("/proc/locks").read_text().splitlines()
+                ):
+                    break
+                time.sleep(0.02)
+            lanes.write_record(lab.root, "lane_other", {"backend": "plain", "kind": "author"})
+
+    taker = threading.Thread(target=other)
+
+    def resolve_target(*args, **kwargs):  # once the resume has stopped its lane
+        taker.start()
+        assert held.wait(TIMEOUT)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(dispatch, "resolve_target", resolve_target)
+    code = _resume(lab, lane)
+    finished.set()
+    taker.join(TIMEOUT)
+    again = f"`steward lane start --resume {lane}` again, as before, once a slot is free"
+    said = capsys.readouterr().err
+    assert code == 1, said
+    assert re.fullmatch(
+        rf"steward lane start: lane_\w+: {re.escape(FULL)}; lane {lane} is stopped, its worktree detached "
+        rf"with nothing lost: run {re.escape(again)}\n",
+        said,
+    )
+    assert set(lanes.records(lab.root)) == {lane, "lane_other"} and lab.status(lane) == "stopped"
 
 
 # macOS's vm_stat: 900000 pages free, inactive and speculative, of 16 KiB, are 14062 MiB available

@@ -1782,9 +1782,15 @@ and never repeats an unchanged state:
   OVERDUE. The log's `owner.requested` and `owner.resolved` are information only, as a Codex lane may write
   the log and the cache in root's form: a lane that writes one there neither puts a step before the owner
   nor hides, resolves or silences a request, and the OWNER lines come from the record, never from the log.
-  The watcher stores each request's new state before it gives its OWNER or MET line, and logs a resolve
-  after that line, so a write that fails after it never repeats the line, nor does a failed resolve lose a
-  MET; under `--wake` it
+  Each OWNER and MET line reaches root once, and each resolve logs `owner.resolved` once, whatever single
+  step fails: the watcher stores a line it decides in the request's entry, with its new state, under a
+  fresh key no lane can know (`pending`), gives it outside the expectations' lock, which every `owner` and
+  `expect` command waits on (a delivery to a Codex root waits on Orca for minutes), and clears it under the
+  lock again. A line whose giving failed is given at the next tick under the same key, which an inbox entry
+  is logged under once, and one given whose clearing failed is not given again, as the watcher remembers
+  its key. A resolve, by `owner resolve` or the watcher's MET, is stored with a fresh key of its own
+  (`resolve`) and logged under it after that store, unless the log holds it already: a resolve whose log
+  write or clearing failed is logged at the next try of either, never twice. Under `--wake` the watcher
   delivers each such line to the root as an inbox entry, as it does the lines of its events.
   The requests move with the lease (§6.6): every release (`lease release`, `handoff`) carries each request
   open on its host as `<id>:<digest>` (`requests`, the digest of what its `owner.requested` logged, §6.2),

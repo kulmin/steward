@@ -1,6 +1,7 @@
 """The watchers, `steward inbox`, `steward expect` and `steward now`: watchers run as subprocesses, read line
 by line with timeouts, with short ticks and the injected clock."""
 
+import argparse
 import contextlib
 import datetime
 import fcntl
@@ -25,6 +26,8 @@ from helpers import CHECKOUT, STEP, on_host, steward, write_script
 from lanefixtures import git, orca_lab, plain_lab
 
 from steward import blobs, cache, events, inbox, init, lanecmd, lanes, process, watch
+from steward import expect as expect_module
+from steward import orca as orca_module
 from steward.clock import Hlc
 from steward.dispatch import RESTORE, Refusal, Written
 from steward.expect import close_lane as expectations_close
@@ -560,26 +563,96 @@ def test_an_owner_request_whose_check_passes_is_resolved_by_the_watcher(project,
     assert owner_requests(project) == (["none"], ("OK", "none open"))
     (resolved,) = logged(project, "owner.resolved")
     assert resolved["actor"] == "monitor:expectations"
-    assert resolved["data"] == {"id": ident, "reason": "its check passed"}
+    assert resolved["data"].items() >= {"id": ident, "reason": "its check passed"}.items()
     later = watching("expectations", project, {"STEWARD_CLOCK": "2026-10-20T10:00:00Z"})
     assert later.line().startswith("START expectations ")
     later.quiet()  # resolved: reminded of no more
 
 
-def test_a_log_write_that_fails_in_a_tick_repeats_no_owner_or_met_line(project, monkeypatch, capsys):
-    # Each request's new state is stored before its line is given, so a later write that fails, here the
-    # resolve's event of a request whose check passed, never gives a line again at the next tick (#541).
-    reminded, met = owner_request(project), owner_request(project, "--check", "true")
+def kind_of(kind):
+    return lambda *args, **_: args[1] == kind  # `events.append`'s
 
-    def refused(*_, **__):
-        raise OSError("the log cannot be written")
 
-    monkeypatch.setattr(events, "append", refused)
-    for _ in range(2):  # two ticks, the first failing as `_attempt` reports it and the watcher goes on
-        with contextlib.suppress(OSError):
-            expectations_tick(project, {**os.environ, **LATER})
-    met_line = f'MET {met} "the archive bucket\'s key": its check passed'
-    assert capsys.readouterr().out.splitlines() == [f"OWNER {reminded} {REMINDER}", met_line]
+# Each step of an owner request's lines and resolves, failing alone and once: where (`tick`, the watcher's,
+# or `resolve`, `owner resolve`'s), how its lines are given (printed, or under `--wake`), what fails, at the
+# how-manyth call of those `when` matches.
+STEPS = {
+    "print": ("tick", "print", (watch, "print"), 1, lambda *_, **how: "file" not in how),
+    "deliver": ("tick", "wake", (events, "append"), 1, kind_of("inbox.line")),
+    "deliver, after its entry": ("tick", "wake", (inbox, "keep"), 1, None),
+    "store": ("tick", "print", (expect_module, "_store"), 1, None),
+    "clear": ("tick", "print", (expect_module, "_store"), 2, None),
+    "log": ("tick", "print", (events, "append"), 1, kind_of("owner.resolved")),
+    "resolve: store": ("resolve", "print", (expect_module, "_store"), 1, None),
+    "resolve: log": ("resolve", "print", (events, "append"), 1, kind_of("owner.resolved")),
+    "resolve: clear": ("resolve", "print", (expect_module, "_store"), 2, None),
+}
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_an_owner_request_s_line_and_resolve_are_given_once_whatever_step_fails(
+    project, monkeypatch, capsys, step
+):
+    # Whatever single step fails once, the store, the line's print or delivery or the resolve's log write,
+    # in the watcher or in `owner resolve`, each OWNER and MET line is given once, each resolved request
+    # logs `owner.resolved` once, and no line is given under the expectations' lock, which every `owner`
+    # and `expect` command waits on (#541).
+    reminded, met, resolved = (
+        owner_request(project),
+        owner_request(project, "--check", "true"),
+        owner_request(project),
+    )
+    where, mode, (owner, name), nth, when = STEPS[step]
+    environ = {**os.environ, **LATER}
+    lock = project / "local" / "monitors" / "expectations.state.lock"
+    real_deliver = watch.deliver
+
+    def deliver(*args, **how):
+        with watch.locked(lock, top=project / "local", cause="", timeout=0.2) as free:
+            assert free, "a line given under the expectations' lock"
+        real_deliver(*args, **how)
+
+    monkeypatch.setattr(watch, "deliver", deliver)
+    monkeypatch.setattr(orca_module, "ensure_run", lambda *_: "run_1")
+    monkeypatch.setattr(orca_module, "wake", lambda *_, **__: None)
+    real, calls = getattr(owner, name, print), []
+
+    def failing(*args, **how):
+        if when is None or when(*args, **how):
+            calls.append(None)
+            if len(calls) == nth:
+                raise OSError(f"{step} fails")
+        return real(*args, **how)
+
+    def owner_resolve():
+        args = argparse.Namespace(project=str(project), action="resolve", id=resolved, reason="given")
+        return expect_module.run_owner(args)
+
+    def tick():
+        with contextlib.suppress(OSError):  # as `_attempt` reports it, and the watcher goes on
+            expectations_tick(project, environ, environ if mode == "wake" else None, given)
+
+    given = set()  # the watcher's own, across its ticks
+    if where == "tick":
+        owner_resolve()
+    with monkeypatch.context() as failure:
+        failure.setattr(owner, name, failing, raising=False)
+        (owner_resolve if where == "resolve" else tick)()
+    owner_resolve()  # root's retry of one that exited 1; of one resolved, it logs nothing more
+    tick()
+    tick()
+    tick()
+    assert len(calls) >= nth, "the step never failed"
+    lines = [f"OWNER {reminded} {REMINDER}", f'MET {met} "the archive bucket\'s key": its check passed']
+    connection = cache.refresh(project)
+    try:
+        entries = [lanes.event_data(row) for row in cache.query(connection, kind="inbox.line")]
+        resolves = [lanes.event_data(row)["id"] for row in cache.query(connection, kind="owner.resolved")]
+    finally:
+        connection.close()
+    out = capsys.readouterr().out.splitlines()
+    assert (out, [entry["line"] for entry in entries]) == (([], lines) if mode == "wake" else (lines, []))
+    assert sorted(resolves) == sorted([met, resolved])
 
 
 def test_a_resolved_owner_request_leaves_now_and_doctor_and_is_reminded_of_no_more(project, watching):

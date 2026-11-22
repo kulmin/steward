@@ -55,6 +55,11 @@ REQUESTS = "owner.requests"
 REQUEST = {
     **dict.fromkeys(("id", "need", "why", "step", "at", "reminded_at", "state", "reason"), str),
     "reminders": range(2**31),  # how many it had; none in a record from before #541
+    # The key and text of its OWNER or MET line, decided but not yet given, and the key and actor of its
+    # `owner.resolved`, decided but not yet logged: each under a key no lane can know before it is used, so
+    # a step that fails is done again under the same key and never twice (`_requests_tick`, `_settle`)
+    "pending": (str, str),
+    "resolve": (str, str),
 }
 LOGGED = ("id", "need", "why", "step", "at")  # what `owner.requested` logs of a request
 PASSED = "its check passed"  # the reason of a request the watcher resolves
@@ -259,10 +264,11 @@ def run_owner(args: argparse.Namespace) -> int:
             request = next((each for each in found if each["id"] == args.id), None)
             if request is None:
                 raise Refused(f"no owner request {args.id}")
-            if request["state"] == "open":  # stored first, as the watcher's MET (`_requests_tick`)
-                request |= {"state": "resolved", "reason": args.reason}
+            if request["state"] == "open":
+                key = events.ulid(clock.millis(clock.now(environ)))
+                request |= {"state": "resolved", "reason": args.reason, "resolve": [key, "root"]}
                 _store(root, found)
-                _logged(root, "owner.resolved", {"id": args.id, "reason": args.reason}, environ)
+            _settle(root, environ, found)  # again on a retry, which logs it only if it is not yet
     except (*log.ERRORS, ValueError) as error:
         print(log.inert(f"steward owner {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
@@ -355,11 +361,17 @@ def take(root: Path, carried: tuple[tuple[str, str], ...], released_at: str) -> 
     return taken, skipped
 
 
-def _requests_tick(root: Path, environ: Mapping[str, str], wakes: dict[str, str] | None) -> None:
+def _requests_tick(
+    root: Path, environ: Mapping[str, str], given: set[str], wakes: dict[str, str] | None
+) -> None:
     """MET for each open owner request whose check passes, which resolves it, then OWNER for each other one
     whose reminder is due (REMIND), given here from this host's record alone, never from the log, and
-    delivered as `_emit` delivers a line (`watch.deliver`). Each request's new state is stored before its line
-    is given, so a step that fails after it never gives that line again (#541)."""
+    delivered as `_emit` delivers a line (`watch.deliver`), each exactly once whatever single step fails
+    (#541). Each line is decided under the lock and stored, with the request's new state, as `pending`
+    under a fresh key; delivered outside the lock, as delivering to a Codex root waits on Orca for minutes;
+    then cleared under the lock again. A line whose delivery failed is delivered at the next tick under the
+    same key, which `inbox.wake` logs as one entry, and one delivered whose clearing failed is not given
+    again by this watcher, which remembers its key (`given`)."""
     passed = {
         each["id"]
         for each in open_requests(root)
@@ -368,31 +380,73 @@ def _requests_tick(root: Path, environ: Mapping[str, str], wakes: dict[str, str]
     now = clock.now(environ)
     with _locked(root):  # decided on the record as it is now: a check may run a minute
         found = requests(root)
-        for each in (each for each in found if each["state"] == "open"):
+        decided = False
+        for each in found:
+            if each["state"] != "open" or each.get("pending"):
+                continue
             count = each.get("reminders") or 0
             due = clock.iso(now - datetime.timedelta(seconds=REMIND[min(count, len(REMIND) - 1)]))
             if each["id"] in passed:
                 text = plain.fitted('"', Written(each["need"]), f'": {PASSED}')
                 line = f"MET {each['id']} {text}"
-                each |= {"state": "resolved", "reason": PASSED}
+                key = events.ulid(clock.millis(now))
+                each |= {"state": "resolved", "reason": PASSED, "resolve": [key, "monitor:expectations"]}
             elif (each.get("reminded_at") or each["at"]) <= due:
                 text = plain.fitted(Written(each["need"]), ": ", Written(each["step"]))
                 line = f"OWNER {each['id']} {text}"
                 each |= {"reminded_at": clock.iso(now), "reminders": count + 1}
             else:
                 continue
-            _store(root, found)
             # Under a key no lane can know ahead, as a lane may log an `inbox.line` under one of its own.
-            event = events.ulid(clock.millis(now))
-            watch.deliver(root, line, wakes, event=event, actor="monitor:expectations")
-            if each["state"] == "resolved":  # after its MET, which a failed write then does not lose
-                data = {"id": each["id"], "reason": PASSED}
-                _logged(root, "owner.resolved", data, environ, "monitor:expectations")
+            each["pending"], decided = [events.ulid(clock.millis(now)), line], True
+        if decided:
+            _store(root, found)
+    for key, line in (each["pending"] for each in found if each.get("pending")):
+        if key not in given:
+            watch.deliver(root, line, wakes, event=key, actor="monitor:expectations")
+            given.add(key)
+    with _locked(root):
+        found = requests(root)
+        cleared = set()
+        for each in found:
+            if each.get("pending") and each["pending"][0] in given:
+                cleared.add(each["pending"][0])
+                each["pending"] = None
+        if cleared or any(each.get("resolve") for each in found):
+            _settle(root, environ, found)
+    given -= cleared
 
 
-def tick(root: Path, environ: Mapping[str, str], wakes: dict[str, str] | None = None) -> None:
+def _settle(root: Path, environ: Mapping[str, str], found: list[dict]) -> None:
+    """Log `owner.resolved` for each request of `found` whose resolve is not logged yet (`resolve`), unless
+    the log holds it under its key already, then store `found`: under the expectations' lock, so a resolve
+    whose log write or store failed, by `owner resolve` or the watcher, is logged at the next try, by either,
+    and never twice."""
+    owed = [each for each in found if each.get("resolve")]
+    connection = cache.refresh(root)
+    try:
+        logged = {
+            lanes.event_data(row).get("key")
+            for each in owed
+            for row in cache.query(connection, kind="owner.resolved", subject=f"request:{each['id']}")
+        }
+    finally:
+        connection.close()
+    for each in owed:
+        key, actor = each["resolve"]
+        if key not in logged:
+            data = {"id": each["id"], "reason": each["reason"], "key": key}
+            _logged(root, "owner.resolved", data, environ, actor)
+        each["resolve"] = None
+    _store(root, found)
+
+
+def tick(
+    root: Path, environ: Mapping[str, str], wakes: dict[str, str] | None = None, given: set[str] | None = None
+) -> None:
     """MET for an open or overdue expectation whose lane reported done or whose check passes, else OVERDUE
-    once for an open one past its due time."""
+    once for an open one past its due time; then the owner requests' lines, of which the watcher remembers
+    the keys it gave in `given` (`_requests_tick`), and a lone tick none."""
     now = clock.iso(clock.now(environ))
     connection = cache.refresh(root)
     try:
@@ -430,7 +484,7 @@ def tick(root: Path, environ: Mapping[str, str], wakes: dict[str, str] | None = 
             raise  # the cache's, not the expectation's: every other one would wait for it too
         except Exception as error:
             watch.say(row["id"], error, "expectations")
-    _requests_tick(root, environ, wakes)
+    _requests_tick(root, environ, set() if given is None else given, wakes)
 
 
 def _check_path(root: Path, ident: str, shape: re.Pattern = IDENT) -> Path | None:
@@ -484,7 +538,8 @@ watch.WATCHERS["expectations"] = watch.Watcher(
     "OVERDUE once past the due time, MET when the lane reports done or the check passes, MET when an open "
     f"owner request's check passes, and OWNER for each other one {_SCHEDULE}",
     {"expect.overdue": "OVERDUE", "expect.met": "MET"},
-    lambda root, environ, _, __, wakes: tick(root, environ, wakes),
+    lambda root, environ, _, given, wakes: tick(root, environ, wakes, given),
+    lambda *_: contextlib.nullcontext(set()),  # the keys of the owner requests' lines it gave
 )
 
 

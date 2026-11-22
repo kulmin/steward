@@ -36,7 +36,7 @@ import zoneinfo
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import cache, clock, config, events, lanes, log, plain, process, watch
+from steward import cache, clock, config, events, lanes, log, plain, process, scrub, watch
 from steward.config import parse_duration
 from steward.dispatch import Refused, Written, parts
 from steward.lanes import as_text
@@ -242,7 +242,7 @@ def run_owner(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
         root = resolve(args.project, environ, Path.cwd()).root
-        with _locked(root):  # never between the watcher's look and its reminder
+        with _locked(root):  # never between the watcher's decision of a line and its store, nor its clear
             found = requests(root)
             if args.action == "request":
                 now = clock.now(environ)
@@ -265,6 +265,9 @@ def run_owner(args: argparse.Namespace) -> int:
             if request is None:
                 raise Refused(f"no owner request {args.id}")
             if request["state"] == "open":
+                # Refused as its log refuses it, secret-shaped or not UTF-8, before it is stored: a stored
+                # resolve the log refuses for good would stop `_settle` for every request (#541).
+                scrub.check(args.reason)
                 key = events.ulid(clock.millis(clock.now(environ)))
                 request |= {"state": "resolved", "reason": args.reason, "resolve": [key, "root"]}
                 _store(root, found)

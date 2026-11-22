@@ -655,6 +655,24 @@ def test_an_owner_request_s_line_and_resolve_are_given_once_whatever_step_fails(
     assert sorted(resolves) == sorted([met, resolved])
 
 
+@pytest.mark.parametrize("reason", ["owner set ghp_" + "A1b2" * 9, "owner set \udcff"])
+def test_an_owner_resolve_the_log_refuses_for_its_reason_stores_nothing_and_a_retry_resolves_it(
+    project, reason
+):
+    # A secret-shaped reason, or one not UTF-8 (a non-UTF-8 argv byte), refuses the resolve with nothing
+    # stored, so a stored resolve the log refuses for good never stops every later resolve and tick (#541).
+    ident = owner_request(project)
+
+    def owner_resolve(reason):
+        args = argparse.Namespace(project=str(project), action="resolve", id=ident, reason=reason)
+        return expect_module.run_owner(args)
+
+    assert owner_resolve(reason) == 1
+    assert [each["id"] for each in expect_module.open_requests(project)] == [ident]
+    assert owner_resolve("the owner set it") == 0
+    assert [event["data"]["id"] for event in logged(project, "owner.resolved")] == [ident]
+
+
 def test_a_resolved_owner_request_leaves_now_and_doctor_and_is_reminded_of_no_more(project, watching):
     ident = owner_request(project)
     unknown = steward("owner", "resolve", "req_unknown", cwd=project)

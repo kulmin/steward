@@ -85,19 +85,30 @@ REVIEWS = f"""query($id: ID!, $endCursor: String) {{ node(id: $id) {{ ... on Pul
 INT = 2**31  # GraphQL's Int is 32 bits: a PR number at or past it cannot be asked for
 VERDICTS = ("clean", "changes-requested")  # what `gate record` records: a review's CLEAN or CHANGES REQUESTED
 LINKS = re.compile(r"\b(Closes|Refs) #(\d+)\b")  # the issue link a body and a merge record need
-# An issue as GitHub links one: #N, <owner>/<repo>#N, GH-N or its URL, the number the group.
-ISSUE = re.compile(r"(?:https?://github\.com/[\w.-]+/[\w.-]+/issues/|(?:[\w.-]+/[\w.-]+)?#|GH-)(\d+)\b", re.I)
+# An issue or a PR as GitHub links one: #N, GH-N, <owner>/<repo>#N or its URL; the groups are the repo, of
+# the URL or before the #, none for the PR's own, and the number.
+ISSUE = re.compile(
+    r"(?:https?://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/|([\w.-]+/[\w.-]+)?#|GH-)(\d+)\b", re.I
+)
 # A keyword, a colon or not, and the issues it links (`ISSUE`), a list joined by commas, `&` or `and`: one of
-# GitHub's closing keywords, by which it closes an issue the merge commit's message or the PR's body links,
-# and the Refs link, which marks one partly done. Read loosely, case and spacing aside, and a list after a
-# closing keyword too, so a variant GitHub may take is caught.
+# GitHub's closing keywords, by which it closes an issue the merge commit's message links, and the Refs link,
+# which marks one partly done. Read loosely, case and spacing aside, and a list after a closing keyword too,
+# so a variant GitHub may take is caught.
 CLOSING, REFS = (
     re.compile(rf"\b{keyword}\s*:?\s*{ISSUE.pattern}(?:(?:[\s,&]|\band\b)*{ISSUE.pattern})*", re.I)
     for keyword in (r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)", "refs")
 )
 # What GitHub reads of a PR when it squashes it, beside its base branch's SHA, by `pr view` field and name:
-# `merge` refuses when any differs from what `ready` checked.
-MERGE_READS = {"baseRefName": "base branch", "headRefOid": "head", "title": "title", "body": "body"}
+# `merge` refuses when any differs from what `ready` checked. `closingIssuesReferences` is the issues GitHub
+# closes as the PR merges, beside those the squash commit's message closes: those its body links by a closing
+# keyword, and those linked to it by hand (the Development sidebar, or a branch made from an issue).
+MERGE_READS = {
+    "baseRefName": "base branch",
+    "headRefOid": "head",
+    "title": "title",
+    "body": "body",
+    "closingIssuesReferences": "linked issues",
+}
 # A line that states the net lines, in a form the owner's merged bodies use, with a hyphen or a minus sign
 # (U+2212): the word net and a signed count, in either order ("Net +36 / -4", "+22 -3 lines, so 19 lines
 # net"), or a count added and one removed beside the word lines ("+43 / -1 lines"). A sign follows no word
@@ -154,11 +165,13 @@ def configure(parser: argparse.ArgumentParser) -> None:
         help="run `pr ready`'s checks and the merge record's, then squash the PR pinned to the head and base "
         "they read",
         description="Run `pr ready`'s checks, and check the merge record: an issue link, net lines, no "
-        "attribution line, no closing keyword in it, the title or the body for an issue one of them only "
-        "refs, no control or format character in it or the title, no secret. When all pass, squash the PR "
+        "attribution line, no issue the merge closes (those GitHub links to the PR, and those a closing "
+        "keyword in the record or the title links) that the record, the title or the body only refs, no "
+        "control or format character in the record or the title, no secret. When all pass, squash the PR "
         "with --match-head-commit at the head they read, its title and number the subject (never through a "
-        "shell) and the record the body, unless its base branch or that branch's SHA, its head, title or "
-        "body changed since. Prints MERGED and exits 0, or each blocker and exits 1; a refusal exits 1 too.",
+        "shell) and the record the body, unless its base branch or that branch's SHA, its head, title, body "
+        "or linked issues changed since. Prints MERGED and exits 0, or each blocker and exits 1; a refusal "
+        "exits 1 too.",
     )
     merge.add_argument(
         "--record", required=True, metavar="<file>", help="the merge record, the commit's body; - reads stdin"
@@ -442,7 +455,7 @@ def ready(
         blockers.append(("the PR is a draft",))
     blockers += _stated(body, "the body")
     if record is not None:
-        blockers += _merge_record(pr["subject"], record, body)
+        blockers += _merge_record(pr, record, slug)
 
     base_sha, conflict = _conflict(slug, head, base)
     blockers += conflict
@@ -466,16 +479,22 @@ def _stated(text: str, what: str) -> list[tuple[str, ...]]:
     return blockers
 
 
-def _merge_record(subject: str, record: str, body: str) -> list[tuple[str, ...]]:
-    """The blockers of a merge `record`, the squash commit's body, beside its `subject` and the PR's `body`:
-    those of `_stated`; a closing keyword (`CLOSING`) in any of the three, each of which GitHub closes issues
-    from, for an issue one of them only refs (every issue on a Refs line), which the merge would close though
-    the PR leaves it partly done; and a control or format character (`log.control`) in the record or the
+def _merge_record(pr: dict, record: str, slug: str) -> list[tuple[str, ...]]:
+    """The blockers of a merge `record`, the squash commit's body, for `ready`'s read `pr` of the repo
+    `slug`: those of `_stated`; an issue the merge would close though the record, the subject or the PR's
+    body only refs it (any issue on a Refs line), as partly done, the merge closing each issue GitHub links
+    to the PR and each a closing keyword (`CLOSING`) in the subject or the record links, every issue by its
+    repo and number (`_issue`); and a control or format character (`log.control`) in the record or the
     subject, which makes the commit read as other than it is, the subject being one line."""
     blockers = _stated(record, "the record")
-    texts = (subject, record, body)
-    if closed := sorted(_linked(CLOSING, texts) & _linked(REFS, texts), key=int):
-        issues = ", ".join(f"#{issue}" for issue in closed)
+    subject = pr["subject"]
+    linked = {
+        _issue(f"{i['repository']['owner']['login']}/{i['repository']['name']}", i["number"], slug)
+        for i in pr["closingIssuesReferences"]
+    }
+    closed = linked | _linked(CLOSING, (subject, record), slug)
+    if partly := sorted(closed & _linked(REFS, (subject, record, pr["body"]), slug)):
+        issues = ", ".join(f"{'' if repo == slug.lower() else repo}#{number}" for repo, number in partly)
         blockers.append(
             (f"the merge would close {issues}, which the title, the record or the body only refs",)
         )
@@ -491,9 +510,20 @@ def _merge_record(subject: str, record: str, body: str) -> list[tuple[str, ...]]
     return blockers
 
 
-def _linked(keyword: re.Pattern, texts: tuple[str, ...]) -> set[str]:
-    """The number of each issue `keyword` (`CLOSING` or `REFS`) links in any of `texts`."""
-    return {issue for text in texts for link in keyword.finditer(text) for issue in ISSUE.findall(link[0])}
+def _linked(keyword: re.Pattern, texts: tuple[str, ...], slug: str) -> set[tuple[str, int]]:
+    """Each issue `keyword` (`CLOSING` or `REFS`) links in any of `texts`, of the repo `slug` unless named."""
+    return {
+        _issue(url or named, number, slug)
+        for text in texts
+        for link in keyword.finditer(text)
+        for url, named, number in ISSUE.findall(link[0])
+    }
+
+
+def _issue(repo: str, number: str | int, slug: str) -> tuple[str, int]:
+    """An issue as GitHub resolves it: its repo, `slug` when `repo` is empty, in lower case as GitHub matches
+    it, and its number as a number (#013 is #13)."""
+    return (repo or slug).lower(), int(number)
 
 
 def merge(root: Path, repo: config.Repo, number: int, record: str) -> list[tuple[str, ...]]:

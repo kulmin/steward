@@ -119,6 +119,13 @@ BODY = "Does the thing.\n\nNet **+3 / \N{MINUS SIGN}1** lines, no new files.\n\n
 TITLE = 'feat: ships "it" $(touch pwned) `id`'  # a title a shell would run
 
 
+def linked(*numbers, repo="kulmin/app"):
+    """`closingIssuesReferences` as gh serves it: issues `numbers` of `repo`, which GitHub closes as the PR
+    merges, linked by its body's closing keywords or by hand."""
+    owner, name = repo.split("/")
+    return [{"number": number, "repository": {"name": name, "owner": {"login": owner}}} for number in numbers]
+
+
 def review(verdict, head, login=LOGIN):
     return {
         "user": {"login": login},
@@ -149,6 +156,7 @@ def served(head):
             "isDraft": False,
             "body": BODY,
             "title": TITLE,
+            "closingIssuesReferences": linked(12),
         },
         "login": LOGIN,
         "reviews": [[review("CHANGES REQUESTED", head)], [review("CLEAN", head), reply]],
@@ -558,51 +566,68 @@ UNMERGED = {
         {},
         "the record has an attribution line. The line: Generated with an agent",
     ),
-    "a closing keyword for an issue the record refs": (
+    "a closing keyword in the record for an issue it refs": (
         RECORD.replace("Closes #12", "Refs #12, and fixed: kulmin/app#12"),
-        {},
+        {"body": BODY.replace("Closes #12", "Refs #12"), "closingIssuesReferences": []},
         PARTLY.format("#12"),
     ),
-    "a closing keyword for an issue the body refs": (
+    "a closing keyword in the record for an issue the body refs": (
         RECORD.replace(
             "Closes #12", "Closes #12, Refs #13, resolves https://github.com/kulmin/app/issues/13"
         ),
-        {"body": BODY.replace("Closes #12", "Refs #12")},
+        {"body": BODY.replace("Closes #12", "Refs #12"), "closingIssuesReferences": []},
         PARTLY.format("#12, #13"),
     ),
     "a closing keyword in the title, the squash's subject": (
         RECORD.replace("Closes #12", "Refs #12"),
-        {"title": "fix: #12 the parser", "body": BODY.replace("Closes #12", "Refs #12")},
+        {
+            "title": "fix: #12 the parser",
+            "body": BODY.replace("Closes #12", "Refs #12"),
+            "closingIssuesReferences": [],
+        },
         PARTLY.format("#12"),
     ),
-    "a closing keyword in the body": (
-        RECORD.replace("Closes #12", "Refs #13"),
-        {"body": BODY.replace("Closes #12", "Refs #13, and this fixes #13 too")},
+    "an issue GitHub links to the PR, by its body or by hand": (
+        RECORD.replace("Closes #12", "Closes #12\n\nRefs #13"),
+        {
+            "body": BODY.replace("Closes #12", "Closes #12\n\nRefs #13"),
+            "closingIssuesReferences": linked(12, 13),
+        },
         PARTLY.format("#13"),
     ),
     "a closing keyword for the second issue on a Refs line": (
         RECORD.replace("Closes #12", "Refs #12\n\nFixes #13"),
-        {"body": BODY.replace("Closes #12", "Refs #12, #13")},
+        {"body": BODY.replace("Closes #12", "Refs #12, #13"), "closingIssuesReferences": []},
         PARTLY.format("#13"),
     ),
     "a Refs link by URL": (
         RECORD.replace("Closes #12", "Closes #12\n\nRefs #11, https://github.com/kulmin/app/issues/13"),
-        {"body": BODY.replace("Closes #12", "Closes #12, fixes #13")},
+        {"closingIssuesReferences": linked(12, 13)},
         PARTLY.format("#13"),
     ),
-    "a Refs link by owner/repo#N": (
-        RECORD.replace("Closes #12", "Closes #12\n\nRefs kulmin/app#13"),
-        {"body": BODY.replace("Closes #12", "Closes #12, fixes #13")},
+    "a Refs link by owner/repo#N, its case aside": (
+        RECORD.replace("Closes #12", "Closes #12\n\nRefs KULMIN/App#13"),
+        {"closingIssuesReferences": linked(12, 13)},
         PARTLY.format("#13"),
     ),
     "a Refs link with a colon": (
         RECORD.replace("Closes #12", "Closes #12\n\nRefs: #13"),
-        {"body": BODY.replace("Closes #12", "Closes #12, fixes #13")},
+        {"closingIssuesReferences": linked(12, 13)},
         PARTLY.format("#13"),
     ),
-    "a Refs link by GH-N, and a closing keyword by it": (
+    "a Refs link by GH-N after an and": (
         RECORD.replace("Closes #12", "Closes #12\n\nRefs #11 and GH-13"),
-        {"body": BODY.replace("Closes #12", "Closes #12, fixes GH-13")},
+        {"closingIssuesReferences": linked(12, 13)},
+        PARTLY.format("#13"),
+    ),
+    "a closing keyword by a number with leading zeros": (
+        RECORD.replace("Closes #12", "Closes #12, fixes GH-013\n\nRefs #13"),
+        {},
+        PARTLY.format("#13"),
+    ),
+    "a closing keyword by a PR's URL": (
+        RECORD.replace("Closes #12", "Closes #12, fixes https://github.com/kulmin/app/pull/13\n\nRefs #13"),
+        {},
         PARTLY.format("#13"),
     ),
     "a format character": (
@@ -627,6 +652,12 @@ def test_pr_merge_merges_nothing_for_a_record_that_fails_a_check(lab, case):
     assert (result.returncode, result.stdout, ran) == (1, expected, None), result.stdout + result.stderr
 
 
+def test_pr_merge_tells_an_issue_from_another_repo_s_of_the_same_number(lab):
+    lab.served["view"]["closingIssuesReferences"] = linked(12) + linked(13, repo="kulmin/lib")
+    result, ran = merged(lab, RECORD.replace("Closes #12", "Closes #12\n\nRefs #13, kulmin/lib#12"))
+    assert (result.returncode, ran is not None) == (0, True), result.stdout + result.stderr
+
+
 def test_pr_merge_merges_nothing_that_pr_ready_blocks(lab):
     lab.served["view"]["isDraft"] = True
     result, ran = merged(lab)
@@ -638,13 +669,15 @@ def test_pr_merge_merges_nothing_that_pr_ready_blocks(lab):
 
 
 # What GitHub reads of the PR as it merges, as the fake gh serves it changed after `pr ready`'s reads: the
-# base branch (retargeted to one at the checked SHA), the base's SHA, the head, the title and the body.
+# base branch (retargeted to one at the checked SHA), the base's SHA, the head, the title, the body and the
+# issues GitHub links to it.
 CHANGED = {
     "base branch": {"later": {"baseRefName": "release"}},
     "base branch's SHA": {"moved": "b" * 40},
     "head": {"later": {"headRefOid": "c" * 40}},
     "title": {"later": {"title": "fix: #13 the parser"}},
     "body": {"later": {"body": BODY + "\nIt fixes #13 too.\n"}},
+    "linked issues": {"later": {"closingIssuesReferences": linked(12, 13)}},
 }
 
 

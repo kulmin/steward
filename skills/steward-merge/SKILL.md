@@ -67,13 +67,14 @@ steward pr merge <N> --record <file>
 ```
 
 It runs every `pr ready` check above, and checks the record: a `Closes #N` or `Refs #N` line, the net lines,
-no attribution line, no closing keyword (`Closes`, `Fixes`, `Resolves` and their forms) for an issue the
-record or the body only refs, which the merge would close though it is partly done, no control or format
-character, and no secret. Each failure prints a `BLOCKED` line and nothing merges. When all pass, it squashes
+no attribution line, no closing keyword (`Closes`, `Fixes`, `Resolves` and their forms) in the record, the
+title or the body, which GitHub all closes from, for an issue one of them only refs (any issue on a `Refs`
+line), which the merge would close though it is partly done, no control or format character in the record or
+the title, and no secret. Each failure prints a `BLOCKED` line and nothing merges. When all pass, it squashes
 with `--match-head-commit` at the head it checked, the PR's title and number the subject (one argument, never
 through a shell, since anyone who can edit the PR chooses the title) and the record the body, and prints
-`MERGED: PR #<N> at <sha>, squashed onto its base at <base-sha>`. It refuses, merging nothing, when the base
-moved since its check; GitHub refuses when the head did. Either way, run it again. `--record -` reads the
+`MERGED: PR #<N> at <sha>, squashed onto its base at <base-sha>`. It refuses, merging nothing, when the PR's
+base branch, or that branch's SHA, changed since its check; GitHub refuses when the head did. Either way, run it again. `--record -` reads the
 record from stdin.
 
 The record is the PR's summary, its net line count, the one-line reason for each new file, the gate

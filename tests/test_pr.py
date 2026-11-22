@@ -25,7 +25,8 @@ from steward import blobs, cache, config, events, lanes, pr, watch
 # review that is a string fails that read with it. The base's ref and each comparison are answered from the
 # lab's origin repository, $FAKE_ORIGIN, as GitHub answers them: the three-dot diff, renames detected, at most
 # 300 files; a read of the base's ref after the first is served `moved` instead, when it is set, as a base
-# that moved meanwhile. `pr merge` writes its arguments to $FAKE_GH.merged as JSON, and merges nothing. Every
+# that moved meanwhile; a `pr view` after the first names the base `retarget` instead, when it is set, as a PR
+# retargeted meanwhile. `pr merge` writes its arguments to $FAKE_GH.merged as JSON, and merges nothing. Every
 # call is logged, one line each, in $FAKE_GH.calls. Any other call, such as another write, fails.
 FAKE_GH = f"""#!{sys.executable}
 import json, os, re, subprocess, sys, urllib.parse
@@ -77,7 +78,10 @@ elif args[:2] == ["api", "graphql"] and any("on StatusCheckRollup" in arg for ar
 elif args[:2] == ["api", "graphql"] and any("on PullRequest" in arg for arg in args):
     paged(next(pull["reviews"]["nodes"] for pull in served["pulls"] if pull["id"] == node), "reviews")
 elif args[:2] == ["pr", "view"]:
-    print(json.dumps(served["view"]))
+    view = served["view"]
+    if served.get("retarget") and open(os.environ["FAKE_GH"] + ".calls").read().count("pr view") > 1:
+        view = {{**view, "baseRefName": served["retarget"]}}
+    print(json.dumps(view))
 elif args == ["api", "user", "--jq", ".login"]:
     print(served["login"])
 elif args[:2] == ["pr", "merge"]:
@@ -535,47 +539,69 @@ def test_pr_merge_squashes_a_ready_pr_pinned_to_its_head_with_its_title_and_the_
     assert ran == ["pr", "merge", "7", "-R", "kulmin/app", *squash]
 
 
-# A merge record that fails one check, beside a PR body, and the blocker `pr merge` prints.
+PARTLY = "the merge would close {}, which the title, the record or the body only refs"
+# A merge record that fails one check, beside the PR's title or body as GitHub serves them, and the blocker
+# `pr merge` prints.
 UNMERGED = {
     "no issue link": (
         RECORD.replace("Closes #12", "About #12"),
-        BODY,
+        {},
         "the record links no issue: it needs a `Closes #N` or `Refs #N` line",
     ),
     "no net lines": (
         RECORD.replace("Net +3", "Plus 3"),
-        BODY,
+        {},
         "the record states no net lines added and removed",
     ),
     "an attribution line": (
         RECORD + "\nGenerated with an agent\n",
-        BODY,
+        {},
         "the record has an attribution line. The line: Generated with an agent",
     ),
     "a closing keyword for an issue the record refs": (
         RECORD.replace("Closes #12", "Refs #12, and fixed: kulmin/app#12"),
-        BODY,
-        "the record would close #12, which it or the body only refs",
+        {},
+        PARTLY.format("#12"),
     ),
     "a closing keyword for an issue the body refs": (
         RECORD.replace(
             "Closes #12", "Closes #12, Refs #13, resolves https://github.com/kulmin/app/issues/13"
         ),
-        BODY.replace("Closes #12", "Refs #12"),
-        "the record would close #12, #13, which it or the body only refs",
+        {"body": BODY.replace("Closes #12", "Refs #12")},
+        PARTLY.format("#12, #13"),
+    ),
+    "a closing keyword in the title, the squash's subject": (
+        RECORD.replace("Closes #12", "Refs #12"),
+        {"title": "fix: #12 the parser", "body": BODY.replace("Closes #12", "Refs #12")},
+        PARTLY.format("#12"),
+    ),
+    "a closing keyword in the body": (
+        RECORD.replace("Closes #12", "Refs #13"),
+        {"body": BODY.replace("Closes #12", "Refs #13, and this fixes #13 too")},
+        PARTLY.format("#13"),
+    ),
+    "a closing keyword for the second issue on a Refs line": (
+        RECORD.replace("Closes #12", "Refs #12\n\nFixes #13"),
+        {"body": BODY.replace("Closes #12", "Refs #12, #13")},
+        PARTLY.format("#13"),
     ),
     "a format character": (
         RECORD.replace("thing", "thi\N{ZERO WIDTH SPACE}ng"),
-        BODY,
+        {},
         "the record holds a control or format character, at line 1, column 13: U+200B",
+    ),
+    "a format character in the title": (
+        RECORD,
+        {"title": "feat: safe \N{RIGHT-TO-LEFT OVERRIDE}gnp.exe"},
+        "the title holds a control or format character, at column 12: U+202E",
     ),
 }
 
 
 @pytest.mark.parametrize("case", UNMERGED)
 def test_pr_merge_merges_nothing_for_a_record_that_fails_a_check(lab, case):
-    record, body, blocker = UNMERGED[case]
-    lab.served["view"]["body"] = body
+    record, view, blocker = UNMERGED[case]
+    lab.served["view"].update(view)
     result, ran = merged(lab, record)
     expected = f"BLOCKED: PR #7 at {lab.head}: {blocker}\n"
     assert (result.returncode, result.stdout, ran) == (1, expected, None), result.stdout + result.stderr
@@ -597,8 +623,24 @@ def test_pr_merge_refuses_when_the_base_moved_since_its_check(lab):
     refusal = (
         "steward pr merge: refused: PR #7's base moved since its check, so nothing is merged. Its base: "
     )
-    refusal += f"{'b' * 40}\n"
+    refusal += f"main at {'b' * 40}\n"
     assert (result.returncode, result.stdout, result.stderr, ran) == (1, "", refusal, None)
+
+
+def test_pr_merge_refuses_a_pr_retargeted_since_its_check(lab):
+    git("branch", "release", "main", cwd=lab.origin)  # a base whose SHA is the one checked
+    lab.served["retarget"] = "release"
+    result, ran = merged(lab)
+    base = git("rev-parse", "main", cwd=lab.seed)
+    refusal = (
+        "steward pr merge: refused: PR #7's base moved since its check, so nothing is merged. Its base: "
+    )
+    assert (result.returncode, result.stdout, result.stderr, ran) == (
+        1,
+        "",
+        f"{refusal}release at {base}\n",
+        None,
+    )
 
 
 def test_pr_merge_refuses_a_record_with_a_secret_before_reading_github(lab):

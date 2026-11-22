@@ -80,6 +80,10 @@ class Config(NamedTuple):
     allowed_tools: dict[str, tuple[str, ...]]
     rules: dict[str, tuple[str, ...]]
     due: dict[str, int]
+    lanes_max: int | None  # the most live lanes `lane start` allows ([lanes] max); None: no cap
+    # The host's available memory in MiB below which `lane start` refuses ([lanes] min_available_mb); None: no
+    # floor
+    min_available_mb: int | None
     # The vault path every entry `steward secret` reads starts with, ending in a slash; empty refuses all.
     agent_prefix: str
     secret_backend: str  # what `steward secret run` reads through, never guessed from the host
@@ -282,6 +286,12 @@ def load(root: Path) -> Config:
             due_seconds[kind] = parse_duration(due.get(kind, str, DEFAULT_DUE[kind]))
         except ValueError as error:
             raise due.error(kind, str(error)) from None
+    limits = top.table("lanes")
+    tables.append(limits)
+    bounds = {key: limits.get(key, int, 0) for key in ("max", "min_available_mb") if key in limits.data}
+    for key, value in bounds.items():
+        if value < 1:
+            raise limits.error(key, f"must be 1 or more, not {value}")
 
     return Config(
         root=root,
@@ -298,6 +308,8 @@ def load(root: Path) -> Config:
         allowed_tools={kind: tools.strings(kind, DEFAULT_ALLOWED_TOOLS[kind]) for kind in LANE_KINDS},
         rules={kind: rules.strings(kind) for kind in LANE_KINDS},
         due=due_seconds,
+        lanes_max=bounds.get("max"),
+        min_available_mb=bounds.get("min_available_mb"),
         agent_prefix=agent_prefix,
         secret_backend=secrets.choice("backend", SECRET_BACKENDS, "keepassxc"),
         secret_tool=secret_tools["secret_tool"],
@@ -373,6 +385,12 @@ codex = {DEFAULT_ASK_WAIT["codex"]}
 # How long a lane of each kind has before its worker_done is overdue.
 [due]
 {per_kind["due"]}
+# `steward lane start` refuses past `max` live lanes, or while the host's available memory (the available
+# column of `free -m`, in MiB) is below `min_available_mb`. Unset: no cap, no floor.
+[lanes]
+# max = 4
+# min_available_mb = 15000
+
 # The vault group agents may read through `steward secret`, for example "agents/<project>/"; empty: none.
 # backend: keepassxc (keepassxc-cli, on every OS, read by the agent `steward secret unlock` starts) or
 # secret-service (secret-tool, KeePassXC serving it). secret_tool, keepassxc_cli: the tool's absolute path,

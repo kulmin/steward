@@ -35,6 +35,7 @@ from helpers import (
     chained,
     codex_root_env,
     fed_after,
+    limit_lanes,
     old_host_id,
     skill,
     steward,
@@ -52,6 +53,7 @@ from steward import (
     lanecmd,
     lanes,
     log,
+    now,
     orca,
     orcabackend,
     plain,
@@ -2051,6 +2053,59 @@ def test_a_refused_lane_started_stores_no_blob_that_nothing_names(lab, monkeypat
     named = "".join(path.read_text() for path in log_files(lab.root)) + json.dumps(lanes.records(lab.root))
     stored = {path.name for path in (lab.root / "state" / "blobs").rglob("*") if path.is_file()}
     assert stored and {sha for sha in stored if blobs.PREFIX + sha not in named} == set()
+
+
+def test_lane_start_refuses_past_the_lane_cap_and_a_resume_takes_the_slot_of_the_lane_it_stops(lab):
+    # `[lanes] max` counts the live lanes (#543): a start past it is refused by name and makes nothing, while
+    # a resume stops the lane it takes over, so it takes that lane's slot rather than another.
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    limit_lanes(lab.root, max=1)
+    refused = lab.start("--kind", "author")
+    reason = "every lane slot is in use (1 live, [lanes] max 1): wait for one to settle"
+    assert (refused.returncode, refused.stderr) == (1, f"steward lane start: {reason}\n")
+    assert list(lanes.records(lab.root)) == [lane]
+    resumed = lab.started("--kind", "author", "--pr", "7", "--resume", lane)
+    assert lanes.owned(lab.root, lane)["resumed_by"] == resumed
+
+
+@pytest.mark.parametrize(
+    ("meminfo", "refused"),
+    [
+        ("MemFree:         1024000 kB\nMemAvailable:   20480000 kB\n", None),
+        (
+            "MemFree:         9216000 kB\nMemAvailable:   10240000 kB\n",
+            "the host has 10000 MiB of memory available, below the floor of 15000 MiB ([lanes] "
+            "min_available_mb)",
+        ),
+        (
+            None,
+            "the host's available memory cannot be read ({}: No such file or directory), so its floor "
+            "([lanes] min_available_mb) cannot be checked",
+        ),
+    ],
+    ids=["available-above-though-free-below", "available-below", "unreadable"],
+)
+def test_lane_start_holds_the_memory_floor_against_the_available_memory(
+    lab, monkeypatch, capsys, meminfo, refused
+):
+    # `[lanes] min_available_mb` is held against the memory `free` shows as available, never as free, which
+    # leaves out the cache the kernel gives back (#543); a host whose memory cannot be read, as macOS has no
+    # /proc, refuses every start while a floor is set. The memory is faked, never the host's.
+    fake = lab.tmp / "meminfo"
+    if meminfo:
+        fake.write_text(meminfo)
+    monkeypatch.setattr(now, "MEMINFO", str(fake))
+    limit_lanes(lab.root, min_available_mb=15000)
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    code = cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
+    said = capsys.readouterr().err
+    if refused is None:
+        assert code == 0, said
+    else:
+        assert (code, said) == (1, f"steward lane start: {refused.format(fake)}\n")
+        assert lanes.records(lab.root) == {}
 
 
 @pytest.mark.parametrize("ended", [True, False], ids=["ended", "unended"])

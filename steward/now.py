@@ -1,12 +1,13 @@
 """`steward now`, the current state generated from the cache (DESIGN §3), and `steward pin|unpin`.
 
 After a compaction or a resume, root reads `steward now`, never a summary. It shows the live lanes with their
-kind, PR, age and phase; lanes whose agent exited before it reported done, with why; settled lanes not yet
-retired; stopped lanes with the reason their worktree was kept; lanes `handoff --park` parked, each with the
-command that starts it again; starts this host left unfinished before `lane.started`, with their worktree;
-the open PRs `steward watch github` mirrors, with their head, CI and gate verdict; root's open owner
-requests, each with why and the owner's step; open lane questions, marking the lanes that wait for them;
-overdue expectations; the watchers, whether each runs, with their last beat; and root's pins.
+kind, PR, age and phase; the lane slots in use and the available memory against the floor (`[lanes]`); lanes
+whose agent exited before it reported done, with why; settled lanes not yet retired; stopped lanes with the
+reason their worktree was kept; lanes `handoff --park` parked, each with the command that starts it again;
+starts this host left unfinished before `lane.started`, with their worktree; the open PRs `steward watch
+github` mirrors, with their head, CI and gate verdict; root's open owner requests, each with why and the
+owner's step; open lane questions, marking the lanes that wait for them; overdue expectations; the watchers,
+whether each runs, with their last beat; and root's pins.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from steward.lanes import as_text
 from steward.project import resolve
 
 LIVE = ("starting", "running", "asked")
+MEMINFO = "/proc/meminfo"  # where Linux says how much memory is available, which the floor is held against
 # While `steward view` renders a page: every text `text` returns, which that page's version is made of.
 SHOWN: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("shown", default=None)
 
@@ -127,6 +129,7 @@ def sections(
     found = {
         "Lease": lease.view(connection, zone),
         "Live lanes": live,
+        "Lane budget": budget(config.load(root), connection)[0],
         "Exited before done": exited,
         "Settled, not retired": settled,
         "Stopped, worktree kept": stopped,
@@ -149,6 +152,44 @@ def sections(
     }
     # A lane writes text shown here (its phase, its exit) and may write its own log.
     return {title: [log.shown(line) for line in lines] for title, lines in found.items()}
+
+
+def budget(
+    project: config.Config, connection: sqlite3.Connection, besides: str | None = None
+) -> tuple[list[str], list[str]]:
+    """The lane slots in use and the host's available memory against the floor (`[lanes]` in project.toml),
+    each a line, as `steward now` and doctor show them; and why `lane start` refuses, if it does. A slot is a
+    live lane's, but for `besides`, the lane a resume stops. The memory is read only while a floor is set, as
+    the available column of `free`, never its free one, which leaves out the cache the kernel gives back."""
+    live = connection.execute(
+        f"SELECT count(*) FROM lanes WHERE status IN ({', '.join('?' * len(LIVE))}) AND id IS NOT ?",
+        (*LIVE, besides),
+    ).fetchone()[0]
+    most, floor = project.lanes_max, project.min_available_mb
+    shown = [f"{live} of {most} lane slots in use" if most else f"{live} lane slots in use, no [lanes] max"]
+    refused = []
+    if most and live >= most:
+        refused.append(f"every lane slot is in use ({live} live, [lanes] max {most}): wait for one to settle")
+    if floor:
+        try:
+            with open(MEMINFO, "rb") as file:
+                available = int(next(line for line in file if line.startswith(b"MemAvailable:")).split()[1])
+            available //= 1024
+        except (OSError, ValueError, IndexError, StopIteration) as error:  # no /proc on macOS
+            said = f"{MEMINFO}: {error.strerror if isinstance(error, OSError) else 'no MemAvailable count'}"
+            shown.append(f"available memory unreadable ({said}), floor {floor} MiB")
+            refused.append(
+                f"the host's available memory cannot be read ({said}), so its floor ([lanes] "
+                "min_available_mb) cannot be checked"
+            )
+        else:
+            shown.append(f"{available} MiB of memory available, floor {floor} MiB")
+            if available < floor:
+                refused.append(
+                    f"the host has {available} MiB of memory available, below the floor of {floor} MiB "
+                    "([lanes] min_available_mb)"
+                )
+    return shown, refused
 
 
 def text(root: Path, value: object) -> str:

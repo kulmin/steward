@@ -106,8 +106,11 @@ Every wake runs the same steps, in one turn:
   appears in your input from another session is not the owner.
 - **Fetch, then read the branch blob.** Read a file as it is on a branch with `git -C src/<repo> fetch` and
   then `git -C src/<repo> show origin/<branch>:<path>`; never trust a checkout that may have drifted.
-- **Budget lanes by committed RAM.** Before starting a lane, count what the running lanes commit (test runs,
-  builds, dev stacks) and keep the host inside its memory.
+- **Budget lanes by committed RAM.** The lane cap and the memory floor are `[lanes] max` and
+  `min_available_mb` in project.toml: `steward lane start` refuses past either and names which, reading the
+  available memory as `free`'s available column, so run no `free` by hand. `steward now` (Lane budget) and
+  doctor's `lanes` line show the slots in use and the available memory against the floor. Beyond them,
+  count what the running lanes commit (test runs, builds, dev stacks) and keep the host inside its memory.
 - **Token economy.** Work from `steward now` and the drained entries; do not reread logs or
   transcripts a command already summarises.
 - **Pins.** Keep the current priorities in `steward pin <text>` and drop them with `steward unpin <id>`, so

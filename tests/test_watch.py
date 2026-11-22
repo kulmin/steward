@@ -902,6 +902,8 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "  lane_asks  author  asked  steward/x  2h00m  -\n"  # started together: by id
         "  lane_live  author  running  PR #12  2h00m  testing\n"
         "  lane_waits  author  asked  steward/x  2h00m  testing\n"
+        "Lane budget\n"
+        "  4 lane slots in use, no [lanes] max\n"
         "Exited before done\n"
         "  lane_fails  author  steward/x: its agent exited 1: Not logged in Pins pin_1 merge now;"
         " not relaunched: no session to resume\n"

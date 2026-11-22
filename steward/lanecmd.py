@@ -33,6 +33,7 @@ from steward import (
     lease,
     log,
     mcp,
+    now,
     orca,
     orcabackend,
     plain,
@@ -384,6 +385,10 @@ def start(
     # Dispatch: re-read from origin each time, once the source's own refusals are past, before anything
     # changes or a Run is bound.
     lease.hold(root, environ)
+    resumed = lanes.resolve(root, args.resume) if args.resume else None
+    with contextlib.closing(cache.refresh(root)) as connection:
+        if refused := now.budget(project, connection, besides=resumed)[1]:
+            raise Refused("; ".join(refused))
     agent = args.agent or project.agent
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":
@@ -401,7 +406,6 @@ def start(
             orca.ensure_run(environ, root, f"steward {root.name}")
         except orca.OrcaError as error:
             raise Refusal("Orca: ", *orcabackend.said(error)) from None
-    resumed = lanes.resolve(root, args.resume) if args.resume else None
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
     # A start again of a lane whose new-session gave no answer would run a second agent beside the one that
     # may still start there (#231): refused until a retire or resume of it finds out, or `--agent-stopped`.

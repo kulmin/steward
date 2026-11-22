@@ -41,6 +41,10 @@ and never copies a project rule: the snippets are appended for you, and the brie
 project rules appended to your brief". A missing snippet refuses the start. "yes adopt this rule now" (the
 owner, adopting the first project rule)
 
+A brief that holds a control character other than a tab or a line break, LF or CRLF (a Unicode Cc or Cf, a
+lone CR, a zero-width or bidi mark among them, a lone surrogate, or a line or paragraph separator) refuses the
+start before anything is dispatched, so you never check a brief for them by hand.
+
 Every start records a default expectation that the lane reports done by its due time; pass `--due` when
 the default for its kind is wrong.
 

@@ -87,7 +87,7 @@ def run(args: argparse.Namespace) -> int:
         for orca_run in args.drop:
             _drop(root, environ, orca_run)
         # While this host's inbox watcher runs it is the mailbox's one consumer: a drain's pull would take
-        # what the watcher peeked and is logging (`OrcaBackend.inbox`).
+        # what wakes the watcher's wait (`OrcaBackend.inbox`).
         unpulled, _, _ = deliver(root, environ, actor="root", pull=not watch.running(root, "inbox"))
         for orca_run, why in unpulled.items():
             why = log.recordable(*why)
@@ -249,15 +249,15 @@ def _pull(
     cannot = {run: cannot_pull(run, runs[run], why, coordinated) for run, why in unpulled.items()}
     remedies = {run: _remedy(run, runs[run], coordinated) for run in unpulled}
     if held and not interval:  # a command says what it held
-        unread = Marked(("its batch stays unread there until a pull logs it, as ", *held))
-        cannot[mine] = unread.then(" (drain again)")
+        later = Marked(("Orca keeps its batch for a later pull, which logs it, as ", *held))
+        cannot[mine] = later.then(" (drain again)")
     return cannot, remedies, answered
 
 
 def kept(root: Path) -> set[str]:
-    """The Runs that may hold a message no pull logged: a Run is kept from each message a pull's peek of it
-    shows (`OrcaBackend.inbox`), and from the retire that ends its last live lane on this host, once that
-    lane's agent is stopped (`lanecmd`), until a pull's peek of it shows none or the owner drops it
+    """The Runs that may hold a message no pull logged: a Run is kept from each batch a pull of it is
+    handed (`OrcaBackend.inbox`), and from the retire that ends its last live lane on this host, once that
+    lane's agent is stopped (`lanecmd`), until a pull of it is handed none or the owner drops it
     (`--drop`); nothing else (an Orca error, a refusal, no answer) changes that. Each is pulled, whether a
     live lane records it or not, so a message a lane sent before its retire is logged, however late a pull
     reads it (#140, #143)."""

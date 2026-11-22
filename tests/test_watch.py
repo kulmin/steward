@@ -1981,13 +1981,15 @@ def waiting(lab):
 
 @pytest.mark.parametrize("backend", ["auto", "plain"], ids=["as-started", "plain-since"])
 def test_the_orca_inbox_watcher_holds_the_run_mailbox_so_no_report_wakes_the_coordinator(
-    orca, watching, backend
+    orca, watching, monkeypatch, backend
 ):
     # Orca wakes the coordinator's terminal for a Run message while no waiter holds the mailbox (#25;
-    # orca-ide 1.4.256), and marks a dispatch's heartbeats read on its worker_done. So the watcher takes a
-    # heartbeat and its pull waits again, within the interval, and the worker_done that ends a lane finds it
-    # waiting: also once dispatch.backend says plain, as an Orca lane started before reports to the Run all
-    # the same.
+    # orca-ide 1.4.256), and 2 s after one no wait took at its arrival (#547, 1.4.269: here at once, so a
+    # take apart from the wait the message woke is nudged), and marks a dispatch's heartbeats read on its
+    # worker_done. So the watcher's wait takes a heartbeat as it lands and its pull waits again, within the
+    # interval, and the wait the worker_done that ends a lane finds takes it: also once dispatch.backend says
+    # plain, as an Orca lane started before reports to the Run all the same.
+    monkeypatch.setenv("FAKE_ORCA_REPOINT", "0")
     lab = orca
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "investigate")
@@ -2475,12 +2477,12 @@ def test_an_orca_inbox_watcher_killed_after_its_import_loses_and_repeats_nothing
     )
     lines = ["DELIVERY d_* 4 status,question,escalation,worker_done"]
 
-    # A long interval: the watcher logs the messages it peeked, then takes them.
+    # A long interval: the watcher's first wait takes the messages that wait already, then logs them.
     inbox = watching("inbox", lab.root, interval=60)
     assert inbox.line() == "START inbox -"
     delivered = inbox.line()
     assert [masked(delivered)] == lines
-    assert taken(lab)  # logged first, taken after
+    assert taken(lab)
     assert steward("inbox", "drain", cwd=lab.root).stdout.splitlines()[0] == delivered
     inbox.process.kill()
     inbox.rest()

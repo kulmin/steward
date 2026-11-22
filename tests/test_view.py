@@ -18,7 +18,7 @@ import unicodedata
 import urllib.parse
 
 import pytest
-from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, steward
+from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, limit_lanes, steward
 
 from steward import blobs, cache, events, lanes, now, watch
 from steward.view import LANE_GROUPS, Viewer
@@ -384,6 +384,27 @@ def test_api_version_changes_once_a_new_event_is_ingested_a_blob_lands_or_a_watc
         {page for page in pages if after[page] != before[page]} for before, after in itertools.pairwise(looks)
     ]
     assert changed == [{"/", "/monitors"}, {"/", "/monitors"}, {"/"}]
+
+
+def test_the_now_page_reloads_for_its_lane_budget_but_not_for_each_change_of_the_memory_available(
+    project, serve, tmp_path, monkeypatch
+):
+    # Its version follows `[lanes]` and whether `lane start` refuses, with no byte of log, never the memory
+    # available alone, which changes on every look (#543). The memory is faked, never the host's.
+    meminfo = tmp_path / "meminfo"
+    monkeypatch.setattr(now, "MEMINFO", str(meminfo))
+    viewer = serve()
+    looks = []
+    for change in (
+        lambda: meminfo.write_text("MemAvailable:   20480000 kB\n"),
+        lambda: limit_lanes(project, max=4, min_available_mb=15000),
+        lambda: meminfo.write_text("MemAvailable:   19456000 kB\n"),  # less, still above the floor
+        lambda: meminfo.write_text("MemAvailable:   10240000 kB\n"),  # below: `lane start` refuses
+    ):
+        change()
+        looks.append(version(viewer, "/"))
+    assert [after != before for before, after in itertools.pairwise(looks)] == [True, False, True]
+    assert "10000 MiB of memory available, floor 15000 MiB" in fetch(viewer, "/")[2]
 
 
 def test_steward_view_prints_its_url_and_serves_until_interrupted(project):

@@ -1,6 +1,8 @@
 """`steward pr ready <N>`: the merge-readiness checks of the steward-merge skill, all on one head, as one
 command that writes nothing to GitHub. It prints READY with the head and the base it checked, or one line per
-blocker; any text of the PR's it quotes goes behind a fixed marker, `Written`.
+blocker; any text of the PR's it quotes goes behind a fixed marker, `Written`. `steward pr merge <N> --record
+<file>`: the same checks, and the coordinator's merge record's, then the squash, pinned to the head and the
+base they read.
 
 `steward watch github`: the project's one GitHub poller, one GraphQL request a tick for the open PRs of every
 repo project.toml marks `watch = true`, which writes each PR's transitions as events and fills the cache's
@@ -81,8 +83,35 @@ REVIEWS = f"""query($id: ID!, $endCursor: String) {{ node(id: $id) {{ ... on Pul
   reviews(first: 100, after: $endCursor) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {REVIEW} }} }}
 }} }} }}"""
 INT = 2**31  # GraphQL's Int is 32 bits: a PR number at or past it cannot be asked for
+# The repos `pr merge` reads GitHub's current name of, one request each while the lease is held: a link names
+# them, and a text anyone who can edit the PR writes may name thousands
+LOOKUPS = 10
 VERDICTS = ("clean", "changes-requested")  # what `gate record` records: a review's CLEAN or CHANGES REQUESTED
 LINKS = re.compile(r"\b(?:Closes|Refs) #\d+\b")
+# An issue or a PR as GitHub links one: #N, GH-N, <owner>/<repo>#N or its URL; the groups are the repo, of
+# the URL or before the #, none for the PR's own, and the number.
+ISSUE = re.compile(
+    r"(?:https?://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/|([\w.-]+/[\w.-]+)?#|GH-)(\d+)\b", re.I
+)
+# A keyword, a colon or not, and the issues it links (`ISSUE`), a list joined by commas, `&` or `and`: one of
+# GitHub's closing keywords, by which it closes an issue the merge commit's message links, and the Refs link,
+# which marks one partly done. Read loosely, case and spacing aside, and a list after a closing keyword too,
+# so a variant GitHub may take is caught. Each run of spacing splits only one way, so the scan stays linear.
+CLOSING, REFS = (
+    re.compile(rf"\b{keyword}\s*(?::\s*)?{ISSUE.pattern}(?:(?:[\s,&]|\band\b)*{ISSUE.pattern})*", re.I)
+    for keyword in (r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)", "refs")
+)
+# What GitHub reads of a PR when it squashes it, beside its base branch's SHA, by `pr view` field and name:
+# `merge` refuses when any differs from what `ready` checked. `closingIssuesReferences` is the issues GitHub
+# closes as the PR merges, beside those the squash commit's message closes: those its body links by a closing
+# keyword, and those linked to it by hand (the Development sidebar, or a branch made from an issue).
+MERGE_READS = {
+    "baseRefName": "base branch",
+    "headRefOid": "head",
+    "title": "title",
+    "body": "body",
+    "closingIssuesReferences": "linked issues",
+}
 # A line that states the net lines, in a form the owner's merged bodies use, with a hyphen or a minus sign
 # (U+2212): the word net and a signed count, in either order ("Net +36 / -4", "+22 -3 lines, so 19 lines
 # net"), or a count added and one removed beside the word lines ("+43 / -1 lines"). A sign follows no word
@@ -133,7 +162,24 @@ def configure(parser: argparse.ArgumentParser) -> None:
         + "; refuses (1) when the repo is not watched or `steward watch github` does not run on this host. "
         "A head the watcher has not seen yet is waited for.",
     )
-    for action in (ready, wait):
+    merge = actions.add_parser(
+        "merge",
+        parents=[global_options()],
+        help="run `pr ready`'s checks and the merge record's, then squash the PR pinned to the head and base "
+        "they read",
+        description="Run `pr ready`'s checks, and check the merge record: an issue link, net lines, no "
+        "attribution line, no issue the merge closes (those GitHub links to the PR, and those a closing "
+        "keyword in the record or the title links) that the record, the title or the body only refs, no "
+        "control or format character in the record or the title, no secret. When all pass, squash the PR "
+        "with --match-head-commit at the head they read, its title and number the subject (never through a "
+        "shell) and the record the body, unless its base branch or that branch's SHA, its head, title, body "
+        "or linked issues changed since. Prints MERGED and exits 0, or each blocker and exits 1; a refusal "
+        "exits 1 too.",
+    )
+    merge.add_argument(
+        "--record", required=True, metavar="<file>", help="the merge record, the commit's body; - reads stdin"
+    )
+    for action in (ready, wait, merge):
         action.add_argument("number", type=int, metavar="<N>", help="the PR's number")
         action.add_argument("--repo", help="the repo, as named in project.toml (default: the only one)")
     wait.add_argument(
@@ -160,13 +206,21 @@ def run(args: argparse.Namespace) -> int:
             print(log.inert(log.recordable(*line)))
             return WAITED[outcome]
         lease.hold(root, dict(os.environ))  # the merge check: re-read from origin each time
-        lines = ready(root, repo, args.number)
+        if args.action == "merge":
+            lines = merge(root, repo, args.number, _read(args.record).decode())
+        else:
+            lines = ready(root, repo, args.number)[2]
     except (*log.ERRORS, ValueError) as error:  # a refusal may quote what gh, git or the PR said
         print(log.inert(f"steward pr {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 2 if isinstance(error, lanecmd.UsageError) else 1
     for line in lines:
         print(log.inert(log.recordable(*line)))
-    return 0 if lines[0][0].startswith("READY") else 1
+    return 0 if lines[0][0].startswith(("READY", "MERGED")) else 1
+
+
+def _read(name: str) -> bytes:
+    """The file `name`'s bytes, or stdin's for -."""
+    return sys.stdin.buffer.read() if name == "-" else Path(name).read_bytes()
 
 
 def configure_gate(parser: argparse.ArgumentParser) -> None:
@@ -233,7 +287,7 @@ def _record(root: Path, repo: config.Repo, args: argparse.Namespace) -> str:
             *why,
             ")",
         )
-    body = sys.stdin.buffer.read() if args.body_file == "-" else Path(args.body_file).read_bytes()
+    body = _read(args.body_file)
     scrub.check(body.decode())
     head = json.loads(_gh("pr", "view", str(number), "-R", repo.slug, "--json", "headRefOid"))["headRefOid"]
     if head != args.head:
@@ -346,13 +400,17 @@ def ci(checks: list[dict], repo: config.Repo, now: float) -> tuple[str, tuple[st
     return "passed", ()
 
 
-def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
-    """READY as one line's parts, or each blocker's, for PR `number` of `repo`, as the checklist of the
-    steward-merge skill finds it on the head GitHub names now."""
+def ready(
+    root: Path, repo: config.Repo, number: int, record: str | None = None
+) -> tuple[dict, str, list[tuple[str, ...]]]:
+    """PR `number` of `repo` as GitHub names it now (its head, base and title, and the subject its squash
+    takes), its base's SHA, and READY as one line's parts, or each blocker's, as the checklist of the
+    steward-merge skill finds it on that head; with `record`, a merge record, its own checks' too
+    (`_merge_record`)."""
     slug, pull = repo.slug, f"repos/{repo.slug}/pulls/{number}"
-    pr = json.loads(
-        _gh("pr", "view", str(number), "-R", slug, "--json", "state,headRefOid,baseRefName,isDraft,body")
-    )
+    fields = ",".join(("state", "isDraft", "url", *MERGE_READS))
+    pr = json.loads(_gh("pr", "view", str(number), "-R", slug, "--json", fields))
+    pr["subject"] = f"{pr['title']} (#{number})"  # the squash commit's
     head, base, body = pr["headRefOid"], pr["baseRefName"], pr["body"]
     login = _gh("api", "user", "--jq", ".login").strip()  # the account every lane, and so every gate, runs as
     blockers: list[tuple[str, ...]] = []
@@ -398,19 +456,111 @@ def ready(root: Path, repo: config.Repo, number: int) -> list[tuple[str, ...]]:
 
     if pr["isDraft"]:
         blockers.append(("the PR is a draft",))
-    if not LINKS.search(body):
-        blockers.append(("the body links no issue: it needs a `Closes #N` or `Refs #N` line",))
-    if not NET.search(body):
-        blockers.append(("the body states no net lines added and removed",))
-    if line := ATTRIBUTION.search(body):
-        blockers.append(Marked(("the body has an attribution line",)).marked("The line", Written(line[0])))
+    blockers += _stated(body, "the body")
+    if record is not None:
+        blockers += _merge_record(pr, record)
 
     base_sha, conflict = _conflict(slug, head, base)
     blockers += conflict
     if blockers:
-        return [(f"BLOCKED: PR #{number} at {head}: ", *blocker) for blocker in blockers]
+        return pr, base_sha, [(f"BLOCKED: PR #{number} at {head}: ", *blocker) for blocker in blockers]
     sources = " and ".join(source for source, _, _ in latest)
     line = f"READY: PR #{number} at {head}, gated CLEAN by {sources}, its base at {base_sha}"
+    return pr, base_sha, [Marked((line,)).marked("The base", Written(base))]
+
+
+def _stated(text: str, what: str) -> list[tuple[str, ...]]:
+    """The blockers of `text`, `what` names (a PR's body or a merge record): it links no issue, states no net
+    lines, or has an attribution line."""
+    blockers: list[tuple[str, ...]] = []
+    if not LINKS.search(text):
+        blockers.append((f"{what} links no issue: it needs a `Closes #N` or `Refs #N` line",))
+    if not NET.search(text):
+        blockers.append((f"{what} states no net lines added and removed",))
+    if line := ATTRIBUTION.search(text):
+        blockers.append(Marked((f"{what} has an attribution line",)).marked("The line", Written(line[0])))
+    return blockers
+
+
+def _merge_record(pr: dict, record: str) -> list[tuple[str, ...]]:
+    """The blockers of a merge `record`, the squash commit's body, for `ready`'s read `pr`: those of
+    `_stated`; an issue the merge would close though the record, the subject or the PR's body only refs it
+    (any issue on a Refs line), as partly done, the merge closing each issue GitHub links to the PR and each a
+    closing keyword (`CLOSING`) in the subject or the record links; and a control or format character
+    (`log.control`) in the record or the subject, which makes the commit read as other than it is, the
+    subject being one line. Issues compare by their number and their repo's name as GitHub names it now,
+    which follows a rename or a transfer: the PR's own repo by its `url`, and any repo a link names, when an
+    issue of that number is both closed and refed, by GitHub's answer for that name, a refusal when it has
+    none or past `LOOKUPS` such repos."""
+    blockers = _stated(record, "the record")
+    subject, own = pr["subject"], "/".join(pr["url"].split("/")[3:5])
+    linked = {
+        (f"{i['repository']['owner']['login']}/{i['repository']['name']}", i["number"])
+        for i in pr["closingIssuesReferences"]
+    }
+    closing, refs = _linked(CLOSING, (subject, record)), _linked(REFS, (subject, record, pr["body"]))
+    both = {number for _, number in linked | closing} & {number for _, number in refs}
+    named = {repo for repo, number in closing | refs if repo and number in both}
+    if len(named) > LOOKUPS:
+        raise Refusal(
+            f"refused: the title, the record and the body name {len(named)} repos for an issue number both "
+            f"closed and refed, more than the {LOOKUPS} whose current names it reads"
+        )
+    names = {repo: _gh("api", f"repos/{repo}", "--jq", ".full_name").strip() for repo in named}
+
+    def current(issues: set[tuple[str, int]]) -> set[tuple[str, int]]:
+        return {(names[repo] if repo else own, number) for repo, number in issues if number in both}
+
+    if partly := sorted((linked | current(closing)) & current(refs)):
+        issues = ", ".join(f"{'' if repo == own else repo}#{number}" for repo, number in partly)
+        blockers.append(
+            (f"the merge would close {issues}, which the title, the record or the body only refs",)
+        )
+    if found := next(((column, char) for column, char in enumerate(subject, 1) if log.control(char)), None):
+        column, char = found
+        blockers.append(
+            (f"the title holds a control or format character, at column {column}: U+{ord(char):04X}",)
+        )
+    if found := next(log.controls(record), None):
+        line, column, char = found
+        at = f"line {line}, column {column}: U+{ord(char):04X}"
+        blockers.append((f"the record holds a control or format character, at {at}",))
+    return blockers
+
+
+def _linked(keyword: re.Pattern, texts: tuple[str, ...]) -> set[tuple[str, int]]:
+    """Each issue `keyword` (`CLOSING` or `REFS`) links in any of `texts`: the repo it names, empty for the
+    PR's own, and its number as a number (#013 is #13)."""
+    return {
+        (url or named, int(number))
+        for text in texts
+        for link in keyword.finditer(text)
+        for url, named, number in ISSUE.findall(link[0])
+    }
+
+
+def merge(root: Path, repo: config.Repo, number: int, record: str) -> list[tuple[str, ...]]:
+    """Squash PR `number` of `repo`, `record` the commit's body, once `ready` finds it READY with `record`:
+    pinned to the head `ready` read (`--match-head-commit`, so GitHub refuses a head that moves later), and
+    refused when what GitHub reads of the PR as it merges (`MERGE_READS`), or its base branch's SHA, changed
+    from what `ready` read. The subject is `ready`'s, passed as one argument, never through a shell. MERGED
+    as one line's parts, or `ready`'s blockers."""
+    scrub.check(record)  # the record goes into the base's history, in the open
+    pr, base_sha, lines = ready(root, repo, number, record)
+    if not lines[0][0].startswith("READY"):
+        return lines
+    head, base = pr["headRefOid"], pr["baseRefName"]
+    now = json.loads(_gh("pr", "view", str(number), "-R", repo.slug, "--json", ",".join(MERGE_READS)))
+    changed = [name for field, name in MERGE_READS.items() if now[field] != pr[field]]
+    if _base(repo.slug, now["baseRefName"]) != base_sha:
+        changed.append("base branch's SHA")
+    if changed:
+        raise Refusal(
+            f"refused: PR #{number}'s {', '.join(changed)} changed since its check, so nothing is merged"
+        )
+    squash = ("--squash", f"--match-head-commit={head}", f"--subject={pr['subject']}", f"--body={record}")
+    _gh("pr", "merge", str(number), "-R", repo.slug, *squash)
+    line = f"MERGED: PR #{number} at {head}, squashed onto its base at {base_sha}"
     return [Marked((line,)).marked("The base", Written(base))]
 
 
@@ -462,8 +612,7 @@ def _conflict(slug: str, head: str, base: str) -> tuple[str, list[tuple[str, ...
     checkout's refs or objects, which a lane may write, forging a ref, a commit's parents or a tree (#450).
     GitHub lists at most FILES files of a comparison, and no count of the rest, so a side that lists FILES
     blocks too."""
-    ref = _gh("api", f"repos/{slug}/git/ref/heads/{urllib.parse.quote(base)}")  # this exact ref, or a 404
-    base_sha = json.loads(ref)["object"]["sha"]
+    base_sha = _base(slug, base)
 
     def compared(since: str, tip: str) -> dict:
         # per_page: one commit, of the commits nothing here reads; the files are on that first page
@@ -486,11 +635,16 @@ def _conflict(slug: str, head: str, base: str) -> tuple[str, list[tuple[str, ...
     return base_sha, []
 
 
+def _base(slug: str, base: str) -> str:
+    """The SHA of the branch `base` on GitHub: this exact ref, or a 404."""
+    return json.loads(_gh("api", f"repos/{slug}/git/ref/heads/{urllib.parse.quote(base)}"))["object"]["sha"]
+
+
 def _gh(*args: str, partial: bool = False) -> str:
-    """What the read `gh <args>` printed. It runs in a process group of its own, which never outlives the
-    call, and refuses once `GH_WAIT` seconds pass or when gh fails, quoting gh behind a marker; with
-    `partial`, a GraphQL answer gh fails for that still holds data, beside errors for some of it, is what it
-    printed too."""
+    """What `gh <args>` printed, a read or `merge`'s one write. It runs in a process group of its own, which
+    never outlives the call, and refuses once `GH_WAIT` seconds pass or when gh fails, quoting gh behind a
+    marker; with `partial`, a GraphQL answer gh fails for that still holds data, beside errors for some of
+    it, is what it printed too."""
     named = " ".join(args[:3])
     try:
         with process.group(

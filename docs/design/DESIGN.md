@@ -76,7 +76,7 @@ orchestration and orca-cli are today.
 | `steward-dispatch` | Briefing and launching lanes: file the issue first, check for a live lane, brief the property rather than the mechanism, choose the model, one dispatch per new task, an outcome check per instruction. The brief template lives here. | Before any worker-start or instruction to a lane. |
 | `steward-lane` | The worker contract (today's "Worker digest"): checkpoints and inbox, exact-head verification, only tests that pass the test-worth rule (§8), publish immediately, signed non-force pushes, heavy slots, stop what you start, bank evidence as you go, report through `steward report`, use secrets only through `steward secret run`. | Injected into every brief; a lane loads it first. |
 | `steward-gate` | The independent exact-head gate: a fresh worker runs `/code-review high <PR>` (Codex: the same review in its own turn, by the skill's Codex paragraph, with no nested `codex`) and posts its findings and the verdict as one pull-request review naming the head, REAL and THEORETICAL apart. Gates verify rather than redo and mutate rather than read, demanding a new test only for a surviving mutant that changes behaviour that matters (test worth, §8); REAL vs THEORETICAL findings; delta scope; circuit breaker at 5 rounds; `steward gate record` when GitHub refuses the paced verdict review twice, and on a head that already holds a recorded verdict, as well as the review. | Dispatching or running a gate; reading a verdict. |
-| `steward-merge` | Merge readiness, `steward pr ready`, overlap prediction, disjoint-behind-main, no stacks (native stacks only when unavoidable), cancel red runs, squash with `--match-head-commit`. | Before every merge. |
+| `steward-merge` | Merge readiness, `steward pr ready`, overlap prediction, disjoint-behind-main, no stacks (native stacks only when unavoidable), cancel red runs, the squash with `steward pr merge`. | Before every merge. |
 | `steward-release` | A milestone per release, a receipt per merged PR, staging acceptance per merge, a final RC pass on the exact SHA, owner tags SemVer, features finished in the same release, never move a tag. | Release planning, acceptance, tagging. |
 | `steward-acceptance` | Visible-browser evidence, labelled before/after screenshots for visible changes (`gh --attach`), the staging acceptance recipe, and the project's login plug-in. | Acceptance or browser-proof lanes. |
 | `steward-monitors` | The monitor set, the line protocol, re-arming, proving a monitor emits, one GitHub poller, Monitors rather than background shells, and a Codex root's watchers, which `steward root` arms (C5). | Arming or debugging any watch. |
@@ -1650,7 +1650,7 @@ scripts move to the project skill and plugins.
 
 | Today | Becomes |
 | --- | --- |
-| worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout (above), whose `setup` the preamble has the lane run first, starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. |
+| worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout (above), whose `setup` the preamble has the lane run first, starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. Before it makes anything, it refuses while the host's available memory (Linux's `MemAvailable`, `free`'s available column; on macOS, `vm_stat`'s pages free, inactive and speculative) is below `[lanes] min_available_mb` MiB, or cannot be read; or past `[lanes] max` slots in use, a slot being a live lane's or this host's unfinished start's, counted under the slots' lock, and counted again under it as the lane's launch record takes its slot, so two starts never both take the last. A start so refused changes nothing: it stops no lane, writes no record and dispatches nothing. A resume takes the slot of the lane it stops, and counts again after that stop: whatever refuses that second count (a start that took the freed slot before the resume's record, the slots' lock, the cache, or the record's write) refuses the resume after its stop, saying the lane is detached with nothing lost and to run the resume again. With neither key set, nothing is refused and the cache is not read. |
 | re-dispatching after a reboot or move | `steward lane redispatch <old lane> [--head <sha>] [--model <m>] [--effort <e>]`: for a lane the lease's release vouched for, the brief its vouched `lane.started` names + one resume preamble, with that event's kind, repo, PR, agent, model and effort (§2), on the lane's pushed branch from its base, a PR's read from origin, at exactly the head its park recorded, or the one `--head` names, in a fresh worktree; a gate on the head its brief names, which `--head` cannot change; it refuses a lane that is not parked, a branch or a gate's PR whose head moved, and a lane redispatched already (its vouch used, naming the new lane, as `lane start --resume` records `resumed_by`) |
 | `resolve_lane.py`, `live_lanes.py`, `lane_sample.py`, `worker_status.py`, `worktree-free.sh` | `steward lane list\|show\|resolve\|free\|cpu`: one worker-list parser (the inventory found six that disagree) |
 | `retire-worker.sh`, `sweep-retired.sh` | `steward lane retire <lane>` and `steward lane sweep [--no-release]`, using the union of both scripts' safety tests |
@@ -1662,6 +1662,7 @@ scripts move to the project skill and plugins.
 | `pr_monitor.py` | `steward watch prs`: the same SNAPSHOT/CHANGED/ALERT lines, including HOST-MEMORY |
 | `ghs` | `steward pr is <N> merged\|green\|moved\|gated…` (0 for yes; each other answer has its own code, never a refusal's 1 or a usage error's 2) |
 | `pregate_check.sh`, `gate_state.py`, `codex_state.py` | `steward pr ready <N>` (#359): one shared gate/Codex/CI classifier (the inventory found 3 to 4 copies that diverge) |
+| the hand-typed `steward-merge` merge block | `steward pr merge <N> --record <file>` (#542): `pr ready`'s checks and the merge record's (an issue link, net lines, no attribution, no issue the merge closes (those GitHub links to the PR, and those a closing keyword in the record or the title links) that one of them only refs, each issue by repo and number, no control or format character in the record or the title, no secret), then `gh pr merge --squash --match-head-commit` at the head they read, the title and number the subject as one argument, refused when the base branch or its SHA, the head, the title, the body or the linked issues changed since |
 | `pr-check-watch` | `steward pr wait <N> --head <sha> [--timeout <d>]` (below): reads the github watcher's events and the `prs` mirror, never GitHub, instead of polling privately every 15 s |
 | `gate_ledger.py`, `ledger/` | `steward gate record\|dispose\|show` |
 | `heavy` | `steward heavy -- <cmd>` |
@@ -2226,7 +2227,8 @@ prints a reply's first line as it is; both indent each line after the first.
 copy, a conflict copy of a log day file, whose events no command reads (resume refuses while one is there,
 §6.6, its step 2), and a lease this host does not hold: missing, released or held elsewhere (§6.2).
 `steward now` lists a settled lane not yet retired, a stopped lane whose kept worktree needs a decision, and
-an overdue expectation.
+an overdue expectation; it and doctor's `lanes` line show the lane slots in use and the available memory
+against the floor (`[lanes]`), doctor warning while `lane start` refuses.
 
 ## 4. Viewer
 
@@ -2415,9 +2417,9 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
   Elsewhere, those commands refuse with `LEASE: held by <host> since <time> (epoch N)`, and where no machine
   holds it (no lease yet, or one released) with a LEASE line that says so and names `steward lease take`.
   Read-only commands, the viewer and `secret run` (reads) work everywhere. Since B9 the commands that check
-  are `lane start`, `pr ready` (the merge check), `watch github` and `watch inbox` (before each tick), `lease
-  take` without `--steal`, `lease release`, `handoff` and `secret set` (#374, the one vault write), before it
-  reads the value; release and tag commands take the check when they land. `init` is the only command that
+  are `lane start`, `pr ready` (the merge check), `pr merge`, `watch github` and `watch inbox` (before each
+  tick), `lease take` without `--steal`, `lease release`, `handoff` and `secret set` (#374, the one vault
+  write), before it reads the value; release and tag commands take the check when they land. `init` is the only command that
   writes `project.toml`, and only into a root that has none, where no repo and so no lease can exist, so it
   holds by construction; a later command that writes it into a root that has one must take the check.
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split

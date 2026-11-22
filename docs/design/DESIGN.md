@@ -1407,13 +1407,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   dies before its take, leave the messages unread in Orca for the next one; the take also takes a message
   that landed after the peek, logged as the take returns it. The inbox pull instead takes each batch in its
   wait, so Orca reads the batch as it lands, before its nudge for it is due (below, #547), under a request
-  id (`--retry-request`, a UUID) that the pull puts on record (`local/monitors/inbox.request`) with the
-  wait's arguments before the call and forgets once it logged the whole batch. Orca-ide 1.4.269 keeps a
+  id (`--retry-request`, a UUID) that the pull puts on record (`local/monitors/inbox.request`, one per Run,
+  as the coordinator moves terminals) with the wait's arguments before the call and forgets once it logged
+  the whole batch; a record not in exactly the form steward writes (a UUID, and the wait in integer
+  milliseconds below a JavaScript timer's bound) is no record. Orca-ide 1.4.269 keeps a
   check's answer under its id (30 days, 10 000 at most): the same check again answers the same batch, waits
   with the first while that one waits, or answers none once it was cut off or timed out, and other
   arguments are refused. So a batch the pull holds, a wait cut off (`until`), and a pull that dies before
   it logged the batch leave the id on record, and the next pull asks again under it, as first asked, and
-  logs what no event records yet. Steward's own
+  logs what no event records yet. A drain's pull, which never waits, asks again for at most 3 s, and a
+  wait it cuts off (one the watcher left waiting, say) stays on record, held. Steward's own
   acknowledgements, not Orca's, decide what the coordinator processed. A message of a lane whose
   `lane.dispatched` is not written yet holds the pull. That is a
   message of no dispatch on record while an Orca lane's start is in `worker-start`: its launch record names

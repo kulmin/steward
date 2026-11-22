@@ -69,7 +69,12 @@ RELEASED = ("released", "already_released")  # worker-release states in which th
 # Intervals the watcher's pull waits for a batch (120 s at the default, as Orca's): an Orca before 1.4.245
 # leaves its mailbox unheld between two waits (`orca.check`), so the longer each is, the rarer that gap.
 WAITS = 12
-REQUEST = "inbox.request"  # the pull's check of its Run on record (`OrcaBackend._request`)
+REQUEST = "inbox.request"  # the pull's check of each Run on record (`OrcaBackend._request`)
+# A check on record as steward writes it: a UUID as `events.uuid4` makes it, and its wait in the milliseconds
+# `orca.check` sends, below a JavaScript timer's bound
+REQUEST_ID = re.compile("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+REQUEST_WAIT = range(2**31)
+REPLAY_WAIT = 3.0  # seconds a pull with no interval (a drain's) waits on a check on record, kept after
 RESTART_WAIT = 5.0  # seconds before the one retry of a start Orca failed at its agent-readiness stage
 REMOVAL_WAIT = 60.0  # seconds a removal waits for Orca's own, which runs in the background, to be done
 RETRY = "wait until Orca answers and is done removing it"  # the step, with `left`'s, of a removal Orca held
@@ -683,7 +688,8 @@ class OrcaBackend(DispatchBackend):
         once it logged every message of the batch, a lane's as the lane's event and any other as an
         `inbox.message` (`_request`). A message it holds, a wait cut off (`orca.Ended`) and a pull that dies
         before it logged the batch leave the id on record, and the next pull asks Orca again under it, which
-        answers the same batch, and logs what no event records yet. A message of a lane whose
+        answers the same batch, and logs what no event records yet; a drain's pull, which never waits, asks
+        for REPLAY_WAIT at most, and a wait it cuts off stays on record, held. A message of a lane whose
         `lane.dispatched` is not written yet holds the batch, so it is never logged without its lane, and so
         does, in the watcher's pull, one of a lane whose lock is still held after its wait (`_record`); a
         drain's refuses, naming the lane, as any command does (`lanes.locked`). It calls `keep(True)` when a
@@ -704,25 +710,28 @@ class OrcaBackend(DispatchBackend):
         while True:
             span = max(0.0, deadline - time.monotonic()) if due else interval * WAITS
             until = None if due or not interval else undelivered  # a drain's pull (no interval) never waits
-            request, span, replay = self._request(run, float(span))
+            request, span, replay = self._request(run, span)
+            every = interval
+            if replay and not interval:  # a wait on record, maybe the watcher's long one: only a moment
+                until, every = (lambda: True), REPLAY_WAIT
             try:
                 messages = orca.check(
                     self.environ,
                     run=run,
                     wait=span,
                     until=until,
-                    every=interval,
+                    every=every,
                     spare=spare,
                     request=request,
                 )
             except orca.Ended:  # its id stays on record, so the next pull asks for what it took
-                return None
+                return None if interval else Marked(("an earlier pull's wait may still be open",))
             if messages:
                 keep(True)
             for message in messages:
                 if held := self._log(message, wait):
                     return held
-            self._requested(None)
+            self._requested(run, None)
             if not messages:
                 if replay:  # Orca took nothing under it (cut off, or timed out), so wait anew
                     continue
@@ -736,23 +745,34 @@ class OrcaBackend(DispatchBackend):
     def _request(self, run: str, wait: float) -> tuple[str, float, bool]:
         """The request id and wait of the pull's next check of `run`, and whether it repeats one on record: a
         check a pull did not log all of, asked again as it was first asked, so Orca answers its batch again
-        (`orca.check`); else a new one, on record before Orca sees it, in place of any of another Run, which
-        Orca answers only to the terminal that asked it. The pull's lock keeps any other pull from it."""
-        shape = {"run": str, "id": str, "wait": float}
-        stored = events.stored(
-            cache.monitors_dir(self.root) / REQUEST, shape, top=events.local_dir(self.root)
-        )
-        if stored and stored.get("run") == run and stored.get("id") and stored.get("wait") is not None:
-            return stored["id"], stored["wait"], True
-        request = events.uuid4()
-        self._requested({"run": run, "id": request, "wait": wait})
-        return request, wait, False
+        (`orca.check`); else a new one, on record before Orca sees it. Each Run keeps its own, as Orca answers
+        one only to the terminal that asked it, and the coordinator moves terminals: a pull of one Run leaves
+        another's for the pull of that one. The pull's lock keeps any other pull from them."""
+        if request := self._requests().get(run):
+            return request[0], request[1] / 1000, True
+        request = [events.uuid4(), min(round(wait * 1000), REQUEST_WAIT.stop - 1)]
+        self._requested(run, request)
+        return request[0], request[1] / 1000, False
 
-    def _requested(self, request: dict | None) -> None:
-        """Put the pull's check on record (`_request`), or, with None, forget it."""
+    def _requests(self) -> dict[str, list]:
+        """The checks on record by Run (`_request`), each only in the form steward writes: a hand or a lane
+        may write there, and a value reaches argv only once it fits (`events.stored`), so any other is none,
+        and the next record clears it."""
+        local, shape = events.local_dir(self.root), (str, REQUEST_WAIT)
+        stored = events.stored(cache.monitors_dir(self.root) / REQUEST, {}, top=local) or {}
+        return {
+            run: request
+            for run, request in stored.items()
+            if events.fits(request, shape) and REQUEST_ID.fullmatch(request[0])
+        }
+
+    def _requested(self, run: str, request: list | None) -> None:
+        """Put the pull's check of `run` on record (`_request`), or, with None, forget it."""
         local = events.local_dir(self.root)
+        requests = {other: each for other, each in self._requests().items() if other != run}
         try:
-            events.replace(cache.monitors_dir(self.root) / REQUEST, json.dumps(request), top=local)
+            text = json.dumps(requests | ({run: request} if request else {}))
+            events.replace(cache.monitors_dir(self.root) / REQUEST, text, top=local)
         except OSError as error:
             if error.errno is None:  # a planted or linked file's refusal, steward's own (`events.replace`)
                 raise

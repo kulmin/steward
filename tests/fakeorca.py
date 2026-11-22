@@ -20,7 +20,8 @@ that began after it landed takes it that many seconds after it landed (`repointe
 the seconds a `check` takes to start, as the CLI's start-up, before it reads or waits. A `check
 --retry-request <id>` keeps its answer under its caller and id, as orca-ide 1.4.269 does: the same check again
 answers it again, waits with the first while that one waits, and answers `cancelled` with no message once
-the first was killed first; one with other arguments is refused `request_mismatch`.
+the first was killed first; one with other arguments is refused `request_mismatch`, and one whose id
+is no UUID is refused, as Orca refuses it (the code is the fake's own).
 
 FAKE_ORCA_AWAIT names, comma-separated, steps the fake holds until the other side's step reached it, so a row
 orders them by events rather than by a delay: each step waits for the file `await.<step>.<key>` in the state
@@ -97,6 +98,7 @@ import copy
 import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -830,6 +832,10 @@ def check(args):
                 emit({"id": "fake", "ok": False, "error": error}, 1)
             receipt = None
             if "retry-request" in args:  # Orca's receipt, by its caller and id; none of a refusal
+                uuid_form = r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+                if not re.fullmatch(uuid_form, args["retry-request"], re.I):
+                    error = {"code": "invalid_argument", "message": "--retry-request must be a UUID."}
+                    emit({"id": "fake", "ok": False, "error": error}, 1)
                 receipt = data.setdefault("receipts", {}).setdefault(f"{handle} {args['retry-request']}", {})
                 if receipt.setdefault("args", asked) != asked:
                     said = f"Mutation request {args['retry-request']} was already used with other input."

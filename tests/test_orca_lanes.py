@@ -1707,6 +1707,7 @@ def watcher_runs(lab):
 
 
 OTHER = {"ORCA_TERMINAL_HANDLE": "term_other", "ORCA_PANE_KEY": "pane_other"}  # not the Run's coordinator
+UUID = "0b3f2c1e-5d4a-4c3b-9a2f-1e0d9c8b7a6f"  # a request id as steward makes them
 
 
 @pytest.mark.parametrize("pull", ["unanswered", "ended", "fenced"])
@@ -1776,6 +1777,70 @@ def test_a_message_orca_showed_a_wait_until_cut_off_is_logged_by_the_next_pull(l
     assert "lane.escalation" not in lab.kinds(lane)
     inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
     assert lab.kinds(lane).count("lane.escalation") == 1
+
+
+def test_a_batch_the_watcher_holds_is_logged_once_after_a_pull_of_the_run_the_coordinator_moved_to(
+    lab, monkeypatch
+):
+    # The watcher holds a lane's message while the lane's lock is held, and the retire keeps its Run for the
+    # watcher. The coordinator then moves to another terminal, starts a lane on a new Run there, and drains
+    # it. Each Run keeps its own request on record, so a drain in the old terminal still asks Orca again for
+    # the batch the held wait took, and logs the message once (#547).
+    monkeypatch.setattr(lanes, "LOCK_WAIT", 0.1)
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    dispatched = data_of(lab, lane, "lane.dispatched")
+    ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
+    raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
+    with lanes.locked(lab.root, lane):
+        inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    with watcher_runs(lab):
+        assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    lab.started("--kind", "author", env=OTHER)
+    assert steward("inbox", "drain", cwd=lab.root, env=OTHER).returncode == 0
+    assert "lane.escalation" not in lab.kinds(lane)
+    assert steward("inbox", "drain", cwd=lab.root).returncode == 0
+    assert lab.kinds(lane).count("lane.escalation") == 1
+
+
+def test_a_drain_asks_again_for_a_wait_on_record_only_for_a_moment_and_logs_what_came_since_next_time(lab):
+    # A pull put its long wait on record and died before Orca saw it. A drain, which never waits, asks for
+    # that wait again only for a moment and keeps it on record, held; the next drain finds it cut off and
+    # logs the message that came since (#547).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    record = cache.monitors_dir(lab.root) / orcabackend.REQUEST
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"run_test": [events.uuid4(), 60_000]}))
+    begun = time.monotonic()
+    drained = steward("inbox", "drain", cwd=lab.root)
+    assert drained.returncode == 0 and time.monotonic() - begun < 30
+    assert drained.stderr.endswith("as an earlier pull's wait may still be open (drain again)\n")
+    dispatched = data_of(lab, lane, "lane.dispatched")
+    ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
+    raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
+    drained = steward("inbox", "drain", cwd=lab.root)
+    assert (drained.returncode, drained.stderr) == (0, "") and lab.kinds(lane).count("lane.escalation") == 1
+
+
+@pytest.mark.parametrize(
+    "request_on_record",
+    [f'["{UUID}", Infinity]', f'["{UUID}", NaN]', '["not-a-uuid", 6000]'],
+    ids=["infinite wait", "NaN wait", "id no UUID"],
+)
+def test_a_request_on_record_steward_did_not_write_is_none(lab, request_on_record):
+    # A hand or a lane may write the pull's record: what steward never writes there reads as no record, so
+    # it never reaches Orca's argv, and the drain takes and logs the message under a request of its own.
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    dispatched = data_of(lab, lane, "lane.dispatched")
+    ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
+    raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
+    record = cache.monitors_dir(lab.root) / orcabackend.REQUEST
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(f'{{"run_test": {request_on_record}}}')
+    drained = steward("inbox", "drain", cwd=lab.root)
+    assert (drained.returncode, drained.stderr) == (0, "") and lab.kinds(lane).count("lane.escalation") == 1
 
 
 def test_a_batch_the_watcher_holds_after_one_it_logged_keeps_its_run_until_a_watcher_pull_logs_it(

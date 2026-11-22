@@ -782,7 +782,7 @@ def check(
     timeout, so a waiter holds the Run across the next wait's start (#30); any other end closes it."""
     mailbox = ["orchestration", "check", *(["--terminal", terminal] if terminal else [])]
     mailbox += ["--run", run] if run else []
-    waits = ["--wait", "--timeout-ms", str(max(1, int(wait * 1000)))] if wait else []
+    waits = ["--wait", "--timeout-ms", str(max(1, round(wait * 1000)))] if wait else []
     begun, answer = time.monotonic(), None
 
     def holding() -> bool:  # the coordinator's evidence (`call`) was read for this call, a moment ago

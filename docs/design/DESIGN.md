@@ -536,7 +536,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   brief, a rule snippet, or of what the preamble names the repo's setup, the project root, the base or the
   branch, that holds a control character other than a tab or a line break, LF or CRLF (`log.controls`:
   Unicode Cc and Cf, so a C0, a lone CR among them, a C1, a bidi control or a zero-width mark, a lone
-  surrogate, or a line or paragraph separator), naming the first by its code point, line and column: Orca's
+  surrogate, or a line or paragraph separator), naming one such character: Orca's
   `worker-start` failed on a raw U+202E with only `outcome_unknown` (#193). The rest of the preamble steward
   makes or config's patterns bound. CI's scan of tracked text files, the lane contract among them, reads the
   same class.

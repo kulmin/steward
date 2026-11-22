@@ -1,6 +1,7 @@
 """The watchers, `steward inbox`, `steward expect` and `steward now`: watchers run as subprocesses, read line
 by line with timeouts, with short ticks and the injected clock."""
 
+import argparse
 import contextlib
 import datetime
 import fcntl
@@ -25,6 +26,8 @@ from helpers import CHECKOUT, STEP, on_host, steward, write_script
 from lanefixtures import git, orca_lab, plain_lab
 
 from steward import blobs, cache, events, inbox, init, lanecmd, lanes, process, watch
+from steward import expect as expect_module
+from steward import orca as orca_module
 from steward.clock import Hlc
 from steward.dispatch import RESTORE, Refusal, Written
 from steward.expect import close_lane as expectations_close
@@ -456,8 +459,8 @@ REMINDER = "the archive bucket's key: `steward secret set k`"
 RELAY = "relay each step to the owner until `steward owner resolve`"
 
 
-def owner_request(root):
-    result = steward("owner", "request", *NEED, cwd=root, env={"STEWARD_CLOCK": T0})
+def owner_request(root, *check):
+    result = steward("owner", "request", *NEED, *check, cwd=root, env={"STEWARD_CLOCK": T0})
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
@@ -513,7 +516,8 @@ def test_an_owner_request_entry_of_another_shape_is_skipped_alone_and_stops_no_w
     ident = owner_request(project)
     record = project / "local" / "monitors" / "owner.requests"
     other = {"id": "req_" + events.ulid(0), "need": "n", "why": "w", "step": "s", "state": "open"}
-    entries = [{**other, "at": None}, {**other, "at": T0, "need": 7}, *json.loads(record.read_text())]
+    entries = [{**other, "at": None}, {**other, "at": T0, "need": 7}, {**other, "at": T0, "reminders": "1"}]
+    entries += json.loads(record.read_text())
     record.write_text(json.dumps(entries))
     added = steward("expect", "add", "--what", "x", "--due", "1m", cwd=project, env={"STEWARD_CLOCK": T0})
     assert added.returncode == 0, added.stderr
@@ -526,19 +530,147 @@ def test_an_owner_request_entry_of_another_shape_is_skipped_alone_and_stops_no_w
     watcher.quiet()
 
 
-def test_the_expectations_watcher_reminds_of_an_open_owner_request_every_hour(project, watching):
+def test_the_expectations_watcher_reminds_of_an_open_owner_request_further_apart_each_time(project, watching):
+    # Nobody may read root's terminal for days: an hour, then 4 hours, then daily, never hourly (#541).
     ident = owner_request(project)
     for clock, lines in [
         ("2026-10-16T10:59:59Z", []),
         ("2026-10-16T11:00:00Z", [f"OWNER {ident} {REMINDER}"]),  # an hour after it was recorded, once
-        ("2026-10-16T11:59:59Z", []),
-        ("2026-10-16T12:00:00Z", [f"OWNER {ident} {REMINDER}"]),  # and an hour after that reminder
+        ("2026-10-16T14:59:59Z", []),
+        ("2026-10-16T15:00:00Z", [f"OWNER {ident} {REMINDER}"]),  # 4 hours after that reminder
+        ("2026-10-17T14:59:59Z", []),
+        ("2026-10-17T15:00:00Z", [f"OWNER {ident} {REMINDER}"]),  # a day after that
+        ("2026-10-18T14:59:59Z", []),
+        ("2026-10-18T15:00:00Z", [f"OWNER {ident} {REMINDER}"]),  # and every day on
     ]:
         watcher = watching("expectations", project, {"STEWARD_CLOCK": clock})
         start, *printed = (watcher.line() for _ in range(1 + len(lines)))
         assert start.startswith("START expectations ") and printed == lines  # after its cursor
         watcher.quiet()
         watcher.stop()
+
+
+def test_an_owner_request_whose_check_passes_is_resolved_by_the_watcher(project, watching):
+    # Root gives a request a check, so it never polls the owner's step by hand (#541).
+    ident = owner_request(project, "--check", "test -e flag")
+    watcher = watching("expectations", project, {"STEWARD_CLOCK": "2026-10-16T10:30:00Z"})
+    assert watcher.line() == "START expectations -"
+    watcher.quiet()  # not yet given
+    (project / "flag").touch()
+    assert watcher.line() == f'MET {ident} "the archive bucket\'s key": its check passed'
+    watcher.quiet()
+    watcher.stop()
+    assert owner_requests(project) == (["none"], ("OK", "none open"))
+    (resolved,) = logged(project, "owner.resolved")
+    assert resolved["actor"] == "monitor:expectations"
+    assert resolved["data"].items() >= {"id": ident, "reason": "its check passed"}.items()
+    later = watching("expectations", project, {"STEWARD_CLOCK": "2026-10-20T10:00:00Z"})
+    assert later.line().startswith("START expectations ")
+    later.quiet()  # resolved: reminded of no more
+
+
+def kind_of(kind):
+    return lambda *args, **_: args[1] == kind  # `events.append`'s
+
+
+# Each step of an owner request's lines and resolves, failing alone and once: where (`tick`, the watcher's,
+# or `resolve`, `owner resolve`'s), how its lines are given (printed, or under `--wake`), what fails, at the
+# how-manyth call of those `when` matches.
+STEPS = {
+    "print": ("tick", "print", (watch, "print"), 1, lambda *_, **how: "file" not in how),
+    "deliver": ("tick", "wake", (events, "append"), 1, kind_of("inbox.line")),
+    "deliver, after its entry": ("tick", "wake", (inbox, "keep"), 1, None),
+    "store": ("tick", "print", (expect_module, "_store"), 1, None),
+    "clear": ("tick", "print", (expect_module, "_store"), 2, None),
+    "log": ("tick", "print", (events, "append"), 1, kind_of("owner.resolved")),
+    "resolve: store": ("resolve", "print", (expect_module, "_store"), 1, None),
+    "resolve: log": ("resolve", "print", (events, "append"), 1, kind_of("owner.resolved")),
+    "resolve: clear": ("resolve", "print", (expect_module, "_store"), 2, None),
+}
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_an_owner_request_s_line_and_resolve_are_given_once_whatever_step_fails(
+    project, monkeypatch, capsys, step
+):
+    # Whatever single step fails once, the store, the line's print or delivery or the resolve's log write,
+    # in the watcher or in `owner resolve`, each OWNER and MET line is given once, each resolved request
+    # logs `owner.resolved` once, and no line is given under the expectations' lock, which every `owner`
+    # and `expect` command waits on (#541).
+    reminded, met, resolved = (
+        owner_request(project),
+        owner_request(project, "--check", "true"),
+        owner_request(project),
+    )
+    where, mode, (owner, name), nth, when = STEPS[step]
+    environ = {**os.environ, **LATER}
+    lock = project / "local" / "monitors" / "expectations.state.lock"
+    real_deliver = watch.deliver
+
+    def deliver(*args, **how):
+        with watch.locked(lock, top=project / "local", cause="", timeout=0.2) as free:
+            assert free, "a line given under the expectations' lock"
+        real_deliver(*args, **how)
+
+    monkeypatch.setattr(watch, "deliver", deliver)
+    monkeypatch.setattr(orca_module, "ensure_run", lambda *_: "run_1")
+    monkeypatch.setattr(orca_module, "wake", lambda *_, **__: None)
+    real, calls = getattr(owner, name, print), []
+
+    def failing(*args, **how):
+        if when is None or when(*args, **how):
+            calls.append(None)
+            if len(calls) == nth:
+                raise OSError(f"{step} fails")
+        return real(*args, **how)
+
+    def owner_resolve():
+        args = argparse.Namespace(project=str(project), action="resolve", id=resolved, reason="given")
+        return expect_module.run_owner(args)
+
+    def tick():
+        with contextlib.suppress(OSError):  # as `_attempt` reports it, and the watcher goes on
+            expectations_tick(project, environ, environ if mode == "wake" else None, given)
+
+    given = set()  # the watcher's own, across its ticks
+    if where == "tick":
+        owner_resolve()
+    with monkeypatch.context() as failure:
+        failure.setattr(owner, name, failing, raising=False)
+        (owner_resolve if where == "resolve" else tick)()
+    owner_resolve()  # root's retry of one that exited 1; of one resolved, it logs nothing more
+    tick()
+    tick()
+    tick()
+    assert len(calls) >= nth, "the step never failed"
+    lines = [f"OWNER {reminded} {REMINDER}", f'MET {met} "the archive bucket\'s key": its check passed']
+    connection = cache.refresh(project)
+    try:
+        entries = [lanes.event_data(row) for row in cache.query(connection, kind="inbox.line")]
+        resolves = [lanes.event_data(row)["id"] for row in cache.query(connection, kind="owner.resolved")]
+    finally:
+        connection.close()
+    out = capsys.readouterr().out.splitlines()
+    assert (out, [entry["line"] for entry in entries]) == (([], lines) if mode == "wake" else (lines, []))
+    assert sorted(resolves) == sorted([met, resolved])
+
+
+@pytest.mark.parametrize("reason", ["owner set ghp_" + "A1b2" * 9, "owner set \udcff"])
+def test_an_owner_resolve_the_log_refuses_for_its_reason_stores_nothing_and_a_retry_resolves_it(
+    project, reason
+):
+    # A secret-shaped reason, or one not UTF-8 (a non-UTF-8 argv byte), refuses the resolve with nothing
+    # stored, so a stored resolve the log refuses for good never stops every later resolve and tick (#541).
+    ident = owner_request(project)
+
+    def owner_resolve(reason):
+        args = argparse.Namespace(project=str(project), action="resolve", id=ident, reason=reason)
+        return expect_module.run_owner(args)
+
+    assert owner_resolve(reason) == 1
+    assert [each["id"] for each in expect_module.open_requests(project)] == [ident]
+    assert owner_resolve("the owner set it") == 0
+    assert [event["data"]["id"] for event in logged(project, "owner.resolved")] == [ident]
 
 
 def test_a_resolved_owner_request_leaves_now_and_doctor_and_is_reminded_of_no_more(project, watching):

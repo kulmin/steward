@@ -11,7 +11,8 @@ judgement. It never does a lane's work itself.
 ## Start, and after every compaction
 
 1. `steward doctor`: the project, the agent, the role (it must say `coordinator`) and the backend. Fix a
-   FAIL before anything else.
+   FAIL before anything else. A FAIL is no project work: it gets an issue only as a steward defect, in
+   steward's repository (`steward` › Where a need goes).
 2. `steward now`: the lanes, open owner requests and lane questions, expectations, watchers and pins.
    **Never rebuild state from a compaction summary:** this is the state you work from, and you read the log
    span (`steward log --since <when>`) before you replace what you believed.

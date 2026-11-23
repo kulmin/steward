@@ -1096,7 +1096,11 @@ def test_no_reader_of_current_state_applies_a_fenced_event_and_the_log_views_mar
 # The runs of the alarm, of four 5 minutes apart, that notify in each state
 ALARMS = {
     "beating": (),
+    # Each run's lease read takes 20 seconds, and the watchers beat during it
+    "slow reads": (),
     "stopped": (2, 3),
+    # The second run's lease read takes 90 seconds, which moves neither clock's lead
+    "stopped, one slow read": (2, 3),
     "stopped on darwin": (2, 3),
     "unacknowledged": (2, 3),
     # A Claude root's inbox watcher delivers each entry at once: a usage limit's state. Its inbox watcher was
@@ -1150,6 +1154,7 @@ def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_c
     minutes = {"set back": (0, -25, -20, -15)}.get(state, (0, 5, 10, 15))  # each run's wall clock
     runs = [first + datetime.timedelta(minutes=each) for each in minutes]
     awake = {"slept": (0, 3, 8, 13)}.get(state, (0, 5, 10, 15))  # each run's monotonic clock, in minutes
+    reads = {"slow reads": (20, 20, 20, 20), "stopped, one slow read": (0, 90, 0, 0)}.get(state, (0,) * 4)
     real, base = time.monotonic, time.monotonic()
     inboxed = state in ("unacknowledged", "delivered", "acknowledged", "acknowledged late")
     inboxed = inboxed or state in ("restarted", "slept", "returned")
@@ -1157,7 +1162,7 @@ def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_c
     started = {"recovered": (1, runs[0] + datetime.timedelta(minutes=1))}
     started["restarted"] = (2, runs[1] + datetime.timedelta(minutes=1))
     beats, start = started.get(
-        state, (0 if inboxed or state == "beating" else 4, first - datetime.timedelta(1))
+        state, (0 if inboxed or state in ("beating", "slow reads") else 4, first - datetime.timedelta(1))
     )
 
     def beat(name: str, at: datetime.datetime, since: datetime.datetime) -> None:
@@ -1195,13 +1200,26 @@ def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_c
         since = log.local(entry["ts"], zoneinfo.ZoneInfo(config.load(lab.root).timezone))
         why = f"an inbox entry has waited unacknowledged since {since}"
     body = f"{lab.root}: {why}; look at its terminal, or start it again there with `steward root`"
+    elapsed, held = [0.0], lease.hold
+
+    def hold_slowly(root: pathlib.Path, environ: dict[str, str], **options) -> lease.Lease | None:
+        """Both clocks run on through each run's lease read, and beating watchers beat during it."""
+        if root == lab.root:
+            elapsed[0] += reads[index]
+            environ["STEWARD_CLOCK"] = clock.iso(run + datetime.timedelta(seconds=reads[index]))
+            if index >= beats:
+                beat("lanes", clock.now(environ), start)
+        return held(root, environ, **options)
+
+    monkeypatch.setattr(lease, "hold", hold_slowly)
+    monkeypatch.setattr(time, "monotonic", lambda: real() - base + elapsed[0])
     for index, run in enumerate(runs):
         if index >= beats:
             beat("lanes", run, start)
         if state == "delivered" and index:
             beat("inbox", run, first + datetime.timedelta(minutes=1))
         monkeypatch.setenv("STEWARD_CLOCK", clock.iso(run))
-        monkeypatch.setattr(time, "monotonic", lambda shift=awake[index] * 60: real() - base + shift)
+        elapsed[0] = awake[index] * 60
         assert doctor.run_alarm(argparse.Namespace(project=None)) == 0
         out, err = capsys.readouterr()
         assert err.startswith(f"steward alarm: {lab.tmp / 'gone'}: ")  # a root moved away, named and passed

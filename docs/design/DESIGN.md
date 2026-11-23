@@ -1813,10 +1813,11 @@ and never repeats an unchanged state:
   clock, which runs on across a suspend, a reboot or a clock set while the monotonic clock does not, so a run
   whose wall clock moved over a minute more or less than the monotonic one since the last (launchd runs a
   missed interval at a wake) starts a new streak, which gives the root 10 minutes from it to beat and
-  acknowledge. A run that finds the root up, or does not check it (its lease elsewhere), ends the streak, and
-  a time ahead of the clock, written before it was set back, counts as none. It repeats each run until the
-  root runs or drains again, and writes nothing to GitHub; the sign-in or the usage limit itself stays the
-  owner's.
+  acknowledge. A run reads both clocks together, after the lease, the cache and the monitor files, so the
+  length of its own reads moves neither an age nor the lead. A run that finds the root up, or does not check
+  it (its lease elsewhere), ends the streak, and a time ahead of the clock, written before it was set back,
+  counts as none. It repeats each run until the root runs or drains again, and writes nothing to GitHub; the
+  sign-in or the usage limit itself stays the owner's.
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once

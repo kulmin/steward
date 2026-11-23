@@ -140,29 +140,27 @@ def _down(root: Path, environ: dict[str, str]) -> str | None:
     every age is read by, runs on across a suspend, a reboot or a clock set, which the monotonic clock does
     not, so the first run after one may read a healthy root's beats and entries as old, and this leaves that
     root DOWN from that run to beat and acknowledge. A run that finds it up, or does not check it, ends the
-    streak, as the root that comes next is measured from then."""
+    streak, as the root that comes next is measured from then. Both clocks are read at one moment, after
+    every read the verdict judges, so no read's length moves it: a beat written during a slow lease read is
+    not ahead of the clock, and a slow run's lead is not a sleep's."""
+    read = _read(root, environ)
     moment = clock.now(environ)
-    why = _why(root, environ, moment)
+    lead = moment.timestamp() - time.monotonic()
+    why = _why(root, moment, *read) if read else None
     local = events.local_dir(root)
     if why is None:
         (local / ALARMED).unlink(missing_ok=True)
         return None
-    lead = moment.timestamp() - time.monotonic()
     streak = events.stored(local / ALARMED, (str, float), top=local)
     first = streak[0] if streak and abs(lead - streak[1]) <= SLEPT else clock.iso(moment)
     events.replace(local / ALARMED, json.dumps([first, lead]), top=local)
     return why if first <= clock.iso(moment - datetime.timedelta(seconds=DOWN)) else None
 
 
-def _why(root: Path, environ: dict[str, str], moment: datetime.datetime) -> str | None:
-    """Why the coordinator of `root` looks down at `moment`, or None. Only where this host holds the lease, or
-    no repo arbitrates one, as the holder's own timer speaks for the others: no watcher has beaten for DOWN,
-    which catches a root that ended (an Orca restart, a closed terminal), as its watchers end with it, or an
-    inbox entry (a lane's report) has waited that long unacknowledged, which catches a root whose process
-    lives but cannot act (a usage limit, a sign-in), as its watchers still beat. An entry waits from the later
-    of its logging and the start of the watchers beating now, which a root's restart resets (#540), as no root
-    could act on it before: a backlog that built while none ran is the new root's to drain. A moment later
-    than `moment` was written before the clock was set back, so it shows nothing of now."""
+def _read(root: Path, environ: dict[str, str]) -> tuple[list, str | None] | None:
+    """The watchers of `root` (their start and last beat) and when its oldest unacknowledged inbox entry was
+    logged, or None where the alarm does not check it: only where this host holds the lease, or no repo
+    arbitrates one, as the holder's own timer speaks for the others."""
     from steward import lease  # which imports the cache, which imports what imports this module
 
     offline = False
@@ -172,15 +170,26 @@ def _why(root: Path, environ: dict[str, str], moment: datetime.datetime) -> str 
         return None
     except dispatch.Refused:  # origin cannot be read (offline, no credentials here): the log's lease decides
         offline = True
-    now, since = clock.iso(moment), clock.iso(moment - datetime.timedelta(seconds=DOWN))
     connection = cache.refresh(root)
     try:
         if offline and not lease.holds(lease.logged(connection), events.host_id(root, environ, create=True)):
             return None
-        monitors = connection.execute("SELECT started_at, last_beat FROM monitors").fetchall()
-        waiting = unacknowledged(root, connection)
+        return connection.execute("SELECT started_at, last_beat FROM monitors").fetchall(), unacknowledged(
+            root, connection
+        )
     finally:
         connection.close()
+
+
+def _why(root: Path, moment: datetime.datetime, monitors: list, waiting: str | None) -> str | None:
+    """Why the coordinator of `root` looks down at `moment`, or None: no watcher has beaten for DOWN, which
+    catches a root that ended (an Orca restart, a closed terminal), as its watchers end with it, or an inbox
+    entry (a lane's report) has waited that long unacknowledged, which catches a root whose process lives but
+    cannot act (a usage limit, a sign-in), as its watchers still beat. An entry waits from the later of its
+    logging and the start of the watchers beating now, which a root's restart resets (#540), as no root could
+    act on it before: a backlog that built while none ran is the new root's to drain. A moment later than
+    `moment` was written before the clock was set back, so it shows nothing of now."""
+    now, since = clock.iso(moment), clock.iso(moment - datetime.timedelta(seconds=DOWN))
 
     def seen(at: str | None) -> str:
         return at if at and at <= now else ""

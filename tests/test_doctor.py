@@ -136,7 +136,12 @@ def test_doctor_passes_on_a_fresh_project_and_reports_the_environment(project, f
     assert result.returncode == 0, result.stdout
     report = json.loads(result.stdout)
     assert report["project"] == {"root": str(project), "source": "cwd"}
-    assert report["orca"] == {"cli": str(fake_bin / "orca-ide"), "reachable": False, "in_terminal": False}
+    assert report["orca"] == {
+        "cli": str(fake_bin / "orca-ide"),
+        "version": orca.PROVEN,
+        "reachable": False,
+        "in_terminal": False,
+    }
     assert report["agent"] == "none"
     assert report["role"] == "coordinator"
     assert report["backend"] == {
@@ -259,6 +264,30 @@ def test_orca_reachability(project, fake_bin, monkeypatch, fake, cli_command, re
     result = steward("doctor", "--json", "--project", str(project))
     assert time.monotonic() - started < 5
     assert json.loads(result.stdout)["orca"]["reachable"] is reachable
+
+
+REPROVE = f"; steward was proven on Orca {orca.PROVEN}: re-prove it on "
+
+
+@pytest.mark.parametrize(
+    ("version", "status", "says"),
+    [
+        (orca.PROVEN, "OK", f", Orca {orca.PROVEN}"),
+        ("1.4.269", "WARN", f", Orca 1.4.269{REPROVE}1.4.269"),
+        ("", "WARN", f", Orca's version unknown (`--version` said none){REPROVE}this Orca"),
+    ],
+    ids=["proven", "another", "unsaid"],
+)
+def test_doctors_orca_line_names_the_installed_orca_and_warns_unless_steward_was_proven_on_it(
+    project, fake_bin, monkeypatch, version, status, says
+):
+    # An Orca upgrade broke the orca backend once (#475): doctor names the Orca installed and, unless
+    # steward's suite and last live run proved that one, the version to re-prove (#546), even with Orca down.
+    monkeypatch.setenv("FAKE_ORCA_VERSION", version)
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    (line,) = (check for check in report["checks"] if check["name"] == "orca.cli")
+    assert (line["status"], line["detail"]) == (status, f"{fake_bin / 'orca-ide'}{says}")
+    assert report["orca"]["version"] == (version or None)
 
 
 @pytest.mark.parametrize(
@@ -1310,8 +1339,9 @@ def test_only_the_coordinators_doctor_registers_in_orca_and_checks_every_lanes_w
 
 
 UNREAD = (
-    f"this Orca answers in a shape steward does not read (it reads {orca.READS}'s), so `lane start` refuses "
-    "too; run that orca-ide, or a steward that reads this one"
+    "this Orca answers in a shape steward does not read "
+    f"(it reads orca-ide {orca.PROVEN}'s), so `lane start` refuses too; run that orca-ide, or a steward that "
+    "reads this one"
 )
 
 

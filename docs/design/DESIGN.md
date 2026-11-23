@@ -290,8 +290,10 @@ files anyway; closing these would need a SQLite that opens files relative to a d
 takes descriptors.
 
 **Environment detection.** `steward doctor` (and every command, through a cached probe) reports:
-- **Orca:** whether the CLI exists (`$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca` on Linux),
-  whether it is reachable (a read-only `worker-list` call that answers), and whether this process runs in an
+- **Orca:** whether the CLI exists (`$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca` on Linux) and
+  which Orca it is (`--version`, which answers without a running Orca): OK on the version steward's suite and
+  last live run proved (`orca.PROVEN`), else a WARN naming the version to re-prove (#546); whether it is
+  reachable (a read-only `worker-list` call that answers), and whether this process runs in an
   Orca terminal at this project: `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set, no multiplexer serves it
   (`TMUX`, `STY` and `ZELLIJ` are unset; a tmux, screen or zellij server started from an Orca terminal hands its
   `ORCA_*` to every later session), and `ORCA_WORKTREE_ID`'s path is the project root, or for a lane its

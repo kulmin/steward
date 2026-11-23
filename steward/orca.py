@@ -37,7 +37,11 @@ SCAN_TTL = 30.0  # seconds Orca keeps a repo's worktree scan before it looks for
 NOT_FOUND = "selector_not_found"  # Orca's error code for a selector that names nothing it knows
 NO_DISPATCH = "dispatch_not_found"  # its code for a dispatch it has no record of (recorded: `error.json`)
 READINESS = "agent_readiness"  # the stage of a start whose agent did not become ready (or was blocked)
-READS = "orca-ide 1.4.256"  # the Orca whose answers steward reads, as recorded (the contract)
+# The Orca version steward's suite and its last live run proved: the fake Orca replays its recorded answers
+# (the contract), and C9's acceptance run (#526) ran on it. A re-prove on another version sets it (the
+# steward-coordinator skill, "Orca: re-prove an upgrade"), and doctor's `orca.cli` line warns while the
+# installed Orca is another.
+PROVEN = "1.4.256"
 
 
 class OrcaError(Parted):
@@ -200,21 +204,32 @@ def _run(
 
 
 def probe(environ: Mapping[str, str]) -> dict | None:
-    """The result of a read-only `worker-list`, or None when Orca does not answer within the timeout.
+    """The result of a read-only `worker-list`, or None when Orca does not answer within the timeout."""
+    out = _printed(environ, "orchestration", "worker-list", "--limit", "1", "--full", "--json")
+    try:
+        return None if out is None else _result("worker-list", 0, out, "")
+    except OrcaError:
+        return None
 
-    `STEWARD_ORCA_TIMEOUT` (seconds) shortens the timeout for tests.
-    """
+
+def version(environ: Mapping[str, str]) -> str | None:
+    """The installed Orca's version as `--version` prints it, or None when it prints none. Orca-ide 1.4.269
+    reads it from its own package.json and asks no Orca, so it answers whether or not Orca runs."""
+    return (_printed(environ, "--version") or "").strip() or None
+
+
+def _printed(environ: Mapping[str, str], *args: str) -> str | None:
+    """What a read-only call prints when it exits 0 within the timeout, else None: no CLI, one that did not
+    start, failed or hung. `STEWARD_ORCA_TIMEOUT` (seconds) shortens the timeout for tests."""
     command = cli(environ)
     if command is None:
         return None
     timeout = float(environ.get("STEWARD_ORCA_TIMEOUT") or REACH_TIMEOUT)
     try:
-        code, out, _ = _run(
-            command, ["orchestration", "worker-list", "--limit", "1", "--full", "--json"], environ, timeout
-        )
-        return _result("worker-list", code, out, "") if code == 0 else None
+        code, out, _ = _run(command, list(args), environ, timeout)
     except (OSError, subprocess.TimeoutExpired, OrcaError):
         return None
+    return out if code == 0 else None
 
 
 def call(

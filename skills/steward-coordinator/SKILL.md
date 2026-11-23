@@ -152,6 +152,12 @@ your terminal: the watchers run where `steward root` started this root, so recor
 is to start the root again with `steward root` from your terminal (a tmux started there will do), and run
 `steward inbox drain` there meanwhile.
 
+**Orca: re-prove an upgrade.** Doctor's `orca.cli` line names the installed Orca and warns while it is not the
+version steward's suite and last live run proved, naming the one to re-prove (an upgrade broke the orca
+backend once, #475). Dispatch a lane to re-record the fake Orca's answers (`tests/fixtures/orca/`) from that
+version and fix what they break, and run the live check on its PR's head on a scratch Orca of that version,
+as C9's acceptance run was run. That PR records the run and sets `PROVEN` in `steward/orca.py` to the version.
+
 ## Talking to the owner
 
 Follow `steward` › Talking to the owner, which also governs calling a lane stuck or late.

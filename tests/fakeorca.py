@@ -57,7 +57,8 @@ dispatch it has no record of, as Orca's does). FAKE_ORCA_RM_FAILS fails `worktre
 once its removal is done, as orca-ide 1.4.269's CLI waits for Orca's removal, and a removal git refused with
 Orca's error (recorded: `worktree-rm-refused.json`), Orca keeping its record of the tree. The removal runs
 apart from the CLI, as Orca's own, so it goes on when its caller stops waiting; with FAKE_ORCA_RM_GATE it
-starts only once the file that names exists, the state's `removing` naming the tree until it is done.
+starts only once the file that names exists, the state's `removing` naming the tree from when the removal
+runs apart from the CLI until it is done.
 FAKE_ORCA_RELEASE_RETAINS answers `worker-release` the state it holds and leaves
 the terminal, as Orca does `retained` for one it counts as taken over: `terminal show` answers it as live
 until `terminal close` closes it, and then as exited, as Orca shows one the operator closed; with
@@ -353,12 +354,6 @@ def worktree_rm(args):
     gitdir = discovered(path)
     if not gitdir:
         emit(fixture("worktree-not-found"), 1)
-    with state() as data:
-        for dispatch in [*data["dispatches"].values(), *data["terminals"].values()]:
-            if dispatch["worktree"] == str(path):  # Orca closes the worktree's terminals
-                close(dispatch)
-        data["worktrees"].remove(str(path))
-        data["removing"].append(str(path))
     head = (gitdir / "HEAD").read_text().strip()
     branch = head.removeprefix("ref: refs/heads/") if head.startswith("ref: refs/heads/") else None
     refused = mark("refused", path.name)
@@ -369,6 +364,14 @@ def worktree_rm(args):
         null = os.open(os.devnull, os.O_RDWR)
         for descriptor in (0, 1, 2):
             os.dup2(null, descriptor)
+        # Only now, apart from the CLI, the removal shows in the state: a caller that sees it there and
+        # kills the CLI leaves a removal that goes on, never one that did not start.
+        with state() as data:
+            for dispatch in [*data["dispatches"].values(), *data["terminals"].values()]:
+                if dispatch["worktree"] == str(path):  # Orca closes the worktree's terminals
+                    close(dispatch)
+            data["worktrees"].remove(str(path))
+            data["removing"].append(str(path))
         failed = None
         try:
             gate = os.environ.get("FAKE_ORCA_RM_GATE")

@@ -1495,12 +1495,12 @@ def whole(worktree: Path, gitdir: Path | None) -> bool:
 
 def counts_as_worktrees(gitdir: Path | None) -> bool:
     """Whether steward counts the launch record's git directory `gitdir` as still a worktree's, one to detach,
-    remove through Orca, wait for Orca's removal of and check for work. Steward's own rule, not git's: only
-    while it holds both its HEAD, without which git cannot read it, so there is no branch to detach and no
-    work to check, and its `gitdir`, without which git neither lists it nor keeps it. What a removal that a
-    directory it could not delete stopped left of one, steward's, which deletes all else, or the git Orca's
-    runs, which deletes what comes before it, either of the two gone, steward counts as leftovers its
-    deletion alone removes, a retire only once the launch record holds that removal's receipt (#275)."""
+    remove through Orca and check for work. Steward's own rule, not git's: only while it holds both its HEAD,
+    without which git cannot read it, so there is no branch to detach and no work to check, and its `gitdir`,
+    without which git neither lists it nor keeps it. What a removal that a directory it could not delete
+    stopped left of one, steward's, which deletes all else, or the git Orca's runs, which deletes what comes
+    before it, either of the two gone, steward counts as leftovers its deletion alone removes, a retire only
+    once the launch record holds that removal's receipt (#275)."""
     return gitdir is not None and all(os.path.lexists(gitdir / name) for name in ("HEAD", "gitdir"))
 
 

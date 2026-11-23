@@ -392,6 +392,14 @@ def _deliveries(
     return found
 
 
+def unacknowledged(root: Path, connection: sqlite3.Connection) -> str | None:
+    """When the oldest entry no acknowledged delivery holds was logged, delivered yet or not: what the
+    coordinator has still to process (`doctor.alarm`)."""
+    pending = {key for data, _ in _deliveries(root, connection, pending=True) for key in data["entries"]}
+    acked = {key for data, _ in _deliveries(root, connection, pending=False) for key in data["entries"]}
+    return min((row["ts"] for row in _entries(connection) if row["id"] not in acked - pending), default=None)
+
+
 def _list(root: Path, row: sqlite3.Row, key: str) -> list[str]:
     """The strings an event lists under `key`: a synced line's may be anything, and a list too long for its
     line is a blob of its JSON (BlobError or OSError until that blob syncs)."""

@@ -136,6 +136,7 @@ def test_a_refusal_shows_the_lane_it_names_inert_or_withheld(project, lane, show
 
 
 ONE_PER_COMMAND = [
+    ["alarm"],
     ["init"],
     ["doctor"],
     ["log"],

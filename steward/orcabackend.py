@@ -1121,7 +1121,7 @@ def _retried(error: orca.OrcaError) -> str:
     then retry; when it answered in a shape steward does not read (`ContractError`), which every retry gets
     again, run the Orca steward reads; else clear what it names."""
     if isinstance(error, orca.ContractError):
-        return f"run {orca.READS}, whose answers steward reads, or a steward that reads this Orca's"
+        return f"run orca-ide {orca.PROVEN}, whose answers steward reads, or a steward that reads this Orca's"
     return RETRY if isinstance(error, orca.Unanswered) else "clear that"
 
 

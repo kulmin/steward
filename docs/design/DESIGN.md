@@ -290,8 +290,10 @@ files anyway; closing these would need a SQLite that opens files relative to a d
 takes descriptors.
 
 **Environment detection.** `steward doctor` (and every command, through a cached probe) reports:
-- **Orca:** whether the CLI exists (`$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca` on Linux),
-  whether it is reachable (a read-only `worker-list` call that answers), and whether this process runs in an
+- **Orca:** whether the CLI exists (`$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca` on Linux) and
+  which Orca it is (`--version`, which answers without a running Orca): OK on the version steward's suite and
+  last live run proved (`orca.PROVEN`), else a WARN naming the version to re-prove (#546); whether it is
+  reachable (a read-only `worker-list` call that answers), and whether this process runs in an
   Orca terminal at this project: `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set, no multiplexer serves it
   (`TMUX`, `STY` and `ZELLIJ` are unset; a tmux, screen or zellij server started from an Orca terminal hands its
   `ORCA_*` to every later session), and `ORCA_WORKTREE_ID`'s path is the project root, or for a lane its
@@ -1378,9 +1380,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   returns within 50 ms, and whatever a cancelled group did or raised is recorded nowhere (#135).
 - **Identical in both modes.** A lane reports with `steward lane done|ask|heartbeat|escalate|check` in both
   modes, and the coordinator reads `steward watch inbox` in both. Every Orca call lives in one wrapper
-  module, which is also the only place the Orca CLI's version drift can break. It reads orca-ide 1.4.256's
-  answers, and passes each `orchestration` call `--full`: that Orca answers a compact view otherwise, which
-  leaves out fields steward reads (`worker-list`'s `dispatchStatus`, `run-current`'s `run`).
+  module, which is also the only place the Orca CLI's version drift can break. It reads the answers of the
+  Orca `orca.PROVEN` names, and passes each `orchestration` call `--full`: orca-ide 1.4.256 answers a compact
+  view otherwise, which leaves out fields steward reads (`worker-list`'s `dispatchStatus`, `run-current`'s
+  `run`).
 - **Orca lanes talk through Orca, and the log records it.** A lane's `done`, `heartbeat` and `escalate` are
   `orchestration send --type worker_done|heartbeat|escalation` with `--task-id`, `--dispatch-id` and
   `--from` the worker's terminal (all three from `lane.dispatched`); `lane ask` is `orchestration ask` with a

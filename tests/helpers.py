@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from steward import __version__ as steward_version
+from steward import orca
 from steward.project import register, registry_path
 
 CHECKOUT = Path(__file__).resolve().parent.parent
@@ -34,7 +35,8 @@ TIMEOUT = 60
 # byte that is not UTF-8, or hang; or be `fakeorca.py`, which keeps state in $FAKE_ORCA_STATE and, as the
 # real CLI (Node) does, reads and writes UTF-8 under any locale. That one is imported, not run as a script,
 # so its bytecode is cached, and without site-packages (-I -S), which it needs none of: the suite starts it
-# thousands of times.
+# thousands of times. Each answers `--version` as orca-ide does, whether or not Orca runs: $FAKE_ORCA_VERSION,
+# else the version steward was proven on.
 ORCA_FAKES = {
     "answers": f'case "$*" in *run-current*) cat "{FIXTURES}/orca/run-current.json";; '
     f'*check*) cat "{FIXTURES}/orca/check-all.json";; *) cat "{FIXTURES}/orca/worker-list.json";; esac',
@@ -43,6 +45,10 @@ ORCA_FAKES = {
     "hangs": "exec sleep 60",
     "stateful": f'exec "{sys.executable}" -X utf8 -I -S -c "import sys; sys.path.insert(0, sys.argv.pop(1)); '
     f'import fakeorca" "{CHECKOUT / "tests"}" "$@"',
+}
+ORCA_FAKES = {
+    name: f'[ "$*" = --version ] && echo "${{FAKE_ORCA_VERSION-{orca.PROVEN}}}" && exit\n{fake}'
+    for name, fake in ORCA_FAKES.items()
 }
 # A secret-shaped string, and how `log.recordable` opens a reason it withholds from what it did not write.
 GITHUB_TOKEN = "ghp_" + "A1b2" * 9

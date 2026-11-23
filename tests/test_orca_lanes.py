@@ -1473,7 +1473,7 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
         ),
         "unread": (
             "Orca's `worktree list` failed (worktree list: the output is neither ok nor an error)",
-            f"run {orca.READS}, whose answers steward reads, or a steward that reads this Orca's",
+            f"run orca-ide {orca.PROVEN}, whose answers steward reads, or a steward that reads this Orca's",
         ),
     }[unknown]
     named = f"the worktree {worktree}, its git link whole: {why}; {step}, then retire the lane"

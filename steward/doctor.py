@@ -134,9 +134,10 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     uses = chosen == "orca" and role != "unknown" and not refused
     needs_orca = uses or bool(runs)
     cli = orca.cli(environ)
+    version = orca.version(environ)
     workers = orca.probe(environ)
     reachable = workers is not None
-    check("orca.cli", "FAIL" if needs_orca and not cli else "OK", Written(cli) if cli else "not found")
+    check("orca.cli", *_orca_cli(cli, version, needs_orca))
     check("orca.reachable", "FAIL" if needs_orca and not reachable else "OK", "yes" if reachable else "no")
     check("orca.in_terminal", "OK", f"{'yes' if in_terminal else 'no'} (", *terminal, ")")
     if reachable:
@@ -236,6 +237,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         "project": project,
         "orca": {
             "cli": cli and log.recordable(Written(cli)),
+            "version": version and log.recordable(Written(version)),
             "reachable": reachable,
             "in_terminal": in_terminal,
         },
@@ -244,6 +246,19 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         "backend": {"chosen": chosen, "reason": log.recordable(*reason)},  # as the check shows it
         "inbox": inbox,
     }
+
+
+def _orca_cli(cli: str | None, version: str | None, needed: bool) -> tuple[str, ...]:
+    """Where the Orca CLI is and which Orca it runs: a WARN naming the version to re-prove unless it is the
+    one steward was proven on (`orca.PROVEN`, #546)."""
+    if not cli:
+        return "FAIL" if needed else "OK", "not found"
+    if version == orca.PROVEN:
+        return "OK", Written(cli), f", Orca {version}"
+    proven = f"; steward was proven on Orca {orca.PROVEN}: re-prove it on "
+    if version is None:
+        return "WARN", Written(cli), ", Orca's version unknown (`--version` said none)", proven, "this Orca"
+    return "WARN", Written(cli), ", Orca ", Written(version), proven, Written(version)
 
 
 def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, ...]:
@@ -788,7 +803,7 @@ def _orca_run(environ: dict[str, str]) -> tuple[str, ...]:
         run = orca.current_run(environ)
     except orca.ContractError as error:
         unread = (
-            f": this Orca answers in a shape steward does not read (it reads {orca.READS}'s), so "
+            f": this Orca answers in a shape steward does not read (it reads orca-ide {orca.PROVEN}'s), so "
             "`lane start` refuses too; run that orca-ide, or a steward that reads this one"
         )
         return "FAIL", *said(error).then(unread)

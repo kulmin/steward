@@ -41,6 +41,10 @@ NO_DISPATCH = "dispatch_not_found"  # its code for a dispatch it has no record o
 INACTIVE = "dispatch_inactive"  # its code for a write a dispatch's state refuses: a message, a release (#544)
 READINESS = "agent_readiness"  # the stage of a start whose agent did not become ready (or was blocked)
 STALE = "terminal_handle_stale"  # its code for a terminal it forgot (recorded: `terminal-show-stale.json`)
+# The line Orca types before the brief it pastes into a dispatch's agent, when that agent is Claude or one it
+# does not know (never Codex), and with no other input of its own (orca-ide 1.4.269's source: the dispatch
+# preamble's `leadLine`): a draft that starts with it is a brief Orca never submitted.
+LEAD = "Please carry out this task from my Orca coordinator by following the brief I pasted below."
 # The Orca version steward's suite and its last live run proved: this project's lanes have run live on it
 # since 2026-11-22 (#554's inbox pull only on it), #554's scratch probe ran on it, and the suite's fake Orca
 # models its `check --retry-request` and its re-point; the answers the fake replays are still 1.4.256's
@@ -680,24 +684,25 @@ def terminal_prompt(
     return since, Written(_get(shown, "terminal.preview", str, "terminal show"))
 
 
-def terminal_draft(environ: Mapping[str, str], terminal: str) -> Written | None:
-    """What the terminal's agent holds typed in its prompt and has not submitted, as Orca reads it from the
-    rendered screen (`draft` of `terminal read --screen`, composer text and never output, orca-ide 1.4.269's
-    source), or None when it holds none, as a terminal Orca forgot holds none (STALE)."""
+def unsent_brief(environ: Mapping[str, str], terminal: str) -> Written | None:
+    """The brief Orca typed into the terminal's agent and left unsubmitted in its prompt, as Orca reads the
+    prompt from the rendered screen (`draft` of `terminal read --screen`, composer text and never output,
+    orca-ide 1.4.269's source): that draft when it starts with Orca's LEAD, its wrapped rows joined; else
+    None, as for other text there, an empty prompt or a terminal Orca forgot (STALE)."""
     try:
         shown = call(environ, "terminal", "read", "--terminal", terminal, "--screen")
     except OrcaError as error:
         if error.code == STALE:
             return None
         raise
-    draft = _get(shown, "terminal.draft", str, "terminal read", optional=True)
-    return Written(draft) if draft else None
+    draft = _get(shown, "terminal.draft", str, "terminal read", optional=True) or ""
+    return Written(draft) if " ".join(draft.split()).startswith(LEAD) else None
 
 
 def press_enter(environ: Mapping[str, str], terminal: str) -> None:
     """Press Enter in the terminal: `terminal send --enter` with no text writes a carriage return alone
-    (orca-ide 1.4.269's source), which submits what its agent's prompt holds. OrcaError when Orca does not
-    accept it (`send.accepted` false)."""
+    (orca-ide 1.4.269's source), which submits what its agent's prompt holds (`unsent_brief`). OrcaError
+    when Orca does not accept it (`send.accepted` false)."""
     sent = call(environ, "terminal", "send", "--terminal", terminal, "--enter")
     if not _get(sent, "send.accepted", bool, "terminal send"):
         raise OrcaError("terminal send: Orca did not accept the input")

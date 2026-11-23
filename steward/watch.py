@@ -35,7 +35,7 @@ ERRORS = (*log.ERRORS, ValueError)
 INTERVAL = 10.0  # seconds between ticks
 RELAYED = 2.0  # seconds between the relay's reads of the log
 STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
-UNSENT = 60  # seconds after its dispatch from which a draft in an Orca lane's prompt is its unsent brief
+UNSENT = 60  # seconds after its dispatch from which the watcher looks for an Orca lane's unsent brief
 UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
 HELD = 10 * 60  # seconds a leased watcher trusts its last read of the lease here while its reads fail
 PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` probe holds for an instant
@@ -822,10 +822,11 @@ def _check_lane(
                     if wait not in said:
                         waits = "its agent waits on an input prompt; its terminal shows: "
                         write("lane.prompt", plain.fitted(waits, screen), wait=wait)
-            # UNSENT once: an Orca lane whose agent wrote nothing UNSENT seconds after its dispatch and whose
-            # prompt holds a draft: the brief Orca typed there and did not submit, which only STALL would say,
-            # 25 minutes on (#562). Steward presses Enter there once, never again, and never once the agent
-            # wrote anything, so a lane whose turn started is never sent its brief again.
+            # UNSENT once: an Orca lane whose prompt holds the brief Orca typed there and never submitted,
+            # which only STALL would say, 25 minutes on (#562). Steward presses Enter there once, and only on
+            # that draft, never on silence: other text there (an agent slow to its first event, the owner
+            # typing) is never pressed. It looks UNSENT seconds after the dispatch, while Orca may still
+            # submit it, and until the agent writes, which shows its turn started.
             dispatched = [row["ts"] for row in rows if row["kind"] == "lane.dispatched"][-1:]
             waited = (
                 now - datetime.datetime.fromisoformat(str(dispatched[0])).timestamp() if dispatched else 0
@@ -836,7 +837,7 @@ def _check_lane(
                 and not gone
                 and waited >= UNSENT
                 and not {row["kind"] for row in rows} & {*lanes.AGENT_KINDS, "lane.unsent"}
-                and (draft := _told(state.id, lambda: backend.draft(state.id), None, _UNREAD))
+                and (draft := _told(state.id, lambda: backend.unsent(state.id), None, _UNREAD))
             ):
                 stayed = f"its brief sat unsent in its prompt {clock.span(waited)} after dispatch; steward "
                 try:

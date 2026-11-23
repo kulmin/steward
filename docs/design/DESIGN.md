@@ -1894,15 +1894,18 @@ and never repeats an unchanged state:
 
   It prints `UNSENT` once for an Orca lane whose brief Orca left unsent: Orca 1.4.269 sometimes leaves the
   brief it types into the agent's prompt a draft, so the agent never starts a turn and nothing but `STALL`
-  would say so, 25 minutes on (#562). A lane whose agent has written no event of its own a minute
-  (`UNSENT`) after its `lane.dispatched`, whose worker runs, and whose prompt Orca reads a draft in (`draft`
-  of `terminal read --screen`, composer text, never output) gets one Enter there (`terminal send --enter`,
-  a carriage return alone, never the brief again), and the line names its terminal and the remedy should
-  no heartbeat follow: read that terminal, and retire the lane and start a new one. When Orca refuses the
-  Enter, the line says why and names the terminal to press it in. Never twice: the lane's `lane.unsent`
-  ends it, as any event the agent writes does, so a lane whose turn started is never sent its brief again,
-  and every dispatched brief starts one turn. A terminal Orca forgot holds no draft; a read Orca refuses is
-  said once while it lasts, as for `PROMPT`.
+  would say so, 25 minutes on (#562). It presses Enter only on Orca's own unsubmitted input, never on silence:
+  the draft Orca reads in the prompt (`draft` of `terminal read --screen`, composer text, never output) must
+  start with the line Orca types before the brief it pastes (`orca.LEAD`; Orca types it for Claude, not for
+  Codex, and with no other input), so other text there, the owner's or an agent's that is slow to its first
+  event, is never pressed. It looks for that draft from a minute (`UNSENT`) after the lane's
+  `lane.dispatched`, while its worker runs and until its agent writes an event of its own. It presses Enter
+  there once (`terminal send --enter`, a carriage return alone, never the brief again), and the line names
+  its terminal and the remedy should no heartbeat follow: read that terminal, and retire the lane and start
+  a new one. When Orca refuses the Enter, the line says why and names the terminal to press it in. Never
+  twice: the lane's `lane.unsent` ends it. A terminal Orca forgot holds no draft; a read Orca refuses is said
+  once while it lasts, as for `PROMPT`. A Codex lane's unsent brief, which Orca types with no such line, is
+  left to `STALL`.
 
   A plain lane's agent runs headless with its stdin closed, so it shows no prompt. A plain lane in `asked`
   with no process waits for its reply and is neither `STALL` nor `DEAD`. It decides `STALL` and `DEAD` under the

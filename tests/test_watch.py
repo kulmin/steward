@@ -2201,7 +2201,7 @@ def test_watch_lanes_submits_a_brief_orca_left_unsent_in_the_prompt_and_says_so(
     lab.set_behaviour("steward lane heartbeat --phase working; exec sleep 60")
     lane = lab.started("--kind", "investigate", env={"FAKE_ORCA_UNSENT": "1"})
     terminal = data_of(lab, lane, "lane.dispatched")["terminal"]
-    brief = (lab.orca / f"{terminal}.draft").read_text().splitlines()
+    pasted = (lab.orca / f"{terminal}.draft").read_text().partition("\x1b[200~")[2].splitlines()
     env = after_dispatch(lab, lane, 150) | ({"FAKE_ORCA_FAILS": "terminal send: refused"} if refused else {})
     watcher = watching("lanes", lab.root, env=env, interval=600)
     assert watcher.line() == "START lanes -"
@@ -2213,7 +2213,7 @@ def test_watch_lanes_submits_a_brief_orca_left_unsent_in_the_prompt_and_says_so(
     assert watcher.line() == (
         f"UNSENT {lane} its brief sat unsent in its prompt 2m after dispatch; steward {did} terminal"
         f" {terminal} {'or' if refused else 'and'} retire it (`steward lane retire {lane}`), then start a new"
-        f" lane. It held: {brief[0]} [Pasted text #1 +{len(brief) - 1} lines]"
+        f" lane. It held: {orca_module.LEAD} [Pasted text #1 +{len(pasted) - 1} lines]"
     )
     if not refused:
         lab.wait_kind(lane, "lane.heartbeat")
@@ -2225,29 +2225,36 @@ def test_watch_lanes_submits_a_brief_orca_left_unsent_in_the_prompt_and_says_so(
     [
         # Its turn started, and it has not written a heartbeat yet: no draft, nothing to submit.
         (False, "exec sleep 60", [150], 0),
-        # It wrote a heartbeat, and something is typed in its prompt since: never its brief.
-        (False, "steward lane heartbeat --phase working; exec sleep 60", ["typed", 150], 0),
-        # Pressed once, and the draft still shows: never again.
-        (True, "exec sleep 60", [150, "typed", 210], 1),
+        # Its turn started, it is silent past a minute, and other text is typed in its prompt: never pressed.
+        (False, "exec sleep 60", ["typed", 150], 0),
+        # It wrote a heartbeat: its turn started, whatever its prompt shows since.
+        (False, "steward lane heartbeat --phase working; exec sleep 60", ["held", 150], 0),
+        # Its brief unsent, the prompt's rows wrapped as Claude wraps them and Orca joins them.
+        (True, "exec sleep 60", ["wrapped", 150], 1),
+        # Pressed once, and the brief still shows: never again.
+        (True, "exec sleep 60", [150, "held", 210], 1),
         # Within a minute of its dispatch, while Orca may still be submitting it.
         (True, "exec sleep 60", [30], 0),
     ],
-    ids=["turn started", "wrote", "pressed once", "within a minute"],
+    ids=["turn started", "typed while silent", "wrote", "wrapped", "pressed once", "within a minute"],
 )
-def test_watch_lanes_never_sends_a_lane_whose_turn_started_its_brief_again(
+def test_watch_lanes_presses_enter_only_on_a_brief_orca_never_submitted_and_once(
     orca, unsent, behaviour, steps, pressed
 ):
-    # Every dispatched brief starts one turn: the watcher presses Enter in a lane's prompt only for a draft
-    # that shows a minute after its dispatch while the agent wrote nothing, and only once (#562).
+    # Every dispatched brief starts one turn: the watcher presses Enter in a lane's prompt only on the brief
+    # Orca typed there and never submitted, a minute after its dispatch while the agent wrote nothing, and
+    # only once; never on other text in a silent lane's prompt (#562).
     lab = orca
     lab.set_behaviour(behaviour)
     lane = lab.started("--kind", "investigate", env={"FAKE_ORCA_UNSENT": "1"} if unsent else None)
     terminal = data_of(lab, lane, "lane.dispatched")["terminal"]
+    drafts = {"typed": "Another thing", "held": f"{orca_module.LEAD} [Pasted text #1 +3 lines]"}
+    drafts["wrapped"] = drafts["held"].replace(" by ", "\nby ", 1)
     for step in steps:
-        if step == "typed":
+        if step in drafts:
             if "heartbeat" in behaviour:
                 lab.wait_kind(lane, "lane.heartbeat")
-            (lab.orca / f"{terminal}.draft").write_text("Another thing")
+            (lab.orca / f"{terminal}.draft").write_text(drafts[step])
         else:
             watch._tick_lanes(lab.root, {**os.environ, **after_dispatch(lab, lane, step)})
     calls = [json.loads(line)["argv"][:2] for line in (lab.orca / "calls.jsonl").read_text().splitlines()]

@@ -1,10 +1,11 @@
 import os
+import plistlib
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from helpers import TIMEOUT
+from helpers import TIMEOUT, write_script
 
 from steward import __version__, syncthing
 
@@ -58,6 +59,70 @@ def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, shared, e
         [bin_dir / "steward", "--version"], capture_output=True, text=True, cwd=tmp_path, timeout=TIMEOUT
     )
     assert result.stdout == f"steward {__version__}\n"
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_install_places_and_removes_the_alarm_timer_through_the_platform_s_service_manager(
+    isolated_env, tmp_path, platform
+):
+    # #545: a timer outside every coordinator's session runs `steward alarm`, by this Python on both
+    fakes, calls = tmp_path / "fakes", tmp_path / "calls"
+    fakes.mkdir()
+    for name in ("systemctl", "launchctl"):
+        write_script(fakes / name, f'echo "$(basename "$0") $*" >> "{calls}"')
+    env = {**os.environ, "PATH": f"{fakes}{os.pathsep}{os.environ['PATH']}"}
+    faked = "import runpy, sys; sys.platform = sys.argv.pop(1); sys.argv.pop(0); "
+    faked += "runpy.run_path(sys.argv[0], run_name='__main__')"
+
+    def install_timer(*flags):
+        calls.unlink(missing_ok=True)
+        result = subprocess.run(
+            [sys.executable, "-c", faked, platform, CHECKOUT / "install", *flags],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=TIMEOUT,
+        )
+        assert result.returncode == 0, result.stderr
+        return calls.read_text().splitlines() if calls.exists() else []
+
+    def left_alone(*placed):  # by a plain install, as `steward resume` and every update run
+        before = {path: path.read_bytes() for path in placed}
+        assert install_timer() == []
+        assert {path: path.read_bytes() for path in placed} == before
+
+    domain, units = f"gui/{os.getuid()}", isolated_env / ".config" / "systemd" / "user"
+    if platform == "darwin":
+        plist = isolated_env / "Library" / "LaunchAgents" / "steward-alarm.plist"
+        assert install_timer("--timer") == [
+            f"launchctl bootout {domain}/steward-alarm",
+            f"launchctl bootstrap {domain} {plist}",
+        ]
+        assert plistlib.loads(plist.read_bytes()) == {
+            "Label": "steward-alarm",
+            "ProgramArguments": [sys.executable, str(LAUNCHER), "alarm"],
+            "StartInterval": 300,
+        }
+        left_alone(plist)
+        assert install_timer("--no-timer") == [f"launchctl bootout {domain}/steward-alarm"]
+        assert not plist.exists()
+        return
+    assert install_timer("--timer") == [
+        "systemctl --user daemon-reload",
+        "systemctl --user enable --now steward-alarm.timer",
+    ]
+    about = "[Unit]\nDescription=steward alarm: notify when a project's coordinator looks down\n\n"
+    service = f'{about}[Service]\nType=oneshot\nExecStart="{sys.executable}" "{LAUNCHER}" "alarm"\n'
+    assert (units / "steward-alarm.service").read_text() == service
+    assert (units / "steward-alarm.timer").read_text() == (
+        f"{about}[Timer]\nOnStartupSec=300\nOnUnitActiveSec=300\n\n[Install]\nWantedBy=timers.target\n"
+    )
+    left_alone(units / "steward-alarm.service", units / "steward-alarm.timer")
+    assert install_timer("--no-timer") == [
+        "systemctl --user disable --now steward-alarm.timer",
+        "systemctl --user daemon-reload",
+    ]
+    assert os.listdir(units) == []
 
 
 def test_install_keeps_skills_readable_when_claude_skills_links_to_the_shared_dir(isolated_env):

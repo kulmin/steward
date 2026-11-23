@@ -328,7 +328,7 @@ def _lease(
     _say(f"lease: {took}")
     try:
         mine = lease.current(root, source, url, here, environ)
-        if mine is not None and mine.host == here and not mine.released_at:
+        if lease.holds(mine, here):
             listed = ("rev-list", "--parents", "--max-count=1", mine.commit)
             parent = dispatch.source_git(source, *listed).split()[1:]
             return epoch, lease._commit(source, parent[0]) if parent else None

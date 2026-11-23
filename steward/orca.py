@@ -36,6 +36,7 @@ ASK_MARGIN = 10.0
 SCAN_TTL = 30.0  # seconds Orca keeps a repo's worktree scan before it looks for new worktrees again
 NOT_FOUND = "selector_not_found"  # Orca's error code for a selector that names nothing it knows
 NO_DISPATCH = "dispatch_not_found"  # its code for a dispatch it has no record of (recorded: `error.json`)
+INACTIVE = "dispatch_inactive"  # its code for a write a dispatch's state refuses: a message, a release (#544)
 READINESS = "agent_readiness"  # the stage of a start whose agent did not become ready (or was blocked)
 # The Orca version steward's suite and its last live run proved: this project's lanes have run live on it
 # since 2026-11-22 (#554's inbox pull only on it), #554's scratch probe ran on it, and the suite's fake Orca

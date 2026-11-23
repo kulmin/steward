@@ -588,7 +588,7 @@ def test_messages_sent_with_orca_directly_are_logged_once_and_the_inbox_acks(lab
     # stays pending until the coordinator acknowledges it.
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
     acked = steward("inbox", "drain", "--ack", delivery.split()[1], cwd=lab.root)
-    assert (acked.returncode, acked.stdout) == (0, "")
+    assert (acked.returncode, acked.stdout) == (0, f"retired {lane}\n"), acked.stderr
     if first.stat().st_mtime >= answered(lab, dispatched["dispatch"]):
         pytest.skip("under this load the worker's first lane command started after worker-start answered")
 
@@ -2475,6 +2475,40 @@ def test_a_failed_start_whose_dispatch_orca_forgot_cleans_up_once_its_terminal_i
     assert "worktree rm" not in commands(lab)
     done = steward("lane", "retire", lane, "--agent-stopped", cwd=lab.root)
     assert done.returncode == 0 and lab.status(lane) == "retired" and not worktree.exists(), done.stderr
+
+
+@pytest.mark.parametrize("command", ["retire", "start"])
+def test_a_release_orca_refuses_as_inactive_leaves_only_the_terminal_on_record_to_close(
+    lab, monkeypatch, command
+):
+    # Orca refuses to release a dispatch whose stop it could not confirm (`dispatch_inactive`, as on 11-21),
+    # which leaves no worker to release, as one it forgot does (#298): only the agent's terminal on record,
+    # which a retire, or a failed start's cleanup, closes, then going on without `--agent-stopped` (#544).
+    if command == "retire":
+        lab.set_behaviour("steward lane done --outcome succeeded --body done; exec sleep 60")
+        lane = lab.started("--kind", "investigate")
+        lab.wait_kind(lane, "lane.done")
+    else:
+        lab.set_behaviour("exec sleep 60")
+        monkeypatch.setenv("FAKE_ORCA_START_FAILS", "dispatch_input")
+    said = "Dispatch ctx_1 is stop_unknown; only a settled worker can release."
+    monkeypatch.setenv("FAKE_ORCA_FAILS", f"orchestration worker-release: {said}")
+    monkeypatch.setenv("FAKE_ORCA_FAILS_CODE", orca.INACTIVE)
+    if command == "retire":
+        result = steward("lane", "retire", lane, cwd=lab.root)
+        assert (result.returncode, lab.status(lane)) == (0, "retired"), result.stderr
+    else:
+        result = lab.start("--kind", "investigate")
+        lane = lab.events()[0]["subject"].removeprefix("lane:")
+        assert result.returncode == 1, result.stderr
+        assert lab.kinds(lane)[-2:] == ["lane.refused", "lane.retired"]
+    order = commands(lab)
+    assert (
+        order.index("orchestration worker-release")
+        < order.index("terminal close")
+        < order.index("worktree rm")
+    )
+    assert not Path(lanes.owned(lab.root, lane)["worktree"]).exists() and not worker_running(lab)
 
 
 @pytest.mark.parametrize("command", ["retire", "resume"])

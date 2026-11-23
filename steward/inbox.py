@@ -6,7 +6,8 @@ watch --wake` delivers to a Codex coordinator on Orca (`wake`). The Orca backend
 the log (DESIGN §2), so both backends deliver the same entries. A delivery (`inbox.delivery`) groups the
 entries no earlier delivery holds, and stays pending until `inbox drain --ack <delivery>` acknowledges it
 (`inbox.acked`): the coordinator acknowledges only what it processed, so a delivery that lands meanwhile is
-drained again. Delivery is at least once; the coordinator skips a delivery id it has already handled.
+drained again. An ack retires each lane whose `lane.done` it acknowledges, as `steward lane retire` does.
+Delivery is at least once; the coordinator skips a delivery id it has already handled.
 
 A long text is a blob, which syncs apart from its event: a delivery naming one not here yet is held back, so
 the coordinator never acknowledges it unread, and printed by a later drain once it arrived.
@@ -25,7 +26,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, events, lanes, log, orca, plain, watch
+from steward import blobs, cache, clock, events, lanecmd, lanes, log, orca, plain, watch
 from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.orcabackend import OrcaBackend, cut, said
 from steward.project import resolve
@@ -45,9 +46,10 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "drain",
         parents=[global_options()],
         help="print every pending delivery, after acknowledging the --ack ones",
-        description="Acknowledge each --ack delivery (one you processed), then print every delivery still "
-        "pending, each entry under its `DELIVERY <id> <count> <types>` line. Acknowledge only what you "
-        "processed: a delivery that arrived since the last drain stays pending and is printed again. "
+        description="Acknowledge each --ack delivery (one you processed), retiring each lane whose done it "
+        "holds as `steward lane retire` does, then print every delivery still pending, each entry under its "
+        "`DELIVERY <id> <count> <types>` line. Acknowledge only what you processed: a delivery that arrived "
+        "since the last drain stays pending and is printed again. "
         "--drop a kept Run first, once the terminal that coordinates it is closed.",
     )
     drain.add_argument(
@@ -75,7 +77,9 @@ def run(args: argparse.Namespace) -> int:
         if args.ack:
             connection = cache.refresh(root)
             try:
-                known = {data["id"] for data, _ in _deliveries(root, connection, pending=False)}
+                known = {
+                    data["id"]: entries for data, entries in _deliveries(root, connection, pending=False)
+                }
             finally:
                 connection.close()
             unknown = [delivery for delivery in args.ack if delivery not in known]
@@ -84,6 +88,26 @@ def run(args: argparse.Namespace) -> int:
             for start in range(0, len(args.ack), lanes.BATCH):  # bounded, so each event stays under 4 KB
                 acked = {"deliveries": args.ack[start : start + lanes.BATCH]}
                 events.append(root, "inbox.acked", actor="root", data=acked, environ=environ)
+            # Each lane whose done the coordinator acknowledged it processed, which this host launched and has
+            # not retired, is retired, as the coordinator retired it by hand (#544), unless a handoff parks
+            # it (`parking`), whose park retires it. Its retire keeps a tree that holds work, the lane
+            # stopped, and says so, as `lane retire` does; one lane's refusal is said, and the drain goes on.
+            launched = lanes.records(root)
+            for lane in dict.fromkeys(
+                (row["subject"] or "").removeprefix("lane:")
+                for ident in args.ack
+                for row in known[ident]
+                if row and row["kind"] == "lane.done"
+            ):
+                launch = launched.get(lane, {"retired": True})
+                if launch.get("retired") or launch.get("parking"):
+                    continue
+                try:
+                    lanecmd.retire(
+                        root, argparse.Namespace(lane=lane, agent_stopped=False, by_hand=False), environ
+                    )
+                except (*log.ERRORS, ValueError) as error:
+                    print(log.inert(f"steward lane retire: {log.recordable(*parts(error))}"), file=sys.stderr)
         for orca_run in args.drop:
             _drop(root, environ, orca_run)
         # While this host's inbox watcher runs it is the mailbox's one consumer: a drain's pull would take

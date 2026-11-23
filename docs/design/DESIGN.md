@@ -1795,6 +1795,30 @@ and never repeats an unchanged state:
   request's OWNER or MET line, which no event backs, such a watcher logs once as a `watch.line` (subject
   `line:<fresh id>`), as a Codex root's logs an `inbox.line`; the relay prints one only as the line this
   host's record holds under that id (below), so one a lane logs in that form prints nothing it did not give.
+- **The alarm outside the root (#545).** Every watcher lives in or under the root's session, so nothing in
+  it notices the session stopping: the #538 audit counted seven such outages in 14.6 days, about 8.6 h, each
+  ended only when the owner happened to look. `install --timer` places a user timer (systemd units
+  `steward-alarm.service` and `.timer` on Linux, the launchd agent `steward-alarm` on macOS), which runs
+  `steward alarm` every 5 minutes, by install's Python; `install --no-timer` removes it, and an `install`
+  with neither leaves it as it is. The alarm reads each project the registry holds and raises a desktop
+  notification (`notify-send`, or `osascript`'s `display notification`) naming the root of each whose
+  lease this host holds (as origin says, or the log when origin cannot be read), or that has no arbiter,
+  where for 10 minutes either no watcher has beaten (a monitor file's `last_beat`), which catches a root
+  that ended (an Orca restart, a closed terminal or a crash) as its watchers end with it, or an inbox entry
+  no acknowledged delivery holds has waited, delivered or not, which catches a root whose process lives but
+  cannot act (a usage limit, a sign-in), as its watchers still beat. Every limit counts from when a live root
+  could first act. An entry waits from the later of its logging and the start of the watchers beating now,
+  which a restart resets, so a backlog that built while no root ran is the new root's to drain. The alarm
+  notifies only once its runs have found the root down in a row across 10 minutes, so about 20 minutes after
+  an outage starts, with the host awake and its clock unset between each two: ages are read by the wall
+  clock, which runs on across a suspend, a reboot or a clock set while the monotonic clock does not, so a run
+  whose wall clock moved over a minute more or less than the monotonic one since the last (launchd runs a
+  missed interval at a wake) starts a new streak, which gives the root 10 minutes from it to beat and
+  acknowledge. A run reads both clocks together, after the lease, the cache and the monitor files, so the
+  length of its own reads moves neither an age nor the lead. A run that finds the root up, or does not check
+  it (its lease elsewhere), ends the streak, and a time ahead of the clock, written before it was set back,
+  counts as none. It repeats each run until the root runs or drains again, and writes nothing to GitHub; the
+  sign-in or the usage limit itself stays the owner's.
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once

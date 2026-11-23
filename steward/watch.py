@@ -684,8 +684,8 @@ def _save(root: Path, file: Path, monitor: dict) -> None:
     events.replace(file, json.dumps(monitor), top=events.local_dir(root))
 
 
-# `steward watch lanes`: STALL, PROMPT, UNSENT, DEAD and UNPUSHED, and the relaunch of a plain lane nothing
-# runs.
+# `steward watch lanes`: STALL, PROMPT, UNSENT, DEAD, UNDELIVERED and UNPUSHED, and the relaunch of a plain
+# lane nothing runs.
 
 
 @lanes.once()  # the coordinator check of each Orca call reads the launch records once a tick (#490)
@@ -736,8 +736,8 @@ def _check_lane(
     def write(kind: str, text: str, **data) -> None:
         lanes.append(root, state.id, kind, {"text": text, **data}, environ, by="monitor:lanes")
 
-    # DEAD, the relaunch and UNPUSHED act on what steward launched here: a lane with no launch record on this
-    # host is only judged STALL, from its events.
+    # Every verdict but STALL, and the relaunch, acts on what steward launched here: a lane with no launch
+    # record on this host is only judged STALL, from its events.
     record = lanes.record(root, state.id)
     relaunched = record is not None and state.status not in lanes.TERMINAL and _relaunch(root, environ, state)
     if state.status not in lanes.TERMINAL and not relaunched:
@@ -957,7 +957,7 @@ def _told(lane: str, check: Callable, unknown, failing: set[str]):
     Orca refuses, times out or answers what steward does not read (`OrcaBackend._orca`). That is said once
     while it lasts, never on its text, which Orca makes new for each refusal, and the lane's other judgements
     go on: a lane whose agent cannot be told to run is taken to run, neither DEAD nor relaunched, and still
-    judged STALL, PROMPT and UNPUSHED."""
+    judged STALL, PROMPT, UNSENT and UNPUSHED."""
     try:
         told = check()
     except (process.Unlisted, Refused) as error:

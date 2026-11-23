@@ -1937,8 +1937,8 @@ and never repeats an unchanged state:
   meanwhile counts as the sign of life it is, and an ask, exit, reply, `lane send` or relaunch is judged as it
   left the lane, so a plain lane left with a reply or message to deliver is relaunched on the next tick,
   never judged `DEAD` first (#351); a lane whose lock another holds (a start making its checkout, a retire waiting for Orca's
-  removal) it leaves to a later tick, never waiting for it. `DEAD`, `UNPUSHED` and
-  the relaunch need the lane's launch record on this host; a lane without one is only judged `STALL`.
+  removal) it leaves to a later tick, never waiting for it. Every verdict but `STALL`, and
+  the relaunch, needs the lane's launch record on this host; a lane without one is only judged `STALL`.
   On every tick it also
   relaunches a plain lane no supervisor runs that has an unread
   reply or message, after ending the process group of the supervisor that was killed, so an agent it
@@ -1950,7 +1950,7 @@ and never repeats an unchanged state:
   While ps cannot tell whether a plain lane's supervisor runs (off Linux), or Orca refuses or does not answer
   whether a lane's worker runs or what its terminal shows, it says why once while that lasts and judges the
   lane's other checks all the same: a lane it cannot tell runs is taken to run, never `DEAD`, never
-  relaunched, still judged `STALL`, `PROMPT` and `UNPUSHED`.
+  relaunched, still judged `STALL`, `PROMPT`, `UNSENT` and `UNPUSHED`.
   A lane whose next message names a blob not here yet it holds
   back, as the inbox holds back a delivery: it starts nothing and counts no delivery, leaves the lane
   unjudged, says so once per message, and relaunches on the first tick that finds the blob. Nothing bounds

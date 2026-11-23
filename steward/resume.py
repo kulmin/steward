@@ -412,7 +412,7 @@ def _cloned(root: Path, repo: config.Repo) -> Path:
     # (`syncthing.unlinked`); a rename onto anything else that is there (a file) fails, so it is never
     # replaced
     if not dispatch.probe(stat.S_ISDIR, checkout):
-        url = f"https://github.com/{repo.slug}.git"
+        url = dispatch.https_url(repo.slug)
         staging = checkout.with_name(syncthing.STAGING.format(repo.name))
         _written(checkout.parent, stat.S_IFDIR, lambda: checkout.parent.mkdir(exist_ok=True))
         if dispatch.probe(stat.S_ISLNK, staging, follow=False):

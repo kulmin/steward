@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import zoneinfo
 
 import pytest
@@ -804,6 +805,110 @@ def test_a_leased_watcher_a_root_armed_waits_for_the_lease_holding_its_lock_and_
     assert len(said) == 3 and said[0].startswith("git ls-remote ") and "failed" in said[0], said
     assert said[1].startswith("LEASE: no machine holds it, as origin has no refs/steward/lease: take it")
     assert re.fullmatch(f"LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)", said[2])
+
+
+@pytest.mark.parametrize("answers", ["https", "ssh", "ssh-as-https-hangs"])
+def test_an_ssh_origin_s_lease_is_read_by_https_and_by_ssh_only_where_https_fails_or_hangs(
+    lab, monkeypatch, answers
+):
+    # An ssh origin whose identities are absent gave no answer, and each watcher tick waited `GIT_WAIT` on it
+    # (#548). So the read asks by https first, as a lane's push reaches GitHub, and by ssh only where https
+    # fails, as on a host with no https credentials, or hangs, as a credential helper on a locked keyring
+    # does (an ssh host that never answers stands in for it). The checkout lacks the lease commit: its fetch
+    # too.
+    hold(lab.origin, host(lab.root))
+    git("config", "remote.origin.url", "git@github.com:kulmin/app.git", cwd=lab.source)
+    serves = "sleep 60" if answers == "https" else f'exec git-upload-pack "{lab.origin}"'
+    ssh = write_script(lab.tmp / "ssh", f'case "$1" in hang.invalid) exec sleep 60 ;; esac\n{serves}')
+    for key, value in {"core.sshCommand": ssh, "ssh.variant": "simple"}.items():
+        git("config", "--global", key, value, cwd=lab.tmp)
+    https = {"ssh": lab.tmp / "nowhere", "ssh-as-https-hangs": "ssh://hang.invalid/kulmin/app.git"}
+    if answers in https:
+        git(
+            "config",
+            "--global",
+            f"url.{https[answers]}.insteadOf",
+            "https://github.com/kulmin/app.git",
+            cwd=lab.tmp,
+        )
+    monkeypatch.setattr(dispatch, "GIT_WAIT", 3 if answers == "ssh-as-https-hangs" else 10)
+    assert lease.hold(lab.root, dict(os.environ)).host == host(lab.root)
+
+
+def test_a_leased_watcher_whose_lease_read_fails_ticks_on_the_hold_it_last_read_and_says_why_once(
+    lab, monkeypatch, capsys
+):
+    # A read that fails says why, once, and skips none of the watcher's own work while the last read found
+    # the lease here (#548); one that never found it here skips its ticks (the armed watcher's test above).
+    hold(lab.origin, host(lab.root))
+    ticks = []
+
+    def tick(*_):
+        ticks.append(None)
+        if len(ticks) == 1:
+            lab.origin.rename(lab.tmp / "away")  # offline from here on: every read fails
+        if len(ticks) == 3:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setitem(watch.WATCHERS, "leased", watch.Watcher("", {}, tick, interval=0.05, leased=True))
+    monkeypatch.setattr(process, "cancelled", False)  # which the stop sets
+    monkeypatch.chdir(lab.root)
+    action = argparse.Namespace(
+        watcher="leased", group=None, project=None, interval=None, wake=None, parent=None
+    )
+    handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+    stuck = threading.Timer(20, os.kill, (os.getpid(), signal.SIGTERM))  # a watcher that skips its ticks
+    stuck.start()
+    try:
+        assert watch.run(action) == 0
+    finally:
+        stuck.cancel()
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+    assert len(ticks) == 3
+    said = capsys.readouterr().err.splitlines()
+    assert len(said) == 1, said
+    assert said[0].startswith("steward watch leased: ticks on the lease it last read: git ls-remote ")
+    assert "failed" in said[0]
+
+
+def test_a_leased_watcher_trusts_the_last_read_that_found_the_lease_here_for_held_after_it(
+    lab, monkeypatch, capsys
+):
+    # One that lost the lease unseen while its reads fail (a steal, its own release) must not poll beside the
+    # holder's for longer than `HELD` after the last read that found the lease here (#548, DESIGN §6.2), and
+    # each such read renews it, so one that holds it ticks on through a stall however long it has run. The
+    # watcher's clock moves only as each read takes `took`, so the row is the same on any host.
+    hold(lab.origin, host(lab.root))
+    clock, read = {"now": 0.0, "took": 0.0}, lease.hold
+
+    def timed(*args):
+        try:
+            return read(*args)
+        finally:
+            clock["now"] += clock["took"]
+
+    monkeypatch.setattr(lease, "hold", timed)
+    monkeypatch.setattr(watch, "time", types.SimpleNamespace(monotonic=lambda: clock["now"]))
+    said: list[str] = []
+
+    def holds(at, took, since):
+        clock.update(now=at, took=took)
+        return watch._holds(lab.root, "leased", dict(os.environ), said, False, since)
+
+    held = watch.HELD
+    assert holds(0, 1, None) == 0
+    assert holds(held + 1, 1, 0) == held + 1  # a held read renews the trust
+    lab.origin.rename(lab.tmp / "away")  # offline from here on: every read fails
+    assert holds(2 * held - 1, 1, held + 1) == held + 1  # within it: ticks on
+    assert holds(2 * held, 0.5, held + 1) == held + 1
+    assert holds(2 * held + 0.5, 1, held + 1) is None  # begun within it, ended past it: skips
+    assert holds(2 * held + 2, 1, None) is None
+    lines = capsys.readouterr().err.splitlines()
+    assert [line.split(": git ls-remote ")[0] for line in lines] == [
+        "steward watch leased: ticks on the lease it last read",
+        "steward watch leased: skipped a tick",
+    ], lines
 
 
 @pytest.mark.parametrize("kind", ["blob", "tree", "tag"])

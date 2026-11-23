@@ -8602,16 +8602,12 @@ def test_retire_removes_only_the_worktree_this_host_launched_the_lane_in(lab):
 
 
 @pytest.mark.parametrize("whose", ["another lane's", "the owner's"])
-def test_a_retire_leaves_another_tree_whose_directory_is_gone_and_the_commit_only_it_holds(
-    either_lab, monkeypatch, whose
-):
+def test_a_retire_leaves_another_tree_whose_directory_is_gone_and_the_commit_only_it_holds(either_lab, whose):
     # Another lane's directory, or that of a tree the owner added, is gone (deleted by hand, or a crash), and
     # its detached HEAD alone holds a commit. Retiring a lane removes only that lane's tree: git still lists
     # the other, its git directory and commit there, and the other lane's own retire refuses, naming it
-    # (#118, #112). Orca's removal runs late, and were steward's to take the tree first, Orca would prune the
-    # repo.
+    # (#118, #112). Were steward's removal to take the tree before Orca's, Orca's would prune the repo.
     lab = either_lab
-    monkeypatch.setenv("FAKE_ORCA_AWAIT", "rm")  # late: only once steward saw it removing (#433)
     if whose == "the owner's":
         tree = lab.tmp / "owners"
         git("worktree", "add", "--quiet", "--detach", str(tree), cwd=lab.source)
@@ -8633,9 +8629,6 @@ def test_a_retire_leaves_another_tree_whose_directory_is_gone_and_the_commit_onl
     lane = lab.started("--kind", "author")
 
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
-    if hasattr(lab, "orca"):  # once Orca's background removal, and any prune it runs, is done
-        state = lab.orca / "state.json"
-        lab.wait(lambda: not json.loads(state.read_text())["removing"], what="Orca's removal")
     assert not os.path.exists(worktree_of(lab, lane))
     assert (gitdir / "HEAD").read_text().strip() == commit
     assert f"worktree {tree}\n" in git("worktree", "list", "--porcelain", cwd=lab.source)
@@ -8763,12 +8756,11 @@ def test_a_file_left_in_place_of_a_trees_directory_or_its_git_directory_goes_wit
     assert not os.path.lexists(worktree) and not os.path.lexists(gitdir)
 
 
-def test_a_retired_tree_whose_git_link_the_lane_redirected_is_no_longer_listed(either_lab, monkeypatch):
-    # Git refuses to remove a tree whose `.git` points elsewhere, and so Orca's removal fails, in the
-    # background and late; once that is done, and the directory gone, steward removes the tree's own
-    # registration, so no list of git's (nor Orca's, which reads it) shows a retired lane's tree.
+def test_a_retired_tree_whose_git_link_the_lane_redirected_is_no_longer_listed(either_lab):
+    # Git refuses to remove a tree whose `.git` points elsewhere, and so Orca's removal fails, as Orca answers
+    # once it ended it; steward then removes the tree and its own registration, so no list of git's (nor
+    # Orca's, which reads it) shows a retired lane's tree.
     lab = either_lab
-    monkeypatch.setenv("FAKE_ORCA_AWAIT", "rm")  # late: only once steward saw it removing (#433)
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
     worktree = worktree_of(lab, lane)

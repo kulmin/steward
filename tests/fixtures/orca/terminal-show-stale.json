@@ -1,9 +1,14 @@
 {
-  "id": "df9a0def-9867-4923-ac9b-595106aff1c7",
+  "id": "8ac46a18-2dee-4447-a770-313d2e30eed0",
   "ok": false,
   "error": {
     "code": "terminal_handle_stale",
-    "message": "terminal_handle_stale"
+    "message": "terminal_handle_stale",
+    "data": {
+      "nextSteps": [
+        "Terminal handles belong to the Orca server that issued them. If this handle came from a paired server (for example `orca terminal list --environment <server>`), pass the same --environment <server> to this command."
+      ]
+    }
   },
   "_meta": {
     "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"

@@ -1462,18 +1462,16 @@ def test_a_worktree_whose_directory_is_gone_leaves_orca_once_lane_retire_removes
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
 
 
-@pytest.mark.parametrize("unknown", ["late", "unlisted", "unanswered", "unread"])
+@pytest.mark.parametrize("unknown", ["unanswered", "removing"])
 def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeypatch, unknown):
-    # Orca removes the tree in the background, and later than the removal waits, or its `worktree list` fails
-    # or gives no answer, or one steward does not read, meanwhile: it names the tree and leaves it to Orca, as
-    # were it to take the tree itself, Orca's own removal would find none and prune every tree whose directory
-    # is gone, here the owner's, with the commit only its HEAD holds (#118). Orca's removal waits until the
-    # row has its answer, however slow the host. Where Orca is late or gave no answer, the step is to retry
-    # once it is done (#71); where its answer has a shape steward does not read, which a retry gets again, it
-    # is to run the Orca steward reads.
+    # Orca still removes the tree, and its `worktree rm` gave no answer in time, or, as an Orca before 1.4.269
+    # answers at once, the answer that it removes the tree in the background: steward names the tree and
+    # leaves it to Orca, as were it to take the tree itself, Orca's own removal would find none and prune
+    # every tree whose directory is gone, here the owner's, with the commit only its HEAD holds (#118). With
+    # no answer the step is to retry once Orca is done (#71); with one steward does not read, which a retry
+    # gets again, it is to run the Orca steward reads.
     removed = lab.tmp / "removed"
     monkeypatch.setenv("FAKE_ORCA_RM_GATE", str(removed))
-    monkeypatch.setattr("steward.orcabackend.REMOVAL_WAIT", 0.2 if unknown == "late" else 60)
     owners = lab.tmp / "owners"
     git("worktree", "add", "--quiet", "--detach", str(owners), cwd=lab.source)
     git("commit", "--quiet", "--allow-empty", "-m", "only here", cwd=owners)
@@ -1485,39 +1483,32 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
     lab.set_behaviour("exec sleep 60")
     launch = lanes.owned(lab.root, lab.started("--kind", "author"))
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
+    state, call = lab.orca / "state.json", orca.call
 
-    if unknown == "unlisted":
-        monkeypatch.setenv("FAKE_ORCA_FAILS", f"worktree list: {STEP}")
-    elif unknown == "unanswered":
+    def removing(environ, *args, **kwargs):
+        if args[:2] != ("worktree", "rm"):
+            return call(environ, *args, **kwargs)
+        with contextlib.suppress(orca.Ended):  # once Orca's removal runs, which the gate holds
+            call(environ, *args, until=lambda: json.loads(state.read_text())["removing"], every=0.05)
+        if unknown == "unanswered":
+            raise orca.Unanswered("worktree rm did not answer within 120 s")
+        return {"removed": True, "removing": True}  # as orca-ide 1.4.256 answered at once
 
-        def unanswered(*_):
-            raise orca.Unanswered("worktree list did not answer within 120 s")
-
-        monkeypatch.setattr(orca, "removing", unanswered)
-    elif unknown == "unread":
-
-        def unread(*_):  # not ok, and no error named
-            orca._result("worktree list", 0, json.dumps({"ok": False}), "")
-
-        monkeypatch.setattr(orca, "removing", unread)
+    monkeypatch.setattr(orca, "call", removing)
     (left,) = OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch)
     why, step = {
-        "late": ("Orca was still removing it 0.2 s after its `worktree rm`", orcabackend.RETRY),
-        "unlisted": ("Orca's `worktree list` failed (worktree list)", "clear that"),
-        "unanswered": (
-            "Orca's `worktree list` failed (worktree list did not answer within 120 s)",
-            "wait until Orca answers and is done removing it",
-        ),
-        "unread": (
-            "Orca's `worktree list` failed (worktree list: the output is neither ok nor an error)",
+        "unanswered": ("worktree rm did not answer within 120 s", orcabackend.RETRY),
+        "removing": (
+            "worktree rm: Orca still removes it in the background (result.removing)",
             f"run orca-ide {orca.PROVEN}, whose answers steward reads, or a steward that reads this Orca's",
         ),
     }[unknown]
-    named = f"the worktree {worktree}, its git link whole: {why}; {step}, then retire the lane"
-    said = f". Orca said: fake_failure: {STEP}" if unknown == "unlisted" else ""  # last, behind its marker
-    assert "".join(left) == named + said
+    assert "".join(left) == (
+        f"the worktree {worktree}, its git link whole: Orca's `worktree rm` failed ({why}); {step}, then "
+        "retire the lane"
+    )
     removed.touch()
-    lab.wait(lambda: not json.loads((lab.orca / "state.json").read_text())["removing"], what="Orca's removal")
+    lab.wait(lambda: not json.loads(state.read_text())["removing"], what="Orca's removal")
     assert not gitdir.exists() and (held / "HEAD").read_text().strip() == commit
 
 
@@ -1542,11 +1533,10 @@ def test_a_worktree_rm_orca_never_answered_is_retried_not_cleared(lab, monkeypat
     assert retired.returncode == 0 and lab.status(lane) == "retired" and not worktree.exists(), retired.stderr
 
 
-def test_a_removal_orca_could_not_finish_is_finished_once_orca_is_done(lab, monkeypatch):
+def test_a_removal_orca_could_not_finish_is_finished_once_orca_is_done(lab):
     # The tree's `.git` is gone, its directory there: git refuses to remove the tree, so Orca's removal fails,
-    # in the background and late, and its git directory stays. Once Orca is done, steward removes what is
-    # left, rather than wait for that git directory to go (#118).
-    monkeypatch.setenv("FAKE_ORCA_AWAIT", "rm")  # late: only once steward saw it removing (#431)
+    # as Orca answers once it ended it (`worktree-rm-refused.json`), and its git directory stays. Steward then
+    # removes what is left, rather than leave it to a retry, which git refuses alike (#118).
     lab.set_behaviour("exec sleep 60")
     launch = lanes.owned(lab.root, lab.started("--kind", "author"))
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
@@ -1554,20 +1544,6 @@ def test_a_removal_orca_could_not_finish_is_finished_once_orca_is_done(lab, monk
 
     assert OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch) == []
     assert not worktree.exists() and not gitdir.exists()
-
-
-def test_orcas_late_removal_is_awaited_in_a_repo_orca_holds_by_another_name(lab, monkeypatch):
-    # The owner added the clone to Orca by another name of it: through a link to the root here, in another
-    # case where the filesystem folds it. Orca selects a repo by the text it holds (`path:`, orca-ide
-    # 1.4.245), so steward's `worktree list` names it so, as its `repo set` does, and waits out Orca's late
-    # removal rather than fail on a repo Orca does not find (#228).
-    (lab.tmp / "linked").symlink_to(lab.root)
-    monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(lab.tmp / "linked" / "src" / "app")]))
-    monkeypatch.setenv("FAKE_ORCA_AWAIT", "rm")  # late: only once steward saw it removing (#431)
-    lab.set_behaviour("exec sleep 60")
-    launch = lanes.owned(lab.root, lab.started("--kind", "author"))
-    assert OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch) == []
-    assert not Path(launch["worktree"]).exists()
 
 
 def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_drain_refuses(
@@ -2208,7 +2184,7 @@ def test_an_orca_retire_runs_no_git_through_a_link_inside_the_lane_git_directory
 def test_a_link_swapped_in_while_orca_removes_the_tree_is_refused_in_words_true_once_orca_has(
     lab, monkeypatch
 ):
-    # Orca removes the tree by name, in the background, so a process the lane left can swap the tree for a
+    # Orca removes the tree by name, as its own removal, so a process the lane left can swap the tree for a
     # link after the detach's check, and git's removal deletes through it (#269). Steward's own look once
     # Orca is done names the link and says only what steward does, deleting nothing through it, never that
     # what it leads to is kept (#277).
@@ -2223,7 +2199,6 @@ def test_a_link_swapped_in_while_orca_removes_the_tree_is_refused_in_words_true_
         subprocess.run(
             ["git", "worktree", "remove", "--force", str(path)], cwd=lab.source, capture_output=True
         )
-        return False
 
     monkeypatch.setattr(orca, "remove_worktree", swapped)
     left = OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch)

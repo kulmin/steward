@@ -1,5 +1,5 @@
 {
-  "id": "7a4f19d5-067f-4e08-9cf6-1f2de64dcc99",
+  "id": "36613578-e112-4e39-8694-da29297fc2c0",
   "ok": true,
   "result": {
     "workers": [
@@ -10,16 +10,17 @@
         "workerState": "succeeded",
         "dispatchStatus": "completed",
         "agentTerminalHandle": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
-        "terminalState": "reclaimable",
+        "terminalState": "retained",
+        "coordinatedFrom": null,
         "resource": {
-          "id": "wtr_77f775c1ba8e",
-          "ownershipState": "owned",
+          "id": "wtr_2e76de37056b",
+          "ownershipState": "external",
           "releaseState": "not_requested",
-          "retainedReason": null,
+          "retainedReason": "external_terminal",
           "terminalHandle": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
-          "worktreeId": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62",
+          "worktreeId": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X",
           "endpointId": "06111011-2788-40f5-b39f-8c777fc88457",
-          "endpointIncarnation": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62@@fa9f141e:de672fcb-2a88-4706-9103-733bf241e1fa",
+          "endpointIncarnation": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X@@1f140b3f:abd9196d-aba6-40cd-bc3c-6394b1cc1d04",
           "originDispatchId": "ctx_11751101b079",
           "ownerDispatchId": "ctx_11751101b079",
           "releaseRequestedAt": null,
@@ -40,55 +41,53 @@
           "runId": "run_a4c0d8f625be",
           "role": "worker",
           "parent": null,
-          "provider": null,
+          "provider": {
+            "id": "claude",
+            "model": "claude-haiku-5-5"
+          },
           "host": {
             "kind": "local",
             "id": "local"
           },
           "workspace": {
-            "id": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62",
+            "id": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X",
             "kind": "folder_or_worktree"
           },
           "stage": {
             "worker": "succeeded",
             "dispatch": "completed",
             "detail": "settled",
-            "activity": "unknown"
+            "activity": "done"
           },
           "outcome": "succeeded",
           "liveness": {
-            "verdict": "unverifiable",
-            "reason": "missing_status"
+            "verdict": "live",
+            "observedAt": 1795423585477,
+            "source": "agent_status"
           },
           "evidence": {
             "durable": true,
-            "liveStatus": "unavailable",
-            "lastObservedAt": null
+            "liveStatus": "fresh",
+            "lastObservedAt": 1795423585477
           },
           "resource": {
-            "state": "owned"
+            "state": "external"
           },
           "nextAction": {
-            "kind": "release",
-            "argv": [
-              "orchestration",
-              "worker-release",
-              "--dispatch",
-              "ctx_11751101b079"
-            ]
+            "kind": "none",
+            "argv": []
           },
           "attention": {
             "categories": [
-              "unverifiable",
               "root_completion"
             ],
-            "requiresAction": true
+            "requiresAction": false
           }
         }
       }
     ],
     "counts": {
-      "reclaimable": 1
+      "retained": 1
     },
     "page": {
       "limit": 100,
@@ -102,6 +101,6 @@
     }
   },
   "_meta": {
-    "runtimeId": "a1962107-9123-4cd1-9dc0-ab9fd50f479c"
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
   }
 }

@@ -1,10 +1,10 @@
 {
-  "id": "e1075adc-b5d5-46a0-89ef-d0118a761680",
+  "id": "1b51ea1c-7ad3-49bc-8ea7-07c36f9502b7",
   "ok": true,
   "result": {
     "runId": "run_a4c0d8f625be",
     "dispatchId": "ctx_11751101b079",
-    "deliveryId": "delivery_67b8b462d46f",
+    "deliveryId": "delivery_62e38a99611c",
     "messages": [
       {
         "id": "msg_be8fc4f0ad32",
@@ -14,22 +14,23 @@
         "to_handle": "dispatch:ctx_11751101b079",
         "subject": "steer",
         "body": "hello lane",
-        "type": "status",
+        "type": "merge_ready",
         "priority": "normal",
         "thread_id": null,
         "payload": null,
-        "created_at": "2026-10-16T07:13:31Z",
+        "created_at": "2026-11-23T08:48:26Z",
         "delivered_at": null
       }
     ],
     "count": 1,
     "replayed": false,
+    "deliveryAcknowledged": true,
     "acknowledged": null,
     "timedOut": false,
     "cancelled": false,
     "connectionLost": false,
     "mutation": {
-      "requestId": "1a8ad96b-2a93-4965-b0d3-69923c0dceca",
+      "requestId": "6ed8fe8d-1b51-4242-a908-26a77762c6bd",
       "replayed": false
     }
   },

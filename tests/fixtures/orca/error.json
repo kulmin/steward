@@ -1,17 +1,18 @@
 {
-  "id": "e9969632-408e-450f-ba5d-df42467f024c",
+  "id": "a8638ee6-fd5d-45fb-830b-b89b18064ca6",
   "ok": false,
   "error": {
     "code": "dispatch_not_found",
-    "message": "Dispatch ctx_000000000000 was not found. Orchestration mutation request ID: ce9d050b-6339-471f-aa85-8d9f82ab0549.",
+    "message": "Dispatch ctx_000000000000 was not found. Orchestration mutation request ID: 38314bdd-1682-4057-b37c-01b0ea74e28a.",
     "data": {
-      "orchestrationRequestId": "ce9d050b-6339-471f-aa85-8d9f82ab0549",
+      "orchestrationRequestId": "38314bdd-1682-4057-b37c-01b0ea74e28a",
       "originalCommand": [
-        "orca-ide",
+        "/home/user/.config/orca/cli/bin/orca",
         "orchestration",
         "worker-stop",
         "--dispatch",
         "ctx_000000000000",
+        "--full",
         "--json"
       ]
     }

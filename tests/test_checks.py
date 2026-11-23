@@ -16,7 +16,7 @@ import types
 from contextlib import closing
 
 import pytest
-from helpers import CHECKOUT, RESTART, soon, steward, write_script
+from helpers import CHECKOUT, RESTART, TIMEOUT, soon, steward, write_script
 
 from steward import cache, checks, events, process, watch
 from steward.plain import CUT, ERROR_BYTES
@@ -215,9 +215,10 @@ def test_a_runners_cursor_passes_another_groups_lines_so_a_tick_reads_only_new_o
 def test_a_hung_check_delays_no_other_its_interval_spaces_its_starts_and_its_timeout_kills_its_group(
     project, monkeypatch
 ):
-    write_script(project / "hung.sh", "sleep 60 &\necho $! > child.pid\nwait")
+    # each child outlives soon's bound, so only the runner's kill of its group ends it in time
+    write_script(project / "hung.sh", f"sleep {3 * TIMEOUT} &\necho $! > child.pid\nwait")
     write_script(project / "fast.sh", "pwd >> fast.runs")
-    write_script(project / "left.sh", "sleep 60 &\necho $! > left.pid\necho gone; exit 1")
+    write_script(project / "left.sh", f"sleep {3 * TIMEOUT} &\necho $! > left.pid\necho gone; exit 1")
     declare(project, ("hung", "g", "hung.sh", 60, 5), ("fast", "g", "fast.sh", 1, 5))
     declare(project, ("left", "g", "left.sh", 60, 5))
     # the runner's clock, which only the row moves: each start and timeout comes at the tick it sets (#561)
@@ -254,6 +255,9 @@ def test_a_hung_check_delays_no_other_its_interval_spaces_its_starts_and_its_tim
             ticks(project, runs, lambda: len(read("fast.runs").splitlines()) == 2, "fast's second run")
             assert "hung" in runs.started  # fast ran again while the hung one runs
             assert read("fast.runs").splitlines() == [str(project)] * 2  # in the root
+            now = 1004.99
+            checks._tick(project, runs.environ, 0.05, runs)
+            assert "hung" in runs.started  # not before its timeout
             now = 1005.0
             ticks(project, runs, lambda: "hung" not in runs.started, "hung's timeout")
         assert transitions(project)[1:] == [("check:hung", "check.alert", "timed out after 5 s")]

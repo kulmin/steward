@@ -1045,6 +1045,11 @@ def lane_written(roots: Iterable[Path], path: Path) -> bool:
     return False
 
 
+def https_url(slug: str) -> str:
+    """GitHub's https URL of the repo `slug`."""
+    return f"https://github.com/{slug}.git"
+
+
 def origin_url(source: Path, slug: str) -> str:
     """GitHub's URL of the repo `slug`, by the transport of origin's first URL in the config git reads in the
     checkout `source` (`settings`, the files it includes too), https or ssh: the one thing of that config,
@@ -1059,14 +1064,14 @@ def origin_url(source: Path, slug: str) -> str:
     if not urls:
         raise Refused(
             f"the config git reads in {source} names no URL for origin, which steward asks GitHub by; set "
-            f"GitHub's, `git -C {source} config remote.origin.url https://github.com/{slug}.git`"
+            f"GitHub's, `git -C {source} config remote.origin.url {https_url(slug)}`"
         )
     url = urls[0][1] or ""
     if GITHUB_REMOTE.fullmatch(url) is None:
         raise Refusal(
             f"origin's first URL in the config git reads in {source} is no https or ssh URL of GitHub's"
         )
-    return f"https://github.com/{slug}.git" if url.startswith("https:") else f"git@github.com:{slug}.git"
+    return https_url(slug) if url.startswith("https:") else f"git@github.com:{slug}.git"
 
 
 def resolve_target(

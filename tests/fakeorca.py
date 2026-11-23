@@ -71,6 +71,8 @@ source: the runtime's listing answers `terminals` (a summary of each, as `termin
 `hostScope`, `topologyRevisions`, `totalCount` and `truncated`, as orca-ide 1.4.256 still does. `terminal
 show` shows a live terminal's last lines as `preview`, and an `agentWait` while the last of them is Claude
 Code's question to proceed, as Orca shows one it reads from the screen, stamped with when it began.
+FAKE_ORCA_UNSENT has `worker-start` leave the task a draft in the agent's prompt, as orca-ide 1.4.269 did
+(#562): `terminal read --screen` shows it as `draft`, and `terminal send --enter` submits it to the agent.
 FAKE_ORCA_FORGETS_DISPATCHES answers every `worker-stop` `dispatch_not_found`, as an Orca that restarted does,
 and leaves the dispatch's terminal running and shown.
 `repo list` names the FAKE_ORCA_REPOS paths and those `repo add` added, which refuses a path that is not a git
@@ -501,7 +503,10 @@ def worker_start(args):
         terminal = args["terminal"]
         staging = STATE / f".input-{os.getpid()}"
         staging.write_text(spec)
-        os.replace(staging, STATE / f"{terminal}.input")
+        # Typed and submitted; with FAKE_ORCA_UNSENT, left a draft in the agent's prompt (#562)
+        os.replace(
+            staging, STATE / f"{terminal}.{'draft' if os.environ.get('FAKE_ORCA_UNSENT') else 'input'}"
+        )
         data["dispatches"][dispatch] = {
             "task": args["task"],
             "run": run,
@@ -630,6 +635,34 @@ def terminal_show(args):
             result["terminal"]["agentWait"] = wait
     result["terminal"]["handle"] = args["terminal"]
     ok(result)
+
+
+def terminal_read(args):
+    """`terminal read --screen`, as orca-ide 1.4.269's source answers it: the draft its agent's prompt holds
+    unsubmitted, Claude Code's paste folded as it shows one, and no output, which steward does not read."""
+    with state() as data:
+        if held_terminal(data, args["terminal"]) is None:
+            emit(fixture("terminal-show-stale"), 1)
+    typed = STATE / f"{args['terminal']}.draft"
+    lines = typed.read_text().splitlines() if typed.exists() else []
+    draft = f"{lines[0]} [Pasted text #1 +{len(lines) - 1} lines]" if lines else None
+    shown = {
+        "handle": args["terminal"],
+        "status": "running",
+        "tail": [],
+        "truncated": False,
+        "nextCursor": None,
+    }
+    ok({"terminal": shown | {"source": "screen"} | ({"draft": draft} if draft else {})})
+
+
+def terminal_send(args):
+    """`terminal send --enter` with no text, as orca-ide 1.4.269's source answers it: a carriage return,
+    which submits the draft the agent's prompt holds, so the agent reads it."""
+    typed = STATE / f"{args['terminal']}.draft"
+    if typed.exists():
+        os.replace(typed, STATE / f"{args['terminal']}.input")
+    ok({"send": {"handle": args["terminal"], "accepted": True, "bytesWritten": 1}})
 
 
 def terminal_list(args):
@@ -932,6 +965,8 @@ def main():
         "terminal create": terminal_create,
         "terminal list": terminal_list,
         "terminal show": terminal_show,
+        "terminal read": terminal_read,
+        "terminal send": terminal_send,
         "terminal close": terminal_close,
         "orchestration send": send,
         "orchestration ask": ask,

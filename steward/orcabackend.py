@@ -902,6 +902,15 @@ class OrcaBackend(DispatchBackend):
         terminal = lanes.owned(self.root, lane).get("terminal")
         return self._orca(orca.terminal_prompt, terminal) if terminal else None
 
+    def draft(self, lane: str) -> Written | None:
+        """What the lane's agent holds typed in its prompt and has not submitted (`orca.terminal_draft`)."""
+        terminal = lanes.owned(self.root, lane).get("terminal")
+        return self._orca(orca.terminal_draft, terminal) if terminal else None
+
+    def submit(self, lane: str) -> None:
+        """Press Enter in the lane's terminal, submitting the draft its agent's prompt holds (`draft`)."""
+        self._orca(orca.press_enter, lanes.owned(self.root, lane)["terminal"])
+
     def stop(self, lane: str, agent_stopped: bool) -> tuple[str, ...] | None:
         """Stop the worker, then close its terminal, so its agent cannot write to the worktree any more. It
         goes on only once Orca shows the agent gone: the release closed its terminal, or the terminal on

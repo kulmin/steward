@@ -6,7 +6,9 @@ envelope `{"ok": …, "result": …, "error": …}`; an `orchestration` call als
 `dispatchStatus`, `run-current`'s `run`). The readers below take only the fields steward uses and name the one
 that is missing, so `doctor` can check the installed CLI's real output against them (the contract). The
 shapes were recorded from orca-ide (`tests/fixtures/orca/`), but for `run-create`, read from its source, as
-recording it would bind a Run, and `terminal close`, whose answer steward does not read.
+recording it would bind a Run, `terminal read --screen` and `terminal send --enter`, read from orca-ide
+1.4.269's source, as recording them would read and type into a live agent's prompt, and `terminal close`,
+whose answer steward does not read.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ SCAN_TTL = 30.0  # seconds Orca keeps a repo's worktree scan before it looks for
 NOT_FOUND = "selector_not_found"  # Orca's error code for a selector that names nothing it knows
 NO_DISPATCH = "dispatch_not_found"  # its code for a dispatch it has no record of (recorded: `error.json`)
 READINESS = "agent_readiness"  # the stage of a start whose agent did not become ready (or was blocked)
+STALE = "terminal_handle_stale"  # its code for a terminal it forgot (recorded: `terminal-show-stale.json`)
 # The Orca version steward's suite and its last live run proved: this project's lanes have run live on it
 # since 2026-11-22 (#554's inbox pull only on it), #554's scratch probe ran on it, and the suite's fake Orca
 # models its `check --retry-request` and its re-point; the answers the fake replays are still 1.4.256's
@@ -620,7 +623,7 @@ def _running_terminal(environ: Mapping[str, str], terminal: str) -> dict | None:
     try:
         shown = call(environ, "terminal", "show", "--terminal", terminal)
     except OrcaError as error:
-        if error.code == "terminal_handle_stale":
+        if error.code == STALE:
             return None
         raise
     if _get(shown, "terminal.exitCause", dict, "terminal show", optional=True) is not None:
@@ -674,6 +677,29 @@ def terminal_prompt(
         return False
     since = _get(shown, "terminal.agentWait.since", (int, float), "terminal show", optional=True)
     return since, Written(_get(shown, "terminal.preview", str, "terminal show"))
+
+
+def terminal_draft(environ: Mapping[str, str], terminal: str) -> Written | None:
+    """What the terminal's agent holds typed in its prompt and has not submitted, as Orca reads it from the
+    rendered screen (`draft` of `terminal read --screen`, composer text and never output, orca-ide 1.4.269's
+    source), or None when it holds none, as a terminal Orca forgot holds none (STALE)."""
+    try:
+        shown = call(environ, "terminal", "read", "--terminal", terminal, "--screen")
+    except OrcaError as error:
+        if error.code == STALE:
+            return None
+        raise
+    draft = _get(shown, "terminal.draft", str, "terminal read", optional=True)
+    return Written(draft) if draft else None
+
+
+def press_enter(environ: Mapping[str, str], terminal: str) -> None:
+    """Press Enter in the terminal: `terminal send --enter` with no text writes a carriage return alone
+    (orca-ide 1.4.269's source), which submits what its agent's prompt holds. OrcaError when Orca does not
+    accept it (`send.accepted` false)."""
+    sent = call(environ, "terminal", "send", "--terminal", terminal, "--enter")
+    if not _get(sent, "send.accepted", bool, "terminal send"):
+        raise OrcaError("terminal send: Orca did not accept the input")
 
 
 def close_terminal(environ: Mapping[str, str], terminal: str) -> None:

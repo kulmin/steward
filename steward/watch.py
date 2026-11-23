@@ -35,6 +35,7 @@ ERRORS = (*log.ERRORS, ValueError)
 INTERVAL = 10.0  # seconds between ticks
 RELAYED = 2.0  # seconds between the relay's reads of the log
 STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
+UNSENT = 60  # seconds after its dispatch from which a draft in an Orca lane's prompt is its unsent brief
 UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
 HELD = 10 * 60  # seconds a leased watcher trusts its last read of the lease here while its reads fail
 PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` probe holds for an instant
@@ -52,6 +53,7 @@ _HELD: dict[str, str] = {}  # and the message whose blob each one's relaunch las
 _UNRESOLVED: dict[str, str] = {}  # and why tmux last could not say whether each one's supervisor runs, said
 _UNTOLD: set[str] = set()  # and those whose agent it last could not tell runs (ps or Orca), which it said
 _UNSHOWN: set[str] = set()  # and those whose terminal Orca last could not show, which it said once
+_UNREAD: set[str] = set()  # and those whose prompt's draft Orca last could not read, which it said once
 _UNSTAMPED: dict[str, tuple[str, str]] = {}  # and each one's unstamped wait: its sign of life, its key
 
 
@@ -682,7 +684,8 @@ def _save(root: Path, file: Path, monitor: dict) -> None:
     events.replace(file, json.dumps(monitor), top=events.local_dir(root))
 
 
-# `steward watch lanes`: STALL, PROMPT, DEAD and UNPUSHED, and the relaunch of a plain lane nothing runs.
+# `steward watch lanes`: STALL, PROMPT, UNSENT, DEAD and UNPUSHED, and the relaunch of a plain lane nothing
+# runs.
 
 
 @lanes.once()  # the coordinator check of each Orca call reads the launch records once a tick (#490)
@@ -819,6 +822,35 @@ def _check_lane(
                     if wait not in said:
                         waits = "its agent waits on an input prompt; its terminal shows: "
                         write("lane.prompt", plain.fitted(waits, screen), wait=wait)
+            # UNSENT once: an Orca lane whose agent wrote nothing UNSENT seconds after its dispatch and whose
+            # prompt holds a draft: the brief Orca typed there and did not submit, which only STALL would say,
+            # 25 minutes on (#562). Steward presses Enter there once, never again, and never once the agent
+            # wrote anything, so a lane whose turn started is never sent its brief again.
+            dispatched = [row["ts"] for row in rows if row["kind"] == "lane.dispatched"][-1:]
+            waited = (
+                now - datetime.datetime.fromisoformat(str(dispatched[0])).timestamp() if dispatched else 0
+            )
+            if (
+                backend.name == "orca"
+                and launched
+                and not gone
+                and waited >= UNSENT
+                and not {row["kind"] for row in rows} & {*lanes.AGENT_KINDS, "lane.unsent"}
+                and (draft := _told(state.id, lambda: backend.draft(state.id), None, _UNREAD))
+            ):
+                stayed = f"its brief sat unsent in its prompt {clock.span(waited)} after dispatch; steward "
+                try:
+                    backend.submit(state.id)
+                    did, then = ("pressed Enter there once; should no heartbeat follow, read",), "and"
+                except Refused as error:
+                    did = ("could not press Enter there (", *dispatch.parts(error), "): press it in")
+                    then = "or"
+                retire = f" {then} retire it (`steward lane retire {state.id}`), then start a new lane. "
+                terminal = Written(record["terminal"])
+                write(
+                    "lane.unsent",
+                    plain.fitted(stayed, *did, " terminal ", terminal, retire, "It held: ", draft),
+                )
     if record is not None:
         # A git directory git cannot read, a lane's link or one past the walk's bounds (`followed`), which
         # `lane retire` names: said once while it lasts, by the tick, which goes on to the other lanes.
@@ -989,11 +1021,12 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write, pushed: s
 
 
 WATCHERS["lanes"] = Watcher(
-    "STALL, PROMPT, DEAD, UNDELIVERED and UNPUSHED lanes; relaunches a plain lane with an unread reply that "
-    "nothing runs",
+    "STALL, PROMPT, UNSENT, DEAD, UNDELIVERED and UNPUSHED lanes; relaunches a plain lane with an unread "
+    "reply that nothing runs",
     {
         "lane.stall": "STALL",
         "lane.prompt": "PROMPT",
+        "lane.unsent": "UNSENT",
         "lane.dead": "DEAD",
         "lane.undelivered": "UNDELIVERED",
         "lane.unpushed": "UNPUSHED",

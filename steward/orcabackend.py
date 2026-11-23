@@ -78,7 +78,6 @@ REQUEST_WAIT = range(2**31)
 # start and round trip, which it times first; the check stays on record after
 REPLAY_WAIT = 3.0
 RESTART_WAIT = 5.0  # seconds before the one retry of a start Orca failed at its agent-readiness stage
-REMOVAL_WAIT = 60.0  # seconds a removal waits for Orca's own, which runs in the background, to be done
 RETRY = "wait until Orca answers and is done removing it"  # the step, with `left`'s, of a removal Orca held
 PROMPT_WAIT = 60.0  # seconds from a Claude lane's terminal's start to its agent's prompt (`_launch`)
 # Claude's config lock as claude 2.1.330 takes it (`trust`): proper-lockfile's default stale threshold, a
@@ -441,16 +440,12 @@ class OrcaBackend(DispatchBackend):
         Orca's worktree id would purge; steward leaves it. Steward's deletion alone also removes what a
         removal could not delete of a git directory, its HEAD or `gitdir` gone, which steward counts as no
         worktree's (`counts_as_worktrees`): without HEAD git cannot read it, so there is no branch to detach,
-        and without `gitdir` git neither lists it nor keeps it. Orca answers `worktree rm` at once and removes
-        the tree in the background, and when its own `git worktree remove` then finds no such tree, as once
-        steward's took it, Orca prunes every tree of the repo whose directory is gone (#118): so steward waits
-        for Orca's removal until Orca says it is over, a removal git refused too (a `.git` the lane redirected
-        or deleted), or steward counts the git directory as no worktree's, and while Orca still removes it
-        after REMOVAL_WAIT, names the tree rather than race Orca. That wait may end before Orca's removal is
-        done: its git deletes the tree first and then the git directory, HEAD and `gitdir` among the rest, so
-        steward's deletion may run while that git still deletes the same git directory. That git has found
-        the tree by then, so it prunes no other, and steward names whatever neither deletion took, as when a
-        lane's read-only build stopped them (#275)."""
+        and without `gitdir` git neither lists it nor keeps it. Orca's `worktree rm` answers once its removal
+        is done (`orca.remove_worktree`), so steward's deletion never runs while Orca's git still could find
+        no such tree, as once steward's took it, and prune every tree of the repo whose directory is gone
+        (#118). Orca answers a removal git refused (a `.git` the lane redirected or deleted, a file it cannot
+        delete) as an error once it ended it, and a retry of it alike: so steward then deletes what is left,
+        and names whatever neither deletion took, as when a lane's read-only build stopped them (#275)."""
         worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"]) if launch.get("gitdir") else None
         if counts_as_worktrees(gitdir):
             # A tree whose directory is gone has no index to check out: its HEAD alone leaves the branch. The
@@ -469,22 +464,11 @@ class OrcaBackend(DispatchBackend):
             except Refused as error:
                 return [left(worktree, gitdir, "git could not detach it from its branch: ", *parts(error))]
             try:
-                pending = orca.remove_worktree(self.environ, worktree)
+                orca.remove_worktree(self.environ, worktree)
             except orca.OrcaError as error:
-                if error.code != orca.NOT_FOUND:  # whole, as Orca keeps it, or without the git link it took
+                # Whole, as Orca keeps it, or without the git link it took; not one whose removal Orca ended
+                if error.code != orca.NOT_FOUND and not (error.said or "").startswith(orca.REFUSED):
                     failed = Marked(("Orca's `worktree rm` failed (", *said(error))).then(")")
-                    return [left(worktree, gitdir, *failed, remedy=_retried(error))]
-                pending = False
-            deadline = time.monotonic() + REMOVAL_WAIT
-            while pending and counts_as_worktrees(gitdir):
-                if time.monotonic() > deadline:
-                    late = f"Orca was still removing it {REMOVAL_WAIT:g} s after its `worktree rm`"
-                    return [left(worktree, gitdir, late, remedy=RETRY)]
-                time.sleep(0.5)
-                try:
-                    pending = orca.removing(self.environ, source, worktree)
-                except orca.OrcaError as error:
-                    failed = Marked(("Orca's `worktree list` failed (", *said(error))).then(")")
                     return [left(worktree, gitdir, *failed, remedy=_retried(error))]
         return remove_worktree(launch)  # what Orca left
 

@@ -1,0 +1,11 @@
+{
+  "id": "13ce0e67-1435-4ba2-84d0-5848b14d5fcc",
+  "ok": false,
+  "error": {
+    "code": "runtime_error",
+    "message": "Failed to force delete worktree at /Projects/project/local/worktrees/lane_01X. fatal: validation failed, cannot remove working tree: '/Projects/project/local/worktrees/lane_01X/.git' does not exist"
+  },
+  "_meta": {
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+  }
+}

@@ -41,6 +41,9 @@ NO_DISPATCH = "dispatch_not_found"  # its code for a dispatch it has no record o
 INACTIVE = "dispatch_inactive"  # its code for a write a dispatch's state refuses: a message, a release (#544)
 READINESS = "agent_readiness"  # the stage of a start whose agent did not become ready (or was blocked)
 STALE = "terminal_handle_stale"  # its code for a terminal it forgot (recorded: `terminal-show-stale.json`)
+# How Orca's error starts when git refused its removal of a worktree, which Orca then ran to its end
+# (recorded: `worktree-rm-refused.json`; orca-ide 1.4.269 answers its own failure to delete what git left so)
+REFUSED = "runtime_error: Failed to force delete worktree at "
 # The line Orca types before the brief it pastes into a dispatch's agent, when that agent is Claude or one it
 # does not know (never Codex), and with no other input of its own (orca-ide 1.4.269's source: the dispatch
 # preamble's `leadLine`): a draft that starts with it is a brief Orca never submitted.
@@ -432,8 +435,8 @@ def repos_under(environ: Mapping[str, str], top: Path) -> list[str]:
 def _held(environ: Mapping[str, str], path: Path) -> tuple[dict | None, str]:
     """Orca's row of the repo at `path`, by identity (`events.same`), and the text that selects it: the row's
     path, which an owner may have added in another case, else `path`'s. Orca's `path:` selector of a repo
-    compares text, NFC-normalized, case and all, on Linux and macOS (orca-ide 1.4.245), so each selector of
-    a repo steward sends (`repo set`, `worktree list --repo`) names it by this one text (#228)."""
+    compares text, NFC-normalized, case and all, on Linux and macOS (orca-ide 1.4.245), so the selector of a
+    repo steward sends (`repo set`) names it by this one text (#228)."""
     verb = "repo list"
     for index, row in enumerate(_get(call(environ, "repo", "list"), "repos", list, verb)):
         if events.same(held := _get(row, "path", str, f"{verb}: repos[{index}]"), path):
@@ -458,21 +461,15 @@ def await_worktree(environ: Mapping[str, str], path: Path) -> None:
         time.sleep(1.0)
 
 
-def remove_worktree(environ: Mapping[str, str], path: Path) -> bool:
+def remove_worktree(environ: Mapping[str, str], path: Path) -> None:
     """Remove the worktree from Orca and git; OrcaError with code NOT_FOUND when Orca has no record of it.
-    Returns whether Orca still removes it in the background: orca-ide 1.4.269's CLI waits for the removal
-    and answers once it is done, but at once (`removing`) for one that retries a failed removal."""
+    orca-ide 1.4.269's CLI waits for the removal, and for a retry of one that failed, and answers once it is
+    done, so steward never races it (#118); it answers a removal git refused, which it ended, as an error
+    (`REFUSED`). An answer that Orca still removes the tree (`removing`), as one before 1.4.269 answers at
+    once, is one steward does not read: what is left deleted meanwhile could make Orca prune the repo."""
     result = call(environ, "worktree", "rm", "--worktree", f"path:{path}", "--force")
-    return _get(result, "removing", bool, "worktree rm", optional=True) is True
-
-
-def removing(environ: Mapping[str, str], repo: Path, path: Path) -> bool:
-    """Whether Orca's background removal of the worktree at `path`, of the repo at `repo` (`_held`), runs:
-    Orca's `worktree list` leaves such a tree out until its removal is done, and lists it again once that
-    removal failed, as git still does (orca-ide 1.4.223)."""
-    verb, (_, held) = "worktree list", _held(environ, repo)
-    rows = _get(call(environ, "worktree", "list", "--repo", f"path:{held}"), "worktrees", list, verb)
-    return not any(events.same(_get(row, "path", str, f"{verb}: worktrees[]"), path) for row in rows)
+    if _get(result, "removing", bool, "worktree rm", optional=True):
+        raise ContractError("worktree rm: Orca still removes it in the background (result.removing)")
 
 
 # The coordinator's Run, which `task-create` needs bound (`run_required` otherwise).
@@ -624,8 +621,8 @@ def release_worker(environ: Mapping[str, str], dispatch: str) -> str:
 def _running_terminal(environ: Mapping[str, str], terminal: str) -> dict | None:
     """What `terminal show` answers for the terminal, or None once it no longer runs: Orca answers a handle it
     forgot `terminal_handle_stale` (recorded: `terminal-show-stale.json`), and still shows one the operator
-    closed, with its `exitCause` (`terminal-show-exited.json`); a live one may be `orphaned` too
-    (`terminal-show.json`). Any other failure is OrcaError, as it tells nothing."""
+    closed, with its `exitCause` (`terminal-show-exited.json`); a live one may be `orphaned` too, as
+    orca-ide 1.4.256 showed a live worker's terminal. Any other failure is OrcaError, as it tells nothing."""
     try:
         shown = call(environ, "terminal", "show", "--terminal", terminal)
     except OrcaError as error:

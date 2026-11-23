@@ -1802,14 +1802,18 @@ and never repeats an unchanged state:
   where for 10 minutes either no watcher has beaten (a monitor file's `last_beat`), which catches a root
   that ended (an Orca restart, a closed terminal or a crash) as its watchers end with it, or an inbox entry
   no acknowledged delivery holds has waited, delivered or not, which catches a root whose process lives but
-  cannot act (a usage limit, a sign-in), as its watchers still beat. It notifies only once its runs have
-  found the root down in a row, each within 10 minutes of the one before, across 10 minutes, so about 20
-  minutes after an outage starts: an age is read by the wall clock, which a suspend runs on, so the first run
-  after a wake (launchd runs a missed interval then) reads a healthy root's beats as old until its watchers
-  beat again, and its inbox entries as waiting until it acknowledges them; a run that finds it up ends the
-  streak. It repeats each run
-  until the root runs or drains again, and writes nothing to GitHub; the sign-in or the usage limit itself
-  stays the owner's.
+  cannot act (a usage limit, a sign-in), as its watchers still beat. Every limit counts from when a live root
+  could first act. An entry waits from the later of its logging and the start of the watchers beating now,
+  which a restart resets, so a backlog that built while no root ran is the new root's to drain. The alarm
+  notifies only once its runs have found the root down in a row across 10 minutes, so about 20 minutes after
+  an outage starts, with the host awake and its clock unset between each two: ages are read by the wall
+  clock, which runs on across a suspend, a reboot or a clock set while the monotonic clock does not, so a run
+  whose wall clock moved over a minute more or less than the monotonic one since the last (launchd runs a
+  missed interval at a wake) starts a new streak, which gives the root 10 minutes from it to beat and
+  acknowledge. A run that finds the root up, or does not check it (its lease elsewhere), ends the streak, and
+  a time ahead of the clock, written before it was set back, counts as none. It repeats each run until the
+  root runs or drains again, and writes nothing to GitHub; the sign-in or the usage limit itself stays the
+  owner's.
 
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once

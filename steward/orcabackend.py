@@ -81,7 +81,11 @@ RESTART_WAIT = 5.0  # seconds before the one retry of a start Orca failed at its
 REMOVAL_WAIT = 60.0  # seconds a removal waits for Orca's own, which runs in the background, to be done
 RETRY = "wait until Orca answers and is done removing it"  # the step, with `left`'s, of a removal Orca held
 PROMPT_WAIT = 60.0  # seconds from a Claude lane's terminal's start to its agent's prompt (`_launch`)
-TRUST_WAIT = 10.0  # seconds the trust record waits for the lock on Claude's config (`trust`)
+# Claude's config lock as claude 2.1.330 takes it (`trust`): proper-lockfile's default stale threshold, a
+# lock whose mtime is older is stale, and the longest its own config save waits for a held one, a backoff
+# of 0.2+0.4+0.8+1.6+3.2+4 s, each up to doubled by its jitter; a writer keeping it fresh longer fails it too
+CLAUDE_STALE = 10.0
+TRUST_WAIT = 20.4
 CODEX_OWN = ["codex_tui"]  # the server interactive Codex adds of its own, which no flag turns off (C1)
 READY = "{lane}.ready"  # beside the worktree: the Claude lane's SessionStart hook makes it (`launch_args`)
 # What `_disabled_tracked` reads in a tracked Codex config: a server name `-c mcp_servers.<name>` reaches,
@@ -287,10 +291,11 @@ def trust(environ: Mapping[str, str], folder: Path) -> None:
     there shows no trust dialog: Claude reads no trust of the project root's for a lane's worktree, its own
     git root. The file is Orca's choice of Claude's config, and the change a read-modify-write of that one
     record under the lock Claude and Orca take on it (proper-lockfile's `<file>.lock` directory, read in the
-    claude 2.1.322 bundle), the file replaced whole in its directory with its mode; nothing is written when a
-    key of the folder (its path and its real path, NFC, as Orca keys it) is trusted already. Refused, naming
-    the file, for one steward cannot read, parse as an object, write or lock within TRUST_WAIT. The one write
-    of steward's outside a root (DESIGN §7 item 4)."""
+    claude 2.1.330 bundle) and by its rule: a lock older than CLAUDE_STALE is a dead writer's, removed and
+    taken, and a fresh one is waited for; the file replaced whole in its directory with its mode; nothing is
+    written when a key of the folder (its path and its real path, NFC, as Orca keys it) is trusted already.
+    Refused, naming the file, for one steward cannot read, parse as an object, write or lock within
+    TRUST_WAIT. The one write of steward's outside a root (DESIGN §7 item 4)."""
     home, chosen = environ.get("HOME") or os.path.expanduser("~"), environ.get("CLAUDE_CONFIG_DIR")
     legacy = Path(chosen or Path(home, ".claude"), ".config.json")
     suffix = "-custom-oauth" if environ.get("CLAUDE_CODE_CUSTOM_OAUTH_URL") else ""
@@ -299,16 +304,24 @@ def trust(environ: Mapping[str, str], folder: Path) -> None:
     keys = list(dict.fromkeys(unicodedata.normalize("NFC", key) for key in keys))
     why = f"steward cannot record {folder} trusted in Claude's config {path}, as Claude would show its trust "
     lock, deadline = Path(f"{path}.lock"), time.monotonic() + TRUST_WAIT
-    while True:
-        try:
-            os.mkdir(lock)
-            break
-        except FileExistsError:
+    try:
+        while True:
+            try:
+                os.mkdir(lock)
+                break
+            except FileExistsError:
+                pass
+            try:
+                if os.stat(lock).st_mtime < time.time() - CLAUDE_STALE:  # a dead writer's, as Claude takes it
+                    os.rmdir(lock)
+                    continue
+            except FileNotFoundError:  # released meanwhile
+                continue
             if time.monotonic() > deadline:
-                raise Refused(f"{why}dialog there: {lock} stayed held for {TRUST_WAIT:g} s") from None
+                raise Refused(f"{why}dialog there: {lock} stayed held, and fresh, for {TRUST_WAIT:g} s")
             time.sleep(0.05)
-        except OSError as error:
-            raise Refusal(why, "dialog there: its lock ", *parts(error)) from None
+    except OSError as error:
+        raise Refusal(why, "dialog there: its lock ", *parts(error)) from None
     try:
         target = Path(os.path.realpath(path))
         try:

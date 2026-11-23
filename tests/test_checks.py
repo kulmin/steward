@@ -16,7 +16,7 @@ import types
 from contextlib import closing
 
 import pytest
-from helpers import CHECKOUT, RESTART, steward, write_script
+from helpers import CHECKOUT, RESTART, TIMEOUT, soon, steward, write_script
 
 from steward import cache, checks, events, process, watch
 from steward.plain import CUT, ERROR_BYTES
@@ -42,19 +42,19 @@ def transitions(root):
         return [tuple(row) for row in rows]
 
 
-def ticks(root, runs, seconds):
-    """Tick the runner in this process for `seconds`, as `steward watch checks` would."""
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
+def ticks(root, runs, until, what):
+    """Tick the runner in this process, as `steward watch checks` would, until `until()` holds after one."""
+
+    def ticked():
         checks._tick(root, runs.environ, 0.05, runs)
-        time.sleep(0.05)
+        return until()
+
+    soon(ticked, what)
 
 
 def exited(child):
     """Wait until the runner's own look sees `child`, a run's leader, exited, which leaves it unreaped."""
-    deadline = time.monotonic() + 5
-    while not checks._exited(child) and time.monotonic() < deadline:
-        time.sleep(0.02)
+    soon(lambda: checks._exited(child), "exit of the run's leader")
 
 
 class Kqueue:
@@ -119,6 +119,14 @@ def test_a_check_alerts_once_as_it_fails_and_clears_once_as_it_recovers_across_a
     def runs():
         return len((project / "runs").read_text().splitlines())
 
+    def quiet(watcher):
+        """The watcher prints nothing for flip's runs from now on: once the third of them has started, the
+        tick that judged the first has printed (a tick judges, starts what is due, then prints), as has every
+        tick since the other group's line. Ordered by runs, never timed (#561)."""
+        ran = runs()
+        soon(lambda: runs() >= ran + 3, "three more runs of flip")
+        watcher.quiet(0)
+
     assert watchers() == f"not running: checks g, checks h, expectations, github, inbox, lanes; {RESTART}"
     first = watching("checks g", project, interval=0.2, stdin=subprocess.PIPE)
     other = watching("checks h", project, interval=0.2)
@@ -127,18 +135,14 @@ def test_a_check_alerts_once_as_it_fails_and_clears_once_as_it_recovers_across_a
     assert other.line() == "START checks h -"
     assert other.line() == "ALERT other other is down"
     assert "checks g, checks h" not in watchers()
-    ran = runs()
-    first.quiet(2.5)  # each further failure alerts no more, and the other group's line is not this runner's
-    assert runs() >= ran + 2
+    quiet(first)  # each further failure alerts no more, and the other group's line is not this runner's
     first.stop()
     first.process.stdin.close()
     assert failing() == [("flip", "down: db unreachable"), ("other", "other is down")]  # no runner for g
 
     again = watching("checks g", project, interval=0.2)
     assert re.fullmatch(r"START checks g [0-9A-Z]{26}", again.line())
-    ran = runs()
-    again.quiet(2.5)  # it reads what it last said from its events: still failing, so nothing to say
-    assert runs() >= ran + 2
+    quiet(again)  # it reads what it last said from its events: still failing, so nothing to say
     (project / "down").unlink()
     assert again.line() == "CLEAR flip"
     assert failing() == [("other", "other is down")]
@@ -208,36 +212,59 @@ def test_a_runners_cursor_passes_another_groups_lines_so_a_tick_reads_only_new_o
     assert monitor["last_event"] == own["id"]  # START names the last line it printed
 
 
-def test_a_hung_check_delays_no_other_and_its_timeout_kills_its_whole_group(project):
-    write_script(project / "hung.sh", "sleep 60 &\necho $! > child.pid\nwait")
+def test_a_hung_check_delays_no_other_its_interval_spaces_its_starts_and_its_timeout_kills_its_group(
+    project, monkeypatch
+):
+    # each child outlives soon's bound, so only the runner's kill of its group ends it in time
+    write_script(project / "hung.sh", f"sleep {3 * TIMEOUT} &\necho $! > child.pid\nwait")
     write_script(project / "fast.sh", "pwd >> fast.runs")
-    write_script(project / "left.sh", "sleep 60 &\necho $! > left.pid\necho gone; exit 1")
-    declare(project, ("hung", "g", "hung.sh", 60, 3), ("fast", "g", "fast.sh", 1, 5))
+    write_script(project / "left.sh", f"sleep {3 * TIMEOUT} &\necho $! > left.pid\necho gone; exit 1")
+    declare(project, ("hung", "g", "hung.sh", 60, 5), ("fast", "g", "fast.sh", 1, 5))
     declare(project, ("left", "g", "left.sh", 60, 5))
+    # the runner's clock, which only the row moves: each start and timeout comes at the tick it sets (#561)
+    now = 1000.0
+    monkeypatch.setattr(checks, "time", types.SimpleNamespace(monotonic=lambda: now))
     pids = []
 
+    def read(name):
+        path = project / name
+        return path.read_text() if path.exists() else ""
+
     def gone(pid):  # killed, then reaped
-        deadline = time.monotonic() + 5
-        while process.start_time(pid) is not None and time.monotonic() < deadline:
-            time.sleep(0.05)
         return process.start_time(pid) is None
 
     try:
         with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
-            ticks(project, runs, 0.5)
-            pids = [int((project / f"{name}.pid").read_text()) for name in ("child", "left")]
-            ticks(project, runs, 2.0)
-            assert len((project / "fast.runs").read_text().splitlines()) >= 2  # while the hung one runs
+            written = ("child.pid", "left.pid")
+            ended = ("fast", "left")
+            ticks(
+                project,
+                runs,
+                lambda: (
+                    all(read(name).endswith("\n") for name in written) and not runs.started.keys() & ended
+                ),
+                "both pids and the ends of fast and left",
+            )
+            pids = [int(read(name)) for name in written]
             assert transitions(project) == [("check:left", "check.alert", "gone")]
-            assert gone(pids[1]), "what the exited check left holding its output outlived it"
-            ticks(project, runs, 1.2)
-        started = (project / "fast.runs").read_text().splitlines()
-        assert 3 <= len(started) <= 5 and set(started) == {str(project)}  # every second, in the root
-        assert transitions(project)[1:] == [("check:hung", "check.alert", "timed out after 3 s")]
-        assert gone(pids[0]), "the hung check's child outlived its timeout"
+            soon(lambda: gone(pids[1]), "end of what the exited check left holding its output")
+            now = 1000.99
+            checks._tick(project, runs.environ, 0.05, runs)
+            assert "fast" not in runs.started  # not before its interval has passed since its start
+            now = 1001.0
+            ticks(project, runs, lambda: len(read("fast.runs").splitlines()) == 2, "fast's second run")
+            assert "hung" in runs.started  # fast ran again while the hung one runs
+            assert read("fast.runs").splitlines() == [str(project)] * 2  # in the root
+            now = 1004.99
+            checks._tick(project, runs.environ, 0.05, runs)
+            assert "hung" in runs.started  # not before its timeout
+            now = 1005.0
+            ticks(project, runs, lambda: "hung" not in runs.started, "hung's timeout")
+        assert transitions(project)[1:] == [("check:hung", "check.alert", "timed out after 5 s")]
+        soon(lambda: gone(pids[0]), "end of the hung check's child at its timeout")
     finally:
         for pid in pids:
-            if process.start_time(pid) is not None:
+            if not gone(pid):
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(pid, signal.SIGKILL)
 
@@ -266,9 +293,8 @@ def test_nothing_the_runner_adds_changes_what_a_check_may_do_and_its_output_is_r
     try:
         with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
             began = time.monotonic()
-            ticks(project, runs, 1.5)
+            ticks(project, runs, lambda: not runs.started, "every run's end")  # each ran to its end
             assert time.monotonic() - began < 4, "a tick waited for what holds a run's output"
-            assert not runs.started  # each ran to its end
         assert threading.active_count() == threads  # each reader ended with its run
     finally:
         with contextlib.suppress(OSError, ValueError):
@@ -334,8 +360,7 @@ def test_a_run_whose_exit_the_runner_cannot_tell_out_of_descriptors_runs_on_to_i
                 os.close(fd)
             resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
         assert told is False  # it still runs: not killed, not judged
-        ticks(project, runs, 2.0)
-        assert not runs.started
+        ticks(project, runs, lambda: not runs.started, "slow's end")
     assert transitions(project) == [("check:slow", "check.alert", "slow is down")]
 
 
@@ -353,7 +378,9 @@ def test_a_runner_that_can_tell_no_exit_still_times_runs_out_and_judges_each_at_
         mac.delattr(os, "waitid", raising=False)
         mac.setattr(select, "kqueue", failing, raising=False)
         with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
-            ticks(project, runs, 1.5)
+            ticks(
+                project, runs, lambda: not {"hung", "ok"} & runs.started.keys(), "the timeouts of hung and ok"
+            )
             assert list(runs.started) == ["quick"]  # exited, but never told: not killed, not judged
     assert transitions(project) == [  # ok, killed at its timeout, is judged by its own exit 0
         ("check:hung", "check.alert", "timed out after 1 s"),
@@ -378,7 +405,7 @@ def test_a_runs_group_is_signalled_only_while_its_leader_is_unreaped(project, mo
         spying.setattr(os, "killpg", spied)
         checks._tick(project, runs.environ, 0.05, runs)
         leaders.update((run.child.pid, run.child) for run in runs.started.values())
-        ticks(project, runs, 1.5)
+        ticks(project, runs, lambda: not {"done", "hung"} & runs.started.keys(), "the ends of done and hung")
     assert signalled == dict.fromkeys(leaders, True)  # each run's end: exited, timed out, in flight
     assert transitions(project) == [("check:hung", "check.alert", "timed out after 1 s")]
 
@@ -432,7 +459,7 @@ def test_a_summary_shows_no_secret_fits_one_event_and_a_check_that_cannot_run_al
     )
     declare(project, ("edge", "g", "edge.sh", 60, 5))
     with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
-        ticks(project, runs, 1.5)
+        ticks(project, runs, lambda: not runs.started, "every run's end")
     said = {subject: text for subject, _, text in transitions(project)}
     assert said.keys() == {
         "check:leak",

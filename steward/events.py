@@ -144,6 +144,13 @@ def ulid(moment_ms: int) -> str:
     return "".join(CROCKFORD[(value >> shift) & 31] for shift in range(125, -1, -5))
 
 
+def uuid4() -> str:
+    """A version 4 UUID, as `uuid.uuid4` makes it, without importing `uuid`, which imports `platform`."""
+    digits = os.urandom(16).hex()
+    digits = f"{digits[:12]}4{digits[13:16]}{'89ab'[int(digits[16], 16) % 4]}{digits[17:]}"
+    return f"{digits[:8]}-{digits[8:12]}-{digits[12:16]}-{digits[16:20]}-{digits[20:]}"
+
+
 def append(
     root: Path,
     kind: str,

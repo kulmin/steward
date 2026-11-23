@@ -424,10 +424,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   not retired, as that lane reports to the Run mailbox, which Orca nudges the coordinator for until a pull
   takes each message (#25), and it reads only the Run that lane recorded at its start, from its `task-create`.
   It also reads a Run whose lanes all retired while it is *kept* (`local/monitors/inbox.kept`): a Run is kept
-  while it may hold a message no pull logged. A pull marks it whenever its peek shows a message, before it
+  while it may hold a message no pull logged. A pull marks it whenever Orca hands it a batch, before it
   logs any, and the retire that ends the Run's last live lane marks it once that lane's agent is stopped;
-  only a pull whose peek shows none clears it, as a message the pull holds, or was cut off from, stays
-  unread in Orca for the next pull (below). Nothing else (an Orca error, a refusal, a wait `until`
+  only a pull Orca hands none clears it, as a batch the pull holds, or was cut off from, stays with Orca
+  under the pull's request for the next pull (below). Nothing else (an Orca error, a refusal, a wait `until`
   ended before Orca answered) changes the mark. That retire then pulls the Run itself, once the lane's lock
   is free, unless the inbox watcher runs, which pulls it next. So every message a lane sent before its
   retire is logged: one a pull read while that retire held the lane's lock, one a pull was cut off from, and
@@ -536,7 +536,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   brief, a rule snippet, or of what the preamble names the repo's setup, the project root, the base or the
   branch, that holds a control character other than a tab or a line break, LF or CRLF (`log.controls`:
   Unicode Cc and Cf, so a C0, a lone CR among them, a C1, a bidi control or a zero-width mark, a lone
-  surrogate, or a line or paragraph separator), naming the first by its code point, line and column: Orca's
+  surrogate, or a line or paragraph separator): Orca's
   `worker-start` failed on a raw U+202E with only `outcome_unknown` (#193). The rest of the preamble steward
   makes or config's patterns bound. CI's scan of tracked text files, the lane contract among them, reads the
   same class.
@@ -1402,11 +1402,23 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   report (and any other message in its mailbox as an `inbox.message`), and the lane's `ask` or `check` for a
   reply or message. Orca-ide 1.4.256 marks what a consuming `check` returns read as it returns it (its
   runtime's `takeMailboxDelivery`), the 50 oldest unread at most, and has no way to take a chosen message;
-  `check --peek` marks nothing and answers the 100 oldest unread in the same order. So each side peeks,
-  logs every message the peek showed, and only then takes them (#476): a message a pull holds, a wait cut
-  off (`until`), and a pull or `lane check` that dies before its take leave the messages unread in Orca for
-  the next one. The take also takes a message that landed after the peek; it is logged as the take returns
-  it, by the inbox as an `inbox.message` when its lane would hold it, so none is lost. Steward's own
+  `check --peek` marks nothing and answers the 100 oldest unread in the same order. So `lane check` peeks,
+  logs every message the peek showed, and only then takes them (#476): a message it holds, and a check that
+  dies before its take, leave the messages unread in Orca for the next one; the take also takes a message
+  that landed after the peek, logged as the take returns it. The inbox pull instead takes each batch in its
+  wait, so Orca reads the batch as it lands, before its nudge for it is due (below, #547), under a request
+  id (`--retry-request`, a UUID) that the pull puts on record (`local/monitors/inbox.request`, one per Run,
+  as the coordinator moves terminals) with the wait's arguments before the call and forgets once it logged
+  the whole batch; a record not in exactly the form steward writes (a UUID, and the wait in integer
+  milliseconds below a JavaScript timer's bound) is no record. Orca-ide 1.4.269 keeps a
+  check's answer under its id (30 days, 10 000 at most): the same check again answers the same batch, waits
+  with the first while that one waits, or answers none once it was cut off or timed out, and other
+  arguments are refused. So a batch the pull holds, a wait cut off (`until`), and a pull that dies before
+  it logged the batch leave the id on record, and the next pull asks again under it, as first asked, and
+  logs what no event records yet. A drain's pull, which never waits, asks a check on record that did not
+  wait again as any check, and one that waits (the watcher's, say) only for as long as a check that does
+  not wait takes it, plus 3 s, so a slow CLI start still reaches Orca; a check it cuts off stays on record,
+  held. Steward's own
   acknowledgements, not Orca's, decide what the coordinator processed. A message of a lane whose
   `lane.dispatched` is not written yet holds the pull. That is a
   message of no dispatch on record while an Orca lane's start is in `worker-start`: its launch record names
@@ -1417,29 +1429,31 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   removal) holds the watcher's pull too, rather than refuse; a drain's pull refuses, naming the lane, as any
   command does (#127). A watcher holds quietly; a drain says on stderr what it held (#140). Orca wakes
   the coordinator's terminal for a Run message ("You have 1 orchestration
-  message") that no waiter waits for, so `watch inbox` keeps a waiter there and is its only consumer: its
-  pull is a `check --peek --wait` of up to twelve intervals (120 s at the default, as Orca's own), and it
-  waits again once it took what it logged. Once the log holds an entry no delivery holds, however it got
-  there (a lane on this host that logged its own `lane.done`, a heartbeat logged as an `inbox.message`), the
-  pull returns on the first take that holds a message other than a heartbeat; not on one of heartbeats
-  only, which keeps its waiter on the Run.
+  message") that lands while no waiter waits for it, and, in orca-ide 1.4.269, 2 s after any other message
+  but a heartbeat that is still unread then, as a message uses up the waits it wakes (#547). So `watch inbox`
+  keeps a waiter there and is its only consumer: its pull is a consuming `check --wait` of up to twelve
+  intervals (120 s at the default, as Orca's own), which takes each batch as it lands, and it waits again
+  once it logged the batch. Once the log holds an entry no delivery holds, however it got there (a lane on
+  this host that logged its own `lane.done`, a heartbeat logged as an `inbox.message`), the pull returns on
+  the first batch that holds a message other than a heartbeat; not on one of heartbeats only, which keeps
+  its waiter on the Run.
   Until such a take comes, the pull waits on only until one interval after it started, so the entry is
   delivered within that interval and the watcher's next tick, due by then, waits again at once. An entry no
   Orca message brings (a plain lane's report, while the pull is Orca's) ends the long wait at the next
   interval it finds it, so it too is delivered within one. `inbox drain` leaves the pull to the watcher while one runs on this
-  host, and to any pull under way. Orca nudges no terminal for a message while any waiter waits on its
-  mailbox, a `--peek` one too (orca-ide 1.4.256), so halfway through each long wait (the one of up to twelve
-  intervals) the pull starts a holder, the same wait as a `--peek`, whose answer nothing reads and which
-  marks nothing handled, and the watcher keeps it past that wait's timeout: a Run message that lands as the
-  next wait starts (about 0.4 s) wakes the holder and stays unread for that wait, never nudged (#30). Any other end of a pull, a tick that starts none, and the watcher's end close
+  host, and to any pull under way. A `--peek` waiter holds off the nudge for a message that lands as it
+  waits, as any waiter does, so halfway through each long wait (the one of up to twelve intervals) the pull
+  starts a holder, the same wait as a `--peek`, whose answer nothing reads and which marks nothing handled,
+  and the watcher keeps it past that wait's timeout: a Run message that lands as the next wait starts
+  (about 0.4 s) wakes the holder and stays unread for that wait, which takes it well within Orca's 2 s
+  (#30). Any other end of a pull, a tick that starts none, and the watcher's end close
   it; a Run with a holder left stays kept, and a Run kept with no live lane gets none, so its pulls end with
   no steward wait on it. The wait for the rest of an interval, once the log holds an entry to deliver,
   starts no holder: it lasts at most one interval, and the pull looks in on a wait once an interval. So a
   message that lands as the next wait starts after that wait's timeout still gets a nudge, as one does
   after a pull that ends in an error or Ended, and one between any two waits on an older Orca, which
   refuses the holder (`waiter_exists`); there the long wait makes it rare.
-  While the pull logs what it peeked and takes it, no waiter waits, so a message that lands then can still get
-  a nudge; only Orca can close that window (#30). A message whose text
+  While the pull logs a batch, no waiter waits, so a message that lands then still gets a nudge (#30). A message whose text
   holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may hold one), is logged as
   that rule withholds it, a list (an ask's options) item by item, so it can never stall the inbox; `lane check` and `lane ask` print it as logged. The sender holds the lane lock from its
   Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and

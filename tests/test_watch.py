@@ -22,7 +22,7 @@ import types
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, RESTART, STEP, on_host, steward, write_script
+from helpers import CHECKOUT, RESTART, STEP, on_host, soon, steward, write_script
 from lanefixtures import git, orca_lab, plain_lab
 
 from steward import blobs, cache, events, inbox, init, lanecmd, lanes, process, watch
@@ -571,13 +571,6 @@ def test_a_claude_root_s_watchers_run_detached_and_its_one_relay_prints_their_li
     # Once that root ended, as for a root session `steward root` did not start (`claude --resume`), no relay
     # arms them: only a restart through `steward root` does.
     assert doctor() == ("WARN", f"not running: {', '.join(['checks g', *names])}; {RESTART}")
-
-
-def soon(condition, what, timeout=20):
-    deadline = time.monotonic() + timeout
-    while not condition():
-        assert time.monotonic() < deadline, f"no {what} within {timeout} s"
-        time.sleep(0.05)
 
 
 @pytest.mark.parametrize(
@@ -2786,16 +2779,14 @@ def test_the_orca_inbox_watcher_holds_the_run_mailbox_while_it_waits_out_the_int
     lab = orca
     lab.set_behaviour("exec sleep 60")
     lab.started("--kind", "investigate")
-    inbox = watching("inbox", lab.root, interval=6)
+    inbox = watching("inbox", lab.root, interval=20)
     assert inbox.line() == "START inbox -"
     lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
     beat = ["orchestration", "send", "--to", "run:run_test", "--type", "heartbeat", "--subject", "alive"]
     subprocess.run(["orca-ide", *beat, "--json"], check=True, capture_output=True)
     lab.wait(lambda: taken(lab), what="the heartbeat taken")
-    deadline = time.monotonic() + 3  # half the interval: a pull that returned waits again at the next tick
-    while not waiting(lab):
-        assert time.monotonic() < deadline, "the pull did not wait again within 3 s of the take"
-        time.sleep(0.05)
+    # half the interval, which only a hang reaches: a pull that returned waits again only at the next tick
+    soon(lambda: waiting(lab), "wait again within half the interval of the take", timeout=10)
     status = ["orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "busy"]
     subprocess.run(["orca-ide", *status, "--json"], check=True, capture_output=True)
     nudged = [(entry["type"], entry["nudged"]) for entry in run_mailbox(lab)]

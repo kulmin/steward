@@ -87,6 +87,15 @@ def write_script(path, body):
     return path
 
 
+def soon(condition, what, timeout=20):
+    """Wait on the event `condition` says has happened, never on a span of time: `timeout`, which only a hang
+    reaches, fails naming `what` (#561)."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, f"no {what} within {timeout} s"
+        time.sleep(0.05)
+
+
 def codex_root_env(root: Path, directory: Path, env=None) -> dict[str, str]:
     """The environment `steward root --agent codex` at `root`, run in `env` (as `steward` takes it), hands its
     Codex: a `codex` of `directory`, first on PATH, records it. With the test's PATH, so a steward command run

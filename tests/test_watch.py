@@ -121,6 +121,20 @@ def test_the_ack_of_a_lanes_done_retires_it_and_keeps_a_tree_that_holds_work_sto
     assert lab.status(dirty) == "stopped" and (trees[dirty] / "notes.txt").is_file()
 
 
+def test_an_ack_whose_retire_is_refused_still_acknowledges_its_done_and_leaves_the_lane_shown(orca):
+    # A retire refused before its stop (here: no Orca CLI) is said, and the ack still stands: the coordinator
+    # never processes that done again, and the lane stays `done` for `steward now` to show.
+    lab = orca
+    lab.set_behaviour("steward lane done --outcome succeeded --body ok; exec sleep 60")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    delivery = steward("inbox", "drain", cwd=lab.root).stdout.split()[1]
+    acked = steward("inbox", "drain", "--ack", delivery, cwd=lab.root, env={"ORCA_CLI_COMMAND": "orca-gone"})
+    assert acked.returncode == 0 and acked.stderr.startswith("steward lane retire: Orca: "), acked.stderr
+    assert steward("inbox", "drain", cwd=lab.root).stdout == ""
+    assert lab.status(lane) == "done"
+
+
 def report(root, lane, kind, data, clock=T0):
     lanes.append(root, lane, kind, data, {**os.environ, "STEWARD_CLOCK": clock}, by=lanes.actor(lane))
 

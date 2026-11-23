@@ -18,7 +18,7 @@ changing nothing more, when one of those paths exists and is not a symlink. It t
 `steward init ~/Projects/steward`, which registers the project root and does steward's part of its Syncthing setup (a root with no `project.toml` gets steward's `.stignore` block and waits for the first sync; `steward init --new` starts a new project), and ends with `steward doctor --project ~/Projects/steward`, as a
 report: it exits non-zero only when a link, or the timer, is refused. `install --timer` also places a user timer (systemd on
 Linux, launchd on macOS) that raises a desktop notification when a project whose lease this machine holds
-looks uncoordinated for 10 minutes; `install --no-timer` removes it. Update with `git pull` followed by `install`. To move the coordinator to a second
+has looked uncoordinated for 10 minutes on each of its runs across 10 minutes more; `install --no-timer` removes it. Update with `git pull` followed by `install`. To move the coordinator to a second
 machine, a Mac first, follow `docs/second-machine.md`.
 
 ## Where steward keeps its data

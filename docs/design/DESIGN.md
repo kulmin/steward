@@ -1798,9 +1798,12 @@ and never repeats an unchanged state:
   where for 10 minutes either no watcher has beaten (a monitor file's `last_beat`), which catches a root
   that ended (an Orca restart, a closed terminal or a crash) as its watchers end with it, or an inbox entry
   no acknowledged delivery holds has waited, delivered or not, which catches a root whose process lives but
-  cannot act (a usage limit, a sign-in), as its watchers still beat. It notifies only when a run in the 10
-  minutes before found the root down too: the first run after a suspend (launchd runs a missed interval at
-  wake) reads every age as long, a healthy root's too, before its watchers beat again. It repeats each run
+  cannot act (a usage limit, a sign-in), as its watchers still beat. It notifies only once its runs have
+  found the root down in a row, each within 10 minutes of the one before, across 10 minutes, so about 20
+  minutes after an outage starts: an age is read by the wall clock, which a suspend runs on, so the first run
+  after a wake (launchd runs a missed interval then) reads a healthy root's beats as old until its watchers
+  beat again, and its inbox entries as waiting until it acknowledges them; a run that finds it up ends the
+  streak. It repeats each run
   until the root runs or drains again, and writes nothing to GitHub; the sign-in or the usage limit itself
   stays the owner's.
 

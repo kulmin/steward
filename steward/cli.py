@@ -63,8 +63,8 @@ COMMANDS: list[Command] = [
     ),
     Command(  # every project registered here, not one: the timer `install --timer` places runs it
         "alarm",
-        "notify the desktop of each project this host leases whose coordinator looks down: no watcher"
-        " beating, or an inbox entry unacknowledged, for 10 minutes",
+        "notify the desktop of each project this host leases whose coordinator looks down (no watcher"
+        " beating, or an inbox entry unacknowledged, for 10 minutes) on each of its runs across 10 minutes",
         "doctor",
         READ,
         configure=None,

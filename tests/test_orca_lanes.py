@@ -13,6 +13,7 @@ import signal
 import subprocess
 import time
 import tomllib
+import types
 from pathlib import Path
 from unittest.mock import ANY
 
@@ -303,19 +304,55 @@ def test_a_claude_lane_s_worktree_is_recorded_trusted_in_claude_s_config_and_not
     assert config.stat().st_mode & 0o777 == 0o600 and not Path(f"{config}.lock").exists()
 
 
-@pytest.mark.parametrize("case", ["its lock is held", "it is no JSON", "it holds no projects object"])
-def test_a_claude_config_steward_cannot_lock_or_read_refuses_and_is_left_as_it_was(lab, monkeypatch, case):
-    # Steward writes Claude's config only under the lock Claude takes, and only a config it read whole:
-    # one locked past TRUST_WAIT, or one that is no JSON object of projects, refuses by name, unchanged. A
-    # start refused so has opened no terminal and leaves nothing.
+@pytest.mark.parametrize(
+    "writer, taken",
+    [("live, done at 15 s", 15.0), ("dead at 0 s", orcabackend.CLAUDE_STALE), ("live past the bound", None)],
+)
+def test_claude_s_config_lock_is_taken_by_claude_s_own_rule(lab, monkeypatch, writer, taken):
+    # Steward takes Claude's config lock as Claude does (#564): a writer that keeps its lock fresh, touching
+    # it every 5 s as Claude's do, is waited for up to the longest a Claude save waits, TRUST_WAIT, and a
+    # dead writer's lock, its mtime CLAUDE_STALE old, is removed and taken. A fresh lock past the bound
+    # refuses by name, the config unchanged and the lock left to its writer. Time is faked.
+    config = Path(os.environ["HOME"]) / ".claude.json"
+    lock, before = Path(f"{config}.lock"), config.read_bytes()
+    clock = {"now": 0.0, "base": time.time()}
+
+    def sleep(seconds):
+        clock["now"] += seconds
+        assert clock["now"] < 60, "waited past any bound"
+        stamp = clock["base"] + clock["now"]
+        if writer == "live, done at 15 s" and clock["now"] >= 15:
+            with contextlib.suppress(FileNotFoundError):
+                lock.rmdir()
+        elif writer != "dead at 0 s" and lock.exists() and stamp - lock.stat().st_mtime >= 5:
+            os.utime(lock, (stamp, stamp))
+
+    fake = types.SimpleNamespace(
+        monotonic=lambda: clock["now"], time=lambda: clock["base"] + clock["now"], sleep=sleep
+    )
+    monkeypatch.setattr(orcabackend, "time", fake)
+    lock.mkdir()
+    os.utime(lock, (clock["base"], clock["base"]))
+    tree, refusal = lab.tmp / "tree", f"{re.escape(str(lock))} stayed held, and fresh, for 20.4 s"
+    if taken is None:
+        with pytest.raises(dispatch.Refused, match=refusal):
+            orcabackend.trust(os.environ, tree)
+        assert config.read_bytes() == before and lock.is_dir() and 20.4 < clock["now"] <= 20.5
+        return
+    orcabackend.trust(os.environ, tree)
+    assert taken < clock["now"] <= taken + 0.1
+    assert json.loads(config.read_text())["projects"][str(tree)] == {"hasTrustDialogAccepted": True}
+    assert not lock.exists()
+
+
+@pytest.mark.parametrize("case", ["it is no JSON", "it holds no projects object"])
+def test_a_claude_config_steward_cannot_read_refuses_and_is_left_as_it_was(lab, case):
+    # Steward writes Claude's config only from a config it read whole: one that is no JSON object of
+    # projects refuses by name, unchanged. A start refused so has opened no terminal and leaves nothing.
     config = Path(os.environ["HOME"]) / ".claude.json"
     held = {"it is no JSON": '{"numStartups": 7,', "it holds no projects object": '{"projects": []}'}
-    if case in held:
-        config.write_text(held[case])
+    config.write_text(held[case])
     before = config.read_bytes()
-    monkeypatch.setattr(orcabackend, "TRUST_WAIT", 0.2)
-    if case == "its lock is held":
-        Path(f"{config}.lock").mkdir()
     with pytest.raises(dispatch.Refused, match=re.escape(f"Claude's config {config}, as Claude would show")):
         orcabackend.trust(os.environ, lab.tmp / "tree")
     assert config.read_bytes() == before

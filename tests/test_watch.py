@@ -2177,6 +2177,83 @@ def test_watch_lanes_reports_an_orca_lane_whose_agent_waits_on_a_prompt_at_its_f
     assert lab.kinds(lane).count("lane.prompt") == 1
 
 
+def after_dispatch(lab, lane, seconds):
+    """A clock `seconds` after the lane's dispatch, as `STEWARD_CLOCK`, for a tick that judges it."""
+    at = datetime.datetime.fromisoformat(
+        next(e["ts"] for e in lab.events(lane) if e["kind"] == "lane.dispatched")
+    )
+    return {"STEWARD_CLOCK": (at + datetime.timedelta(seconds=seconds)).isoformat()}
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["pressed", "refused"])
+def test_watch_lanes_submits_a_brief_orca_left_unsent_in_the_prompt_and_says_so(orca, watching, refused):
+    # On Orca 1.4.269 a lane's brief sometimes stayed an unsent draft in its agent's prompt, and only STALL
+    # said so, 25 minutes on (#562). A minute after the dispatch the watcher presses Enter there once, and the
+    # agent starts on its brief; or, when Orca refuses the key, it names the terminal to press it in.
+    lab = orca
+    lab.set_behaviour("steward lane heartbeat --phase working; exec sleep 60")
+    lane = lab.started("--kind", "investigate", env={"FAKE_ORCA_UNSENT": "1"})
+    terminal = data_of(lab, lane, "lane.dispatched")["terminal"]
+    pasted = (lab.orca / f"{terminal}.draft").read_text().partition("\x1b[200~")[2].splitlines()
+    env = after_dispatch(lab, lane, 150) | ({"FAKE_ORCA_FAILS": "terminal send: refused"} if refused else {})
+    watcher = watching("lanes", lab.root, env=env, interval=600)
+    assert watcher.line() == "START lanes -"
+    did = (
+        "could not press Enter there (Orca: terminal send. Orca said: fake_failure: refused): press it in"
+        if refused
+        else "pressed Enter there once; should no heartbeat follow, read"
+    )
+    assert watcher.line() == (
+        f"UNSENT {lane} its brief sat unsent in its prompt 2m after dispatch; steward {did} terminal"
+        f" {terminal} {'or' if refused else 'and'} retire it (`steward lane retire {lane}`), then start a new"
+        f" lane. It held: {orca_module.LEAD} [Pasted text #1 +{len(pasted) - 1} lines]"
+    )
+    if not refused:
+        lab.wait_kind(lane, "lane.heartbeat")
+    watcher.quiet()
+
+
+@pytest.mark.parametrize(
+    ("unsent", "behaviour", "steps", "pressed"),
+    [
+        # Its turn started, and it has not written a heartbeat yet: no draft, nothing to submit.
+        (False, "exec sleep 60", [150], 0),
+        # Its turn started, it is silent past a minute, and other text is typed in its prompt: never pressed.
+        (False, "exec sleep 60", ["typed", 150], 0),
+        # It wrote a heartbeat: its turn started, whatever its prompt shows since.
+        (False, "steward lane heartbeat --phase working; exec sleep 60", ["held", 150], 0),
+        # Its brief unsent, the prompt's rows wrapped as Claude wraps them and Orca joins them.
+        (True, "exec sleep 60", ["wrapped", 150], 1),
+        # Pressed once, and the brief still shows: never again.
+        (True, "exec sleep 60", [150, "held", 210], 1),
+        # Within a minute of its dispatch, while Orca may still be submitting it.
+        (True, "exec sleep 60", [30], 0),
+    ],
+    ids=["turn started", "typed while silent", "wrote", "wrapped", "pressed once", "within a minute"],
+)
+def test_watch_lanes_presses_enter_only_on_a_brief_orca_never_submitted_and_once(
+    orca, unsent, behaviour, steps, pressed
+):
+    # Every dispatched brief starts one turn: the watcher presses Enter in a lane's prompt only on the brief
+    # Orca typed there and never submitted, a minute after its dispatch while the agent wrote nothing, and
+    # only once; never on other text in a silent lane's prompt (#562).
+    lab = orca
+    lab.set_behaviour(behaviour)
+    lane = lab.started("--kind", "investigate", env={"FAKE_ORCA_UNSENT": "1"} if unsent else None)
+    terminal = data_of(lab, lane, "lane.dispatched")["terminal"]
+    drafts = {"typed": "Another thing", "held": f"{orca_module.LEAD} [Pasted text #1 +3 lines]"}
+    drafts["wrapped"] = drafts["held"].replace(" by ", "\nby ", 1)
+    for step in steps:
+        if step in drafts:
+            if "heartbeat" in behaviour:
+                lab.wait_kind(lane, "lane.heartbeat")
+            (lab.orca / f"{terminal}.draft").write_text(drafts[step])
+        else:
+            watch._tick_lanes(lab.root, {**os.environ, **after_dispatch(lab, lane, step)})
+    calls = [json.loads(line)["argv"][:2] for line in (lab.orca / "calls.jsonl").read_text().splitlines()]
+    assert calls.count(["terminal", "send"]) == lab.kinds(lane).count("lane.unsent") == pressed
+
+
 def test_a_watch_lanes_tick_reads_the_launch_records_once_however_many_orca_calls_it_makes(orca, monkeypatch):
     # Each Orca call checks the coordinator by the launch records, which every call read again: with 1,671
     # records, 16 worker-list pages and 2 terminal shows a tick held 40% of a core (#490). Here the lane's

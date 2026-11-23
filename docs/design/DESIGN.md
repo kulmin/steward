@@ -1379,9 +1379,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   returns within 50 ms, and whatever a cancelled group did or raised is recorded nowhere (#135).
 - **Identical in both modes.** A lane reports with `steward lane done|ask|heartbeat|escalate|check` in both
   modes, and the coordinator reads `steward watch inbox` in both. Every Orca call lives in one wrapper
-  module, which is also the only place the Orca CLI's version drift can break. It reads orca-ide 1.4.256's
-  answers, and passes each `orchestration` call `--full`: that Orca answers a compact view otherwise, which
-  leaves out fields steward reads (`worker-list`'s `dispatchStatus`, `run-current`'s `run`).
+  module, which is also the only place the Orca CLI's version drift can break. It reads the answers of the
+  Orca `orca.PROVEN` names, and passes each `orchestration` call `--full`: orca-ide 1.4.256 answers a compact
+  view otherwise, which leaves out fields steward reads (`worker-list`'s `dispatchStatus`, `run-current`'s
+  `run`).
 - **Orca lanes talk through Orca, and the log records it.** A lane's `done`, `heartbeat` and `escalate` are
   `orchestration send --type worker_done|heartbeat|escalation` with `--task-id`, `--dispatch-id` and
   `--from` the worker's terminal (all three from `lane.dispatched`); `lane ask` is `orchestration ask` with a

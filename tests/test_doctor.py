@@ -273,7 +273,7 @@ REPROVE = f"; steward was proven on Orca {orca.PROVEN}: re-prove it on "
     ("version", "status", "says"),
     [
         (orca.PROVEN, "OK", f", Orca {orca.PROVEN}"),
-        ("1.4.269", "WARN", f", Orca 1.4.269{REPROVE}1.4.269"),
+        ("1.4.256", "WARN", f", Orca 1.4.256{REPROVE}1.4.256"),
         ("", "WARN", f", Orca's version unknown (`--version` said none){REPROVE}this Orca"),
     ],
     ids=["proven", "another", "unsaid"],

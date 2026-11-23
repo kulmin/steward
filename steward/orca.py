@@ -37,11 +37,12 @@ SCAN_TTL = 30.0  # seconds Orca keeps a repo's worktree scan before it looks for
 NOT_FOUND = "selector_not_found"  # Orca's error code for a selector that names nothing it knows
 NO_DISPATCH = "dispatch_not_found"  # its code for a dispatch it has no record of (recorded: `error.json`)
 READINESS = "agent_readiness"  # the stage of a start whose agent did not become ready (or was blocked)
-# The Orca version steward's suite and its last live run proved: the fake Orca replays its recorded answers
-# (the contract), and C9's acceptance run (#526) ran on it. A re-prove on another version sets it (the
-# steward-coordinator skill, "Orca: re-prove an upgrade"), and doctor's `orca.cli` line warns while the
-# installed Orca is another.
-PROVEN = "1.4.256"
+# The Orca version steward's suite and its last live run proved: this project's lanes have run live on it
+# since 2026-11-22 (#554's inbox pull only on it), #554's scratch probe ran on it, and the suite's fake Orca
+# models its `check --retry-request` and its re-point; the answers the fake replays are still 1.4.256's
+# recordings (#560). A re-prove on another version sets it (the steward-coordinator skill, "Orca: re-prove an
+# upgrade"), and doctor's `orca.cli` line warns while the installed Orca is another.
+PROVEN = "1.4.269"
 
 
 class OrcaError(Parted):

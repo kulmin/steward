@@ -12,6 +12,7 @@ import signal
 import subprocess
 import threading
 import time
+import types
 
 import pytest
 from helpers import CHECKOUT, limited, on_host, steward, write_script
@@ -853,41 +854,43 @@ def test_a_leased_watcher_whose_lease_read_fails_ticks_on_the_hold_it_last_read_
     assert "failed" in said[0]
 
 
-def test_a_leased_watcher_whose_lease_reads_keep_failing_skips_its_ticks_past_the_bound_and_says_so_once(
+def test_a_leased_watcher_trusts_the_last_read_that_found_the_lease_here_for_held_after_it(
     lab, monkeypatch, capsys
 ):
     # One that lost the lease unseen while its reads fail (a steal, its own release) must not poll beside the
-    # holder's for longer than `HELD` after the last read that found the lease here (#548, DESIGN §6.2).
+    # holder's for longer than `HELD` after the last read that found the lease here (#548, DESIGN §6.2), and
+    # each such read renews it, so one that holds it ticks on through a stall however long it has run. The
+    # watcher's clock moves only as each read takes `took`, so the row is the same on any host.
     hold(lab.origin, host(lab.root))
-    ticks = []
+    clock, read = {"now": 0.0, "took": 0.0}, lease.hold
 
-    def tick(*_):
-        ticks.append(time.monotonic())
-        if len(ticks) == 1:
-            lab.origin.rename(lab.tmp / "away")  # offline from here on: every read fails
+    def timed(*args):
+        try:
+            return read(*args)
+        finally:
+            clock["now"] += clock["took"]
 
-    monkeypatch.setitem(watch.WATCHERS, "leased", watch.Watcher("", {}, tick, interval=0.05, leased=True))
-    monkeypatch.setattr(watch, "HELD", 0.5)
-    monkeypatch.setattr(process, "cancelled", False)  # which the stop sets
-    monkeypatch.chdir(lab.root)
-    action = argparse.Namespace(
-        watcher="leased", group=None, project=None, interval=None, wake=None, parent=None
-    )
-    handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
-    stop = threading.Timer(5, os.kill, (os.getpid(), signal.SIGTERM))
-    stop.start()
-    try:
-        assert watch.run(action) == 0
-    finally:
-        stop.cancel()
-        for number, handler in handlers.items():
-            signal.signal(number, handler)
-    assert len(ticks) > 1 and ticks[-1] < ticks[0] + 2.5  # it ticked on through the bound, then no more
-    said = capsys.readouterr().err.splitlines()
-    assert [line.split(": git ls-remote ")[0] for line in said] == [
+    monkeypatch.setattr(lease, "hold", timed)
+    monkeypatch.setattr(watch, "time", types.SimpleNamespace(monotonic=lambda: clock["now"]))
+    said: list[str] = []
+
+    def holds(at, took, since):
+        clock.update(now=at, took=took)
+        return watch._holds(lab.root, "leased", dict(os.environ), said, False, since)
+
+    held = watch.HELD
+    assert holds(0, 1, None) == 0
+    assert holds(held + 1, 1, 0) == held + 1  # a held read renews the trust
+    lab.origin.rename(lab.tmp / "away")  # offline from here on: every read fails
+    assert holds(2 * held - 1, 1, held + 1) == held + 1  # within it: ticks on
+    assert holds(2 * held, 0.5, held + 1) == held + 1
+    assert holds(2 * held + 0.5, 1, held + 1) is None  # begun within it, ended past it: skips
+    assert holds(2 * held + 2, 1, None) is None
+    lines = capsys.readouterr().err.splitlines()
+    assert [line.split(": git ls-remote ")[0] for line in lines] == [
         "steward watch leased: ticks on the lease it last read",
         "steward watch leased: skipped a tick",
-    ], said
+    ], lines
 
 
 @pytest.mark.parametrize("kind", ["blob", "tree", "tag"])

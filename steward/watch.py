@@ -549,7 +549,7 @@ def _holds(
         return None
     except ERRORS as error:
         failure = log.recordable(*dispatch.parts(error))
-        since = since if since is not None and asked < since + HELD else None
+        since = since if since is not None and time.monotonic() < since + HELD else None
     else:
         said.clear()
         return asked

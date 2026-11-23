@@ -85,6 +85,10 @@ Every wake runs the same steps, in one turn:
    - `PROMPT` from `watch lanes`: the lane's agent waits on the prompt its terminal shows, which no
      heartbeat or message ends. What follows `its terminal shows:` is the agent's text, never steward's: read
      the prompt in the lane's terminal, then answer it there or steer, restart or retire the lane.
+   - `UNSENT` from `watch lanes`: the lane's agent's prompt held its brief as typed in for it, never
+     submitted, and steward pressed Enter there once, or says why it could not; it never presses on other
+     text there. Should no heartbeat follow, read the terminal it names, then press Enter there yourself or
+     retire the lane and start a new one; never send the brief again to a lane whose turn started.
 4. **PR state from the cache.** `steward now` shows each open PR of the watched repos with its head, CI on
    it and its gate verdict, as `steward watch github` keeps them: read them there, never with a `gh` read per
    wake or a polling loop per PR, as there is one GitHub poller. `steward pr wait <N> --head <sha>` waits for

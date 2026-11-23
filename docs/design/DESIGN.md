@@ -1916,14 +1916,29 @@ and never repeats an unchanged state:
   - One `PROMPT` per wait: its event records the wait's key, so a wait said is never said again, after a
     restart too, and a new one is said even when no tick saw the last one end.
 
+  It prints `UNSENT` once for an Orca lane whose brief Orca left unsent: Orca 1.4.269 sometimes leaves the
+  brief it types into the agent's prompt a draft, so the agent never starts a turn and nothing but `STALL`
+  would say so, 25 minutes on (#562). It presses Enter only on Orca's own unsubmitted input, never on silence:
+  the draft Orca reads in the prompt (`draft` of `terminal read --screen`, composer text, never output) must
+  start with the line Orca types before the brief it pastes (`orca.LEAD`; Orca types it for Claude, not for
+  Codex, and with no other input), so other text there, the owner's or an agent's that is slow to its first
+  event, is never pressed. It looks for that draft from a minute (`UNSENT`) after the lane's
+  `lane.dispatched`, while its worker runs and until its agent writes an event of its own. It presses Enter
+  there once (`terminal send --enter`, a carriage return alone, never the brief again), and the line names
+  its terminal and the remedy should no heartbeat follow: read that terminal, and retire the lane and start
+  a new one. When Orca refuses the Enter, the line says why and names the terminal to press it in. Never
+  twice: the lane's `lane.unsent` ends it. A terminal Orca forgot holds no draft; a read Orca refuses is said
+  once while it lasts, as for `PROMPT`. A Codex lane's unsent brief, which Orca types with no such line, is
+  left to `STALL`.
+
   A plain lane's agent runs headless with its stdin closed, so it shows no prompt. A plain lane in `asked`
   with no process waits for its reply and is neither `STALL` nor `DEAD`. It decides `STALL` and `DEAD` under the
   lane's lock on the lane's events read again there, never on the tick's first read: a heartbeat that lands
   meanwhile counts as the sign of life it is, and an ask, exit, reply, `lane send` or relaunch is judged as it
   left the lane, so a plain lane left with a reply or message to deliver is relaunched on the next tick,
   never judged `DEAD` first (#351); a lane whose lock another holds (a start making its checkout, a retire waiting for Orca's
-  removal) it leaves to a later tick, never waiting for it. `DEAD`, `UNPUSHED` and
-  the relaunch need the lane's launch record on this host; a lane without one is only judged `STALL`.
+  removal) it leaves to a later tick, never waiting for it. Every verdict but `STALL`, and
+  the relaunch, needs the lane's launch record on this host; a lane without one is only judged `STALL`.
   On every tick it also
   relaunches a plain lane no supervisor runs that has an unread
   reply or message, after ending the process group of the supervisor that was killed, so an agent it
@@ -1935,7 +1950,7 @@ and never repeats an unchanged state:
   While ps cannot tell whether a plain lane's supervisor runs (off Linux), or Orca refuses or does not answer
   whether a lane's worker runs or what its terminal shows, it says why once while that lasts and judges the
   lane's other checks all the same: a lane it cannot tell runs is taken to run, never `DEAD`, never
-  relaunched, still judged `STALL`, `PROMPT` and `UNPUSHED`.
+  relaunched, still judged `STALL`, `PROMPT`, `UNSENT` and `UNPUSHED`.
   A lane whose next message names a blob not here yet it holds
   back, as the inbox holds back a delivery: it starts nothing and counts no delivery, leaves the lane
   unjudged, says so once per message, and relaunches on the first tick that finds the blob. Nothing bounds

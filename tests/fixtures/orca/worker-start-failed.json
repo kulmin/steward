@@ -1,8 +1,8 @@
 {
-  "id": "24fc8b88-9f79-42c1-8948-29a92f1253e3",
+  "id": "976b9bab-2937-4c37-99e9-6a1aa5102ab1",
   "ok": true,
   "result": {
-    "runId": "run_0341d3f1b70e",
+    "runId": "run_a4c0d8f625be",
     "taskId": "task_56ca0fbaee23",
     "dispatchId": "ctx_cac2496ad0db",
     "state": "failed",
@@ -20,12 +20,12 @@
     "launch": {
       "requested": {
         "agent": "claude",
-        "model": null,
+        "model": "haiku",
         "effort": null
       },
       "effective": {
         "agent": "claude",
-        "model": null,
+        "model": "haiku",
         "effort": null
       }
     },
@@ -39,7 +39,7 @@
       {
         "kind": "worktree",
         "action": "reused",
-        "id": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s6-probe"
+        "id": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X"
       },
       {
         "kind": "setup",
@@ -51,7 +51,8 @@
         "role": "agent",
         "action": "created",
         "id": "term_4a45a910-1e68-4ee8-82ec-e2ad6fbbfb11",
-        "surface": "visible"
+        "surface": "background",
+        "warning": "Terminal term_4a45a910-1e68-4ee8-82ec-e2ad6fbbfb11 is running, but Orca could not make it discoverable. Run `orca terminal focus --terminal term_4a45a910-1e68-4ee8-82ec-e2ad6fbbfb11` to reveal and focus it."
       }
     ],
     "residualResources": [
@@ -60,12 +61,18 @@
         "role": "agent",
         "action": "created",
         "id": "term_4a45a910-1e68-4ee8-82ec-e2ad6fbbfb11",
-        "surface": "visible"
+        "surface": "background",
+        "warning": "Terminal term_4a45a910-1e68-4ee8-82ec-e2ad6fbbfb11 is running, but Orca could not make it discoverable. Run `orca terminal focus --terminal term_4a45a910-1e68-4ee8-82ec-e2ad6fbbfb11` to reveal and focus it."
       }
     ],
-    "recovery": "This start created a terminal that never ran the Task. Close it with: orca orchestration worker-release --dispatch ctx_cac2496ad0db",
+    "recovery": "This start left a worker session open. Close it with: orca orchestration worker-release --dispatch ctx_cac2496ad0db",
+    "run": {
+      "id": "run_a4c0d8f625be",
+      "objective": "steward steward",
+      "created": false
+    },
     "mutation": {
-      "requestId": "de17ed5f-690c-4080-80c3-39f8740e1b42",
+      "requestId": "86512666-2920-4fc6-908e-ec72c63f2dee",
       "replayed": false
     }
   },

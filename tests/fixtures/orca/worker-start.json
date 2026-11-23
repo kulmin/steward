@@ -1,11 +1,11 @@
 {
-  "id": "0e3cf449-0084-4495-b8aa-daab23e4697c",
+  "id": "844a1a9f-6a6a-4006-bba5-daadb43cb469",
   "ok": true,
   "result": {
+    "state": "ready",
     "runId": "run_a4c0d8f625be",
     "taskId": "task_ae6e9cecc5e8",
     "dispatchId": "ctx_11751101b079",
-    "state": "ready",
     "stage": "input_accepted",
     "turnStart": "observed",
     "setup": {
@@ -18,12 +18,12 @@
     },
     "launch": {
       "requested": {
-        "agent": "claude",
+        "agent": null,
         "model": null,
         "effort": null
       },
       "effective": {
-        "agent": "claude",
+        "agent": null,
         "model": null,
         "effort": null
       }
@@ -34,12 +34,12 @@
       "reason": "user_default",
       "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
     },
-    "timeoutMs": 60000,
+    "timeoutMs": 90000,
     "effects": [
       {
         "kind": "worktree",
         "action": "reused",
-        "id": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/s5probe-81fc62"
+        "id": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X"
       },
       {
         "kind": "setup",
@@ -49,9 +49,8 @@
       {
         "kind": "terminal",
         "role": "agent",
-        "action": "created",
-        "id": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
-        "surface": "visible"
+        "action": "reused",
+        "id": "term_6acc3db6-6961-4838-841f-36ca07ac49f2"
       },
       {
         "kind": "dispatch_input",
@@ -61,22 +60,28 @@
       }
     ],
     "prompt": {
-      "requestId": "cd60c71d-0ae2-4fab-8fba-9f5ac0d7630b",
+      "requestId": "106a9e15-d3ca-4ca9-8a27-fd81fa7c5be9",
       "stages": [
         "input_accepted",
         "turn_started"
       ],
       "provider": "claude",
       "observation": "supported",
-      "processIncarnation": "de672fcb-2a88-4706-9103-733bf241e1fa",
-      "generation": 4016,
+      "processIncarnation": "abd9196d-aba6-40cd-bc3c-6394b1cc1d04",
+      "generation": 2,
       "baselineWorkingSequence": 0,
       "baselineExplicitWorkingStartedAt": null,
       "baselinePermissionSequence": 0
     },
     "residualResources": [],
+    "next": "Orca wakes you when workers report; end your turn when you're done.",
+    "run": {
+      "id": "run_a4c0d8f625be",
+      "objective": "steward steward",
+      "created": false
+    },
     "mutation": {
-      "requestId": "cd60c71d-0ae2-4fab-8fba-9f5ac0d7630b",
+      "requestId": "106a9e15-d3ca-4ca9-8a27-fd81fa7c5be9",
       "replayed": false
     }
   },

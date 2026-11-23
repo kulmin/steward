@@ -1,5 +1,5 @@
 {
-  "id": "d347e71f-2882-401a-b07e-e780cc158e48",
+  "id": "c5cbd875-a5f3-4fe4-af09-7dfd58b872d8",
   "ok": true,
   "result": {
     "task": {
@@ -7,8 +7,8 @@
       "run_id": "run_a4c0d8f625be",
       "parent_id": null,
       "created_by_terminal_handle": "term_672955f4-a705-4f7a-8f85-9943205539d4",
-      "created_by_pane_key": "5fc98e0f-9263-43b0-89a3-a661047c4af1:c908dc4e-45ce-46df-b81e-d63dad920445",
-      "created_by_process_incarnation": "ed8307dd-6003-4c1f-acff-044b2911cab3::/orca/workspaces/steward/steward-s5@@cc2defd9:24310709-ac47-463b-96b9-7c2bab6ce2d1",
+      "created_by_pane_key": "2df97993-4c3c-4dde-8bbd-8be0458fe951:03c8c326-fab7-45e4-be62-b1e4070e7d18",
+      "created_by_process_incarnation": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/src/app@@6a70306b:14d7b89f-42a7-4004-8027-4841d1093bc0",
       "created_by_run_generation": 1,
       "task_title": "steward s5 probe",
       "display_name": "steward s5 probe",
@@ -16,11 +16,11 @@
       "status": "ready",
       "deps": "[]",
       "result": null,
-      "created_at": "2026-10-16 07:13:15",
+      "created_at": "2026-11-23 08:45:58",
       "completed_at": null
     },
     "mutation": {
-      "requestId": "f6c0bec7-c413-444f-8a03-373b5700f150",
+      "requestId": "8b76a154-78ad-4fc3-8a58-67d5ae1ac0cf",
       "replayed": false
     }
   },

@@ -1,25 +1,10 @@
 {
-  "id": "31bb9304-8a3e-4a9f-8e41-3da5442eb97d",
+  "id": "f3765576-6d84-4254-8ccf-e3906163a7e1",
   "ok": true,
   "result": {
     "runId": "run_a4c0d8f625be",
     "dispatchId": "ctx_11751101b079",
     "messages": [
-      {
-        "id": "msg_be8fc4f0ad32",
-        "run_id": "run_a4c0d8f625be",
-        "delivery_contract": "current_delivery",
-        "from_handle": "term_672955f4-a705-4f7a-8f85-9943205539d4",
-        "to_handle": "dispatch:ctx_11751101b079",
-        "subject": "steer",
-        "body": "hello lane",
-        "type": "status",
-        "priority": "normal",
-        "thread_id": null,
-        "payload": null,
-        "created_at": "2026-10-16T07:13:31Z",
-        "delivered_at": null
-      },
       {
         "id": "msg_d8193467947c",
         "run_id": "run_a4c0d8f625be",
@@ -32,7 +17,22 @@
         "priority": "normal",
         "thread_id": "msg_be039a0f0894",
         "payload": null,
-        "created_at": "2026-10-16T07:13:31Z",
+        "created_at": "2026-11-23T08:48:32Z",
+        "delivered_at": "2026-11-23T08:48:32Z"
+      },
+      {
+        "id": "msg_be8fc4f0ad32",
+        "run_id": "run_a4c0d8f625be",
+        "delivery_contract": "current_delivery",
+        "from_handle": "term_672955f4-a705-4f7a-8f85-9943205539d4",
+        "to_handle": "dispatch:ctx_11751101b079",
+        "subject": "steer",
+        "body": "hello lane",
+        "type": "merge_ready",
+        "priority": "normal",
+        "thread_id": null,
+        "payload": null,
+        "created_at": "2026-11-23T08:48:26Z",
         "delivered_at": null
       }
     ],

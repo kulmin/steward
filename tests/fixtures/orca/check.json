@@ -1,23 +1,23 @@
 {
-  "id": "6754aac7-ab1d-4e3b-8d80-8d206a2d4dc7",
+  "id": "5cf47838-54c9-4592-9f2d-f80d62876fa0",
   "ok": true,
   "result": {
     "runId": "run_a4c0d8f625be",
-    "deliveryId": "delivery_10101856756b",
+    "deliveryId": "delivery_356300b4eb46",
     "messages": [
       {
-        "id": "msg_af2405cca8b4",
+        "id": "msg_rest_c9a51a039b81f5ac9255ce52",
         "run_id": "run_a4c0d8f625be",
         "delivery_contract": "current_delivery",
         "from_handle": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
         "to_handle": "run:run_a4c0d8f625be",
-        "subject": "alive",
-        "body": "",
-        "type": "heartbeat",
-        "priority": "normal",
+        "subject": "Worker stopped without reporting",
+        "body": "Worker term_6acc3db6-6961-4838-841f-36ca07ac49f2 ended its turn without sending worker_done for task \"s5probe worker\" (task_ae6e9cecc5e8).\nThe Dispatch is still open. Answer it with your Orca CLI's `orchestration send --to dispatch:ctx_11751101b079 --subject \"<topic>\" --body \"<guidance>\"`, retry it, or stop the worker.\nIf it is idle on purpose, leave it: its later idle turns are not reported until you write to it.\nLast output:\nok\nFull output: orchestration worker-read --dispatch ctx_11751101b079",
+        "type": "escalation",
+        "priority": "high",
         "thread_id": null,
-        "payload": "{\"taskId\":\"task_ae6e9cecc5e8\",\"dispatchId\":\"ctx_11751101b079\",\"phase\":\"probing\"}",
-        "created_at": "2026-10-16T07:13:27Z",
+        "payload": "{\"taskId\":\"task_ae6e9cecc5e8\",\"dispatchId\":\"ctx_11751101b079\",\"handle\":\"term_6acc3db6-6961-4838-841f-36ca07ac49f2\",\"stopReason\":\"finished\"}",
+        "created_at": "2026-11-23T08:46:26Z",
         "delivered_at": null
       },
       {
@@ -32,18 +32,19 @@
         "priority": "normal",
         "thread_id": "msg_be039a0f0894",
         "payload": "{\"taskId\":\"task_ae6e9cecc5e8\",\"dispatchId\":\"ctx_11751101b079\",\"question\":\"Probe question?\",\"options\":[\"a\",\"b\"]}",
-        "created_at": "2026-10-16T07:13:28Z",
+        "created_at": "2026-11-23T08:46:57Z",
         "delivered_at": null
       }
     ],
     "count": 2,
     "replayed": false,
+    "deliveryAcknowledged": true,
     "acknowledged": null,
     "timedOut": false,
     "cancelled": false,
     "connectionLost": false,
     "mutation": {
-      "requestId": "c0c9e88c-749a-422d-9bcd-205f4496516a",
+      "requestId": "409ba94c-c75a-4a7c-a823-6da87e66deaa",
       "replayed": false
     }
   },

@@ -1,19 +1,19 @@
 {
-  "id": "dab4c97d-e0ae-4d0e-b040-50e418191f3d",
+  "id": "12ee56a8-8b08-4ea6-8e9f-9d4b270eecb6",
   "ok": true,
   "result": {
     "worktree": {
       "id": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X",
       "identity": {
-        "key": "wt2:local:a61e8a1c-09a2-4bec-bb91-f40cedb56595",
+        "key": "wt2:local:1e3e0a6d-9a89-42af-80bc-eed3fa94c14c",
         "executionHostId": "local",
-        "instanceId": "a61e8a1c-09a2-4bec-bb91-f40cedb56595"
+        "instanceId": "1e3e0a6d-9a89-42af-80bc-eed3fa94c14c"
       },
-      "instanceId": "a61e8a1c-09a2-4bec-bb91-f40cedb56595",
+      "instanceId": "1e3e0a6d-9a89-42af-80bc-eed3fa94c14c",
       "repoId": "095a8ff6-421a-439c-9496-2e34c3616d9e",
       "hostId": "local",
       "path": "/Projects/project/local/worktrees/lane_01X",
-      "head": "cd051e46c0d5044017d772206f0961cee8f7fc35",
+      "head": "e0b0c595f64b563e83983e52a3f7017621955673",
       "branch": "refs/heads/steward/lane_01x",
       "isBare": false,
       "isMainWorktree": false,
@@ -35,7 +35,7 @@
       "isArchived": false,
       "isUnread": false,
       "isPinned": false,
-      "sortOrder": 1792417322656,
+      "sortOrder": 1795423540996,
       "lastActivityAt": 0,
       "workspaceStatus": "in-progress",
       "parentWorktreeId": null,
@@ -43,14 +43,26 @@
       "lineage": null,
       "git": {
         "path": "/Projects/project/local/worktrees/lane_01X",
-        "head": "cd051e46c0d5044017d772206f0961cee8f7fc35",
+        "head": "e0b0c595f64b563e83983e52a3f7017621955673",
         "branch": "refs/heads/steward/lane_01x",
         "isBare": false,
         "isMainWorktree": false
+      },
+      "linkedItems": [],
+      "workspaceLineage": null,
+      "environment": {
+        "id": "local",
+        "name": "local"
+      },
+      "parent": null,
+      "address": {
+        "environment": "local",
+        "worktree": "identity:wt2:local:1e3e0a6d-9a89-42af-80bc-eed3fa94c14c",
+        "line": "--environment local --worktree identity:wt2:local:1e3e0a6d-9a89-42af-80bc-eed3fa94c14c"
       }
     }
   },
   "_meta": {
-    "runtimeId": "2871f0b5-e449-4c6a-b6b5-3d253a386b75"
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
   }
 }

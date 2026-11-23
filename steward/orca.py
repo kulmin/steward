@@ -2,11 +2,11 @@
 
 Every call runs `$ORCA_CLI_COMMAND`, else `orca-ide` (never bare `orca`), with `--json`, and reads Orca's
 envelope `{"ok": …, "result": …, "error": …}`; an `orchestration` call also passes `--full`, as orca-ide
-1.4.256 otherwise answers a compact view that leaves fields steward reads out (`worker-list`'s
+(1.4.256 on) otherwise answers a compact view that leaves fields steward reads out (`worker-list`'s
 `dispatchStatus`, `run-current`'s `run`). The readers below take only the fields steward uses and name the one
 that is missing, so `doctor` can check the installed CLI's real output against them (the contract). The
-shapes were recorded from orca-ide (`tests/fixtures/orca/`), but for `run-create`, read from its source, as
-recording it would bind a Run, and `terminal close`, whose answer steward does not read.
+shapes were recorded from orca-ide 1.4.269 (`tests/fixtures/orca/`), but for `run-create`, read from its
+source, as recording it would bind a Run, and `terminal close`, whose answer steward does not read.
 """
 
 from __future__ import annotations
@@ -40,8 +40,8 @@ INACTIVE = "dispatch_inactive"  # its code for a write a dispatch's state refuse
 READINESS = "agent_readiness"  # the stage of a start whose agent did not become ready (or was blocked)
 # The Orca version steward's suite and its last live run proved: this project's lanes have run live on it
 # since 2026-11-22 (#554's inbox pull only on it), #554's scratch probe ran on it, and the suite's fake Orca
-# models its `check --retry-request` and its re-point; the answers the fake replays are still 1.4.256's
-# recordings (#560). A re-prove on another version sets it (the steward-coordinator skill, "Orca: re-prove an
+# models its `check --retry-request` and its re-point; the answers the fake replays are 1.4.269's recordings
+# (#560). A re-prove on another version sets it (the steward-coordinator skill, "Orca: re-prove an
 # upgrade"), and doctor's `orca.cli` line warns while the installed Orca is another.
 PROVEN = "1.4.269"
 
@@ -453,7 +453,8 @@ def await_worktree(environ: Mapping[str, str], path: Path) -> None:
 
 def remove_worktree(environ: Mapping[str, str], path: Path) -> bool:
     """Remove the worktree from Orca and git; OrcaError with code NOT_FOUND when Orca has no record of it.
-    Returns whether Orca still removes it in the background, as it answers at once (orca-ide 1.4.223)."""
+    Returns whether Orca still removes it in the background: orca-ide 1.4.269's CLI waits for the removal
+    and answers once it is done, but at once (`removing`) for one that retries a failed removal."""
     result = call(environ, "worktree", "rm", "--worktree", f"path:{path}", "--force")
     return _get(result, "removing", bool, "worktree rm", optional=True) is True
 

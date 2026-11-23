@@ -71,13 +71,68 @@ def test_watch_inbox_delivers_the_same_lines_for_a_round_trip_on_either_backend(
     lines.append(inbox.line())
     done = steward("inbox", "drain", cwd=lab.root).stdout
     assert done.splitlines()[1] == f"  {lane} worker_done succeeded: went left"
-    assert steward("inbox", "drain", "--ack", done.split()[1], cwd=lab.root).stdout == ""
+    assert steward("inbox", "drain", "--ack", done.split()[1], cwd=lab.root).stdout == f"retired {lane}\n"
     inbox.quiet()  # the heartbeat, the reply and the acks are no deliveries
     assert [masked(line) for line in lines] == [
         "START inbox -",
         "DELIVERY d_* 1 question",
         "DELIVERY d_* 1 worker_done",
     ]
+
+
+def test_the_ack_of_a_lanes_done_retires_it_and_keeps_a_tree_that_holds_work_stopped(plain):
+    # The coordinator retired each lane by hand once it processed its done (#544): the ack of that done
+    # retires it, as `lane retire` does, which keeps a tree that holds work, the lane stopped, and says why.
+    # The ack of an escalation retires nothing, though its lane reported done since.
+    lab, go, first = plain, plain.tmp / "go", plain.tmp / "first"
+    lab.set_behaviour(  # the first lane escalates, then waits; the second drafts work it never commits
+        f"""
+        if [ ! -e {first} ]; then
+          touch {first}
+          steward lane escalate --body stuck
+          while [ ! -e {go} ]; do sleep 0.05; done
+        else
+          echo draft > notes.txt
+        fi
+        steward lane done --outcome succeeded --body ok
+        exec sleep 60
+        """
+    )
+    clean = lab.started("--kind", "author")
+    lab.wait_kind(clean, "lane.escalation")
+    escalation = steward("inbox", "drain", cwd=lab.root).stdout
+    assert escalation.splitlines()[1:] == [f"  {clean} escalation: stuck"]
+    dirty = lab.started("--kind", "author")
+    go.touch()
+    lab.wait_kind(clean, "lane.done")
+    lab.wait_kind(dirty, "lane.done")
+    acked = steward("inbox", "drain", "--ack", escalation.split()[1], cwd=lab.root)
+    assert acked.returncode == 0 and lab.status(clean) == "done", acked.stderr
+    (heading, *entries) = acked.stdout.splitlines()
+    assert re.fullmatch(r"DELIVERY d_\w+ 2 worker_done", heading) and len(entries) == 2, acked.stdout
+    trees = {lane: Path(lanes.record(lab.root, lane)["worktree"]) for lane in (clean, dirty)}
+    done = steward("inbox", "drain", "--ack", heading.split()[1], cwd=lab.root)
+    assert (done.returncode, done.stdout) == (0, f"retired {clean}\n"), done.stderr
+    assert lab.status(clean) == "retired" and not trees[clean].exists()
+    assert done.stderr.startswith(f"steward lane retire: stopped {dirty}, not retired: the worktree "), (
+        done.stderr
+    )
+    assert "holds work" in done.stderr and len(done.stderr.splitlines()) == 1
+    assert lab.status(dirty) == "stopped" and (trees[dirty] / "notes.txt").is_file()
+
+
+def test_an_ack_whose_retire_is_refused_still_acknowledges_its_done_and_leaves_the_lane_shown(orca):
+    # A retire refused before its stop (here: no Orca CLI) is said, and the ack still stands: the coordinator
+    # never processes that done again, and the lane stays `done` for `steward now` to show.
+    lab = orca
+    lab.set_behaviour("steward lane done --outcome succeeded --body ok; exec sleep 60")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.done")
+    delivery = steward("inbox", "drain", cwd=lab.root).stdout.split()[1]
+    acked = steward("inbox", "drain", "--ack", delivery, cwd=lab.root, env={"ORCA_CLI_COMMAND": "orca-gone"})
+    assert acked.returncode == 0 and acked.stderr.startswith("steward lane retire: Orca: "), acked.stderr
+    assert steward("inbox", "drain", cwd=lab.root).stdout == ""
+    assert lab.status(lane) == "done"
 
 
 def report(root, lane, kind, data, clock=T0):

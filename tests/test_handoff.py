@@ -1355,13 +1355,13 @@ def test_a_park_refuses_a_lane_it_cannot_tell_or_whose_head_it_cannot_read(
                 raise dispatch.Refused("tmux cannot reach it")
 
             monkeypatch.setattr(lanecmd.BACKENDS["plain"], "send", unsent)
-        else:  # told by an earlier run, it reported done, which the coordinator drained; then its tree and
-            # git directory went
+        else:  # told by an earlier run, it reported done, which the coordinator drained, an ack that leaves
+            # it to the park; then its tree and git directory went
+            lanes.update_record(lab.root, lane, parking=True)
             lab.wait_kind(lane, "lane.exited")
             assert cli.main(["inbox", "drain"]) == 0
             delivery = capsys.readouterr().out.split()[1]
             assert cli.main(["inbox", "drain", "--ack", delivery]) == 0
-            lanes.update_record(lab.root, lane, parking=True)
             shutil.rmtree(launch["worktree"])
             shutil.rmtree(launch["gitdir"])
         said = refused(capsys, "--park")

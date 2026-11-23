@@ -52,11 +52,11 @@ answers only by `--timeout-ms`, and hangs without one. FAKE_ORCA_START_MALFORMED
 dispatch: text, or with `nested` an array nested deeper than a JSON decoder reads.
 FAKE_ORCA_OVERLAP holds the checks `repo list` and `run-current` open for a second caller (`overlap`).
 FAKE_ORCA_FAILS fails the command it names (`orchestration worker-stop`, say) with the recorded error,
-saying what follows its `: `, if anything, under a code of its own that steward takes as any failure (the
-recorded code, `dispatch_not_found`, is what `worker-stop` answers for a dispatch it has no record of, as
-Orca's does). FAKE_ORCA_RM_FAILS fails `worktree rm`, which answers at once and removes the tree in the
-background once the file that FAKE_ORCA_RM_GATE names exists, the state's `removing` naming the tree until it
-is done, and `worktree list` leaving it out until then.
+saying what follows its `: `, if anything, under a code of its own that steward takes as any failure, or
+under FAKE_ORCA_FAILS_CODE (the recorded code, `dispatch_not_found`, is what `worker-stop` answers for a
+dispatch it has no record of, as Orca's does). FAKE_ORCA_RM_FAILS fails `worktree rm`, which answers at
+once and removes the tree in the background once the file that FAKE_ORCA_RM_GATE names exists, the state's
+`removing` naming the tree until it is done, and `worktree list` leaving it out until then.
 FAKE_ORCA_RELEASE_RETAINS answers `worker-release` the state it holds and leaves
 the terminal, as Orca does `retained` for one it counts as taken over: `terminal show` answers it as live
 until `terminal close` closes it, and then as exited, as Orca shows one the operator closed; with
@@ -944,7 +944,8 @@ def main():
     failing, _, says = os.environ.get("FAKE_ORCA_FAILS", "").partition(": ")
     if command == failing:
         error = fixture("error")
-        error["error"] |= {"code": "fake_failure", "message": says or error["error"]["message"]}
+        code = os.environ.get("FAKE_ORCA_FAILS_CODE", "fake_failure")
+        error["error"] |= {"code": code, "message": says or error["error"]["message"]}
         emit(error, 1)
     handlers = {
         "repo list": repo_list,

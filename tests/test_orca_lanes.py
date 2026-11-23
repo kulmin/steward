@@ -306,12 +306,12 @@ def test_a_claude_lane_s_worktree_is_recorded_trusted_in_claude_s_config_and_not
 
 @pytest.mark.parametrize(
     "writer, taken",
-    [("live, done at 15 s", 15.0), ("dead at 0 s", orcabackend.CLAUDE_STALE), ("live past the bound", None)],
+    [("live, done at 15 s", 15.0), ("dead at 0 s", 10.0), ("live past the bound", None)],
 )
 def test_claude_s_config_lock_is_taken_by_claude_s_own_rule(lab, monkeypatch, writer, taken):
     # Steward takes Claude's config lock as Claude does (#564): a writer that keeps its lock fresh, touching
     # it every 5 s as Claude's do, is waited for up to the longest a Claude save waits, TRUST_WAIT, and a
-    # dead writer's lock, its mtime CLAUDE_STALE old, is removed and taken. A fresh lock past the bound
+    # dead writer's lock, its mtime 10 s old (CLAUDE_STALE), is removed and taken. A fresh lock past the bound
     # refuses by name, the config unchanged and the lock left to its writer. Time is faked.
     config = Path(os.environ["HOME"]) / ".claude.json"
     lock, before = Path(f"{config}.lock"), config.read_bytes()

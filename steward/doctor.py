@@ -71,7 +71,9 @@ ESCAPE = re.compile(rb'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
 # How long a coordinator's watchers may go unbeaten, or an inbox entry unacknowledged, before `steward alarm`
 # says it looks down: a watcher beats every few seconds, and a root drains each delivery as it wakes
 DOWN = 10 * 60
-ALARMED = "alarmed"  # in `local/`: when `steward alarm` last found the root down (`_down`)
+# In `local/`: the first and the last of the runs of `steward alarm` that have found the root down in a row
+# (`_down`)
+ALARMED = "alarmed"
 # A desktop notification on macOS, its title and body the arguments that follow, which AppleScript then reads
 # as text, never as script
 NOTIFY = (
@@ -133,9 +135,11 @@ def _down(root: Path, environ: dict[str, str]) -> str | None:
     arbitrates one, as the holder's own timer speaks for the others: no watcher has beaten for DOWN, which
     catches a root that ended (an Orca restart, a closed terminal), as its watchers end with it, or an inbox
     entry (a lane's report) has waited that long unacknowledged, which catches a root whose process lives but
-    cannot act (a usage limit, a sign-in), as its watchers still beat. Said only when a run in the DOWN before
-    found it down too (ALARMED): the first run after a suspend reads every age as long, a healthy root's too,
-    before its watchers beat again, and a run after a longer gap is a first one again."""
+    cannot act (a usage limit, a sign-in), as its watchers still beat. Said only once the runs that have found
+    it down in a row, each within DOWN of the one before, span DOWN (ALARMED): an age is read by the wall
+    clock, which a suspend runs on, so the first run after a wake reads a healthy root's beats as old until
+    they beat again, and its inbox entries as waiting until it acknowledges them, which this leaves it DOWN
+    to do."""
     from steward import lease  # which imports the cache, which imports what imports this module
 
     offline = False
@@ -149,12 +153,8 @@ def _down(root: Path, environ: dict[str, str]) -> str | None:
     since = clock.iso(moment - datetime.timedelta(seconds=DOWN))
     connection = cache.refresh(root)
     try:
-        if offline:
-            newest = "SELECT host, released_at FROM lease ORDER BY epoch DESC LIMIT 1"
-            latest = connection.execute(newest).fetchone()
-            here = events.host_id(root, environ, create=True)
-            if not latest or latest["released_at"] or latest["host"] != here:
-                return None
+        if offline and not lease.holds(lease.logged(connection), events.host_id(root, environ, create=True)):
+            return None
         beats = [row["last_beat"] for row in connection.execute("SELECT last_beat FROM monitors")]
         waiting = unacknowledged(root, connection)
     finally:
@@ -164,12 +164,14 @@ def _down(root: Path, environ: dict[str, str]) -> str | None:
     elif waiting and waiting < since:
         zone = zoneinfo.ZoneInfo(load(root).timezone)
         why = f"an inbox entry has waited unacknowledged since {log.local(waiting, zone)}"
-    else:
+    else:  # which ends a streak
+        (events.local_dir(root) / ALARMED).unlink(missing_ok=True)
         return None
     local = events.local_dir(root)
-    previous = events.stored(local / ALARMED, str, top=local)
-    events.replace(local / ALARMED, json.dumps(clock.iso(moment)), top=local)
-    return why if previous and previous >= since else None
+    streak = events.stored(local / ALARMED, (str, str), top=local)
+    first = streak[0] if streak and streak[1] >= since else clock.iso(moment)
+    events.replace(local / ALARMED, json.dumps([first, clock.iso(moment)]), top=local)
+    return why if first <= since else None
 
 
 def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:

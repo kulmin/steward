@@ -988,7 +988,7 @@ def test_no_reader_of_current_state_applies_a_fenced_event_and_the_log_views_mar
     assert marked == [1]
 
 
-# Whether the second of two runs of the alarm notifies, in each state
+# Whether the last of three runs of the alarm, 5 minutes apart, notifies, in each state
 ALARMS = {
     "beating": False,
     "stopped": True,
@@ -996,6 +996,10 @@ ALARMS = {
     "unacknowledged": True,
     "delivered": True,  # a Claude root's inbox watcher delivers each entry at once: a usage limit's state
     "acknowledged": False,
+    # The entry waited over DOWN at the first run, as across a suspend, and is acknowledged after the second
+    "acknowledged late": False,
+    # Beats again after the first run, which found it stopped; an entry then waits over DOWN at the last
+    "recovered": False,
     "elsewhere": False,
     "offline": True,  # origin cannot be read: the log's lease is this host's
     "offline, elsewhere": False,
@@ -1008,7 +1012,8 @@ def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_c
     lab, state, monkeypatch, capsys
 ):
     # #545: a usage limit leaves the root's process, so its watchers, beating; only its inbox shows it idle.
-    # The first run that finds a root down says nothing, as the first after a suspend finds every root so
+    # Only runs that have found a root down in a row across DOWN notify, as the first after a suspend finds
+    # every root so
     holder = OTHER if "elsewhere" in state else host(lab.root)
     hold(lab.origin, holder)
     taken = {"host": holder, "epoch": 1, "reason": "lab", "taken_at": T0, "released_at": None}
@@ -1024,21 +1029,16 @@ def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_c
     if "offline" in state:
         lab.origin.rename(lab.tmp / "away")
     first = clock.now(os.environ) + datetime.timedelta(seconds=doctor.DOWN + 60)
-    second = first + datetime.timedelta(seconds=doctor.DOWN + 1 if state == "slept" else 5 * 60)
-    inboxed = state in ("unacknowledged", "delivered", "acknowledged")
-    beat = clock.iso(
-        second if inboxed or state == "beating" else first - datetime.timedelta(seconds=doctor.DOWN + 1)
-    )
-    cache.monitors_dir(lab.root).mkdir(parents=True, exist_ok=True)
-    monitor = {"host": host(lab.root), "pid": 1, "started_at": beat, "last_beat": beat}
-    (cache.monitors_dir(lab.root) / "lanes.json").write_text(json.dumps(monitor))
-    if inboxed:  # logged now, so DOWN and a minute before the first run
-        entry = events.append(
-            lab.root, "inbox.message", actor="monitor:inbox", data={}, environ=dict(os.environ)
-        )
-    if state in ("delivered", "acknowledged"):
-        inbox.deliver(lab.root, os.environ, actor="root", pull=False)
-    if state == "acknowledged":
+    gap = datetime.timedelta(seconds=doctor.DOWN + 1 if state == "slept" else 5 * 60)
+    runs = [first, first + gap, first + gap + datetime.timedelta(minutes=5)]
+    inboxed = state in ("unacknowledged", "delivered", "acknowledged", "acknowledged late")
+
+    def beat(at: datetime.datetime) -> None:
+        cache.monitors_dir(lab.root).mkdir(parents=True, exist_ok=True)
+        monitor = {"host": host(lab.root), "pid": 1, "started_at": clock.iso(at), "last_beat": clock.iso(at)}
+        (cache.monitors_dir(lab.root) / "lanes.json").write_text(json.dumps(monitor))
+
+    def acknowledge() -> None:
         (delivery,) = [
             row["subject"].removeprefix("delivery:")
             for row in read(lab.root, lambda connection: cache.query(connection, kind="inbox.delivery"))
@@ -1046,19 +1046,35 @@ def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_c
         events.append(
             lab.root, "inbox.acked", actor="root", data={"deliveries": [delivery]}, environ=dict(os.environ)
         )
+
+    beat(runs[-1] if inboxed or state == "beating" else first - datetime.timedelta(seconds=doctor.DOWN + 1))
+    if inboxed:  # logged now, so DOWN and a minute before the first run
+        entry = events.append(
+            lab.root, "inbox.message", actor="monitor:inbox", data={}, environ=dict(os.environ)
+        )
+    if state in ("delivered", "acknowledged", "acknowledged late"):
+        inbox.deliver(lab.root, os.environ, actor="root", pull=False)
+    if state == "acknowledged":
+        acknowledge()
     register(lab.tmp / "gone", os.environ)
     notified = lab.tmp / "notified"
     for name in ("notify-send", "osascript"):
         write_script(lab.bin / name, f'printf "%s\\0" "$(basename "$0")" "$@" >> "{notified}"')
     darwin = state.endswith("darwin")
     monkeypatch.setattr(sys, "platform", "darwin" if darwin else "linux")
-    for run in (first, second):
+    for run in runs:
         monkeypatch.setenv("STEWARD_CLOCK", clock.iso(run))
         assert doctor.run_alarm(argparse.Namespace(project=None)) == 0
         out, err = capsys.readouterr()
         assert err.startswith(f"steward alarm: {lab.tmp / 'gone'}: ")  # a root moved away, named and passed
-        if run == first:
+        if run != runs[-1]:
             assert (out, notified.exists()) == ("", False)
+        if state == "acknowledged late" and run == runs[1]:
+            acknowledge()
+        if state == "recovered" and run == first:  # an entry that waits just over DOWN at the last run
+            beat(runs[-1])
+            monkeypatch.setenv("STEWARD_CLOCK", clock.iso(run - datetime.timedelta(seconds=1)))
+            events.append(lab.root, "inbox.message", actor="monitor:inbox", data={}, environ=dict(os.environ))
     if ALARMS[state]:
         why = "no watcher has beaten for 10m"
         if inboxed:

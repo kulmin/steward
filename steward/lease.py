@@ -296,6 +296,11 @@ def refusal(lease: Lease | None, zone: zoneinfo.ZoneInfo) -> Unheld:
     return Unheld(f"LEASE: {lease.line(zone)}")
 
 
+def holds(lease: Lease | None, here: str) -> bool:
+    """Whether host `here` holds `lease`: taken by it and not released since."""
+    return lease is not None and not lease.released_at and lease.host == here
+
+
 def hold(root: Path, environ: dict[str, str], *, reconcile: bool = True) -> Lease | None:
     """The lease this host holds, read from origin now (`current`), or None for a project with no arbiter;
     refused with the LEASE line (Unheld) on any other host: before each dispatch and merge check, as `watch
@@ -309,7 +314,7 @@ def hold(root: Path, environ: dict[str, str], *, reconcile: bool = True) -> Leas
         return None
     (source, url), here = origin(root, repo), events.host_id(root, environ, create=True)
     lease = current(root, source, url, here, environ) if reconcile else read(source, url)
-    if lease is None or lease.released_at or lease.host != here:
+    if not holds(lease, here):
         raise refusal(lease, zoneinfo.ZoneInfo(project.timezone))
     return lease
 
@@ -364,11 +369,10 @@ def _act(
     source, url = origin(root, repo)
     here = events.host_id(root, environ, create=True)
     lease = current(root, source, url, here, environ)
-    held = lease is not None and not lease.released_at
     if args.action == "show":
         return f"{lease.line(zone)}{', here' if lease.host == here else ''}" if lease else f"no lease: {TAKE}"
     if args.action == "release":
-        if not held or lease.host != here:
+        if not holds(lease, here):
             raise refusal(lease, zone)
         return release(root, source, url, lease, environ, zone)
     return take(root, source, url, lease, args.reason, steal=args.steal, environ=environ, zone=zone)[0]
@@ -390,9 +394,9 @@ def take(
     here already is kept; one held elsewhere only a `steal` takes, else it refuses with the LEASE line.
     Returns the line that says what it did and the epoch this host holds."""
     here = events.host_id(root, environ, create=True)
-    held = lease is not None and not lease.released_at
-    if held and lease.host == here:
+    if holds(lease, here):
         return f"{lease.line(zone)}, here already", lease.epoch
+    held = lease is not None and not lease.released_at
     if held and not steal:
         raise refusal(lease, zone)
     # Each take is a new lease, which vouches for no lane an earlier one did (`resume` records what the
@@ -587,12 +591,20 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
         )
 
 
-def view(connection: sqlite3.Connection, zone: zoneinfo.ZoneInfo) -> list[str]:
-    """`steward now`'s lines of the lease: the latest the log holds, then each fenced event."""
+def logged(connection: sqlite3.Connection) -> Lease | None:
+    """The latest lease the log holds, its highest epoch: `steward now`'s, and `steward alarm`'s while origin
+    cannot be read."""
     latest = connection.execute("SELECT * FROM lease ORDER BY epoch DESC LIMIT 1").fetchone()
     if latest is None:
+        return None
+    return Lease("", *(latest[key] for key in ("host", "epoch", "reason", "taken_at", "released_at")))
+
+
+def view(connection: sqlite3.Connection, zone: zoneinfo.ZoneInfo) -> list[str]:
+    """`steward now`'s lines of the lease: the latest the log holds, then each fenced event."""
+    lease = logged(connection)
+    if lease is None:
         return []
-    lease = Lease("", *(latest[key] for key in ("host", "epoch", "reason", "taken_at", "released_at")))
     fenced = connection.execute(
         f"SELECT *, {cache.UNDER} AS under FROM events WHERE {cache.FENCED} ORDER BY hlc, host, id"
     ).fetchall()

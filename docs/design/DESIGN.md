@@ -1731,9 +1731,13 @@ and never repeats an unchanged state:
 - Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease
   (§6.2): each reads it from origin as it starts and again before each tick, and on a host that does not
   hold it refuses with the LEASE line, or stops with it once this host released the lease or lost it to a
-  steal; a tick whose read fails is skipped. One `steward root` arms (below) never stops for the lease: it
-  holds its lock, so it reads as running, and skips each tick while this host does not hold the lease,
-  which the root may take after it starts, or while the read fails, saying why once in its log (#540).
+  steal. A read that fails keeps what the last read found for 10 minutes at most, saying why once in its
+  log: a watcher that read the lease here within them ticks on through the stall, and one that has not, or
+  read it longer ago, skips the tick (#548), so one that lost the lease unseen (a steal or its own release
+  while its reads fail, a change read and then a fetch or log that failed) polls beside the holder's for 10
+  minutes at most. One `steward root` arms
+  (below) never stops for the lease: it holds its lock, so it reads as running, and skips each tick while
+  this host does not hold the lease, which the root may take after it starts, saying why once (#540).
   **The phase 1 exception has ended (B9):** phase 1 had no lease and skipped every lease check, so only
   the lock refused a second inbox watcher, on its own host.
   Now dispatch, the merge check, both watchers and `doctor`'s lease flag check the lease, so a second
@@ -2524,7 +2528,13 @@ Codex's trust entries, Orca's registrations and lane worktrees are per machine.
       and the epoch the next take counts from, are the highest of the host's last line with a clock in that
       file and the lease events after it, the reconciled one among them, whichever day its clock is on.
   - The holder re-reads the ref (`git ls-remote`, which is cheap and does not use the API rate limit)
-    before each dispatch and merge check, and before each tick of a guarded watcher.
+    before each dispatch and merge check, and before each tick of a guarded watcher. Every read asks GitHub
+    by https first, as a lane's push reaches it (the owner's credential helper), and by origin's own URL
+    only when that fails or gives no answer: an ssh origin whose identities are absent gave no answer for
+    60 s (#548), while a host with no https credentials, or whose https asks hang (a credential helper
+    waiting on a locked keyring), still reads by ssh; where both hang, a read refuses after 120 s. A guarded
+    watcher whose reads fail ticks on the last read that found the lease here for 10 minutes (§2). Every
+    change pushes by origin's own URL.
 - **Stealing the lease from a dead machine** is `steward lease take --steal --reason "<why>"`. The skill
   requires the owner's explicit OK. It bumps the epoch like any take, and needs its reason.
 - **Fencing.** Every event carries the epoch current on its host when it was written (§3). An event whose

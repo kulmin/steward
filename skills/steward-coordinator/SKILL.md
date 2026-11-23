@@ -1,6 +1,6 @@
 ---
 name: steward-coordinator
-description: The steward root loop - arm the watchers, then wake, doctor, drain, process, acknowledge and end the turn; retire every settled lane in the same turn; decide end to end; PR state from steward now, never a gh read per wake. Use when you are the coordinator (root) of a steward project.
+description: The steward root loop - arm the watchers, then wake, doctor, drain, process, acknowledge, dispatch and end the turn; retire every settled lane in the same turn; decide end to end; PR state from steward now, never a gh read per wake. Use when you are the coordinator (root) of a steward project.
 ---
 
 # Steward coordinator
@@ -53,7 +53,7 @@ terminal, `steward root --agent codex` arms the other watchers, and each line wa
 "You have N orchestration messages" nudge: run the loop below on every such nudge, never the `orca
 orchestration check` it names.
 
-## The loop: wake, doctor, drain, process, acknowledge, end the turn
+## The loop: wake, doctor, drain, process, acknowledge, dispatch, end the turn
 
 Every wake runs the same steps, in one turn:
 
@@ -61,20 +61,16 @@ Every wake runs the same steps, in one turn:
 2. **Drain.** `steward inbox drain` prints every pending delivery under its `DELIVERY <id> <count> <types>`
    line: worker_done reports, asks and escalations.
 3. **Process** each entry:
-   - a lane's done: read its body and the PR it names, and dispatch what comes next: a gate for a new head,
-     an author round for REAL findings, the merge for a clean gate. Its ack (step 5), in this same turn,
-     retires the lane: it stops the worker, closes the lane's terminal itself and removes the worktree, so
-     never release a worker or close a terminal yourself. "you had the directive to clean after you but you
-     seem to ignore it" A tree that holds work is kept, the lane stopped, and the ack prints `steward lane
-     retire: stopped <lane>, not retired: <why>`: a paused round's, with unpushed commits; resume it with
-     `steward lane start --kind author --pr <N> --resume <lane> --spec brief.md`, then retire the stopped
-     lane with `steward lane retire <lane>`.
+   - a lane's done: read its body and the PR it names, and decide what comes next: a gate for a new head,
+     an author round for REAL findings, the merge for a clean gate. Dispatch it in step 6, after its ack,
+     since the ack's retire is what shows a tree that still holds work.
    - an ask: answer it with `steward lane reply <lane> --body "<answer>"`;
    - an escalation: act on it, or answer why not.
    - `OVERDUE`, `STALL`, `DEAD` or `UNPUSHED` from the other watchers: read the lane's last events
      (`steward lane show <lane>`), then steer, restart or retire it.
    - `HEAD`, `REVIEW`, `CI`, `MERGED` or `CLOSED` from `watch github`: a PR's new head (gate it), a review
-     on its head, CI passed or failed on it, its merge or close. Dispatch what comes next, as for a done.
+     on its head, CI passed or failed on it, its merge or close. Dispatch what comes next as for a done, in
+     step 6, so a done drained beside it is acknowledged first.
    - `ALERT <check> <summary>` from `watch checks`: one of the project's own checks started failing, and
      the summary is the first line it printed. Act on it (an investigate lane, or the owner when it is
      theirs); it alerts once, and `CLEAR <check>` says it recovered. `steward now` lists each check failing
@@ -96,9 +92,16 @@ Every wake runs the same steps, in one turn:
    root is a local git repository with no remote and no code, so every `gh` command you run names its
    repository with `-R`.
 5. **Acknowledge** only what you processed: `steward inbox drain --ack <delivery>`, which retires each lane
-   whose done the delivery holds and prints `retired <lane>`. A delivery that arrived meanwhile stays pending
-   and is printed by the next drain.
-6. **End the turn.** Nothing waits in your turn: the watchers wake you.
+   whose done the delivery holds and prints `retired <lane>`: it stops the worker, closes the lane's
+   terminal itself and removes the worktree, so never release a worker or close a terminal yourself. "you had
+   the directive to clean after you but you seem to ignore it" A tree that holds work is kept, the lane
+   stopped, and the ack prints `steward lane retire: stopped <lane>, not retired: <why>`. A delivery that
+   arrived meanwhile stays pending and is printed by the next drain.
+6. **Dispatch** what you decided for each done, now that its ack settled the lane. A lane the ack kept for
+   a paused round's unpushed commits is resumed, never replaced, nor its PR gated on a head without them:
+   `steward lane start --kind author --pr <N> --resume <lane> --spec brief.md`, then retire the stopped lane
+   with `steward lane retire <lane>`.
+7. **End the turn.** Nothing waits in your turn: the watchers wake you.
 
 ## Rules
 

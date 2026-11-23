@@ -948,10 +948,10 @@ class OrcaBackend(DispatchBackend):
         self, lane: str, record: dict, dispatch: str | None, terminal: str | None, answer: tuple[str, ...]
     ) -> tuple[str, ...] | None:
         """After a stop that left the worker's agent terminal to steward (`answer`: what Orca answered the
-        release that kept it, or the stop of a dispatch it forgot, `Marked`): None once Orca shows `terminal`
-        gone, closed here while it runs at the lane's worktree (`_close`), else why it may still run, as a
-        refusal's parts with the remedy, and only then, behind their markers, Orca's words and the dispatch
-        it named (#322)."""
+        release that kept it, the release of a dispatch it took as inactive, or the stop of a dispatch it
+        forgot, `Marked`): None once Orca shows `terminal` gone, closed here while it runs at the lane's
+        worktree (`_close`), else why it may still run, as a refusal's parts with the remedy, and only then,
+        behind their markers, Orca's words and the dispatch it named (#322)."""
         if terminal is None:  # an older failed start's, or one Orca's answer did not name: none to show
             refusal = Marked((f"Orca did not close the terminal of lane {lane}'s worker (", *answer)).then(
                 "), and no terminal of it is on record here; close it yourself, then retire or resume "
@@ -971,7 +971,8 @@ class OrcaBackend(DispatchBackend):
         would: only the one on the lane's launch record, and only while Orca shows it at the lane's recorded
         worktree, so a retire never closes another terminal. None once it is gone, else why it stays, as a
         refusal's parts, Orca's words, the terminal and where it runs behind their markers; `answer` is what
-        Orca answered the release, or the stop of a dispatch it forgot (`Marked`)."""
+        Orca answered the release (one it kept, or one of a dispatch it took as inactive), or the stop of a
+        dispatch it forgot (`Marked`)."""
         kept = Marked((f"Orca did not close the terminal of lane {lane}'s worker (", *answer)).then(")")
         kept = kept.marked("The terminal", Written(terminal))
         remedy = f"; close it, then retire or resume {lane} again, with `--agent-stopped` once it is stopped"

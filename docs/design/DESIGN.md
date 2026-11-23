@@ -72,7 +72,7 @@ orchestration and orca-cli are today.
 | Skill | Purpose | Trigger |
 | --- | --- | --- |
 | `steward` | Entry point and owner-rules digest: who is root, what authority it has, what to load next, how to read project rules (`steward rules`), and where a need goes (an issue only where a PR in that repository would close it). | Session start as root or lane in a steward project; after compaction. |
-| `steward-coordinator` | The root loop: lease check, bind and fence the run, arm monitors, then wake → drain → process → ACK → end turn. Covers decide end to end, token economy, the single-root guard, and never ending a turn with stated intent. | Acting as root. |
+| `steward-coordinator` | The root loop: lease check, bind and fence the run, arm monitors, then wake → drain → process → ACK → dispatch → end turn. Covers decide end to end, token economy, the single-root guard, and never ending a turn with stated intent. | Acting as root. |
 | `steward-dispatch` | Briefing and launching lanes: file the issue first, check for a live lane, brief the property rather than the mechanism, choose the model, one dispatch per new task, an outcome check per instruction. The brief template lives here. | Before any worker-start or instruction to a lane. |
 | `steward-lane` | The worker contract (today's "Worker digest"): checkpoints and inbox, exact-head verification, only tests that pass the test-worth rule (§8), publish immediately, signed non-force pushes, heavy slots, stop what you start, bank evidence as you go, report through `steward report`, use secrets only through `steward secret run`. | Injected into every brief; a lane loads it first. |
 | `steward-gate` | The independent exact-head gate: a fresh worker runs `/code-review high <PR>` (Codex: the same review in its own turn, by the skill's Codex paragraph, with no nested `codex`) and posts its findings and the verdict as one pull-request review naming the head, REAL and THEORETICAL apart. Gates verify rather than redo and mutate rather than read, demanding a new test only for a surviving mutant that changes behaviour that matters (test worth, §8); REAL vs THEORETICAL findings; delta scope; circuit breaker at 5 rounds; `steward gate record` when GitHub refuses the paced verdict review twice, and on a head that already holds a recorded verdict, as well as the review. | Dispatching or running a gate; reading a verdict. |
@@ -82,7 +82,7 @@ orchestration and orca-cli are today.
 | `steward-monitors` | The monitor set, the line protocol, re-arming, proving a monitor emits, one GitHub poller, Monitors rather than background shells, and a Codex root's watchers, which `steward root` arms (C5). | Arming or debugging any watch. |
 | `steward-state` | What is recorded automatically, what root records by hand (`note`, `decide`, `ask-owner`, `case`, `pin`), `steward now` after compaction, never rebuilding state from a summary, never overstating an outcome. | Any state change root must record; after compaction. |
 | `steward-portability` | Handoff and resume, the lease, Syncthing rules, secrets (§6), and MCP sets per role and elevation (§7). | Moving between machines; a lease refusal; secret setup. |
-| `steward-cleanup` | Retire every worker_done in the same turn (`steward lane retire`); worktree, process and container safety; RAM budget; sweeps. | worker_done, merge, sweep, shutdown. |
+| `steward-cleanup` | Retire every worker_done in the same turn (its ack retires it); worktree, process and container safety; RAM budget; sweeps. | worker_done, merge, sweep, shutdown. |
 | `steward-memory` | Memory hygiene. A generic rule goes into a skill PR, a project fact into project memory, an owner ruling into `steward decide`. One fact per note, hubs, index size limits, supersession. | Saving or reorganising memory. |
 | `steward-engineering` | Engineering lessons (probes, mutation hygiene with survivors judged by the test-worth rule in §8, guards, profiling) and per-tool trap references (git, GitHub API, Actions, zsh, TypeScript, Vitest, Postgres, Orca browser). | Lanes debugging, testing or reviewing. |
 
@@ -1804,8 +1804,10 @@ and never repeats an unchanged state:
   retire` does, when this host launched it and neither retired it nor parks it (`parking`, whose park
   retires it): so the retire the coordinator made by hand after every done is steward's (#544), and a tree
   that holds work is kept, the lane stopped, with the retire's refusal on stderr; one lane's refusal is said
-  and the drain goes on. A long text is a blob, which syncs apart from its event, so a
-  delivery naming a blob not here yet is held back (named on stderr) and printed by a later drain.
+  and the drain goes on. Only that ack shows a kept tree, so the coordinator dispatches what follows a done
+  after its ack, and resumes a paused round (`lane start --resume`) rather than replacing it. A long text is
+  a blob, which syncs apart from its event, so a delivery naming a blob not here yet is held back (named on
+  stderr) and printed by a later drain.
 - `steward watch expectations` prints `OVERDUE` once when an open expectation passes its due time, and
   `MET` when its lane reports done or its check command (`steward expect add --check`) exits 0; a closed
   one prints nothing more. A check runs as the owner, outside any lane's sandbox, so the watcher runs only

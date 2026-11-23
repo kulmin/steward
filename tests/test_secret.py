@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, TIMEOUT, limited, old_host_id, steward, write_script
+from helpers import CHECKOUT, TIMEOUT, limited, old_host_id, soon, steward, write_script
 from lanefixtures import build
 
 from steward import cli, config, doctor, events, lanes, process, scrub, secret, watch
@@ -244,14 +244,6 @@ def at_terminal(*args):
             os.close(master)
 
 
-def soon(check):
-    """Whether `check()` holds within the suite's timeout."""
-    deadline = time.monotonic() + TIMEOUT
-    while not check() and time.monotonic() < deadline:
-        time.sleep(0.02)
-    return check()
-
-
 def logged(project):
     return b"".join(path.read_bytes() for path in events.log_files(project))
 
@@ -428,7 +420,7 @@ class Terminal:
 
     def done(self):
         """steward's exit status, stdout and stderr, once it has exited."""
-        assert soon(lambda: (self.folder / "exit").exists()), "steward did not exit"
+        soon(lambda: (self.folder / "exit").exists(), "exit of steward")
         said = (self.folder / name for name in ("exit", "out", "err"))
         return tuple(int(text) if text.isdigit() else text for text in (path.read_text() for path in said))
 
@@ -470,7 +462,9 @@ def unlocked(project, tmp_path, **settings):
         finally:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(running[0], signal.SIGTERM)
-            if not soon(lambda: not process.alive(*running)):
+            try:
+                soon(lambda: not process.alive(*running), "end of the agent at its SIGTERM")
+            except AssertionError:  # one that ignores it
                 os.kill(running[0], signal.SIGKILL)
     assert PASSWORD.encode() not in session.shown, "the password was echoed"
 
@@ -611,7 +605,7 @@ def test_a_lock_a_logout_an_idle_agent_and_a_kill_each_clear_the_vault(vault, pr
             session.leader.wait()
         if ending == "killed":
             os.kill(running[0], signal.SIGKILL)
-        assert soon(lambda: not process.alive(*running)), "the agent still runs"
+        soon(lambda: not process.alive(*running), "end of the agent")
         assert (project / "local" / "secret" / "agent.sock").exists() == (ending == "killed")
         done = steward("secret", "run", "--env", "T=agents/app/api", "--", "true", cwd=project)
         assert (done.returncode, done.stderr) == (1, f"steward secret run: {LOCKED}\n")
@@ -650,7 +644,7 @@ def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after
             session.leader.wait()
             client.shutdown(socket.SHUT_WR)
             assert answered(client) == b""
-            assert soon(lambda: not process.alive(*running)), "the agent outlived its session"
+            soon(lambda: not process.alive(*running), "end of the agent with its session")
             assert vault.read_text() == keepassxc(project, "ls", "")
         if connections.startswith("a logout in"):
             os.mkfifo(tmp_path / "held")
@@ -662,12 +656,12 @@ def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after
                 json.dumps({**READ, "reads": reads, "by": time.monotonic() + secret.WAIT}).encode()
             )
             client.shutdown(socket.SHUT_WR)
-            assert soon(lambda: vault.read_text().endswith(held)), "the read did not start"
+            soon(lambda: vault.read_text().endswith(held), "start of the read")
             session.leader.kill()
             session.leader.wait()
             (tmp_path / "held").write_text("")  # which lets the read end
             assert answered(client) == b""
-            assert soon(lambda: not process.alive(*running)), "the agent outlived its session"
+            soon(lambda: not process.alive(*running), "end of the agent with its session")
             assert vault.read_text() == keepassxc(project, "ls", "") + held
 
 
@@ -703,7 +697,7 @@ def test_one_agent_holds_the_vault_and_lock_says_whether_it_ended(
             assert third.done() == (1, "", held)
         assert secret._asked(project, READ, None) == {"values": [VALUE], "files": []}
         assert cli.main(["secret", "lock"]) == 0
-        assert soon(lambda: not process.alive(*running)), "the agent outlived a lock that succeeded"
+        soon(lambda: not process.alive(*running), "end of the agent at a lock that succeeded")
 
 
 @pytest.mark.parametrize("folder", ["writable", "read-only"])
@@ -1114,7 +1108,7 @@ def test_a_request_that_fails_is_dropped_and_the_agent_serves_the_next(vault, pr
         assert answered(client) == b""
         assert secret._asked(project, READ, None) == {"values": [VALUE], "files": []}
         os.kill(running[0], signal.SIGTERM)
-        assert soon(lambda: not process.alive(*running)), "the agent ignored a SIGTERM"
+        soon(lambda: not process.alive(*running), "end of the agent at a SIGTERM")
         assert not (project / "local" / "secret" / "agent.sock").exists()
 
 
@@ -1462,7 +1456,7 @@ def test_a_command_that_needs_the_vault_starts_the_agent_from_the_os_keyring_wit
             assert cli.main(["secret", "lock"]) == 0
         else:
             runtime.rmdir()
-        assert soon(lambda: not process.alive(*running)), "the agent still runs"
+        soon(lambda: not process.alive(*running), "end of the agent")
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)
@@ -1590,11 +1584,11 @@ def test_an_agent_holds_no_descriptor_of_its_starter_s_caller_and_starts_with_0_
                     return False
             return True
 
-        assert soon(free), "the agent holds its starter's caller's lock"
+        soon(free, "release of its starter's caller's lock by the agent")
         assert process.alive(*running)
     finally:
         os.kill(pid, signal.SIGKILL)
-        assert soon(lambda: not process.alive(*running)), "the agent outlived a SIGKILL"
+        soon(lambda: not process.alive(*running), "end of the agent at a SIGKILL")
 
 
 @pytest.mark.parametrize("case", ["agent markers", "no terminal", "unreachable", "wrong password"])
@@ -1784,7 +1778,7 @@ def test_create_ended_by_a_signal_while_keepassxc_cli_runs_leaves_nothing_and_a_
     with terminal(project, tmp_path, "secret", "create") as session:
         session.type(PASSWORD, b"New password for ")
         session.type(PASSWORD, b"Repeat the password for ")
-        assert soon((tmp_path / "caller").exists), session.done()
+        soon((tmp_path / "caller").exists, "caller's pid")
         os.kill(int((tmp_path / "caller").read_text()), number)
         assert session.done() == (f"{-number}", "", "")
     assert left(kdbx, key) == ([], [])
@@ -1965,7 +1959,7 @@ def test_the_command_runs_in_steward_s_place(vault, tmp_path):
         "while :; do sleep 0.05; done"
     )
     with at_terminal("secret", "run", "--env", "T=agents/app/api", "--", "sh", "-c", script) as child:
-        assert soon(lambda: (tmp_path / "ready").exists()), "the command did not start"
+        soon(lambda: (tmp_path / "ready").exists(), "start of the command")
         os.kill(child.pid, signal.SIGTERM)
         child.communicate(timeout=TIMEOUT)
     assert child.returncode == 3
@@ -2350,7 +2344,7 @@ def test_no_end_of_a_run_leaves_its_file(vault, project, tmp_path, during, numbe
     command = [str(CHECKOUT / "bin" / "steward"), "secret", "run", "--file", "K=agents/app/api", "--"]
     pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
     with subprocess.Popen([*command, "sh", "-c", script], cwd=project, env=os.environ, **pipes) as child:
-        soon(lambda: ready.exists() or child.poll() is not None)  # a run that refuses ends at once
+        soon(lambda: ready.exists() or child.poll() is not None, "the run's read, command or refusal")
         assert ready.exists(), "the run did not reach its read or its command"
         child.send_signal(number)
         out, err = child.communicate(timeout=TIMEOUT)
@@ -2504,7 +2498,10 @@ def test_a_lookup_that_never_answers_is_stopped_and_refused(vault, project, tmp_
         "steward secret run: refused: secret-tool gave no answer in time; it may be locked "
         "or waiting on a prompt. The entry: agents/app/api\n",
     )
-    assert soon(lambda: all(process.start_time(int(pid)) is None for pid in pids.read_text().split()))
+    soon(
+        lambda: all(process.start_time(int(pid)) is None for pid in pids.read_text().split()),
+        "end of the lookup's group",
+    )
     assert VALUE.encode() not in logged(project)
 
 
@@ -2548,7 +2545,7 @@ def test_a_keepassxc_read_while_a_lease_push_is_in_flight_still_reaches_the_call
         subprocess.Popen(release, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as released,
     ):
         try:
-            assert soon(entered.exists), "the release's push did not reach origin"
+            soon(entered.exists, "the release's push at origin")
             code = cli.main(["secret", "run", "--env", "T=agents/app/held", "--", str(tmp_path / "cmd")])
         finally:
             go.touch()
@@ -2585,7 +2582,7 @@ def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_i
         first = connected(project)  # a caller that would lengthen the agent's time
         first.sendall(json.dumps({**held, "by": time.monotonic() + 1000}).encode())
         first.shutdown(socket.SHUT_WR)
-        assert soon(lambda: vault.read_text().endswith(shown)), "the first read did not start"
+        soon(lambda: vault.read_text().endswith(shown), "start of the first read")
         late = connected(project)  # a caller whose time is up
         late.sendall(json.dumps({**held, "by": time.monotonic()}).encode())
         late.shutdown(socket.SHUT_WR)

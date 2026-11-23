@@ -87,7 +87,7 @@ def write_script(path, body):
     return path
 
 
-def soon(condition, what, timeout=20):
+def soon(condition, what, timeout=TIMEOUT):
     """Wait on the event `condition` says has happened, never on a span of time: `timeout`, which only a hang
     reaches, fails naming `what` (#561)."""
     deadline = time.monotonic() + timeout

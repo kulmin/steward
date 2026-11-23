@@ -212,12 +212,17 @@ def test_a_runners_cursor_passes_another_groups_lines_so_a_tick_reads_only_new_o
     assert monitor["last_event"] == own["id"]  # START names the last line it printed
 
 
-def test_a_hung_check_delays_no_other_and_its_timeout_kills_its_whole_group(project):
+def test_a_hung_check_delays_no_other_its_interval_spaces_its_starts_and_its_timeout_kills_its_group(
+    project, monkeypatch
+):
     write_script(project / "hung.sh", "sleep 60 &\necho $! > child.pid\nwait")
     write_script(project / "fast.sh", "pwd >> fast.runs")
     write_script(project / "left.sh", "sleep 60 &\necho $! > left.pid\necho gone; exit 1")
     declare(project, ("hung", "g", "hung.sh", 60, 5), ("fast", "g", "fast.sh", 1, 5))
     declare(project, ("left", "g", "left.sh", 60, 5))
+    # the runner's clock, which only the row moves: each start and timeout comes at the tick it sets (#561)
+    now = 1000.0
+    monkeypatch.setattr(checks, "time", types.SimpleNamespace(monotonic=lambda: now))
     pids = []
 
     def read(name):
@@ -228,25 +233,29 @@ def test_a_hung_check_delays_no_other_and_its_timeout_kills_its_whole_group(proj
         return process.start_time(pid) is None
 
     try:
-        began = time.monotonic()
         with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
             written = ("child.pid", "left.pid")
-            ticks(project, runs, lambda: all(read(name).endswith("\n") for name in written), "both pids")
-            pids = [int(read(name)) for name in written]
+            ended = ("fast", "left")
             ticks(
                 project,
                 runs,
-                lambda: len(read("fast.runs").splitlines()) >= 2 and "left" not in runs.started,
-                "fast's second run and left's verdict",
+                lambda: (
+                    all(read(name).endswith("\n") for name in written) and not runs.started.keys() & ended
+                ),
+                "both pids and the ends of fast and left",
             )
-            assert "hung" in runs.started  # fast ran again while the hung one runs
+            pids = [int(read(name)) for name in written]
             assert transitions(project) == [("check:left", "check.alert", "gone")]
             soon(lambda: gone(pids[1]), "end of what the exited check left holding its output")
+            now = 1000.99
+            checks._tick(project, runs.environ, 0.05, runs)
+            assert "fast" not in runs.started  # not before its interval has passed since its start
+            now = 1001.0
+            ticks(project, runs, lambda: len(read("fast.runs").splitlines()) == 2, "fast's second run")
+            assert "hung" in runs.started  # fast ran again while the hung one runs
+            assert read("fast.runs").splitlines() == [str(project)] * 2  # in the root
+            now = 1005.0
             ticks(project, runs, lambda: "hung" not in runs.started, "hung's timeout")
-            lasted = time.monotonic() - began
-        started = read("fast.runs").splitlines()
-        assert len(started) <= lasted + 1  # once a second at most
-        assert set(started) == {str(project)}  # in the root
         assert transitions(project)[1:] == [("check:hung", "check.alert", "timed out after 5 s")]
         soon(lambda: gone(pids[0]), "end of the hung check's child at its timeout")
     finally:

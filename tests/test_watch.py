@@ -2785,8 +2785,10 @@ def test_the_orca_inbox_watcher_holds_the_run_mailbox_while_it_waits_out_the_int
     beat = ["orchestration", "send", "--to", "run:run_test", "--type", "heartbeat", "--subject", "alive"]
     subprocess.run(["orca-ide", *beat, "--json"], check=True, capture_output=True)
     lab.wait(lambda: taken(lab), what="the heartbeat taken")
-    # half the interval, which only a hang reaches: a pull that returned waits again only at the next tick
-    soon(lambda: waiting(lab), "wait again within half the interval of the take", timeout=10)
+    # the bound tells the fix from the bug: the same pull waits again at once, while a pull that returned
+    # waits again only at the next tick, the interval (20 s) after the take. Not a hang bound: kept below
+    # the interval, or the bug passes too.
+    soon(lambda: waiting(lab), "wait again in the pull that took it", timeout=10)
     status = ["orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "busy"]
     subprocess.run(["orca-ide", *status, "--json"], check=True, capture_output=True)
     nudged = [(entry["type"], entry["nudged"]) for entry in run_mailbox(lab)]

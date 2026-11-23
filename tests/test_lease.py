@@ -1093,22 +1093,34 @@ def test_no_reader_of_current_state_applies_a_fenced_event_and_the_log_views_mar
     assert marked == [1]
 
 
-# Whether the last of three runs of the alarm, 5 minutes apart, notifies, in each state
+# The runs of the alarm, of four 5 minutes apart, that notify in each state
 ALARMS = {
-    "beating": False,
-    "stopped": True,
-    "stopped on darwin": True,
-    "unacknowledged": True,
-    "delivered": True,  # a Claude root's inbox watcher delivers each entry at once: a usage limit's state
-    "acknowledged": False,
+    "beating": (),
+    "stopped": (2, 3),
+    "stopped on darwin": (2, 3),
+    "unacknowledged": (2, 3),
+    # A Claude root's inbox watcher delivers each entry at once: a usage limit's state. Its inbox watcher was
+    # re-armed after the first run, which leaves the others' start
+    "delivered": (2, 3),
+    "acknowledged": (),
     # The entry waited over DOWN at the first run, as across a suspend, and is acknowledged after the second
-    "acknowledged late": False,
-    # Beats again after the first run, which found it stopped; an entry then waits over DOWN at the last
-    "recovered": False,
-    "elsewhere": False,
-    "offline": True,  # origin cannot be read: the log's lease is this host's
-    "offline, elsewhere": False,
-    "slept": False,  # the second run comes over DOWN after the first, as after a suspend
+    "acknowledged late": (),
+    # Restarted after the first run, which found it stopped; an entry logged before then waits over DOWN from
+    # its log time at the last
+    "recovered": (),
+    # Stopped through two runs with an entry delivered before the stop and one logged meanwhile, then
+    # restarted, its backlog not acknowledged yet
+    "restarted": (),
+    # The host slept 2 minutes between the first two runs; the entry is acknowledged after the third
+    "slept": (),
+    # Stopped, the clock set back 30 minutes between the first two runs, which leaves its last beat ahead
+    "set back": (3,),
+    # The lease is elsewhere at the second run and here again after it; the entry is acknowledged after the
+    # third
+    "returned": (),
+    "elsewhere": (),
+    "offline": (2, 3),  # origin cannot be read: the log's lease is this host's
+    "offline, elsewhere": (),
 }
 
 
@@ -1117,9 +1129,10 @@ def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_c
     lab, state, monkeypatch, capsys
 ):
     # #545: a usage limit leaves the root's process, so its watchers, beating; only its inbox shows it idle.
-    # Only runs that have found a root down in a row across DOWN notify, as the first after a suspend finds
-    # every root so
-    holder = OTHER if "elsewhere" in state else host(lab.root)
+    # Every limit counts from when a live root could first act: only runs that have found a root down in a
+    # row across DOWN, awake and on an unset clock, notify, and an entry waits from its watchers' start
+    here = host(lab.root)
+    holder = OTHER if "elsewhere" in state else here
     hold(lab.origin, holder)
     taken = {"host": holder, "epoch": 1, "reason": "lab", "taken_at": T0, "released_at": None}
     events.append(
@@ -1134,14 +1147,23 @@ def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_c
     if "offline" in state:
         lab.origin.rename(lab.tmp / "away")
     first = clock.now(os.environ) + datetime.timedelta(seconds=doctor.DOWN + 60)
-    gap = datetime.timedelta(seconds=doctor.DOWN + 1 if state == "slept" else 5 * 60)
-    runs = [first, first + gap, first + gap + datetime.timedelta(minutes=5)]
+    minutes = {"set back": (0, -25, -20, -15)}.get(state, (0, 5, 10, 15))  # each run's wall clock
+    runs = [first + datetime.timedelta(minutes=each) for each in minutes]
+    awake = {"slept": (0, 3, 8, 13)}.get(state, (0, 5, 10, 15))  # each run's monotonic clock, in minutes
+    real, base = time.monotonic, time.monotonic()
     inboxed = state in ("unacknowledged", "delivered", "acknowledged", "acknowledged late")
+    inboxed = inboxed or state in ("restarted", "slept", "returned")
+    # From which run, at what start, the watchers beat: a run before it finds the beat it left DOWN before
+    started = {"recovered": (1, runs[0] + datetime.timedelta(minutes=1))}
+    started["restarted"] = (2, runs[1] + datetime.timedelta(minutes=1))
+    beats, start = started.get(
+        state, (0 if inboxed or state == "beating" else 4, first - datetime.timedelta(1))
+    )
 
-    def beat(at: datetime.datetime) -> None:
+    def beat(name: str, at: datetime.datetime, since: datetime.datetime) -> None:
         cache.monitors_dir(lab.root).mkdir(parents=True, exist_ok=True)
-        monitor = {"host": host(lab.root), "pid": 1, "started_at": clock.iso(at), "last_beat": clock.iso(at)}
-        (cache.monitors_dir(lab.root) / "lanes.json").write_text(json.dumps(monitor))
+        monitor = {"host": here, "pid": 1, "started_at": clock.iso(since), "last_beat": clock.iso(at)}
+        (cache.monitors_dir(lab.root) / f"{name}.json").write_text(json.dumps(monitor))
 
     def acknowledge() -> None:
         (delivery,) = [
@@ -1152,12 +1174,13 @@ def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_c
             lab.root, "inbox.acked", actor="root", data={"deliveries": [delivery]}, environ=dict(os.environ)
         )
 
-    beat(runs[-1] if inboxed or state == "beating" else first - datetime.timedelta(seconds=doctor.DOWN + 1))
+    stale = first - datetime.timedelta(seconds=doctor.DOWN + 60)
+    beat("lanes", stale, stale)
     if inboxed:  # logged now, so DOWN and a minute before the first run
         entry = events.append(
             lab.root, "inbox.message", actor="monitor:inbox", data={}, environ=dict(os.environ)
         )
-    if state in ("delivered", "acknowledged", "acknowledged late"):
+    if inboxed and state != "unacknowledged":
         inbox.deliver(lab.root, os.environ, actor="root", pull=False)
     if state == "acknowledged":
         acknowledge()
@@ -1167,27 +1190,30 @@ def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_c
         write_script(lab.bin / name, f'printf "%s\\0" "$(basename "$0")" "$@" >> "{notified}"')
     darwin = state.endswith("darwin")
     monkeypatch.setattr(sys, "platform", "darwin" if darwin else "linux")
-    for run in runs:
+    why = "no watcher has beaten for 10m"
+    if inboxed:
+        since = log.local(entry["ts"], zoneinfo.ZoneInfo(config.load(lab.root).timezone))
+        why = f"an inbox entry has waited unacknowledged since {since}"
+    body = f"{lab.root}: {why}; look at its terminal, or start it again there with `steward root`"
+    for index, run in enumerate(runs):
+        if index >= beats:
+            beat("lanes", run, start)
+        if state == "delivered" and index:
+            beat("inbox", run, first + datetime.timedelta(minutes=1))
         monkeypatch.setenv("STEWARD_CLOCK", clock.iso(run))
+        monkeypatch.setattr(time, "monotonic", lambda shift=awake[index] * 60: real() - base + shift)
         assert doctor.run_alarm(argparse.Namespace(project=None)) == 0
         out, err = capsys.readouterr()
         assert err.startswith(f"steward alarm: {lab.tmp / 'gone'}: ")  # a root moved away, named and passed
-        if run != runs[-1]:
-            assert (out, notified.exists()) == ("", False)
-        if state == "acknowledged late" and run == runs[1]:
+        assert out == (f"DOWN {body}\n" if index in ALARMS[state] else "")
+        if (state, index) in (("acknowledged late", 1), ("slept", 2), ("returned", 2)):
             acknowledge()
-        if state == "recovered" and run == first:  # an entry that waits just over DOWN at the last run
-            beat(runs[-1])
-            monkeypatch.setenv("STEWARD_CLOCK", clock.iso(run - datetime.timedelta(seconds=1)))
+        if state == "returned" and index < 2:
+            hold(lab.origin, OTHER if index == 0 else here)
+        if state in ("recovered", "restarted") and index == 0:  # logged before the restart
+            monkeypatch.setenv("STEWARD_CLOCK", clock.iso(run + datetime.timedelta(seconds=1)))
             events.append(lab.root, "inbox.message", actor="monitor:inbox", data={}, environ=dict(os.environ))
-    if ALARMS[state]:
-        why = "no watcher has beaten for 10m"
-        if inboxed:
-            since = log.local(entry["ts"], zoneinfo.ZoneInfo(config.load(lab.root).timezone))
-            why = f"an inbox entry has waited unacknowledged since {since}"
-        body = f"{lab.root}: {why}; look at its terminal, or start it again there with `steward root`"
-        notify = list(doctor.NOTIFY) if darwin else ["notify-send", "--app-name=steward"]
-        title = f"steward: {lab.root.name}'s coordinator looks down"
-        assert (out, notified.read_text().split("\0")) == (f"DOWN {body}\n", [*notify, title, body, ""])
-    else:
-        assert (out, notified.exists()) == ("", False)
+    notify = list(doctor.NOTIFY) if darwin else ["notify-send", "--app-name=steward"]
+    title = f"steward: {lab.root.name}'s coordinator looks down"
+    calls = notified.read_text().split("\0")[:-1] if notified.exists() else []
+    assert calls == [*notify, title, body] * len(ALARMS[state])

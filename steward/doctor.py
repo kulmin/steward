@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import zoneinfo
 from pathlib import Path, PurePosixPath
 
@@ -71,9 +72,12 @@ ESCAPE = re.compile(rb'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
 # How long a coordinator's watchers may go unbeaten, or an inbox entry unacknowledged, before `steward alarm`
 # says it looks down: a watcher beats every few seconds, and a root drains each delivery as it wakes
 DOWN = 10 * 60
-# In `local/`: the first and the last of the runs of `steward alarm` that have found the root down in a row
-# (`_down`)
+# In `local/`: the first of the runs of `steward alarm` that have found the root down in a row, and the wall
+# clock's lead on the monotonic clock at the last (`_down`)
 ALARMED = "alarmed"
+# Seconds that lead may move between two runs before the host is read as having slept, rebooted or had its
+# clock set between them
+SLEPT = 60
 # A desktop notification on macOS, its title and body the arguments that follow, which AppleScript then reads
 # as text, never as script
 NOTIFY = (
@@ -131,15 +135,34 @@ def run_alarm(args: argparse.Namespace) -> int:
 
 
 def _down(root: Path, environ: dict[str, str]) -> str | None:
-    """Why the coordinator of `root` looks down, or None. Only where this host holds the lease, or no repo
-    arbitrates one, as the holder's own timer speaks for the others: no watcher has beaten for DOWN, which
-    catches a root that ended (an Orca restart, a closed terminal), as its watchers end with it, or an inbox
-    entry (a lane's report) has waited that long unacknowledged, which catches a root whose process lives but
-    cannot act (a usage limit, a sign-in), as its watchers still beat. Said only once the runs that have found
-    it down in a row, each within DOWN of the one before, span DOWN (ALARMED): an age is read by the wall
-    clock, which a suspend runs on, so the first run after a wake reads a healthy root's beats as old until
-    they beat again, and its inbox entries as waiting until it acknowledges them, which this leaves it DOWN
-    to do."""
+    """Why the coordinator of `root` looks down (`_why`), said only once the runs that have found it so in a
+    row span DOWN with this host awake and its clock unset between each two (ALARMED): the wall clock, which
+    every age is read by, runs on across a suspend, a reboot or a clock set, which the monotonic clock does
+    not, so the first run after one may read a healthy root's beats and entries as old, and this leaves that
+    root DOWN from that run to beat and acknowledge. A run that finds it up, or does not check it, ends the
+    streak, as the root that comes next is measured from then."""
+    moment = clock.now(environ)
+    why = _why(root, environ, moment)
+    local = events.local_dir(root)
+    if why is None:
+        (local / ALARMED).unlink(missing_ok=True)
+        return None
+    lead = moment.timestamp() - time.monotonic()
+    streak = events.stored(local / ALARMED, (str, float), top=local)
+    first = streak[0] if streak and abs(lead - streak[1]) <= SLEPT else clock.iso(moment)
+    events.replace(local / ALARMED, json.dumps([first, lead]), top=local)
+    return why if first <= clock.iso(moment - datetime.timedelta(seconds=DOWN)) else None
+
+
+def _why(root: Path, environ: dict[str, str], moment: datetime.datetime) -> str | None:
+    """Why the coordinator of `root` looks down at `moment`, or None. Only where this host holds the lease, or
+    no repo arbitrates one, as the holder's own timer speaks for the others: no watcher has beaten for DOWN,
+    which catches a root that ended (an Orca restart, a closed terminal), as its watchers end with it, or an
+    inbox entry (a lane's report) has waited that long unacknowledged, which catches a root whose process
+    lives but cannot act (a usage limit, a sign-in), as its watchers still beat. An entry waits from the later
+    of its logging and the start of the watchers beating now, which a root's restart resets (#540), as no root
+    could act on it before: a backlog that built while none ran is the new root's to drain. A moment later
+    than `moment` was written before the clock was set back, so it shows nothing of now."""
     from steward import lease  # which imports the cache, which imports what imports this module
 
     offline = False
@@ -149,29 +172,26 @@ def _down(root: Path, environ: dict[str, str]) -> str | None:
         return None
     except dispatch.Refused:  # origin cannot be read (offline, no credentials here): the log's lease decides
         offline = True
-    moment = clock.now(environ)
-    since = clock.iso(moment - datetime.timedelta(seconds=DOWN))
+    now, since = clock.iso(moment), clock.iso(moment - datetime.timedelta(seconds=DOWN))
     connection = cache.refresh(root)
     try:
         if offline and not lease.holds(lease.logged(connection), events.host_id(root, environ, create=True)):
             return None
-        beats = [row["last_beat"] for row in connection.execute("SELECT last_beat FROM monitors")]
+        monitors = connection.execute("SELECT started_at, last_beat FROM monitors").fetchall()
         waiting = unacknowledged(root, connection)
     finally:
         connection.close()
-    if not any(beat and beat >= since for beat in beats):
-        why = f"no watcher has beaten for {clock.span(DOWN)}"
-    elif waiting and waiting < since:
+
+    def seen(at: str | None) -> str:
+        return at if at and at <= now else ""
+
+    started = [seen(row["started_at"]) for row in monitors if seen(row["last_beat"]) >= since]
+    if not started:
+        return f"no watcher has beaten for {clock.span(DOWN)}"
+    if waiting and max(seen(waiting), min(started)) < since:
         zone = zoneinfo.ZoneInfo(load(root).timezone)
-        why = f"an inbox entry has waited unacknowledged since {log.local(waiting, zone)}"
-    else:  # which ends a streak
-        (events.local_dir(root) / ALARMED).unlink(missing_ok=True)
-        return None
-    local = events.local_dir(root)
-    streak = events.stored(local / ALARMED, (str, str), top=local)
-    first = streak[0] if streak and streak[1] >= since else clock.iso(moment)
-    events.replace(local / ALARMED, json.dumps([first, clock.iso(moment)]), top=local)
-    return why if first <= since else None
+        return f"an inbox entry has waited unacknowledged since {log.local(waiting, zone)}"
+    return None
 
 
 def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:

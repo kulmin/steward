@@ -38,6 +38,7 @@ from steward import (
     cli,
     dispatch,
     doctor,
+    environment,
     events,
     inbox,
     lanecmd,
@@ -345,12 +346,16 @@ def test_claude_s_config_lock_is_taken_by_claude_s_own_rule(lab, monkeypatch, wr
     assert not lock.exists()
 
 
-@pytest.mark.parametrize("case", ["it is no JSON", "it holds no projects object"])
+@pytest.mark.parametrize("case", ["it is no JSON", "it holds NaN", "it holds no projects object"])
 def test_a_claude_config_steward_cannot_read_refuses_and_is_left_as_it_was(lab, case):
     # Steward writes Claude's config only from a config it read whole: one that is no JSON object of
     # projects refuses by name, unchanged. A start refused so has opened no terminal and leaves nothing.
     config = Path(os.environ["HOME"]) / ".claude.json"
-    held = {"it is no JSON": '{"numStartups": 7,', "it holds no projects object": '{"projects": []}'}
+    held = {
+        "it is no JSON": '{"numStartups": 7,',
+        "it holds NaN": '{"numStartups": NaN, "projects": {}}',  # Python's json takes it, Claude does not
+        "it holds no projects object": '{"projects": []}',
+    }
     config.write_text(held[case])
     before = config.read_bytes()
     with pytest.raises(dispatch.Refused, match=re.escape(f"Claude's config {config}, as Claude would show")):
@@ -363,53 +368,81 @@ def test_a_claude_config_steward_cannot_read_refuses_and_is_left_as_it_was(lab, 
         assert config.read_bytes() == before
 
 
-# What Claude 2.1.346 did in a scratch HOME holding each case's files, the folder trusted, run as an Orca lane
-# runs it, `--dangerously-skip-permissions --setting-sources user` (#572): it showed its Bypass Permissions
-# warning ("warned") or reached its prompt.
+# What Claude 2.1.346 did in a scratch HOME holding each case's files (under the test's tmp dir, `managed/`
+# for its managed settings), with each case's variables (CLAUDE_CONFIG_DIR under the tmp dir), the folder
+# trusted, run as an Orca lane runs it, `--dangerously-skip-permissions --setting-sources user` (#572): it
+# showed its Bypass Permissions warning ("warned") or reached its prompt. Managed files sat in a private
+# overlay of /etc.
+ACCEPTED = '{"skipDangerousModePermissionPrompt": true}'
+IN_CONFIG_DIR = {"CLAUDE_CONFIG_DIR": "claude"}
+COWORK = {"CLAUDE_CODE_USE_COWORK_PLUGINS": "1"}
 BYPASS = {
     "never accepted": ({}, {}, "warned"),
-    "accepted": ({"skipDangerousModePermissionPrompt": True}, {}, None),
-    "accepted before 2.0, in its config": ({}, {"bypassPermissionsModeAccepted": True}, None),
-    "accepted in CLAUDE_CONFIG_DIR": ({"skipDangerousModePermissionPrompt": True}, {}, None),
-    "accepted in HOME, not CLAUDE_CONFIG_DIR": ({"skipDangerousModePermissionPrompt": True}, {}, "warned"),
-    "a string true": ({"skipDangerousModePermissionPrompt": "true"}, {}, "warned"),
-    "a file that is no JSON": ('{"skipDangerousModePermissionPrompt": true,}', {}, "warned"),
+    "accepted": ({"home/.claude/settings.json": ACCEPTED}, {}, None),
+    "accepted before 2.0, in its config": (
+        {"home/.claude.json": '{"bypassPermissionsModeAccepted": true}'},
+        {},
+        None,
+    ),
+    "accepted in CLAUDE_CONFIG_DIR": ({"claude/settings.json": ACCEPTED}, IN_CONFIG_DIR, None),
+    "accepted in HOME, not CLAUDE_CONFIG_DIR": (
+        {"home/.claude/settings.json": ACCEPTED},
+        IN_CONFIG_DIR,
+        "warned",
+    ),
+    "accepted under cowork": ({"home/.claude/cowork_settings.json": ACCEPTED}, COWORK, None),
+    "accepted in settings.json, not cowork's": ({"home/.claude/settings.json": ACCEPTED}, COWORK, "warned"),
+    "accepted in managed settings": ({"managed/managed-settings.json": ACCEPTED}, {}, None),
+    "accepted in a managed drop-in": ({"managed/managed-settings.d/10-bypass.json": ACCEPTED}, {}, None),
+    "refused in managed settings, accepted by the user": (
+        {
+            "managed/managed-settings.json": '{"skipDangerousModePermissionPrompt": false}',
+            "home/.claude/settings.json": ACCEPTED,
+        },
+        {},
+        None,
+    ),
+    "a string true": (
+        {"home/.claude/settings.json": '{"skipDangerousModePermissionPrompt": "true"}'},
+        {},
+        "warned",
+    ),
+    "a file that is no JSON": ({"home/.claude/settings.json": ACCEPTED[:-1] + ",}"}, {}, "warned"),
+    "NaN beside it": ({"home/.claude/settings.json": ACCEPTED[:-1] + ', "x": NaN}'}, {}, "warned"),
 }
 
 
 @pytest.mark.parametrize("case", BYPASS)
-def test_steward_tells_whether_claude_would_stop_a_lane_at_its_bypass_warning(tmp_path, case):
-    # Steward reads Claude's user settings and config as Claude 2.1.346 decides on its warning, and names the
-    # owner's one-time step while it would show, writing neither file: it never accepts it for the owner.
-    settings, config, warned = BYPASS[case]
+def test_steward_tells_whether_claude_would_stop_a_lane_at_its_bypass_warning(tmp_path, monkeypatch, case):
+    # Steward reads every settings file Claude 2.1.346 decides on its warning by, and its config, as Claude
+    # parses them, and names the owner's one-time step while it would show, with the file accepting it
+    # writes, writing nothing: it never accepts it for the owner.
+    files, variables, warned = BYPASS[case]
+    monkeypatch.setattr(environment, "MANAGED", tmp_path / "managed")
     home = tmp_path / "home"
-    environ = {"HOME": str(home)}
-    folder = home / ".claude"
-    if case == "accepted in CLAUDE_CONFIG_DIR":
-        folder = tmp_path / "claude"
-        environ["CLAUDE_CONFIG_DIR"] = str(folder)
-    if case == "accepted in HOME, not CLAUDE_CONFIG_DIR":
-        environ["CLAUDE_CONFIG_DIR"] = str(tmp_path / "claude")
-    folder.mkdir(parents=True)
-    files = {
-        folder / "settings.json": settings if isinstance(settings, str) else json.dumps(settings),
-        (folder if "CLAUDE_CONFIG_DIR" in environ else home) / ".claude.json": json.dumps(config),
-    }
-    for path, text in files.items():
-        path.write_text(text)
+    environ = {"HOME": str(home), **variables}
+    if "CLAUDE_CONFIG_DIR" in environ:
+        environ["CLAUDE_CONFIG_DIR"] = str(tmp_path / environ["CLAUDE_CONFIG_DIR"])
+    home.mkdir(exist_ok=True)  # the suite's isolated HOME, made already
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
     said = orcabackend.bypass_unaccepted(environ)
-    assert {path: path.read_text() for path in files} == files
+    assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
     if warned is None:
         assert said is None
         return
-    where = Path(environ.get("CLAUDE_CONFIG_DIR") or folder)
+    where = Path(environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    user = where / ("cowork_settings.json" if variables == COWORK else "settings.json")
+    config = Path(environ.get("CLAUDE_CONFIG_DIR") or home, ".claude.json")
     assert said == (
         'Claude would stop each Orca lane at its one-time "Bypass Permissions mode" warning, which steward '
-        f"never accepts for the owner: neither {where / 'settings.json'} holds "
-        f'"skipDangerousModePermissionPrompt": true nor {where if "CLAUDE_CONFIG_DIR" in environ else home}'
-        '/.claude.json the older "bypassPermissionsModeAccepted": true. Accept it once yourself: run `claude '
+        f"never accepts for the owner: neither {user} nor a managed settings file in {tmp_path / 'managed'} "
+        f'holds "skipDangerousModePermissionPrompt": true, nor {config} the older '
+        '"bypassPermissionsModeAccepted": true. Accept it once yourself: run `claude '
         '--dangerously-skip-permissions` in a terminal, choose "Yes, I accept", which writes that setting to '
-        f"{where / 'settings.json'}, and quit it"
+        f"{user}, and quit it"
     )
 
 

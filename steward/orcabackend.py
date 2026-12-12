@@ -29,7 +29,7 @@ import unicodedata
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from steward import blobs, cache, events, lanes, log, orca, plain, scrub
+from steward import blobs, cache, environment, events, lanes, log, orca, plain, scrub
 from steward.config import Config
 from steward.dispatch import (
     NO_ASK_CLAUDE,
@@ -287,40 +287,40 @@ def link_login(environ: Mapping[str, str], home: Path) -> None:
 def claude_config(environ: Mapping[str, str]) -> Path:
     """Claude's config, as claude 2.1.330 chooses it: `.config.json` in its config directory where that file
     is, else `.claude.json` (`-custom-oauth` with a custom OAuth URL) in `CLAUDE_CONFIG_DIR` or the home."""
-    home, chosen = environ.get("HOME") or os.path.expanduser("~"), environ.get("CLAUDE_CONFIG_DIR")
-    legacy = Path(chosen or Path(home, ".claude"), ".config.json")
+    legacy = environment.claude_dir(environ) / ".config.json"
+    folder = environ.get("CLAUDE_CONFIG_DIR") or environ.get("HOME") or os.path.expanduser("~")
     suffix = "-custom-oauth" if environ.get("CLAUDE_CODE_CUSTOM_OAUTH_URL") else ""
-    return legacy if legacy.exists() else Path(chosen or home, f".claude{suffix}.json")
+    return legacy if legacy.exists() else Path(folder, f".claude{suffix}.json")
 
 
 def bypass_unaccepted(environ: Mapping[str, str]) -> str | None:
     """Why the Claude of an Orca lane (`launch_args`) would stop at its one-time "Bypass Permissions mode"
     warning, which no one answers there, with the owner's one-time step; None when the owner accepted it.
-    Claude 2.1.346 shows it unless its user settings (`settings.json` in `CLAUDE_CONFIG_DIR` or ~/.claude)
-    hold `"skipDangerousModePermissionPrompt": true`, which accepting it writes, or its config the older
-    `"bypassPermissionsModeAccepted": true`, which it moves there as it starts: a boolean true alone, in a
-    file that parses as JSON (#572). Steward never accepts it for the owner: it writes neither file, and the
-    lane's `--settings`, which would skip it too, never holds it. Managed settings may skip it as well;
-    steward does not read them."""
-    home = environ.get("HOME") or os.path.expanduser("~")
-    settings = Path(environ.get("CLAUDE_CONFIG_DIR") or Path(home, ".claude"), "settings.json")
-    config = claude_config(environ)
-    for path, key in (
-        (settings, "skipDangerousModePermissionPrompt"),
+    Claude 2.1.346 shows it unless a settings file it reads in every folder (`environment.claude_settings`:
+    the managed ones, the user's, which accepting it writes) holds `"skipDangerousModePermissionPrompt":
+    true`, or its config the older `"bypassPermissionsModeAccepted": true`, which it moves into the user's
+    as it starts: a boolean true in any of them, in a file that parses as JSON (`environment.claude_json`,
+    #572). A file Claude skips for another field that fails its schema still counts here, as steward does
+    not mirror that schema: there the lane still stops at the warning. Steward never accepts it for the
+    owner: it writes no such file, and the lane's `--settings`, which would skip it too, never holds it."""
+    settings, config = environment.claude_settings(environ), claude_config(environ)
+    for path, key in [
+        *((each, "skipDangerousModePermissionPrompt") for each in settings),
         (config, "bypassPermissionsModeAccepted"),
-    ):
+    ]:
         try:
-            held = json.loads(path.read_bytes())
+            held = environment.claude_json(path.read_bytes())
         except (OSError, ValueError):
             continue
         if isinstance(held, dict) and held.get(key) is True:
             return None
     return (
         'Claude would stop each Orca lane at its one-time "Bypass Permissions mode" warning, which steward'
-        f' never accepts for the owner: neither {settings} holds "skipDangerousModePermissionPrompt": true'
-        f' nor {config} the older "bypassPermissionsModeAccepted": true. Accept it once yourself: run'
-        ' `claude --dangerously-skip-permissions` in a terminal, choose "Yes, I accept", which writes that'
-        f" setting to {settings}, and quit it"
+        f" never accepts for the owner: neither {settings[-1]} nor a managed settings file in"
+        f' {environment.MANAGED} holds "skipDangerousModePermissionPrompt": true, nor {config} the older'
+        ' "bypassPermissionsModeAccepted": true. Accept it once yourself: run `claude'
+        ' --dangerously-skip-permissions` in a terminal, choose "Yes, I accept", which writes that setting to'
+        f" {settings[-1]}, and quit it"
     )
 
 
@@ -365,7 +365,7 @@ def trust(environ: Mapping[str, str], folder: Path) -> None:
         except OSError as error:
             raise Refusal(why, "dialog there: reading it failed: ", *parts(error)) from None
         try:
-            config = json.loads(text)
+            config = environment.claude_json(text)
         except ValueError:
             raise Refused(f"{why}dialog there: it does not parse as JSON") from None
         projects = config.get("projects", {}) if isinstance(config, dict) else None

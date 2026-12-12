@@ -1,7 +1,11 @@
-"""What environment steward runs in (DESIGN §2): the agent, the role and the dispatch backend."""
+"""What environment steward runs in (DESIGN §2): the agent, the role and the dispatch backend, and where
+Claude Code keeps its config and settings."""
 
 from __future__ import annotations
 
+import json
+import os
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -9,6 +13,8 @@ from steward import events, lanes
 from steward.dispatch import Written, worktrees_dir
 
 CODEX_VARIABLES = ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
+# Where Claude Code reads its managed settings, which bind every user of the host
+MANAGED = Path("/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code")
 
 
 def agent(environ: Mapping[str, str]) -> str:
@@ -87,3 +93,32 @@ def backend(configured: str, terminal: tuple[bool, tuple[str, ...]]) -> tuple[st
     if terminal[0]:
         return "orca", ("dispatch.backend = auto, in an Orca terminal: ", *terminal[1])
     return "plain", ("dispatch.backend = auto, not in an Orca terminal: ", *terminal[1])
+
+
+def claude_dir(environ: Mapping[str, str]) -> Path:
+    """Claude Code's config directory: `$CLAUDE_CONFIG_DIR`, else `~/.claude`."""
+    home = environ.get("HOME") or os.path.expanduser("~")
+    return Path(environ.get("CLAUDE_CONFIG_DIR") or Path(home, ".claude"))
+
+
+def claude_settings(environ: Mapping[str, str]) -> list[Path]:
+    """The settings files Claude Code reads in every folder (2.1.316, 2.1.346): the managed file and its
+    `managed-settings.d/*.json` drop-ins in name order, then, last, the user's in `claude_dir`, which is
+    `cowork_settings.json` instead of `settings.json` while `CLAUDE_CODE_USE_COWORK_PLUGINS` is true."""
+    cowork = environ.get("CLAUDE_CODE_USE_COWORK_PLUGINS", "").strip().lower() in ("1", "true", "yes", "on")
+    return [
+        MANAGED / "managed-settings.json",
+        *sorted((MANAGED / "managed-settings.d").glob("*.json")),
+        claude_dir(environ) / ("cowork_settings.json" if cowork else "settings.json"),
+    ]
+
+
+def _not_json(constant: str) -> None:
+    raise ValueError(f"{constant} is no JSON")
+
+
+def claude_json(data: bytes) -> object:
+    """A settings or config file of Claude Code's parsed as JSON, as Claude parses it: ValueError also for
+    `NaN`, `Infinity` and `-Infinity`, which Python's json takes and Claude refuses, so Claude skips the
+    file. Claude's schema is not mirrored: a file Claude skips for a field of the wrong type is taken."""
+    return json.loads(data, parse_constant=_not_json)

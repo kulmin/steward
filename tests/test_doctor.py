@@ -1114,6 +1114,7 @@ def test_doctor_fails_on_a_conflict_copy_of_a_log_day_file(project, state):
         "cowork user settings",
         "a malformed user settings.json",
         "a user settings.json holding an array",
+        "a user settings.json holding NaN",
         "project settings",
         "local settings",
         "managed settings",
@@ -1128,7 +1129,7 @@ def test_doctor_warns_instead_of_ok_while_an_override_moves_claudes_memory_away(
     project, tmp_path, monkeypatch, override
 ):
     # Claude Code 2.1.316 then keeps its memory elsewhere, so the link is unused: doctor names the override.
-    monkeypatch.setattr(init, "MANAGED", tmp_path / "managed")
+    monkeypatch.setattr(environment, "MANAGED", tmp_path / "managed")
     settings = {
         "user settings": Path.home() / ".claude" / "settings.json",
         "cowork user settings": Path.home() / ".claude" / "cowork_settings.json",
@@ -1144,6 +1145,7 @@ def test_doctor_warns_instead_of_ok_while_an_override_moves_claudes_memory_away(
     skipped = {
         "a malformed user settings.json": '{"autoMemoryDirectory": "/elsewhere",}',
         "a user settings.json holding an array": '["autoMemoryDirectory"]',
+        "a user settings.json holding NaN": '{"autoMemoryDirectory": "/elsewhere", "x": NaN}',
     }.get(override)
     if skipped:
         (Path.home() / ".claude" / "settings.json").write_text(skipped)
@@ -1393,24 +1395,34 @@ def test_doctor_tells_whether_lane_start_has_a_run(project, fake_bin, tmp_path, 
     assert "run-create" not in checked["detail"]  # it fixes no failure here, and rebinds a bound Run
 
 
-@pytest.mark.parametrize("accepted", [False, True], ids=["never accepted", "accepted"])
+@pytest.mark.parametrize(
+    "agent, accepted",
+    [("claude", False), ("claude", True), ("codex", False)],
+    ids=["never accepted", "accepted", "codex lanes, never accepted"],
+)
 def test_doctor_tells_whether_claude_would_stop_an_orca_lane_at_its_bypass_warning(
-    project, isolated_env, accepted
+    project, isolated_env, agent, accepted
 ):
     # The coordinator's doctor fails, with `lane start`'s cause and the owner's one-time step, while Claude
     # would stop an Orca lane at its Bypass Permissions warning, and passes once the owner accepted it (#572);
-    # it writes no file Claude decides by.
+    # it writes no file Claude decides by. A project whose lanes start Codex, which no such warning stops,
+    # has no such line.
     if not accepted:
         (isolated_env / ".claude" / "settings.json").unlink()
+    if agent == "codex":
+        (project / "project.toml").write_text('[dispatch]\nagent = "codex"\n')
     files = (isolated_env / ".claude" / "settings.json", isolated_env / ".claude.json")
     before = [path.exists() and path.read_bytes() for path in files]
     environ = {**os.environ, **in_orca(project)}
     report = doctor.diagnose(str(project), environ, project)
-    (checked,) = [check for check in report["checks"] if check["name"] == "claude.bypass"]
+    checked = [
+        (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "claude.bypass"
+    ]
     ok = "the owner accepted Claude's Bypass Permissions warning, so an Orca lane's Claude starts past it"
-    assert (checked["status"], checked["detail"]) == (
-        ("OK", ok) if accepted else ("FAIL", orcabackend.bypass_unaccepted(environ))
-    )
+    if agent == "codex":
+        assert checked == []
+    else:
+        assert checked == [("OK", ok) if accepted else ("FAIL", orcabackend.bypass_unaccepted(environ))]
     assert [path.exists() and path.read_bytes() for path in files] == before
 
 

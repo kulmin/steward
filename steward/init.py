@@ -6,7 +6,6 @@ import argparse
 import contextlib
 import errno
 import itertools
-import json
 import os
 import shlex
 import shutil
@@ -18,7 +17,7 @@ import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import config, dispatch, events, log, orca, process, syncthing, watch
+from steward import config, dispatch, environment, events, log, orca, process, syncthing, watch
 from steward.config import ConfigError
 from steward.dispatch import Marked, Written
 from steward.project import ProjectError, register, registered, registry_path, unregister, utf8
@@ -30,8 +29,6 @@ GITIGNORE = "/*\n!/.gitignore\n!/project.toml\n!/rules/\n"
 COMMIT = "steward init"
 # The machine's attributes and ignore files, which git reads at their default paths even with no config file.
 UNSHARED = ("-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null")
-# Where Claude Code reads its managed settings, which hold settings of the machine's administrator.
-MANAGED = Path("/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code")
 # The folder `link_memory` moves a machine's own notes aside into, by host id and UTC date; doctor finds it.
 UNMERGED = "unmerged-{host}-{day}"
 MOVED = "moved-from"  # in `local/`: the path the root was at as `handoff --here` handed it off to move
@@ -470,10 +467,8 @@ def claude_memory(root: Path, environ: Mapping[str, str]) -> Path:
             hashed, digit = divmod(hashed, 36)
             digits = (string.digits + string.ascii_lowercase)[digit] + digits
         slug = f"{slug[:200]}-{digits}"
-    config_dir = environ.get("CLAUDE_CONFIG_DIR") or os.path.join(
-        environ.get("HOME") or os.path.expanduser("~"), ".claude"
-    )
-    return Path(unicodedata.normalize("NFC", os.path.join(config_dir, "projects", slug, "memory")))
+    memory = os.path.join(environment.claude_dir(environ), "projects", slug, "memory")
+    return Path(unicodedata.normalize("NFC", memory))
 
 
 def memory_overrides(root: Path, environ: Mapping[str, str]) -> list[str]:
@@ -494,20 +489,12 @@ def memory_overrides(root: Path, environ: Mapping[str, str]) -> list[str]:
         if value
     ]
     for settings in [
-        MANAGED / "managed-settings.json",
-        *sorted((MANAGED / "managed-settings.d").glob("*.json")),
+        *environment.claude_settings(environ),
         root / ".claude" / "settings.local.json",
         root / ".claude" / "settings.json",
-        # The user's, in the config home: `cowork_settings.json` instead while this variable is true.
-        link.parents[2]
-        / (
-            "cowork_settings.json"
-            if environ.get("CLAUDE_CODE_USE_COWORK_PLUGINS", "").strip().lower() in ("1", "true", "yes", "on")
-            else "settings.json"
-        ),
     ]:
         try:
-            if json.loads(settings.read_bytes()).get("autoMemoryDirectory") is not None:
+            if environment.claude_json(settings.read_bytes()).get("autoMemoryDirectory") is not None:
                 named.append(f"autoMemoryDirectory in {settings}")
         except (OSError, ValueError, AttributeError):  # missing, unreadable, no JSON object: Claude skips it
             pass

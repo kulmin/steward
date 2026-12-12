@@ -76,8 +76,8 @@ CHANGES = (
     "--ignore-submodules=all",
 )
 # The lock Claude Code writes at its session's project root, a lane's tree, while it runs scheduled tasks
-# (2.1.322: `.claude/scheduled_tasks.lock`), which holds none of the lane's work while it holds Claude's
-# record alone (`_claude_lock`, `_changed`, #508)
+# (2.1.322 and 2.1.346: `.claude/scheduled_tasks.lock`), which holds none of the lane's work while it holds
+# Claude's record alone (`_claude_lock`, `_changed`, #508, #570)
 CLAUDE_LOCK = ".claude/scheduled_tasks.lock"
 NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --resume <id>` later
 # What git and steward leave in a clean tree's git directory on either ref format, by path below it, probed
@@ -1022,15 +1022,17 @@ def _foreign(worktree: Path, name: str, theirs: Callable[[bytes], bool]) -> bool
 
 
 def _claude_lock(text: bytes) -> bool:
-    """Whether `text` is the record Claude 2.1.322 writes in its lock (`CLAUDE_LOCK`) and no more: a JSON
-    object of its session id, pid, process start (optional) and acquisition time, in at most 512 bytes (Claude
-    writes about 120), so no text of the lane's hides there."""
+    """Whether `text` is the record Claude writes in its lock (`CLAUDE_LOCK`) and no more: a JSON object of
+    its session id, pid, process start (optional) and acquisition time, as 2.1.322 writes it, and the hash of
+    the machine it runs on (optional), which 2.1.346 adds as 64 hex digits, each of its type, in at most 512
+    bytes (2.1.322 writes about 120, 2.1.346 about 200), so no text of the lane's hides there."""
     record = events.parsed(text)
+    shape = {"sessionId": str, "pid": int, "procStart": str, "machineHash": str, "acquiredAt": int}
     return (
         len(text) <= 512
         and isinstance(record, dict)
-        and record.keys() - {"procStart"} == {"sessionId", "pid", "acquiredAt"}
-        and events.fits(record, {"sessionId": str, "pid": int, "procStart": str, "acquiredAt": int})
+        and {"sessionId", "pid", "acquiredAt"} <= record.keys() <= shape.keys()
+        and events.fits(record, shape)
     )
 
 

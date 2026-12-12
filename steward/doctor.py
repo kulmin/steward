@@ -352,7 +352,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     inbox = None
     if coordinator:  # the coordinator's pull
         check("inbox", *_inbox(runs, environ, reachable))
-        inbox = {"chosen": "orca" if runs else "plain", "reason": checks[-1]["detail"]}
+        inbox = {"chosen": "orca" if runs else "log", "reason": checks[-1]["detail"]}
         check("watchers", *_watchers(config.root, agent))
         check("owner.requests", *_requests(config.root))
 
@@ -391,7 +391,8 @@ def _orca_cli(cli: str | None, version: str | None, needed: bool) -> tuple[str, 
 def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, ...]:
     """Whether the installed Orca's output still has the fields steward reads: the `worker-list` the probe
     returned, and in an Orca terminal every message of the caller's mailbox (`check --all`, which marks
-    none read). An empty sample proves nothing about its fields, so it warns."""
+    none read). An empty sample proves nothing about its fields, but it is a root's normal state (no lane
+    yet, every message pulled), nothing to act on, so it is OK and says so (#580)."""
     try:
         unchecked = [] if orca.read_workers(workers) else ["worker-list has no workers"]
         if environ is not None and not orca.messages(environ):
@@ -399,7 +400,7 @@ def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, ...]:
     except orca.OrcaError as error:
         return "FAIL", *said(error)
     if unchecked:
-        return "WARN", f"{' and '.join(unchecked)}, so their fields are unchecked"
+        return "OK", f"{' and '.join(unchecked)}, so their fields are unchecked until there are some"
     return "OK", "worker-list" + (" and check" if environ is not None else "")
 
 
@@ -409,7 +410,7 @@ def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool)
     coordinator's terminal; for each other one, why not (`cannot_pull`). A Run is named with its live lanes
     only, so the line stays one readable line however many lanes it had (#149)."""
     if not runs:
-        return "OK", "plain (no live Orca lane, and a plain lane's reports are events already)"
+        return "OK", "log (no live Orca lane and no kept Run, so no Orca Run to pull)"
     if not reachable:
         return "FAIL", f"orca (Runs {', '.join(runs)}); Orca does not answer, so every pull fails"
     try:
@@ -439,8 +440,9 @@ def _watchers(root: Path, agent: str) -> tuple[str, ...]:
     One that waits for its lock or the lease holds it, so only one that stopped is named. A Claude root's
     relay arms each that stopped as it starts, for the root `steward root` armed them for while it runs
     (`watch.claude_root`), so a re-arm of the relay, which the root runs itself, is the remedy; with no such
-    root, only a restart through `steward root`, which the owner makes. A Codex root runs no `inbox` (C1)
-    and no relay, as Orca's nudge wakes it (C5)."""
+    root (none runs yet, or a root session `steward root` did not start), only a start through `steward
+    root`, which the owner makes (#580). A Codex root runs no `inbox` (C1) and no relay, as Orca's nudge
+    wakes it (C5)."""
     codex = agent == "codex"
     try:
         names = [name for name in watch.instances(root) if not (codex and name == "inbox")]
@@ -454,8 +456,8 @@ def _watchers(root: Path, agent: str) -> tuple[str, ...]:
         said.append("`steward root --agent codex` arms each in the root's Orca terminal: restart it there")
     elif stopped and not rearms:
         said.append(
-            "no live root `steward root` armed them for, so no relay arms them: record an owner request"
-            " to restart the root with `steward root`"
+            "no root that `steward root` started runs on this host, so nothing arms them: the owner starts"
+            " the root with `steward root`, ending first a root session it did not start"
         )
     elif not relayed:
         arm = "no relay runs; arm it as your one Monitor (`steward watch relay`)"

@@ -527,9 +527,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   lacks it, then `repo set --external-worktree-visibility show`, as a new Orca repo hides worktrees it did not
   make), `git worktree add`, a wait until Orca has discovered the worktree (`worktree
   show`; orca-ide 1.4.223 rescans a repo's worktrees only every 30 s and refuses `worker-start` on one it has
-  not found), and only then `task-create` and `worker-start`. `task-create` needs a Run bound to the coordinator's
-  terminal, so the start reads it (`run-current`) before it makes the lane id, so a Run refusal makes nothing,
-  and, when none is, creates and binds one (`run-create`, as steward creates Orca projects on demand); a bound
+  not found), the agent's launch and its prompt wait, and only then `task-create` and `worker-start`.
+  `task-create` needs a Run bound to the coordinator's terminal, so the start reads it (`run-current`) before
+  it makes the lane id, so a Run refusal makes nothing, and, when none is, creates and binds one (`run-create`,
+  as steward creates Orca projects on demand) only once the agent sits at its prompt, right before
+  `task-create`: no command of Orca's unbinds a Run (orca-ide 1.4.305), so a start refused before then leaves
+  none bound (#580), and one Orca refuses there closes the agent's terminal and refuses as any other; a bound
   Run is reused, since `run-create` always makes a new Run and rebinds, which would strand the running lanes'
   messages in the old one. That check and create, like `repo list` and `repo add`, run under one host-wide
   lock, since Orca refuses neither duplicate (orca-ide 1.4.223): two starts at once bind one Run and add a
@@ -1829,9 +1832,10 @@ and never repeats an unchanged state:
   root runs: one that crashed, or a group of `[[checks]]` added since. It starts each from a child that
   ends at once, so none is in the process tree the end of its Monitor ends, and each ends with the root
   (`--parent`). So the coordinator brings back a stopped watcher itself, by re-arming the relay, and
-  doctor's `watchers` line says so. While the record names no live Claude root (a root session `steward root`
-  did not start, as `claude --resume` starts one, or one from before #540), the relay arms none, so doctor's
-  line names the one remedy that does: a restart of the root with `steward root`, an owner step. An owner
+  doctor's `watchers` line says so. While the record names no live Claude root (none runs yet, as before the
+  first `steward root` on a host, a root session `steward root` did not start, as `claude --resume` starts
+  one, or one from before #540), the relay arms none, so doctor's line names the one remedy that does: the
+  owner starts the root with `steward root`, ending first a root session it did not start (#580). An owner
   request's OWNER or MET line, which no event backs, such a watcher logs once as a `watch.line` (subject
   `line:<fresh id>`), as a Codex root's logs an `inbox.line`; the relay prints one only as the line this
   host's record holds under that id (below), so one a lane logs in that form prints nothing it did not give.

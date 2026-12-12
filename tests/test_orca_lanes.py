@@ -253,9 +253,10 @@ def test_no_dispatch_reaches_a_lane_before_its_agent_sits_at_its_prompt(
     # Orca types the task into the agent as it finds it, and a dialog (a trust dialog first) takes typed input
     # as its answer, or makes Orca refuse to type: the start waits for the prompt, which Claude's
     # SessionStart hook marks, and at which Orca names a Codex terminal's agent codex (C1, #512), and
-    # dispatches only then. A prompt that does not come refuses the start: its terminal closed, its task
-    # failed, nothing typed into the dialog and nothing left, a Codex lane's home neither. The refusal names
-    # the causes it may have, a dialog, or for Claude a setting that keeps the hook from running.
+    # dispatches only then. A prompt that does not come refuses the start: its terminal closed, nothing typed
+    # into the dialog and nothing left, a Codex lane's home neither, nor a Run or task in Orca, as no command
+    # of Orca's unbinds a Run (#580). The refusal names the causes it may have, a dialog, or for Claude a
+    # setting that keeps the hook from running.
     monkeypatch.setenv(f"FAKE_{agent.upper()}_DIALOG", "1")
     monkeypatch.setattr(orcabackend, "PROMPT_WAIT", 1.0)
     monkeypatch.chdir(lab.root)
@@ -267,12 +268,10 @@ def test_no_dispatch_reaches_a_lane_before_its_agent_sits_at_its_prompt(
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     assert lab.kinds(lane)[-2:] == ["lane.refused", "lane.retired"]
     order = commands(lab)
-    assert "orchestration worker-start" not in order
+    assert not {"orchestration run-create", "orchestration task-create"} & set(order)
     assert order.index("terminal create") < order.index("terminal close") < order.index("worktree rm")
     (terminal,) = json.loads((lab.orca / "state.json").read_text())["terminals"]
     assert not (lab.orca / f"{terminal}.input").exists() and not worker_running(lab)
-    update = next(entry["argv"] for entry in orca_calls(lab) if "task-update" in entry["argv"])
-    assert flag(update, "--status") == "failed"
     assert not list(dispatch.worktrees_dir(lab.root).iterdir())
     assert not orcabackend.codex_home(lab.root, lane).exists()
 
@@ -1765,13 +1764,19 @@ def test_a_base_the_agents_input_cannot_carry_refuses_the_start_before_any_orca_
     assert lab.events() == [] and commands(lab) == []
 
 
-def test_a_run_orca_refuses_to_bind_refuses_the_start_before_it_makes_anything(lab, fake_bin):
+def test_a_run_orca_refuses_to_bind_refuses_the_start_and_leaves_nothing_it_made(lab, fake_bin):
+    # The Run is bound only once the agent sits at its prompt (#580): Orca's refusal then closes the agent's
+    # terminal, and the start's refusal removes the tree and retires the lane.
     error = FIXTURES / "orca" / "error.json"
     refuses = f'case "$*" in *run-create*) cat "{error}"; exit 1;; esac'
     write_script(fake_bin / "orca-ide", f"{refuses}\n{ORCA_FAKES['stateful']}")
+    lab.set_behaviour("exec sleep 60")
     result = lab.start("--kind", "investigate")
-    assert result.returncode == 1 and "Orca" in result.stderr
-    assert lab.events() == [] and not dispatch.worktrees_dir(lab.root).exists()
+    assert result.returncode == 1 and "Orca: orchestration run-create" in result.stderr
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    assert lab.kinds(lane)[-2:] == ["lane.refused", "lane.retired"]
+    assert "terminal close" in commands(lab) and not worker_running(lab)
+    assert not list(dispatch.worktrees_dir(lab.root).iterdir())
 
 
 def test_a_lane_start_binds_the_coordinator_a_run_only_while_it_has_none(lab):
@@ -2189,7 +2194,7 @@ def inbox_line(lab, env=None):
     return checks["inbox"]["status"], checks["inbox"]["detail"]
 
 
-PLAIN = ("OK", "plain (no live Orca lane, and a plain lane's reports are events already)")
+NO_RUN = ("OK", "log (no live Orca lane and no kept Run, so no Orca Run to pull)")  # never "plain" (#580)
 
 
 def test_a_lane_tick_says_an_orca_refusal_as_it_reads(lab, capsys):
@@ -2274,7 +2279,7 @@ def test_a_batch_the_watcher_holds_keeps_its_run_until_a_watcher_pull_logs_it(la
     inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
     assert lab.kinds(lane).count("lane.escalation") == 1 and inbox_line(lab) == ("OK", pulled)
     inbox.deliver(lab.root, dict(os.environ), actor="root")
-    assert lab.kinds(lane).count("lane.escalation") == 1 and inbox_line(lab) == PLAIN
+    assert lab.kinds(lane).count("lane.escalation") == 1 and inbox_line(lab) == NO_RUN
 
 
 def test_a_message_orca_showed_a_wait_until_cut_off_is_logged_by_the_next_pull(lab, monkeypatch):
@@ -2443,7 +2448,7 @@ def test_a_batch_the_watcher_holds_after_one_it_logged_keeps_its_run_until_a_wat
     inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
     assert lab.kinds(lane).count("lane.escalation") == 1
     inbox.deliver(lab.root, dict(os.environ), actor="root")
-    assert lab.kinds(lane).count("lane.escalation") == 1 and inbox_line(lab) == PLAIN
+    assert lab.kinds(lane).count("lane.escalation") == 1 and inbox_line(lab) == NO_RUN
 
 
 def test_a_watcher_killed_in_its_wait_keeps_no_run_once_its_lanes_retired(lab, monkeypatch):
@@ -2460,7 +2465,7 @@ def test_a_watcher_killed_in_its_wait_keeps_no_run_once_its_lanes_retired(lab, m
         with pytest.raises(KeyboardInterrupt):
             inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
-    assert inbox_line(lab) == PLAIN
+    assert inbox_line(lab) == NO_RUN
 
 
 @pytest.mark.parametrize(
@@ -2502,7 +2507,7 @@ def test_a_batch_a_pull_took_is_logged_once_however_the_pull_ends_and_no_run_is_
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))  # taken by the wait
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert lab.kinds(lane).count("lane.escalation") == 1
-    assert inbox_line(lab) == inbox_line(lab, OTHER) == PLAIN
+    assert inbox_line(lab) == inbox_line(lab, OTHER) == NO_RUN
     drained = steward("inbox", "drain", cwd=lab.root, env=OTHER)
     assert (drained.returncode, drained.stderr) == (0, "") and lab.kinds(lane).count("lane.escalation") == 1
     delivery, entry = drained.stdout.splitlines()
@@ -2528,7 +2533,7 @@ def test_a_report_sent_just_before_its_lanes_retire_is_logged_once(lab, monkeypa
 
     if pull == "retire":
         report_and_retire()
-        assert all(entry["read"] for entry in mailbox(lab, "run:run_test")) and inbox_line(lab) == PLAIN
+        assert all(entry["read"] for entry in mailbox(lab, "run:run_test")) and inbox_line(lab) == NO_RUN
     else:
         with watcher_runs(lab):
             if pull == "watcher":
@@ -2604,7 +2609,7 @@ def test_a_kept_run_this_terminal_cannot_pull_is_named_with_its_remedy_and_dropp
     assert inbox.kept(lab.root) == {"run_test"}
     dropped = steward("inbox", "drain", "--drop", "run_test", cwd=lab.root, env=OTHER)
     assert (dropped.returncode, dropped.stderr) == (0, "") and not inbox.kept(lab.root)
-    assert inbox_line(lab, OTHER) == PLAIN and "lane.escalation" not in lab.kinds(lane)
+    assert inbox_line(lab, OTHER) == NO_RUN and "lane.escalation" not in lab.kinds(lane)
 
 
 def test_a_refused_pull_of_this_terminals_own_kept_run_names_one_remedy_that_works_here(lab, monkeypatch):
@@ -2663,7 +2668,7 @@ def test_a_kept_file_steward_cannot_read_keeps_no_run(lab, text):
     (cache.monitors_dir(lab.root) / inbox.KEPT).write_text(text)
     assert inbox.kept(lab.root) == set()
     drained = steward("inbox", "drain", cwd=lab.root)
-    assert (drained.returncode, drained.stderr) == (0, "") and inbox_line(lab) == PLAIN
+    assert (drained.returncode, drained.stderr) == (0, "") and inbox_line(lab) == NO_RUN
 
 
 @pytest.mark.parametrize("place", ["logs", "logs/HEAD"])
@@ -2892,13 +2897,12 @@ def test_a_start_refused_before_lane_started_never_holds_the_coordinators_mailbo
     assert lab.start("--kind", "investigate").returncode == 1
     assert "lane.started" not in [event["kind"] for event in lab.events()] and lanes.records(lab.root)
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+    raw("orchestration", "run-create", "--objective", "steward")  # a refused start binds none (#580)
     (lanes.state_dir(lab.root) / "lane_in_prepare.launch.json").write_text(json.dumps({"backend": "orca"}))
     send = ["orchestration", "send", "--type", "status", "--subject", "aside", "--dispatch-id", "ctx_other"]
     subprocess.run(["orca-ide", *send, "--task-id", "task_other", "--json"], check=True, capture_output=True)
     with lanes.locked(lab.root, "lane_in_prepare"):  # as its start holds it
-        OrcaBackend(lab.root, os.environ).inbox(
-            "run_test", 0, lambda: False, lambda read: None
-        )  # bound by the refused start
+        OrcaBackend(lab.root, os.environ).inbox("run_test", 0, lambda: False, lambda read: None)
     (logged,) = [event["data"] for event in lab.events() if event["kind"] == "inbox.message"]
     assert logged["subject"] == "aside"
 

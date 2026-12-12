@@ -533,10 +533,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   as steward creates Orca projects on demand) only once the agent sits at its prompt, right before
   `task-create`: no command of Orca's unbinds a Run (orca-ide 1.4.305), so a start refused before then leaves
   none bound (#580), and a failure from there to `worker-start`, Orca's or not, closes the agent's terminal
-  and refuses as any other; a bound Run is reused, since `run-create` always makes a new Run and rebinds,
-  which would strand the running lanes' messages in the old one. That check and create, like `repo list` and
-  `repo add`, run under one host-wide lock, since Orca refuses neither duplicate (orca-ide 1.4.223): two
-  starts at once bind one Run and add a repo once.
+  and refuses as any other. Nor does any remove a task, so such a refusal names what it leaves in Orca: each
+  task it made, failed, or not, when Orca refuses that while the worker it typed the brief to is unsettled,
+  and the Run, which stays bound when this start bound it, for the next start to dispatch into (#582). A
+  bound Run is reused, since `run-create` always makes a new Run and rebinds, which would strand the running
+  lanes' messages in the old one. That check and create, like `repo list` and `repo add`, run under one
+  host-wide lock, since Orca refuses neither duplicate (orca-ide 1.4.223): two starts at once bind one Run
+  and add a repo once.
 - **The agent's input holds no control character.** Before it calls Orca or tmux, changes anything or stops
   a resumed lane, and before it names a lane, so nothing is recorded, `lane start` refuses in one line a
   brief, a rule snippet, or of what the preamble names the repo's setup, the project root, the base or the
@@ -1811,7 +1814,10 @@ and never repeats an unchanged state:
   again, and a new one waits for the lock of the one its predecessor armed, which ends within a tick. Its
   cursor persists, so no line is lost while no root runs: the root drains as it starts. `inbox` is never
   armed, as its waiter would keep Orca from nudging. One that stops while its root runs stays stopped
-  until the root's next start, and doctor's `watchers` line names it.
+  until the root's next start, and doctor's `watchers` line names it. Doctor tells the root's agent by the
+  root `steward root` armed the watchers for last (`local/monitors/root.armed`, below), else by
+  `dispatch.agent`, the one `steward root` starts, never by its caller's: from a plain shell at a Codex root,
+  its line names no `inbox` and no relay (#582).
 - **A Claude root's watchers and its relay (#540).** A Claude Monitor ends at 30 minutes, so a watcher per
   Monitor cost the root a re-arm, and two wakes (the end, then `START`), every 30 minutes per watcher:
   the #538 audit counted 65% of the root's API calls for it. So `steward root` arms a Claude root's

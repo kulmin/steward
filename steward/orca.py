@@ -498,15 +498,15 @@ def current_run(environ: Mapping[str, str], pull: bool = False) -> str | None:
     return None if run is None else _get(run, "id", str, "run-current: run")
 
 
-def ensure_run(environ: Mapping[str, str], root: Path, objective: str) -> str:
+def ensure_run(environ: Mapping[str, str], root: Path, objective: str) -> tuple[str, bool]:
     """The id of the Run bound to the caller's coordinator terminal of the project at `root`, which it
     creates and binds unless one is: `run-create` always makes a new Run and rebinds to it, which would
-    leave every running lane's messages in the old one."""
+    leave every running lane's messages in the old one. And whether it bound that Run."""
     with _alone(root, "it cannot check the coordinator's Run in Orca"):
-        if (run := current_run(environ)) is None:
-            result = call(environ, "orchestration", "run-create", "--objective", objective)
-            run = _get(result, "run.id", str, "run-create")
-    return run
+        if (run := current_run(environ)) is not None:
+            return run, False
+        result = call(environ, "orchestration", "run-create", "--objective", objective)
+    return _get(result, "run.id", str, "run-create"), True
 
 
 def fresh_run(environ: Mapping[str, str], root: Path, objective: str, kept: str | None) -> str:

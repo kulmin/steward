@@ -353,7 +353,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if coordinator:  # the coordinator's pull
         check("inbox", *_inbox(runs, environ, reachable))
         inbox = {"chosen": "orca" if runs else "log", "reason": checks[-1]["detail"]}
-        check("watchers", *_watchers(config.root, agent))
+        check("watchers", *_watchers(config.root, config.agent))
         check("owner.requests", *_requests(config.root))
 
     return {
@@ -442,9 +442,12 @@ def _watchers(root: Path, agent: str) -> tuple[str, ...]:
     (`watch.claude_root`), so a re-arm of the relay, which the root runs itself, is the remedy; with no such
     root (none runs yet, or a root session `steward root` did not start), only a start through `steward
     root`, which the owner makes (#580). A Codex root runs no `inbox` (C1) and no relay, as Orca's nudge
-    wakes it (C5)."""
-    codex = agent == "codex"
+    wakes it (C5). The root's agent is that of the root `steward root` armed them for last (`watch.armed`),
+    else `agent`, the one it starts (`dispatch.agent`), never the caller's: doctor may run in a plain shell
+    (#582)."""
     try:
+        last = watch.armed(root)
+        codex = (last["agent"] if last else agent) == "codex"
         names = [name for name in watch.instances(root) if not (codex and name == "inbox")]
         stopped = [name for name in names if not watch.running(root, name)]
         relayed = codex or watch.relaying(root)

@@ -1612,8 +1612,21 @@ def worker_running(lab):
     return running
 
 
+def keeps(tasks=""):
+    """What a start refused once it bound the lab's first Run says it leaves in Orca, before Orca's words: no
+    command of Orca's removes a task or unbinds a Run (#582). `tasks`, the tasks it made there."""
+    cannot = "removes a task or unbinds a Run" if tasks else "unbinds a Run"
+    held = f"{tasks} in " if tasks else ""
+    return (
+        f"; Orca keeps {held}the Run this start bound to the coordinator's terminal, as no command of Orca's "
+        f"{cannot}: the next lane start dispatches into that Run"
+    )
+
+
 @pytest.mark.parametrize("failure", ["worker-start", "malformed"])
-def test_a_refused_orca_start_leaves_no_worktree_or_task(lab, monkeypatch, failure):
+def test_a_refused_orca_start_leaves_no_worktree_and_names_the_task_and_run_it_leaves_in_orca(
+    lab, monkeypatch, failure
+):
     lab.set_behaviour("exec sleep 60")
     if failure == "worker-start":  # failed past its agent's readiness, so never tried again (#461)
         monkeypatch.setenv("FAKE_ORCA_START_FAILS", "dispatch_input")
@@ -1631,19 +1644,25 @@ def test_a_refused_orca_start_leaves_no_worktree_or_task(lab, monkeypatch, failu
     assert lab.kinds(lane).count("lane.retired") == 1
     order = commands(lab)
     assert "worktree rm" in order
-    # No usable worker: its dispatch is stopped and its agent terminal closed before the worktree goes.
-    expected = (
-        "is not ready. Orca said: failed (stage dispatch_input)" if failure == "worker-start" else "effects"
-    )
-    assert expected in result.stderr
-    (left,) = json.loads((lab.orca / "state.json").read_text())["dispatches"]
+    # No usable worker: its dispatch is stopped and its agent terminal closed before the worktree goes. Its
+    # task and the Run it bound stay in Orca, which has no command to remove either; the task failed, unless
+    # Orca kept the worker it typed the brief to unsettled, as it cannot close a terminal it did not open.
+    state = json.loads((lab.orca / "state.json").read_text())
+    (task,) = state["tasks"]
+    said, failed, named = {
+        "worker-start": ("Orca said: failed (stage dispatch_input)", True, "The failed task"),
+        "malformed": ("effects", False, "The task Orca would not mark failed"),
+    }[failure]
+    assert keeps("the task it made") in result.stderr and said in result.stderr
+    assert result.stderr.endswith(f". {named}: {task}. The Run: run_test\n")
+    assert (state["tasks"][task]["status"] == "failed") is failed
+    assert state["runs"] == {"run_test": "term_coordinator"}
+    (left,) = state["dispatches"]
     for verb in ("worker-stop", "worker-release"):
         argv = next(call["argv"] for call in orca_calls(lab) if verb in call["argv"])
         assert flag(argv, "--dispatch") == left
         assert order.index(f"orchestration {verb}") < order.index("worktree rm")
     assert not worker_running(lab)
-    update = next(call["argv"] for call in orca_calls(lab) if "task-update" in call["argv"])
-    assert flag(update, "--status") == "failed"
     assert not list(dispatch.worktrees_dir(lab.root).iterdir())
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
 
@@ -1670,7 +1689,11 @@ def test_an_orca_start_whose_agent_was_not_ready_is_tried_once_more(lab, monkeyp
         assert result.returncode == 0, result.stderr
         assert data_of(lab, lane, "lane.dispatched")["dispatch"] == dispatched and worker_running(lab)
         return
-    said = "Orca: worker-start: the worker is not ready. Orca said: starting (stage awaiting_agent)\n"
+    tasks = f"{first['task']}, {second['task']}"
+    said = (
+        f"Orca: worker-start: the worker is not ready{keeps('the tasks it made')}. Orca said: starting "
+        f"(stage awaiting_agent). The failed tasks: {tasks}. The Run: run_test\n"
+    )
     assert result.returncode == 1 and result.stderr.endswith(said), result.stderr
     assert lab.kinds(lane)[-2:] == ["lane.refused", "lane.retired"] and not worker_running(lab)
 
@@ -1687,12 +1710,16 @@ def test_an_orca_start_whose_agent_was_ready_once_orca_answered_starting_is_not_
     monkeypatch.setenv("FAKE_ORCA_LATE_AGENT", "1")
     result = lab.start("--kind", "investigate")
     lane = lab.events()[0]["subject"].removeprefix("lane:")
-    (dispatch,) = json.loads((lab.orca / "state.json").read_text())["dispatches"]
+    state = json.loads((lab.orca / "state.json").read_text())
+    (dispatch,), (task,) = state["dispatches"], state["tasks"]
     typed = (
         "Orca: worker-start: the worker is not ready, and Orca may have typed the task in once its agent was "
-        f"ready, {STAYS}; left for `steward lane retire {lane}`"
+        f"ready, {STAYS}{keeps('the task it made')}; left for `steward lane retire {lane}`"
     )
-    said = f"starting (stage awaiting_agent). Its stop said: stop_unknown. The dispatch: {dispatch}\n"
+    said = (
+        f"starting (stage awaiting_agent). Its stop said: stop_unknown. The dispatch: {dispatch}. "
+        f"The task Orca would not mark failed: {task}. The Run: run_test\n"
+    )
     assert result.returncode == 1 and typed in result.stderr and result.stderr.endswith(f"Orca said: {said}")
     assert commands(lab).count("orchestration worker-start") == 1 and worker_running(lab)
     assert lanes.owned(lab.root, lane)["dispatch"] == dispatch
@@ -1719,7 +1746,7 @@ def test_a_checkout_that_fails_once_git_made_the_tree_leaves_no_tree(lab, monkey
 
 
 @pytest.mark.parametrize("failure", ["unwritable", "unrecordable"])
-def test_a_start_that_cannot_record_its_task_fails_it_and_starts_no_worker(lab, monkeypatch, failure):
+def test_a_start_that_cannot_record_its_task_fails_it_and_starts_no_worker(lab, monkeypatch, capsys, failure):
     # A task no launch record names is never left ready, whatever keeps the record from naming it (#47 F6).
     if failure == "unwritable":
         update = lanes.update_record
@@ -1742,8 +1769,33 @@ def test_a_start_that_cannot_record_its_task_fails_it_and_starts_no_worker(lab, 
     spec = lab.tmp / "spec.md"
     spec.write_text("Do the thing.")
     assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(spec)]) == 1
-    (task,) = json.loads((lab.orca / "state.json").read_text())["tasks"].values()
-    assert task["status"] == "failed" and "orchestration worker-start" not in commands(lab)
+    ((task, made),) = json.loads((lab.orca / "state.json").read_text())["tasks"].items()
+    assert made["status"] == "failed" and "orchestration worker-start" not in commands(lab)
+    assert f". The failed task: {task}. The Run: " in capsys.readouterr().err
+
+
+def test_a_start_refused_by_its_own_record_past_the_task_names_what_it_leaves_in_orca(
+    lab, monkeypatch, capsys
+):
+    # Any failure past the task, steward's own as well as Orca's refusal, names what the start leaves (#582):
+    # here the record of a refused `worker-start`, on a full disk.
+    lab.set_behaviour("exec sleep 60")
+    monkeypatch.setenv("FAKE_ORCA_START_FAILS", "dispatch_input")
+    update = lanes.update_record
+
+    def full(root, lane, **changes):
+        if changes.get("launched") is False:
+            raise OSError(28, "No space left on device")
+        return update(root, lane, **changes)
+
+    monkeypatch.setattr(lanes, "update_record", full)
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]) == 1
+    (task,) = json.loads((lab.orca / "state.json").read_text())["tasks"]
+    err = capsys.readouterr().err
+    assert "No space left on device" in err and keeps("the task it made") in err
+    assert f". The failed task: {task}. The Run: run_test" in err and not worker_running(lab)
 
 
 @pytest.mark.parametrize(("spec", "rule", "setup", "refused"), UNCARRIED.values(), ids=UNCARRIED)
@@ -1765,7 +1817,7 @@ def test_a_base_the_agents_input_cannot_carry_refuses_the_start_before_any_orca_
 
 
 @pytest.mark.parametrize("failing", ["run-create", "run record"])
-def test_a_run_orca_refuses_to_bind_refuses_the_start_and_leaves_nothing_it_made(
+def test_a_start_that_cannot_bind_or_record_its_run_closes_its_terminal_and_leaves_no_tree(
     lab, fake_bin, monkeypatch, capsys, failing
 ):
     # The Run is bound only once the agent sits at its prompt (#580): a failure from there to `worker-start`,
@@ -2990,8 +3042,10 @@ def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, m
     assert lab.kinds(lane)[-1] == "lane.refused" and lab.status(lane) == "failed"
     worktree = Path(data_of(lab, lane, "lane.started")["worktree"])
     assert worktree.is_dir() and "worktree rm" not in commands(lab)  # the agent may still write there
-    update = next(call["argv"] for call in orca_calls(lab) if "task-update" in call["argv"])
-    assert flag(update, "--status") == "failed"
+    # Orca refuses to fail the task of a worker that may run, and the refusal says so (#582).
+    ((task, made),) = json.loads((lab.orca / "state.json").read_text())["tasks"].items()
+    assert made["status"] != "failed"
+    assert f". The task Orca would not mark failed: {task}. The Run: run_test" in result.stderr
 
     # The refusal recorded the dispatch, so once Orca answers again the retire stops it first, like any other.
     assert worker_running(lab)
@@ -3374,14 +3428,20 @@ def test_a_kept_terminal_orca_shows_at_another_name_of_the_lanes_worktree_is_clo
     assert OrcaBackend(project, os.environ).stop(lane, False) is None and closed == ["term_1"]
 
 
-@pytest.mark.parametrize("failing", ["orchestration run-current", "orchestration task-create"])
-def test_a_start_orca_refuses_names_what_orca_said_only_after_its_cause(lab, monkeypatch, failing):
-    # Orca's words come last, behind their marker, in a start's refusal before its lane id (reading the Run)
-    # and after it (making the task), where a step may follow them (#322).
+@pytest.mark.parametrize(
+    ("failing", "left", "run"),
+    [
+        ("orchestration run-current", "", ""),
+        ("orchestration task-create", keeps(), ". The Run: run_test"),  # the Run it bound stays (#582)
+    ],
+)
+def test_a_start_orca_refuses_names_what_orca_said_only_after_its_cause(lab, monkeypatch, failing, left, run):
+    # Orca's words come behind their marker, after all of steward's, in a start's refusal before its lane id
+    # (reading the Run) and after it (making the task), where a step may follow them (#322).
     monkeypatch.setenv("FAKE_ORCA_FAILS", f"{failing}: {STEP}")
     result = lab.start("--kind", "investigate")
     lane = "".join(f"{event['subject'].removeprefix('lane:')}: " for event in lab.events()[:1])
-    told = f"steward lane start: {lane}Orca: {failing}. Orca said: fake_failure: {STEP}\n"
+    told = f"steward lane start: {lane}Orca: {failing}{left}. Orca said: fake_failure: {STEP}{run}\n"
     assert result.returncode == 1 and result.stderr == told
 
 
@@ -3940,13 +4000,19 @@ def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_a
     def lines():
         return sorted(message["subject"] for message in wakes(lab))
 
+    def watchers():  # doctor's line, by the root's agent, never the caller's: here a plain shell's (#582)
+        report = json.loads(steward("doctor", "--json", cwd=lab.root).stdout)
+        (line,) = (check for check in report["checks"] if check["name"] == "watchers")
+        return line["status"], line["detail"]
+
+    # Before any root, by the agent `steward root` starts (`dispatch.agent`)
+    restart = "`steward root --agent codex` arms each in the root's Orca terminal: restart it there"
+    assert watchers() == ("WARN", f"not running: {', '.join(armed)}; {restart}")
     started = root()
     try:
         lab.wait(lambda: len(lines()) == 2, what="the first root's two wakes")
         lab.wait(lambda: running() == armed, what="every watcher armed")
-        report = json.loads(steward("doctor", "--json", cwd=lab.root, env={"CODEX_THREAD_ID": "t"}).stdout)
-        (line,) = (check for check in report["checks"] if check["name"] == "watchers")
-        assert (line["status"], line["detail"]) == ("OK", f"{', '.join(armed)} run detached")  # no relay
+        assert watchers() == ("OK", f"{', '.join(armed)} run detached")  # no `inbox`, no relay
     finally:
         quit_flag.touch()
         assert started.wait(timeout=TIMEOUT) == 0, started.stderr.read().decode()

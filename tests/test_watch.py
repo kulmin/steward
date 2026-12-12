@@ -838,7 +838,7 @@ def test_an_owner_request_s_line_and_resolve_are_given_once_whatever_step_fails(
             relayed.extend(relay_once(project, monkeypatch))
 
     monkeypatch.setattr(watch, "deliver", deliver)
-    monkeypatch.setattr(orca_module, "ensure_run", lambda *_: "run_1")
+    monkeypatch.setattr(orca_module, "ensure_run", lambda *_: ("run_1", False))
     monkeypatch.setattr(orca_module, "wake", lambda *_, **__: None)
     real, calls = getattr(owner, name, print), []
 

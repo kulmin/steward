@@ -358,13 +358,18 @@ def relay(root: Path, environ: dict[str, str], interval: float) -> int:
     return 0
 
 
+def armed(root: Path) -> dict | None:
+    """The root `steward root` armed the watchers for last on this host (`ROOT`), whether it runs or not."""
+    return events.stored(cache.monitors_dir(root) / ROOT, ARMED, top=events.local_dir(root))
+
+
 def claude_root(root: Path) -> dict | None:
-    """The Claude root `steward root` armed the watchers for last (`ROOT`), while it runs: the one root for
+    """The Claude root `steward root` armed the watchers for last (`armed`), while it runs: the one root for
     which a relay arms them (`_rearm`), so doctor names the relay as a remedy only while there is one. None
     once that root ended, so for a root session `steward root` did not start, as `claude --resume` starts."""
-    armed = events.stored(cache.monitors_dir(root) / ROOT, ARMED, top=events.local_dir(root))
-    if armed and armed["agent"] == "claude" and process.alive(armed["pid"], armed["started"]):
-        return armed
+    last = armed(root)
+    if last and last["agent"] == "claude" and process.alive(last["pid"], last["started"]):
+        return last
     return None
 
 

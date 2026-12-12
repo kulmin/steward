@@ -3376,7 +3376,7 @@ def test_a_kept_terminal_orca_shows_at_another_name_of_the_lanes_worktree_is_clo
 
 @pytest.mark.parametrize("failing", ["orchestration run-current", "orchestration task-create"])
 def test_a_start_orca_refuses_names_what_orca_said_only_after_its_cause(lab, monkeypatch, failing):
-    # Orca's words come last, behind their marker, in a start's refusal before its lane id (binding the Run)
+    # Orca's words come last, behind their marker, in a start's refusal before its lane id (reading the Run)
     # and after it (making the task), where a step may follow them (#322).
     monkeypatch.setenv("FAKE_ORCA_FAILS", f"{failing}: {STEP}")
     result = lab.start("--kind", "investigate")

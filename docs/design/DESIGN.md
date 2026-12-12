@@ -561,10 +561,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `.git` the lane redirected, which git refuses on every retry alike, Orca keeping its record of the tree),
   and names whatever neither deletion took. Orca-ide 1.4.305 deletes a tree whose `.git` git's removal left
   (a read-only top level) by moving it aside to `.orca-trash-<uuid>` first, and leaves there what it cannot
-  delete, also after steward stopped waiting for it: on every retire, steward moves a directory of Orca's
-  names (`.orca-trash-<uuid>`, `<name>-orca-restored-<uuid>`) with the device and inode the start recorded
-  for the tree back to the tree's path first, so its own deletion deletes it and names the tree, or names
-  where it is when it cannot move it (#574). Any other answer
+  delete, also after steward stopped waiting for it, and so while a later retire deletes. Each time
+  steward's deletion finds nothing at the tree's path, steward moves a directory of Orca's names
+  (`.orca-trash-<uuid>`, `<name>-orca-restored-<uuid>`) with the device and inode the start recorded for
+  the tree back to that path and deletes again, and a retire ends only once a look at the path after that
+  search finds nothing either, as Orca may move the tree back there; so its deletion deletes the tree and
+  names what is left, or steward names where the tree is when it cannot move it, and never moves another
+  tree's (#574). Any other answer
   keeps the tree and names it with the step: a `worktree rm` that gave no answer in time, as Orca may still
   remove it, is retried once Orca is done (#71); an answer that Orca still removes it in the background
   (`removing`, as an Orca before 1.4.269 answers at once), which steward does not read, names the Orca it

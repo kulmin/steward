@@ -2429,6 +2429,64 @@ def test_a_tree_orca_moved_aside_after_steward_stopped_waiting_is_named_until_re
     assert (worktree / "ro" / "d" / "f").exists() and not list(worktree.parent.glob(".orca-trash-*"))
 
 
+@pytest.mark.parametrize("move", ["aside as steward deletes", "back once steward found none"])
+def test_a_retire_as_orca_still_removes_the_tree_ends_only_once_it_is_gone(tmp_path, monkeypatch, move):
+    # A retire whose earlier `worktree rm` went unanswered runs while orca-ide 1.4.305 still removes the tree.
+    # Git's removal took its git directory, so steward asks Orca nothing. Orca moves the tree to
+    # `.orca-trash-<uuid>` as steward's deletion first looks at its path; or, as steward's deletion took the
+    # `.git` in the tree Orca had just moved, Orca's look after its move fails and it moves the tree back to
+    # its path once steward found nothing there or aside. Either way the retire deletes it all (#574).
+    tree = tmp_path / "local" / "worktrees" / "lane_x"
+    (tree / "src").mkdir(parents=True)
+    (tree / ".git").write_text("gitdir: gone\n")
+    trash = tree.with_name(".orca-trash-0f5a3c1e-8d2b-4e6f-9a7c-1b3d5e7f9a0c")
+    gitdir, identity = tmp_path / "gone", orcabackend._identity(tree)
+    launch = {"worktree": str(tree), "resolved": str(tree), "gitdir": str(gitdir), "identity": identity}
+    remove, restored = orcabackend.remove_worktree, orcabackend.restored
+    moves = ["aside", "back"] if move == "back once steward found none" else ["aside"]  # Orca's, in order
+
+    def deleting(launch):
+        if moves[:1] == ["aside"]:  # as steward's deletion first looks at the path
+            moves.pop(0)
+            tree.rename(trash)
+            if moves:  # steward's deletion took the `.git` in the tree Orca had just moved
+                (trash / ".git").unlink()
+        return remove(launch)
+
+    def looking(at, identity):
+        if moves[:1] == ["back"]:  # Orca's look after its move failed
+            moves.pop(0)
+            trash.rename(tree)
+        return restored(at, identity)
+
+    monkeypatch.setattr(orcabackend, "remove_worktree", deleting)
+    monkeypatch.setattr(orcabackend, "restored", looking)
+    assert OrcaBackend(tmp_path, {}).remove(tmp_path, launch) == []
+    assert not moves and not list(tree.parent.iterdir())
+
+
+@pytest.mark.parametrize("aside", ["another tree's", "its own, restored", "deleted as steward moves it"])
+def test_a_retire_moves_back_only_the_lanes_own_tree_from_where_orca_moved_it(tmp_path, monkeypatch, aside):
+    # orca-ide 1.4.305 names every tree it moves aside to delete alike, so `local/worktrees` may hold another
+    # tree's `.orca-trash-<uuid>` (#574 found the files of one there). Steward moves back only the directory
+    # its start recorded for the lane, under either of Orca's names, and takes one Orca's deletion finished
+    # as steward moves it as gone.
+    foreign, tree = tmp_path / ".orca-trash-0f5a3c1e-8d2b-4e6f-9a7c-1b3d5e7f9a0c", tmp_path / "lane_x"
+    (foreign / "keep").mkdir(parents=True)
+    tree.mkdir()
+    identity = orcabackend._identity(tree)
+    if aside == "another tree's":
+        tree.rmdir()
+    else:
+        tree.rename(tree.with_name("lane_x-orca-restored-3b8e1f2a-6c4d-4a9e-8f1b-2d3c4e5f6a7b"))
+    with monkeypatch.context() as patched:
+        if aside == "deleted as steward moves it":
+            rename = os.rename
+            patched.setattr(os, "rename", lambda found, to: (shutil.rmtree(found), rename(found, to)))
+        assert orcabackend.restored(tree, identity) is None
+    assert (foreign / "keep").is_dir() and tree.exists() == (aside == "its own, restored")
+
+
 def test_a_start_refused_before_lane_started_never_holds_the_coordinators_mailbox(lab, fake_bin):
     # Its launch record names no dispatch, and never will: a message of a dispatch no lane owns is logged at
     # once, not held for a lane that may still be in `worker-start`. Nor is it held for a start still in

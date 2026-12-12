@@ -450,8 +450,9 @@ class OrcaBackend(DispatchBackend):
         an error once it ended it, and a retry of it alike, and one of a tree whose `.git` is gone as done,
         what is in it left: so steward then deletes what is left, and names whatever neither deletion took,
         as when a lane's read-only build stopped them (#275), at the tree's path, where `restored` puts back a
-        tree Orca moved aside to delete, on every retire, whether or not Orca is asked: an earlier removal
-        Orca went on with after steward stopped waiting may have moved it, and taken its git directory."""
+        tree Orca moved aside to delete, after every deletion that found nothing there, whether or not Orca
+        is asked: an earlier removal Orca went on with after steward stopped waiting may have moved it, and
+        taken its git directory, before or while steward deletes."""
         worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"]) if launch.get("gitdir") else None
         tree = resolved(launch)[0]
         identity = launch.get("identity") or _identity(tree)  # a start before #574 recorded none: as it is
@@ -478,9 +479,17 @@ class OrcaBackend(DispatchBackend):
                 if error.code != orca.NOT_FOUND and not (error.said or "").startswith(orca.REFUSED):
                     failed = Marked(("Orca's `worktree rm` failed (", *said(error))).then(")")
                     return [left(worktree, gitdir, *failed, remedy=_retried(error))]
-        if moved := restored(tree, identity):
-            return [left(worktree, gitdir, *moved)]
-        return remove_worktree(launch)  # what Orca left
+        # An Orca removal a retire stopped waiting for may still run. It moves the lane's tree at most twice:
+        # aside, only while the tree is at its path with its `.git`, then, when its look after that move
+        # fails (as once steward's deletion took that `.git` in the tree it moved), back to the path, or
+        # beside it as `-orca-restored-`. So a retire ends only after one round found nothing at the path,
+        # then nothing Orca moved aside, then nothing at the path again (#574).
+        while not (leftover := remove_worktree(launch)):  # what Orca left
+            if moved := restored(tree, identity):
+                return [left(worktree, gitdir, *moved)]
+            if not os.path.lexists(tree):
+                return []
+        return leftover
 
     # The coordinator's side.
 

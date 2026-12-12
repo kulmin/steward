@@ -54,7 +54,9 @@ typed and the dispatch waiting for its agent until `worker-stop` stops it, or wi
 agent ready just after that answer, the brief typed and the worker running, as Orca goes on; like Orca it
 then answers only by `--timeout-ms`, and hangs without one. `worker-stop` answers, as orca-ide 1.4.305's
 source does for a worker on a terminal it did not open (every steward lane's), `stopped` for a start still
-waiting for its agent, `stop_unknown` for a worker whose brief it typed, and a settled one's state.
+waiting for its agent, `stop_unknown` for a worker whose brief it typed, and a settled one's state; and
+`worker-release` refuses `dispatch_inactive` for a worker not settled, `stop_unknown` or running, as 1.4.305
+releases only a settled one.
 FAKE_ORCA_START_MALFORMED answers ready without `effects`, and FAKE_ORCA_START_UNREADABLE starts the worker
 but answers no JSON, so nothing names its dispatch: text, or with `nested` an array nested deeper than a JSON
 decoder reads.
@@ -617,20 +619,26 @@ def worker_stop(args):
         was = dispatch["status"]
         if was in ("pending", "dispatched"):  # the agent steward started in its own terminal runs on
             dispatch["status"] = "failed"
-    result = fixture("worker-stop")["result"] | {"dispatchId": args["dispatch"]}
-    if was == "dispatched":  # no terminal of Orca's own to close, so it cannot tell the agent stopped
+        # no terminal of Orca's own to close, so it cannot tell a typed worker's agent stopped
+        states = {"pending": "stopped", "dispatched": "stop_unknown", "completed": "succeeded"}
+        stopped = dispatch["worker"] = states.get(was, "failed")
+    result = fixture("worker-stop")["result"] | {"dispatchId": args["dispatch"], "state": stopped}
+    if stopped == "stop_unknown":
         lost = "The worker terminal is external; no terminal was closed."
-        ok(result | {"state": "stop_unknown", "alreadySettled": False, "lastError": lost})
-    settled = {"alreadySettled": was != "pending"}
-    ok(result | settled | {"state": {"pending": "stopped", "completed": "succeeded"}.get(was, "failed")})
+        ok(result | {"alreadySettled": False, "lastError": lost})
+    ok(result | {"alreadySettled": was != "pending"})
 
 
 def worker_release(args):
     with state() as data:
         dispatch = data["dispatches"][args["dispatch"]]
-        if dispatch["status"] == "dispatched" or os.environ.get("FAKE_ORCA_RELEASE_RETAINS"):
-            kept = os.environ.get("FAKE_ORCA_RELEASE_RETAINS") or "retained"
-            ok({"dispatchId": args["dispatch"], "state": kept})  # the terminal stays
+    worker = dispatch.get("worker", "running")
+    if worker not in ("succeeded", "failed", "stopped", "abandoned"):
+        said = f"Dispatch {args['dispatch']} is {worker}; only a settled worker can release."
+        said += " Use worker-stop to cancel an active worker."
+        emit({"id": "fake", "ok": False, "error": {"code": "dispatch_inactive", "message": said}}, 1)
+    if os.environ.get("FAKE_ORCA_RELEASE_RETAINS"):  # the terminal stays
+        ok({"dispatchId": args["dispatch"], "state": os.environ["FAKE_ORCA_RELEASE_RETAINS"]})
     # It says released, but never closes a terminal it did not open
     ok(fixture("worker-release")["result"] | {"dispatchId": args["dispatch"]})
 

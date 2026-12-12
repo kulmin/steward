@@ -62,6 +62,8 @@ FAKE_ORCA_START_MALFORMED answers ready without `effects`, and FAKE_ORCA_START_U
 but answers no JSON, so nothing names its dispatch: text, or with `nested` an array nested deeper than a JSON
 decoder reads.
 FAKE_ORCA_OVERLAP holds the checks `repo list` and `run-current` open for a second caller (`overlap`).
+FAKE_ORCA_DROPS carries out the command it names (`orchestration run-create`, say), then drops the field of
+its result that follows its `: ` (`run.id`) from its answer, which steward then cannot read.
 FAKE_ORCA_FAILS fails the command it names (`orchestration worker-stop`, say) with the recorded error,
 saying what follows its `: `, if anything, under a code of its own that steward takes as any failure, or
 under FAKE_ORCA_FAILS_CODE (the recorded code, `dispatch_not_found`, is what `worker-stop` answers for a
@@ -113,6 +115,7 @@ a question taken from a Run's mailbox gets Orca's notice that no one is running 
 import contextlib
 import copy
 import fcntl
+import functools
 import json
 import os
 import re
@@ -127,6 +130,7 @@ from pathlib import Path
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "orca"
 READINESS = "agent_readiness"  # the stage FAKE_ORCA_START_FAILS names for an agent not ready in time
 STATE = Path(os.environ["FAKE_ORCA_STATE"])
+COMMAND = " ".join(part for part in sys.argv[1:3] if not part.startswith("--"))
 RUN = "run_test"
 # What Orca types before a brief it then pastes into Claude, and how (orca-ide 1.4.305's source)
 LEAD = "Please carry out this task from my Orca coordinator by following the brief I pasted below."
@@ -153,6 +157,10 @@ def emit(document, code=0):
 
 
 def ok(result):
+    dropping, _, field = os.environ.get("FAKE_ORCA_DROPS", "").partition(": ")
+    if dropping == COMMAND:
+        *path, last = field.split(".")
+        functools.reduce(dict.get, path, result).pop(last)
     emit({"id": "fake", "ok": True, "result": result})
 
 
@@ -1087,9 +1095,8 @@ def main():
         print(f"orca {' '.join(argv[:2])}: (text output; pass --json for JSON)")
         sys.exit(0)
     args = flags(argv)
-    command = " ".join(part for part in argv[:2] if not part.startswith("--"))
     failing, _, says = os.environ.get("FAKE_ORCA_FAILS", "").partition(": ")
-    if command == failing:
+    if failing == COMMAND:
         error = fixture("error")
         code = os.environ.get("FAKE_ORCA_FAILS_CODE", "fake_failure")
         error["error"] |= {"code": code, "message": says or error["error"]["message"]}
@@ -1120,7 +1127,7 @@ def main():
         "orchestration reply": reply,
         "orchestration check": check,
     }
-    handlers[command](args)
+    handlers[COMMAND](args)
 
 
 main()

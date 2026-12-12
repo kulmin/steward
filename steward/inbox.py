@@ -204,7 +204,7 @@ def wake(root: Path, environ: Mapping[str, str], *, event: str, line: str, actor
     shown = cut(log.shown(line))
     for tries in range(1, WAKE_TRIES + 1):
         try:
-            run = orca.ensure_run(environ, root, f"steward {root.name}")
+            run, _ = orca.ensure_run(environ, root, f"steward {root.name}")
             orca.wake(environ, run=run, line=shown, entry=entry)
         except orca.OrcaError as error:
             if tries == WAKE_TRIES:

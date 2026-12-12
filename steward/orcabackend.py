@@ -5,9 +5,11 @@ Orca workers, and lane messages as Orca orchestration messages.
 nothing. Steward makes the worktree under the root with git, as the plain backend does; once Orca has
 discovered the worktree and the lane's agent sits at its prompt, it binds a Run if none is, creates the task
 and dispatches the worker into it, so Orca never starts an agent on an unchecked tree, and a start refused
-before then binds no Run and leaves no task (#580). Every Orca message a lane sends, and every one the
-coordinator reads, is also the same steward event as under the plain backend, with the Orca message id in
-`message`, so the log does not depend on the backend.
+before then binds no Run and leaves no task (#580); one refused after names the tasks and the Run it leaves
+in Orca, which has no command to remove either, or says Orca may hold one whose creating call's answer it
+could not read (#582). Every Orca message a lane sends, and every one the coordinator reads, is also the same
+steward event as under the plain backend, with the Orca message id in `message`, so the log does not depend
+on the backend.
 
 The coordinator's side acts only on this host's launch record of the lane (`lanes.record`): the brief and
 worktree it dispatches, and the dispatch and Run it messages, judges and stops, which `start` adds there
@@ -575,56 +577,81 @@ class OrcaBackend(DispatchBackend):
         brief = blobs.get(self.root, record["brief"]).decode()
         title = f"{lane} {record['kind']} {record['repo']}"
         self._orca(orca.await_worktree, Path(record["worktree"]))  # before the task, so a refusal leaves none
-        for retry in (False, True):
-            terminal = self._launch(lane, record)
-            # The Run and the task only once the agent sits at its prompt, so a start refused before makes
-            # neither: no command of Orca's unbinds a Run (#580). The task's Run is recorded first: the inbox
-            # pulls a Run only once a live lane records it (`lanes.orca_runs`), and the worker may report
-            # before `worker-start` returns.
-            task = None
+        tasks: dict[str, bool] = {}  # each task the start made and no worker took, and whether Orca failed it
+        run: str | None = None  # the coordinator's Run
+        bound: bool | None = False  # whether this start bound that Run; None: Orca may have (`Unbound`)
+        unread = False  # whether Orca may hold a task this start made that its answer did not name
+        unnamed: str | None = None  # a dispatch Orca reported, whose worker may run, no refusal names yet
+        try:
             try:
-                self._orca(orca.ensure_run, self.root, f"steward {self.root.name}")
-                task, run = self._orca(orca.create_task, brief, title)
-                lanes.update_record(self.root, lane, run=run)
-                record = lanes.owned(self.root, lane)
-            except BaseException as error:  # any: a task no record names is failed, not left ready
-                if task is not None:
-                    with contextlib.suppress(orca.OrcaError):
-                        orca.fail_task(self.environ, task)
-                if not isinstance(error, log.ERRORS):  # an interrupt: the terminal on record is the retire's
-                    raise
-                # What the start refuses with closes the agent's terminal first, as `_launch`'s own refusal
-                raise self._withdraw(lane, terminal, parts(error)) from None
-            try:
-                worker = orca.start_worker(self.environ, task, Path(record["worktree"]), terminal)
-                break
-            except orca.OrcaError as error:
-                dispatch = error.dispatch if isinstance(error, orca.StartFailed) else None
-                running = self._fence(lane, record, error, dispatch)
-                with contextlib.suppress(orca.OrcaError):
-                    orca.fail_task(self.environ, task)
-                failed = Marked(("Orca: ", *said(error)))
-                if running is None:
-                    lanes.update_record(self.root, lane, launched=False)
-                    # An agent that load kept from becoming ready in time starts on a second try (#461), a
-                    # fresh one, as nothing of the first runs now: steward's own terminal is closed too.
-                    if not retry and isinstance(error, orca.StartFailed) and error.stage == orca.READINESS:
-                        time.sleep(RESTART_WAIT)
-                        continue
-                    raise Refusal(*failed) from None
-                # Under the lock, so `lane retire` stops that dispatch, or refuses while none names the agent.
-                if dispatch:
-                    lanes.update_record(
-                        self.root, lane, dispatch=dispatch, terminal=error.terminal or terminal
-                    )
-                raise Refusal(*failed.then(", and ", *running)) from None
-        data = {
-            "task": worker.task,
-            "dispatch": worker.dispatch,
-            "run": worker.run,
-            "terminal": worker.terminal or terminal,
-        }
-        lanes.update_record(self.root, lane, **data)  # first: what the coordinator acts on
+                for retry in (False, True):
+                    terminal = self._launch(lane, record)
+                    # The Run and the task only once the agent sits at its prompt, so a start refused before
+                    # makes neither: no command of Orca's unbinds a Run (#580). The task's Run is recorded
+                    # first: the inbox pulls a Run only once a live lane records it (`lanes.orca_runs`), and
+                    # the worker may report before `worker-start` returns.
+                    try:
+                        run, made = orca.ensure_run(self.environ, self.root, f"steward {self.root.name}")
+                        bound = bound or made
+                        try:
+                            task, run = orca.create_task(self.environ, brief, title)
+                        except orca.Unanswered:  # Orca may have made it all the same
+                            unread = True
+                            raise
+                        tasks[task] = False
+                        lanes.update_record(self.root, lane, run=run)
+                        record = lanes.owned(self.root, lane)
+                    except (orca.OrcaError, *log.ERRORS) as error:
+                        if isinstance(error, orca.Unbound):  # Orca may have bound a Run all the same
+                            bound = bound or None
+                        # What the start refuses with closes the agent's terminal first, as `_launch`'s does
+                        orcas = isinstance(error, orca.OrcaError)
+                        failed = Marked(("Orca: ", *said(error))) if orcas else parts(error)
+                        raise self._withdraw(lane, terminal, failed) from None
+                    try:
+                        worker = orca.start_worker(self.environ, task, Path(record["worktree"]), terminal)
+                        del tasks[task]  # the worker's
+                        unnamed = worker.dispatch
+                        # Recorded before any other step, a cleanup's Orca call too: so no error and no
+                        # interrupt past `worker-start` leaves a worker no record names (#582).
+                        data = {
+                            "task": worker.task,
+                            "dispatch": worker.dispatch,
+                            "run": worker.run,
+                            "terminal": worker.terminal or terminal,
+                        }
+                        lanes.update_record(self.root, lane, **data)  # first: what the coordinator acts on
+                        break
+                    except orca.OrcaError as error:
+                        dispatch = error.dispatch if isinstance(error, orca.StartFailed) else None
+                        running = self._fence(lane, record, error, dispatch)
+                        failed = Marked(("Orca: ", *said(error)))
+                        if running is None:
+                            lanes.update_record(self.root, lane, launched=False)
+                            # An agent that load kept from becoming ready in time starts on a second try
+                            # (#461), a fresh one, as nothing of the first runs now: steward's own terminal is
+                            # closed too.
+                            ready = isinstance(error, orca.StartFailed) and error.stage == orca.READINESS
+                            if not retry and ready:
+                                time.sleep(RESTART_WAIT)
+                                continue
+                            raise Refusal(*failed) from None
+                        # Under the lock: `lane retire` stops that dispatch, or refuses while none names one.
+                        if dispatch:
+                            unnamed = dispatch
+                            lanes.update_record(
+                                self.root, lane, dispatch=dispatch, terminal=error.terminal or terminal
+                            )
+                            unnamed = None  # `running` names it
+                        raise Refusal(*failed.then(", and ", *running)) from None
+            finally:  # every exit, an interrupt or steward's own error too: no task is left ready (#582)
+                for task in tasks:
+                    tasks[task] = self._failed(task)
+        except log.ERRORS as error:  # what the start's refusal catches, Orca's or not
+            if not (tasks or bound is not False or unread or unnamed):
+                raise
+            left = _left(tasks, unread, run, bound, unnamed)
+            raise Refusal(*Marked(parts(error)).then(*left)) from None
         lanes.append(self.root, lane, "lane.dispatched", data, self.environ, by="root")
 
     def _launch(self, lane: str, record: dict) -> str:
@@ -682,6 +709,14 @@ class OrcaBackend(DispatchBackend):
             return terminal
         ready.unlink(missing_ok=True)
         raise self._withdraw(lane, terminal, failed)
+
+    def _failed(self, task: str) -> bool:
+        """Whether Orca marked the start's `task` failed, so no worker takes it."""
+        try:
+            orca.fail_task(self.environ, task)
+        except orca.OrcaError:
+            return False
+        return True
 
     def _withdraw(self, lane: str, terminal: str, failed: tuple[str, ...]) -> Refusal:
         """The start's refusal `failed`, once it closed the terminal its agent runs in (`_launch`), before any
@@ -1244,6 +1279,35 @@ def _written(write: Callable[[dict], bool | dict], data: dict) -> bool | dict:
         )
         text = plain.fitted(Written(data[key] or ""), *folded, *why, Written(data["message"]), ")")
         return write({**kept, key: text})
+
+
+def _left(
+    tasks: dict[str, bool], unread: bool, run: str | None, bound: bool | None, dispatch: str | None
+) -> Marked:
+    """What a refused start leaves in Orca, as words its refusal adds (#582): no command of Orca's removes a
+    task or unbinds a Run (orca-ide 1.4.305). Each task it made (`tasks`), failed unless Orca refused that, in
+    the coordinator's Run, and that Run when this start `bound` it, which the next start dispatches into. What
+    Orca may hold that its answer did not name: a task, when `unread`, and a Run, when `bound` is None. The
+    `dispatch` Orca reported and steward could not record, whose worker may still run."""
+    where = "the Run this start bound to the coordinator's terminal" if bound else "the coordinator's Run"
+    keeps = f"the task{'s' * (len(tasks) > 1)} it made in {where}" if tasks else where if bound else ""
+    maybe = f"a task it made {'there' if keeps else 'in ' + where}" if unread else ""
+    if bound is None:
+        maybe = "a Run bound to the coordinator's terminal"
+    held = " and may keep ".join(filter(None, (keeps, maybe and f"{maybe} that steward could not name")))
+    commands = (("removes a task", tasks or unread), ("unbinds a Run", bound is not False))
+    cannot = " or ".join(what for what, needed in commands if needed)
+    kept = f"; Orca {'keeps' if keeps else 'may keep'} {held}, as no command of Orca's {cannot}"
+    left = Marked((kept,) if held else ())
+    if bound is not False:
+        left = left.then(": the next lane start dispatches into that Run")
+    if dispatch:
+        worker = Marked(("; the worker Orca started may still run, though no record names it",))
+        left = left.then(*worker.marked("The dispatch", Written(dispatch)))
+    for marker, failed in (("The failed task{}", True), ("The task{} Orca would not mark failed", False)):
+        if named := [task for task, ok in tasks.items() if ok is failed]:
+            left = left.marked(marker.format("s" * (len(named) > 1)), Written(", ".join(named)))
+    return left if run is None else left.marked("The Run", Written(run))
 
 
 def said(error: orca.OrcaError) -> Marked:

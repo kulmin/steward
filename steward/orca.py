@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from steward import environment, events, lanes, log, process
-from steward.dispatch import Marked, Parted, Written
+from steward.dispatch import Marked, Parted, Written, parts
 
 REACH_TIMEOUT = 5.0
 CALL_TIMEOUT = 120.0
@@ -83,6 +83,11 @@ class Unanswered(OrcaError):
 
 class ContractError(Unanswered):
     """Orca answered in a shape steward does not read; the message names the field."""
+
+
+class Unbound(Unanswered):
+    """`run-create` gave no answer steward can read, and nor did `run-current` after it: Orca may have bound a
+    Run to the caller's terminal that steward cannot name (`ensure_run`)."""
 
 
 class Ended(Exception):
@@ -217,7 +222,7 @@ def _run(
                     raise Ended from None
             except (OSError, ValueError) as error:  # once the child ran
                 unread = Marked(("steward could not read its answer",))
-                raise OrcaError(*unread.marked("The system said", Written(str(error)))) from None
+                raise Unanswered(*unread.marked("The system said", Written(str(error)))) from None
     return child.returncode, out, err
 
 
@@ -263,11 +268,17 @@ def call(
     `until` (see `_run`) ended it. A command that is not `own`, a lane's own message or mailbox read, is the
     coordinator's and may register, create, change or remove something in the owner's Orca, which a lane
     reaches too: it runs only with the evidence that this is the coordinator (`coordinator`, which a `pull`
-    of the coordinator's own Run reads without its multiplexer clause), and never without it (#124)."""
+    of the coordinator's own Run reads without its multiplexer clause), and never without it (#124). That
+    evidence is read out of files, so steward's own error there (`log.ERRORS`, out of files, say) is Uncalled
+    too: every caller's handler of an Orca call catches all a call can fail with (#582)."""
     command = cli(environ)
     verb = " ".join(arg for arg in args[:2] if not arg.startswith("-"))
     if not own:
-        root, why = coordinator(environ, pull)
+        try:
+            root, why = coordinator(environ, pull)
+        except log.ERRORS as error:
+            unread = Marked((f"{verb}: refused: steward could not read whether this is the coordinator",))
+            raise Uncalled(*unread.marked("Why", *parts(error))) from None
         if root is None:
             refused = Marked((f"{verb}: refused: this is no coordinator's Orca terminal at its root",))
             raise Uncalled(*refused.marked("Why", *why))  # what ORCA_* say, behind a marker (#356)
@@ -498,15 +509,26 @@ def current_run(environ: Mapping[str, str], pull: bool = False) -> str | None:
     return None if run is None else _get(run, "id", str, "run-current: run")
 
 
-def ensure_run(environ: Mapping[str, str], root: Path, objective: str) -> str:
+def ensure_run(environ: Mapping[str, str], root: Path, objective: str) -> tuple[str, bool]:
     """The id of the Run bound to the caller's coordinator terminal of the project at `root`, which it
     creates and binds unless one is: `run-create` always makes a new Run and rebinds to it, which would
-    leave every running lane's messages in the old one."""
+    leave every running lane's messages in the old one. And whether it bound that Run: a `run-create` that
+    gave no answer steward reads may have bound one all the same, so the Run bound once it failed is the one
+    it bound (#582); Unbound when steward cannot read that either."""
     with _alone(root, "it cannot check the coordinator's Run in Orca"):
-        if (run := current_run(environ)) is None:
+        if (run := current_run(environ)) is not None:
+            return run, False
+        try:
             result = call(environ, "orchestration", "run-create", "--objective", objective)
-            run = _get(result, "run.id", str, "run-create")
-    return run
+            return _get(result, "run.id", str, "run-create"), True
+        except Unanswered as error:
+            try:
+                run = current_run(environ)
+            except OrcaError:
+                raise Unbound(*error.args[: -1 if error.said else None], said=error.said) from None
+            if run is None:
+                raise
+            return run, True
 
 
 def fresh_run(environ: Mapping[str, str], root: Path, objective: str, kept: str | None) -> str:

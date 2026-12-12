@@ -74,7 +74,7 @@ def skill(name):
     return (CHECKOUT / "skills" / name / "SKILL.md").read_text()
 
 
-# doctor's remedy for a Claude root's stopped watchers, with no live root `steward root` armed them for
+# doctor's remedy for a Claude root's stopped watchers, while no root that `steward root` started runs here
 RESTART = (
     "no root that `steward root` started runs on this host, so nothing arms them: the owner starts"
     " the root with `steward root`, ending first a root session it did not start"

@@ -1764,15 +1764,33 @@ def test_a_base_the_agents_input_cannot_carry_refuses_the_start_before_any_orca_
     assert lab.events() == [] and commands(lab) == []
 
 
-def test_a_run_orca_refuses_to_bind_refuses_the_start_and_leaves_nothing_it_made(lab, fake_bin):
-    # The Run is bound only once the agent sits at its prompt (#580): Orca's refusal then closes the agent's
-    # terminal, and the start's refusal removes the tree and retires the lane.
-    error = FIXTURES / "orca" / "error.json"
-    refuses = f'case "$*" in *run-create*) cat "{error}"; exit 1;; esac'
-    write_script(fake_bin / "orca-ide", f"{refuses}\n{ORCA_FAKES['stateful']}")
+@pytest.mark.parametrize("failing", ["run-create", "run record"])
+def test_a_run_orca_refuses_to_bind_refuses_the_start_and_leaves_nothing_it_made(
+    lab, fake_bin, monkeypatch, capsys, failing
+):
+    # The Run is bound only once the agent sits at its prompt (#580): a failure from there to `worker-start`,
+    # Orca's refusal or not (the Run's record write, say), closes the agent's terminal, and the start's
+    # refusal removes the tree and retires the lane.
+    if failing == "run-create":
+        error = FIXTURES / "orca" / "error.json"
+        refuses = f'case "$*" in *run-create*) cat "{error}"; exit 1;; esac'
+        write_script(fake_bin / "orca-ide", f"{refuses}\n{ORCA_FAKES['stateful']}")
+        said = "Orca: orchestration run-create"
+    else:
+        update_record = lanes.update_record
+
+        def full(root, lane, **fields):
+            if "run" in fields:
+                raise OSError(28, "No space left on device")
+            return update_record(root, lane, **fields)
+
+        monkeypatch.setattr(lanes, "update_record", full)
+        said = "No space left on device"
     lab.set_behaviour("exec sleep 60")
-    result = lab.start("--kind", "investigate")
-    assert result.returncode == 1 and "Orca: orchestration run-create" in result.stderr
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]) == 1
+    assert said in capsys.readouterr().err
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     assert lab.kinds(lane)[-2:] == ["lane.refused", "lane.retired"]
     assert "terminal close" in commands(lab) and not worker_running(lab)

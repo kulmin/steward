@@ -532,11 +532,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   it makes the lane id, so a Run refusal makes nothing, and, when none is, creates and binds one (`run-create`,
   as steward creates Orca projects on demand) only once the agent sits at its prompt, right before
   `task-create`: no command of Orca's unbinds a Run (orca-ide 1.4.305), so a start refused before then leaves
-  none bound (#580), and one Orca refuses there closes the agent's terminal and refuses as any other; a bound
-  Run is reused, since `run-create` always makes a new Run and rebinds, which would strand the running lanes'
-  messages in the old one. That check and create, like `repo list` and `repo add`, run under one host-wide
-  lock, since Orca refuses neither duplicate (orca-ide 1.4.223): two starts at once bind one Run and add a
-  repo once.
+  none bound (#580), and a failure from there to `worker-start`, Orca's or not, closes the agent's terminal
+  and refuses as any other; a bound Run is reused, since `run-create` always makes a new Run and rebinds,
+  which would strand the running lanes' messages in the old one. That check and create, like `repo list` and
+  `repo add`, run under one host-wide lock, since Orca refuses neither duplicate (orca-ide 1.4.223): two
+  starts at once bind one Run and add a repo once.
 - **The agent's input holds no control character.** Before it calls Orca or tmux, changes anything or stops
   a resumed lane, and before it names a lane, so nothing is recorded, `lane start` refuses in one line a
   brief, a rule snippet, or of what the preamble names the repo's setup, the project root, the base or the

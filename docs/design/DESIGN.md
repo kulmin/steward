@@ -2476,10 +2476,36 @@ The owner's runbook for moving the coordinator to a second machine, a Mac first,
 | **Rebuilt** | The SQLite cache (`local/cache/`), `node_modules`, build outputs, dev stacks |
 | **Machine-local, never moved** | The project root's local git repository (each machine's `init` makes its own), unlocked secret sessions and key files, Orca live state (`~/.config/orca`: runs, mailboxes, terminals), Docker and dev stacks, Claude and Codex session transcripts, `gh auth`, heavy slots and locks, `local/` (steward's runtime data: lane worktrees, lane locks and launch records, watcher state; customer dumps), monitor PIDs |
 
-**The same `~/Projects/...` paths on every machine.** The home itself differs on macOS (`/Users/<user>`,
-not `/home/<user>`), so nothing steward syncs depends on an absolute path: Claude Code's project memory
-directory is derived from the absolute cwd, and each machine links its own to `<root>/memory/` (§6.4);
-Codex's trust entries, Orca's registrations and lane worktrees are per machine.
+**Each machine's own paths (#568).** Steward runs under any user name and home, and one project works across
+machines where they differ: a Linux `/home/<a>` beside a Linux `/home/<b>`, and a Mac's `/Users/<c>`. The root
+is `~/Projects/<project>` on each, and steward reads no user name, so a user's only trace is the home. The
+rule: **every path steward acts on is derived on the machine that acts on it, from that machine's home and
+the project root as found there; a path another machine recorded in synced state is history to show, never
+a path to open, link, compare or lock.**
+
+- **What synced state holds of a path is history.** Steward writes an absolute path into `state/` only as a
+  record: a `lane.started`'s `worktree`, and the composed brief and the agent's argv its `brief` and `argv`
+  blobs hold, which name the root and the worktree as the starting machine had them; and the file a
+  `secret.read` of `get --to-file` wrote. `steward log`, `lane show` and the viewer show them. `project.toml`,
+  `rules/`, `memory/` and `vault/` hold none of steward's.
+- **Every reader acts on this machine's own.** An action on a lane reads this host's launch record in
+  `local/lanes/`, which names its worktree here; a lane another machine started has none here, so nothing
+  acts on it from the log. A redispatch takes from the parked lane's `lane.started` its spec and the fields
+  that hold no path (repo, branch, base, head, PR, issue, kind, agent, model and effort), never its composed
+  brief: the new lane's preamble names this machine's root and worktree. Expectation and owner-request checks
+  run only from this host's own copy (`local/monitors/checks/`), never from the log.
+- **Derived on each machine.** Claude Code's project directory for the root is keyed by the root's physical
+  path here, and each machine's `init` and `resume` link its own to `<root>/memory/` (§6.4), so doctor's
+  `memory` line judges this machine's link. Codex's trust entries, Orca's registrations, lane worktrees,
+  steward's registry, its block of `~/Projects/.stignore`, its Syncthing folder, the vault's key file
+  (`local/keys/`) and the lease's origin, a clone's, are each this machine's own.
+- **The one path an owner writes.** `[secrets] secret_tool` and `keepassxc_cli` in `project.toml` may start
+  with `~/`, the home the system lists for the user steward runs as on that machine, so one synced file names
+  each machine's own tool (§6.5).
+- Rules, notes and briefs are text: a path the owner or an agent writes into one is theirs to keep right.
+
+`tests/test_resume.py` hands a project between two such machines, users `a` and `b`, homes of different
+layout, over one root synced by its synced parts alone.
 
 ### 6.2 The lease: one coordinating machine at a time
 
@@ -3220,8 +3246,10 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
 `secret-tool` on PATH do not mean that KeePassXC serves the vault there (gnome-keyring may own the bus name,
 or nothing does). `[secrets] backend` is `keepassxc` (`keepassxc-cli`, the default, on every OS, macOS
 included; read by the agent of `secret unlock`) or `secret-service`. Steward finds each tool where the caller
-has no say: at the absolute path `[secrets] secret_tool` or `keepassxc_cli` gives, else on the system's
-default path (`confstr(_CS_PATH)`, `/usr/bin:/bin:/usr/sbin:/sbin` on macOS), and for `keepassxc-cli` then in
+has no say: at the absolute path `[secrets] secret_tool` or `keepassxc_cli` gives (one starting `~/` is under
+the home the system lists for the user steward runs as, never `$HOME`, which a lane sets, so one synced
+`project.toml` names each machine's own tool, §6.1), else on the system's default path (`confstr(_CS_PATH)`,
+`/usr/bin:/bin:/usr/sbin:/sbin` on macOS), and for `keepassxc-cli` then in
 KeePassXC.app (`/Applications/KeePassXC.app/Contents/MacOS`); never on PATH. A lane sets steward's PATH, so a
 tool found there could be its own. This keeps the choice of tool from the caller, not the tool's file
 from a lane, which runs as the owner (§2 Known limits). The `secret` line of `doctor` names the backend and

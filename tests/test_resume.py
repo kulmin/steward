@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 from helpers import CHECKOUT, ME, ORCA_FAKES, PEER, Cut, cut, steward, write_script
-from lanefixtures import COORDINATOR, WAIT, build, git, stop
+from lanefixtures import CLAUDE_CONFIG, COORDINATOR, WAIT, build, claude_config, git, stop
 from test_handoff import FakeSyncthing, drained, linked
 from test_lease import OTHER, SINCE, commit, host
 
@@ -363,6 +363,113 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
         assert retired.returncode == 0, retired.stderr
     finally:
         stop(lab)
+
+
+# Machine A's root in its `~/Projects`, as `init` makes one there (#568)
+@pytest.mark.parametrize("project", ["home/Projects/project"], indirect=True)
+def test_a_project_handed_between_machines_whose_users_and_homes_differ_runs_on_each_ones_own_paths(
+    lab, syncthing, monkeypatch, capsys, fake_bin, isolated_env
+):
+    # Machine A: user a, its home the test's. Machine B: user b, its home `<tmp>/Users/b`, as a Mac's is
+    # beside a Linux host's, with its own git, Claude and Syncthing config. They share the root by its synced
+    # parts alone (`sync`), at `~/Projects/project` on each
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+    for name, value in {
+        "FAKE_ORCA_STATE": lab.tmp / "orca",
+        "FAKE_ORCA_CALLS": lab.calls,
+        "FAKE_ORCA_BEHAVIOUR": lab.behaviour,
+        "FAKE_ORCA_PATH": CHECKOUT / "bin",
+        **COORDINATOR,
+        "USER": "a",
+        "LOGNAME": "a",
+    }.items():
+        monkeypatch.setenv(name, str(value))
+    a, b = dict(os.environ), lab.tmp / "Users" / "b"
+
+    def memory(root):
+        checks = doctor.diagnose(None, dict(os.environ), root)["checks"]
+        return [(each["status"], each["detail"]) for each in checks if each["name"] == "memory"]
+
+    coordinating(monkeypatch, lab.root)
+    assert cli.main(["init"]) == 0
+    link = init.claude_memory(lab.root, a)
+    (link / "from-a.md").write_text("a's note\n")  # as Claude on A writes it
+    assert memory(lab.root) == [("OK", f"{link} leads to {lab.root / 'memory'}")]
+    monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
+    monkeypatch.setattr(handoff, "POLL", 0.05)
+    lab.set_behaviour(PARKS)
+    lane = lab.started("--kind", "author", "--issue", "568")
+    other = None
+    try:
+        assert cli.main(["handoff", "--to", "peer", "--park"]) == 1  # the inbox holds its done report
+        drained(capsys)
+        assert cli.main(["handoff", "--to", "peer", "--park"]) == 0
+        head = git("rev-parse", f"steward/{lane.lower()}", cwd=lab.origin)
+        # B, with what A synced: the root's synced parts, and the tool's project, whose clone B makes
+        (b / ".codex").mkdir(parents=True)
+        shutil.copy(isolated_env / ".gitconfig", b)  # its maintenance off, and GitHub's URLs to the lab's
+        (b / ".claude.json").write_text(claude_config(CLAUDE_CONFIG))
+        for name, value in {
+            "HOME": b,
+            "XDG_CONFIG_HOME": b / ".config",
+            "XDG_CACHE_HOME": b / ".cache",
+            "XDG_DATA_HOME": b / ".local" / "share",
+            "XDG_STATE_HOME": b / ".local" / "state",
+            "USER": "b",
+            "LOGNAME": "b",
+        }.items():
+            monkeypatch.setenv(name, str(value))
+        other = FakeSyncthing(b, b / "Projects")
+        lab.taker, tool = b / "Projects" / "project", b / "Projects" / "steward" / "src" / "steward"
+        shutil.copytree(lab.tool, tool, symlinks=True)
+        shutil.copy(lab.tool.parents[1] / "project.toml", tool.parents[1])
+        monkeypatch.setattr(dispatch, "CHECKOUT", tool)
+        sync(lab)
+        coordinating(monkeypatch, lab.taker)
+        # B's init links B's own Claude path, keyed by B's root, so it recalls A's note; resume takes over
+        assert cli.main(["init"]) == 0
+        linked = init.claude_memory(lab.taker, os.environ)
+        assert linked.is_relative_to(b) and (linked / "from-a.md").read_text() == "a's note\n"
+        out = resume(capsys).out
+        assert f"parked: the lease's release vouches for {lane}\n" in out
+        assert memory(lab.taker) == [("OK", f"{linked} leads to {lab.taker / 'memory'}")]
+        report = doctor.diagnose(None, dict(os.environ), lab.taker)
+        assert not [each for each in report["checks"] if str(isolated_env) in each["detail"]]
+        # The parked lane starts again in B's tree, from its brief alone: none of A's paths reach it
+        redone = steward("lane", "redispatch", lane, cwd=lab.taker)
+        assert redone.returncode == 0, redone.stderr
+        new = redone.stdout.strip()
+        call = lab.wait(lambda: lab.call(2), what="the redispatched lane's agent")
+        assert Path(call["cwd"]).is_relative_to(lab.taker / "local" / "worktrees")
+        assert git("rev-parse", "HEAD", cwd=call["cwd"]) == head
+        assert str(isolated_env) not in call["stdin"] and str(lab.taker) in call["stdin"]
+        retired = steward("lane", "retire", new, cwd=lab.taker)
+        assert retired.returncode == 0, retired.stderr
+        # B's note reaches A through A's own link
+        (linked / "from-b.md").write_text("b's note\n")
+        shutil.copy(lab.taker / "memory" / "from-b.md", lab.root / "memory")
+        assert (link / "from-b.md").read_text() == "b's note\n"
+        # Nothing B keeps of its own names A's home: its home's files, its `.stignore`, and its root's
+        # `local/` but the cache, which holds the log, whose events A wrote are history
+        kept = [path for path in b.rglob("*") if not path.is_relative_to(b / "Projects")]
+        kept += [b / "Projects" / ".stignore", *(lab.taker / "local").rglob("*")]
+        kept = [path for path in kept if not path.is_relative_to(lab.taker / "local" / "cache")]
+
+        def held(path):
+            return (
+                os.fsencode(os.readlink(path))
+                if path.is_symlink()
+                else path.read_bytes()
+                if path.is_file()
+                else b""
+            )
+
+        assert not [path for path in kept if os.fsencode(isolated_env) in os.fsencode(f"{path}") + held(path)]
+    finally:
+        stop(lab)
+        if other:
+            other.server.shutdown()
+            other.server.server_close()
 
 
 # The case rename of #472: a root of the test's `~/Projects`, as `init` makes one there

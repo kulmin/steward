@@ -1,4 +1,5 @@
 import os
+import pwd
 import re
 
 import pytest
@@ -80,6 +81,27 @@ def test_one_rule_under_two_kinds_and_a_repo_named_like_a_rule_load(tmp_path):
     )
     loaded = config.load(tmp_path)
     assert (loaded.rules["author"], loaded.rules["gate"]) == (("style", "App"), ("style",))
+
+
+def test_a_secret_tool_under_home_is_each_machines_own_and_never_the_callers_home(tmp_path, monkeypatch):
+    # One synced project.toml on two machines whose user names and homes differ (#568): `~/` is the home the
+    # system lists for the user steward runs as there, never $HOME, which a lane sets as it sets PATH
+    (tmp_path / "project.toml").write_text(
+        '[secrets]\nsecret_tool = "~/bin/secret-tool"\nkeepassxc_cli = "~/bin/keepassxc-cli"\n'
+    )
+    monkeypatch.setenv("HOME", str(tmp_path / "a-lanes-home"))
+    for user, home in [("a", "/home/a"), ("b", "/Users/b")]:
+        entry = pwd.struct_passwd((user, "x", os.getuid(), os.getgid(), user, home, "/bin/sh"))
+        monkeypatch.setattr(pwd, "getpwuid", lambda uid, entry=entry: entry)
+        loaded = config.load(tmp_path)
+        assert (loaded.secret_tool, loaded.keepassxc_cli) == (
+            f"{home}/bin/secret-tool",
+            f"{home}/bin/keepassxc-cli",
+        )
+    # A uid the system lists no home for (a container's bare uid) is steward's own config error, never a crash
+    monkeypatch.setattr(pwd, "getpwuid", {}.__getitem__)  # KeyError, as pwd raises
+    with pytest.raises(config.ConfigError, match=f"secret_tool.*names ~/, .*no home for uid {os.getuid()}"):
+        config.load(tmp_path)
 
 
 def test_unknown_keys_from_a_newer_steward_warn_without_failing_doctor(project, monkeypatch):

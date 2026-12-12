@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import pwd
 import re
 import tomllib
 import zoneinfo
@@ -262,8 +263,18 @@ def load(root: Path) -> Config:
         )
     secret_tools = {key: secrets.get(key, str, "") for key in ("secret_tool", "keepassxc_cli")}
     for key, path in secret_tools.items():
+        # `~/` is the home the system lists for this machine's user, so one synced file names each machine's
+        # own tool (#568); never $HOME, which a lane sets, as it sets PATH
+        if path.startswith("~/"):
+            try:
+                home = pwd.getpwuid(os.getuid()).pw_dir
+            except KeyError:  # no passwd entry: a container's bare uid, or a failed NSS lookup
+                raise secrets.error(
+                    key, f"names ~/, but the system lists no home for uid {os.getuid()}"
+                ) from None
+            secret_tools[key] = path = os.path.join(home, path[2:])
         if path and not os.path.isabs(path):
-            raise secrets.error(key, f"must be an absolute path, not {path!r}")
+            raise secrets.error(key, f"must be an absolute path or one under ~/, not {path!r}")
     tools = plain.per_lane_kind("allowed_tools")
     waits = plain.table("ask_wait")
     tables.append(waits)
@@ -395,7 +406,7 @@ codex = {DEFAULT_ASK_WAIT["codex"]}
 # The vault group agents may read through `steward secret`, for example "agents/<project>/"; empty: none.
 # backend: keepassxc (keepassxc-cli, on every OS, read by the agent `steward secret unlock` starts) or
 # secret-service (secret-tool, KeePassXC serving it). secret_tool, keepassxc_cli: the tool's absolute path,
-# when the system's default path lacks it (never PATH).
+# or "~/…" under each machine's own home, when the system's default path lacks it (never PATH).
 [secrets]
 agent_prefix = ""
 backend = "keepassxc"

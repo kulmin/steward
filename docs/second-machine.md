@@ -3,7 +3,10 @@
 A steward project moves between machines in three ways (DESIGN §6): its state syncs through the Syncthing
 folder `~/Projects`, its code moves through GitHub, and the project lease decides which machine coordinates.
 This runbook moves the steward project's coordinator from the Linux host to a Mac. The same steps serve any
-second machine; only step 1 is Mac-specific.
+second machine; only step 1 is Mac-specific. The user name and the home may differ between the machines, as
+`/home/<a>` beside `/home/<b>` or the Mac's `/Users/<c>`: steward derives every path it acts on from the
+home of the machine it runs on, and treats a path another machine recorded as history (DESIGN §6.1). Only the
+project's place under the home is the same, `~/Projects/<project>` on each.
 
 Each command here is checked against steward's code, and `tests/test_skills.py` parses every `steward`
 command line in this file against the CLI, so a renamed command or flag fails the suite. A step marked
@@ -86,8 +89,8 @@ of the prefix. It refuses where a vault or a key file is already there, and repl
 - **Claude Code** and **Orca** (with its `orca-ide` CLI), as on the Linux host.
 - **KeePassXC**: `brew install --cask keepassxc`. Steward finds `keepassxc-cli` inside
   `/Applications/KeePassXC.app`. The vault (`vault/agents.kdbx`) syncs, but its key file never does: copy
-  `~/Projects/steward/local/keys/agents.keyx` from the Linux host by hand, after step 3, to the same path,
-  mode 600.
+  `~/Projects/steward/local/keys/agents.keyx` from the Linux host by hand, after step 3, to the same path under
+  the Mac's home, mode 600.
 - `~/.local/bin` on `PATH` (for zsh, in `~/.zprofile`), where `install` links `steward`.
 
 ## 2. Clear the Mac's `~/Projects`, then give it steward (unverified on a Mac)

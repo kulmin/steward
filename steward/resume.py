@@ -24,9 +24,8 @@ import stat
 import subprocess
 import sys
 import zoneinfo
-from collections.abc import Callable
 from pathlib import Path, PurePosixPath
-from typing import NoReturn, TypeVar
+from typing import NoReturn
 
 from steward import (
     cache,
@@ -48,7 +47,7 @@ from steward import (
     syncthing,
     watch,
 )
-from steward.dispatch import Denied, Marked, Refusal, Refused, Written, parts, restorable
+from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.project import register, registry_path, resolve
 
 INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `install` at for the project
@@ -59,7 +58,8 @@ AGAIN = "; `steward resume` again is safe"
 STEAL = "only with the owner's explicit OK, `steward resume --steal --reason \"<the owner's words>\"`"
 WITHOUT = "taken over without it, by --steal"  # the warning of what the owner's steal goes on without
 _say = handoff._say
-T = TypeVar("T")
+_written = init._written
+LOCKED = "steward cannot take its init lock, so it makes no repository here"  # `init.locked`
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -98,9 +98,11 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
     epoch, previous = _lease(root, project, args, environ, zone, checked)
     try:
         _vouch(root, previous)
-        init._repository(root)  # this machine's own, which Syncthing never carries: Orca hosts the root in it
+        # This machine's own repository, which Syncthing never carries: Orca hosts the root in it
+        with init.locked(environ, LOCKED):
+            init._repository(root)
         for repo in project.repos:
-            _repo(root, repo)
+            _repo(root, repo, environ)
         _say("code: every repo is cloned or fetched, its submodules initialised and its setup run")
         _written(init.claude_memory(root, environ), stat.S_IFLNK, lambda: init.link_memory(root, environ))
         for warning in init.memory_overrides(root, environ):
@@ -260,7 +262,7 @@ def _released(root: Path, project: config.Config, steal: bool, environ: dict[str
     made (its commit records its event's clock) and the log here lacks that `lease.released` event: Syncthing
     has not brought what that host wrote last. The owner's `steal` takes over without it, as when that host is
     gone for good. None with no arbiter, or no lease on origin."""
-    if (arbiter := _arbiter(root, project)) is None:
+    if (arbiter := _arbiter(root, project, environ)) is None:
         return None
     source, url = arbiter
     here = events.host_id(root, environ, create=True)
@@ -304,7 +306,7 @@ def _lease(
     None for each with no arbiter, and for the change with no change before it. Each refusal once its push
     landed says this host holds the lease (`_held`), but where another host's change came after it, as this
     host then holds none."""
-    if (arbiter := _arbiter(root, project)) is None:
+    if (arbiter := _arbiter(root, project, environ)) is None:
         _say("lease: none, as project.toml names no ops or primary repo")
         return None, None
     source, url = arbiter
@@ -388,63 +390,27 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
     _say(f"projects: {len(roots)} under {projects} registered, and steward's block of .stignore written")
 
 
-def _arbiter(root: Path, project: config.Config) -> tuple[Path, str] | None:
+def _arbiter(root: Path, project: config.Config, environ: dict[str, str]) -> tuple[Path, str] | None:
     """The lease's arbiter checkout and origin's URL (`lease.origin`), through which steps 2 and 3 read the
-    lease, the checkout cloned first when it is not here (`_cloned`), as on a machine that takes the project
-    over for the first time; None with no arbiter."""
+    lease, the checkout cloned first when it is not here (`init.clone`), as on a machine that takes the
+    project over for the first time; None with no arbiter."""
     repo = lease.arbiter(project)
     if repo is None:
         return None
-    _cloned(root, repo)
+    with init.locked(environ, LOCKED):
+        init.clone(root, repo)
     return lease.origin(root, repo)
 
 
-def _cloned(root: Path, repo: config.Repo) -> Path:
-    """The `[[repos]]` checkout `src/<name>`, cloned from GitHub at its slug when nothing is there, by a clone
-    into a dot-name beside it (`syncthing.STAGING`), which `.stignore` excludes, that becomes it whole by a
-    rename in one directory, so on one filesystem, and a clone cut off leaves nothing a run again reads as the
-    checkout. What a clone cut off left there is deleted, never a link, nor through one: a link there, which
-    steward never makes, refuses, and so does what the delete could not remove, with the owner's bits back as
-    its step only where they clear the delete's error (`restorable`), and the first entry left behind its
-    marker. The clone is bounded by its progress, the growth of what it makes (`dispatch.git`'s `grows`)."""
-    checkout = root / "src" / repo.name
-    # Handoff's probe of whether a checkout is cloned here, a link at `src` or here refused before it
-    # (`syncthing.unlinked`); a rename onto anything else that is there (a file) fails, so it is never
-    # replaced
-    if not dispatch.probe(stat.S_ISDIR, checkout):
-        url = dispatch.https_url(repo.slug)
-        staging = checkout.with_name(syncthing.STAGING.format(repo.name))
-        _written(checkout.parent, stat.S_IFDIR, lambda: checkout.parent.mkdir(exist_ok=True))
-        if dispatch.probe(stat.S_ISLNK, staging, follow=False):
-            raise Refused(
-                f"{staging} is a link, which steward never makes there, so it neither deletes it nor clones "
-                "there; move it away"
-            )
-        failed = dispatch.delete(Path(events.real(staging.parent)) / staging.name)
-        if dispatch.probe(bool, staging, follow=False):  # anything there still, as a mode is never 0
-            why = f" ({failed[1].strerror or failed[1]})" if failed else ""
-            left = (f"{staging} holds what a clone cut off left, which steward could not delete{why}",)
-            restored = failed is not None and restorable(failed[1])
-            found = (Denied(left, str(staging)) if restored else Marked((*left, "; clear that"))).then(
-                ", or move it away"
-            )
-            raise Refusal(*(found.marked("The first entry left", Written(failed[0])) if failed else found))
-        # Named origin, as every read after it names it, whatever the owner's `clone.defaultRemoteName`
-        clone = ("clone", "--no-recurse-submodules", "--origin", "origin", url, str(staging))
-        dispatch.git(*clone, cwd=checkout.parent, remote=url, grows=staging)
-        _written(checkout, stat.S_IFDIR, lambda: os.rename(staging, checkout))
-        _say(f"cloned: {checkout}")
-    return checkout
-
-
-def _repo(root: Path, repo: config.Repo) -> None:
-    """One `[[repos]]` checkout, cloned when it is not here (`_cloned`), else, through steward's own git
+def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> None:
+    """One `[[repos]]` checkout, cloned when it is not here (`init.clone`), else, through steward's own git
     directory for it, its default branch fetched into its remote-tracking ref (`dispatch._fetch`); then its
     submodules initialised and updated but for those the owner keeps as they are (`_submodules`), refused
     first where origin has several URLs, and its `setup` run. Its fetch and submodule updates are bounded by
     the growth of its git directory, which holds its submodules' (`modules/`), and each repository either
     makes is whole, as the owner's git needs it (`dispatch.git`'s `grows`)."""
-    checkout = _cloned(root, repo)
+    with init.locked(environ, LOCKED):
+        checkout = init.clone(root, repo)
     common = dispatch.common_dir(checkout)  # a checkout with no .git refuses
     url = dispatch.origin_url(checkout, repo.slug)
     branch = Written(repo.default_branch)
@@ -683,22 +649,3 @@ def _report(root: Path, zone: zoneinfo.ZoneInfo, environ: dict[str, str]) -> Non
         connection.close()
     now.show(found)
     _say("resumed: this machine coordinates the project now")
-
-
-def _written(path: Path, kind: int, write: Callable[[], T]) -> T:
-    """`write`, a step of resume's that makes `path` a `kind` or writes it anew, and its result; refused on an
-    OSError, never with the system's words alone (B10's rule, a cause only where a check shows it): something
-    else there as a look shows it (`dispatch.other`), else the system's words behind steward's cause, one
-    the owner's bits clear (`restorable`) with them back as the step (`watch.refused`), any other's with the
-    step to correct it. One of steward's own lines (`events.planted`'s) passes as it is."""
-    try:
-        return write()
-    except OSError as error:
-        if error.errno is None:
-            raise
-        if (other := dispatch.other(path, kind)) is not None:
-            raise other from None
-        refusal = Marked(watch.refused(f"steward could not write {path}", path.parent, error))
-        if not restorable(error):
-            refusal = refusal.then("; correct what the system says")
-        raise Refusal(*refusal) from None

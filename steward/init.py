@@ -14,12 +14,13 @@ import string
 import sys
 import time
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import TypeVar
 
 from steward import config, dispatch, environment, events, log, orca, process, syncthing, watch
 from steward.config import ConfigError
-from steward.dispatch import Marked, Written
+from steward.dispatch import Denied, Marked, Refusal, Refused, Written, restorable
 from steward.project import ProjectError, register, registered, registry_path, unregister, utf8
 
 LAYOUT = ("state/log", "state/blobs", "rules")
@@ -34,6 +35,7 @@ UNMERGED = "unmerged-{host}-{day}"
 MOVED = "moved-from"  # in `local/`: the path the root was at as `handoff --here` handed it off to move
 # Where to remove a repo from Orca, whose CLI removes none (orca-ide 1.4.245)
 ORCA_REMOVE = "remove it in Orca's window (Remove Project), as Orca's CLI removes no repo"
+T = TypeVar("T")
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -56,12 +58,19 @@ def run(args: argparse.Namespace) -> int:
 
 
 def init(root: Path, environ: dict[str, str], *, new: bool = False) -> int:
-    # One at a time on this host: two inits of one root would each take the other's `.git.partial` for one an
-    # init left, and two of any roots would each write the registry without the other's root.
-    registry = registry_path(environ)
-    cause = "steward cannot take its init lock, so it initialises no project"
-    with watch.locked(registry.with_name("init.lock"), top=registry.parent, cause=cause):
+    # One at a time on this host: two inits of any roots would each write the registry without the other's
+    # root, and a resume's clone waits for it (`locked`).
+    with locked(environ, "steward cannot take its init lock, so it initialises no project"):
         return _init(root, environ, new)
+
+
+def locked(environ: Mapping[str, str], cause: str) -> contextlib.AbstractContextManager[bool]:
+    """This host's init lock, held by a whole init and by each of resume's calls of `_repository` and `clone`:
+    so no two steward processes make a repository or a clone at once, where each would delete or rename the
+    other's staging (`.git.partial`, `.<name>.clone`) as one cut off, and a partial one would become the
+    checkout (#573). Never taken twice in one process, where the second take blocks."""
+    registry = registry_path(environ)
+    return watch.locked(registry.with_name("init.lock"), top=registry.parent, cause=cause)
 
 
 def _init(root: Path, environ: dict[str, str], new: bool) -> int:
@@ -123,6 +132,10 @@ def _init(root: Path, environ: dict[str, str], new: bool) -> int:
         print(log.inert(f"WARN: {warning}"))
     for guarded, said in guard_root(root):
         print(log.inert(said if guarded else f"WARN: {said}"))
+    # Each repo's clone, where none is here yet, as on a new project's machine, so a lease and a lane find it;
+    # after the block that excludes it, and before Orca registers it below (#573)
+    for repo in project.repos:
+        clone(root, repo)
     # Wherever Orca runs, the root is the coordinator's Orca project and each clone a lane-source Orca repo,
     # which only the coordinator registers, from its Orca terminal at the root (#124).
     at, why = orca.coordinator(environ)
@@ -318,6 +331,44 @@ def clones(project: config.Config) -> list[Path]:
     """The `src/<repo>` clones of the project's repos on this machine, the sources of lane worktrees."""
     sources = [project.root / "src" / repo.name for repo in project.repos]
     return [source for source in sources if (source / ".git").exists()]
+
+
+def clone(root: Path, repo: config.Repo) -> Path:
+    """The `[[repos]]` checkout `src/<name>`, cloned from GitHub at its slug when nothing is there, by a clone
+    into a dot-name beside it (`syncthing.STAGING`), which `.stignore` excludes, that becomes it whole by a
+    rename in one directory, so on one filesystem, and a clone cut off leaves nothing a run again reads as the
+    checkout. What a clone cut off left there is deleted, never a link, nor through one: a link there, which
+    steward never makes, refuses, and so does what the delete could not remove, with the owner's bits back as
+    its step only where they clear the delete's error (`restorable`), and the first entry left behind its
+    marker. The clone is bounded by its progress, the growth of what it makes (`dispatch.git`'s `grows`)."""
+    checkout = root / "src" / repo.name
+    # Handoff's probe of whether a checkout is cloned here, a link at `src` or here refused before it
+    # (`syncthing.unlinked`); a rename onto anything else that is there (a file) fails, so it is never
+    # replaced
+    if not dispatch.probe(stat.S_ISDIR, checkout):
+        url = dispatch.https_url(repo.slug)
+        staging = checkout.with_name(syncthing.STAGING.format(repo.name))
+        _written(checkout.parent, stat.S_IFDIR, lambda: checkout.parent.mkdir(exist_ok=True))
+        if dispatch.probe(stat.S_ISLNK, staging, follow=False):
+            raise Refused(
+                f"{staging} is a link, which steward never makes there, so it neither deletes it nor clones "
+                "there; move it away"
+            )
+        failed = dispatch.delete(Path(events.real(staging.parent)) / staging.name)
+        if dispatch.probe(bool, staging, follow=False):  # anything there still, as a mode is never 0
+            why = f" ({failed[1].strerror or failed[1]})" if failed else ""
+            left = (f"{staging} holds what a clone cut off left, which steward could not delete{why}",)
+            restored = failed is not None and restorable(failed[1])
+            found = (Denied(left, str(staging)) if restored else Marked((*left, "; clear that"))).then(
+                ", or move it away"
+            )
+            raise Refusal(*(found.marked("The first entry left", Written(failed[0])) if failed else found))
+        # Named origin, as every read after it names it, whatever the owner's `clone.defaultRemoteName`
+        cloning = ("clone", "--no-recurse-submodules", "--origin", "origin", url, str(staging))
+        dispatch.git(*cloning, cwd=checkout.parent, remote=url, grows=staging)
+        _written(checkout, stat.S_IFDIR, lambda: os.rename(staging, checkout))
+        print(log.inert(f"cloned: {checkout}"), flush=True)
+    return checkout
 
 
 def made_by_steward(root: Path) -> bool:
@@ -552,3 +603,23 @@ def link_memory(root: Path, environ: Mapping[str, str]) -> None:
             warning = f"{shared} holds notes, so {link} moved to {aside}: merge its notes, then delete it"
             print(log.inert(f"WARN: {warning}"))
     print(log.inert(f"linked: {link} to {shared}"))
+
+
+def _written(path: Path, kind: int, write: Callable[[], T]) -> T:
+    """`write`, a step of init's or resume's that makes `path` a `kind` or writes it anew, and its result;
+    refused on an OSError, never with the system's words alone (B10's rule, a cause only where a check shows
+    it): something else there as a look shows it (`dispatch.other`), else the system's words behind
+    steward's cause, one the owner's bits clear (`restorable`) with them back as the step (`watch.refused`),
+    any other's with the step to correct it. One of steward's own lines (`events.planted`'s) passes as it
+    is."""
+    try:
+        return write()
+    except OSError as error:
+        if error.errno is None:
+            raise
+        if (other := dispatch.other(path, kind)) is not None:
+            raise other from None
+        refusal = Marked(watch.refused(f"steward could not write {path}", path.parent, error))
+        if not restorable(error):
+            refusal = refusal.then("; correct what the system says")
+        raise Refusal(*refusal) from None

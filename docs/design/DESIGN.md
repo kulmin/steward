@@ -2381,6 +2381,12 @@ demand"*. So:
 - **Orca projects on demand.** `steward init`, and the coordinator's `steward doctor` when it finds it
   missing, register the root as an Orca repo (`orca-ide repo add --path <root>`) whenever Orca answers and
   they run in the coordinator's Orca terminal at the root (§2), and never touch another Orca repo or project.
+- **Every repo is cloned by `steward init`.** Each `[[repos]]` entry with nothing at `src/<repo>` yet is
+  cloned there from GitHub at its slug, after steward's block of `.stignore` (§6.3) and before Orca
+  registers the clones, by the one clone step resume's step 4 uses too (§6.6); a clone, or anything else,
+  already there is left as it is. So a new project's first `init` with its repos listed, and a second
+  machine's, leave every clone the lease and the lanes read, with none made by hand (#573). A command that
+  reads a clone not here at all refuses with `steward init` as its remedy, doctor's `lease` line too.
 - Each code repo under `src/<repo>` is registered as **its own Orca repo**, under which its lane worktrees
   show: steward makes each with `git worktree add` under `<root>/local/worktrees/`, and `worker-start
   --worktree path:<p>` dispatches the agent into it (§2). Steward registers the clone (`orca-ide repo add
@@ -3409,9 +3415,9 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    lists it, at `<project>/src/<name>` as that project's `[[repos]]` entry `<name>`. A tool checkout
    anywhere else, or one its project does not list, refuses, named, with that layout as the remedy. A
    checkout with no git repository (no `.git`, as an archive copy has), the tool's in or out of that layout
-   or a `[[repos]]` one, refuses, named, with the remedy to replace it with a clone, so git never reads the
-   repository of a directory above it; the ops or primary repo's checkout the lease check, which reads it
-   first, refuses so. A `.git` steward cannot look up, as in a checkout it cannot search, may be there, so
+   or a `[[repos]]` one, refuses, named, with the remedy to replace it with a clone (`steward init`, which
+   clones it, where nothing is there), so git never reads the repository of a directory above it; the ops
+   or primary repo's checkout the lease check, which reads it first, refuses so. A `.git` steward cannot look up, as in a checkout it cannot search, may be there, so
    it refuses with that cause instead, as every read of a checkout's git directory does.
 3. **Inbox.** Every entry is in a delivery and every delivery is acknowledged, and no Orca Run is kept
    (`inbox.kept`), so none may hold a message no pull logged; else `steward inbox drain` and `--ack`.

@@ -442,9 +442,9 @@ def _watchers(root: Path, agent: str) -> tuple[str, ...]:
     (`watch.claude_root`), so a re-arm of the relay, which the root runs itself, is the remedy; with no such
     root (none runs yet, or a root session `steward root` did not start), only a start through `steward
     root`, which the owner makes (#580). A Codex root runs no `inbox` (C1) and no relay, as Orca's nudge
-    wakes it (C5). The root's agent is that of the root `steward root` armed them for last (`watch.armed`),
-    else `agent`, the one it starts (`dispatch.agent`), never the caller's: doctor may run in a plain shell
-    (#582)."""
+    wakes it (C5). The root's agent is that of the root `steward root` armed them for last, while it runs
+    (`watch.armed`), else `agent`, the one it starts (`dispatch.agent`), never the caller's: doctor may run
+    in a plain shell (#582)."""
     try:
         last = watch.armed(root)
         codex = (last["agent"] if last else agent) == "codex"

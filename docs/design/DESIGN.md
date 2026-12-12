@@ -536,7 +536,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   and refuses as any other. Nor does any remove a task, so such a refusal names what it leaves in Orca: each
   task it made, failed, or not, when Orca refuses that while the worker it typed the brief to is unsettled,
   and the Run, which stays bound when this start bound it, for the next start to dispatch into (#582). Every
-  task is failed in one place, on every exit from the start, steward's own errors and interrupts included. A
+  task is failed in one place, on every exit from the start, steward's own errors and interrupts included,
+  and only once the dispatch of a worker the start started is on record, so nothing past `worker-start`
+  leaves a running worker no record names. An Orca call fails with an Orca error alone, steward's own error
+  as it reads the coordinator's evidence too, so each cleanup's one handler catches it. A
   `run-create` or `task-create` whose answer steward could not read (none in time, unreadable, a field
   missing) may have made its object all the same: the Run bound once `run-create` failed is the one it bound,
   and the refusal says Orca may hold a task, or a Run when steward cannot read the bound one either, that it
@@ -1819,9 +1822,9 @@ and never repeats an unchanged state:
   cursor persists, so no line is lost while no root runs: the root drains as it starts. `inbox` is never
   armed, as its waiter would keep Orca from nudging. One that stops while its root runs stays stopped
   until the root's next start, and doctor's `watchers` line names it. Doctor tells the root's agent by the
-  root `steward root` armed the watchers for last (`local/monitors/root.armed`, below), else by
-  `dispatch.agent`, the one `steward root` starts, never by its caller's: from a plain shell at a Codex root,
-  its line names no `inbox` and no relay (#582).
+  root `steward root` armed the watchers for last (`local/monitors/root.armed`, below) while that root runs,
+  else by `dispatch.agent`, the one `steward root` starts, never by its caller's: from a plain shell at a
+  Codex root, its line names no `inbox` and no relay (#582).
 - **A Claude root's watchers and its relay (#540).** A Claude Monitor ends at 30 minutes, so a watcher per
   Monitor cost the root a re-arm, and two wakes (the end, then `START`), every 30 minutes per watcher:
   the #538 audit counted 65% of the root's API calls for it. So `steward root` arms a Claude root's

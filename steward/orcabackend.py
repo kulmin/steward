@@ -610,6 +610,15 @@ class OrcaBackend(DispatchBackend):
                     try:
                         worker = orca.start_worker(self.environ, task, Path(record["worktree"]), terminal)
                         del tasks[task]  # the worker's
+                        # Recorded before any other step, a cleanup's Orca call too: so no error and no
+                        # interrupt past `worker-start` leaves a worker no record names (#582).
+                        data = {
+                            "task": worker.task,
+                            "dispatch": worker.dispatch,
+                            "run": worker.run,
+                            "terminal": worker.terminal or terminal,
+                        }
+                        lanes.update_record(self.root, lane, **data)  # first: what the coordinator acts on
                         break
                     except orca.OrcaError as error:
                         dispatch = error.dispatch if isinstance(error, orca.StartFailed) else None
@@ -638,13 +647,6 @@ class OrcaBackend(DispatchBackend):
             if not (tasks or bound is not False or unread):
                 raise
             raise Refusal(*Marked(parts(error)).then(*_left(tasks, unread, run, bound))) from None
-        data = {
-            "task": worker.task,
-            "dispatch": worker.dispatch,
-            "run": worker.run,
-            "terminal": worker.terminal or terminal,
-        }
-        lanes.update_record(self.root, lane, **data)  # first: what the coordinator acts on
         lanes.append(self.root, lane, "lane.dispatched", data, self.environ, by="root")
 
     def _launch(self, lane: str, record: dict) -> str:
@@ -1290,9 +1292,9 @@ def _left(tasks: dict[str, bool], unread: bool, run: str | None, bound: bool | N
     left = Marked((f"; Orca {'keeps' if keeps else 'may keep'} {held}, as no command of Orca's {cannot}",))
     if bound is not False:
         left = left.then(": the next lane start dispatches into that Run")
-    for marker, failed in (("The failed task", True), ("The task Orca would not mark failed", False)):
+    for marker, failed in (("The failed task{}", True), ("The task{} Orca would not mark failed", False)):
         if named := [task for task, ok in tasks.items() if ok is failed]:
-            left = left.marked(marker + "s" * (len(named) > 1), Written(", ".join(named)))
+            left = left.marked(marker.format("s" * (len(named) > 1)), Written(", ".join(named)))
     return left if run is None else left.marked("The Run", Written(run))
 
 

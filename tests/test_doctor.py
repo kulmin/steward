@@ -39,6 +39,7 @@ from steward import (
     orca,
     orcabackend,
     plain,
+    process,
     syncthing,
     watch,
 )
@@ -620,17 +621,24 @@ def test_the_contract_check_puts_what_orca_said_behind_its_marker(project, fake_
     )
 
 
-def test_doctor_judges_the_watchers_by_the_agent_of_the_root_steward_root_armed_them_for(project):
+@pytest.mark.parametrize("runs", [True, False], ids=["running", "ended"])
+def test_doctor_judges_the_watchers_by_the_agent_of_the_root_steward_root_armed_them_for(project, runs):
     # A root `steward root --agent codex` armed, in a project whose lanes start Claude (`dispatch.agent`), and
-    # doctor run from a plain shell: its watchers line names no `inbox` and the Codex remedy (#582).
-    armed = {"pid": os.getpid(), "started": "0", "agent": "codex"}
+    # doctor run from a plain shell: while that root runs, its watchers line names no `inbox` and the Codex
+    # remedy; once it ended (here a start time not its pid's), the root to come is `dispatch.agent`'s (#582).
+    started = process.start_time(os.getpid()) if runs else "0"
+    armed = {"pid": os.getpid(), "started": started, "agent": "codex"}
     events.replace(cache.monitors_dir(project) / watch.ROOT, json.dumps(armed), top=events.local_dir(project))
     assert load(project).agent == "claude"
     report = doctor.diagnose(str(project), dict(os.environ), project)
     (check,) = [check for check in report["checks"] if check["name"] == "watchers"]
-    names = ", ".join(name for name in watch.instances(project) if name != "inbox")
-    restart = "`steward root --agent codex` arms each in the root's Orca terminal: restart it there"
-    assert (check["status"], check["detail"]) == ("WARN", f"not running: {names}; {restart}")
+    names = ", ".join(name for name in watch.instances(project) if not (runs and name == "inbox"))
+    remedy = (
+        "`steward root --agent codex` arms each in the root's Orca terminal: restart it there"
+        if runs
+        else "no root that `steward root` started runs on this host, so nothing arms them"
+    )
+    assert check["status"] == "WARN" and check["detail"].startswith(f"not running: {names}; {remedy}")
 
 
 @pytest.mark.parametrize(

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from steward import environment, events, lanes, log, process
-from steward.dispatch import Marked, Parted, Written
+from steward.dispatch import Marked, Parted, Written, parts
 
 REACH_TIMEOUT = 5.0
 CALL_TIMEOUT = 120.0
@@ -268,11 +268,17 @@ def call(
     `until` (see `_run`) ended it. A command that is not `own`, a lane's own message or mailbox read, is the
     coordinator's and may register, create, change or remove something in the owner's Orca, which a lane
     reaches too: it runs only with the evidence that this is the coordinator (`coordinator`, which a `pull`
-    of the coordinator's own Run reads without its multiplexer clause), and never without it (#124)."""
+    of the coordinator's own Run reads without its multiplexer clause), and never without it (#124). That
+    evidence is read out of files, so steward's own error there (`log.ERRORS`, out of files, say) is Uncalled
+    too: every caller's handler of an Orca call catches all a call can fail with (#582)."""
     command = cli(environ)
     verb = " ".join(arg for arg in args[:2] if not arg.startswith("-"))
     if not own:
-        root, why = coordinator(environ, pull)
+        try:
+            root, why = coordinator(environ, pull)
+        except log.ERRORS as error:
+            unread = Marked((f"{verb}: refused: steward could not read whether this is the coordinator",))
+            raise Uncalled(*unread.marked("Why", *parts(error))) from None
         if root is None:
             refused = Marked((f"{verb}: refused: this is no coordinator's Orca terminal at its root",))
             raise Uncalled(*refused.marked("Why", *why))  # what ORCA_* say, behind a marker (#356)

@@ -1667,14 +1667,19 @@ def test_a_refused_orca_start_leaves_no_worktree_and_names_the_task_and_run_it_l
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
 
 
-@pytest.mark.parametrize("fails", [1, 2])
-def test_an_orca_start_whose_agent_was_not_ready_is_tried_once_more(lab, monkeypatch, fails):
+@pytest.mark.parametrize(
+    ("fails", "unfailed"), [(1, False), (2, False), (2, True)], ids=["1", "2", "2 unfailed"]
+)
+def test_an_orca_start_whose_agent_was_not_ready_is_tried_once_more(lab, monkeypatch, fails, unfailed):
     # Load keeps the agent from becoming ready in time, and Orca answers the start still `starting` (#461,
     # orca-ide 1.4.305; 1.4.269 failed it at that stage): once steward stopped it and closed the terminal it
     # opened for the agent, nothing of it runs, so after RESTART_WAIT a fresh task, terminal and worker start
-    # in the same worktree. A second such answer refuses, in Orca's words.
+    # in the same worktree, and the first try's task is failed. A second such answer refuses, in Orca's
+    # words, naming both tasks, as failed or, when Orca refuses that, as tasks Orca would not mark failed.
     lab.set_behaviour("exec sleep 60")
     monkeypatch.setenv("FAKE_ORCA_START_FAILS", ",".join([orca.READINESS] * fails))
+    if unfailed:
+        monkeypatch.setenv("FAKE_ORCA_FAILS", "orchestration task-update: task_not_startable")
     result = lab.start("--kind", "investigate")
     lane = lab.events()[0]["subject"].removeprefix("lane:")
     state = json.loads((lab.orca / "state.json").read_text())
@@ -1688,11 +1693,16 @@ def test_an_orca_start_whose_agent_was_not_ready_is_tried_once_more(lab, monkeyp
     if fails == 1:
         assert result.returncode == 0, result.stderr
         assert data_of(lab, lane, "lane.dispatched")["dispatch"] == dispatched and worker_running(lab)
+        assert [state["tasks"][dispatch["task"]]["status"] for dispatch in (first, second)] == [
+            "failed",
+            "dispatched",
+        ]
         return
     tasks = f"{first['task']}, {second['task']}"
+    named = "The tasks Orca would not mark failed" if unfailed else "The failed tasks"
     said = (
         f"Orca: worker-start: the worker is not ready{keeps('the tasks it made')}. Orca said: starting "
-        f"(stage awaiting_agent). The failed tasks: {tasks}. The Run: run_test\n"
+        f"(stage awaiting_agent). {named}: {tasks}. The Run: run_test\n"
     )
     assert result.returncode == 1 and result.stderr.endswith(said), result.stderr
     assert lab.kinds(lane)[-2:] == ["lane.refused", "lane.retired"] and not worker_running(lab)
@@ -1809,6 +1819,46 @@ def test_a_start_refused_past_its_task_by_an_error_of_steward_s_own_fails_and_na
     assert f". The failed task: {task}. The Run: run_test" in err
 
 
+@pytest.mark.parametrize("failure", ["out of files", "interrupt"])
+def test_a_start_whose_retry_started_a_worker_records_it_whatever_failing_the_first_task_meets(
+    lab, monkeypatch, failure
+):
+    # The first try's agent was not ready; the retry started a worker; failing the first try's task then meets
+    # steward's own error as `task-update` reads the coordinator's evidence, or an interrupt. The worker's
+    # dispatch is on record before that, and an Orca call fails with an Orca error alone, which the cleanup
+    # catches: the start is reported as it went, started and recorded, or cut off with its worker on record
+    # for the retire (#582).
+    lab.set_behaviour("exec sleep 60")
+    monkeypatch.setenv("FAKE_ORCA_START_FAILS", orca.READINESS)
+    monkeypatch.setattr(orcabackend, "RESTART_WAIT", 0)
+    evidence, raised = orca.coordinator, []
+
+    def fails(environ, pull=False):  # once, at the first Orca call after the second worker started
+        if not raised and len(json.loads((lab.orca / "state.json").read_text())["dispatches"]) == 2:
+            raised.append(failure)
+            raise KeyboardInterrupt if failure == "interrupt" else OSError(24, "Too many open files")
+        return evidence(environ, pull)
+
+    monkeypatch.setattr(orca, "coordinator", fails)
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    argv = ["lane", "start", "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]
+    if failure == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            cli.main(argv)
+    else:
+        assert cli.main(argv) == 0
+    lane = lab.events()[0]["subject"].removeprefix("lane:")
+    (dispatched,) = [
+        d
+        for d, made in json.loads((lab.orca / "state.json").read_text())["dispatches"].items()
+        if made["status"] == "dispatched"
+    ]
+    assert raised and lanes.owned(lab.root, lane)["dispatch"] == dispatched and worker_running(lab)
+    if failure != "interrupt":
+        assert data_of(lab, lane, "lane.dispatched")["dispatch"] == dispatched
+
+
 @pytest.mark.parametrize(("spec", "rule", "setup", "refused"), UNCARRIED.values(), ids=UNCARRIED)
 def test_a_control_character_in_the_agents_input_refuses_the_start_before_any_orca_call(
     lab, spec, rule, setup, refused
@@ -1897,18 +1947,19 @@ def test_a_start_whose_creating_call_s_answer_steward_cannot_read_says_what_orca
     lab, monkeypatch, capsys, drops, said, left
 ):
     # Orca made the task, or bound the Run, then answered in a shape steward does not read, and for the Run
-    # steward could not read the bound one either: the refusal says Orca may keep what steward cannot name
-    # (#582).
+    # steward could not read the bound one either, out of files as it reads the coordinator's evidence: the
+    # refusal says Orca may keep what steward cannot name (#582).
     monkeypatch.setenv("FAKE_ORCA_DROPS", f"orchestration {drops}")
-    current_run = orca.current_run
+    evidence, raised = orca.coordinator, []
 
-    def unread(environ, pull=False):  # once Orca bound a Run, as one whose answer steward cannot read
-        if json.loads((lab.orca / "state.json").read_text())["runs"]:
-            raise orca.Unanswered("orchestration run-current did not answer within 1 s")
-        return current_run(environ, pull)
+    def unread(environ, pull=False):  # once, as steward reads the bound Run again: steward's own error (#582)
+        if not raised and json.loads((lab.orca / "state.json").read_text())["runs"]:
+            raised.append(True)
+            raise OSError(24, "Too many open files")
+        return evidence(environ, pull)
 
     if drops.startswith("run-create"):
-        monkeypatch.setattr(orca, "current_run", unread)
+        monkeypatch.setattr(orca, "coordinator", unread)
     lab.set_behaviour("exec sleep 60")
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")

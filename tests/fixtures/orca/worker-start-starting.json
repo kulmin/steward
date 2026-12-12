@@ -1,0 +1,78 @@
+{
+  "id": "0f3f0feb-edd4-414c-9ec7-0f33d16bbc0d",
+  "ok": true,
+  "result": {
+    "runId": "run_a4c0d8f625be",
+    "taskId": "task_ae6e9cecc5e8",
+    "dispatchId": "ctx_11751101b079",
+    "state": "starting",
+    "stage": "awaiting_agent",
+    "readyBy": "2026-12-12T06:27:54.560Z",
+    "setup": {
+      "requested": "not_applicable",
+      "effective": "not_applicable",
+      "source": "existing_worktree",
+      "hookFound": false,
+      "startupPolicy": "start-immediately",
+      "state": "not_applicable"
+    },
+    "launch": {
+      "requested": {
+        "agent": null,
+        "model": null,
+        "effort": null
+      },
+      "effective": {
+        "agent": null,
+        "model": null,
+        "effort": null
+      }
+    },
+    "mode": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "user_default",
+      "detail": "Started a terminal agent worker, the default for new agent tabs in your settings."
+    },
+    "timeoutMs": 3000,
+    "effects": [
+      {
+        "kind": "worktree",
+        "action": "reused",
+        "id": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X"
+      },
+      {
+        "kind": "setup",
+        "action": "not_applicable",
+        "state": "not_applicable"
+      },
+      {
+        "kind": "terminal",
+        "role": "agent",
+        "action": "reused",
+        "id": "term_6acc3db6-6961-4838-841f-36ca07ac49f2"
+      }
+    ],
+    "screen": "[user@host lane_01X]$ claude",
+    "residualResources": [],
+    "nextCommands": [
+      "/home/user/.config/orca/cli/bin/orca orchestration worker-show --dispatch ctx_11751101b079 --json",
+      "/home/user/.config/orca/cli/bin/orca terminal read --terminal term_6acc3db6-6961-4838-841f-36ca07ac49f2 --screen",
+      "/home/user/.config/orca/cli/bin/orca orchestration worker-stop --dispatch ctx_11751101b079 --json"
+    ],
+    "next": "Worker term_6acc3db6-6961-4838-841f-36ca07ac49f2 (Dispatch ctx_11751101b079) is live, but its agent isn't ready yet. Orca types the task in once it is, and you're told when it reports; if it isn't ready by 2026-12-12T06:27:54.560Z, the start fails and you're told then. Carry on with other work or end your turn; starting this task again would run it twice. If you think this launch has hung, because its screen (`orca terminal read --terminal term_6acc3db6-6961-4838-841f-36ca07ac49f2 --screen`) shows something a fresh start would fix, stop it with `orca orchestration worker-stop --dispatch ctx_11751101b079` and retry it with `orca orchestration worker-start --task task_ae6e9cecc5e8 --retry-of ctx_11751101b079`.",
+    "keepOpenByDefault": false,
+    "run": {
+      "id": "run_a4c0d8f625be",
+      "objective": "steward steward",
+      "created": false
+    },
+    "mutation": {
+      "requestId": "63142b7b-b384-4375-8101-b0ed537e63e5",
+      "replayed": false
+    }
+  },
+  "_meta": {
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+  }
+}

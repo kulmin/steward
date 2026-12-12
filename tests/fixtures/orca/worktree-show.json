@@ -1,19 +1,19 @@
 {
-  "id": "12ee56a8-8b08-4ea6-8e9f-9d4b270eecb6",
+  "id": "94dd3b1b-a0b1-4fae-ab49-1c4102477326",
   "ok": true,
   "result": {
     "worktree": {
       "id": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X",
       "identity": {
-        "key": "wt2:local:1e3e0a6d-9a89-42af-80bc-eed3fa94c14c",
+        "key": "wt2:local:8a70521f-4ff6-4d82-abb6-6ca124ffe9fe",
         "executionHostId": "local",
-        "instanceId": "1e3e0a6d-9a89-42af-80bc-eed3fa94c14c"
+        "instanceId": "8a70521f-4ff6-4d82-abb6-6ca124ffe9fe"
       },
-      "instanceId": "1e3e0a6d-9a89-42af-80bc-eed3fa94c14c",
+      "instanceId": "8a70521f-4ff6-4d82-abb6-6ca124ffe9fe",
       "repoId": "095a8ff6-421a-439c-9496-2e34c3616d9e",
       "hostId": "local",
       "path": "/Projects/project/local/worktrees/lane_01X",
-      "head": "e0b0c595f64b563e83983e52a3f7017621955673",
+      "head": "2658d5f810094b941761c5024307878ba0f67367",
       "branch": "refs/heads/steward/lane_01x",
       "isBare": false,
       "isMainWorktree": false,
@@ -35,7 +35,7 @@
       "isArchived": false,
       "isUnread": false,
       "isPinned": false,
-      "sortOrder": 1795423540996,
+      "sortOrder": 1797055405393,
       "lastActivityAt": 0,
       "workspaceStatus": "in-progress",
       "parentWorktreeId": null,
@@ -43,7 +43,7 @@
       "lineage": null,
       "git": {
         "path": "/Projects/project/local/worktrees/lane_01X",
-        "head": "e0b0c595f64b563e83983e52a3f7017621955673",
+        "head": "2658d5f810094b941761c5024307878ba0f67367",
         "branch": "refs/heads/steward/lane_01x",
         "isBare": false,
         "isMainWorktree": false
@@ -57,8 +57,8 @@
       "parent": null,
       "address": {
         "environment": "local",
-        "worktree": "identity:wt2:local:1e3e0a6d-9a89-42af-80bc-eed3fa94c14c",
-        "line": "--environment local --worktree identity:wt2:local:1e3e0a6d-9a89-42af-80bc-eed3fa94c14c"
+        "worktree": "identity:wt2:local:8a70521f-4ff6-4d82-abb6-6ca124ffe9fe",
+        "line": "--environment local --worktree identity:wt2:local:8a70521f-4ff6-4d82-abb6-6ca124ffe9fe"
       }
     }
   },

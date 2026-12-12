@@ -1,22 +1,22 @@
 {
-  "id": "a87f55bb-077a-4fe0-83b6-427df047afda",
+  "id": "e20ce567-a36a-46e6-b671-73bbaa733e3c",
   "ok": true,
   "result": {
     "terminal": {
-      "handle": "term_6696d102-ca68-4af5-b652-491d54ff7812",
-      "ptyId": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X@@07a9c264",
-      "incarnationId": "7f34f25f-6d6c-4021-892d-32f33c26e623",
+      "handle": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
+      "ptyId": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X@@4376c85e",
+      "incarnationId": "1cb50b90-95ed-41c4-be29-438d642bb574",
       "orphaned": false,
       "worktreeId": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X",
       "worktreePath": "/Projects/project/local/worktrees/lane_01X",
       "branch": "refs/heads/steward/lane_01x",
-      "tabId": "e2cbffe9-3d0e-4881-b0ee-71c52596be35",
-      "leafId": "1e87a7ca-6d90-4f88-bcfe-768cac042b2f",
+      "tabId": "3ee1897c-ce18-4d8c-9cdc-717aa4bc35df",
+      "leafId": "c3d8bfc0-0fa7-4c5a-9778-70f7a1b252c1",
       "title": "@host:/Projects/project/local/worktrees/lane_01X",
       "connected": false,
       "writable": false,
-      "lastOutputAt": 1795423839549,
-      "preview": "ser@host lane_01X]$ claude --plugin-dir '/home/user/.config/orca/claude-agent-view/885945ac3ff06be5b257/orca-agent-view' '--dangerously-skip-permissions' '--model' 'haiku'\nBB\nResume this session with:\nclaude --resume 120d78b6-6ddf-4dd0-a4be-c96f34339154\n[user@host lane_01X]$",
+      "lastOutputAt": 1797055755647,
+      "preview": "de should only be used in a sandboxed container/VM that has restricted internet access and can easily be\nrestored if damaged.\nBy proceeding, you accept all responsibility for actions taken while running in Bypass Permissions mode.\nhttps://code.claude.com/docs/en/security\nB[user@host lane_01X]$",
       "exitCause": {
         "kind": "operator_close"
       },

@@ -1,9 +1,9 @@
 {
-  "id": "ec03e661-234c-4af3-886e-fe1626431f8c",
+  "id": "1c99bfa5-b691-4f16-b89d-5c2ba8d93f04",
   "ok": true,
   "result": {
     "message": {
-      "id": "msg_d8193467947c",
+      "id": "msg_0b7d1d8154e8",
       "run_id": "run_a4c0d8f625be",
       "delivery_contract": "current_delivery",
       "from_handle": "run:run_a4c0d8f625be",
@@ -12,28 +12,31 @@
       "body": "a",
       "type": "status",
       "priority": "normal",
-      "thread_id": "msg_be039a0f0894",
+      "thread_id": "msg_92e4ef8219f7",
       "payload": null,
-      "created_at": "2026-11-23T08:48:32Z",
+      "created_at": "2026-12-12T06:08:03Z",
       "delivered_at": null
     },
     "question": {
-      "message_id": "msg_be039a0f0894",
+      "message_id": "msg_92e4ef8219f7",
       "run_id": "run_a4c0d8f625be",
       "dispatch_id": "ctx_11751101b079",
       "asker_handle": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
       "status": "answered",
-      "answer_message_id": "msg_d8193467947c",
+      "answer_message_id": "msg_0b7d1d8154e8",
       "answer_body": "a",
       "answered_by_generation": 1,
-      "created_at": "2026-11-23T08:46:57Z",
-      "answered_at": "2026-11-23T08:48:32Z",
-      "closed_at": null
+      "created_at": "2026-12-12T06:07:36Z",
+      "answered_at": "2026-12-12T06:08:03Z",
+      "closed_at": null,
+      "taken_by": "terminal:term_672955f4-a705-4f7a-8f85-9943205539d4",
+      "awaiting": null,
+      "told": "unanswered"
     },
     "duplicate": false,
     "next": "Finish the rest of your mail.",
     "mutation": {
-      "requestId": "590fe9d5-e008-4f79-9869-ba008f9e5e1f",
+      "requestId": "23fa2b81-70b2-4fdf-a85f-6e6529cf376c",
       "replayed": false
     }
   },

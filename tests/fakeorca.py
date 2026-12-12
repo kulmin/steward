@@ -1,6 +1,9 @@
 """A fake `orca-ide` that replays the recorded output shapes in `fixtures/orca/`: each `orchestration` command
-answers its whole record, as orca-ide 1.4.269 does with `--full`, which steward passes to every one. The
-recordings are 1.4.269's, made on a scratch `orca-ide serve` with its own HOME and data (#560).
+answers its whole record, as orca-ide 1.4.305 does with `--full`, which steward passes to every one. The
+recordings are 1.4.305's, made on a scratch `orca-ide serve` with its own HOME and data (#574), but for
+`worker-start-failed.json` (an earlier version's, in the shape 1.4.305's source still answers a start that
+fails at a stage) and `worker-release.json` (1.4.269's `released`, in 1.4.305's shape: the release recorded
+there came after a stop, which 1.4.305 answers `already_released`).
 
 It keeps the few facts steward reads (worktrees, tasks, dispatches, messages, questions) in a state file and
 answers each command with its recorded fixture, ids and fields replaced. Every invocation is appended to
@@ -44,18 +47,23 @@ still unread in its dispatch's mailbox (a reply is stored as `status`) records a
 Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: the paths Orca already has),
 FAKE_ORCA_CALLS and FAKE_ORCA_BEHAVIOUR (the lab's), FAKE_ORCA_PATH (prepended to the worker's PATH).
 FAKE_ORCA_START_FAILS names, comma-separated, the stage at which each start in turn fails, until as many
-failed: it starts the worker's terminal but answers, as the real Orca did when its readiness wait timed out
-(`agent_readiness`), that it failed at that stage (recorded: `worker-start-failed.json`); like Orca it then
-answers only by `--timeout-ms`, and hangs without one. FAKE_ORCA_START_MALFORMED answers ready without
-`effects`, and FAKE_ORCA_START_UNREADABLE starts the worker but answers no JSON, so nothing names its
-dispatch: text, or with `nested` an array nested deeper than a JSON decoder reads.
+failed: it starts the worker's terminal but answers that it failed at that stage (recorded:
+`worker-start-failed.json`), or, for `agent_readiness`, as orca-ide 1.4.305 answers a start whose agent is not
+ready by `--timeout-ms`, that it is still `starting` (recorded: `worker-start-starting.json`), the dispatch
+live until `worker-stop` stops it; like Orca it then answers only by `--timeout-ms`, and hangs without one.
+FAKE_ORCA_START_MALFORMED answers ready without `effects`, and FAKE_ORCA_START_UNREADABLE starts the worker
+but answers no JSON, so nothing names its dispatch: text, or with `nested` an array nested deeper than a JSON
+decoder reads.
 FAKE_ORCA_OVERLAP holds the checks `repo list` and `run-current` open for a second caller (`overlap`).
 FAKE_ORCA_FAILS fails the command it names (`orchestration worker-stop`, say) with the recorded error,
 saying what follows its `: `, if anything, under a code of its own that steward takes as any failure, or
 under FAKE_ORCA_FAILS_CODE (the recorded code, `dispatch_not_found`, is what `worker-stop` answers for a
 dispatch it has no record of, as Orca's does). FAKE_ORCA_RM_FAILS fails `worktree rm`, which otherwise answers
-once its removal is done, as orca-ide 1.4.269's CLI waits for Orca's removal, and a removal git refused with
-Orca's error (recorded: `worktree-rm-refused.json`), Orca keeping its record of the tree. The removal runs
+once its removal is done, as orca-ide 1.4.269 on waits for Orca's removal, and a removal git refused with
+Orca's error (recorded: `worktree-rm-refused.json`), Orca keeping its record of the tree, as orca-ide 1.4.305
+does: a tree whose `.git` is gone it drops from git and answers removed, what is in it left, and one whose
+`.git` git's removal left it moves aside to `.orca-trash-<uuid>`, deletes there and names what it could not
+delete (recorded: `worktree-rm-trashed.json`); it deletes no branch. The removal runs
 apart from the CLI, as Orca's own, so it goes on when its caller stops waiting; with FAKE_ORCA_RM_GATE it
 starts only once the file that names exists, the state's `removing` naming the tree from when the removal
 runs apart from the CLI until it is done.
@@ -68,9 +76,9 @@ FAKE_ORCA_CLOSE_LEAVES answers it closed and leaves it live, as Orca does when i
 `worker-list` answers a page of `--limit` workers (100 by default) from its `--cursor`, newest first, and the
 next page's `nextCursor` while more follow.
 `terminal list` lists the terminal of each dispatch not closed, as many as its `--limit` (200 by default),
-`truncated` when there are more, as orca-ide 1.4.245 does; `terminal-list.json` follows that version's
-source: the runtime's listing answers `terminals` (a summary of each, as `terminal show` answers one),
-`hostScope`, `topologyRevisions`, `totalCount` and `truncated`, as orca-ide 1.4.269 still does. `terminal
+`truncated` when there are more, as orca-ide 1.4.245 does: the runtime's listing answers `terminals` (a
+summary of each, as `terminal show` answers one), `hostScope`, `topologyRevisions`, `totalCount` and
+`truncated`, as orca-ide 1.4.305 still does (recorded). `terminal
 show` shows a live terminal's last lines as `preview`, and an `agentWait` while the last of them is Claude
 Code's question to proceed, as Orca shows one it reads from the screen, stamped with when it began.
 FAKE_ORCA_UNSENT has `worker-start` leave the task a draft in the agent's prompt, as orca-ide 1.4.269 did
@@ -92,11 +100,8 @@ A terminal coordinates no Run until its `run-create`, which makes a new Run (the
 rebinds that terminal to it, and `task-create` refuses `run_required` until then, as Orca does. A lane's
 messages go to its task's Run. `check` reads the caller's mailbox: a worker's dispatch's, else the Run its
 terminal coordinates, else its own, which steward never sends to; `check --run` reads that Run's, and refuses
-`consumer_fenced` before anything else unless the caller coordinates it, as Orca does. `run-current.json` is
-orca-ide 1.4.269's, recorded; `run-create.json` follows orca-ide 1.4.223's source, not a recording, since
-recording it would bind a Run in the owner's Orca: the `orchestration.runCreate` handler answers a Run as
-`run-current` does, its `runs` row with the coordinator's pane and session columns and `home_database`
-dropped, and its times as ISO 8601 UTC, as orca-ide 1.4.269's still does with `--full`.
+`consumer_fenced` before anything else unless the caller coordinates it, as Orca does. With FAKE_ORCA_TELLS,
+a question taken from a Run's mailbox gets Orca's notice that no one is running to answer it (`told`).
 """
 
 import contextlib
@@ -105,6 +110,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -113,9 +119,10 @@ import unicodedata
 from pathlib import Path
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "orca"
+READINESS = "agent_readiness"  # the stage FAKE_ORCA_START_FAILS names for an agent not ready in time
 STATE = Path(os.environ["FAKE_ORCA_STATE"])
 RUN = "run_test"
-# What Orca types before a brief it then pastes into Claude, and how (orca-ide 1.4.269's source)
+# What Orca types before a brief it then pastes into Claude, and how (orca-ide 1.4.305's source)
 LEAD = "Please carry out this task from my Orca coordinator by following the brief I pasted below."
 PASTE = re.compile("\x1b\\[200~(.*?)\x1b\\[201~", re.S)
 BATCH = 50  # messages in one batch, at most
@@ -354,8 +361,6 @@ def worktree_rm(args):
     gitdir = discovered(path)
     if not gitdir:
         emit(fixture("worktree-not-found"), 1)
-    head = (gitdir / "HEAD").read_text().strip()
-    branch = head.removeprefix("ref: refs/heads/") if head.startswith("ref: refs/heads/") else None
     refused = mark("refused", path.name)
     refused.unlink(missing_ok=True)
     removal = os.fork()
@@ -378,18 +383,22 @@ def worktree_rm(args):
             while gate and not os.path.exists(gate):  # late, as under a load or behind Orca's queue
                 time.sleep(0.02)
             # When git finds no such tree, Orca takes it for an orphan and prunes the repo, every tree whose
-            # directory is gone; else it deletes the branch that was checked out there, as it read it when
-            # it answered, once a remote branch holds all of it. A removal git refuses fails, Orca's record
-            # of the tree kept.
+            # directory is gone. A tree whose `.git` is gone it drops from git and answers removed, all in it
+            # left. Else git removes it; a removal git refuses fails, Orca's record of the tree kept, and one
+            # git ran that left the tree's `.git`, Orca moves aside to delete there, and leaves what it
+            # cannot. It deletes no branch.
             common = gitdir.parent.parent
             git_rm = ["git", "worktree", "remove", "--force", str(path)]
-            removed = subprocess.run(git_rm, cwd=common, capture_output=True, text=True)
-            if "is not a working tree" in removed.stderr:
+            gone = path.is_dir() and not os.path.lexists(path / ".git")
+            removed = None if gone else subprocess.run(git_rm, cwd=common, capture_output=True, text=True)
+            if removed is None:
+                shutil.rmtree(gitdir)
+            elif "is not a working tree" in removed.stderr:
                 git("worktree", "prune", cwd=common)
+            elif removed.returncode and os.path.lexists(path / ".git") and not gitdir.exists():
+                failed = trashed(path)
             elif removed.returncode:
                 failed = removed.stderr.strip()
-            elif branch and git("branch", "--remotes", "--contains", f"refs/heads/{branch}", cwd=common):
-                git("branch", "--quiet", "-D", branch, cwd=common)
         finally:
             if failed is not None:
                 refused.write_text(failed)
@@ -403,6 +412,22 @@ def worktree_rm(args):
         answer["error"]["message"] = f"Failed to force delete worktree at {path}. {refused.read_text()}"
         emit(answer, 1)
     ok(fixture("worktree-rm")["result"])
+
+
+def trashed(path):
+    """Delete the tree at `path` as orca-ide 1.4.305 deletes one whose `.git` git's removal left: moved aside
+    to `.orca-trash-<uuid>` first, then deleted there, which leaves what it cannot delete and says so, as its
+    error answers it (recorded: `worktree-rm-trashed.json`). None once it deleted it all."""
+    import uuid  # only here: the suite starts the fake thousands of times; uuid imports platform
+
+    trash = path.with_name(f".orca-trash-{uuid.uuid4()}")
+    os.rename(path, trash)
+    shutil.rmtree(trash, ignore_errors=True)
+    if not os.path.lexists(trash):
+        return None
+    recorded = fixture("worktree-rm-trashed")["error"]["message"]
+    _, _, said = recorded.removeprefix("Failed to force delete worktree at ").partition(". ")
+    return said.replace(re.search(r"[^ ]*/\.orca-trash-[0-9a-f-]{36}", said)[0], str(trash))
 
 
 def stop(dispatch):
@@ -525,8 +550,8 @@ def worker_start(args):
         "taskId": args["task"],
         "dispatchId": dispatch,
     }
-    failed = fixture("worker-start-failed")["result"]
-    for effect in result["effects"] + failed["effects"]:
+    failed, starting = fixture("worker-start-failed")["result"], fixture("worker-start-starting")["result"]
+    for effect in result["effects"] + failed["effects"] + starting["effects"]:
         if effect["kind"] in ("terminal", "dispatch_input"):
             effect["id"] = terminal
         if effect["kind"] == "terminal":
@@ -538,12 +563,15 @@ def worker_start(args):
         stage = stages[data["failedStarts"]] if data["failedStarts"] < len(stages) else ""
         if stage:
             data["failedStarts"] += 1
+        if stage and stage != READINESS:  # Orca still waits for an agent that is not ready
             data["dispatches"][dispatch]["status"] = "failed"
     if stage:
         if "timeout-ms" not in args:
             time.sleep(3600)
-        failed |= {"runId": run, "taskId": args["task"], "dispatchId": dispatch}
-        emit({"id": "fake", "ok": True, "result": failed | {"stage": stage, "failedStage": stage}}, 1)
+        ids = {"runId": run, "taskId": args["task"], "dispatchId": dispatch}
+        if stage == READINESS:
+            emit({"id": "fake", "ok": True, "result": starting | ids}, 1)
+        emit({"id": "fake", "ok": True, "result": failed | ids | {"stage": stage, "failedStage": stage}}, 1)
     if unreadable := os.environ.get("FAKE_ORCA_START_UNREADABLE"):
         print(
             "[" * 100000 + "]" * 100000
@@ -637,7 +665,7 @@ def terminal_show(args):
 
 
 def terminal_read(args):
-    """`terminal read --screen`, as orca-ide 1.4.269's source answers it: the draft its agent's prompt holds
+    """`terminal read --screen`, as orca-ide 1.4.305's source answers it: the draft its agent's prompt holds
     unsubmitted, each bracketed paste folded as Claude Code shows one, and no output, which steward does not
     read."""
     with state() as data:
@@ -657,7 +685,7 @@ def terminal_read(args):
 
 
 def terminal_send(args):
-    """`terminal send --enter` with no text, as orca-ide 1.4.269's source answers it: a carriage return,
+    """`terminal send --enter` with no text, as orca-ide 1.4.305's source answers it: a carriage return,
     which submits the draft the agent's prompt holds, so the agent reads it."""
     typed = STATE / f"{args['terminal']}.draft"
     if typed.exists():
@@ -908,6 +936,7 @@ def check(args):
                     for key in unread:  # as orca-ide 1.4.256 marks a batch read as it returns it
                         data["messages"][key]["read"] = True
                         repointed(data["messages"][key], begun)
+                        told(data, data["messages"][key])
                     template = fixture("check-lane" if dispatch else "check")["result"]
                     delivery = new_id(data, "delivery_")
                     result = template | {"deliveryId": delivery, "messages": messages, "replayed": False}
@@ -921,8 +950,34 @@ def check(args):
         time.sleep(0.02)
 
 
+def told(data, entry):
+    """Tell the asker of a question taken from a Run's mailbox that no one is running to answer it, as
+    orca-ide 1.4.305 does when the taker's agent is not running and has no unread mail (FAKE_ORCA_TELLS: the
+    suite runs no coordinator agent): its notice, threaded on the question in a reply's shape (recorded:
+    `check-told.json`), once, the question left open, so a later reply still answers it."""
+    asked = data["questions"].get(entry["id"]) if entry["type"] == "question" else None
+    if (
+        not os.environ.get("FAKE_ORCA_TELLS")
+        or asked is None
+        or asked["answer"] is not None
+        or "told" in asked
+    ):
+        return
+    asked["told"] = "unanswered"
+    notice = fixture("check-told")["result"]["messages"][0]
+    message(
+        data,
+        sender=f"run:{run_of(data, asked['dispatch'])}",
+        to=f"dispatch:{asked['dispatch']}",
+        kind=notice["type"],
+        subject=notice["subject"],
+        body=notice["body"],
+        thread=entry["id"],
+    )
+
+
 def repointed(entry, begun):
-    """Mark a Run message nudged as orca-ide 1.4.269's re-point does (FAKE_ORCA_REPOINT): a take that began
+    """Mark a Run message nudged as orca-ide 1.4.269 on re-points one (FAKE_ORCA_REPOINT): a take that began
     after it landed is no wait that took it at its arrival, and one that takes it that many seconds after it
     landed finds it unread with no waiter. Never a heartbeat's, which Orca never nudges for."""
     repoint = os.environ.get("FAKE_ORCA_REPOINT")

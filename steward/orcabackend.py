@@ -49,6 +49,7 @@ from steward.dispatch import (
     owner_codex_home,
     parts,
     remove_worktree,
+    resolved,
     worktrees_dir,
 )
 from steward.lanes import Lane
@@ -428,10 +429,11 @@ class OrcaBackend(DispatchBackend):
         leave it registered there. Orca lists the trees git lists (orca-ide 1.4.223 reads `git worktree
         list`), one whose directory is gone too, until git prunes it, and drops its own record of one only in
         its `worktree rm`: so Orca removes every tree git still lists, whatever is left of its directory, and
-        git one Orca never discovered. Orca's `worktree rm` also deletes the branch checked out there once it
-        can tell it is merged, so the worktree leaves its branch first, through the git directory its launch
-        record names (`lane_git`), never the one its `.git` names, which a lane may redirect; one git cannot
-        detach stays, as a dirty one does: steward never deletes a lane's branch. A tree with no git directory
+        git one Orca never discovered. Orca's `worktree rm` deleted the branch checked out there once it could
+        tell it was merged (before 1.4.305, which keeps it unless asked), so the worktree leaves its branch
+        first, through the git directory its launch record names (`lane_git`), never the one its `.git`
+        names, which a lane may redirect; one git cannot detach stays, as a dirty one does: steward never
+        deletes a lane's branch. A tree with no git directory
         (none on record, as `git worktree add` never finished, one whose removal could not delete a file, as
         steward takes its git directory all the same, or one the owner removed with `git worktree remove`) is
         one git no longer lists, so no Orca list shows it once Orca rescans, and steward's deletion alone
@@ -443,9 +445,11 @@ class OrcaBackend(DispatchBackend):
         and without `gitdir` git neither lists it nor keeps it. Orca's `worktree rm` answers once its removal
         is done (`orca.remove_worktree`), so steward's deletion never runs while Orca's git still could find
         no such tree, as once steward's took it, and prune every tree of the repo whose directory is gone
-        (#118). Orca answers a removal git refused (a `.git` the lane redirected or deleted, a file it cannot
-        delete) as an error once it ended it, and a retry of it alike: so steward then deletes what is left,
-        and names whatever neither deletion took, as when a lane's read-only build stopped them (#275)."""
+        (#118). Orca answers a removal git refused (a `.git` the lane redirected, a file it cannot delete) as
+        an error once it ended it, and a retry of it alike, and one of a tree whose `.git` is gone as done,
+        what is in it left: so steward then deletes what is left, and names whatever neither deletion took,
+        as when a lane's read-only build stopped them (#275), at the tree's path, where `restored` puts back a
+        tree Orca moved aside to delete."""
         worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"]) if launch.get("gitdir") else None
         if counts_as_worktrees(gitdir):
             # A tree whose directory is gone has no index to check out: its HEAD alone leaves the branch. The
@@ -463,6 +467,8 @@ class OrcaBackend(DispatchBackend):
                 lane_git(source, launch, *detach)
             except Refused as error:
                 return [left(worktree, gitdir, "git could not detach it from its branch: ", *parts(error))]
+            tree = resolved(launch)[0]
+            before = _directory(tree)
             try:
                 orca.remove_worktree(self.environ, worktree)
             except orca.OrcaError as error:
@@ -470,6 +476,7 @@ class OrcaBackend(DispatchBackend):
                 if error.code != orca.NOT_FOUND and not (error.said or "").startswith(orca.REFUSED):
                     failed = Marked(("Orca's `worktree rm` failed (", *said(error))).then(")")
                     return [left(worktree, gitdir, *failed, remedy=_retried(error))]
+            restored(tree, before)
         return remove_worktree(launch)  # what Orca left
 
     # The coordinator's side.
@@ -1067,11 +1074,21 @@ class OrcaBackend(DispatchBackend):
         return plain.PlainBackend(self.root, self.environ).check(lane)
 
     def _recorded(self, state: Lane, messages: list[orca.Message]) -> None:
+        """Write each message as the lane's event: a reply to one of its asks only when Orca names it that
+        ask's answer, as orca-ide 1.4.305 threads its own notices on an ask too, in the reply's shape (that
+        a coordinator with no running agent took it, sent as soon as it is taken; that the question was
+        withdrawn, or that no one coordinates the Run), and the ask stays open for the reply. An ask Orca no
+        longer resumes, as one it withdrew, has no answer it names."""
+        answers: dict[str, str | None] = {}
         for message in messages:
             data = {"text": message.body, "message": message.id}
-            kind = "lane.reply" if message.thread in state.asks else "lane.message"
+            if (ask := message.thread) in state.asks and message.id not in state.seen and ask not in answers:
+                answers[ask] = None
+                with contextlib.suppress(orca.OrcaError):
+                    answers[ask] = orca.resume(self.environ, ask, state.terminal, 1).answer_id
+            kind = "lane.reply" if ask in answers and answers[ask] == message.id else "lane.message"
             if kind == "lane.reply":
-                data["ask"] = message.thread
+                data["ask"] = ask
             self._record(state.id, kind, data, lanes.actor(state.id))  # unless the coordinator's command did
 
     def mark_read(self, lane: str, ids: list[str], via: str) -> None:
@@ -1120,6 +1137,31 @@ def said(error: orca.OrcaError) -> Marked:
     if error.said is None:
         return Marked(error.args)
     return Marked(("".join(error.args[:-1]).removesuffix(": "),)).marked("Orca said", error.said)
+
+
+def _directory(path: Path) -> os.stat_result | None:
+    """What `os.lstat` says of the directory at `path`, or None when there is none."""
+    with contextlib.suppress(OSError):
+        if stat.S_ISDIR((found := os.lstat(path)).st_mode):
+            return found
+    return None
+
+
+def restored(tree: Path, before: os.stat_result | None) -> None:
+    """Move the lane's tree back to its path, its directory `before` Orca's removal, when that removal
+    moved it aside and left it: orca-ide 1.4.305 renames a tree whose `.git` git's removal left to
+    `.orca-trash-<uuid>` beside it, deletes it there and leaves what it cannot delete, or back as
+    `<name>-orca-restored-<uuid>` (recorded: `worktree-rm-trashed.json`, its source). Found by its inode,
+    never by a name Orca may change, so steward's deletion deletes what is left and names the tree where
+    the owner looks for it (#574)."""
+    if before is None or os.path.lexists(tree):
+        return
+    with contextlib.suppress(OSError), os.scandir(tree.parent) as entries:
+        for entry in entries:
+            found = entry.stat(follow_symlinks=False)
+            if stat.S_ISDIR(found.st_mode) and (found.st_dev, found.st_ino) == (before.st_dev, before.st_ino):
+                os.rename(entry.path, tree)
+                return
 
 
 def _retried(error: orca.OrcaError) -> str:

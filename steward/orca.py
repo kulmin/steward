@@ -5,10 +5,9 @@ envelope `{"ok": …, "result": …, "error": …}`; an `orchestration` call als
 (1.4.256 on) otherwise answers a compact view that leaves fields steward reads out (`worker-list`'s
 `dispatchStatus`, `run-current`'s `run`). The readers below take only the fields steward uses and name the one
 that is missing, so `doctor` can check the installed CLI's real output against them (the contract). The
-shapes were recorded from orca-ide 1.4.269 (`tests/fixtures/orca/`), but for `run-create`, read from its
-source, as recording it would bind a Run, `terminal read --screen` and `terminal send --enter`, read from its
-source, as recording them would read and type into a live agent's prompt, and `terminal close`, whose answer
-steward does not read.
+shapes were recorded from orca-ide 1.4.305 on a scratch serve (`tests/fixtures/orca/`, #574), but for
+`terminal read --screen` and `terminal send --enter`, whose fake answers follow its source, and `terminal
+close`, whose answer steward does not read.
 """
 
 from __future__ import annotations
@@ -40,20 +39,23 @@ NOT_FOUND = "selector_not_found"  # Orca's error code for a selector that names 
 NO_DISPATCH = "dispatch_not_found"  # its code for a dispatch it has no record of (recorded: `error.json`)
 INACTIVE = "dispatch_inactive"  # its code for a write a dispatch's state refuses: a message, a release (#544)
 READINESS = "agent_readiness"  # the stage of a start whose agent did not become ready (or was blocked)
+# The state orca-ide 1.4.305 answers a start in whose agent is not ready by `--timeout-ms` (recorded:
+# `worker-start-starting.json`), where 1.4.269 failed it at READINESS: Orca still waits and types the brief
+# once the agent is ready, unless the dispatch is stopped first
+STARTING = "starting"
 STALE = "terminal_handle_stale"  # its code for a terminal it forgot (recorded: `terminal-show-stale.json`)
 # How Orca's error starts when git refused its removal of a worktree, which Orca then ran to its end
-# (recorded: `worktree-rm-refused.json`; orca-ide 1.4.269 answers its own failure to delete what git left so)
+# (recorded: `worktree-rm-refused.json`; orca-ide 1.4.305 answers its own failure to delete what git left so)
 REFUSED = "runtime_error: Failed to force delete worktree at "
 # The line Orca types before the brief it pastes into a dispatch's agent, when that agent is Claude or one it
-# does not know (never Codex), and with no other input of its own (orca-ide 1.4.269's source: the dispatch
+# does not know (never Codex), and with no other input of its own (orca-ide 1.4.305's source: the dispatch
 # preamble's `leadLine`): a draft that starts with it is a brief Orca never submitted.
 LEAD = "Please carry out this task from my Orca coordinator by following the brief I pasted below."
-# The Orca version steward's suite and its last live run proved: this project's lanes have run live on it
-# since 2026-11-22 (#554's inbox pull only on it), #554's scratch probe ran on it, and the suite's fake Orca
-# models its `check --retry-request` and its re-point; the answers the fake replays are 1.4.269's recordings
-# (#560). A re-prove on another version sets it (the steward-coordinator skill, "Orca: re-prove an
-# upgrade"), and doctor's `orca.cli` line warns while the installed Orca is another.
-PROVEN = "1.4.269"
+# The Orca version steward's suite proved: the answers the fake replays are 1.4.305's recordings from a
+# scratch serve (#574), and the fake models its `check --retry-request`, its re-point and its notice on an
+# unanswered question. A re-prove on another version sets it (the steward-coordinator skill, "Orca: re-prove
+# an upgrade"), and doctor's `orca.cli` line warns while the installed Orca is another.
+PROVEN = "1.4.305"
 
 
 class OrcaError(Parted):
@@ -88,7 +90,8 @@ class Ended(Exception):
 class StartFailed(OrcaError):
     """`worker-start` answered, but no worker steward can use is ready; `dispatch` names the Dispatch it may
     leave behind, still running or holding the agent terminal `terminal`, and `stage` the stage at which Orca
-    says the start failed (`state: failed`), if it does."""
+    says the start failed (`state: failed`), if it does, READINESS for a start still waiting for its agent
+    (STARTING)."""
 
     def __init__(
         self,
@@ -225,7 +228,7 @@ def probe(environ: Mapping[str, str]) -> dict | None:
 
 
 def version(environ: Mapping[str, str]) -> str | None:
-    """The installed Orca's version as `--version` prints it, or None when it prints none. Orca-ide 1.4.269
+    """The installed Orca's version as `--version` prints it, or None when it prints none. Orca-ide 1.4.305
     reads it from its own package.json and asks no Orca, so it answers whether or not Orca runs."""
     return (_printed(environ, "--version") or "").strip() or None
 
@@ -463,13 +466,20 @@ def await_worktree(environ: Mapping[str, str], path: Path) -> None:
 
 def remove_worktree(environ: Mapping[str, str], path: Path) -> None:
     """Remove the worktree from Orca and git; OrcaError with code NOT_FOUND when Orca has no record of it.
-    orca-ide 1.4.269's CLI waits for the removal, and for a retry of one that failed, and answers once it is
+    orca-ide 1.4.269 on waits for the removal, and for a retry of one that failed, and answers once it is
     done, so steward never races it (#118); it answers a removal git refused, which it ended, as an error
     (`REFUSED`). An answer that Orca still removes the tree (`removing`), as one before 1.4.269 answers at
-    once, is one steward does not read: what is left deleted meanwhile could make Orca prune the repo."""
+    once, is one steward does not read: what is left deleted meanwhile could make Orca prune the repo.
+    Orca-ide 1.4.305 keeps the tree when git lists a checkout at its path once its removal ran, or it could
+    not ask git (`replacementCheckoutAtPath`, exit 1, its source): OrcaError, so steward deletes none of
+    it."""
     result = call(environ, "worktree", "rm", "--worktree", f"path:{path}", "--force")
     if _get(result, "removing", bool, "worktree rm", optional=True):
         raise ContractError("worktree rm: Orca still removes it in the background (result.removing)")
+    if _get(result, "replacementCheckoutAtPath", bool, "worktree rm", optional=True):
+        unconfirmed = _get(result, "replacementCheckoutUnconfirmed", bool, "worktree rm", optional=True)
+        kept = "it could not check with git" if unconfirmed else "git lists a checkout at its path"
+        raise OrcaError(f"worktree rm: Orca kept the worktree, as {kept}")
 
 
 # The coordinator's Run, which `task-create` needs bound (`run_required` otherwise).
@@ -551,9 +561,9 @@ def start_worker(environ: Mapping[str, str], task: str, worktree: Path, terminal
     model or effort of Orca's (it refuses them with `--terminal`) and starts none of its own (B3, #387); it
     never reruns setup there.
 
-    Orca answers a worker that is not ready (`failed` or `outcome_unknown`, exit 1) with `ok: true` and the
-    dispatch it made (recorded: `worker-start-failed.json`); that, and a ready answer steward cannot read, is
-    StartFailed with that dispatch."""
+    Orca answers a worker that is not ready (`failed`, `outcome_unknown` or STARTING, exit 1) with `ok: true`
+    and the dispatch it made (recorded: `worker-start-failed.json`, `worker-start-starting.json`); that, and a
+    ready answer steward cannot read, is StartFailed with that dispatch."""
     verb = "worker-start"
     args = ["orchestration", "worker-start", "--task", task, "--worktree", f"path:{worktree}"]
     args += ["--terminal", terminal, "--timeout-ms", str(START_TIMEOUT_MS)]
@@ -580,7 +590,7 @@ def start_worker(environ: Mapping[str, str], task: str, worktree: Path, terminal
                 said=Written(f"{state} (stage {stage})" if stage else state),
                 dispatch=dispatch,
                 terminal=terminal,
-                stage=stage if state == "failed" else None,
+                stage=READINESS if state == STARTING else stage if state == "failed" else None,
             )
         _get(result, "effects", list, verb)
         return Dispatched(
@@ -685,7 +695,7 @@ def terminal_prompt(
 def unsent_brief(environ: Mapping[str, str], terminal: str) -> Written | None:
     """The brief Orca typed into the terminal's agent and left unsubmitted in its prompt, as Orca reads the
     prompt from the rendered screen (`draft` of `terminal read --screen`, composer text and never output,
-    orca-ide 1.4.269's source): that draft when it starts with Orca's LEAD, its wrapped rows joined; else
+    orca-ide 1.4.305's source): that draft when it starts with Orca's LEAD, its wrapped rows joined; else
     None, as for other text there, an empty prompt or a terminal Orca forgot (STALE)."""
     try:
         shown = call(environ, "terminal", "read", "--terminal", terminal, "--screen")
@@ -699,7 +709,7 @@ def unsent_brief(environ: Mapping[str, str], terminal: str) -> Written | None:
 
 def press_enter(environ: Mapping[str, str], terminal: str) -> None:
     """Press Enter in the terminal: `terminal send --enter` with no text writes a carriage return alone
-    (orca-ide 1.4.269's source), which submits what its agent's prompt holds (`unsent_brief`). OrcaError
+    (orca-ide 1.4.305's source), which submits what its agent's prompt holds (`unsent_brief`). OrcaError
     when Orca does not accept it (`send.accepted` false)."""
     sent = call(environ, "terminal", "send", "--terminal", terminal, "--enter")
     if not _get(sent, "send.accepted", bool, "terminal send"):

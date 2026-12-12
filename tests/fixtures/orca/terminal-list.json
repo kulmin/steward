@@ -1,35 +1,55 @@
 {
-  "id": "0c6f4f0e-6d0e-4c43-9a37-2f3e7c1d5b90",
+  "id": "92e6a466-3c1b-4680-b5db-a62249c56bb4",
   "ok": true,
   "result": {
     "terminals": [
       {
-        "handle": "term_664158d4-59cf-4455-9fe9-02e588553189",
-        "ptyId": "c36233c7-0431-4b36-8add-4e3c2818c8e0::/orca/workspaces/steward/s5probe-81fc62@@09501e2c",
-        "incarnationId": "7388f0ae-af05-414f-b7f0-8709b5c57935",
+        "handle": "term_672955f4-a705-4f7a-8f85-9943205539d4",
+        "ptyId": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/src/app@@f95f899c",
+        "incarnationId": "06489a02-2a56-4a21-8599-6f1c11c5392c",
         "orphaned": false,
-        "worktreeId": "c36233c7-0431-4b36-8add-4e3c2818c8e0::/orca/workspaces/steward/s5probe-81fc62",
-        "worktreePath": "/orca/workspaces/steward/s5probe-81fc62",
-        "branch": "refs/heads/kulmin/s5probe",
-        "tabId": "73e21300-2b84-4098-824e-84c2c8ae368f",
-        "leafId": "6d5441b7-61ec-4529-b07f-aa9c0c57ab0b",
-        "title": "s5probe worker",
+        "worktreeId": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/src/app",
+        "worktreePath": "/Projects/project/src/app",
+        "branch": "refs/heads/main",
+        "tabId": "99291885-225a-4da8-b54b-91ef2ce33985",
+        "leafId": "ef22ca87-f7cf-4547-a1b9-9fa3ba42f723",
+        "title": "coord",
         "connected": true,
         "writable": true,
-        "lastOutputAt": 1792063146969,
-        "preview": "> ",
+        "lastOutputAt": 1797055419131,
+        "preview": "[user@host app]$ claude",
+        "executionHostId": "local"
+      },
+      {
+        "handle": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
+        "ptyId": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X@@0a198a43",
+        "incarnationId": "02ead43a-a091-4db4-9fa3-4e3460449884",
+        "orphaned": false,
+        "worktreeId": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X",
+        "worktreePath": "/Projects/project/local/worktrees/lane_01X",
+        "branch": "refs/heads/steward/lane_01x",
+        "tabId": "e4134101-fdf2-49bc-9156-f928a4c5140e",
+        "leafId": "f43e3623-4d4e-4712-b61b-88784730b9ce",
+        "title": "lane_01X author app",
+        "connected": true,
+        "writable": true,
+        "lastOutputAt": 1797055641568,
+        "preview": "[user@host lane_01X]$ claude\n❯",
         "executionHostId": "local",
         "agentIdentity": "claude"
       }
     ],
     "hostScope": {
-      "hostIds": ["local"],
+      "hostIds": [
+        "local"
+      ],
       "omittedHostIds": []
     },
     "topologyRevisions": {
-      "c36233c7-0431-4b36-8add-4e3c2818c8e0::/orca/workspaces/steward/s5probe-81fc62": 3
+      "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/src/app": 5,
+      "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X": 5
     },
-    "totalCount": 1,
+    "totalCount": 2,
     "truncated": false
   },
   "_meta": {

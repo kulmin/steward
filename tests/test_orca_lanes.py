@@ -890,6 +890,41 @@ def test_a_reply_sent_with_orca_after_the_ask_timed_out_reaches_the_lanes_check(
     assert lab.status(lane) == "running"  # the ask is settled
 
 
+def test_orcas_notice_on_an_open_ask_is_a_message_and_the_coordinators_reply_still_answers_it(
+    lab, monkeypatch
+):
+    # orca-ide 1.4.305 tells the asker, in a reply's shape threaded on the ask, that the coordinator took the
+    # question with no agent running, as steward's inbox watcher takes it (#574): the lane reads it as a
+    # message, its ask open, so the coordinator's reply is not refused as a second one, and is the lane's.
+    monkeypatch.setenv("FAKE_ORCA_TELLS", "1")
+    asked, go, told = lab.tmp / "asked", lab.tmp / "go", lab.tmp / "told"
+    lab.set_behaviour(
+        f"""
+        steward lane ask --question "Which way?" --wait 0; touch {asked}
+        while [ ! -e {go} ]; do sleep 0.05; done
+        steward lane check > {told}.tmp && mv {told}.tmp {told}
+        exec sleep 60
+        """
+    )
+    lane = lab.started("--kind", "investigate")
+    lab.wait(asked.exists, what="the ask", lane=lane)
+    ask_id = data_of(lab, lane, "lane.ask")["message"]
+    OrcaBackend(lab.root, os.environ).inbox("run_test", 0, lambda: False, lambda read: None)
+    notice = json.loads((FIXTURES / "orca" / "check-told.json").read_text())["result"]["messages"][0]["body"]
+    assert [
+        entry["body"]
+        for entry in mailbox(lab, f"dispatch:{data_of(lab, lane, 'lane.dispatched')['dispatch']}")
+    ] == [notice]
+
+    go.touch()
+    lab.wait(told.exists, what="the lane's check", lane=lane)
+    assert told.read_text().startswith("message ") and notice in told.read_text()
+    assert "lane.reply" not in lab.kinds(lane) and data_of(lab, lane, "lane.message")["text"] == notice
+    replied = steward("lane", "reply", lane, "--ask", ask_id, "--body", "left", cwd=lab.root)
+    assert replied.returncode == 0, replied.stderr
+    assert data_of(lab, lane, "lane.reply") == {"ask": ask_id, "text": "left", "message": ANY}
+
+
 def raw(*argv):
     result = subprocess.run(["orca-ide", *argv, "--json"], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -1194,9 +1229,10 @@ def test_a_refused_orca_start_leaves_no_worktree_or_task(lab, monkeypatch, failu
 
 @pytest.mark.parametrize("fails", [1, 2])
 def test_an_orca_start_whose_agent_was_not_ready_is_tried_once_more(lab, monkeypatch, fails):
-    # Load keeps the agent from becoming ready in time, and Orca fails the start at that stage (#461): once
-    # steward closed the terminal it opened for the agent, nothing of it runs, so after RESTART_WAIT a fresh
-    # task, terminal and worker start in the same worktree. A second such failure refuses, in Orca's words.
+    # Load keeps the agent from becoming ready in time, and Orca answers the start still `starting` (#461,
+    # orca-ide 1.4.305; 1.4.269 failed it at that stage): once steward stopped it and closed the terminal it
+    # opened for the agent, nothing of it runs, so after RESTART_WAIT a fresh task, terminal and worker start
+    # in the same worktree. A second such answer refuses, in Orca's words.
     lab.set_behaviour("exec sleep 60")
     monkeypatch.setenv("FAKE_ORCA_START_FAILS", ",".join([orca.READINESS] * fails))
     result = lab.start("--kind", "investigate")
@@ -1213,7 +1249,7 @@ def test_an_orca_start_whose_agent_was_not_ready_is_tried_once_more(lab, monkeyp
         assert result.returncode == 0, result.stderr
         assert data_of(lab, lane, "lane.dispatched")["dispatch"] == dispatched and worker_running(lab)
         return
-    said = "Orca: worker-start: the worker is not ready. Orca said: failed (stage agent_readiness)\n"
+    said = "Orca: worker-start: the worker is not ready. Orca said: starting (stage awaiting_agent)\n"
     assert result.returncode == 1 and result.stderr.endswith(said), result.stderr
     assert lab.kinds(lane)[-2:] == ["lane.refused", "lane.retired"] and not worker_running(lab)
 
@@ -1414,8 +1450,8 @@ def test_a_resume_that_never_launched_retires_though_its_branch_holds_commits_no
 
 def test_a_worktree_git_cannot_detach_keeps_its_branch_until_lane_retire_removes_it(lab):
     # A killed agent's interrupted `git add` leaves a stale index.lock, so git cannot detach the worktree from
-    # its branch, which Orca's `worktree rm` would then delete, as it is merged. The retire leaves the tree
-    # and names it, as a dirty one, and once the lock is gone a `lane retire` removes it.
+    # its branch, which an Orca before 1.4.305 deleted in its `worktree rm`, as it is merged. The retire
+    # leaves the tree and names it, as a dirty one, and once the lock is gone a `lane retire` removes it.
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
     launch = lanes.owned(lab.root, lane)
@@ -1439,7 +1475,7 @@ def test_a_worktree_whose_directory_is_gone_leaves_orca_once_lane_retire_removes
     # The owner deleted the lane's directory by hand, or the folder of every lane's; git lists the tree until
     # it prunes it, and Orca keeps its record of it until its `worktree rm` (#103). The retire asks Orca all
     # the same, and while Orca refuses it says so and names the tree; once Orca lets go, a retire removes it,
-    # and its branch, which Orca's `worktree rm` would delete as it is merged, is kept.
+    # and its branch, which an Orca before 1.4.305 deleted in its `worktree rm` as it is merged, is kept.
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
     worktree = Path(lanes.owned(lab.root, lane)["worktree"])
@@ -1510,6 +1546,31 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
     removed.touch()
     lab.wait(lambda: not json.loads(state.read_text())["removing"], what="Orca's removal")
     assert not gitdir.exists() and (held / "HEAD").read_text().strip() == commit
+
+
+@pytest.mark.parametrize("unconfirmed", [False, True])
+def test_a_worktree_orca_kept_for_a_checkout_at_its_path_is_left_whole(lab, monkeypatch, unconfirmed):
+    # orca-ide 1.4.305 keeps a tree when git lists a checkout at its path once its removal ran, or it could
+    # not ask git, and answers so, ok with exit 1 (#574): steward deletes none of it, and names it.
+    lab.set_behaviour("exec sleep 60")
+    launch = lanes.owned(lab.root, lab.started("--kind", "author"))
+    worktree, call = Path(launch["worktree"]), orca.call
+    kept = {
+        "replacementCheckoutAtPath": True,
+        **({"replacementCheckoutUnconfirmed": True} if unconfirmed else {}),
+    }
+
+    def keeps(environ, *args, **kwargs):
+        return kept if args[:2] == ("worktree", "rm") else call(environ, *args, **kwargs)
+
+    monkeypatch.setattr(orca, "call", keeps)
+    (left,) = OrcaBackend(lab.root, dict(os.environ)).remove(lab.source, launch)
+    why = "it could not check with git" if unconfirmed else "git lists a checkout at its path"
+    assert "".join(left) == (
+        f"the worktree {worktree}, its git link whole: Orca's `worktree rm` failed (worktree rm: Orca kept "
+        f"the worktree, as {why}); clear that, then retire the lane"
+    )
+    assert (worktree / ".git").is_file() and Path(launch["gitdir"]).is_dir()
 
 
 def test_a_worktree_rm_orca_never_answered_is_retried_not_cleared(lab, monkeypatch):
@@ -2259,6 +2320,7 @@ def test_a_tree_left_without_its_git_link_touches_no_other_repo_and_retires_once
         cleared.chmod(0o755)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert "lane.retired" in lab.kinds(lane) and not worktree.exists()
+    assert not list(worktree.parent.glob(".orca-trash-*"))  # what Orca moved aside to delete (#574)
     assert git("branch", "--list", "steward/fix-it", cwd=lab.source) == "steward/fix-it"
 
 

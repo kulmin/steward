@@ -1,12 +1,12 @@
 {
-  "id": "f3765576-6d84-4254-8ccf-e3906163a7e1",
+  "id": "54fe2975-1e26-4f6b-9bc4-18074a0a2a26",
   "ok": true,
   "result": {
     "runId": "run_a4c0d8f625be",
     "dispatchId": "ctx_11751101b079",
     "messages": [
       {
-        "id": "msg_d8193467947c",
+        "id": "msg_0b7d1d8154e8",
         "run_id": "run_a4c0d8f625be",
         "delivery_contract": "current_delivery",
         "from_handle": "run:run_a4c0d8f625be",
@@ -15,13 +15,13 @@
         "body": "a",
         "type": "status",
         "priority": "normal",
-        "thread_id": "msg_be039a0f0894",
+        "thread_id": "msg_92e4ef8219f7",
         "payload": null,
-        "created_at": "2026-11-23T08:48:32Z",
-        "delivered_at": "2026-11-23T08:48:32Z"
+        "created_at": "2026-12-12T06:08:03Z",
+        "delivered_at": "2026-12-12T06:08:03Z"
       },
       {
-        "id": "msg_be8fc4f0ad32",
+        "id": "msg_5e2dffab7e2b",
         "run_id": "run_a4c0d8f625be",
         "delivery_contract": "current_delivery",
         "from_handle": "term_672955f4-a705-4f7a-8f85-9943205539d4",
@@ -32,11 +32,26 @@
         "priority": "normal",
         "thread_id": null,
         "payload": null,
-        "created_at": "2026-11-23T08:48:26Z",
+        "created_at": "2026-12-12T06:07:55Z",
         "delivered_at": null
+      },
+      {
+        "id": "msg_f50eafb81646",
+        "run_id": "run_a4c0d8f625be",
+        "delivery_contract": "current_delivery",
+        "from_handle": "run:run_a4c0d8f625be",
+        "to_handle": "dispatch:ctx_11751101b079",
+        "subject": "Re: Question",
+        "body": "Your coordinator stopped without answering your question and has no worker running for it. Decide it yourself and say what you chose when you report. If an answer comes later, it still reaches you.",
+        "type": "status",
+        "priority": "normal",
+        "thread_id": "msg_92e4ef8219f7",
+        "payload": null,
+        "created_at": "2026-12-12T06:07:36Z",
+        "delivered_at": "2026-12-12T06:07:39Z"
       }
     ],
-    "count": 2,
+    "count": 3,
     "acknowledged": null
   },
   "_meta": {

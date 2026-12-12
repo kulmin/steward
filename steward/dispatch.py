@@ -70,31 +70,34 @@ NO_ASK_FILES = {
 }
 
 
-def guarded(agent: str, held: str | None) -> str:
-    """The agent's guard file (`NO_ASK_FILES`) with its guard: `held`, what the file holds (None: no file), as
-    it is when it guards already, else with the guard beside what it holds: Claude's deny in its JSON, Codex's
-    setting as a table appended to its TOML, read back, as steward writes no TOML. Claude's is read and
-    written as Claude reads it (`environment.claude_loads`, `claude_dumps`), so Claude reads after whatever
-    it read before, the deny added (#578). ValueError when `held` cannot take it: no JSON as Claude reads it
-    or no TOML, another shape, or the tool turned on."""
+def guarded(agent: str, held: bytes | None) -> str | None:
+    """The agent's guard file (`NO_ASK_FILES`) with its guard, from `held`, what the file holds (None: no
+    file): None when it guards already, else the text with the guard beside what it holds: Claude's deny in
+    its JSON, Codex's setting as a table appended to its TOML, read back, as steward writes no TOML. Claude's
+    is read as Claude reads it (`environment.claude_value`: a BOM, an invalid byte, UTF-16LE, a blank file)
+    and written as its own save writes it (`claude_dumps`), so Claude reads after whatever it read before,
+    the deny added (#578). ValueError when `held` cannot take it: no JSON as Claude reads it, no UTF-8 TOML,
+    another shape, or the tool turned on; RecursionError when it is nested deeper than Python's json reads
+    or writes."""
     from steward import environment  # here, as environment imports this module
 
     if held is None:
         return NO_ASK_FILES[agent][1]
     if agent == "claude":
-        found = environment.claude_loads(held)
+        found = environment.claude_value(held)
         permissions = found.setdefault("permissions", {}) if isinstance(found, dict) else None
         deny = permissions.setdefault("deny", []) if isinstance(permissions, dict) else None
         if not isinstance(deny, list):
             raise ValueError("its permissions.deny is no list")
         if "AskUserQuestion" in deny:
-            return held
+            return None
         deny.append("AskUserQuestion")
         return environment.claude_dumps(found) + "\n"
-    if _codex_guarded(held):
-        return held
-    separator = "\n" if held and not held.endswith("\n") else ""
-    added = f"{held}{separator}[tools.experimental_request_user_input]\nenabled = false\n"
+    text = held.decode()
+    if _codex_guarded(text):
+        return None
+    separator = "\n" if text and not text.endswith("\n") else ""
+    added = f"{text}{separator}[tools.experimental_request_user_input]\nenabled = false\n"
     if not _codex_guarded(added):
         raise ValueError("it sets Codex's question tools another way, which steward cannot add to")
     return added

@@ -192,18 +192,33 @@ def claude_dumps(value: object) -> str:
     return json.dumps(value, indent=2, ensure_ascii=False).encode(errors="backslashreplace").decode()
 
 
+def claude_value(data: bytes, config: bool = False) -> object:
+    """The value the bytes of a settings file of Claude Code's hold, or with `config` its config's, as Claude
+    2.1.346 reads them (#572): decoded as UTF-8, a UTF-8 BOM dropped and an invalid byte replaced, but for a
+    settings file that starts with FF FE, which is UTF-16LE, an odd last byte dropped, so no decoding fails. A
+    settings file whose text is only `BLANK` (empty, or only whitespace, BOMs or such spaces as U+00A0) is
+    {}, as Claude reads it; else JSON (`claude_loads`): ValueError where that finds none, RecursionError for
+    a value nested past what Python's json reads, which Claude reads. Steward's every read of a file of
+    Claude's decodes here: `claude_json` and `dispatch.guarded`."""
+    utf16 = not config and data[:2] == b"\xff\xfe"
+    text = (
+        data[2 : len(data) - len(data) % 2].decode("utf-16-le", "replace")
+        if utf16
+        else data.decode("utf-8-sig", "replace")
+    )
+    if not config and not text.strip(BLANK):
+        return {}
+    return claude_loads(text)
+
+
 def claude_json(path: Path, config: bool = False) -> tuple[object, bytes]:
     """The value a settings file of Claude Code's (`claude_settings`) holds, or with `config` its config
-    (`claude_config`), and its bytes, read as Claude 2.1.346 reads it (#572), else ClaudeFileError, whatever
+    (`claude_config`), and its bytes, read as Claude reads it (`claude_value`), else ClaudeFileError, whatever
     the file's bytes or the filesystem holds: no other error leaves here. Read by one open that never blocks,
     through a link as Claude follows one, whose descriptor must be a regular file of at most
     `events.MAX_FILE` (`events.contents`), so a FIFO, a device or a folder there, or one swapped in after a
-    listing or a lookup, is `unreadable`, and a file gone meanwhile `missing`. Decoded as UTF-8, a UTF-8 BOM
-    dropped and an invalid byte replaced, but for a settings file that starts with FF FE, which is UTF-16LE,
-    an odd last byte dropped, so no decoding fails. A settings file whose text is only `BLANK` (empty, or
-    only whitespace, BOMs or such spaces as U+00A0) is {}, as Claude reads it; else JSON (`claude_loads`),
-    `no JSON` where that finds none; `too deep` for a value nested past what Python's json reads (a
-    RecursionError), which Claude reads.
+    listing or a lookup, is `unreadable`, and a file gone meanwhile `missing`; `no JSON` where Claude's read
+    finds none, and `too deep` for a value nested past what Python's json reads, which Claude reads.
     Claude skips a settings file that is no JSON, and stops at its "Configuration error" dialog on such a
     config. Claude's schema is not mirrored: a file Claude skips for a field of the wrong type is taken."""
     try:
@@ -213,16 +228,8 @@ def claude_json(path: Path, config: bool = False) -> tuple[object, bytes]:
         raise ClaudeFileError(
             path, "missing" if missing else "unreadable", f"cannot be read: {error.strerror or error}"
         ) from None
-    utf16 = not config and data[:2] == b"\xff\xfe"
-    text = (
-        data[2 : len(data) - len(data) % 2].decode("utf-16-le", "replace")
-        if utf16
-        else data.decode("utf-8-sig", "replace")
-    )
-    if not config and not text.strip(BLANK):
-        return {}, data
     try:
-        return claude_loads(text), data
+        return claude_value(data, config), data
     except ValueError:
         raise ClaudeFileError(path, "no JSON", "does not parse as JSON") from None
     except RecursionError:

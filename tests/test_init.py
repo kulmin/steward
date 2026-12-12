@@ -642,20 +642,46 @@ def test_init_guards_a_coordinator_at_the_root_from_asking_the_owner_and_keeps_t
     assert guard(root)[0] == "OK"
 
 
-@pytest.mark.parametrize("number", ["1e999", "1" * 5000], ids=["1e999", "an integer of 5000 digits"])
-def test_init_adds_the_guard_to_claude_s_settings_as_claude_reads_them(tmp_path, number):
-    # Claude reads `1e999`, as an integer of over 4300 digits, as Infinity, which its own save writes as null:
-    # so does steward's, beside the deny (#578), never as `Infinity`, which is no JSON, so Claude would skip
-    # the file and the deny with it, nor refused as a file steward cannot read.
+@pytest.mark.parametrize(
+    ("held", "read"),
+    [
+        (b'{"x": 1e999}', {"x": None}),
+        (b'{"x": ' + b"1" * 5000 + b"}", {"x": None}),
+        (b'\xef\xbb\xbf{"x": 1}', {"x": 1}),
+        (b'{"x": "caf\xe9"}', {"x": "caf\ufffd"}),
+        (b"  \xc2\xa0\n", {}),
+        (b"\xff\xfe" + '{"x": 1}'.encode("utf-16-le"), {"x": 1}),
+    ],
+    ids=["1e999", "an integer of 5000 digits", "a UTF-8 BOM", "an invalid byte", "blank", "UTF-16LE"],
+)
+def test_init_adds_the_guard_to_claude_s_settings_as_claude_reads_them(tmp_path, held, read):
+    # Steward reads the file as Claude does, so whatever Claude read there it reads after, the deny added
+    # (#578): `1e999`, as an integer of over 4300 digits, as the null Claude's own save writes for the
+    # Infinity it read, never as `Infinity`, which is no JSON, so Claude would skip the file and the deny with
+    # it; a BOM dropped, an invalid byte replaced, a blank file as {} and UTF-16LE decoded, none refused as a
+    # file steward cannot read.
     settings = tmp_path / ".claude" / "settings.local.json"
     settings.parent.mkdir()
-    settings.write_text(f'{{"x": {number}}}')
+    settings.write_bytes(held)
     said = init.guard_root(tmp_path)
     assert said[0][0], said
     written = json.loads(
-        settings.read_text(), parse_constant=lambda constant: pytest.fail(f"{constant} kept")
+        settings.read_bytes().decode(), parse_constant=lambda constant: pytest.fail(f"{constant} kept")
     )
-    assert written == {"x": None, "permissions": {"deny": ["AskUserQuestion"]}}
+    assert written == {**read, "permissions": {"deny": ["AskUserQuestion"]}}
+
+
+def test_init_leaves_claude_s_settings_nested_too_deep_for_python_as_they_are_and_says_so(tmp_path):
+    # A value nested past what Python's json reads, which Claude reads: init, resume and doctor say the file
+    # cannot be read and to add the guard by hand, never a traceback, and the file stays as it was.
+    settings = tmp_path / ".claude" / "settings.local.json"
+    settings.parent.mkdir()
+    held = '{"x": ' + "[" * 100000 + "]" * 100000 + "}"
+    settings.write_text(held)
+    guarded, said = init.guard_root(tmp_path)[0]
+    assert not guarded and said.startswith(f"{settings} cannot be read as claude's settings ("), said
+    assert said.endswith("); add its guard by hand"), said
+    assert settings.read_text() == held
 
 
 def guard(root):

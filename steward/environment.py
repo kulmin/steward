@@ -16,6 +16,12 @@ from steward.dispatch import Written, worktrees_dir
 CODEX_VARIABLES = ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
 # Where Claude Code reads its managed settings, which bind every user of the host
 MANAGED = Path("/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code")
+# What JavaScript's `trim()` strips: a settings file whose text holds only these is no settings to Claude
+BLANK = (
+    "\t\n\v\f\r \xa0\u1680"
+    + "".join(map(chr, range(0x2000, 0x200B)))
+    + "\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 
 
 def agent(environ: Mapping[str, str]) -> str:
@@ -122,7 +128,12 @@ def claude_settings(environ: Mapping[str, str]) -> list[Path]:
     `claude_dir`, which is `cowork_settings.json` instead of `settings.json` while
     `CLAUDE_CODE_USE_COWORK_PLUGINS` is true. A drop-in folder that is there but cannot be listed stands in
     the list itself, so its read fails by name (`claude_json`), where Claude stops at its "Settings Error"
-    dialog, as for a managed file it cannot read (#572)."""
+    dialog, as for a managed file it cannot read (#572). Claude's managed tier has sources steward does not
+    read: server-managed settings, the macOS MDM profile and a policy helper, of which, by default, the first
+    present (server-managed, then MDM, then `managed-settings.json`) is the tier alone; their list and
+    precedence are known only from Claude's strings, not run, so they are not mirrored. A setting only there
+    is missed here, and where one of them is present, one only in `managed-settings.json` is read here,
+    though Claude ignores it."""
     cowork = environ.get("CLAUDE_CODE_USE_COWORK_PLUGINS", "").strip().lower() in ("1", "true", "yes", "on")
     drop_ins = MANAGED / "managed-settings.d"
     try:  # not `glob`, which raises PermissionError under a folder it cannot search before Python 3.13
@@ -160,11 +171,13 @@ def claude_json(path: Path, config: bool = False) -> tuple[object, bytes]:
     `events.MAX_FILE` (`events.contents`), so a FIFO, a device or a folder there, or one swapped in after a
     listing or a lookup, is `unreadable`, and a file gone meanwhile `missing`. Decoded as UTF-8, a UTF-8 BOM
     dropped and an invalid byte replaced, but for a settings file that starts with FF FE, which is UTF-16LE,
-    so no decoding fails; then JSON, `no JSON` also for `NaN`, `Infinity` and `-Infinity`, which Python's
-    json takes, and for a number of over 4300 digits, which Claude takes; `too deep` for a value nested past
-    what Python's json reads (a RecursionError), which Claude reads. Claude skips a settings file that is no
-    JSON, and stops at its "Configuration error" dialog on such a config. Claude's schema is not mirrored: a
-    file Claude skips for a field of the wrong type is taken."""
+    an odd last byte dropped, so no decoding fails. A settings file whose text is only `BLANK` (empty, or
+    only whitespace, BOMs or such spaces as U+00A0) is {}, as Claude reads it; else JSON, `no JSON` also for
+    `NaN`, `Infinity` and `-Infinity`, which Python's json takes, and for a number of over 4300 digits, which
+    Claude takes; `too deep` for a value nested past what Python's json reads (a RecursionError), which
+    Claude reads. Claude skips a settings file that is no JSON, and stops at its "Configuration error" dialog
+    on such a config. Claude's schema is not mirrored: a file Claude skips for a field of the wrong type is
+    taken."""
     try:
         data = events.contents(path, follow=True)
     except OSError as error:
@@ -173,7 +186,13 @@ def claude_json(path: Path, config: bool = False) -> tuple[object, bytes]:
             path, "missing" if missing else "unreadable", f"cannot be read: {error.strerror or error}"
         ) from None
     utf16 = not config and data[:2] == b"\xff\xfe"
-    text = data[2:].decode("utf-16-le", "replace") if utf16 else data.decode("utf-8-sig", "replace")
+    text = (
+        data[2 : len(data) - len(data) % 2].decode("utf-16-le", "replace")
+        if utf16
+        else data.decode("utf-8-sig", "replace")
+    )
+    if not config and not text.strip(BLANK):
+        return {}, data
     try:
         return json.loads(text, parse_constant=_not_json), data
     except ValueError:

@@ -305,9 +305,13 @@ def bypass_unaccepted(environ: Mapping[str, str]) -> str | None:
     as Claude reads it (`environment.claude_json`, #572). A file read finds no value in is missing (no key)
     or skipped, as Claude skips it, but where Claude stops at a dialog before the warning (`DIALOGS`): that
     is why, by name. A file Claude skips for another field that fails its schema still counts here, as
-    steward does not mirror that schema: there the lane still stops at the warning. Steward never accepts it
-    for the owner: it writes no such file, and the lane's `--settings`, which would skip it too, never holds
-    it."""
+    steward does not mirror that schema: there the lane still stops at the warning. Nor does it read the
+    managed sources `environment.claude_settings` names as unread (server-managed settings, the macOS MDM
+    profile, a policy helper): the key only there is missed, so this refuses though the lane would start, and
+    the step then is the owner's own line in the user's file; the key only in `managed-settings.json` beside
+    one of them counts here, though Claude ignores it, and the lane stops at the warning. Steward never
+    accepts it for the owner: it writes no such file, and the lane's `--settings`, which would skip it too,
+    never holds it."""
     settings, config = environment.claude_settings(environ), environment.claude_config(environ)
     held = []
     for path in [*settings, config]:
@@ -333,7 +337,9 @@ def bypass_unaccepted(environ: Mapping[str, str]) -> str | None:
         f' {environment.MANAGED} holds "skipDangerousModePermissionPrompt": true, nor {config} the older'
         ' "bypassPermissionsModeAccepted": true. Accept it once yourself: run `claude'
         ' --dangerously-skip-permissions` in a terminal, choose "Yes, I accept", which writes that setting to'
-        f" {settings[-1]}, and quit it"
+        f" {settings[-1]}, and quit it. If it shows no such warning, a source steward does not read (your"
+        " organization's server-managed settings or a device profile) accepts it already: add"
+        f' "skipDangerousModePermissionPrompt": true to {settings[-1]} yourself'
     )
 
 

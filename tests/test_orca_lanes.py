@@ -484,6 +484,11 @@ BYPASS = {
             "is nested deeper than steward's JSON parser reads",
         ),
     ),
+    "the older key, beside an empty settings.json": (
+        {"home/.claude.json": OLDER, "home/.claude/settings.json": ""},
+        {},
+        None,
+    ),
     "the older key, beside a settings.json that is no JSON": (
         {"home/.claude.json": OLDER, "home/.claude/settings.json": "{,}"},
         {},
@@ -512,7 +517,8 @@ BYPASS = {
 
 @pytest.mark.parametrize("case", BYPASS)
 def test_steward_tells_whether_claude_would_stop_a_lane_at_its_bypass_warning(tmp_path, monkeypatch, case):
-    # Steward reads every settings file Claude 2.1.346 decides on its warning by, and its config, as Claude
+    # Steward reads each settings file it mirrors of those Claude 2.1.346 decides on its warning by (not the
+    # managed sources `environment.claude_settings` names as unread), and its config, as Claude
     # parses them, and names the owner's one-time step while it would show, with the file accepting it
     # writes, writing nothing: it never accepts it for the owner.
     files, variables, warned, *locked = BYPASS[case]
@@ -555,7 +561,9 @@ def test_steward_tells_whether_claude_would_stop_a_lane_at_its_bypass_warning(tm
         f'holds "skipDangerousModePermissionPrompt": true, nor {config} the older '
         '"bypassPermissionsModeAccepted": true. Accept it once yourself: run `claude '
         '--dangerously-skip-permissions` in a terminal, choose "Yes, I accept", which writes that setting to '
-        f"{user}, and quit it"
+        f"{user}, and quit it. If it shows no such warning, a source steward does not read (your "
+        "organization's server-managed settings or a device profile) accepts it already: add "
+        f'"skipDangerousModePermissionPrompt": true to {user} yourself'
     )
 
 
@@ -601,6 +609,13 @@ CLAUDE_FILES = {
         False,
         {"a": "\ufffd"},
     ),
+    "UTF-16LE with its BOM and an odd last byte": (
+        b"\xff\xfe" + '{"a": 1}'.encode("utf-16-le") + b"x",
+        False,
+        {"a": 1},
+    ),
+    "only what JavaScript's trim() strips": ("\ufeff \t\n\v\f\r\xa0\u3000\ufeff".encode(), False, {}),
+    "a config that holds nothing": (b"", True, ("no JSON", "does not parse as JSON")),
     "a config in UTF-16LE": (
         b"\xff\xfe" + '{"a": 1}'.encode("utf-16-le"),
         True,

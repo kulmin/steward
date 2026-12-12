@@ -42,6 +42,10 @@ def claude_config(config):
     return json.dumps(config, indent=2, ensure_ascii=False)
 
 
+# A JSON value nested past what Python's json reads, a RecursionError, on every Python 3.11+ (#572)
+DEEP = "[" * 100_000 + "]" * 100_000
+
+
 def accept_bypass(home):
     """Claude's user settings in `home` as accepting its Bypass Permissions warning writes them (#572)."""
     (home / ".claude").mkdir(exist_ok=True)

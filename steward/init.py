@@ -543,10 +543,11 @@ def memory_overrides(root: Path, environ: Mapping[str, str]) -> list[str]:
         root / ".claude" / "settings.json",
     ]:
         try:
-            if environment.claude_json(settings.read_bytes()).get("autoMemoryDirectory") is not None:
-                named.append(f"autoMemoryDirectory in {settings}")
-        except (OSError, ValueError, AttributeError):  # missing, unreadable, no JSON object: Claude skips it
-            pass
+            read, _ = environment.claude_json(settings)
+        except environment.ClaudeFileError:  # missing, or no value read finds: Claude skips it
+            continue
+        if isinstance(read, dict) and read.get("autoMemoryDirectory") is not None:
+            named.append(f"autoMemoryDirectory in {settings}")
     return [
         f"{name} moves Claude's memory away from {link}, so it is not shared through {root / 'memory'};"
         " unset it to share it"

@@ -23,7 +23,7 @@ from helpers import (
     steward,
     write_script,
 )
-from lanefixtures import GIT_ENV, accept_bypass, git
+from lanefixtures import DEEP, GIT_ENV, accept_bypass, git
 
 from steward import (
     cache,
@@ -1115,6 +1115,7 @@ def test_doctor_fails_on_a_conflict_copy_of_a_log_day_file(project, state):
         "a malformed user settings.json",
         "a user settings.json holding an array",
         "a user settings.json holding NaN",
+        "a user settings.json nested too deep",
         "project settings",
         "local settings",
         "managed settings",
@@ -1146,6 +1147,7 @@ def test_doctor_warns_instead_of_ok_while_an_override_moves_claudes_memory_away(
         "a malformed user settings.json": '{"autoMemoryDirectory": "/elsewhere",}',
         "a user settings.json holding an array": '["autoMemoryDirectory"]',
         "a user settings.json holding NaN": '{"autoMemoryDirectory": "/elsewhere", "x": NaN}',
+        "a user settings.json nested too deep": f'{{"autoMemoryDirectory": "/elsewhere", "x": {DEEP}}}',
     }.get(override)
     if skipped:
         (Path.home() / ".claude" / "settings.json").write_text(skipped)
@@ -1397,8 +1399,8 @@ def test_doctor_tells_whether_lane_start_has_a_run(project, fake_bin, tmp_path, 
 
 @pytest.mark.parametrize(
     "agent, accepted",
-    [("claude", False), ("claude", True), ("codex", False)],
-    ids=["never accepted", "accepted", "codex lanes, never accepted"],
+    [("claude", False), ("claude", True), ("codex", False), ("claude", DEEP)],
+    ids=["never accepted", "accepted", "codex lanes, never accepted", "accepted, nested too deep"],
 )
 def test_doctor_tells_whether_claude_would_stop_an_orca_lane_at_its_bypass_warning(
     project, isolated_env, agent, accepted
@@ -1406,9 +1408,13 @@ def test_doctor_tells_whether_claude_would_stop_an_orca_lane_at_its_bypass_warni
     # The coordinator's doctor fails, with `lane start`'s cause and the owner's one-time step, while Claude
     # would stop an Orca lane at its Bypass Permissions warning, and passes once the owner accepted it (#572);
     # it writes no file Claude decides by. A project whose lanes start Codex, which no such warning stops,
-    # has no such line.
+    # has no such line. A file steward's reader finds no value in fails it by name, never a traceback.
     if not accepted:
         (isolated_env / ".claude" / "settings.json").unlink()
+    if accepted == DEEP:
+        (isolated_env / ".claude" / "settings.json").write_text(
+            f'{{"skipDangerousModePermissionPrompt": true, "x": {DEEP}}}'
+        )
     if agent == "codex":
         (project / "project.toml").write_text('[dispatch]\nagent = "codex"\n')
     files = (isolated_env / ".claude" / "settings.json", isolated_env / ".claude.json")
@@ -1422,7 +1428,9 @@ def test_doctor_tells_whether_claude_would_stop_an_orca_lane_at_its_bypass_warni
     if agent == "codex":
         assert checked == []
     else:
-        assert checked == [("OK", ok) if accepted else ("FAIL", orcabackend.bypass_unaccepted(environ))]
+        assert checked == [
+            ("OK", ok) if accepted is True else ("FAIL", orcabackend.bypass_unaccepted(environ))
+        ]
     assert [path.exists() and path.read_bytes() for path in files] == before
 
 

@@ -284,6 +284,17 @@ def link_login(environ: Mapping[str, str], home: Path) -> None:
         os.close(descriptor)
 
 
+# The dialog Claude 2.1.346 stops at before its Bypass Permissions warning, by the file and what reading it
+# found (`environment.ClaudeFileError`): seen live for a managed file or folder no one can read, settings
+# nested too deep and a config in UTF-16LE, assumed for the rest of each kind (DESIGN, #572).
+DIALOGS = {
+    ("managed", "unreadable"): "Settings Error",
+    ("managed", "too deep"): "Settings Warning",
+    ("user", "too deep"): "Settings Warning",
+    ("config", "no JSON"): "Configuration error",
+}
+
+
 def bypass_unaccepted(environ: Mapping[str, str]) -> str | None:
     """Why the Claude of an Orca lane (`launch_args`) would stop at its one-time "Bypass Permissions mode"
     warning, which no one answers there, with the owner's one-time step; None when the owner accepted it.
@@ -291,19 +302,25 @@ def bypass_unaccepted(environ: Mapping[str, str]) -> str | None:
     the managed ones, the user's, which accepting it writes) holds `"skipDangerousModePermissionPrompt":
     true`, or its config the older `"bypassPermissionsModeAccepted": true`, which it moves into the user's
     as it starts, so only while the user's is missing or reads as an object: a boolean true, in a file read
-    as Claude reads it (`environment.claude_json`, #572). A file Claude skips for another field that fails
-    its schema still counts here, as steward does not mirror that schema: there the lane still stops at the
-    warning. Steward never accepts it for the owner: it writes no such file, and the lane's `--settings`,
-    which would skip it too, never holds it."""
+    as Claude reads it (`environment.claude_json`, #572). A file read finds no value in is missing (no key)
+    or skipped, as Claude skips it, but where Claude stops at a dialog before the warning (`DIALOGS`): that
+    is why, by name. A file Claude skips for another field that fails its schema still counts here, as
+    steward does not mirror that schema: there the lane still stops at the warning. Steward never accepts it
+    for the owner: it writes no such file, and the lane's `--settings`, which would skip it too, never holds
+    it."""
     settings, config = environment.claude_settings(environ), environment.claude_config(environ)
     held = []
     for path in [*settings, config]:
         try:
-            read = environment.claude_json(path.read_bytes(), path == config)
-        except FileNotFoundError:
-            read = {}
-        except (OSError, ValueError):  # unreadable, or no JSON: Claude skips it
-            read = None
+            read, _ = environment.claude_json(path, path == config)
+        except environment.ClaudeFileError as error:
+            role = "config" if path == config else "user" if path == settings[-1] else "managed"
+            if dialog := DIALOGS.get((role, error.kind)):
+                return (
+                    f'Claude would stop each Orca lane at its "{dialog}" dialog, which no one answers there:'
+                    f" {error}. Fix that file or remove it"
+                )
+            read = {} if error.kind == "missing" else None
         held.append(read if isinstance(read, dict) else None)
     *found, user, older = held
     if any(each and each.get("skipDangerousModePermissionPrompt") is True for each in [*found, user]) or (
@@ -330,9 +347,9 @@ def trust(environ: Mapping[str, str], folder: Path) -> None:
     taken, and a fresh one is waited for; the file replaced whole in its directory with its mode; nothing is
     written when a key of the folder (its path and its real path, NFC, as Orca keys it) is trusted already.
     The file is read as Claude reads it (`environment.claude_json`), so an invalid UTF-8 byte comes back
-    replaced, as Claude 2.1.346's own save writes it. Refused, naming the file, for one steward cannot read,
-    parse as an object, write or lock within TRUST_WAIT. The one write of steward's outside a root (DESIGN §7
-    item 4)."""
+    replaced, as Claude 2.1.346's own save writes it. Refused, naming the file and why, for one that read
+    finds no value in, or that holds no object of projects, or that steward cannot write or lock within
+    TRUST_WAIT. The one write of steward's outside a root (DESIGN §7 item 4)."""
     path = environment.claude_config(environ)
     keys = [os.path.normpath(os.path.abspath(folder)), os.path.realpath(folder)]
     keys = list(dict.fromkeys(unicodedata.normalize("NFC", key) for key in keys))
@@ -359,13 +376,9 @@ def trust(environ: Mapping[str, str], folder: Path) -> None:
     try:
         target = Path(os.path.realpath(path))
         try:
-            text = target.read_bytes()
-        except OSError as error:
-            raise Refusal(why, "dialog there: reading it failed: ", *parts(error)) from None
-        try:
-            config = environment.claude_json(text, config=True)
-        except ValueError:
-            raise Refused(f"{why}dialog there: it does not parse as JSON") from None
+            config, text = environment.claude_json(target, config=True)
+        except environment.ClaudeFileError as error:
+            raise Refused(f"{why}dialog there: it {error.why}") from None
         projects = config.get("projects", {}) if isinstance(config, dict) else None
         if not isinstance(projects, dict):
             raise Refused(f"{why}dialog there: it holds no object of projects")

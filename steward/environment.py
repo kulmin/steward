@@ -120,32 +120,63 @@ def claude_settings(environ: Mapping[str, str]) -> list[Path]:
     """The settings files Claude Code reads in every folder (2.1.316, 2.1.346): the managed file and its
     `managed-settings.d/*.json` drop-ins in name order, but for a hidden one, then, last, the user's in
     `claude_dir`, which is `cowork_settings.json` instead of `settings.json` while
-    `CLAUDE_CODE_USE_COWORK_PLUGINS` is true. A drop-in folder steward cannot list adds none, where Claude
-    stops at its "Settings Error" dialog, as for a managed file it cannot read (#572)."""
+    `CLAUDE_CODE_USE_COWORK_PLUGINS` is true. A drop-in folder that is there but cannot be listed stands in
+    the list itself, so its read fails by name (`claude_json`), where Claude stops at its "Settings Error"
+    dialog, as for a managed file it cannot read (#572)."""
     cowork = environ.get("CLAUDE_CODE_USE_COWORK_PLUGINS", "").strip().lower() in ("1", "true", "yes", "on")
     drop_ins = MANAGED / "managed-settings.d"
     try:  # not `glob`, which raises PermissionError under a folder it cannot search before Python 3.13
-        names = sorted(name for name in os.listdir(drop_ins) if name.endswith(".json") and name[:1] != ".")
+        found = [drop_ins / name for name in sorted(os.listdir(drop_ins)) if name.endswith(".json")]
+    except (FileNotFoundError, NotADirectoryError):  # none
+        found = []
     except OSError:
-        names = []
+        found = [drop_ins]
     return [
         MANAGED / "managed-settings.json",
-        *(drop_ins / name for name in names),
+        *(path for path in found if path.name[:1] != "."),
         claude_dir(environ) / ("cowork_settings.json" if cowork else "settings.json"),
     ]
+
+
+class ClaudeFileError(Exception):
+    """A file of Claude's that `claude_json` read no value from, of a `kind`: `missing`, `unreadable` (any
+    other OSError, or no regular file, or over `events.MAX_FILE`), `no JSON` or `too deep`; its message
+    names the file and `why`."""
+
+    def __init__(self, path: Path, kind: str, why: str):
+        super().__init__(f"{path} {why}")
+        self.kind, self.why = kind, why
 
 
 def _not_json(constant: str) -> None:
     raise ValueError(f"{constant} is no JSON")
 
 
-def claude_json(data: bytes, config: bool = False) -> object:
-    """A settings file of Claude Code's (`claude_settings`), or with `config` its config (`claude_config`),
-    parsed as Claude 2.1.346 parses it (#572): decoded as UTF-8, a UTF-8 BOM dropped and an invalid byte
-    replaced, but for a settings file that starts with FF FE, which is UTF-16LE; then JSON, with ValueError
-    also for `NaN`, `Infinity` and `-Infinity`, which Python's json takes. Claude skips such a settings file,
-    and stops at its "Configuration error" dialog on such a config. Claude's schema is not mirrored: a file
-    Claude skips for a field of the wrong type is taken."""
+def claude_json(path: Path, config: bool = False) -> tuple[object, bytes]:
+    """The value a settings file of Claude Code's (`claude_settings`) holds, or with `config` its config
+    (`claude_config`), and its bytes, read as Claude 2.1.346 reads it (#572), else ClaudeFileError, whatever
+    the file's bytes or the filesystem holds: no other error leaves here. Read by one open that never blocks,
+    through a link as Claude follows one, whose descriptor must be a regular file of at most
+    `events.MAX_FILE` (`events.contents`), so a FIFO, a device or a folder there, or one swapped in after a
+    listing or a lookup, is `unreadable`, and a file gone meanwhile `missing`. Decoded as UTF-8, a UTF-8 BOM
+    dropped and an invalid byte replaced, but for a settings file that starts with FF FE, which is UTF-16LE,
+    so no decoding fails; then JSON, `no JSON` also for `NaN`, `Infinity` and `-Infinity`, which Python's
+    json takes, and for a number of over 4300 digits, which Claude takes; `too deep` for a value nested past
+    what Python's json reads (a RecursionError), which Claude reads. Claude skips a settings file that is no
+    JSON, and stops at its "Configuration error" dialog on such a config. Claude's schema is not mirrored: a
+    file Claude skips for a field of the wrong type is taken."""
+    try:
+        data = events.contents(path, follow=True)
+    except OSError as error:
+        missing = isinstance(error, FileNotFoundError)
+        raise ClaudeFileError(
+            path, "missing" if missing else "unreadable", f"cannot be read: {error.strerror or error}"
+        ) from None
     utf16 = not config and data[:2] == b"\xff\xfe"
     text = data[2:].decode("utf-16-le", "replace") if utf16 else data.decode("utf-8-sig", "replace")
-    return json.loads(text, parse_constant=_not_json)
+    try:
+        return json.loads(text, parse_constant=_not_json), data
+    except ValueError:
+        raise ClaudeFileError(path, "no JSON", "does not parse as JSON") from None
+    except RecursionError:
+        raise ClaudeFileError(path, "too deep", "is nested deeper than steward's JSON parser reads") from None

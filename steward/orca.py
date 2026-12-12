@@ -625,7 +625,8 @@ def stop_worker(environ: Mapping[str, str], dispatch: str) -> str:
     answers, `already <state>` for one it found settled. Orca-ide 1.4.305 answers `stopped` for a start
     still waiting for its agent, whose brief it then never types, as it tells that wait and the stop apart
     in one step; one whose brief it typed, on a terminal steward opened, it answers `stop_unknown`, or
-    refuses (`dispatch_inactive`) while it types it (its source)."""
+    refuses (`dispatch_inactive`) while it types it, and refuses a second stop of a `stop_unknown` one alike
+    (its source)."""
     result = call(environ, "orchestration", "worker-stop", "--dispatch", dispatch)
     state = _get(result, "state", str, "worker-stop")
     return f"already {state}" if _get(result, "alreadySettled", bool, "worker-stop", optional=True) else state
@@ -812,7 +813,8 @@ def _asked(result: dict, verb: str) -> Asked:
 
 def reply(environ: Mapping[str, str], *, run: str, ask_id: str, body: str) -> str:
     """Answer an ask; OrcaError when Orca already holds an answer (one sent with `orca-ide` directly, or from
-    another machine), which the lane gets instead of this one."""
+    another machine), which the lane gets instead of this one: orca-ide 1.4.305 answers the same text again
+    as a duplicate, and refuses another (`answer_conflict`) or one to a question it closed (INACTIVE)."""
     result = call(environ, "orchestration", "reply", "--id", ask_id, "--body", body, "--run", run)
     if _get(result, "duplicate", bool, "reply"):
         raise OrcaError("reply: the ask already has an answer, which the lane gets instead")

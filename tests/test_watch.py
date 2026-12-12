@@ -2131,13 +2131,7 @@ def test_watch_lanes_reports_an_orca_lane_dead_once_its_worker_no_longer_runs(or
     lives, stopped = lab.started("--kind", "investigate"), lab.started("--kind", "investigate")
     for lane in (lives, stopped):
         lab.wait_kind(lane, "lane.heartbeat")
-    dispatch = next(
-        event["data"]["dispatch"] for event in lab.events(stopped) if event["kind"] == "lane.dispatched"
-    )
-    stop = subprocess.run(
-        ["orca-ide", "orchestration", "worker-stop", "--dispatch", dispatch, "--json"], capture_output=True
-    )
-    assert stop.returncode == 0
+    lab.reported(stopped)
     watcher = watching("lanes", lab.root)
     assert watcher.line() == "START lanes -"
     assert watcher.line() == f"DEAD {stopped} its Orca worker no longer runs (running)"
@@ -2990,8 +2984,7 @@ def test_watch_lanes_reports_a_starting_lane_dead_only_on_a_second_read_and_neve
     watch._tick_lanes(lab.root, dict(os.environ))
     assert logged(lab.root, "lane.dead") == []
 
-    stop = ["orca-ide", "orchestration", "worker-stop", "--dispatch", dispatch, "--json"]
-    assert subprocess.run(stop, capture_output=True).returncode == 0
+    lab.reported(lane)
     watch._tick_lanes(lab.root, dict(os.environ))
     assert logged(lab.root, "lane.dead") == []
     watch._tick_lanes(lab.root, dict(os.environ))  # a lane that died is still DEAD, on the second read

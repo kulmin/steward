@@ -945,7 +945,9 @@ class OrcaBackend(DispatchBackend):
         never ran (`orca.Uncalled`) refuses, as nothing stopped; once it ran, any later failure is recorded,
         `Uncalled` too. One that Orca answers `dispatch_not_found` (Orca restarted, or forgot it) leaves no
         worker to release, but its agent's terminal may still run (#298), as does a release Orca refuses as
-        `dispatch_inactive` (`_release`, #544)."""
+        `dispatch_inactive` (`_release`, #544), and a stop it refuses so: orca-ide 1.4.305 stops a worker
+        once, and refuses a second stop of one it could not confirm stopped (`stop_unknown`), as every retire
+        after one that kept the tree sends (#574)."""
         record = lanes.owned(self.root, lane)
         dispatch, terminal = record.get("dispatch"), record.get("terminal")
         if not dispatch:  # a start refused before its dispatch may leave the terminal it opened (`_launch`)
@@ -960,7 +962,7 @@ class OrcaBackend(DispatchBackend):
             except orca.Uncalled as error:  # no Orca call ran, so nothing stopped: the lane stays as it is
                 raise Refusal("Orca: ", *parts(error)) from None
             except orca.OrcaError as error:
-                if error.code != orca.NO_DISPATCH:
+                if error.code not in (orca.NO_DISPATCH, orca.INACTIVE):
                     raise
                 answer = said(error)  # no worker to release: only its agent's terminal may still run
             else:

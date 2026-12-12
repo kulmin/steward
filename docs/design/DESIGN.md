@@ -535,8 +535,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   none bound (#580), and a failure from there to `worker-start`, Orca's or not, closes the agent's terminal
   and refuses as any other. Nor does any remove a task, so such a refusal names what it leaves in Orca: each
   task it made, failed, or not, when Orca refuses that while the worker it typed the brief to is unsettled,
-  and the Run, which stays bound when this start bound it, for the next start to dispatch into (#582). A
-  bound Run is reused, since `run-create` always makes a new Run and rebinds, which would strand the running
+  and the Run, which stays bound when this start bound it, for the next start to dispatch into (#582). Every
+  task is failed in one place, on every exit from the start, steward's own errors and interrupts included. A
+  `run-create` or `task-create` whose answer steward could not read (none in time, unreadable, a field
+  missing) may have made its object all the same: the Run bound once `run-create` failed is the one it bound,
+  and the refusal says Orca may hold a task, or a Run when steward cannot read the bound one either, that it
+  could not name. A bound Run is reused, since `run-create` always makes a new Run and rebinds, which would strand the running
   lanes' messages in the old one. That check and create, like `repo list` and `repo add`, run under one
   host-wide lock, since Orca refuses neither duplicate (orca-ide 1.4.223): two starts at once bind one Run
   and add a repo once.

@@ -85,6 +85,11 @@ class ContractError(Unanswered):
     """Orca answered in a shape steward does not read; the message names the field."""
 
 
+class Unbound(Unanswered):
+    """`run-create` gave no answer steward can read, and nor did `run-current` after it: Orca may have bound a
+    Run to the caller's terminal that steward cannot name (`ensure_run`)."""
+
+
 class Ended(Exception):
     """A call's `until` held, so it was ended before Orca answered."""
 
@@ -217,7 +222,7 @@ def _run(
                     raise Ended from None
             except (OSError, ValueError) as error:  # once the child ran
                 unread = Marked(("steward could not read its answer",))
-                raise OrcaError(*unread.marked("The system said", Written(str(error)))) from None
+                raise Unanswered(*unread.marked("The system said", Written(str(error)))) from None
     return child.returncode, out, err
 
 
@@ -501,12 +506,23 @@ def current_run(environ: Mapping[str, str], pull: bool = False) -> str | None:
 def ensure_run(environ: Mapping[str, str], root: Path, objective: str) -> tuple[str, bool]:
     """The id of the Run bound to the caller's coordinator terminal of the project at `root`, which it
     creates and binds unless one is: `run-create` always makes a new Run and rebinds to it, which would
-    leave every running lane's messages in the old one. And whether it bound that Run."""
+    leave every running lane's messages in the old one. And whether it bound that Run: a `run-create` that
+    gave no answer steward reads may have bound one all the same, so the Run bound once it failed is the one
+    it bound (#582); Unbound when steward cannot read that either."""
     with _alone(root, "it cannot check the coordinator's Run in Orca"):
         if (run := current_run(environ)) is not None:
             return run, False
-        result = call(environ, "orchestration", "run-create", "--objective", objective)
-    return _get(result, "run.id", str, "run-create"), True
+        try:
+            result = call(environ, "orchestration", "run-create", "--objective", objective)
+            return _get(result, "run.id", str, "run-create"), True
+        except Unanswered as error:
+            try:
+                run = current_run(environ)
+            except OrcaError:
+                raise Unbound(*error.args[: -1 if error.said else None], said=error.said) from None
+            if run is None:
+                raise
+            return run, True
 
 
 def fresh_run(environ: Mapping[str, str], root: Path, objective: str, kept: str | None) -> str:

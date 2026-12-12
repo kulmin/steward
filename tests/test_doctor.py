@@ -620,6 +620,19 @@ def test_the_contract_check_puts_what_orca_said_behind_its_marker(project, fake_
     )
 
 
+def test_doctor_judges_the_watchers_by_the_agent_of_the_root_steward_root_armed_them_for(project):
+    # A root `steward root --agent codex` armed, in a project whose lanes start Claude (`dispatch.agent`), and
+    # doctor run from a plain shell: its watchers line names no `inbox` and the Codex remedy (#582).
+    armed = {"pid": os.getpid(), "started": "0", "agent": "codex"}
+    events.replace(cache.monitors_dir(project) / watch.ROOT, json.dumps(armed), top=events.local_dir(project))
+    assert load(project).agent == "claude"
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    (check,) = [check for check in report["checks"] if check["name"] == "watchers"]
+    names = ", ".join(name for name in watch.instances(project) if name != "inbox")
+    restart = "`steward root --agent codex` arms each in the root's Orca terminal: restart it there"
+    assert (check["status"], check["detail"]) == ("WARN", f"not running: {names}; {restart}")
+
+
 @pytest.mark.parametrize(
     ("code", "own"),
     [(errno.EACCES, f"; make {{local}}{RESTORE}"), (errno.EPERM, ""), (errno.ELOOP, "")],

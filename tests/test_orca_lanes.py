@@ -1774,28 +1774,39 @@ def test_a_start_that_cannot_record_its_task_fails_it_and_starts_no_worker(lab, 
     assert f". The failed task: {task}. The Run: " in capsys.readouterr().err
 
 
-def test_a_start_refused_by_its_own_record_past_the_task_names_what_it_leaves_in_orca(
-    lab, monkeypatch, capsys
+@pytest.mark.parametrize("failing", ["record", "worker-start", "worker-stop"])
+def test_a_start_refused_past_its_task_by_an_error_of_steward_s_own_fails_and_names_that_task(
+    lab, monkeypatch, capsys, failing
 ):
-    # Any failure past the task, steward's own as well as Orca's refusal, names what the start leaves (#582):
-    # here the record of a refused `worker-start`, on a full disk.
+    # Any failure past the task, steward's own as well as Orca's refusal, fails the task where Orca allows and
+    # names what the start leaves (#582): here the system's, on a full disk or out of files, as it records a
+    # refused `worker-start`, as `worker-start` reads the coordinator's evidence, and as the stop that fences
+    # a refused one does.
     lab.set_behaviour("exec sleep 60")
-    monkeypatch.setenv("FAKE_ORCA_START_FAILS", "dispatch_input")
-    update = lanes.update_record
+    if failing != "worker-start":
+        monkeypatch.setenv("FAKE_ORCA_START_FAILS", "dispatch_input")
+    update, function = lanes.update_record, {"worker-start": "start_worker", "worker-stop": "stop_worker"}
 
     def full(root, lane, **changes):
         if changes.get("launched") is False:
             raise OSError(28, "No space left on device")
         return update(root, lane, **changes)
 
-    monkeypatch.setattr(lanes, "update_record", full)
+    def out_of_files(*_, **__):
+        raise OSError(24, "Too many open files")
+
+    if failing == "record":
+        monkeypatch.setattr(lanes, "update_record", full)
+    else:
+        monkeypatch.setattr(orca, function[failing], out_of_files)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]) == 1
-    (task,) = json.loads((lab.orca / "state.json").read_text())["tasks"]
+    ((task, made),) = json.loads((lab.orca / "state.json").read_text())["tasks"].items()
     err = capsys.readouterr().err
-    assert "No space left on device" in err and keeps("the task it made") in err
-    assert f". The failed task: {task}. The Run: run_test" in err and not worker_running(lab)
+    assert ("No space left" if failing == "record" else "Too many open files") in err
+    assert keeps("the task it made") in err and made["status"] == "failed"
+    assert f". The failed task: {task}. The Run: run_test" in err
 
 
 @pytest.mark.parametrize(("spec", "rule", "setup", "refused"), UNCARRIED.values(), ids=UNCARRIED)
@@ -1849,6 +1860,65 @@ def test_a_start_that_cannot_bind_or_record_its_run_closes_its_terminal_and_leav
     assert not list(dispatch.worktrees_dir(lab.root).iterdir())
 
 
+def test_a_start_whose_run_create_answer_steward_cannot_read_dispatches_into_the_run_orca_bound(
+    lab, monkeypatch
+):
+    # Orca bound a Run, then answered in a shape steward does not read: the Run bound now is the one it bound,
+    # so the start goes on in it rather than leave it bound unnamed (#582).
+    monkeypatch.setenv("FAKE_ORCA_DROPS", "orchestration run-create: run.id")
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    assert data_of(lab, lane, "lane.dispatched")["run"] == "run_test"
+    assert commands(lab).count("orchestration run-create") == 1
+
+
+# What a refused start says Orca may keep, unnamed, once a creating call's answer was one steward cannot read
+TASK_UNNAMED = (
+    "; Orca keeps the Run this start bound to the coordinator's terminal and may keep a task it made there "
+    "that steward could not name, as no command of Orca's removes a task or unbinds a Run: the next lane "
+    "start dispatches into that Run. The Run: run_test"
+)
+RUN_UNNAMED = (
+    "; Orca may keep a Run bound to the coordinator's terminal that steward could not name, as no command of "
+    "Orca's unbinds a Run: the next lane start dispatches into that Run\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("drops", "said", "left"),
+    [
+        ("task-create: task.id", "task-create: result.task.id", TASK_UNNAMED),
+        ("task-create: task.run_id", "task-create: result.task.run_id", TASK_UNNAMED),
+        ("run-create: run.id", "run-create: result.run.id", RUN_UNNAMED),
+    ],
+    ids=["task id", "task run", "run id"],
+)
+def test_a_start_whose_creating_call_s_answer_steward_cannot_read_says_what_orca_may_keep(
+    lab, monkeypatch, capsys, drops, said, left
+):
+    # Orca made the task, or bound the Run, then answered in a shape steward does not read, and for the Run
+    # steward could not read the bound one either: the refusal says Orca may keep what steward cannot name
+    # (#582).
+    monkeypatch.setenv("FAKE_ORCA_DROPS", f"orchestration {drops}")
+    current_run = orca.current_run
+
+    def unread(environ, pull=False):  # once Orca bound a Run, as one whose answer steward cannot read
+        if json.loads((lab.orca / "state.json").read_text())["runs"]:
+            raise orca.Unanswered("orchestration run-current did not answer within 1 s")
+        return current_run(environ, pull)
+
+    if drops.startswith("run-create"):
+        monkeypatch.setattr(orca, "current_run", unread)
+    lab.set_behaviour("exec sleep 60")
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]) == 1
+    err = capsys.readouterr().err
+    state = json.loads((lab.orca / "state.json").read_text())
+    assert f"Orca: {said} is missing or not a str{left}" in err
+    assert state["runs"] == {"run_test": "term_coordinator"} and not worker_running(lab)
+
+
 def test_a_lane_start_binds_the_coordinator_a_run_only_while_it_has_none(lab):
     lab.set_behaviour("exec sleep 60")
     lab.started("--kind", "investigate")  # none is bound, and Orca refuses `task-create` without one
@@ -1865,13 +1935,13 @@ def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypat
     # is the project's, under its root (#59).
     monkeypatch.setenv("FAKE_ORCA_OVERLAP", "1")
 
-    def start():  # what a `lane start` creates in Orca, in its order
+    def start():  # what a `lane start` creates in Orca, in its order, and whether it bound the Run
         orca.ensure_repo(dict(os.environ), lab.root, lab.source)
-        orca.ensure_run(dict(os.environ), lab.root, "steward project")
+        return orca.ensure_run(dict(os.environ), lab.root, "steward project")
 
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
-        for started in [pool.submit(start) for _ in range(2)]:
-            started.result()
+        started = [pool.submit(start) for _ in range(2)]
+    assert sorted(each.result() for each in started) == [("run_test", False), ("run_test", True)]
     order = commands(lab)
     assert order.count("repo add") == order.count("repo set") == order.count("orchestration run-create") == 1
     assert not (isolated_env / ".local").exists() and not (isolated_env / ".cache").exists()
@@ -2281,7 +2351,7 @@ def test_a_lane_tick_says_an_orca_refusal_as_it_reads(lab, capsys):
 
 def test_a_call_whose_answer_steward_cannot_read_gives_the_system_s_words_last(tmp_path, monkeypatch):
     # An OSError reading the CLI once it ran, shaped as a step, comes behind its marker, so a step a refusal
-    # adds comes before it (#356).
+    # adds comes before it (#356). Orca may have carried the call out, so it is unanswered (#582).
     cli = write_script(tmp_path / "orca-slow", "exec sleep 60")
 
     def unread(*_, **__):
@@ -2289,7 +2359,7 @@ def test_a_call_whose_answer_steward_cannot_read_gives_the_system_s_words_last(t
 
     monkeypatch.setattr(process.Leader, "communicate", unread)
     environ = {**os.environ, "ORCA_CLI_COMMAND": str(cli)}
-    with pytest.raises(orca.OrcaError) as failed:
+    with pytest.raises(orca.Unanswered) as failed:
         orca.call(environ, "orchestration", "check", own=True)
     told = "".join(orcabackend.said(failed.value).then("; drain again"))
     unread = "orchestration check: steward could not read its answer; drain again"

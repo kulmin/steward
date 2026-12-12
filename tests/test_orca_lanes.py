@@ -1822,11 +1822,15 @@ def test_a_start_refused_past_its_task_by_an_error_of_steward_s_own_fails_and_na
 def test_a_start_that_cannot_record_a_dispatch_orca_reported_names_it(lab, monkeypatch, capsys, worker):
     # The disk fills as steward records the dispatch of a worker that may run: one `worker-start` started, or
     # one whose refused start Orca would not stop. No record names that dispatch, for `lane retire` to stop,
-    # so the refusal does, beside what Orca keeps (#582).
+    # so the refusal does, beside what Orca keeps (#582). The started worker's start meets the Run a project's
+    # earlier start bound, so the dispatch is all it leaves.
     lab.set_behaviour("exec sleep 60")
     if worker == "fenced":
         monkeypatch.setenv("FAKE_ORCA_START_FAILS", orca.READINESS)
         monkeypatch.setenv("FAKE_ORCA_FAILS", "orchestration worker-stop")
+    else:
+        lab.orca.mkdir()
+        (lab.orca / "state.json").write_text(json.dumps({"runs": {"run_test": "term_coordinator"}}))
     update = lanes.update_record
 
     def full(root, lane, **changes):

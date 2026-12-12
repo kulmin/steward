@@ -1,18 +1,19 @@
 {
-  "id": "31ca0183-5e06-463a-9b55-fd04ab595a9c",
+  "id": "05edafb6-900d-405b-adb0-cc4dec77eace",
   "ok": true,
   "result": {
     "runId": "run_a4c0d8f625be",
+    "count": 0,
+    "cancelled": false,
     "deliveryId": null,
     "messages": [],
-    "count": 0,
     "replayed": false,
     "acknowledged": null,
     "timedOut": false,
-    "cancelled": false,
     "connectionLost": false,
+    "next": "Orca wakes you when a worker reports. Once every worker you need is started, end your turn. Do not poll.",
     "mutation": {
-      "requestId": "da08a0ce-5572-4348-9414-f67d31615a51",
+      "requestId": "68e54177-b36c-4ede-b7d9-fd5586990145",
       "replayed": false
     }
   },

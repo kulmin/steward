@@ -318,8 +318,8 @@ class DispatchBackend(abc.ABC):
         launch record before anything can refuse, so a refusal leaves it for `remove`."""
 
     @abc.abstractmethod
-    def remove(self, source: Path, launch: dict) -> list[tuple[str, ...]]:
-        """Remove the worktree of the lane whose launch record is `launch`, never its branch. Returns what is
+    def remove(self, lane: str, source: Path, launch: dict) -> list[tuple[str, ...]]:
+        """Remove the worktree of `lane`, whose launch record is `launch`, never its branch. Returns what is
         still there, and why, as a refusal's parts (`left`); empty once it is gone."""
 
     @abc.abstractmethod

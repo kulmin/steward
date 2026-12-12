@@ -392,7 +392,7 @@ class PlainBackend(DispatchBackend):
         add_worktree(source, worktree, target)
         return worktree
 
-    def remove(self, source: Path, launch: dict) -> list[tuple[str, ...]]:
+    def remove(self, lane: str, source: Path, launch: dict) -> list[tuple[str, ...]]:
         return remove_worktree(launch)
 
     def start(self, lane: str) -> None:

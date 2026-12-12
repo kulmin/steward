@@ -283,6 +283,15 @@ class Lab:
             None,
         )
 
+    def reported(self, lane):
+        """Settle the lane's Orca dispatch as its agent does with Orca's own `worker_done`, which steward's
+        log does not see until the inbox pulls it: orca-ide 1.4.305's stop leaves one whose brief it typed as
+        it is (`stop_unknown`)."""
+        dispatched = next(event["data"] for event in self.events(lane) if event["kind"] == "lane.dispatched")
+        ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
+        argv = ["orca-ide", "orchestration", "send", "--type", "worker_done", "--outcome", "failed"]
+        subprocess.run([*argv, "--subject", "gone", *ids, "--json"], check=True, capture_output=True)
+
     def lane_env(self, lane):
         return {"STEWARD_PROJECT": str(self.root), "STEWARD_LANE": lane}
 

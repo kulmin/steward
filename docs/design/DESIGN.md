@@ -1156,8 +1156,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   it holds the bytes its record names (`guard`), for a lane a steward before #514 started. `steward init`
   writes both
   files at the root for a coordinator session started there some other way than `steward root`, beside what each holds (Claude Code writes its own
-  permission grants into Claude's), on a new root and an existing one; a file it cannot read as the agent's
-  stays as it is, with a line naming what to add. `steward resume` writes them the same way, as Syncthing
+  permission grants into Claude's), on a new root and an existing one. Claude's is read as Claude reads it,
+  by the decoding steward's reader of Claude's settings uses (`environment.claude_value`: a UTF-8 BOM
+  dropped, an invalid byte replaced, FF FE read as UTF-16LE, a blank file as `{}`, numbers as Claude reads
+  them), and written as Claude's own save writes it, as `trust` writes Claude's config (#578), so the deny
+  is never added to a file Claude then skips, nor refused on one Claude reads. A file it cannot read as the
+  agent's (no JSON as Claude reads it, no UTF-8 TOML, nested deeper than Python's json reads or writes, or of
+  another shape) stays as it is, with a line naming what to add, never a traceback. `steward resume` writes them the same way, as Syncthing
   carries no dot name, and doctor's `root.guard` line is a WARN, naming `steward init`, while either is
   missing or does not deny the tool, as on a root made before #448. Each channel was
   probed with the agent against a local fake API that records the tools a request offers (Claude Code
@@ -3857,11 +3862,15 @@ How to handle it flexible?"*
        of a kind its callers decide by, whatever bytes or filesystem state the file has, and lets nothing
        else out: `missing`; `unreadable` for any other OSError, anything but a regular file (a FIFO, a
        device, a folder, read by one open that never blocks and checked on its descriptor, so a file swapped
-       after a listing or a lookup is read as it then is) or one over 64 MiB; `no JSON`, also for `NaN`,
-       `Infinity` and a number of over 4300 digits, which Python refuses and Claude takes; `too deep` for a
-       value nested past what Python's json reads. Its decoding never fails: UTF-8 with a UTF-8 BOM dropped
-       and an invalid byte replaced, but UTF-16LE, an odd last byte dropped, for a settings file that starts
-       with FF FE; a settings file that then holds only what `trim()` strips is `{}`. The check skips
+       after a listing or a lookup is read as it then is) or one over 64 MiB; `no JSON`, also for `NaN` and
+       `Infinity`, which Python takes and Claude refuses; `too deep` for a value nested past what Python's
+       json reads. A number Python reads as infinite (`1e999`, `-1e999`), or an integer of over 4300
+       digits, which Python's int refuses, reads as `null`, as Claude's own save writes the Infinity it
+       read; a shorter integer stays as it was, so Claude reads it as before, past a double's range too. Its
+       decoding never fails: UTF-8 with a UTF-8 BOM dropped and an invalid byte replaced, but UTF-16LE, an odd last byte dropped, for a settings file that starts
+       with FF FE; a settings file that then holds only what `trim()` strips is `{}`. That decoding and
+       parsing of the bytes is one function (`claude_value`), through which the root guard
+       (`dispatch.guarded`) reads `.claude/settings.local.json` too. The check skips
        a file it finds no value in, as Claude does, but refuses by name where Claude stops at a dialog first:
        "Settings Error" for a managed file or drop-in folder that cannot be read, "Settings Warning" for a
        settings file nested too deep, "Configuration error" for a config that is no JSON (as one in UTF-16LE).
@@ -3884,7 +3893,13 @@ How to handle it flexible?"*
        NFC, as Orca keys it, under the lock Claude and Orca take on that file (proper-lockfile's
        `<file>.lock` directory, read in the claude 2.1.322 bundle and Orca's source), a read-modify-write
        of that record alone, the file replaced whole in its directory with its mode, nothing written when a
-       key is trusted already. Steward takes that lock by Claude's own rule (claude 2.1.330's config save:
+       key is trusted already. The rest is written as Claude's own save writes it, so whatever Claude read
+       before the write it reads after (#578): `1e999` or an integer of over 4300 digits as `null`, never
+       the `Infinity` that would stop Claude at its "Configuration error" dialog, and a lone surrogate as
+       its `\ud800` escape (`environment.claude_dumps`, which `steward init`'s guard write-back shares). A
+       folder whose path is not UTF-8 is refused by name, as steward cannot key it as Claude does, and so
+       is a file nested deeper than Python's json writes, which it reads on Python 3.12 and 3.14. Steward
+       takes that lock by Claude's own rule (claude 2.1.330's config save:
        proper-lockfile's defaults, its writer touching the lock every 5 s, #564): a lock whose mtime is
        more than 10 s old (`CLAUDE_STALE`) is a dead writer's, removed and taken, and a fresh one is waited
        for. **The bound is 20.4 s** (`TRUST_WAIT`), the longest Claude's own config save waits for a held

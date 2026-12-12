@@ -475,16 +475,17 @@ def guard_root(root: Path, *, write: bool = True) -> list[tuple[bool, str]]:
         path = root / name
         try:
             try:
-                held = events.contents(path, whose="owner", top=root).decode()
+                held = events.contents(path, whose="owner", top=root)
             except FileNotFoundError:
                 held = None
             text = dispatch.guarded(agent, held)
-        except (OSError, ValueError) as error:  # a link, not UTF-8, JSON or TOML, or of another shape
+        # a link, no JSON or TOML as the agent reads it, of another shape, or too deep for Python's json
+        except (OSError, ValueError, RecursionError) as error:
             said.append(
                 (False, f"{path} cannot be read as {agent}'s settings ({error}); add its guard by hand")
             )
         else:
-            if text == held:
+            if text is None:
                 said.append(
                     (True, f"ok: {path} keeps the {agent} coordinator from asking the owner interactively")
                 )

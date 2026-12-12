@@ -53,6 +53,19 @@ A project that exists on no machine yet starts with `steward init --new`, which 
 steward init --new ~/Projects/acme
 ```
 
+Then list its repos in `project.toml`, a `[[repos]]` entry each; the origin of its ops repo, else of its
+primary one (`role = "ops"` or `"primary"`), holds the project's lease. Run init again: it clones each listed
+repo that has no clone yet into `src/<repo>`, from GitHub at its slug, and leaves one already there as it is,
+so no clone is made by hand; a repo listed later is cloned by the next init, on any machine. While a clone is
+missing, doctor's `lease` line and each command that reads it name `steward init`. Then, on this first
+machine, take the project's first lease:
+
+```sh
+steward init ~/Projects/acme
+cd ~/Projects/acme
+steward lease take
+```
+
 Plain `steward init` of a root under `~/Projects` with no `project.toml` writes steward's block of
 `~/Projects/.stignore` and then refuses: on a second machine that project is still to sync in, so wait for
 the first sync. Its refusal names the `--new` step for the other case. Never run `--new` on a machine
@@ -171,10 +184,11 @@ stands when init runs, so `~/Projects` is settled first.
    ```
 
    Init finds the synced `project.toml`, so it writes no new one. It makes `state/log`, `state/blobs` and
-   `rules/` where the sync has not brought them yet, the root's own git repository on branch `main`, and the
+   `rules/` where the sync has not brought them yet, the root's own git repository on branch `main` and the
    link from Claude's memory path for the root to `memory/`; it writes steward's block of
    `~/Projects/.stignore` anew from the projects now there and says `ok: … is Syncthing folder
-   steward-projects`. If it still refuses for want of a `project.toml`, wait for the sync and run it again.
+   steward-projects`; and it clones each repo `project.toml` lists that has no clone here yet, as clones never
+   sync. If it still refuses for want of a `project.toml`, wait for the sync and run it again.
 8. If the project has a vault, copy its key file now (step 1).
 9. If the project has a vault, keep its password in the Mac's login Keychain, so that after a restart or a
    logout the coordinator unlocks the vault with no prompt. A keyring entry is the machine's own and never

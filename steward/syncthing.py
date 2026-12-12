@@ -46,7 +46,7 @@ TREE = (
     "__pycache__",
 )
 SUFFIXES = (".db-wal", ".db-shm")
-# The dot-name beside `src/<name>` that a repo's clone is made in, then renamed to it (`resume._cloned`), and
+# The dot-name beside `src/<name>` that a repo's clone is made in, then renamed to it (`init.clone`), and
 # the one at the root that its local repository is made in, then renamed to `.git` (`init._repository`)
 STAGING, ROOT_STAGING = ".{}.clone", ".git.partial"
 GO_LOWER = {0x130: "i"}  # where Go's `unicode.ToLower` lowers a character other than `str.lower` does alone

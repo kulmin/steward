@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -96,19 +97,40 @@ def backend(configured: str, terminal: tuple[bool, tuple[str, ...]]) -> tuple[st
 
 
 def claude_dir(environ: Mapping[str, str]) -> Path:
-    """Claude Code's config directory: `$CLAUDE_CONFIG_DIR`, else `~/.claude`."""
+    """Claude Code's config directory, `$CLAUDE_CONFIG_DIR`, else `~/.claude`, in NFC, where Claude 2.1.346
+    reads its settings, its older `.config.json`, sessions and memory (#572); its `.claude.json` is at the
+    path as given (`claude_config`)."""
     home = environ.get("HOME") or os.path.expanduser("~")
-    return Path(environ.get("CLAUDE_CONFIG_DIR") or Path(home, ".claude"))
+    given = environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
+    return Path(unicodedata.normalize("NFC", given))
+
+
+def claude_config(environ: Mapping[str, str]) -> Path:
+    """Claude's config, as claude 2.1.346 chooses it: `.config.json` in `claude_dir` where that file is, else
+    `.claude.json` (`-custom-oauth` with a custom OAuth URL) in `CLAUDE_CONFIG_DIR` or the home, as given, not
+    in NFC. A `.config.json` that cannot be looked up is not there, for Claude as for `os.path.exists`; the
+    pathlib `exists` of Python 3.11 to 3.13 raises PermissionError there instead."""
+    legacy = claude_dir(environ) / ".config.json"
+    folder = environ.get("CLAUDE_CONFIG_DIR") or environ.get("HOME") or os.path.expanduser("~")
+    suffix = "-custom-oauth" if environ.get("CLAUDE_CODE_CUSTOM_OAUTH_URL") else ""
+    return legacy if os.path.exists(legacy) else Path(folder, f".claude{suffix}.json")
 
 
 def claude_settings(environ: Mapping[str, str]) -> list[Path]:
     """The settings files Claude Code reads in every folder (2.1.316, 2.1.346): the managed file and its
-    `managed-settings.d/*.json` drop-ins in name order, then, last, the user's in `claude_dir`, which is
-    `cowork_settings.json` instead of `settings.json` while `CLAUDE_CODE_USE_COWORK_PLUGINS` is true."""
+    `managed-settings.d/*.json` drop-ins in name order, but for a hidden one, then, last, the user's in
+    `claude_dir`, which is `cowork_settings.json` instead of `settings.json` while
+    `CLAUDE_CODE_USE_COWORK_PLUGINS` is true. A drop-in folder steward cannot list adds none, where Claude
+    stops at its "Settings Error" dialog, as for a managed file it cannot read (#572)."""
     cowork = environ.get("CLAUDE_CODE_USE_COWORK_PLUGINS", "").strip().lower() in ("1", "true", "yes", "on")
+    drop_ins = MANAGED / "managed-settings.d"
+    try:  # not `glob`, which raises PermissionError under a folder it cannot search before Python 3.13
+        names = sorted(name for name in os.listdir(drop_ins) if name.endswith(".json") and name[:1] != ".")
+    except OSError:
+        names = []
     return [
         MANAGED / "managed-settings.json",
-        *sorted((MANAGED / "managed-settings.d").glob("*.json")),
+        *(drop_ins / name for name in names),
         claude_dir(environ) / ("cowork_settings.json" if cowork else "settings.json"),
     ]
 
@@ -117,8 +139,13 @@ def _not_json(constant: str) -> None:
     raise ValueError(f"{constant} is no JSON")
 
 
-def claude_json(data: bytes) -> object:
-    """A settings or config file of Claude Code's parsed as JSON, as Claude parses it: ValueError also for
-    `NaN`, `Infinity` and `-Infinity`, which Python's json takes and Claude refuses, so Claude skips the
-    file. Claude's schema is not mirrored: a file Claude skips for a field of the wrong type is taken."""
-    return json.loads(data, parse_constant=_not_json)
+def claude_json(data: bytes, config: bool = False) -> object:
+    """A settings file of Claude Code's (`claude_settings`), or with `config` its config (`claude_config`),
+    parsed as Claude 2.1.346 parses it (#572): decoded as UTF-8, a UTF-8 BOM dropped and an invalid byte
+    replaced, but for a settings file that starts with FF FE, which is UTF-16LE; then JSON, with ValueError
+    also for `NaN`, `Infinity` and `-Infinity`, which Python's json takes. Claude skips such a settings file,
+    and stops at its "Configuration error" dialog on such a config. Claude's schema is not mirrored: a file
+    Claude skips for a field of the wrong type is taken."""
+    utf16 = not config and data[:2] == b"\xff\xfe"
+    text = data[2:].decode("utf-16-le", "replace") if utf16 else data.decode("utf-8-sig", "replace")
+    return json.loads(text, parse_constant=_not_json)

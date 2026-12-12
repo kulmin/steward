@@ -14,6 +14,7 @@ import subprocess
 import time
 import tomllib
 import types
+import unicodedata
 from pathlib import Path
 from unittest.mock import ANY
 
@@ -346,7 +347,9 @@ def test_claude_s_config_lock_is_taken_by_claude_s_own_rule(lab, monkeypatch, wr
     assert not lock.exists()
 
 
-@pytest.mark.parametrize("case", ["it is no JSON", "it holds NaN", "it holds no projects object"])
+@pytest.mark.parametrize(
+    "case", ["it is no JSON", "it holds NaN", "it is UTF-16LE", "it holds no projects object"]
+)
 def test_a_claude_config_steward_cannot_read_refuses_and_is_left_as_it_was(lab, case):
     # Steward writes Claude's config only from a config it read whole: one that is no JSON object of
     # projects refuses by name, unchanged. A start refused so has opened no terminal and leaves nothing.
@@ -354,9 +357,11 @@ def test_a_claude_config_steward_cannot_read_refuses_and_is_left_as_it_was(lab, 
     held = {
         "it is no JSON": '{"numStartups": 7,',
         "it holds NaN": '{"numStartups": NaN, "projects": {}}',  # Python's json takes it, Claude does not
+        # Python's json takes it, while Claude 2.1.346 stops at its "Configuration error" dialog
+        "it is UTF-16LE": b"\xff\xfe" + '{"projects": {}}'.encode("utf-16-le"),
         "it holds no projects object": '{"projects": []}',
-    }
-    config.write_text(held[case])
+    }[case]
+    config.write_bytes(held if isinstance(held, bytes) else held.encode())
     before = config.read_bytes()
     with pytest.raises(dispatch.Refused, match=re.escape(f"Claude's config {config}, as Claude would show")):
         orcabackend.trust(os.environ, lab.tmp / "tree")
@@ -372,18 +377,17 @@ def test_a_claude_config_steward_cannot_read_refuses_and_is_left_as_it_was(lab, 
 # for its managed settings), with each case's variables (CLAUDE_CONFIG_DIR under the tmp dir), the folder
 # trusted, run as an Orca lane runs it, `--dangerously-skip-permissions --setting-sources user` (#572): it
 # showed its Bypass Permissions warning ("warned") or reached its prompt. Managed files sat in a private
-# overlay of /etc.
+# overlay of /etc. A fourth item names the folders no one can search (mode 000).
 ACCEPTED = '{"skipDangerousModePermissionPrompt": true}'
+OLDER = '{"bypassPermissionsModeAccepted": true}'
 IN_CONFIG_DIR = {"CLAUDE_CONFIG_DIR": "claude"}
+NOT_NFC = {"CLAUDE_CONFIG_DIR": "claude-e\u0301"}  # e and a combining acute, whose NFC is one letter
+NFC = unicodedata.normalize("NFC", NOT_NFC["CLAUDE_CONFIG_DIR"])
 COWORK = {"CLAUDE_CODE_USE_COWORK_PLUGINS": "1"}
 BYPASS = {
     "never accepted": ({}, {}, "warned"),
     "accepted": ({"home/.claude/settings.json": ACCEPTED}, {}, None),
-    "accepted before 2.0, in its config": (
-        {"home/.claude.json": '{"bypassPermissionsModeAccepted": true}'},
-        {},
-        None,
-    ),
+    "accepted before 2.0, in its config": ({"home/.claude.json": OLDER}, {}, None),
     "accepted in CLAUDE_CONFIG_DIR": ({"claude/settings.json": ACCEPTED}, IN_CONFIG_DIR, None),
     "accepted in HOME, not CLAUDE_CONFIG_DIR": (
         {"home/.claude/settings.json": ACCEPTED},
@@ -409,6 +413,61 @@ BYPASS = {
     ),
     "a file that is no JSON": ({"home/.claude/settings.json": ACCEPTED[:-1] + ",}"}, {}, "warned"),
     "NaN beside it": ({"home/.claude/settings.json": ACCEPTED[:-1] + ', "x": NaN}'}, {}, "warned"),
+    "accepted in CLAUDE_CONFIG_DIR's NFC form": ({f"{NFC}/settings.json": ACCEPTED}, NOT_NFC, None),
+    "accepted in CLAUDE_CONFIG_DIR as given, not in NFC": (
+        {f"{NOT_NFC['CLAUDE_CONFIG_DIR']}/settings.json": ACCEPTED},
+        NOT_NFC,
+        "warned",
+    ),
+    "the older key in .config.json in CLAUDE_CONFIG_DIR's NFC form": (
+        {f"{NFC}/.config.json": OLDER},
+        NOT_NFC,
+        None,
+    ),
+    "the older key in .claude.json in CLAUDE_CONFIG_DIR as given": (
+        {f"{NOT_NFC['CLAUDE_CONFIG_DIR']}/.claude.json": OLDER},
+        NOT_NFC,
+        None,
+    ),
+    "accepted in a hidden managed drop-in": (
+        {"managed/managed-settings.d/.bypass.json": ACCEPTED},
+        {},
+        "warned",
+    ),
+    "UTF-8 with its BOM": ({"home/.claude/settings.json": b"\xef\xbb\xbf" + ACCEPTED.encode()}, {}, None),
+    "UTF-16LE with its BOM": (
+        {"home/.claude/settings.json": b"\xff\xfe" + ACCEPTED.encode("utf-16-le")},
+        {},
+        None,
+    ),
+    "UTF-16LE without a BOM": ({"home/.claude/settings.json": ACCEPTED.encode("utf-16-le")}, {}, "warned"),
+    "an invalid UTF-8 byte beside it": (
+        {"home/.claude/settings.json": (ACCEPTED[:-1] + ', "x": "caf\xe9"}').encode("latin-1")},
+        {},
+        None,
+    ),
+    "the older key in a UTF-16LE config": (
+        {"home/.claude.json": b"\xff\xfe" + OLDER.encode("utf-16-le")},
+        {},
+        "warned",
+    ),
+    "the older key, beside a settings.json that is no JSON": (
+        {"home/.claude.json": OLDER, "home/.claude/settings.json": "{,}"},
+        {},
+        "warned",
+    ),
+    "the older key, beside a ~/.claude no one can search": (
+        {"home/.claude.json": OLDER, "home/.claude/settings.json": ACCEPTED},
+        {},
+        "warned",
+        "home/.claude",
+    ),
+    "accepted, beside a managed folder no one can search": (
+        {"managed/managed-settings.d/10-other.json": "{}", "home/.claude/settings.json": ACCEPTED},
+        {},
+        None,
+        "managed",
+    ),
 }
 
 
@@ -417,23 +476,31 @@ def test_steward_tells_whether_claude_would_stop_a_lane_at_its_bypass_warning(tm
     # Steward reads every settings file Claude 2.1.346 decides on its warning by, and its config, as Claude
     # parses them, and names the owner's one-time step while it would show, with the file accepting it
     # writes, writing nothing: it never accepts it for the owner.
-    files, variables, warned = BYPASS[case]
+    files, variables, warned, *locked = BYPASS[case]
+    if locked and os.geteuid() == 0:
+        pytest.skip("root searches a mode-000 folder")
     monkeypatch.setattr(environment, "MANAGED", tmp_path / "managed")
     home = tmp_path / "home"
     environ = {"HOME": str(home), **variables}
     if "CLAUDE_CONFIG_DIR" in environ:
         environ["CLAUDE_CONFIG_DIR"] = str(tmp_path / environ["CLAUDE_CONFIG_DIR"])
     home.mkdir(exist_ok=True)  # the suite's isolated HOME, made already
-    for name, text in files.items():
+    for name, held in files.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(text)
+        (tmp_path / name).write_bytes(held if isinstance(held, bytes) else held.encode())
     before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
-    said = orcabackend.bypass_unaccepted(environ)
+    for name in locked:
+        (tmp_path / name).chmod(0)
+    try:
+        said = orcabackend.bypass_unaccepted(environ)
+    finally:
+        for name in locked:
+            (tmp_path / name).chmod(0o700)
     assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
     if warned is None:
         assert said is None
         return
-    where = Path(environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    where = Path(unicodedata.normalize("NFC", environ.get("CLAUDE_CONFIG_DIR") or str(home / ".claude")))
     user = where / ("cowork_settings.json" if variables == COWORK else "settings.json")
     config = Path(environ.get("CLAUDE_CONFIG_DIR") or home, ".claude.json")
     assert said == (

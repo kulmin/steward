@@ -13,7 +13,6 @@ import stat
 import string
 import sys
 import time
-import unicodedata
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TypeVar
@@ -502,7 +501,7 @@ def guard_root(root: Path, *, write: bool = True) -> list[tuple[bool, str]]:
 
 def claude_memory(root: Path, environ: Mapping[str, str]) -> Path:
     """Where Claude Code keeps the memory of sessions at the root, as Claude Code 2.1.316 computes it: in
-    `$CLAUDE_CONFIG_DIR`, else `~/.claude`, at `projects/<slug>/memory`, NFC. The slug is the physical path of
+    `environment.claude_dir`, at `projects/<slug>/memory`. The slug is the physical path of
     the session's git root, which for the root is the root itself, with each UTF-16 unit that is not an ASCII
     letter or digit made `-`; past 200 units it is cut there and ends in `-` and the path's 32-bit Java string
     hash, its absolute value in base 36. A lane's session is keyed by its clone's main checkout instead."""
@@ -518,8 +517,7 @@ def claude_memory(root: Path, environ: Mapping[str, str]) -> Path:
             hashed, digit = divmod(hashed, 36)
             digits = (string.digits + string.ascii_lowercase)[digit] + digits
         slug = f"{slug[:200]}-{digits}"
-    memory = os.path.join(environment.claude_dir(environ), "projects", slug, "memory")
-    return Path(unicodedata.normalize("NFC", memory))
+    return environment.claude_dir(environ) / "projects" / slug / "memory"
 
 
 def memory_overrides(root: Path, environ: Mapping[str, str]) -> list[str]:

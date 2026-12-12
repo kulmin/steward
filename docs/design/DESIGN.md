@@ -887,8 +887,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   by the rules it adds to `info/exclude` or not, is none of the lane's work (#508): while HEAD tracks
   nothing at its path, where its directory goes or below it, the check leaves it out of what git lists, as
   it does a Codex Orca lane's guard from before #514 (below), and counts it unless it is Claude's record alone: a regular file, no link,
-  of at most 512 bytes, a JSON object of its session id, pid, process start and acquisition time and nothing
-  else, so lane text, a link or a directory written there still counts. The
+  of at most 512 bytes, a JSON object of its session id, pid, process start and acquisition time, as Claude
+  2.1.322 writes it, and the hash of the machine it runs on, which 2.1.346 adds (64 hex digits, a 194-byte
+  lock), each of its JSON type and nothing else (#570), so lane text in a field of its own, a nested
+  object, a link or a directory written there still counts. The
   other paths in Claude's rules count: `scheduled_tasks.json` holds the prompts of the lane's durable
   tasks, `agent-memory-local` its agents' memory and `worktrees/` its agents' trees, all the lane's
   writing, and the rest appear in Claude 2.1.322 only in those rules. The shared config's settings, `core.fileMode` and

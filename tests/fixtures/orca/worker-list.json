@@ -1,5 +1,5 @@
 {
-  "id": "36613578-e112-4e39-8694-da29297fc2c0",
+  "id": "01608dbb-e20a-4609-b1a7-0ccadcb1da48",
   "ok": true,
   "result": {
     "workers": [
@@ -7,22 +7,23 @@
         "dispatchId": "ctx_11751101b079",
         "taskId": "task_ae6e9cecc5e8",
         "runId": "run_a4c0d8f625be",
-        "workerState": "succeeded",
-        "dispatchStatus": "completed",
+        "workerState": "ready",
+        "dispatchStatus": "dispatched",
         "agentTerminalHandle": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
         "terminalState": "retained",
         "coordinatedFrom": null,
         "resource": {
-          "id": "wtr_2e76de37056b",
+          "id": "wtr_098eea36238c",
           "ownershipState": "external",
           "releaseState": "not_requested",
           "retainedReason": "external_terminal",
           "terminalHandle": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
           "worktreeId": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X",
           "endpointId": "06111011-2788-40f5-b39f-8c777fc88457",
-          "endpointIncarnation": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X@@1f140b3f:abd9196d-aba6-40cd-bc3c-6394b1cc1d04",
+          "endpointIncarnation": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X@@0a198a43:02ead43a-a091-4db4-9fa3-4e3460449884",
           "originDispatchId": "ctx_11751101b079",
           "ownerDispatchId": "ctx_11751101b079",
+          "priorOwnerDispatchIds": [],
           "releaseRequestedAt": null,
           "releaseCompletedAt": null,
           "releaseError": null,
@@ -41,10 +42,7 @@
           "runId": "run_a4c0d8f625be",
           "role": "worker",
           "parent": null,
-          "provider": {
-            "id": "claude",
-            "model": "claude-haiku-5-5"
-          },
+          "provider": null,
           "host": {
             "kind": "local",
             "id": "local"
@@ -54,21 +52,20 @@
             "kind": "folder_or_worktree"
           },
           "stage": {
-            "worker": "succeeded",
-            "dispatch": "completed",
-            "detail": "settled",
-            "activity": "done"
+            "worker": "ready",
+            "dispatch": "dispatched",
+            "detail": "input_accepted",
+            "activity": "unknown"
           },
-          "outcome": "succeeded",
+          "outcome": "in_progress",
           "liveness": {
-            "verdict": "live",
-            "observedAt": 1795423585477,
-            "source": "agent_status"
+            "verdict": "unverifiable",
+            "reason": "missing_status"
           },
           "evidence": {
             "durable": true,
-            "liveStatus": "fresh",
-            "lastObservedAt": 1795423585477
+            "liveStatus": "unavailable",
+            "lastObservedAt": null
           },
           "resource": {
             "state": "external"
@@ -79,19 +76,99 @@
           },
           "attention": {
             "categories": [
-              "root_completion"
+              "unverifiable"
             ],
-            "requiresAction": false
+            "requiresAction": true
+          }
+        }
+      },
+      {
+        "dispatchId": "ctx_11751101b079",
+        "taskId": "task_ae6e9cecc5e8",
+        "runId": "run_a4c0d8f625be",
+        "workerState": "failed",
+        "dispatchStatus": "failed",
+        "agentTerminalHandle": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
+        "terminalState": "retained",
+        "coordinatedFrom": null,
+        "resource": {
+          "id": "wtr_3353c5397a39",
+          "ownershipState": "external",
+          "releaseState": "not_requested",
+          "retainedReason": "external_terminal",
+          "terminalHandle": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
+          "worktreeId": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X",
+          "endpointId": "06111011-2788-40f5-b39f-8c777fc88457",
+          "endpointIncarnation": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X@@9ddfa639:62733c98-3d3f-4769-af87-857f86ed78c0",
+          "originDispatchId": "ctx_11751101b079",
+          "ownerDispatchId": "ctx_11751101b079",
+          "priorOwnerDispatchIds": [],
+          "releaseRequestedAt": null,
+          "releaseCompletedAt": null,
+          "releaseError": null,
+          "recoveryAttemptCount": 0,
+          "lastRecoveryAt": null,
+          "autoReleaseAt": null,
+          "archive": {
+            "source": null,
+            "status": null
+          }
+        },
+        "projection": {
+          "id": "ctx_11751101b079",
+          "dispatchId": "ctx_11751101b079",
+          "taskId": "task_ae6e9cecc5e8",
+          "runId": "run_a4c0d8f625be",
+          "role": "worker",
+          "parent": null,
+          "provider": null,
+          "host": {
+            "kind": "local",
+            "id": "local"
+          },
+          "workspace": {
+            "id": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X",
+            "kind": "folder_or_worktree"
+          },
+          "stage": {
+            "worker": "failed",
+            "dispatch": "failed",
+            "detail": "settled",
+            "activity": "unknown"
+          },
+          "outcome": "failed",
+          "liveness": {
+            "verdict": "unverifiable",
+            "reason": "missing_status"
+          },
+          "evidence": {
+            "durable": true,
+            "liveStatus": "unavailable",
+            "lastObservedAt": null
+          },
+          "resource": {
+            "state": "external"
+          },
+          "nextAction": {
+            "kind": "none",
+            "argv": []
+          },
+          "attention": {
+            "categories": [
+              "failure",
+              "unverifiable"
+            ],
+            "requiresAction": true
           }
         }
       }
     ],
     "counts": {
-      "retained": 1
+      "retained": 2
     },
     "page": {
       "limit": 100,
-      "total": 1,
+      "total": 2,
       "hasMore": false,
       "nextCursor": null
     },

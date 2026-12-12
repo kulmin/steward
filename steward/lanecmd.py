@@ -2134,7 +2134,7 @@ def _remove(
     if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git and Orca refuse it, and so does steward
         return [dispatch.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]
     lanes.update_record(root, lane, removing=head)
-    left = backend.remove(root / "src" / launch["repo"], launch)
+    left = backend.remove(lane, root / "src" / launch["repo"], launch)
     if left and dispatch.whole(Path(worktree), gitdir):
         lanes.update_record(root, lane, removing=None)
     if not left:  # the MCP config steward rendered beside it (`mcp.arguments`), no lane's work

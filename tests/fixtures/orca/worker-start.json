@@ -1,5 +1,5 @@
 {
-  "id": "844a1a9f-6a6a-4006-bba5-daadb43cb469",
+  "id": "c0bb3212-c1c0-4873-be5e-807c501f1958",
   "ok": true,
   "result": {
     "state": "ready",
@@ -60,28 +60,34 @@
       }
     ],
     "prompt": {
-      "requestId": "106a9e15-d3ca-4ca9-8a27-fd81fa7c5be9",
+      "requestId": "1f9eb934-edff-4ad9-8322-b2a3a8beb1ed",
       "stages": [
         "input_accepted",
         "turn_started"
       ],
       "provider": "claude",
       "observation": "supported",
-      "processIncarnation": "abd9196d-aba6-40cd-bc3c-6394b1cc1d04",
+      "processIncarnation": "62733c98-3d3f-4769-af87-857f86ed78c0",
       "generation": 2,
       "baselineWorkingSequence": 0,
       "baselineExplicitWorkingStartedAt": null,
-      "baselinePermissionSequence": 0
+      "baselinePermissionSequence": 0,
+      "submit": {
+        "pastedAt": 1797055479574,
+        "renderWait": "quiet",
+        "enteredAt": 1797055481085
+      }
     },
     "residualResources": [],
     "next": "Orca wakes you when workers report; end your turn when you're done.",
+    "keepOpenByDefault": false,
     "run": {
       "id": "run_a4c0d8f625be",
       "objective": "steward steward",
       "created": false
     },
     "mutation": {
-      "requestId": "106a9e15-d3ca-4ca9-8a27-fd81fa7c5be9",
+      "requestId": "1f9eb934-edff-4ad9-8322-b2a3a8beb1ed",
       "replayed": false
     }
   },

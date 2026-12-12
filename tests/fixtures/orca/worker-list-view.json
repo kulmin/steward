@@ -5,13 +5,30 @@
       {
         "dispatchId": "ctx_11751101b079",
         "taskId": "task_ae6e9cecc5e8",
-        "state": "succeeded",
-        "liveness": "live",
-        "agent": "claude/claude-haiku-5-5",
+        "state": "ready",
+        "outcome": "in_progress",
+        "liveness": "unverifiable",
         "terminal": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
         "terminalState": "retained",
         "workspace": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X",
-        "host": "local"
+        "host": "local",
+        "attention": [
+          "unverifiable"
+        ]
+      },
+      {
+        "dispatchId": "ctx_11751101b079",
+        "taskId": "task_ae6e9cecc5e8",
+        "state": "failed",
+        "liveness": "unverifiable",
+        "terminal": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
+        "terminalState": "retained",
+        "workspace": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X",
+        "host": "local",
+        "attention": [
+          "failure",
+          "unverifiable"
+        ]
       }
     ],
     "scope": {

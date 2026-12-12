@@ -1,0 +1,11 @@
+{
+  "id": "01dc0247-6074-4bda-a408-ad00402c4298",
+  "ok": false,
+  "error": {
+    "code": "runtime_error",
+    "message": "Failed to force delete worktree at /Projects/project/local/worktrees/lane_01X. /Projects/project/local/worktrees/.orca-trash-5a659df8-3481-4db2-8a04-1e2e93be4519/.git could not be deleted: you do not have permission to change /Projects/project/local/worktrees/.orca-trash-5a659df8-3481-4db2-8a04-1e2e93be4519 (it may be owned by another user). Change its owner or permissions, then delete again."
+  },
+  "_meta": {
+    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+  }
+}

@@ -1,18 +1,18 @@
 {
-  "id": "8c3f2a91-6d7e-4b05-a1c8-f4e2d9b06a37",
+  "id": "2efc187e-a6ac-4718-99c1-e1a948bb4e6d",
   "ok": true,
   "result": {
     "run": {
       "id": "run_a4c0d8f625be",
       "objective": "steward steward",
-      "coordinator_handle": "term_3f1c9a2e-7b4d-4e8a-9c61-5d2e8f0a4b17",
+      "coordinator_handle": "term_672955f4-a705-4f7a-8f85-9943205539d4",
       "consumer_generation": 1,
       "legacy": 0,
-      "created_at": "2026-10-16T07:12:58Z",
-      "updated_at": "2026-10-16T07:12:58Z"
+      "created_at": "2026-12-12T06:03:54Z",
+      "updated_at": "2026-12-12T06:03:54Z"
     },
     "mutation": {
-      "requestId": "2f9d4c6e-8a13-4b7f-9e20-c5d1a7b3e864",
+      "requestId": "ca9f1c57-2844-4ad3-93c2-52040aea0313",
       "replayed": false
     }
   },

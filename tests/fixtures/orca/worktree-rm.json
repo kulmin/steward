@@ -1,8 +1,10 @@
 {
-  "id": "de5c2e51-02f4-41b6-b82b-1c19e17a6286",
+  "id": "5d4ed52d-33d6-4eab-8f50-5f51467b588b",
   "ok": true,
   "result": {
-    "removed": true
+    "removed": true,
+    "branchDeleted": false,
+    "branchDeleteOutcome": "skipped"
   },
   "_meta": {
     "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"

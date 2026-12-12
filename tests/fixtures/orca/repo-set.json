@@ -1,5 +1,5 @@
 {
-  "id": "7324e41f-c9ae-4994-a188-f4733e17485d",
+  "id": "f7f3fd87-4e0c-4f38-95e9-bc47119d76cd",
   "ok": true,
   "result": {
     "repo": {
@@ -7,7 +7,7 @@
       "path": "/Projects/project/src/app",
       "displayName": "app",
       "badgeColor": "#737373",
-      "addedAt": 1795423540489,
+      "addedAt": 1797055398953,
       "kind": "git",
       "externalWorktreeVisibilityLegacy": false,
       "externalWorktreeVisibility": "show",

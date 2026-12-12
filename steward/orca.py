@@ -38,10 +38,12 @@ SCAN_TTL = 30.0  # seconds Orca keeps a repo's worktree scan before it looks for
 NOT_FOUND = "selector_not_found"  # Orca's error code for a selector that names nothing it knows
 NO_DISPATCH = "dispatch_not_found"  # its code for a dispatch it has no record of (recorded: `error.json`)
 INACTIVE = "dispatch_inactive"  # its code for a write a dispatch's state refuses: a message, a release (#544)
+# Its code for a caller that no longer holds the Dispatch or Run it names (orca-ide 1.4.305's source)
+FENCED = "consumer_fenced"
 READINESS = "agent_readiness"  # the stage of a start whose agent did not become ready (or was blocked)
 # The state orca-ide 1.4.305 answers a start in whose agent is not ready by `--timeout-ms` (recorded:
 # `worker-start-starting.json`), where 1.4.269 failed it at READINESS: Orca still waits and types the brief
-# once the agent is ready, unless the dispatch is stopped first
+# once the agent is ready, unless the dispatch is stopped first (`stop_worker`)
 STARTING = "starting"
 STALE = "terminal_handle_stale"  # its code for a terminal it forgot (recorded: `terminal-show-stale.json`)
 # How Orca's error starts when git refused its removal of a worktree, which Orca then ran to its end
@@ -89,9 +91,9 @@ class Ended(Exception):
 
 class StartFailed(OrcaError):
     """`worker-start` answered, but no worker steward can use is ready; `dispatch` names the Dispatch it may
-    leave behind, still running or holding the agent terminal `terminal`, and `stage` the stage at which Orca
-    says the start failed (`state: failed`), if it does, READINESS for a start still waiting for its agent
-    (STARTING)."""
+    leave behind, still running or holding the agent terminal `terminal`, `stage` the stage at which Orca
+    says the start failed (`state: failed`), if it does, READINESS for a start still waiting for its agent,
+    and `state` the state Orca answered, STARTING for that one."""
 
     def __init__(
         self,
@@ -100,9 +102,10 @@ class StartFailed(OrcaError):
         dispatch: str | None,
         terminal: str | None,
         stage: str | None = None,
+        state: str | None = None,
     ):
         super().__init__(*parts, said=said)
-        self.dispatch, self.terminal, self.stage = dispatch, terminal, stage
+        self.dispatch, self.terminal, self.stage, self.state = dispatch, terminal, stage, state
 
 
 def cli(environ: Mapping[str, str]) -> str | None:
@@ -591,6 +594,7 @@ def start_worker(environ: Mapping[str, str], task: str, worktree: Path, terminal
                 dispatch=dispatch,
                 terminal=terminal,
                 stage=READINESS if state == STARTING else stage if state == "failed" else None,
+                state=state,
             )
         _get(result, "effects", list, verb)
         return Dispatched(
@@ -616,9 +620,15 @@ def workers(environ: Mapping[str, str], run: str) -> list[Worker]:
             return found
 
 
-def stop_worker(environ: Mapping[str, str], dispatch: str) -> None:
-    """Fence the Dispatch and stop its worker; a settled one is left as it is."""
-    call(environ, "orchestration", "worker-stop", "--dispatch", dispatch)
+def stop_worker(environ: Mapping[str, str], dispatch: str) -> str:
+    """Fence the Dispatch and stop its worker; a settled one is left as it is. Returns the state Orca
+    answers, `already <state>` for one it found settled. Orca-ide 1.4.305 answers `stopped` for a start
+    still waiting for its agent, whose brief it then never types, as it tells that wait and the stop apart
+    in one step; one whose brief it typed, on a terminal steward opened, it answers `stop_unknown`, or
+    refuses (`dispatch_inactive`) while it types it (its source)."""
+    result = call(environ, "orchestration", "worker-stop", "--dispatch", dispatch)
+    state = _get(result, "state", str, "worker-stop")
+    return f"already {state}" if _get(result, "alreadySettled", bool, "worker-stop", optional=True) else state
 
 
 def release_worker(environ: Mapping[str, str], dispatch: str) -> str:
@@ -783,7 +793,10 @@ def ask(
 
 
 def resume(environ: Mapping[str, str], ask_id: str, sender: str | None, timeout_ms: int) -> Asked:
-    """Wait up to `timeout_ms` for the answer to an earlier ask, which never asks again."""
+    """Wait up to `timeout_ms` for the answer to an earlier ask, which never asks again: its answer, else
+    none, at once on Orca's unread notice on it, which orca-ide 1.4.305 answers in the answer's place and
+    marks read, or once the wait runs out. Orca-ide 1.4.305 refuses a question it closed unanswered (INACTIVE)
+    and an asker that no longer holds its Dispatch (FENCED; its source)."""
     args = ["orchestration", "ask", "--resume", ask_id, "--timeout-ms", str(timeout_ms)]
     args += ["--from", sender] if sender else []
     return _asked(call(environ, *args, timeout=timeout_ms / 1000 + ASK_MARGIN, own=True), "ask")

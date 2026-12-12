@@ -49,8 +49,12 @@ FAKE_ORCA_CALLS and FAKE_ORCA_BEHAVIOUR (the lab's), FAKE_ORCA_PATH (prepended t
 FAKE_ORCA_START_FAILS names, comma-separated, the stage at which each start in turn fails, until as many
 failed: it starts the worker's terminal but answers that it failed at that stage (recorded:
 `worker-start-failed.json`), or, for `agent_readiness`, as orca-ide 1.4.305 answers a start whose agent is not
-ready by `--timeout-ms`, that it is still `starting` (recorded: `worker-start-starting.json`), the dispatch
-live until `worker-stop` stops it; like Orca it then answers only by `--timeout-ms`, and hangs without one.
+ready by `--timeout-ms`, that it is still `starting` (recorded: `worker-start-starting.json`), the brief not
+typed and the dispatch waiting for its agent until `worker-stop` stops it, or with FAKE_ORCA_LATE_AGENT, the
+agent ready just after that answer, the brief typed and the worker running, as Orca goes on; like Orca it
+then answers only by `--timeout-ms`, and hangs without one. `worker-stop` answers, as orca-ide 1.4.305's
+source does for a worker on a terminal it did not open (every steward lane's), `stopped` for a start still
+waiting for its agent, `stop_unknown` for a worker whose brief it typed, and a settled one's state.
 FAKE_ORCA_START_MALFORMED answers ready without `effects`, and FAKE_ORCA_START_UNREADABLE starts the worker
 but answers no JSON, so nothing names its dispatch: text, or with `nested` an array nested deeper than a JSON
 decoder reads.
@@ -524,19 +528,26 @@ def worker_start(args):
         spec = data["tasks"][args["task"]]["spec"]
         data["tasks"][args["task"]]["status"] = "dispatched"
         run = data["tasks"][args["task"]]["run"]
+        stages = os.environ.get("FAKE_ORCA_START_FAILS", "").split(",")
+        stage = stages[data["failedStarts"]] if data["failedStarts"] < len(stages) else ""
+        if stage:
+            data["failedStarts"] += 1
+        # Still waiting for its agent, Orca has typed nothing yet
+        waits = stage == READINESS and not os.environ.get("FAKE_ORCA_LATE_AGENT")
         # The agent runs there already: Orca types the task into it and starts none (B3, #387)
         terminal = args["terminal"]
         staging = STATE / f".input-{os.getpid()}"
         # Typed and submitted; with FAKE_ORCA_UNSENT, left a draft in the agent's prompt (#562)
         unsent = os.environ.get("FAKE_ORCA_UNSENT")
-        staging.write_text(f"{LEAD} \x1b[200~{spec}\x1b[201~" if unsent else spec)
-        os.replace(staging, STATE / f"{terminal}.{'draft' if unsent else 'input'}")
+        if not waits:
+            staging.write_text(f"{LEAD} \x1b[200~{spec}\x1b[201~" if unsent else spec)
+            os.replace(staging, STATE / f"{terminal}.{'draft' if unsent else 'input'}")
         data["dispatches"][dispatch] = {
             "task": args["task"],
             "run": run,
             "terminal": terminal,
             "worktree": worktree,
-            "status": "dispatched",
+            "status": "pending" if waits else "failed" if stage and stage != READINESS else "dispatched",
             "pid": data["terminals"][terminal]["pid"],
         }
     # Orca returns only once the worker took its input, so the worker may already run lane commands.
@@ -558,14 +569,7 @@ def worker_start(args):
             effect["action"] = "reused"
         elif effect["kind"] == "worktree":
             effect["id"] = worktree
-    stages = os.environ.get("FAKE_ORCA_START_FAILS", "").split(",")
-    with state() as data:  # the terminal of a failed start stays, idle, until worker-release closes it
-        stage = stages[data["failedStarts"]] if data["failedStarts"] < len(stages) else ""
-        if stage:
-            data["failedStarts"] += 1
-        if stage and stage != READINESS:  # Orca still waits for an agent that is not ready
-            data["dispatches"][dispatch]["status"] = "failed"
-    if stage:
+    if stage:  # the terminal of a failed start stays, idle, until worker-release closes it
         if "timeout-ms" not in args:
             time.sleep(3600)
         ids = {"runId": run, "taskId": args["task"], "dispatchId": dispatch}
@@ -610,11 +614,15 @@ def worker_stop(args):
         dispatch = data["dispatches"].get(args["dispatch"])
         if dispatch is None or os.environ.get("FAKE_ORCA_FORGETS_DISPATCHES"):
             emit(fixture("error"), 1)
-        settled = dispatch["status"] != "dispatched"
-        if not settled:  # the agent steward started in its own terminal runs on
+        was = dispatch["status"]
+        if was in ("pending", "dispatched"):  # the agent steward started in its own terminal runs on
             dispatch["status"] = "failed"
-    result = fixture("worker-stop")["result"] | {"dispatchId": args["dispatch"], "alreadySettled": settled}
-    ok(result | {"state": "succeeded" if dispatch["status"] == "completed" else "stopped"})
+    result = fixture("worker-stop")["result"] | {"dispatchId": args["dispatch"]}
+    if was == "dispatched":  # no terminal of Orca's own to close, so it cannot tell the agent stopped
+        lost = "The worker terminal is external; no terminal was closed."
+        ok(result | {"state": "stop_unknown", "alreadySettled": False, "lastError": lost})
+    settled = {"alreadySettled": was != "pending"}
+    ok(result | settled | {"state": {"pending": "stopped", "completed": "succeeded"}.get(was, "failed")})
 
 
 def worker_release(args):
@@ -836,6 +844,11 @@ def ask(args):
                 data["messages"][asked["answer_id"]]["read"] = True  # as Orca: the answer was delivered
                 result = fixture("ask-answered")["result"]
                 ok(result | {"messageId": question, "threadId": question} | asked["result"])
+            notice = data["messages"].get(asked.get("notice"), {"read": True})
+            if not notice["read"]:  # as orca-ide 1.4.305 answers its unread notice, and marks it read
+                notice["read"] = True
+                result = fixture("ask-timed-out")["result"] | {"messageId": question, "threadId": question}
+                ok(result | {"timedOut": False, "notice": notice["body"], "told": asked["told"]})
         if time.monotonic() >= deadline:
             result = fixture("ask-timed-out")["result"] | {"messageId": question, "threadId": question}
             emit({"id": "fake", "ok": True, "result": result}, 1)
@@ -954,7 +967,8 @@ def told(data, entry):
     """Tell the asker of a question taken from a Run's mailbox that no one is running to answer it, as
     orca-ide 1.4.305 does when the taker's agent is not running and has no unread mail (FAKE_ORCA_TELLS: the
     suite runs no coordinator agent): its notice, threaded on the question in a reply's shape (recorded:
-    `check-told.json`), once, the question left open, so a later reply still answers it."""
+    `check-told.json`), once, the question left open, so a later reply still answers it; `ask --resume`
+    answers it while it is unread."""
     asked = data["questions"].get(entry["id"]) if entry["type"] == "question" else None
     if (
         not os.environ.get("FAKE_ORCA_TELLS")
@@ -965,7 +979,7 @@ def told(data, entry):
         return
     asked["told"] = "unanswered"
     notice = fixture("check-told")["result"]["messages"][0]
-    message(
+    asked["notice"] = message(
         data,
         sender=f"run:{run_of(data, asked['dispatch'])}",
         to=f"dispatch:{asked['dispatch']}",
@@ -973,7 +987,7 @@ def told(data, entry):
         subject=notice["subject"],
         body=notice["body"],
         thread=entry["id"],
-    )
+    )["id"]
 
 
 def repointed(entry, begun):

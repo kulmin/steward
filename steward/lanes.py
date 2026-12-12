@@ -399,6 +399,8 @@ RECORD = {
     ),
     **dict.fromkeys(("task", "dispatch", "run", "terminal"), str),
     **dict.fromkeys(("model", "effort", "resolved", "gitdir", "source"), Path),
+    # `identity`: the tree's directory as its Orca start made it, `<st_dev>:<st_ino>` (`orcabackend.restored`)
+    "identity": str,
     "server": Path,  # the socket of steward's tmux server for a plain lane (`plain.server`), since #449
     "tmp": [Path],
     # What a plain lane's agent's temporary roots are, set or unset (`plain.spawn`)

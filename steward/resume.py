@@ -59,6 +59,7 @@ STEAL = "only with the owner's explicit OK, `steward resume --steal --reason \"<
 WITHOUT = "taken over without it, by --steal"  # the warning of what the owner's steal goes on without
 _say = handoff._say
 _written = init._written
+LOCKED = "steward cannot take its init lock, so it makes no repository here"  # `init.locked`
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -97,9 +98,11 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
     epoch, previous = _lease(root, project, args, environ, zone, checked)
     try:
         _vouch(root, previous)
-        init._repository(root)  # this machine's own, which Syncthing never carries: Orca hosts the root in it
+        # This machine's own repository, which Syncthing never carries: Orca hosts the root in it
+        with init.locked(environ, LOCKED):
+            init._repository(root)
         for repo in project.repos:
-            _repo(root, repo)
+            _repo(root, repo, environ)
         _say("code: every repo is cloned or fetched, its submodules initialised and its setup run")
         _written(init.claude_memory(root, environ), stat.S_IFLNK, lambda: init.link_memory(root, environ))
         for warning in init.memory_overrides(root, environ):
@@ -259,7 +262,7 @@ def _released(root: Path, project: config.Config, steal: bool, environ: dict[str
     made (its commit records its event's clock) and the log here lacks that `lease.released` event: Syncthing
     has not brought what that host wrote last. The owner's `steal` takes over without it, as when that host is
     gone for good. None with no arbiter, or no lease on origin."""
-    if (arbiter := _arbiter(root, project)) is None:
+    if (arbiter := _arbiter(root, project, environ)) is None:
         return None
     source, url = arbiter
     here = events.host_id(root, environ, create=True)
@@ -303,7 +306,7 @@ def _lease(
     None for each with no arbiter, and for the change with no change before it. Each refusal once its push
     landed says this host holds the lease (`_held`), but where another host's change came after it, as this
     host then holds none."""
-    if (arbiter := _arbiter(root, project)) is None:
+    if (arbiter := _arbiter(root, project, environ)) is None:
         _say("lease: none, as project.toml names no ops or primary repo")
         return None, None
     source, url = arbiter
@@ -387,25 +390,27 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
     _say(f"projects: {len(roots)} under {projects} registered, and steward's block of .stignore written")
 
 
-def _arbiter(root: Path, project: config.Config) -> tuple[Path, str] | None:
+def _arbiter(root: Path, project: config.Config, environ: dict[str, str]) -> tuple[Path, str] | None:
     """The lease's arbiter checkout and origin's URL (`lease.origin`), through which steps 2 and 3 read the
     lease, the checkout cloned first when it is not here (`init.clone`), as on a machine that takes the
     project over for the first time; None with no arbiter."""
     repo = lease.arbiter(project)
     if repo is None:
         return None
-    init.clone(root, repo)
+    with init.locked(environ, LOCKED):
+        init.clone(root, repo)
     return lease.origin(root, repo)
 
 
-def _repo(root: Path, repo: config.Repo) -> None:
+def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> None:
     """One `[[repos]]` checkout, cloned when it is not here (`init.clone`), else, through steward's own git
     directory for it, its default branch fetched into its remote-tracking ref (`dispatch._fetch`); then its
     submodules initialised and updated but for those the owner keeps as they are (`_submodules`), refused
     first where origin has several URLs, and its `setup` run. Its fetch and submodule updates are bounded by
     the growth of its git directory, which holds its submodules' (`modules/`), and each repository either
     makes is whole, as the owner's git needs it (`dispatch.git`'s `grows`)."""
-    checkout = init.clone(root, repo)
+    with init.locked(environ, LOCKED):
+        checkout = init.clone(root, repo)
     common = dispatch.common_dir(checkout)  # a checkout with no .git refuses
     url = dispatch.origin_url(checkout, repo.slug)
     branch = Written(repo.default_branch)

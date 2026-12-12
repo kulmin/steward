@@ -61,12 +61,19 @@ def run(args: argparse.Namespace) -> int:
 
 
 def init(root: Path, environ: dict[str, str], *, new: bool = False) -> int:
-    # One at a time on this host: two inits of one root would each take the other's `.git.partial` for one an
-    # init left, and two of any roots would each write the registry without the other's root.
-    registry = registry_path(environ)
-    cause = "steward cannot take its init lock, so it initialises no project"
-    with watch.locked(registry.with_name("init.lock"), top=registry.parent, cause=cause):
+    # One at a time on this host: two inits of any roots would each write the registry without the other's
+    # root, and a resume's clone waits for it (`locked`).
+    with locked(environ, "steward cannot take its init lock, so it initialises no project"):
         return _init(root, environ, new)
+
+
+def locked(environ: Mapping[str, str], cause: str) -> contextlib.AbstractContextManager[bool]:
+    """This host's init lock, held by a whole init and by each of resume's calls of `_repository` and `clone`:
+    so no two steward processes make a repository or a clone at once, where each would delete or rename the
+    other's staging (`.git.partial`, `.<name>.clone`) as one cut off, and a partial one would become the
+    checkout (#573). Never taken twice in one process, where the second take blocks."""
+    registry = registry_path(environ)
+    return watch.locked(registry.with_name("init.lock"), top=registry.parent, cause=cause)
 
 
 def _init(root: Path, environ: dict[str, str], new: bool) -> int:

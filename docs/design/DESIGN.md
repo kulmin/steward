@@ -538,7 +538,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   and the Run, which stays bound when this start bound it, for the next start to dispatch into (#582). Every
   task is failed in one place, on every exit from the start, steward's own errors and interrupts included,
   and only once the dispatch of a worker the start started is on record, so nothing past `worker-start`
-  leaves a running worker no record names. An Orca call fails with an Orca error alone, steward's own error
+  leaves a running worker no record names; a dispatch steward cannot record, a started worker's or a refused
+  one's that Orca would not stop, the refusal names instead. An Orca call fails with an Orca error alone, steward's own error
   as it reads the coordinator's evidence too, so each cleanup's one handler catches it. A
   `run-create` or `task-create` whose answer steward could not read (none in time, unreadable, a field
   missing) may have made its object all the same: the Run bound once `run-create` failed is the one it bound,

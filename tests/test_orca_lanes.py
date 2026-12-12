@@ -1818,6 +1818,32 @@ def test_a_start_refused_past_its_task_by_an_error_of_steward_s_own_fails_and_na
     assert f". The failed task: {task}. The Run: run_test" in err
 
 
+@pytest.mark.parametrize("worker", ["started", "fenced"])
+def test_a_start_that_cannot_record_a_dispatch_orca_reported_names_it(lab, monkeypatch, capsys, worker):
+    # The disk fills as steward records the dispatch of a worker that may run: one `worker-start` started, or
+    # one whose refused start Orca would not stop. No record names that dispatch, for `lane retire` to stop,
+    # so the refusal does, beside what Orca keeps (#582).
+    lab.set_behaviour("exec sleep 60")
+    if worker == "fenced":
+        monkeypatch.setenv("FAKE_ORCA_START_FAILS", orca.READINESS)
+        monkeypatch.setenv("FAKE_ORCA_FAILS", "orchestration worker-stop")
+    update = lanes.update_record
+
+    def full(root, lane, **changes):
+        if "dispatch" in changes:
+            raise OSError(28, "No space left on device")
+        return update(root, lane, **changes)
+
+    monkeypatch.setattr(lanes, "update_record", full)
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]) == 1
+    (dispatched,) = json.loads((lab.orca / "state.json").read_text())["dispatches"]
+    err = capsys.readouterr().err
+    assert "No space left on device" in err and "the worker Orca started may still run" in err
+    assert f". The dispatch: {dispatched}." in err
+
+
 @pytest.mark.parametrize("failure", ["out of files", "interrupt"])
 def test_a_start_whose_retry_started_a_worker_records_it_whatever_failing_the_first_task_meets(
     lab, monkeypatch, failure

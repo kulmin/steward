@@ -581,6 +581,7 @@ class OrcaBackend(DispatchBackend):
         run: str | None = None  # the coordinator's Run
         bound: bool | None = False  # whether this start bound that Run; None: Orca may have (`Unbound`)
         unread = False  # whether Orca may hold a task this start made that its answer did not name
+        unnamed: str | None = None  # a dispatch Orca reported, whose worker may run, no refusal names yet
         try:
             try:
                 for retry in (False, True):
@@ -610,6 +611,7 @@ class OrcaBackend(DispatchBackend):
                     try:
                         worker = orca.start_worker(self.environ, task, Path(record["worktree"]), terminal)
                         del tasks[task]  # the worker's
+                        unnamed = worker.dispatch
                         # Recorded before any other step, a cleanup's Orca call too: so no error and no
                         # interrupt past `worker-start` leaves a worker no record names (#582).
                         data = {
@@ -636,17 +638,20 @@ class OrcaBackend(DispatchBackend):
                             raise Refusal(*failed) from None
                         # Under the lock: `lane retire` stops that dispatch, or refuses while none names one.
                         if dispatch:
+                            unnamed = dispatch
                             lanes.update_record(
                                 self.root, lane, dispatch=dispatch, terminal=error.terminal or terminal
                             )
+                            unnamed = None  # `running` names it
                         raise Refusal(*failed.then(", and ", *running)) from None
             finally:  # every exit, an interrupt or steward's own error too: no task is left ready (#582)
                 for task in tasks:
                     tasks[task] = self._failed(task)
         except log.ERRORS as error:  # what the start's refusal catches, Orca's or not
-            if not (tasks or bound is not False or unread):
+            if not (tasks or bound is not False or unread or unnamed):
                 raise
-            raise Refusal(*Marked(parts(error)).then(*_left(tasks, unread, run, bound))) from None
+            left = _left(tasks, unread, run, bound, unnamed)
+            raise Refusal(*Marked(parts(error)).then(*left)) from None
         lanes.append(self.root, lane, "lane.dispatched", data, self.environ, by="root")
 
     def _launch(self, lane: str, record: dict) -> str:
@@ -1276,11 +1281,14 @@ def _written(write: Callable[[dict], bool | dict], data: dict) -> bool | dict:
         return write({**kept, key: text})
 
 
-def _left(tasks: dict[str, bool], unread: bool, run: str | None, bound: bool | None) -> Marked:
+def _left(
+    tasks: dict[str, bool], unread: bool, run: str | None, bound: bool | None, dispatch: str | None
+) -> Marked:
     """What a refused start leaves in Orca, as words its refusal adds (#582): no command of Orca's removes a
     task or unbinds a Run (orca-ide 1.4.305). Each task it made (`tasks`), failed unless Orca refused that, in
     the coordinator's Run, and that Run when this start `bound` it, which the next start dispatches into. What
-    Orca may hold that its answer did not name: a task, when `unread`, and a Run, when `bound` is None."""
+    Orca may hold that its answer did not name: a task, when `unread`, and a Run, when `bound` is None. The
+    `dispatch` Orca reported and steward could not record, whose worker may still run."""
     where = "the Run this start bound to the coordinator's terminal" if bound else "the coordinator's Run"
     keeps = f"the task{'s' * (len(tasks) > 1)} it made in {where}" if tasks else where if bound else ""
     maybe = f"a task it made {'there' if keeps else 'in ' + where}" if unread else ""
@@ -1289,9 +1297,13 @@ def _left(tasks: dict[str, bool], unread: bool, run: str | None, bound: bool | N
     held = " and may keep ".join(filter(None, (keeps, maybe and f"{maybe} that steward could not name")))
     commands = (("removes a task", tasks or unread), ("unbinds a Run", bound is not False))
     cannot = " or ".join(what for what, needed in commands if needed)
-    left = Marked((f"; Orca {'keeps' if keeps else 'may keep'} {held}, as no command of Orca's {cannot}",))
+    kept = f"; Orca {'keeps' if keeps else 'may keep'} {held}, as no command of Orca's {cannot}"
+    left = Marked((kept,) if held else ())
     if bound is not False:
         left = left.then(": the next lane start dispatches into that Run")
+    if dispatch:
+        worker = Marked(("; the worker Orca started may still run, though no record names it",))
+        left = left.then(*worker.marked("The dispatch", Written(dispatch)))
     for marker, failed in (("The failed task{}", True), ("The task{} Orca would not mark failed", False)):
         if named := [task for task, ok in tasks.items() if ok is failed]:
             left = left.marked(marker.format("s" * (len(named) > 1)), Written(", ".join(named)))

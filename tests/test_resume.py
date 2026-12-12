@@ -5,6 +5,7 @@ Orca. Every run makes every step, and each refusal names what fails and its reme
 
 import datetime
 import errno
+import fcntl
 import json
 import os
 import re
@@ -1610,6 +1611,33 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
     else:  # each relative URL resolved against the remote of the checkout that holds it, by the owner's git
         assert git("config", "submodule.sub.url", cwd=app) == "https://github.com/kulmin/sub.git"
         assert git("config", "submodule.inner.url", cwd=app / "sub") == "https://github.com/kulmin/inner.git"
+
+
+def test_a_resume_makes_each_repository_and_clone_under_inits_lock(lab, taker, capsys, monkeypatch):
+    # An init on this host stages the same clone, or the root's repository, under the same name: each of
+    # resume's makes holds init's lock, so neither deletes the other's staging nor renames it into place
+    # (#573).
+    lock = project.registry_path(os.environ).with_name("init.lock")
+    made = []
+
+    def locked(make):
+        def probed(*args):
+            with lock.open("rb") as file:  # a second open's flock conflicts with this process's own
+                try:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    made.append((make.__name__, True))
+                else:
+                    made.append((make.__name__, False))
+            return make(*args)
+
+        return probed
+
+    monkeypatch.setattr(init, "clone", locked(init.clone))
+    monkeypatch.setattr(init, "_repository", locked(init._repository))
+    resume(capsys)
+    assert {name for name, _ in made} == {"clone", "_repository"}
+    assert all(held for _, held in made), made
 
 
 @pytest.mark.parametrize("state", ["off", "unmatched", "none", "branch", "local", "nested"])

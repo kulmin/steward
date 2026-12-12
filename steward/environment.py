@@ -165,14 +165,31 @@ def _not_json(constant: str) -> None:
 
 
 def _number(text: str) -> int | float | None:
-    """A JSON number as Claude reads it and its own save writes it back (#578): an integer Python's int reads
-    as that int, any other as a float, and one past a double's range (`1e999`, or an integer of over 4300
-    digits) as None, the `null` Claude's save writes for the Infinity it read."""
+    """A JSON number as Claude reads it and its own save writes it back (#578): an integer of at most 4300
+    digits as that int, written back as it was, so Claude reads it as before (as Infinity, too, past a
+    double's range); any other number as a float; and one Python reads as infinite (`1e999`, `-1e999`), or
+    an integer of over 4300 digits, which Python's int refuses, as None, the `null` Claude's save writes for
+    the Infinity it read."""
     try:
         return int(text)
     except ValueError:
         value = float(text)
         return value if math.isfinite(value) else None
+
+
+def claude_loads(text: str) -> object:
+    """The JSON `text` of a file of Claude's as Claude reads it, its numbers as `_number` reads them;
+    ValueError when it is no JSON, also for `NaN`, `Infinity` and `-Infinity`, which Python's json takes and
+    Claude does not, and RecursionError when it is nested past what Python's json reads."""
+    return json.loads(text, parse_constant=_not_json, parse_float=_number, parse_int=_number)
+
+
+def claude_dumps(value: object) -> str:
+    """A value `claude_loads` read, as Claude's own save writes it, `JSON.stringify(value, null, 2)`: past
+    ASCII as it is, but a lone surrogate, which only a JSON string can hold, as its escape (`\\ud800`), so
+    Claude reads back what it read (#578). Steward's two write-backs of a file of Claude's write through
+    here: `orcabackend.trust` and `dispatch.guarded`."""
+    return json.dumps(value, indent=2, ensure_ascii=False).encode(errors="backslashreplace").decode()
 
 
 def claude_json(path: Path, config: bool = False) -> tuple[object, bytes]:
@@ -184,9 +201,9 @@ def claude_json(path: Path, config: bool = False) -> tuple[object, bytes]:
     listing or a lookup, is `unreadable`, and a file gone meanwhile `missing`. Decoded as UTF-8, a UTF-8 BOM
     dropped and an invalid byte replaced, but for a settings file that starts with FF FE, which is UTF-16LE,
     an odd last byte dropped, so no decoding fails. A settings file whose text is only `BLANK` (empty, or
-    only whitespace, BOMs or such spaces as U+00A0) is {}, as Claude reads it; else JSON, its numbers as
-    `_number` reads them, `no JSON` also for `NaN`, `Infinity` and `-Infinity`, which Python's json takes;
-    `too deep` for a value nested past what Python's json reads (a RecursionError), which Claude reads.
+    only whitespace, BOMs or such spaces as U+00A0) is {}, as Claude reads it; else JSON (`claude_loads`),
+    `no JSON` where that finds none; `too deep` for a value nested past what Python's json reads (a
+    RecursionError), which Claude reads.
     Claude skips a settings file that is no JSON, and stops at its "Configuration error" dialog on such a
     config. Claude's schema is not mirrored: a file Claude skips for a field of the wrong type is taken."""
     try:
@@ -205,7 +222,7 @@ def claude_json(path: Path, config: bool = False) -> tuple[object, bytes]:
     if not config and not text.strip(BLANK):
         return {}, data
     try:
-        return json.loads(text, parse_constant=_not_json, parse_float=_number, parse_int=_number), data
+        return claude_loads(text), data
     except ValueError:
         raise ClaudeFileError(path, "no JSON", "does not parse as JSON") from None
     except RecursionError:

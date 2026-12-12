@@ -642,6 +642,22 @@ def test_init_guards_a_coordinator_at_the_root_from_asking_the_owner_and_keeps_t
     assert guard(root)[0] == "OK"
 
 
+@pytest.mark.parametrize("number", ["1e999", "1" * 5000], ids=["1e999", "an integer of 5000 digits"])
+def test_init_adds_the_guard_to_claude_s_settings_as_claude_reads_them(tmp_path, number):
+    # Claude reads `1e999`, as an integer of over 4300 digits, as Infinity, which its own save writes as null:
+    # so does steward's, beside the deny (#578), never as `Infinity`, which is no JSON, so Claude would skip
+    # the file and the deny with it, nor refused as a file steward cannot read.
+    settings = tmp_path / ".claude" / "settings.local.json"
+    settings.parent.mkdir()
+    settings.write_text(f'{{"x": {number}}}')
+    said = init.guard_root(tmp_path)
+    assert said[0][0], said
+    written = json.loads(
+        settings.read_text(), parse_constant=lambda constant: pytest.fail(f"{constant} kept")
+    )
+    assert written == {"x": None, "permissions": {"deny": ["AskUserQuestion"]}}
+
+
 def guard(root):
     """Doctor's `root.guard` line, from the root's coordinator."""
     report = json.loads(steward("doctor", "--json", cwd=root).stdout)

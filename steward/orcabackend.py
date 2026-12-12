@@ -353,15 +353,23 @@ def trust(environ: Mapping[str, str], folder: Path) -> None:
     taken, and a fresh one is waited for; the file replaced whole in its directory with its mode; nothing is
     written when a key of the folder (its path and its real path, NFC, as Orca keys it) is trusted already.
     The file is read as Claude reads it (`environment.claude_json`) and written as Claude 2.1.346's own save
-    writes it, so Claude reads after the write whatever it read before, the record added (#578): an invalid
-    UTF-8 byte comes back replaced, a number past a double's range `null`, and a lone surrogate the escape
-    it was (`\\ud800`). Refused, naming the file and why, for one that read finds no value in, or that holds
-    no object of projects, or that steward cannot write or lock within TRUST_WAIT. The one write of
-    steward's outside a root (DESIGN §7 item 4)."""
+    writes it (`environment.claude_dumps`), so Claude reads after the write whatever it read before, the
+    record added (#578): an invalid UTF-8 byte comes back replaced, `1e999` or an integer of over 4300
+    digits `null`, and a lone surrogate the escape it was (`\\ud800`). Refused, naming the file and why, for
+    a folder whose path is not UTF-8, which steward cannot key as Claude does, for a file that read finds no
+    value in, or that holds no object of projects, or that steward cannot write or lock within TRUST_WAIT.
+    The one write of steward's outside a root (DESIGN §7 item 4)."""
     path = environment.claude_config(environ)
     keys = [os.path.normpath(os.path.abspath(folder)), os.path.realpath(folder)]
     keys = list(dict.fromkeys(unicodedata.normalize("NFC", key) for key in keys))
     why = f"steward cannot record {folder} trusted in Claude's config {path}, as Claude would show its trust "
+    try:  # a byte that is not UTF-8, which Python reads as a surrogate (surrogateescape) and Claude does not
+        for key in keys:
+            key.encode()
+    except UnicodeEncodeError:
+        raise Refused(
+            f"{why}dialog there: its path is not UTF-8, so steward cannot key it as Claude does"
+        ) from None
     lock, deadline = Path(f"{path}.lock"), time.monotonic() + TRUST_WAIT
     try:
         while True:
@@ -398,10 +406,10 @@ def trust(environ: Mapping[str, str], folder: Path) -> None:
         for key in keys:
             held = projects.get(key)
             projects[key] = {**(held if isinstance(held, dict) else {}), "hasTrustDialogAccepted": True}
-        written = json.dumps({**config, "projects": projects}, indent=2, ensure_ascii=False)
+        written = environment.claude_dumps({**config, "projects": projects})
         staging = target.with_name(f"{target.name}.steward-{os.getpid()}.tmp")
         try:
-            data = (written + ("\n" if text.endswith(b"\n") else "")).encode(errors="backslashreplace")
+            data = (written + ("\n" if text.endswith(b"\n") else "")).encode()
             mode = target.stat().st_mode & 0o7777
             descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
             with os.fdopen(descriptor, "wb") as file:
@@ -410,7 +418,7 @@ def trust(environ: Mapping[str, str], folder: Path) -> None:
                 file.flush()
                 os.fsync(file.fileno())
             os.replace(staging, target)
-        except (OSError, UnicodeEncodeError) as error:
+        except OSError as error:
             with contextlib.suppress(OSError):
                 os.unlink(staging)
             raise Refusal(why, "dialog there: writing it failed: ", *parts(error)) from None

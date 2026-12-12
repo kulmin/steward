@@ -415,6 +415,17 @@ def test_whatever_claude_read_in_its_config_before_trust_it_reads_after_with_onl
     assert written == {"x": read, "projects": trusted}
 
 
+def test_a_folder_whose_path_is_not_utf8_is_refused_by_name_and_claude_s_config_is_left_as_it_was(lab):
+    # Python reads a byte of a path that is not UTF-8 as a surrogate (0xE9 as U+DCE9), by which Claude keys no
+    # folder: a record under it would trust no folder Claude sees, and the lane would wait at the trust
+    # dialog. So trust refuses by name at once, and writes nothing.
+    config = Path(os.environ["HOME"]) / ".claude.json"
+    before = config.read_bytes()
+    with pytest.raises(dispatch.Refused, match=f"{re.escape(str(config))}, .* its path is not UTF-8"):
+        orcabackend.trust(os.environ, Path(os.fsdecode(os.fsencode(lab.tmp) + b"/caf\xe9/tree")))
+    assert config.read_bytes() == before
+
+
 # What Claude 2.1.346 did in a scratch HOME holding each case's files (under the test's tmp dir, `managed/`
 # for its managed settings), with each case's variables (CLAUDE_CONFIG_DIR under the tmp dir), the folder
 # trusted, run as an Orca lane runs it, `--dangerously-skip-permissions --setting-sources user` (#572): it

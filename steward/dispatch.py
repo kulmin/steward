@@ -73,12 +73,16 @@ NO_ASK_FILES = {
 def guarded(agent: str, held: str | None) -> str:
     """The agent's guard file (`NO_ASK_FILES`) with its guard: `held`, what the file holds (None: no file), as
     it is when it guards already, else with the guard beside what it holds: Claude's deny in its JSON, Codex's
-    setting as a table appended to its TOML, read back, as steward writes no TOML. ValueError when `held`
-    cannot take it: no JSON or TOML, another shape, or the tool turned on."""
+    setting as a table appended to its TOML, read back, as steward writes no TOML. Claude's is read and
+    written as Claude reads it (`environment.claude_loads`, `claude_dumps`), so Claude reads after whatever
+    it read before, the deny added (#578). ValueError when `held` cannot take it: no JSON as Claude reads it
+    or no TOML, another shape, or the tool turned on."""
+    from steward import environment  # here, as environment imports this module
+
     if held is None:
         return NO_ASK_FILES[agent][1]
     if agent == "claude":
-        found = json.loads(held)
+        found = environment.claude_loads(held)
         permissions = found.setdefault("permissions", {}) if isinstance(found, dict) else None
         deny = permissions.setdefault("deny", []) if isinstance(permissions, dict) else None
         if not isinstance(deny, list):
@@ -86,7 +90,7 @@ def guarded(agent: str, held: str | None) -> str:
         if "AskUserQuestion" in deny:
             return held
         deny.append("AskUserQuestion")
-        return json.dumps(found, indent=2) + "\n"
+        return environment.claude_dumps(found) + "\n"
     if _codex_guarded(held):
         return held
     separator = "\n" if held and not held.endswith("\n") else ""

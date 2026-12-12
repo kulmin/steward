@@ -266,7 +266,13 @@ def load(root: Path) -> Config:
         # `~/` is the home the system lists for this machine's user, so one synced file names each machine's
         # own tool (#568); never $HOME, which a lane sets, as it sets PATH
         if path.startswith("~/"):
-            secret_tools[key] = path = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, path[2:])
+            try:
+                home = pwd.getpwuid(os.getuid()).pw_dir
+            except KeyError:  # no passwd entry: a container's bare uid, or a failed NSS lookup
+                raise secrets.error(
+                    key, f"names ~/, but the system lists no home for uid {os.getuid()}"
+                ) from None
+            secret_tools[key] = path = os.path.join(home, path[2:])
         if path and not os.path.isabs(path):
             raise secrets.error(key, f"must be an absolute path or one under ~/, not {path!r}")
     tools = plain.per_lane_kind("allowed_tools")

@@ -98,6 +98,10 @@ def test_a_secret_tool_under_home_is_each_machines_own_and_never_the_callers_hom
             f"{home}/bin/secret-tool",
             f"{home}/bin/keepassxc-cli",
         )
+    # A uid the system lists no home for (a container's bare uid) is steward's own config error, never a crash
+    monkeypatch.setattr(pwd, "getpwuid", {}.__getitem__)  # KeyError, as pwd raises
+    with pytest.raises(config.ConfigError, match=f"secret_tool.*names ~/, .*no home for uid {os.getuid()}"):
+        config.load(tmp_path)
 
 
 def test_unknown_keys_from_a_newer_steward_warn_without_failing_doctor(project, monkeypatch):

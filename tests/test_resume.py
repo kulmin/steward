@@ -278,11 +278,16 @@ def unvouched(root, previous):
     raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
 
 
+# Machine A's root in its `~/Projects`, as `init` makes one there
+@pytest.mark.parametrize("project", ["home/Projects/project"], indirect=True)
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
 def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redispatched_there(
     lab, syncthing, monkeypatch, capsys, isolated_env, fake_bin, platform
 ):
-    # Lanes on Orca, through the fake, as each machine's coordinator terminal starts them
+    # Lanes on Orca, through the fake, as each machine's coordinator terminal starts them. Machine A's home is
+    # the test's; the next machine, B, has its own, `<tmp>/Users/b`, as a Mac's is beside a Linux host's, with
+    # its own git, Claude and Syncthing config (#568). They share the root by its synced parts alone (`sync`),
+    # at `~/Projects/project` on each
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     for name, value in {
         "FAKE_ORCA_STATE": lab.tmp / "orca",
@@ -292,23 +297,35 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
         **COORDINATOR,
     }.items():
         monkeypatch.setenv(name, str(value))
+    b = lab.tmp / "Users" / "b"
+
+    def memory(root):
+        checks = doctor.diagnose(None, dict(os.environ), root)["checks"]
+        return [(each["status"], each["detail"]) for each in checks if each["name"] == "memory"]
+
+    def syncthing_config(home):  # where the machine's Syncthing keeps it: on macOS, under its Library
+        if platform == "darwin":
+            mac = home / "Library" / "Application Support" / "Syncthing"
+            mac.mkdir(parents=True)
+            shutil.move(home / ".config" / "syncthing" / "config.xml", mac / "config.xml")
+
     coordinating(monkeypatch, lab.root)
+    assert cli.main(["init"]) == 0
+    link = init.claude_memory(lab.root, os.environ)
+    (link / "from-a.md").write_text("a's note\n")  # as Claude on A writes it
+    assert memory(lab.root) == [("OK", f"{link} leads to {lab.root / 'memory'}")]
     monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
+    monkeypatch.setattr(handoff, "POLL", 0.05)
     lab.set_behaviour(PARKS)
     lane = lab.started("--kind", "author", "--issue", "396")
     branch = f"steward/{lane.lower()}"
-    if (
-        platform == "darwin"
-    ):  # handoff and resume, in this process, with Syncthing's config where macOS has it
-        mac = isolated_env / "Library" / "Application Support" / "Syncthing"
-        mac.mkdir(parents=True)
-        shutil.move(isolated_env / ".config" / "syncthing" / "config.xml", mac / "config.xml")
+    syncthing_config(isolated_env)
+    if platform == "darwin":  # handoff and resume, in this process
         monkeypatch.setattr(sys, "platform", "darwin")
+    other = None
     try:
         # The lab's machine parks it as it hands off: told, it pushes and reports done, and is parked; the
         # inbox then holds its done report, which a run again, once that is drained, goes on past
-        syncthing.folders[0]["path"], syncthing.top = str(lab.tmp), lab.tmp
-        monkeypatch.setattr(handoff, "POLL", 0.05)
         assert cli.main(["handoff", "--to", "peer", "--park"]) == 1
         said = capsys.readouterr()
         assert f"lanes: told {lane} to park\n" in said.out
@@ -324,87 +341,6 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
         assert not os.path.lexists(lanes.record(lab.root, lane)["worktree"])
         # Its release vouches for it, by its start's digest, which the next machine starts it from alone
         assert f"parked: {lane}:{lanes.record(lab.root, lane)['started']}" in commit(lab.origin)[1]
-        # The next machine takes over and lists it with the command that starts it again
-        syncthing.folders[0]["path"], syncthing.top = str(lab.projects), lab.projects
-        sync(lab)
-        coordinating(monkeypatch, lab.taker)
-        # A resume cut off between its take and its vouch (probe P1): the redispatch has it run again first,
-        # never a lane start, which the redispatch that resume then allows would run a second time
-        with monkeypatch.context() as cut:
-            cut.setattr(resume_module, "_vouch", unvouched)
-            assert "this host holds the lease now" in resume(capsys, code=1).err
-        refused = steward("lane", "redispatch", lane, cwd=lab.taker)
-        assert refused.returncode == 1
-        assert "; run `steward resume` here until it finishes, which is safe again, then " in refused.stderr
-        out = resume(capsys).out
-        assert f"parked: the lease's release vouches for {lane}\n" in out
-        listed = f"  {lane}  author  {branch} at {head[:12]}: steward lane redispatch {lane}\n"
-        assert f"\nParked, to re-dispatch\n{listed}" in out
-        # It starts again there, from its brief after the redispatch preamble, on its branch at that head
-        redone = steward("lane", "redispatch", lane, cwd=lab.taker)
-        assert redone.returncode == 0, redone.stderr
-        new = redone.stdout.strip()
-        call = lab.wait(lambda: lab.call(2), what="the redispatched lane's agent")
-        assert git("rev-parse", "HEAD", cwd=call["cwd"]) == head
-        assert git("branch", "--show-current", cwd=call["cwd"]) == branch
-        assert (
-            f"# Redispatch of lane {lane}\n" in call["stdin"]
-            and f"`steward report show {report}`" in call["stdin"]
-        )
-        assert call["stdin"].index("# Redispatch") < call["stdin"].index("Do the thing.")
-        (redispatched,) = logged(lab.taker, "lane.redispatched")
-        assert (redispatched["subject"], redispatched["data"]) == (f"lane:{lane}", {"as": new})
-        assert "\nParked, to re-dispatch\n  none\n" in steward("now", cwd=lab.taker).stdout
-        # Once, whatever runs it again
-        again = steward("lane", "redispatch", lane, cwd=lab.taker)
-        assert again.returncode == 1
-        assert f"lane {lane} is redispatched already, as lane {new}" in again.stderr
-        retired = steward("lane", "retire", new, cwd=lab.taker)
-        assert retired.returncode == 0, retired.stderr
-    finally:
-        stop(lab)
-
-
-# Machine A's root in its `~/Projects`, as `init` makes one there (#568)
-@pytest.mark.parametrize("project", ["home/Projects/project"], indirect=True)
-def test_a_project_handed_between_machines_whose_users_and_homes_differ_runs_on_each_ones_own_paths(
-    lab, syncthing, monkeypatch, capsys, fake_bin, isolated_env
-):
-    # Machine A: user a, its home the test's. Machine B: user b, its home `<tmp>/Users/b`, as a Mac's is
-    # beside a Linux host's, with its own git, Claude and Syncthing config. They share the root by its synced
-    # parts alone (`sync`), at `~/Projects/project` on each
-    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
-    for name, value in {
-        "FAKE_ORCA_STATE": lab.tmp / "orca",
-        "FAKE_ORCA_CALLS": lab.calls,
-        "FAKE_ORCA_BEHAVIOUR": lab.behaviour,
-        "FAKE_ORCA_PATH": CHECKOUT / "bin",
-        **COORDINATOR,
-        "USER": "a",
-        "LOGNAME": "a",
-    }.items():
-        monkeypatch.setenv(name, str(value))
-    a, b = dict(os.environ), lab.tmp / "Users" / "b"
-
-    def memory(root):
-        checks = doctor.diagnose(None, dict(os.environ), root)["checks"]
-        return [(each["status"], each["detail"]) for each in checks if each["name"] == "memory"]
-
-    coordinating(monkeypatch, lab.root)
-    assert cli.main(["init"]) == 0
-    link = init.claude_memory(lab.root, a)
-    (link / "from-a.md").write_text("a's note\n")  # as Claude on A writes it
-    assert memory(lab.root) == [("OK", f"{link} leads to {lab.root / 'memory'}")]
-    monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
-    monkeypatch.setattr(handoff, "POLL", 0.05)
-    lab.set_behaviour(PARKS)
-    lane = lab.started("--kind", "author", "--issue", "568")
-    other = None
-    try:
-        assert cli.main(["handoff", "--to", "peer", "--park"]) == 1  # the inbox holds its done report
-        drained(capsys)
-        assert cli.main(["handoff", "--to", "peer", "--park"]) == 0
-        head = git("rev-parse", f"steward/{lane.lower()}", cwd=lab.origin)
         # B, with what A synced: the root's synced parts, and the tool's project, whose clone B makes
         (b / ".codex").mkdir(parents=True)
         shutil.copy(isolated_env / ".gitconfig", b)  # its maintenance off, and GitHub's URLs to the lab's
@@ -415,34 +351,58 @@ def test_a_project_handed_between_machines_whose_users_and_homes_differ_runs_on_
             "XDG_CACHE_HOME": b / ".cache",
             "XDG_DATA_HOME": b / ".local" / "share",
             "XDG_STATE_HOME": b / ".local" / "state",
-            "USER": "b",
-            "LOGNAME": "b",
         }.items():
             monkeypatch.setenv(name, str(value))
         other = FakeSyncthing(b, b / "Projects")
+        syncthing_config(b)
         lab.taker, tool = b / "Projects" / "project", b / "Projects" / "steward" / "src" / "steward"
         shutil.copytree(lab.tool, tool, symlinks=True)
         shutil.copy(lab.tool.parents[1] / "project.toml", tool.parents[1])
         monkeypatch.setattr(dispatch, "CHECKOUT", tool)
         sync(lab)
         coordinating(monkeypatch, lab.taker)
-        # B's init links B's own Claude path, keyed by B's root, so it recalls A's note; resume takes over
+        # B's init links B's own Claude path, keyed by B's root, so it recalls A's note
         assert cli.main(["init"]) == 0
         linked = init.claude_memory(lab.taker, os.environ)
         assert linked.is_relative_to(b) and (linked / "from-a.md").read_text() == "a's note\n"
+        # A resume cut off between its take and its vouch (probe P1): the redispatch has it run again first,
+        # never a lane start, which the redispatch that resume then allows would run a second time
+        with monkeypatch.context() as cut:
+            cut.setattr(resume_module, "_vouch", unvouched)
+            assert "this host holds the lease now" in resume(capsys, code=1).err
+        refused = steward("lane", "redispatch", lane, cwd=lab.taker)
+        assert refused.returncode == 1
+        assert "; run `steward resume` here until it finishes, which is safe again, then " in refused.stderr
+        # B takes over and lists it with the command that starts it again
         out = resume(capsys).out
         assert f"parked: the lease's release vouches for {lane}\n" in out
+        listed = f"  {lane}  author  {branch} at {head[:12]}: steward lane redispatch {lane}\n"
+        assert f"\nParked, to re-dispatch\n{listed}" in out
         assert memory(lab.taker) == [("OK", f"{linked} leads to {lab.taker / 'memory'}")]
-        report = doctor.diagnose(None, dict(os.environ), lab.taker)
-        assert not [each for each in report["checks"] if str(isolated_env) in each["detail"]]
-        # The parked lane starts again in B's tree, from its brief alone: none of A's paths reach it
+        checks = doctor.diagnose(None, dict(os.environ), lab.taker)["checks"]
+        assert not [each for each in checks if str(isolated_env) in each["detail"]]
+        # It starts again in B's tree, from its brief after the redispatch preamble, on its branch at that
+        # head: none of A's paths reach it
         redone = steward("lane", "redispatch", lane, cwd=lab.taker)
         assert redone.returncode == 0, redone.stderr
         new = redone.stdout.strip()
         call = lab.wait(lambda: lab.call(2), what="the redispatched lane's agent")
         assert Path(call["cwd"]).is_relative_to(lab.taker / "local" / "worktrees")
         assert git("rev-parse", "HEAD", cwd=call["cwd"]) == head
+        assert git("branch", "--show-current", cwd=call["cwd"]) == branch
+        assert (
+            f"# Redispatch of lane {lane}\n" in call["stdin"]
+            and f"`steward report show {report}`" in call["stdin"]
+        )
+        assert call["stdin"].index("# Redispatch") < call["stdin"].index("Do the thing.")
         assert str(isolated_env) not in call["stdin"] and str(lab.taker) in call["stdin"]
+        (redispatched,) = logged(lab.taker, "lane.redispatched")
+        assert (redispatched["subject"], redispatched["data"]) == (f"lane:{lane}", {"as": new})
+        assert "\nParked, to re-dispatch\n  none\n" in steward("now", cwd=lab.taker).stdout
+        # Once, whatever runs it again
+        again = steward("lane", "redispatch", lane, cwd=lab.taker)
+        assert again.returncode == 1
+        assert f"lane {lane} is redispatched already, as lane {new}" in again.stderr
         retired = steward("lane", "retire", new, cwd=lab.taker)
         assert retired.returncode == 0, retired.stderr
         # B's note reaches A through A's own link

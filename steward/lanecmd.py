@@ -398,6 +398,8 @@ def start(
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":
         orcabackend.require(environ, reason)  # never falls back to plain
+        if agent == "claude" and (warned := orcabackend.bypass_unaccepted(environ)):
+            raise Refused(warned)
         executable = None  # `steward launch` in the lane's terminal finds it
     else:
         executable = shutil.which(agent, path=environ.get("PATH"))

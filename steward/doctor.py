@@ -55,7 +55,7 @@ from steward.init import (
     quoted,
     root_git,
 )
-from steward.orcabackend import said
+from steward.orcabackend import bypass_unaccepted, said
 from steward.project import ProjectError, registered, registry_path, resolve
 
 # The oldest git steward runs on: `root_git` pins GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM (git 2.32), and
@@ -266,6 +266,12 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("orca.contract", "WARN" if status == "FAIL" and not needs_orca else status, *detail)
     if coordinator and chosen == "orca" and reachable:  # the Run `lane start` binds; a lane has its own
         check("orca.run", *_orca_run(environ))
+    if coordinator and chosen == "orca" and config.agent == "claude":  # what `lane start` refuses past (#572)
+        warned = bypass_unaccepted(environ)
+        accepted = (
+            "the owner accepted Claude's Bypass Permissions warning, so an Orca lane's Claude starts past it"
+        )
+        check("claude.bypass", "FAIL" if warned else "OK", warned or accepted)
     agent = environment.agent(environ)
     check("agent", "OK", agent)
     if config:

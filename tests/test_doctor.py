@@ -23,7 +23,7 @@ from helpers import (
     steward,
     write_script,
 )
-from lanefixtures import GIT_ENV, git
+from lanefixtures import GIT_ENV, accept_bypass, git
 
 from steward import (
     cache,
@@ -37,6 +37,7 @@ from steward import (
     lanes,
     now,
     orca,
+    orcabackend,
     plain,
     syncthing,
     watch,
@@ -61,8 +62,10 @@ def project(isolated_env, shared, made, monkeypatch):
     and the cwd, as the coordinator's; its Claude memory linked, as `steward init` links it, and synced as
     init sets it up: under ~/Projects, a Syncthing folder shared with another device (`shared`), whose
     .stignore holds steward's block. No tmux, as in the lane fixtures: at a root this deep, the host's tmux
-    would fail `tmux.server` (#449), whose row in test_lanes runs at a root of a chosen length."""
+    would fail `tmux.server` (#449), whose row in test_lanes runs at a root of a chosen length. The owner
+    accepted Claude's Bypass Permissions warning, as in an Orca lab (#572)."""
     root = initialised(isolated_env / "Projects" / "my project", made)
+    accept_bypass(isolated_env)
     init.link_memory(root, os.environ)
     blocked(root)
     monkeypatch.chdir(root)
@@ -1388,6 +1391,27 @@ def test_doctor_tells_whether_lane_start_has_a_run(project, fake_bin, tmp_path, 
     (checked,) = [check for check in report["checks"] if check["name"] == "orca.run"]
     assert checked["status"] == status and detail in checked["detail"]
     assert "run-create" not in checked["detail"]  # it fixes no failure here, and rebinds a bound Run
+
+
+@pytest.mark.parametrize("accepted", [False, True], ids=["never accepted", "accepted"])
+def test_doctor_tells_whether_claude_would_stop_an_orca_lane_at_its_bypass_warning(
+    project, isolated_env, accepted
+):
+    # The coordinator's doctor fails, with `lane start`'s cause and the owner's one-time step, while Claude
+    # would stop an Orca lane at its Bypass Permissions warning, and passes once the owner accepted it (#572);
+    # it writes no file Claude decides by.
+    if not accepted:
+        (isolated_env / ".claude" / "settings.json").unlink()
+    files = (isolated_env / ".claude" / "settings.json", isolated_env / ".claude.json")
+    before = [path.exists() and path.read_bytes() for path in files]
+    environ = {**os.environ, **in_orca(project)}
+    report = doctor.diagnose(str(project), environ, project)
+    (checked,) = [check for check in report["checks"] if check["name"] == "claude.bypass"]
+    ok = "the owner accepted Claude's Bypass Permissions warning, so an Orca lane's Claude starts past it"
+    assert (checked["status"], checked["detail"]) == (
+        ("OK", ok) if accepted else ("FAIL", orcabackend.bypass_unaccepted(environ))
+    )
+    assert [path.exists() and path.read_bytes() for path in files] == before
 
 
 def test_doctor_reads_orcas_whole_records_not_its_compact_view(project, fake_bin):

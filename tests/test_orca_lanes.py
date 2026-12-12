@@ -363,6 +363,79 @@ def test_a_claude_config_steward_cannot_read_refuses_and_is_left_as_it_was(lab, 
         assert config.read_bytes() == before
 
 
+# What Claude 2.1.346 did in a scratch HOME holding each case's files, the folder trusted, run as an Orca lane
+# runs it, `--dangerously-skip-permissions --setting-sources user` (#572): it showed its Bypass Permissions
+# warning ("warned") or reached its prompt.
+BYPASS = {
+    "never accepted": ({}, {}, "warned"),
+    "accepted": ({"skipDangerousModePermissionPrompt": True}, {}, None),
+    "accepted before 2.0, in its config": ({}, {"bypassPermissionsModeAccepted": True}, None),
+    "accepted in CLAUDE_CONFIG_DIR": ({"skipDangerousModePermissionPrompt": True}, {}, None),
+    "accepted in HOME, not CLAUDE_CONFIG_DIR": ({"skipDangerousModePermissionPrompt": True}, {}, "warned"),
+    "a string true": ({"skipDangerousModePermissionPrompt": "true"}, {}, "warned"),
+    "a file that is no JSON": ('{"skipDangerousModePermissionPrompt": true,}', {}, "warned"),
+}
+
+
+@pytest.mark.parametrize("case", BYPASS)
+def test_steward_tells_whether_claude_would_stop_a_lane_at_its_bypass_warning(tmp_path, case):
+    # Steward reads Claude's user settings and config as Claude 2.1.346 decides on its warning, and names the
+    # owner's one-time step while it would show, writing neither file: it never accepts it for the owner.
+    settings, config, warned = BYPASS[case]
+    home = tmp_path / "home"
+    environ = {"HOME": str(home)}
+    folder = home / ".claude"
+    if case == "accepted in CLAUDE_CONFIG_DIR":
+        folder = tmp_path / "claude"
+        environ["CLAUDE_CONFIG_DIR"] = str(folder)
+    if case == "accepted in HOME, not CLAUDE_CONFIG_DIR":
+        environ["CLAUDE_CONFIG_DIR"] = str(tmp_path / "claude")
+    folder.mkdir(parents=True)
+    files = {
+        folder / "settings.json": settings if isinstance(settings, str) else json.dumps(settings),
+        (folder if "CLAUDE_CONFIG_DIR" in environ else home) / ".claude.json": json.dumps(config),
+    }
+    for path, text in files.items():
+        path.write_text(text)
+    said = orcabackend.bypass_unaccepted(environ)
+    assert {path: path.read_text() for path in files} == files
+    if warned is None:
+        assert said is None
+        return
+    where = Path(environ.get("CLAUDE_CONFIG_DIR") or folder)
+    assert said == (
+        'Claude would stop each Orca lane at its one-time "Bypass Permissions mode" warning, which steward '
+        f"never accepts for the owner: neither {where / 'settings.json'} holds "
+        f'"skipDangerousModePermissionPrompt": true nor {where if "CLAUDE_CONFIG_DIR" in environ else home}'
+        '/.claude.json the older "bypassPermissionsModeAccepted": true. Accept it once yourself: run `claude '
+        '--dangerously-skip-permissions` in a terminal, choose "Yes, I accept", which writes that setting to '
+        f"{where / 'settings.json'}, and quit it"
+    )
+
+
+def test_a_claude_lane_start_refuses_at_once_while_claude_would_stop_at_its_bypass_warning(lab):
+    # A Claude lane's start refuses before it binds a Run or makes anything, with steward's cause and the
+    # owner's step, rather than a minute later at the prompt wait (#572), and changes neither file Claude
+    # decides by. A Codex lane, which no such warning stops, starts.
+    home = Path(os.environ["HOME"])
+    (home / ".claude" / "settings.json").unlink()
+    before = (home / ".claude.json").read_bytes()
+    refused = lab.start("--kind", "author")
+    assert refused.returncode == 1
+    assert refused.stderr.strip() == f"steward lane start: {orcabackend.bypass_unaccepted(os.environ)}"
+    assert not {"orchestration run-current", "orchestration run-create", "terminal create"} & set(
+        commands(lab)
+    )
+    assert not dispatch.worktrees_dir(lab.root).exists()
+    assert not [event for event in lab.events() if event["kind"].startswith("lane.")]
+    assert (home / ".claude.json").read_bytes() == before and not (
+        home / ".claude" / "settings.json"
+    ).exists()
+    author_set(lab)
+    lab.set_behaviour("exec sleep 60")
+    lab.started("--kind", "author", "--agent", "codex")
+
+
 def test_retire_closes_the_terminal_steward_opened_for_a_claude_lane_which_orca_never_releases(lab):
     # Orca never releases a terminal it did not open, whatever its release answers (B3, #387), so the retire
     # closes the lane's terminal itself before it removes the worktree, and its agent is gone.

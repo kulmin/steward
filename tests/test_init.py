@@ -15,8 +15,10 @@ import pytest
 from helpers import CHECKOUT, ME, ORCA_FAKES, fed_after, steward, write_script
 from lanefixtures import GIT_ENV, git
 
-from steward import config, dispatch, doctor, events, init, log, plain, process, project, syncthing
+from steward import config, dispatch, doctor, events, init, lease, log, plain, process, project, syncthing
 from steward.project import registered
+
+IDENTITY = ("-c", "user.name=Test", "-c", "user.email=test@example.com")
 
 
 def snapshot(*roots):
@@ -26,6 +28,18 @@ def snapshot(*roots):
         for path in [root, *root.rglob("*")] if root.exists() else []:
             state[path] = (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
     return state
+
+
+def origin(tmp_path, name):
+    """GitHub's `o/<name>`, which the test HOME's git config sends to a local bare repo here, never GitHub,
+    with one commit on main: that commit's SHA."""
+    bare, seed = tmp_path / f"{name}.git", tmp_path / f"{name}-seed"
+    git("init", "--quiet", "--bare", "--initial-branch=main", str(bare), cwd=tmp_path)
+    git("config", "--global", f"url.{bare}.insteadOf", f"https://github.com/o/{name}.git", cwd=tmp_path)
+    git("init", "--quiet", "--initial-branch=main", str(seed), cwd=tmp_path)
+    git(*IDENTITY, "commit", "--quiet", "--allow-empty", "-m", name, cwd=seed)
+    git("push", "--quiet", str(bare), "HEAD:main", cwd=seed)
+    return git("rev-parse", "HEAD", cwd=seed)
 
 
 def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isolated_env):
@@ -668,9 +682,11 @@ def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
     assert registered(os.environ) == []
 
     # The other machine's project.toml arrives by sync; init registers it and adds only the local repository,
-    # drop/, local/ with this host's id, memory/, which the notes that sync later fill, and the directories
-    # steward writes to, whichever of them the other machine had yet to fill.
+    # drop/, local/ with this host's id, memory/, which the notes that sync later fill, the directories
+    # steward writes to, whichever of them the other machine had yet to fill, and the clone of its repo,
+    # which never syncs, from origin (#573).
     (root / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
+    head = origin(tmp_path, "app")
     assert steward("init", str(root)).returncode == 0
     assert registered(os.environ) == [root]
     assert sorted(path.name for path in root.iterdir()) == [
@@ -683,9 +699,54 @@ def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path):
         "memory",
         "project.toml",
         "rules",
+        "src",
         "state",
     ]
     assert all((root / path).is_dir() for path in init.LAYOUT)
+    assert git("rev-parse", "HEAD", cwd=root / "src" / "app") == head
+
+
+def test_init_clones_a_new_projects_repo_so_its_first_lease_needs_no_hand_made_clone(tmp_path):
+    # A project on no machine yet: `init --new`, then its repo listed, the lease's arbiter. Until a clone is
+    # there, doctor's lease line names the command that makes it; init then clones it from origin, by its
+    # GitHub URL, into src/ whole, and the lease is taken with no clone made by hand (#573).
+    root, head = tmp_path / "acme", origin(tmp_path, "app")
+    assert steward("init", "--new", str(root)).returncode == 0
+    with (root / "project.toml").open("a") as file:
+        file.write('\n[[repos]]\nname = "app"\nslug = "o/app"\nrole = "primary"\n')
+    checkout = root / "src" / "app"
+    status, *detail = doctor._lease(config.load(root), dict(os.environ))
+    assert (status, "".join(detail)) == (
+        "WARN",
+        f"steward cannot read the lease: {checkout} is not cloned here; run `steward init` at the project"
+        " root, which clones it",
+    )
+    result = steward("init", str(root))
+    assert result.returncode == 0, result.stderr
+    assert f"cloned: {checkout}\n" in result.stdout
+    assert os.listdir(root / "src") == ["app"]  # the name it was cloned in is gone
+    assert git("rev-parse", "HEAD", cwd=checkout) == head
+    assert git("config", "remote.origin.url", cwd=checkout) == "https://github.com/o/app.git"
+    taken = steward("lease", "take", cwd=root)
+    assert taken.returncode == 0, taken.stderr
+    assert git("rev-parse", "--verify", "--quiet", lease.REF, cwd=tmp_path / "app.git")
+
+
+def test_init_leaves_a_clone_already_there_as_it_is(tmp_path):
+    # The owner's clone, with work of theirs origin lacks: init neither clones again nor touches it (#573).
+    root = tmp_path / "acme"
+    root.mkdir()
+    (root / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
+    origin(tmp_path, "app")
+    checkout = root / "src" / "app"
+    git("clone", "--quiet", "https://github.com/o/app.git", str(checkout), cwd=tmp_path)
+    git(*IDENTITY, "commit", "--quiet", "--allow-empty", "-m", "the owner's", cwd=checkout)
+    (checkout / "work.txt").write_text("the owner's\n")
+    before = snapshot(root / "src")
+    result = steward("init", str(root))
+    assert result.returncode == 0, result.stderr
+    assert "cloned:" not in result.stdout
+    assert snapshot(root / "src") == before
 
 
 def test_init_on_a_second_machine_writes_the_stignore_block_before_the_share_then_waits(isolated_env):
@@ -1003,8 +1064,9 @@ def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp
     root.mkdir()
     repos = "".join(f'[[repos]]\nname = "{name}"\nslug = "o/{name}"\n\n' for name in ("app", "lib", "docs"))
     (root / "project.toml").write_text(repos)
-    for name in ("app", "lib"):  # docs is not cloned on this machine
+    for name in ("app", "lib"):  # docs is not cloned on this machine yet: init clones it, then registers it
         git("init", "--quiet", str(root / "src" / name), cwd=root)
+    origin(tmp_path, "docs")
     terminal = {
         "ORCA_TERMINAL_HANDLE": "term_1",
         "ORCA_PANE_KEY": "pane_1",
@@ -1028,11 +1090,13 @@ def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp
     assert [argv[3] for argv in calls if argv[:2] == ["repo", "add"]] == [
         str(root),
         str(root / "src" / "app"),
+        str(root / "src" / "docs"),
     ]
     # Each clone, also the one Orca had, shows the lane worktrees steward makes under the root; the root not.
     assert [argv[3] for argv in calls if argv[:2] == ["repo", "set"]] == [
         f"path:{root / 'src' / 'app'}",
         f"path:{tmp_path / 'linked' / 'src' / 'lib'}",
+        f"path:{root / 'src' / 'docs'}",
     ]
 
 

@@ -15,10 +15,13 @@ SOURCES = ["--project", "STEWARD_PROJECT", "cwd", "git remote"]
 
 
 def make_project(path, slug=None):
-    """A registered project whose repo, if any, is listed after `steward init`, as a coordinator adds it."""
+    """A registered project whose repo, if any, is listed after `steward init`, as a coordinator adds it, and
+    here, so no init clones it."""
     path.mkdir(parents=True)
     assert steward("init", str(path)).returncode == 0
     (path / "project.toml").write_text(f'[[repos]]\nname = "app"\nslug = "{slug}"\n' if slug else "")
+    if slug:
+        (path / "src" / "app").mkdir(parents=True)
     return path
 
 

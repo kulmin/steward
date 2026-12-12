@@ -634,11 +634,15 @@ def common_dir(source: Path) -> Path:
 
 def repository(checkout: Path) -> None:
     """Refuses, naming it and the remedy, a checkout with no `.git`: git there reads no repository, or that of
-    a directory above it. A `.git` steward cannot look up, as in a checkout it cannot search, may be there,
-    so it refuses with its cause instead."""
+    a directory above it; one not here at all names `steward init`, which clones it. A `.git` steward cannot
+    look up, as in a checkout it cannot search, may be there, so it refuses with its cause instead."""
     try:
         os.lstat(checkout / ".git")
     except FileNotFoundError:
+        if not os.path.lexists(checkout):  # a `[[repos]]` one this machine has yet to clone (#573)
+            raise Refused(
+                f"{checkout} is not cloned here; run `steward init` at the project root, which clones it"
+            ) from None
         raise Refused(
             f"{checkout} has no .git, so it is no checkout of a git repository; replace it with a clone of "
             "its repository"

@@ -1,7 +1,12 @@
-"""What environment steward runs in (DESIGN §2): the agent, the role and the dispatch backend."""
+"""What environment steward runs in (DESIGN §2): the agent, the role and the dispatch backend, and where
+Claude Code keeps its config and settings."""
 
 from __future__ import annotations
 
+import json
+import os
+import sys
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -9,6 +14,14 @@ from steward import events, lanes
 from steward.dispatch import Written, worktrees_dir
 
 CODEX_VARIABLES = ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
+# Where Claude Code reads its managed settings, which bind every user of the host
+MANAGED = Path("/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code")
+# What JavaScript's `trim()` strips: a settings file whose text holds only these is no settings to Claude
+BLANK = (
+    "\t\n\v\f\r \xa0\u1680"
+    + "".join(map(chr, range(0x2000, 0x200B)))
+    + "\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 
 
 def agent(environ: Mapping[str, str]) -> str:
@@ -87,3 +100,102 @@ def backend(configured: str, terminal: tuple[bool, tuple[str, ...]]) -> tuple[st
     if terminal[0]:
         return "orca", ("dispatch.backend = auto, in an Orca terminal: ", *terminal[1])
     return "plain", ("dispatch.backend = auto, not in an Orca terminal: ", *terminal[1])
+
+
+def claude_dir(environ: Mapping[str, str]) -> Path:
+    """Claude Code's config directory, `$CLAUDE_CONFIG_DIR`, else `~/.claude`, in NFC, where Claude 2.1.346
+    reads its settings, its older `.config.json`, sessions and memory (#572); its `.claude.json` is at the
+    path as given (`claude_config`)."""
+    home = environ.get("HOME") or os.path.expanduser("~")
+    given = environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
+    return Path(unicodedata.normalize("NFC", given))
+
+
+def claude_config(environ: Mapping[str, str]) -> Path:
+    """Claude's config, as claude 2.1.346 chooses it: `.config.json` in `claude_dir` where that file is, else
+    `.claude.json` (`-custom-oauth` with a custom OAuth URL) in `CLAUDE_CONFIG_DIR` or the home, as given, not
+    in NFC. A `.config.json` that cannot be looked up is not there, for Claude as for `os.path.exists`; the
+    pathlib `exists` of Python 3.11 to 3.13 raises PermissionError there instead."""
+    legacy = claude_dir(environ) / ".config.json"
+    folder = environ.get("CLAUDE_CONFIG_DIR") or environ.get("HOME") or os.path.expanduser("~")
+    suffix = "-custom-oauth" if environ.get("CLAUDE_CODE_CUSTOM_OAUTH_URL") else ""
+    return legacy if os.path.exists(legacy) else Path(folder, f".claude{suffix}.json")
+
+
+def claude_settings(environ: Mapping[str, str]) -> list[Path]:
+    """The settings files Claude Code reads in every folder (2.1.316, 2.1.346): the managed file and its
+    `managed-settings.d/*.json` drop-ins in name order, but for a hidden one, then, last, the user's in
+    `claude_dir`, which is `cowork_settings.json` instead of `settings.json` while
+    `CLAUDE_CODE_USE_COWORK_PLUGINS` is true. A drop-in folder that is there but cannot be listed stands in
+    the list itself, so its read fails by name (`claude_json`), where Claude stops at its "Settings Error"
+    dialog, as for a managed file it cannot read (#572). Claude's managed tier has sources steward does not
+    read: server-managed settings, the macOS MDM profile and a policy helper, of which, by default, the first
+    present (server-managed, then MDM, then `managed-settings.json`) is the tier alone; their list and
+    precedence are known only from Claude's strings, not run, so they are not mirrored. A setting only there
+    is missed here, and where one of them is present, one only in `managed-settings.json` is read here,
+    though Claude ignores it."""
+    cowork = environ.get("CLAUDE_CODE_USE_COWORK_PLUGINS", "").strip().lower() in ("1", "true", "yes", "on")
+    drop_ins = MANAGED / "managed-settings.d"
+    try:  # not `glob`, which raises PermissionError under a folder it cannot search before Python 3.13
+        found = [drop_ins / name for name in sorted(os.listdir(drop_ins)) if name.endswith(".json")]
+    except (FileNotFoundError, NotADirectoryError):  # none
+        found = []
+    except OSError:
+        found = [drop_ins]
+    return [
+        MANAGED / "managed-settings.json",
+        *(path for path in found if path.name[:1] != "."),
+        claude_dir(environ) / ("cowork_settings.json" if cowork else "settings.json"),
+    ]
+
+
+class ClaudeFileError(Exception):
+    """A file of Claude's that `claude_json` read no value from, of a `kind`: `missing`, `unreadable` (any
+    other OSError, or no regular file, or over `events.MAX_FILE`), `no JSON` or `too deep`; its message
+    names the file and `why`."""
+
+    def __init__(self, path: Path, kind: str, why: str):
+        super().__init__(f"{path} {why}")
+        self.kind, self.why = kind, why
+
+
+def _not_json(constant: str) -> None:
+    raise ValueError(f"{constant} is no JSON")
+
+
+def claude_json(path: Path, config: bool = False) -> tuple[object, bytes]:
+    """The value a settings file of Claude Code's (`claude_settings`) holds, or with `config` its config
+    (`claude_config`), and its bytes, read as Claude 2.1.346 reads it (#572), else ClaudeFileError, whatever
+    the file's bytes or the filesystem holds: no other error leaves here. Read by one open that never blocks,
+    through a link as Claude follows one, whose descriptor must be a regular file of at most
+    `events.MAX_FILE` (`events.contents`), so a FIFO, a device or a folder there, or one swapped in after a
+    listing or a lookup, is `unreadable`, and a file gone meanwhile `missing`. Decoded as UTF-8, a UTF-8 BOM
+    dropped and an invalid byte replaced, but for a settings file that starts with FF FE, which is UTF-16LE,
+    an odd last byte dropped, so no decoding fails. A settings file whose text is only `BLANK` (empty, or
+    only whitespace, BOMs or such spaces as U+00A0) is {}, as Claude reads it; else JSON, `no JSON` also for
+    `NaN`, `Infinity` and `-Infinity`, which Python's json takes, and for a number of over 4300 digits, which
+    Claude takes; `too deep` for a value nested past what Python's json reads (a RecursionError), which
+    Claude reads. Claude skips a settings file that is no JSON, and stops at its "Configuration error" dialog
+    on such a config. Claude's schema is not mirrored: a file Claude skips for a field of the wrong type is
+    taken."""
+    try:
+        data = events.contents(path, follow=True)
+    except OSError as error:
+        missing = isinstance(error, FileNotFoundError)
+        raise ClaudeFileError(
+            path, "missing" if missing else "unreadable", f"cannot be read: {error.strerror or error}"
+        ) from None
+    utf16 = not config and data[:2] == b"\xff\xfe"
+    text = (
+        data[2 : len(data) - len(data) % 2].decode("utf-16-le", "replace")
+        if utf16
+        else data.decode("utf-8-sig", "replace")
+    )
+    if not config and not text.strip(BLANK):
+        return {}, data
+    try:
+        return json.loads(text, parse_constant=_not_json), data
+    except ValueError:
+        raise ClaudeFileError(path, "no JSON", "does not parse as JSON") from None
+    except RecursionError:
+        raise ClaudeFileError(path, "too deep", "is nested deeper than steward's JSON parser reads") from None

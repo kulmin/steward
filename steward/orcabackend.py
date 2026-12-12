@@ -478,7 +478,7 @@ class OrcaBackend(DispatchBackend):
             link_login(self.environ, home)
         return worktree
 
-    def remove(self, source: Path, launch: dict) -> list[tuple[str, ...]]:
+    def remove(self, lane: str, source: Path, launch: dict) -> list[tuple[str, ...]]:
         """While Orca may still remove the worktree, steward deletes none of it, though a `worktree rm` that
         failed may have taken part of it, its git link too, so a `lane retire` asks Orca again rather than
         leave it registered there. Orca lists the trees git lists (orca-ide 1.4.223 reads `git worktree
@@ -509,7 +509,10 @@ class OrcaBackend(DispatchBackend):
         taken its git directory, before or while steward deletes."""
         worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"]) if launch.get("gitdir") else None
         tree = resolved(launch)[0]
-        identity = launch.get("identity") or _identity(tree)  # a start before #574 recorded none: as it is
+        identity = launch.get("identity")
+        # A start before #574 recorded none: its first retire records it, before Orca may move the tree aside
+        if identity is None and (identity := _identity(tree)):
+            lanes.update_record(self.root, lane, identity=identity)
         if counts_as_worktrees(gitdir):
             # A tree whose directory is gone has no index to check out: its HEAD alone leaves the branch. The
             # checkout reads HEAD's trees with no transport, which a git of steward's fetched from origin at

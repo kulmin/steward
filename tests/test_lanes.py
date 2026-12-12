@@ -1597,6 +1597,8 @@ LOCK = (
     """mkdir -p .claude && echo '{"sessionId":"s","pid":1,"procStart":"1","acquiredAt":1}' """
     "> .claude/scheduled_tasks.lock"
 )
+# 2.1.346's adds the hash of the machine it runs on (#570)
+HASHED = LOCK.replace('"acquiredAt"', f'"machineHash":"{"0" * 64}","acquiredAt"')
 RUNTIME = (
     'printf "# claude-code-runtime\\n**/.claude/scheduled_tasks.lock\\n" >> '
     '"$(git rev-parse --git-common-dir)/info/exclude"'
@@ -1613,7 +1615,9 @@ RUNTIME = (
             f"{RUNTIME} && mkdir -p .claude && echo draft > .claude/scheduled_tasks.lock",
             "uncommitted changes",
         ),
+        (f"{RUNTIME} && {HASHED}", None),
         (f"{RUNTIME} && " + LOCK.replace("}", ',"notes":"draft"}'), "uncommitted changes"),
+        (f"{RUNTIME} && " + HASHED.replace(f'"{"0" * 64}"', '{"notes":"draft"}'), "uncommitted changes"),
         (f"{RUNTIME} && " + LOCK.replace('"s"', f'"{"draft " * 100}"'), "uncommitted changes"),
         (f"{RUNTIME} && mkdir -p .claude && ln -s draft .claude/scheduled_tasks.lock", "uncommitted changes"),
         (
@@ -1631,7 +1635,9 @@ RUNTIME = (
         "untracked",
         "beside it",
         "lane text",
+        "2.1.346",
         "more than the record",
+        "nested",
         "over 512 bytes",
         "a link",
         "a directory in its place",
@@ -1641,9 +1647,9 @@ RUNTIME = (
 def test_a_retire_counts_claudes_lock_as_no_work_and_the_lanes_own_files_as_work(lab, plant, refusal):
     # Claude Code writes the lock into a lane's tree while it runs scheduled tasks, ignored by its own rules
     # or not: none of the lane's work, so the retire removes the tree. A file of the lane's own beside it,
-    # anything but Claude's record alone at its path (the lane's text, a record with more keys or over 512
-    # bytes, a dangling link, a directory, which may hold the lane's files) and the lock HEAD tracks, the
-    # repo's, count.
+    # anything but Claude's record alone at its path, as 2.1.322 or 2.1.346 writes it (the lane's text, a
+    # record with more keys, an object nested in it or over 512 bytes, a dangling link, a directory, which
+    # may hold the lane's files) and the lock HEAD tracks, the repo's, count.
     lab.set_behaviour(f"{plant}\nsteward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(lane, "lane.exited")

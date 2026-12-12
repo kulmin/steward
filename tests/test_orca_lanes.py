@@ -396,6 +396,25 @@ def test_a_claude_config_steward_cannot_read_refuses_and_is_left_as_it_was(lab, 
         assert config.read_bytes() == before
 
 
+@pytest.mark.parametrize(
+    "held, read",
+    [("1e999", None), ("-1e999", None), ("1" * 5000, None), ('"\\ud800"', "\ud800")],
+    ids=["1e999", "-1e999", "an integer of 5000 digits", "a lone surrogate escape"],
+)
+def test_whatever_claude_read_in_its_config_before_trust_it_reads_after_with_only_the_record_added(
+    lab, held, read
+):
+    # Trust writes Claude's config as Claude 2.1.346's own save does (#578): a number past a double's range,
+    # which Claude reads as Infinity, as the null its save writes, never `Infinity`, at which Claude stops at
+    # its "Configuration error" dialog on every start; a lone surrogate as its escape, never refused.
+    config, tree = Path(os.environ["HOME"]) / ".claude.json", lab.tmp / "tree"
+    config.write_text(f'{{"x": {held}, "projects": {{}}}}')
+    orcabackend.trust(os.environ, tree)
+    written = json.loads(config.read_text(), parse_constant=lambda constant: pytest.fail(f"{constant} kept"))
+    trusted = {key: {"hasTrustDialogAccepted": True} for key in (str(tree), os.path.realpath(tree))}
+    assert written == {"x": read, "projects": trusted}
+
+
 # What Claude 2.1.346 did in a scratch HOME holding each case's files (under the test's tmp dir, `managed/`
 # for its managed settings), with each case's variables (CLAUDE_CONFIG_DIR under the tmp dir), the folder
 # trusted, run as an Orca lane runs it, `--dangerously-skip-permissions --setting-sources user` (#572): it
@@ -623,7 +642,7 @@ CLAUDE_FILES = {
     ),
     "no JSON": (b"{,}", False, ("no JSON", "does not parse as JSON")),
     "NaN": (b'{"a": NaN}', False, ("no JSON", "does not parse as JSON")),
-    "a number of 5000 digits": (b"1" * 5000, False, ("no JSON", "does not parse as JSON")),
+    "a number of 5000 digits": (b"1" * 5000, False, None),  # Claude reads Infinity, its save writes null
     "nested past Python's limit": (
         DEEP.encode(),
         False,

@@ -4,6 +4,7 @@ Claude Code keeps its config and settings."""
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import unicodedata
@@ -163,6 +164,17 @@ def _not_json(constant: str) -> None:
     raise ValueError(f"{constant} is no JSON")
 
 
+def _number(text: str) -> int | float | None:
+    """A JSON number as Claude reads it and its own save writes it back (#578): an integer Python's int reads
+    as that int, any other as a float, and one past a double's range (`1e999`, or an integer of over 4300
+    digits) as None, the `null` Claude's save writes for the Infinity it read."""
+    try:
+        return int(text)
+    except ValueError:
+        value = float(text)
+        return value if math.isfinite(value) else None
+
+
 def claude_json(path: Path, config: bool = False) -> tuple[object, bytes]:
     """The value a settings file of Claude Code's (`claude_settings`) holds, or with `config` its config
     (`claude_config`), and its bytes, read as Claude 2.1.346 reads it (#572), else ClaudeFileError, whatever
@@ -172,12 +184,11 @@ def claude_json(path: Path, config: bool = False) -> tuple[object, bytes]:
     listing or a lookup, is `unreadable`, and a file gone meanwhile `missing`. Decoded as UTF-8, a UTF-8 BOM
     dropped and an invalid byte replaced, but for a settings file that starts with FF FE, which is UTF-16LE,
     an odd last byte dropped, so no decoding fails. A settings file whose text is only `BLANK` (empty, or
-    only whitespace, BOMs or such spaces as U+00A0) is {}, as Claude reads it; else JSON, `no JSON` also for
-    `NaN`, `Infinity` and `-Infinity`, which Python's json takes, and for a number of over 4300 digits, which
-    Claude takes; `too deep` for a value nested past what Python's json reads (a RecursionError), which
-    Claude reads. Claude skips a settings file that is no JSON, and stops at its "Configuration error" dialog
-    on such a config. Claude's schema is not mirrored: a file Claude skips for a field of the wrong type is
-    taken."""
+    only whitespace, BOMs or such spaces as U+00A0) is {}, as Claude reads it; else JSON, its numbers as
+    `_number` reads them, `no JSON` also for `NaN`, `Infinity` and `-Infinity`, which Python's json takes;
+    `too deep` for a value nested past what Python's json reads (a RecursionError), which Claude reads.
+    Claude skips a settings file that is no JSON, and stops at its "Configuration error" dialog on such a
+    config. Claude's schema is not mirrored: a file Claude skips for a field of the wrong type is taken."""
     try:
         data = events.contents(path, follow=True)
     except OSError as error:
@@ -194,7 +205,7 @@ def claude_json(path: Path, config: bool = False) -> tuple[object, bytes]:
     if not config and not text.strip(BLANK):
         return {}, data
     try:
-        return json.loads(text, parse_constant=_not_json), data
+        return json.loads(text, parse_constant=_not_json, parse_float=_number, parse_int=_number), data
     except ValueError:
         raise ClaudeFileError(path, "no JSON", "does not parse as JSON") from None
     except RecursionError:

@@ -352,10 +352,12 @@ def trust(environ: Mapping[str, str], folder: Path) -> None:
     claude 2.1.330 bundle) and by its rule: a lock older than CLAUDE_STALE is a dead writer's, removed and
     taken, and a fresh one is waited for; the file replaced whole in its directory with its mode; nothing is
     written when a key of the folder (its path and its real path, NFC, as Orca keys it) is trusted already.
-    The file is read as Claude reads it (`environment.claude_json`), so an invalid UTF-8 byte comes back
-    replaced, as Claude 2.1.346's own save writes it. Refused, naming the file and why, for one that read
-    finds no value in, or that holds no object of projects, or that steward cannot write or lock within
-    TRUST_WAIT. The one write of steward's outside a root (DESIGN §7 item 4)."""
+    The file is read as Claude reads it (`environment.claude_json`) and written as Claude 2.1.346's own save
+    writes it, so Claude reads after the write whatever it read before, the record added (#578): an invalid
+    UTF-8 byte comes back replaced, a number past a double's range `null`, and a lone surrogate the escape
+    it was (`\\ud800`). Refused, naming the file and why, for one that read finds no value in, or that holds
+    no object of projects, or that steward cannot write or lock within TRUST_WAIT. The one write of
+    steward's outside a root (DESIGN §7 item 4)."""
     path = environment.claude_config(environ)
     keys = [os.path.normpath(os.path.abspath(folder)), os.path.realpath(folder)]
     keys = list(dict.fromkeys(unicodedata.normalize("NFC", key) for key in keys))
@@ -399,7 +401,7 @@ def trust(environ: Mapping[str, str], folder: Path) -> None:
         written = json.dumps({**config, "projects": projects}, indent=2, ensure_ascii=False)
         staging = target.with_name(f"{target.name}.steward-{os.getpid()}.tmp")
         try:
-            data = (written + ("\n" if text.endswith(b"\n") else "")).encode()
+            data = (written + ("\n" if text.endswith(b"\n") else "")).encode(errors="backslashreplace")
             mode = target.stat().st_mode & 0o7777
             descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
             with os.fdopen(descriptor, "wb") as file:

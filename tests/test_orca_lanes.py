@@ -1693,10 +1693,9 @@ def test_an_orca_start_whose_agent_was_not_ready_is_tried_once_more(lab, monkeyp
     if fails == 1:
         assert result.returncode == 0, result.stderr
         assert data_of(lab, lane, "lane.dispatched")["dispatch"] == dispatched and worker_running(lab)
-        assert [state["tasks"][dispatch["task"]]["status"] for dispatch in (first, second)] == [
-            "failed",
-            "dispatched",
-        ]
+        # The first try's task is failed, and Orca is never asked to fail the started worker's
+        updated = [flag(call["argv"], "--id") for call in orca_calls(lab) if "task-update" in call["argv"]]
+        assert updated == [first["task"]] and state["tasks"][first["task"]]["status"] == "failed"
         return
     tasks = f"{first['task']}, {second['task']}"
     named = "The tasks Orca would not mark failed" if unfailed else "The failed tasks"

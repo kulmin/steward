@@ -561,8 +561,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `.git` the lane redirected, which git refuses on every retry alike, Orca keeping its record of the tree),
   and names whatever neither deletion took. Orca-ide 1.4.305 deletes a tree whose `.git` git's removal left
   (a read-only top level) by moving it aside to `.orca-trash-<uuid>` first, and leaves there what it cannot
-  delete: steward moves that directory, found by the inode the tree had before the removal, back to the
-  tree's path first, so its own deletion deletes it and names the tree (#574). Any other answer
+  delete, also after steward stopped waiting for it: on every retire, steward moves a directory of Orca's
+  names (`.orca-trash-<uuid>`, `<name>-orca-restored-<uuid>`) with the device and inode the start recorded
+  for the tree back to the tree's path first, so its own deletion deletes it and names the tree, or names
+  where it is when it cannot move it (#574). Any other answer
   keeps the tree and names it with the step: a `worktree rm` that gave no answer in time, as Orca may still
   remove it, is retried once Orca is done (#71); an answer that Orca still removes it in the background
   (`removing`, as an Orca before 1.4.269 answers at once), which steward does not read, names the Orca it
@@ -590,7 +592,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   tried once more: one Orca fails at its agent-readiness stage (`state: failed`, `failedStage:
   agent_readiness`), as orca-ide 1.4.269 answered it, or answers still `starting` (`stage: awaiting_agent`),
   as 1.4.305 does, waiting on to type the brief once the agent is ready, which the cleanup's `worker-stop`
-  ends (#574). It is tried once more
+  ends only when it answers `stopped`; any other answer (`stop_unknown` once Orca typed the brief) leaves
+  a worker that may run, refused as above for `lane retire`, never started twice (#574). It is tried once more
   5 s (`RESTART_WAIT`) after that cleanup, and only when it left nothing running: a fresh `task-create`
   and `worker-start` in the same worktree. orca-ide 1.4.256 fails such a start's dispatch, worker and
   task itself and keeps only its agent terminal (`residualResources`, closed by `worker-release`), so
@@ -1413,8 +1416,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   one of the lane's asks is its reply only when `ask --resume` names it that ask's answer: orca-ide 1.4.305
   threads its own notices on an ask in a reply's shape (that a coordinator with no running agent took the
   question, which it sends as soon as the inbox watcher takes it; that it was withdrawn; that no one
-  coordinates the Run), and leaves the ask open, so the notice is a message and the coordinator's reply
-  still answers the ask (#574). The coordinator's
+  coordinates the Run), answers `ask --resume` with it while it is unread, and leaves the ask open.
+  Steward's coordinator answers asks from the log, so the notice is false here and written as no event:
+  the coordinator's reply still answers the ask. `lane check` resumes each open ask before it writes or
+  takes a message, and refuses when Orca cannot tell the reply, so a reply is never logged as a message
+  (#574). The coordinator's
   `lane send` is `send --to dispatch:<id> --type merge_ready`, and `lane reply` is `reply --id <ask>`.
   Neither ever starts a worker (#477). orca-ide 1.4.256 continues a settled dispatch with a new one for a
   `status`, `dispatch` or `handoff` message, and refuses any other message or reply to it

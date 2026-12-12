@@ -3897,7 +3897,8 @@ How to handle it flexible?"*
        before the write it reads after (#578): `1e999` or an integer of over 4300 digits as `null`, never
        the `Infinity` that would stop Claude at its "Configuration error" dialog, and a lone surrogate as
        its `\ud800` escape (`environment.claude_dumps`, which `steward init`'s guard write-back shares). A
-       folder whose path is not UTF-8 is refused by name, as steward cannot key it as Claude does. Steward
+       folder whose path is not UTF-8 is refused by name, as steward cannot key it as Claude does, and so
+       is a file nested deeper than Python's json writes, which it reads on Python 3.12 and 3.14. Steward
        takes that lock by Claude's own rule (claude 2.1.330's config save:
        proper-lockfile's defaults, its writer touching the lock every 5 s, #564): a lock whose mtime is
        more than 10 s old (`CLAUDE_STALE`) is a dead writer's, removed and taken, and a fresh one is waited

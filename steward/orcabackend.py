@@ -358,7 +358,8 @@ def trust(environ: Mapping[str, str], folder: Path) -> None:
     record added (#578): an invalid UTF-8 byte comes back replaced, `1e999` or an integer of over 4300
     digits `null`, and a lone surrogate the escape it was (`\\ud800`). Refused, naming the file and why, for
     a folder whose path is not UTF-8, which steward cannot key as Claude does, for a file that read finds no
-    value in, or that holds no object of projects, or that steward cannot write or lock within TRUST_WAIT.
+    value in, or that holds no object of projects, or that is nested deeper than Python's json writes,
+    which it reads on Python 3.12 and 3.14, or that steward cannot write or lock within TRUST_WAIT.
     The one write of steward's outside a root (DESIGN §7 item 4)."""
     path = environment.claude_config(environ)
     keys = [os.path.normpath(os.path.abspath(folder)), os.path.realpath(folder)]
@@ -407,7 +408,12 @@ def trust(environ: Mapping[str, str], folder: Path) -> None:
         for key in keys:
             held = projects.get(key)
             projects[key] = {**(held if isinstance(held, dict) else {}), "hasTrustDialogAccepted": True}
-        written = environment.claude_dumps({**config, "projects": projects})
+        try:
+            written = environment.claude_dumps({**config, "projects": projects})
+        except RecursionError:  # Python's json writes less deeply than it reads, on 3.12 and 3.14
+            raise Refused(
+                f"{why}dialog there: it is nested deeper than steward's JSON writer writes"
+            ) from None
         staging = target.with_name(f"{target.name}.steward-{os.getpid()}.tmp")
         try:
             data = (written + ("\n" if text.endswith(b"\n") else "")).encode()

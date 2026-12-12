@@ -1,11 +1,12 @@
 """The Orca dispatch backend (DESIGN §2): the plain backend's worktrees, shown in Orca, agents dispatched as
 Orca workers, and lane messages as Orca orchestration messages.
 
-`lane start` binds the coordinator's Run, if it has none, before it makes the lane id, so a Run refusal makes
+`lane start` reads the coordinator's Run before it makes the lane id, so a Run Orca refuses to name makes
 nothing. Steward makes the worktree under the root with git, as the plain backend does; once Orca has
-discovered the worktree, it creates the task and dispatches the worker into it, so Orca never starts an agent
-on an unchecked tree and a refused start leaves no task behind. Every Orca message a lane sends, and every one
-the coordinator reads, is also the same steward event as under the plain backend, with the Orca message id in
+discovered the worktree and the lane's agent sits at its prompt, it binds a Run if none is, creates the task
+and dispatches the worker into it, so Orca never starts an agent on an unchecked tree, and a start refused
+before then binds no Run and leaves no task (#580). Every Orca message a lane sends, and every one the
+coordinator reads, is also the same steward event as under the plain backend, with the Orca message id in
 `message`, so the log does not depend on the backend.
 
 The coordinator's side acts only on this host's launch record of the lane (`lanes.record`): the brief and
@@ -575,18 +576,25 @@ class OrcaBackend(DispatchBackend):
         title = f"{lane} {record['kind']} {record['repo']}"
         self._orca(orca.await_worktree, Path(record["worktree"]))  # before the task, so a refusal leaves none
         for retry in (False, True):
-            task, run = self._orca(orca.create_task, brief, title)
-            # The Run first: the inbox pulls a Run only once a live lane records it (`lanes.orca_runs`), and
-            # the worker may report before `worker-start` returns. A task no record names, or whose agent
-            # did not reach its prompt, is failed, not left ready.
+            terminal = self._launch(lane, record)
+            # The Run and the task only once the agent sits at its prompt, so a start refused before makes
+            # neither: no command of Orca's unbinds a Run (#580). The task's Run is recorded first: the inbox
+            # pulls a Run only once a live lane records it (`lanes.orca_runs`), and the worker may report
+            # before `worker-start` returns.
+            task = None
             try:
+                self._orca(orca.ensure_run, self.root, f"steward {self.root.name}")
+                task, run = self._orca(orca.create_task, brief, title)
                 lanes.update_record(self.root, lane, run=run)
-                terminal = self._launch(lane, record)
-            except BaseException:  # any failure: a refused run id or record too, and an interrupt
-                with contextlib.suppress(orca.OrcaError):
-                    orca.fail_task(self.environ, task)
-                raise
-            record = lanes.owned(self.root, lane)
+                record = lanes.owned(self.root, lane)
+            except BaseException as error:  # any: a task no record names is failed, not left ready
+                if task is not None:
+                    with contextlib.suppress(orca.OrcaError):
+                        orca.fail_task(self.environ, task)
+                if not isinstance(error, log.ERRORS):  # an interrupt: the terminal on record is the retire's
+                    raise
+                # What the start refuses with closes the agent's terminal first, as `_launch`'s own refusal
+                raise self._withdraw(lane, terminal, parts(error)) from None
             try:
                 worker = orca.start_worker(self.environ, task, Path(record["worktree"]), terminal)
                 break
@@ -673,6 +681,11 @@ class OrcaBackend(DispatchBackend):
             ready.unlink()
             return terminal
         ready.unlink(missing_ok=True)
+        raise self._withdraw(lane, terminal, failed)
+
+    def _withdraw(self, lane: str, terminal: str, failed: tuple[str, ...]) -> Refusal:
+        """The start's refusal `failed`, once it closed the terminal its agent runs in (`_launch`), before any
+        dispatch: one that steward could not close stays on record, for `lane retire` to close."""
         try:
             orca.close_terminal(self.environ, terminal)
             closed = orca.terminal_worktree(self.environ, terminal) is None
@@ -680,9 +693,9 @@ class OrcaBackend(DispatchBackend):
             closed = False
         if closed:  # nothing runs there now: the start's refusal removes the worktree
             lanes.update_record(self.root, lane, launched=False, terminal=None, opened=None)
-            raise Refusal(*failed)
+            return Refusal(*failed)
         kept = Marked(("; and steward could not close its terminal, which `steward lane retire` closes",))
-        raise Refusal(*Marked(failed).then(*kept).marked("The terminal", Written(terminal)))
+        return Refusal(*Marked(failed).then(*kept).marked("The terminal", Written(terminal)))
 
     def _fence(
         self, lane: str, record: dict, error: orca.OrcaError, dispatch: str | None

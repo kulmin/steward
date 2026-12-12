@@ -32,8 +32,8 @@ judgement. It never does a lane's work itself.
    already handled. The watchers run on meanwhile. As it starts, the relay arms each watcher of yours that
    does not run (one that crashed, a `checks` group added since): when doctor's `watchers` line names one
    not running, stop the relay's Monitor and arm it again. It arms them only for the root `steward root`
-   started, while that root runs: when doctor's line says no live root `steward root` armed them for (this
-   session was resumed with `claude --resume`, or started some other way), no relay brings them back, so
+   started, while that root runs: when doctor's line says no root that `steward root` started runs on this
+   host (this session was resumed with `claude --resume`, or started some other way), nothing arms them, so
    record an owner request whose step is to quit this session and start the root again with `steward root`.
    Never arm a watcher as a Monitor of its own: the relay would print its lines twice.
 

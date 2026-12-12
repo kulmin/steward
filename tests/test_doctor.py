@@ -583,7 +583,7 @@ def test_orca_variables_count_only_outside_a_multiplexer_and_at_the_project(
 
 @pytest.mark.parametrize(
     ("command", "field", "status"),
-    [("worker-list", "dispatchStatus", "FAIL"), ("check-all", "type", "FAIL"), ("worker-list", None, "WARN")],
+    [("worker-list", "dispatchStatus", "FAIL"), ("check-all", "type", "FAIL"), ("worker-list", None, "OK")],
     ids=["worker-list", "check", "no-rows"],
 )
 def test_the_contract_check_names_the_field_the_installed_orca_no_longer_prints(
@@ -595,7 +595,7 @@ def test_the_contract_check_names_the_field_the_installed_orca_no_longer_prints(
     if field:
         del rows[0][field]
     else:
-        rows.clear()  # nothing to read the fields from: unchecked, never OK
+        rows.clear()  # nothing to read the fields from: unchecked, a root's normal state, no WARN (#580)
     (tmp_path / f"{command}.json").write_text(json.dumps(broken))
     messages = tmp_path / "check-all.json" if command == "check-all" else good / "check-all.json"
     workers = tmp_path / "worker-list.json" if command == "worker-list" else good / "worker-list.json"

@@ -408,9 +408,11 @@ def start(
     # The lane's MCP servers, its role's (DESIGN §7), refused before anything is made
     servers = mcp.rendered(project, args.kind, agent)
     backend = BACKENDS[chosen](root, environ)
-    if chosen == "orca":  # before the lane id, so a Run refusal makes nothing
+    # Read before the lane id, so a Run Orca refuses to name makes nothing; one is bound only as the task is
+    # made (`OrcaBackend.start`), as no command of Orca's unbinds it again (#580)
+    if chosen == "orca":
         try:
-            orca.ensure_run(environ, root, f"steward {root.name}")
+            orca.current_run(environ)
         except orca.OrcaError as error:
             raise Refusal("Orca: ", *orcabackend.said(error)) from None
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}

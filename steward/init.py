@@ -6,7 +6,6 @@ import argparse
 import contextlib
 import errno
 import itertools
-import json
 import os
 import shlex
 import shutil
@@ -14,12 +13,11 @@ import stat
 import string
 import sys
 import time
-import unicodedata
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TypeVar
 
-from steward import config, dispatch, events, log, orca, process, syncthing, watch
+from steward import config, dispatch, environment, events, log, orca, process, syncthing, watch
 from steward.config import ConfigError
 from steward.dispatch import Denied, Marked, Refusal, Refused, Written, restorable
 from steward.project import ProjectError, register, registered, registry_path, unregister, utf8
@@ -31,8 +29,6 @@ GITIGNORE = "/*\n!/.gitignore\n!/project.toml\n!/rules/\n"
 COMMIT = "steward init"
 # The machine's attributes and ignore files, which git reads at their default paths even with no config file.
 UNSHARED = ("-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null")
-# Where Claude Code reads its managed settings, which hold settings of the machine's administrator.
-MANAGED = Path("/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code")
 # The folder `link_memory` moves a machine's own notes aside into, by host id and UTC date; doctor finds it.
 UNMERGED = "unmerged-{host}-{day}"
 MOVED = "moved-from"  # in `local/`: the path the root was at as `handoff --here` handed it off to move
@@ -505,7 +501,7 @@ def guard_root(root: Path, *, write: bool = True) -> list[tuple[bool, str]]:
 
 def claude_memory(root: Path, environ: Mapping[str, str]) -> Path:
     """Where Claude Code keeps the memory of sessions at the root, as Claude Code 2.1.316 computes it: in
-    `$CLAUDE_CONFIG_DIR`, else `~/.claude`, at `projects/<slug>/memory`, NFC. The slug is the physical path of
+    `environment.claude_dir`, at `projects/<slug>/memory`. The slug is the physical path of
     the session's git root, which for the root is the root itself, with each UTF-16 unit that is not an ASCII
     letter or digit made `-`; past 200 units it is cut there and ends in `-` and the path's 32-bit Java string
     hash, its absolute value in base 36. A lane's session is keyed by its clone's main checkout instead."""
@@ -521,10 +517,7 @@ def claude_memory(root: Path, environ: Mapping[str, str]) -> Path:
             hashed, digit = divmod(hashed, 36)
             digits = (string.digits + string.ascii_lowercase)[digit] + digits
         slug = f"{slug[:200]}-{digits}"
-    config_dir = environ.get("CLAUDE_CONFIG_DIR") or os.path.join(
-        environ.get("HOME") or os.path.expanduser("~"), ".claude"
-    )
-    return Path(unicodedata.normalize("NFC", os.path.join(config_dir, "projects", slug, "memory")))
+    return environment.claude_dir(environ) / "projects" / slug / "memory"
 
 
 def memory_overrides(root: Path, environ: Mapping[str, str]) -> list[str]:
@@ -545,23 +538,16 @@ def memory_overrides(root: Path, environ: Mapping[str, str]) -> list[str]:
         if value
     ]
     for settings in [
-        MANAGED / "managed-settings.json",
-        *sorted((MANAGED / "managed-settings.d").glob("*.json")),
+        *environment.claude_settings(environ),
         root / ".claude" / "settings.local.json",
         root / ".claude" / "settings.json",
-        # The user's, in the config home: `cowork_settings.json` instead while this variable is true.
-        link.parents[2]
-        / (
-            "cowork_settings.json"
-            if environ.get("CLAUDE_CODE_USE_COWORK_PLUGINS", "").strip().lower() in ("1", "true", "yes", "on")
-            else "settings.json"
-        ),
     ]:
         try:
-            if json.loads(settings.read_bytes()).get("autoMemoryDirectory") is not None:
-                named.append(f"autoMemoryDirectory in {settings}")
-        except (OSError, ValueError, AttributeError):  # missing, unreadable, no JSON object: Claude skips it
-            pass
+            read, _ = environment.claude_json(settings)
+        except environment.ClaudeFileError:  # missing, or no value read finds: Claude skips it
+            continue
+        if isinstance(read, dict) and read.get("autoMemoryDirectory") is not None:
+            named.append(f"autoMemoryDirectory in {settings}")
     return [
         f"{name} moves Claude's memory away from {link}, so it is not shared through {root / 'memory'};"
         " unset it to share it"

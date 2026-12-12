@@ -42,6 +42,16 @@ def claude_config(config):
     return json.dumps(config, indent=2, ensure_ascii=False)
 
 
+# A JSON value nested past what Python's json reads, a RecursionError, on every Python 3.11+ (#572)
+DEEP = "[" * 100_000 + "]" * 100_000
+
+
+def accept_bypass(home):
+    """Claude's user settings in `home` as accepting its Bypass Permissions warning writes them (#572)."""
+    (home / ".claude").mkdir(exist_ok=True)
+    (home / ".claude" / "settings.json").write_text('{\n  "skipDangerousModePermissionPrompt": true\n}')
+
+
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "Test",
     "GIT_AUTHOR_EMAIL": "test@example.com",
@@ -326,8 +336,11 @@ def build(root, tmp_path, fake_bin, monkeypatch, made):
             shutil.copytree(path, template, symlinks=True)
     (root / "rules" / "touch-it-move-it.md").write_text(RULE)
     lab.configure()
-    # Claude's config in the test's HOME, where steward records a Claude Orca lane's worktree trusted
-    (Path(os.environ["HOME"]) / ".claude.json").write_text(claude_config(CLAUDE_CONFIG))
+    # Claude's config in the test's HOME, where steward records a Claude Orca lane's worktree trusted, and
+    # its user settings, where the owner accepted its Bypass Permissions warning once (#572)
+    home = Path(os.environ["HOME"])
+    (home / ".claude.json").write_text(claude_config(CLAUDE_CONFIG))
+    accept_bypass(home)
     monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")  # plain lanes run in the background
     return lab
 

@@ -89,6 +89,12 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
     [
         ("/no-where/a_b.c/Steward", {"HOME": "/h"}, "/h/.claude/projects/-no-where-a-b-c-Steward/memory"),
         ("/no-where/x", {"HOME": "/h", "CLAUDE_CONFIG_DIR": "/c"}, "/c/projects/-no-where-x/memory"),
+        # In the NFC form of the config directory, where Claude 2.1.346 keeps it (#572)
+        (
+            "/no-where/x",
+            {"HOME": "/h", "CLAUDE_CONFIG_DIR": "/c-e\u0301"},
+            "/c-\xe9/projects/-no-where-x/memory",
+        ),
         # Past 200 units: cut, and Claude's own hash of the path appended, as its JS gave them under node.
         (
             "/no-where/" + "a_b/" * 59 + "a_b",
@@ -101,7 +107,7 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
             "/h/.claude/projects/-no-where" + "-" * 191 + "-e2tbon/memory",  # one - per UTF-16 unit
         ),
     ],
-    ids=["home", "config-dir", "long", "long-astral"],
+    ids=["home", "config-dir", "config-dir-nfc", "long", "long-astral"],
 )
 def test_claudes_memory_path_for_a_root_is_where_claude_code_keeps_it(root, environ, memory):
     # The rule is Claude Code 2.1.316's own (its `b0` slug); a lane's session is keyed by its clone instead.

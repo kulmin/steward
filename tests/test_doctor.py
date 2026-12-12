@@ -23,7 +23,7 @@ from helpers import (
     steward,
     write_script,
 )
-from lanefixtures import GIT_ENV, git
+from lanefixtures import DEEP, GIT_ENV, accept_bypass, git
 
 from steward import (
     cache,
@@ -37,6 +37,7 @@ from steward import (
     lanes,
     now,
     orca,
+    orcabackend,
     plain,
     syncthing,
     watch,
@@ -61,8 +62,10 @@ def project(isolated_env, shared, made, monkeypatch):
     and the cwd, as the coordinator's; its Claude memory linked, as `steward init` links it, and synced as
     init sets it up: under ~/Projects, a Syncthing folder shared with another device (`shared`), whose
     .stignore holds steward's block. No tmux, as in the lane fixtures: at a root this deep, the host's tmux
-    would fail `tmux.server` (#449), whose row in test_lanes runs at a root of a chosen length."""
+    would fail `tmux.server` (#449), whose row in test_lanes runs at a root of a chosen length. The owner
+    accepted Claude's Bypass Permissions warning, as in an Orca lab (#572)."""
     root = initialised(isolated_env / "Projects" / "my project", made)
+    accept_bypass(isolated_env)
     init.link_memory(root, os.environ)
     blocked(root)
     monkeypatch.chdir(root)
@@ -1111,6 +1114,8 @@ def test_doctor_fails_on_a_conflict_copy_of_a_log_day_file(project, state):
         "cowork user settings",
         "a malformed user settings.json",
         "a user settings.json holding an array",
+        "a user settings.json holding NaN",
+        "a user settings.json nested too deep",
         "project settings",
         "local settings",
         "managed settings",
@@ -1125,7 +1130,7 @@ def test_doctor_warns_instead_of_ok_while_an_override_moves_claudes_memory_away(
     project, tmp_path, monkeypatch, override
 ):
     # Claude Code 2.1.316 then keeps its memory elsewhere, so the link is unused: doctor names the override.
-    monkeypatch.setattr(init, "MANAGED", tmp_path / "managed")
+    monkeypatch.setattr(environment, "MANAGED", tmp_path / "managed")
     settings = {
         "user settings": Path.home() / ".claude" / "settings.json",
         "cowork user settings": Path.home() / ".claude" / "cowork_settings.json",
@@ -1141,6 +1146,8 @@ def test_doctor_warns_instead_of_ok_while_an_override_moves_claudes_memory_away(
     skipped = {
         "a malformed user settings.json": '{"autoMemoryDirectory": "/elsewhere",}',
         "a user settings.json holding an array": '["autoMemoryDirectory"]',
+        "a user settings.json holding NaN": '{"autoMemoryDirectory": "/elsewhere", "x": NaN}',
+        "a user settings.json nested too deep": f'{{"autoMemoryDirectory": "/elsewhere", "x": {DEEP}}}',
     }.get(override)
     if skipped:
         (Path.home() / ".claude" / "settings.json").write_text(skipped)
@@ -1388,6 +1395,43 @@ def test_doctor_tells_whether_lane_start_has_a_run(project, fake_bin, tmp_path, 
     (checked,) = [check for check in report["checks"] if check["name"] == "orca.run"]
     assert checked["status"] == status and detail in checked["detail"]
     assert "run-create" not in checked["detail"]  # it fixes no failure here, and rebinds a bound Run
+
+
+@pytest.mark.parametrize(
+    "agent, accepted",
+    [("claude", False), ("claude", True), ("codex", False), ("claude", DEEP)],
+    ids=["never accepted", "accepted", "codex lanes, never accepted", "accepted, nested too deep"],
+)
+def test_doctor_tells_whether_claude_would_stop_an_orca_lane_at_its_bypass_warning(
+    project, isolated_env, agent, accepted
+):
+    # The coordinator's doctor fails, with `lane start`'s cause and the owner's one-time step, while Claude
+    # would stop an Orca lane at its Bypass Permissions warning, and passes once the owner accepted it (#572);
+    # it writes no file Claude decides by. A project whose lanes start Codex, which no such warning stops,
+    # has no such line. A file steward's reader finds no value in fails it by name, never a traceback.
+    if not accepted:
+        (isolated_env / ".claude" / "settings.json").unlink()
+    if accepted == DEEP:
+        (isolated_env / ".claude" / "settings.json").write_text(
+            f'{{"skipDangerousModePermissionPrompt": true, "x": {DEEP}}}'
+        )
+    if agent == "codex":
+        (project / "project.toml").write_text('[dispatch]\nagent = "codex"\n')
+    files = (isolated_env / ".claude" / "settings.json", isolated_env / ".claude.json")
+    before = [path.exists() and path.read_bytes() for path in files]
+    environ = {**os.environ, **in_orca(project)}
+    report = doctor.diagnose(str(project), environ, project)
+    checked = [
+        (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "claude.bypass"
+    ]
+    ok = "the owner accepted Claude's Bypass Permissions warning, so an Orca lane's Claude starts past it"
+    if agent == "codex":
+        assert checked == []
+    else:
+        assert checked == [
+            ("OK", ok) if accepted is True else ("FAIL", orcabackend.bypass_unaccepted(environ))
+        ]
+    assert [path.exists() and path.read_bytes() for path in files] == before
 
 
 def test_doctor_reads_orcas_whole_records_not_its_compact_view(project, fake_bin):

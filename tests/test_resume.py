@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 from helpers import CHECKOUT, ME, ORCA_FAKES, PEER, Cut, cut, steward, write_script
-from lanefixtures import CLAUDE_CONFIG, COORDINATOR, WAIT, build, claude_config, git, stop
+from lanefixtures import CLAUDE_CONFIG, COORDINATOR, WAIT, accept_bypass, build, claude_config, git, stop
 from test_handoff import FakeSyncthing, drained, linked
 from test_lease import OTHER, SINCE, commit, host
 
@@ -346,6 +346,7 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
         (b / ".codex").mkdir(parents=True)
         shutil.copy(isolated_env / ".gitconfig", b)  # its maintenance off, and GitHub's URLs to the lab's
         (b / ".claude.json").write_text(claude_config(CLAUDE_CONFIG))
+        accept_bypass(b)
         for name, value in {
             "HOME": b,
             "XDG_CONFIG_HOME": b / ".config",

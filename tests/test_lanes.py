@@ -4043,6 +4043,83 @@ def test_claude_codes_own_directory_for_a_tree_is_found_under_the_sandbox_and_re
     assert not os.path.lexists(mine) and (other / "session").is_dir()
 
 
+def test_a_retire_deletes_its_sessions_scratchpads_and_none_whose_owner_it_cannot_tell(tmp_path):
+    # Claude Code 2.1.346 names a session's scratchpad by its id alone (#589); the first id's is what Claude
+    # made for it. Each session of the lane's counts, named by its transcript or only by the tree's own
+    # directory, at mode 000 too, which stays while a scratchpad cannot be deleted. Nothing is deleted by a
+    # look that fails, in a config directory without transcripts, or while Claude keeps every tree's in one
+    # folder, nor, or its mode changed, through a link above, where a lane with nothing left there retires.
+    # Kept: a live lane's, the coordinator's, though the lane's directory names its id, one whose transcript
+    # is in two projects, one that only another tree's directory names too, and one nothing accounts for.
+    top = Path(os.path.realpath(tmp_path), f"claude-{os.getuid()}")
+    projects = tmp_path / "home" / ".claude" / "projects"
+    ours, live, root = "-root-local-worktrees-lane-01A", "-root-local-worktrees-lane-01B", "-root"
+    uuids = [f"7b782758-8ace-4422-b0a1-8ce02a08c35{digit}" for digit in "abcdef0"]
+    transcribed, unprompted, living, coordinator, moved, visiting, _ = uuids
+    made = {}
+    for session in uuids:
+        number = int.from_bytes(hashlib.sha256(session.encode()).digest()[:8], "big")
+        made[session] = top / "s" / str(number)[-12:]
+        (made[session] / "sealed").mkdir(parents=True)
+    assert made[transcribed].name == "347503001470"
+    for slug, session in (
+        (ours, transcribed),
+        (live, living),
+        (root, coordinator),
+        (ours, moved),
+        (root, moved),
+    ):
+        (projects / slug).mkdir(parents=True, exist_ok=True)
+        (projects / slug / f"{session}.jsonl").touch()
+    for slug, session in (
+        (ours, unprompted),
+        (ours, coordinator),
+        (live, living),
+        (ours, visiting),
+        (live, visiting),
+    ):
+        (top / slug / session).mkdir(parents=True)
+    launch, environ = {"agent": "claude", "tmp": [str(top / ours)]}, {"HOME": str(tmp_path / "home")}
+    shared = {"CLAUDE_CONFIG_DIR": str(projects.parent), "CLAUDE_CODE_PROJECT_DIR_NAME": "shared"}
+    for elsewhere, said in (
+        ({"CLAUDE_CONFIG_DIR": str(tmp_path)}, f"It could not look up: {tmp_path / 'projects'}"),
+        (shared, "CLAUDE_CODE_PROJECT_DIR_NAME has Claude keep every tree's transcripts in one folder"),
+    ):
+        (left,) = lanecmd._agent_tmp(launch, elsewhere)
+        assert said in "".join(left) and (top / ours / unprompted).is_dir()
+        assert all(map(os.path.lexists, made.values()))
+    os.chmod(made[transcribed] / "sealed", 0)
+    os.chmod(top / ours, 0)
+    for unread in (projects / root, projects):  # whether another names a session, then which are the lane's
+        os.chmod(unread, 0)
+        try:
+            (left,) = lanecmd._agent_tmp(launch, environ)
+        finally:
+            os.chmod(unread, 0o700)
+        assert "could not tell" in "".join(left) and f"It could not look up: {unread}" in "".join(left)
+        assert all(map(os.path.lexists, made.values())) and (top / ours / unprompted).is_dir()
+    link = made[unprompted]
+    link.rename(tmp_path / "outside")
+    link.symlink_to(tmp_path / "outside")
+    (left,) = lanecmd._agent_tmp(launch, environ)
+    assert f"{link} is a link" in "".join(left) and (top / ours / unprompted).is_dir()
+    link.unlink()
+    (tmp_path / "outside").rename(link)
+    os.chmod(top / ours, 0)
+    assert lanecmd._agent_tmp(launch, environ) == []
+    gone = [top / ours, made.pop(transcribed), made.pop(unprompted)]
+    assert not any(map(os.path.lexists, gone))
+    assert all((path / "sealed").is_dir() for path in made.values()) and (top / live / living).is_dir()
+    top.rename(tmp_path / "disk")
+    top.symlink_to(tmp_path / "disk")
+    assert lanecmd._agent_tmp(launch, environ) == []
+    for path in gone[:2]:
+        path.mkdir(0o500)
+        (left,) = lanecmd._agent_tmp(launch, environ)
+        assert f"{top} is a link" in "".join(left) and stat.S_IMODE(path.stat().st_mode) == 0o500
+        path.rmdir()
+
+
 def test_retire_refuses_in_one_line_a_launched_lane_with_no_git_directory_on_record(lab):
     # An older steward's launch record names no git directory and counts as launched. A retire never trusts
     # the tree's own `.git`, which the lane may redirect, so it refuses, in one line (#79). Its agent runs on:

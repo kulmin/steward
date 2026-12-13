@@ -90,6 +90,9 @@ of the prefix. It refuses where a vault or a key file is already there, and repl
 `secrets.backend = "keepassxc"` (the default), keep the password in the OS keyring with
 `steward secret remember`, or run `steward secret unlock` after each restart instead.
 
+Until then, doctor's `secret.keyring` line and `steward resume` on any machine warn that the vault is still
+to be made, and resume goes on.
+
 ## 1. Install on the Mac (unverified on a Mac)
 
 - **Homebrew**, then `brew install python git gh syncthing`. Steward needs Python 3.11.5 or later as
@@ -247,8 +250,9 @@ Then `steward resume`, in order:
    release of the lease is in the log;
 3. takes the lease, by a compare-and-swap push;
 4. clones or fetches every repo, initialises its submodules and runs its `setup`;
-5. links Claude's memory, and checks the vault's key file and its agent, which it starts from the Keychain
-   (it warns while neither `steward secret remember` nor `steward secret unlock` has run on this Mac);
+5. links Claude's memory, and, if the project has a vault, checks its key file and its agent, which it
+   starts from the Keychain (it warns while neither `steward secret remember` nor `steward secret unlock` has
+   run on this Mac);
 6. rebuilds the cache;
 7. starts this machine's coordinator run;
 8. prints `steward now`.

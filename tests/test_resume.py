@@ -83,7 +83,7 @@ def lab(project, tmp_path, fake_bin, monkeypatch, made, isolated_env):
         git("clone", "--quiet", str(lab.tool_origin), str(seed), cwd=tmp_path)
         write_script(seed / "install", 'git rev-parse HEAD >> "$HOME/installs"')  # the test's HOME
         (seed / "bin").mkdir()
-        (seed / "bin" / "steward").write_text("")  # one that starts
+        (seed / "bin" / "steward").write_text(f"print({watch.RENEWED!r})")  # one that passes its trial
         git("add", "--all", cwd=seed)
         git("commit", "--quiet", "-m", "tool", cwd=seed)
         git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
@@ -2254,7 +2254,10 @@ def told(lab):
 
 def renewing(lab):
     """The tool's `watch.py`, where a watcher or the relay that goes on with it says NEW."""
-    code, taken = (lab.tool_seed / "steward" / "watch.py").read_text(), "        if handed:\n"
+    code, taken = (
+        (lab.tool_seed / "steward" / "watch.py").read_text(),
+        "        if self.handed is not None:\n",
+    )
     assert code.count(taken) == 1
     return code.replace(taken, f'{taken}            print("NEW", flush=True)\n')
 
@@ -2284,9 +2287,10 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     edited = lab.tool / "steward" / "pr.py"
     whole = edited.read_text()
     edited.write_text("def")
-    lanes_.quiet()
-    assert all(watcher.process.poll() is None for watcher in (*started, relay))
+    line = tool.line()
+    assert line.startswith("TOOL steward the steward in ") and relay.line() == line
     edited.write_text(whole)
+    soon(lambda: told(lab)[-1] == "tool.updated", "the edit undone")
     pushed(lab, {"steward/pr.py": "raise ImportError('broken')\n"})
     line = tool.line()
     assert line.startswith("TOOL steward the steward at the tip of ") and "ImportError: broken" in line
@@ -2308,12 +2312,10 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     checks.quiet()
     assert runs.read_text().split() == ["start", "end"]  # and knows that the next is due in a day
     assert len(logged(lab.root, "monitor.started")) == 3 and not logged(lab.root, "monitor.stopped")
-    assert [kind for kind in told(lab) if kind != "monitor.started"] == ["tool.stuck", "tool.updated"]
-    for watcher in (*started, relay):
-        watcher.stop()
+    assert told(lab) == ["monitor.started", *["tool.stuck", "tool.updated"] * 2]
 
 
-@pytest.mark.parametrize("state", ["detached", "diverged", "dirty", "install", "mode"])
+@pytest.mark.parametrize("state", ["detached", "diverged", "dirty", "install", "mode", "revert"])
 def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_until_it_can(lab, capfd, state):
     def tick():
         resume_module._tick(lab.root, dict(os.environ))
@@ -2334,6 +2336,8 @@ def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_unt
     write_script(lab.tool_seed / "install", "exit 3" if state == "install" else "exit 0")
     if state == "mode":
         (lab.tool_seed / "install").chmod(0o644)
+    elif state == "revert":  # to a steward of before the hand-over
+        (lab.tool_seed / "bin" / "steward").write_text("")
     pushed(lab, {})
     tick()
     tick()
@@ -2345,7 +2349,8 @@ def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_unt
         "diverged": "rebase it onto origin's (`git pull --rebase`)",
         "dirty": "or commit your change, which keeps your commits. Git said: ",
         "install": f"the tool's `install` exited 3; run {lab.tool / 'install'} and correct what it says",
-        "mode": f"{lab.tool / 'install'} cannot run; make it run",
+        "mode": f"{lab.tool / 'install'} cannot run; check that it is there",
+        "revert": "It said: it takes no hand-over from a running watcher",
     }
     assert fix[state] in text
     if state not in ("install", "mode"):
@@ -2354,7 +2359,7 @@ def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_unt
     git("checkout", "--quiet", "--force", "-B", "main", "origin/main", cwd=lab.tool)
     git("clean", "--quiet", "--force", cwd=lab.tool)
     write_script(lab.tool_seed / "install", ours)
-    head = pushed(lab, {})
+    head = pushed(lab, {"bin/steward": f"print({watch.RENEWED!r})"})
     tick()
     assert git("rev-parse", "HEAD", cwd=lab.tool) == head == installs(lab)[-1]
     git("checkout", "--quiet", "--detach", cwd=lab.tool)
@@ -2363,18 +2368,51 @@ def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_unt
     assert capfd.readouterr().out == ""  # the watcher's stdout holds only its lines
 
 
-def test_an_origin_that_does_not_answer_is_said_once_it_has_lasted(lab, monkeypatch):
+def test_what_fails_for_now_is_said_once_it_has_lasted_and_no_cause_twice_around_it(lab, monkeypatch):
+    def tick(lasting=3600):
+        monkeypatch.setattr(resume_module, "LASTING", lasting)
+        resume_module._tick(lab.root, dict(os.environ))
+        return told(lab)
+
+    pushed(lab, {"bin/steward": "import os\nos.kill(os.getpid(), 9)"})  # a trial cut short: no verdict
+    assert tick() == []
+    git("commit", "--quiet", "--allow-empty", "-m", "mine", cwd=lab.tool)
+    (lab.tool_seed / "link").symlink_to("/nowhere")  # which is no reason to leave a commit
+    head = pushed(lab, {"bin/steward": f"print({watch.RENEWED!r})"})
+    assert tick(0) == ["tool.stuck"]  # diverged
     lab.tool_origin.rename(lab.tmp / "gone")
-    with pytest.raises(resume_module.Later):
-        resume_module._tick(lab.root, dict(os.environ))
-    assert told(lab) == []
-    monkeypatch.setattr(resume_module, "LASTING", 0)
-    for _ in range(2):
-        resume_module._tick(lab.root, dict(os.environ))
-    assert told(lab) == ["tool.stuck"]
+    assert tick() == ["tool.stuck"]
+    assert tick(0) == tick(0) == ["tool.stuck"] * 2  # origin gave no answer
     (lab.tmp / "gone").rename(lab.tool_origin)
-    resume_module._tick(lab.root, dict(os.environ))
-    assert told(lab) == ["tool.stuck", "tool.updated"]
+    assert tick() == ["tool.stuck"] * 2  # diverged, as before
+    git("reset", "--quiet", "--hard", "HEAD~", cwd=lab.tool)
+    assert tick() == ["tool.stuck"] * 2 + ["tool.updated"]
+    assert git("rev-parse", "HEAD", cwd=lab.tool) == head
+
+
+def test_a_watcher_that_cannot_go_over_stays_on_its_code_and_tries_again(lab, monkeypatch):
+    lock, renewal = os.open(lab.tmp / "lock", os.O_RDWR | os.O_CREAT), watch._Renewal()
+    trials = iter([watch.Later("no process to be had"), None])
+    execs = iter([OSError(errno.ENOMEM, "no memory"), Execed()])
+
+    def next_of(outcomes):
+        def call(*args):
+            if outcome := next(outcomes):
+                raise outcome
+
+        return call
+
+    monkeypatch.setattr(watch, "_code", lambda: ["new"])
+    monkeypatch.setattr(watch, "starts", next_of(trials))
+    monkeypatch.setattr(os, "execve", next_of(execs))
+    handler = signal.getsignal(signal.SIGTERM)
+    for _ in range(2):  # no trial, then no exec
+        renewal.go(lock, lambda: False)
+        assert signal.getsignal(signal.SIGTERM) == handler and not os.get_inheritable(lock)
+    with pytest.raises(Execed):
+        renewal.go(lock, lambda: False)
+    signal.signal(signal.SIGTERM, handler)
+    os.close(lock)
 
 
 def test_two_projects_never_update_the_tool_at_once(lab, launcher, watching):
@@ -2383,9 +2421,8 @@ def test_two_projects_never_update_the_tool_at_once(lab, launcher, watching):
     script = f'mkdir "{busy}" || touch "{overlapped}"\nsleep 1\nrmdir "{busy}"\n'
     write_script(lab.tool_seed / "install", f'{script}git rev-parse HEAD >> "{lab.installs}"')
     head = pushed(lab, {})
-    for root in (lab.root, lab.taker):
-        watching("tool", root, launcher=(launcher,))
     records = [root / "local" / "installed" for root in (lab.root, lab.taker)]
+    _ = [watching("tool", root, launcher=(launcher,)) for root in (lab.root, lab.taker)]
     soon(lambda: all(each.exists() and each.read_text() == f"{head}\n" for each in records), "both installs")
     assert installs(lab) == [head, head] and not overlapped.exists()
 
@@ -2437,7 +2474,7 @@ def test_the_tool_s_files_change_only_while_no_steward_loads_them_and_no_stop_cu
         head = git("rev-parse", "HEAD", cwd=lab.tool)
         pushed(lab, {"more": "theirs\n"})
         monkeypatch.setattr(resume_module, "LOADING", 0.2)
-        with pytest.raises(resume_module.Later):
+        with pytest.raises(watch.Later):
             resume_module._tool(lab.root)
         assert git("rev-parse", "HEAD", cwd=lab.tool) == head and not (lab.tool / "more").exists()
         fcntl.flock(descriptor, fcntl.LOCK_EX)  # as the merge

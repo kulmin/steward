@@ -478,4 +478,5 @@ watch.WATCHERS["inbox"] = watch.Watcher(
     _tick,
     lambda *_: contextlib.closing(orca.Spare()),
     leased=True,
+    rests=lambda spare, leaving: not (leaving and spare.close()),  # which returns None: its holder is ended
 )

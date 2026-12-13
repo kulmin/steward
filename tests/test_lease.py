@@ -835,17 +835,24 @@ def test_an_ssh_origin_s_lease_is_read_by_https_and_by_ssh_only_where_https_fail
     assert lease.hold(lab.root, dict(os.environ)).host == host(lab.root)
 
 
+@pytest.mark.parametrize("renewed", [False, True])
 def test_a_leased_watcher_whose_lease_read_fails_ticks_on_the_hold_it_last_read_and_says_why_once(
-    lab, monkeypatch, capsys
+    lab, monkeypatch, capsys, renewed
 ):
     # A read that fails says why, once, and skips none of the watcher's own work while the last read found
     # the lease here (#548); one that never found it here skips its ticks (the armed watcher's test above).
+    # One gone over to new code has the read of the code before, and nothing kept in another shape (#585).
     hold(lab.origin, host(lab.root))
     ticks = []
+    monkeypatch.setattr(watch, "KEPT", {})
+    if renewed:
+        lab.origin.rename(lab.tmp / "away")
+        (lab.tmp / "lock").write_text(repr({"nopull": ["a"], "watcher": {"since": time.monotonic()}}))
+        monkeypatch.setenv(watch.RENEWED, str(os.open(lab.tmp / "lock", os.O_RDWR)))
 
     def tick(*_):
         ticks.append(None)
-        if len(ticks) == 1:
+        if len(ticks) == 1 and not renewed:
             lab.origin.rename(lab.tmp / "away")  # offline from here on: every read fails
         if len(ticks) == 3:
             os.kill(os.getpid(), signal.SIGTERM)

@@ -14,6 +14,7 @@ import ast
 import contextlib
 import datetime
 import fcntl
+import functools
 import json
 import math
 import os
@@ -76,8 +77,8 @@ class Watcher(NamedTuple):
     # them (`expect`'s owner requests): the only lines of a `LINE` a relay prints, so one a lane logs in that
     # form prints nothing it did not give.
     lines: Callable[[Path], dict[str, str]] = lambda root: {}
-    # Whether nothing it started runs, given what `owns` made and whether it is to leave for the new code,
-    # which it then does once this is true, starting nothing meanwhile.
+    # Whether it may leave for the tool's new code (`_Renewal.go`), as nothing it started runs, given what
+    # `owns` made and whether it is to leave, so it starts nothing meanwhile.
     rests: Callable[[object, bool], bool] = lambda owned, leaving: True
 
 
@@ -145,6 +146,7 @@ def _start(root: Path, environ: dict[str, str], names: list[str], flag: str, pid
 
 def configure(parser: argparse.ArgumentParser) -> None:
     every = names()
+    parser.epilog = f"A running watcher goes on with the tool's new code by itself, its lock in {RENEWED}."
     relays = "relay: a Claude root's one Monitor, printing every line of the watchers `steward root` arms"
     parser.add_argument(
         "watcher",
@@ -189,8 +191,7 @@ def _interval(text: str) -> float:
 
 
 def run(args: argparse.Namespace) -> int:
-    handed = os.environ.pop(RENEWED, None)
-    renewal = _Renewal(handed)
+    renewal = _Renewal(os.environ.pop(RENEWED, None))
     environ, watcher, parent = dict(os.environ), WATCHERS.get(args.watcher), args.wake or args.parent
     if watcher is None and (args.group or parent):
         takes = "takes no group, --wake or --parent"
@@ -345,65 +346,52 @@ def _lock(root: Path, name: str) -> Path:
 
 
 def _code() -> list[int]:
-    """When each of steward's modules in the tool's checkout was last written, which a merge that changes one
-    changes; none while a merge is under way."""
-    try:
-        return [path.stat().st_mtime_ns for path in sorted(Path(__file__).parent.glob("*.py"))]
-    except FileNotFoundError:
-        return []
+    """When each of steward's modules in the tool's checkout was last written."""
+    return [path.stat().st_mtime_ns for path in sorted(Path(__file__).parent.glob("*.py"))]
 
 
 _LOADED = _code()  # as this process loaded them: the launcher holds off a merge meanwhile (`bin/steward`)
 
 
-def stale() -> bool:
-    """Whether the tool's modules changed since this process loaded them, so it runs the old code, whole."""
-    return _code() != _LOADED
+class Later(Refusal):
+    """What failed for now, which says nothing of the tool's code and the next try may find gone."""
 
 
 def starts(checkout: Path) -> str | None:
-    """Why the steward in `checkout` does not start, as it or the system said, or None once it has shown that
-    it does: its launcher loaded every module a watcher runs on and read this command's arguments. It is told
-    of no project, Orca or home of this host's, and reads none."""
+    """Why no watcher may go over to the steward in `checkout`, as it said, or None once its launcher loaded
+    every module a watcher runs on and its help named `RENEWED`, by which it takes a hand-over. Told of no
+    project, Orca or home of this host's, it reads none. `Later` unless it ran and ended by itself."""
     argv = [sys.executable, str(checkout / "bin" / "steward"), "watch", "--help"]
-    pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
-    environ = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(checkout)}
+    how = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+    how["env"] = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(checkout)}
     try:
-        with process.group(argv, cwd=checkout, env=environ, **pipes) as child:
-            said, _ = child.communicate(timeout=STARTS)
+        with process.group(argv, cwd=checkout, **how) as child:
+            said = child.communicate(timeout=STARTS)[0].decode(errors="replace").strip()
     except (OSError, subprocess.SubprocessError) as error:
-        return str(error)
-    last = said.decode(errors="replace").strip().rpartition("\n")[2]
-    return (last or f"exit status {child.returncode}") if child.returncode else None
+        raise Later("the tool's new code could not be tried: ", Written(str(error))) from None
+    if child.returncode < 0:
+        raise Later(f"the trial of the tool's new code was ended by signal {-child.returncode}")
+    if child.returncode:
+        return said.rpartition("\n")[2] or f"exit status {child.returncode}"
+    return None if RENEWED in said else "it takes no hand-over from a running watcher"
 
 
 class _Renewal:
-    """How a watcher or the relay goes on with the tool's new code: it execs itself, keeping its PID, its
-    session, its stdout and its lock, whose descriptor it hands over (`RENEWED`), so no one finds that lock
-    free meanwhile, and writes what it keeps (`KEPT`) into the lock's file, which the process it becomes
-    reads."""
+    """How a watcher or the relay goes on with the tool's new code (`go`): it execs itself, keeping its PID,
+    its session, its stdout and its lock, whose descriptor it hands over (`RENEWED`), so no one finds that
+    lock free meanwhile, and what it keeps (`KEPT`), in the lock's file."""
 
     def __init__(self, handed: str | None = None):
         self.handed = int(handed) if handed else None  # the lock's descriptor, in a process that went on so
-        self.judged = (_LOADED, False)  # the code last looked at, and whether it is new and starts
-        self.kept = ""  # what to hand over, once the loop is left for the new code
-        if handed:
+        self.judged = (_LOADED, False)  # the code last tried, and whether to go over to it
+        if self.handed is not None:
             os.set_inheritable(self.handed, False)
-            kept = os.pread(self.handed, os.fstat(self.handed).st_size, 0).decode()
-            for name, values in ast.literal_eval(kept).items():
-                KEPT.setdefault(name, {}).update(values)
-
-    def due(self) -> bool:
-        """Whether the tool's code is new and starts: one that does not is left alone until it changes. Asked
-        here too, as a hand may change the checkout, where no update tried it first (`resume._pulled`)."""
-        with contextlib.suppress(process.Cancelled):  # a stop's: the loop ends
-            if (code := _code()) != self.judged[0]:
-                self.judged = (code, code != _LOADED and starts(dispatch.CHECKOUT) is None)
-        return self.judged[1]
-
-    def hand_over(self, **kept: str) -> None:
-        """Keep `KEPT` as it is now, and the watcher's own `kept`, for the process `over` execs."""
-        self.kept = repr({**KEPT, "watcher": kept})
+            said, kept = os.pread(self.handed, os.fstat(self.handed).st_size, 0), {}
+            with contextlib.suppress(ValueError, SyntaxError, TypeError):  # another version's, or two relays'
+                kept = dict(ast.literal_eval(said.decode()))
+            for name, values in kept.items():
+                with contextlib.suppress(AttributeError, TypeError, ValueError):  # of no use here: none kept
+                    KEPT.setdefault(name, {}).update(values)
 
     def lock(self, root: Path, name: str, cause: str, **how) -> contextlib.AbstractContextManager[int]:
         """The lock of the watcher `name`, taken as `how` says (`locked`), or the one handed over."""
@@ -411,20 +399,36 @@ class _Renewal:
             return locked(_lock(root, name), top=events.local_dir(root), cause=cause, **how)
         return flocked(self.handed, **how)
 
-    @contextlib.contextmanager
-    def over(self, lock: int, done: Callable[[], bool]) -> Iterator[None]:
-        """Within the hold of `lock`, around all else the watcher holds: once that is left after `hand_over`,
-        go on with the new code, unless it is `done`. A stop that comes from here on ends the process by the
-        signal's default action, as no handler would live to act on it."""
-        yield
-        if self.kept:
-            process.catch(signal.SIG_DFL, signal.SIGTERM, signal.SIGINT)
+    def go(
+        self,
+        lock: int,
+        done: Callable[[], bool],
+        rests: Callable[[bool], bool] = lambda leaving: True,
+        **own: object,
+    ) -> None:
+        """Between two ticks: go over to the tool's code once it is new, it passed its trial (`starts`), asked
+        here too as a hand may change the checkout, and the watcher `rests`, handing over `lock`, `KEPT` and
+        its `own`. Whatever fails on the way, the process stays on its code and the next tick tries again, or,
+        after a failed trial, the next change. A stop meanwhile takes the signal's default action."""
+        leaving = False
+        with contextlib.suppress(*ERRORS, process.Cancelled):
+            if (code := _code()) != self.judged[0]:
+                self.judged = (code, code != _LOADED and starts(dispatch.CHECKOUT) is None)
+            leaving = self.judged[1]
+        if not (rests(leaving) and leaving):
+            return
+        handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+        process.catch(signal.SIG_DFL, *handlers)
+        with contextlib.suppress(OSError):
             if not done():
                 os.ftruncate(lock, 0)
-                os.pwrite(lock, self.kept.encode(), 0)
+                os.pwrite(lock, repr({**KEPT, "watcher": own}).encode(), 0)
                 os.set_inheritable(lock, True)
                 environ = {**os.environ, RENEWED: str(lock)}
                 os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], environ)
+        os.set_inheritable(lock, False)
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
 
 
 def relay(root: Path, environ: dict[str, str], interval: float, renewal: _Renewal | None = None) -> int:
@@ -442,7 +446,7 @@ def relay(root: Path, environ: dict[str, str], interval: float, renewal: _Renewa
     kinds = sorted({LINE, *(kind for watcher in watchers.values() for kind in watcher.tags)})
     cause = "steward cannot take the relay's lock, so it does not run"
     stopped = _stopped()  # the Monitor's end: between a line and its cursor, it would repeat that line
-    with renewal.lock(root, "relay", cause, shared=True) as held, renewal.over(held, stopped):
+    with renewal.lock(root, "relay", cause, shared=True) as lock:
         _attempt("relay", lambda: _rearm(root, environ))
         cursor = _relay_start(root, host, events.stored(file, (str, str, str), top=local))
 
@@ -460,9 +464,7 @@ def relay(root: Path, environ: dict[str, str], interval: float, renewal: _Renewa
 
         try:
             while not stopped():
-                if renewal.due():
-                    renewal.hand_over()
-                    break
+                renewal.go(lock, stopped)
                 started = time.monotonic()
                 _attempt("relay", tick)
                 _rest(started, interval, stopped)
@@ -554,9 +556,9 @@ def _watch(
     waits for its lock however long another holds it, as one armed by that root's predecessor ends within a
     tick, and a leased one waits for the lease, as the root may take it later or lose it for a while, holding
     its lock meanwhile, so it reads as running (#540). With `agent` too, that root's, it gives each line to
-    that root (`deliver`) in place of printing it. Once the tool's new code is here and starts, it goes
-    on with that (`_Renewal`) as the same watcher, which no reader can tell from one that never left: no
-    event, no START, and its `started_at`, as a new one says that a root started (`doctor.alarm`)."""
+    that root (`deliver`) in place of printing it. Once it went over to the tool's new code
+    (`_Renewal`) it is the same watcher to every reader: no event, no START, and its `started_at`, as a new
+    one says that a root started (`doctor.alarm`)."""
     renewal = renewal or _Renewal()
     watcher, directory = WATCHERS[kind], cache.monitors_dir(root)
     name = f"{kind} {group}" if group else kind
@@ -565,25 +567,23 @@ def _watch(
     waits = {"timeout": PROBED} if ended is None else {"timeout": math.inf, "until": ended}
     lock = renewal.lock(root, name, runs, **waits)
     armed = (agent, environ) if agent else None
-    stopped = bool  # which is False, until its handlers are installed below
-
-    def done() -> bool:
-        return stopped() or bool(ended and ended())
-
-    with lock as alone, renewal.over(alone, done), owns as owned:
+    with lock as alone, owns as owned:
         if ended and ended():  # while it waited for its lock
             return 0
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
         said: list[str] = []  # the line said for the last read of the lease that failed or refused (`_holds`)
-        since = _holds(root, name, environ, said, ended is not None, None) if watcher.leased else None
+        kept = KEPT.get("watcher", {})  # its own, from the code before
+        since = kept.get("since")
+        if watcher.leased:
+            since = _holds(root, name, environ, said, ended is not None, since)
         file, actor = directory / f"{name}.json", f"monitor:{kind}"
         host = events.host_id(root, environ, create=True)
         # none yet, or one written by hand
         earlier = events.stored(file, cache.MONITOR, top=events.local_dir(root)) or {}
         beat = clock.iso(clock.now(environ))
         monitor = {"host": host, "pid": os.getpid()}
-        monitor |= {"started_at": KEPT.get("watcher", {}).get("started_at", beat), "last_beat": beat}
+        monitor |= {"started_at": kept.get("started_at", beat), "last_beat": beat}
         monitor |= {"last_event": earlier.get("last_event"), "cursor": earlier.get("cursor")}
         _save(root, file, monitor)
 
@@ -599,14 +599,16 @@ def _watch(
         if renewal.handed is None:
             record("monitor.started", pid=os.getpid())
         stopped = _stopped()
+
+        def done() -> bool:
+            return stopped() or bool(ended and ended())
+
         try:
             if renewal.handed is None:
                 print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
             while not done():
-                leaving = renewal.due()
-                if watcher.rests(owned, leaving) and leaving:
-                    renewal.hand_over(started_at=monitor["started_at"])
-                    break
+                own = {"started_at": monitor["started_at"], "since": since}
+                renewal.go(alone, done, functools.partial(watcher.rests, owned), **own)
                 started = time.monotonic()
                 if not watcher.leased or since is not None:
                     _attempt(
@@ -622,8 +624,7 @@ def _watch(
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         finally:  # information only: a watcher a signal's default action ends records no stop (`running`)
-            if not renewal.kept:
-                record("monitor.stopped")
+            record("monitor.stopped")
         return 0
 
 

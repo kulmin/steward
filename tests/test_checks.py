@@ -79,6 +79,12 @@ class Kqueue:
         return [pid for pid in self.watched if gone(pid)][:most]
 
 
+@pytest.fixture(autouse=True)
+def own_process(monkeypatch):
+    """Each test's runner keeps nothing of another's, as each has a process of its own."""
+    monkeypatch.setattr(watch, "KEPT", {})
+
+
 @pytest.fixture(params=["waitid", "kqueue"])
 def tell(request, monkeypatch):
     """How the runner hears of a leader's exit: Linux's `waitid`, or macOS's kqueue, the real one where
@@ -517,6 +523,7 @@ def test_an_outcome_a_busy_cache_holds_back_is_written_once_at_the_next_tick_or_
         return refresh(*args, **options)
 
     def held_back(runs, times):
+        runs.due.clear()  # each runner's process starts with none
         checks._tick(project, dict(os.environ), 0.05, runs)
         exited(runs.started["down"].child)
         busy[:] = [cache.Busy("the cache was locked by another process")] * times

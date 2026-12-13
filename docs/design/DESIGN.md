@@ -200,41 +200,30 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
 
 **Updating (#585).** The tool repo is moved by git, not by Syncthing. `steward watch tool`, which `steward
 root` arms as every other watcher, runs `steward resume`'s step 1 (§6.6) every 5 minutes: it asks origin for
-the tip of the branch the checkout is on, fast-forwards to it and runs `install`. So a host follows `main`
-while a root coordinates any project on it, steward's own or not, and nobody runs a command; with no root
-running, `git pull` and `install` by hand update it. One lock, in the `local/` of the project that holds the
-checkout, admits one update at a time, whichever project's watcher or resume makes it. Each project runs
-`install` once per commit, as `local/installed` there records it.
-- **A commit that does not start never gets here.** Every `steward` command of the host runs from that
-  checkout, so before the merge the commit is tried from a copy in a temporary directory: its launcher loads
-  every module but the viewer and prints the help of `steward watch`, told of no project, Orca or home. One
-  that fails is said once and left, and a later good commit is merged over it.
-- **Running processes.** The update changes the files under them, so each process runs to its end on the one
-  version it started with: the launcher loads every module before the command's first step (but the viewer,
-  for any command but `view`, so none pays for its web stack), under a shared lock on the checkout's
-  directory, which the merge takes alone, so none loads half of each version; it waits 60 s at most, so no
-  process that holds that lock stops steward. The merge runs with stops held back, so none cuts git short
-  between two files. What a running process starts afterwards (a watcher, a supervisor) is the new version,
-  as after a pull by hand.
-- **The watchers and the relay** go on with the new code by themselves: before each tick each compares the
-  modules' times with those it loaded, and execs its own command line once they differ and the checkout's
-  steward starts. It asks that here too, as a hand may edit the checkout or commit to it, which no update
-  tried. It stays the same watcher to every reader: it keeps its PID, its session, its stdout and its lock,
-  whose descriptor the exec hands over, so the lock is never free; its `started_at`, from which the alarm
-  counts; and what would else say a line twice to the root or forget a wait (`watch.KEPT`: the Runs
-  `NOPULL` named, GitHub's rate-limit wait, when each check is due, a lane's unstamped `PROMPT`), through
-  the lock's file. It writes no `monitor.started` and prints no START. The runner of a group of checks first
-  lets its runs in flight end, starting none meanwhile. What only its log would hold twice is not kept. The
-  relay also arms a watcher the new version adds; a Codex root's next start does. The viewer and a lane's
-  supervisor stay on the version they started with until they end. Watchers that changed only at the root's
-  next start would be simpler, but a root runs for weeks, and after a change of the cache's schema its old
-  watchers and the new commands would reset the cache in turn until then.
-- **What cannot update is left as it is.** A checkout on no branch, on one origin lacks, diverged, with a
-  change in the way, or whose `install` fails or cannot run, is said once, as a `TOOL` line with its fix
-  (`tool.stuck`), and again only once it was updated since (`tool.updated`) or steward's words for the cause
-  change; what git said may change with each merge, so it does not count. The log holds what was said, so a
-  watcher started again repeats nothing. What the next try may find gone, such as an origin that does not
-  answer, is a line in the watcher's log, and said so too once it has lasted an hour.
+the tip of the branch the checkout is on, fast-forwards to it and runs `install`, once per commit and project
+(`local/installed`). So a host follows `main` while a root coordinates any project on it, steward's own or
+not; with no root running, `git pull` and `install` by hand update it. One lock, in the `local/` of the
+project that holds the checkout, admits one update at a time, whichever project's watcher or resume makes it.
+- **The trial.** Every command of the host runs from that checkout, so a commit is tried from a temporary copy
+  before it is merged: told of no project, Orca or home, its launcher must load every module but the viewer
+  and print `steward watch`'s help, with the word by which a watcher takes a hand-over. One that fails is left,
+  a revert to a steward without the hand-over too (to go back there, check it out by hand and start the root
+  again), and a later good one is merged over it. Whatever stops the trial from its end is no verdict.
+- **Running processes** each run to their end on the one version they started with: the launcher loads every
+  module before the command's first step (the viewer, with its web stack, for `view` alone), under a shared
+  lock on the checkout's directory, waited for 60 s at most, which the merge takes alone, with stops held back.
+  What a process starts afterwards is the new version. The viewer and a lane's supervisor stay on theirs.
+- **The watchers and the relay** go over between two ticks, once the modules' times differ from those they
+  loaded and the checkout passes the trial, asked again as a hand may have changed it: each execs its own
+  command line, the same watcher to every reader. It keeps its PID, its session, its stdout and its lock, whose
+  descriptor the exec hands over, so that is never free; and, through the lock's file, its `started_at`, its
+  last good read of the lease and `watch.KEPT`: what would else say a line twice to the root or forget a wait.
+  What the new code cannot use of it counts as none kept. A runner of checks first lets its runs in flight end.
+  Whatever fails on the way, the process stays on its code and tries again at the next tick.
+- **What cannot update is left as it is,** and said as a `TOOL` line with its fix (`tool.stuck`): a checkout on
+  no branch, on one origin lacks, diverged or with a change in the way, a failed trial or `install`, and, once
+  it has lasted an hour, anything else, such as an origin that does not answer. Each cause, by steward's own
+  words, is said once until the next update (`tool.updated`), whatever fails between, as the log holds it.
 
 **Project resolution.** The coordinator runs in the project root, and lanes, on both backends, in worktrees
 under `<root>/local/worktrees/`. So the tool looks for the project in this order:
@@ -1933,8 +1922,8 @@ and never repeats an unchanged state:
   after its ack, and resumes a paused round (`lane start --resume`) rather than replacing it. A long text is
   a blob, which syncs apart from its event, so a delivery naming a blob not here yet is held back (named on
   stderr) and printed by a later drain.
-- `steward watch tool` keeps the tool's checkout at its branch's tip on origin, installed (above, Updating), and
-  prints `TOOL <checkout> <why>` once when it cannot. It needs no lease, as it changes this host alone.
+- `steward watch tool` keeps the tool's checkout at its branch's tip on origin (above, Updating), and prints
+  `TOOL <checkout> <why>` once when it cannot. It needs no lease, as it changes this host alone.
 - `steward watch expectations` prints `OVERDUE` once when an open expectation passes its due time, and
   `MET` when its lane reports done or its check command (`steward expect add --check`) exits 0; a closed
   one prints nothing more. A check runs as the owner, outside any lane's sandbox, so the watcher runs only

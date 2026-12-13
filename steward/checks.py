@@ -96,9 +96,8 @@ class Runs:
         self.leaving = False  # for the tool's new code, so no run starts (`rests`)
 
     def rests(self, leaving: bool) -> bool:
-        """Whether no run is in flight, nor an outcome unwritten, which the watcher waits for before it leaves
-        for the tool's new code: each run ends by its own timeout at the latest, and a check due meanwhile
-        starts there."""
+        """Whether no run is in flight, nor an outcome unwritten: the tool's new code waits for both, and each
+        run ends by its own timeout at the latest; a check due meanwhile starts there."""
         self.leaving = leaving
         return not (self.started or self.ended)
 
@@ -139,7 +138,6 @@ class Runs:
     def close(self) -> None:
         """At the watcher's end, which kills every run in flight: what a busy cache leaves unwritten then is
         named on stderr."""
-        watch.KEPT.pop("due", None)  # the next runner's checks are due at once
         for name in list(self.started):
             self.end(name, last=True)
         try:

@@ -35,26 +35,23 @@ def load():
     version. It holds the checkout's lock, shared, meanwhile, which the update's merge takes alone: none loads
     some modules from before it and some from after. Past WAIT, or where the lock cannot be taken, it loads
     them all the same: whoever may read the checkout may hold its lock, and none may stop steward by it."""
-    descriptor, deadline = None, time.monotonic() + WAIT
+    descriptor, deadline = os.open(CHECKOUT, os.O_RDONLY), time.monotonic() + WAIT
     try:
-        descriptor = os.open(CHECKOUT, os.O_RDONLY)
         while time.monotonic() < deadline:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
                 time.sleep(0.02)
-    except OSError:
-        pass
-    try:
+            except OSError:
+                break
         for module in pkgutil.iter_modules([os.path.join(CHECKOUT, "steward")]):
             # `__main__` runs a command; the viewer's web stack is no other command's to pay for
             if module.name != "__main__" and (module.name != "view" or "view" in sys.argv):
                 importlib.import_module(f"steward.{module.name}")
         return importlib.import_module("steward.cli")
     finally:
-        if descriptor is not None:
-            os.close(descriptor)
+        os.close(descriptor)
 
 
 sys.exit(load().main())

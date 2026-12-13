@@ -230,9 +230,10 @@ whichever project's watcher or resume makes it.
   it has lasted an hour, anything else, such as an origin that does not answer. A failed trial's fix is made
   where the code is: on origin, or in a checkout a hand changed, and each step named leads back to the tip of
   the branch the checkout followed. Each state is said once until the next update (`tool.updated`), whatever
-  fails between, as the log holds it: the checkout's HEAD, steward's own words for the cause and what a
-  steward that failed its trial said. So a step taken that did not help is said, a merge that does not
-  arrive is not, and an `install` that fails is said once per merge, never per poll.
+  fails between, as the log holds it: the checkout's HEAD, steward's own words for the cause and what was
+  tried, a commit on origin or the checkout's code as last saved, never what it printed. So a failed trial is
+  said once per commit or save and a failed `install` once per merge, never per poll; any other line is said
+  again only once HEAD or the cause is another. Silence after a step does not show that it helped.
 
 **Project resolution.** The coordinator runs in the project root, and lanes, on both backends, in worktrees
 under `<root>/local/worktrees/`. So the tool looks for the project in this order:

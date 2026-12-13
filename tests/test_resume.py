@@ -1136,8 +1136,9 @@ def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
     tool = f"steward resume: {lab.tool}, the tool's own checkout,"
     again = "; `steward resume` again is safe"
     assert said == {
-        "detached": f"{tool} is on no branch, so steward cannot tell what to pull; keep its commits on a "
-        "branch (`git branch <name>`), then switch back to the branch it followed (`git switch <branch>`)"
+        "detached": f"{tool} is on no branch, so steward cannot tell what to pull; finish or abort a "
+        "rebase or a bisect there, if one is under way; else keep its commits on a branch (`git branch "
+        "<name>`), then switch back to the branch it followed (`git switch <branch>`)"
         f"{again}\n",
         "unknown": f"steward resume: origin has no branch of the name {lab.tool}'s is, so steward cannot "
         "tell what to pull; switch back to the branch it followed (`git switch <branch>`)"
@@ -2295,6 +2296,8 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     edited.write_text("def")
     line = tool.line()
     assert line.startswith("TOOL steward the steward in ") and "; undo or correct " in line == relay.line()
+    os.utime(edited)  # saved again, no better: said once more
+    assert tool.line() == relay.line() == line
     edited.write_text(whole)
     soon(lambda: told(lab)[-1] == "tool.updated", "the edit undone")
     pushed(lab, {"steward/pr.py": "raise ImportError('broken')\n"})
@@ -2328,7 +2331,7 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     assert checks.process.poll() is None
     assert runs.read_text().split() == ["start", "end"]  # and knows that the next is due in a day
     assert len(logged(lab.root, "monitor.started")) == 3 and not logged(lab.root, "monitor.stopped")
-    assert told(lab) == ["monitor.started", *["tool.stuck", "tool.updated"] * 2]
+    assert told(lab) == ["monitor.started", "tool.stuck", *["tool.stuck", "tool.updated"] * 2]
 
 
 @pytest.mark.parametrize("state", ["detached", "diverged", "dirty", "install", "mode", "revert"])
@@ -2358,38 +2361,41 @@ def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_per
     tick()
     tick()
     arrives = state in ("install", "mode")  # each merge, so HEAD moves with it
+    tried = state == "revert"  # each merge too, which fails as a commit of its own
     pushed(lab, {"more": "theirs\n"})  # one more file in the way: git's words change, the cause does not
     tick()
     tick()
-    text, *more = said()
-    assert more == [text] * arrives
+    texts = said()
+    assert len(texts) == 1 + (arrives or tried)
     fix = {
-        "detached": "is on no branch, so steward cannot tell what to pull; keep its commits on a branch",
+        "detached": "is on no branch, so steward cannot tell what to pull; finish or abort a rebase",
         "diverged": "then rebase onto origin's (`git pull --rebase`)",
         "dirty": "; commit your change, if there is one, then rebase onto origin's",
         "install": f"the tool's `install` exited 3; run {lab.tool / 'install'} and correct what it says",
         "mode": f"{lab.tool / 'install'} cannot run; check that it is there",
         "revert": "It said: it takes no hand-over from a running watcher",
     }
-    assert fix[state] in text
+    assert all(fix[state] in text for text in texts)
     if not arrives:
         assert (git("rev-parse", "HEAD", cwd=lab.tool), git("status", "--porcelain", cwd=lab.tool)) == kept
         # A step taken that leaves it stuck is said once more, and no further merge is
         if state == "detached":
             git("switch", "--quiet", "--create", "mine", cwd=lab.tool)
-        elif state == "revert":  # a fix that does not start either, and names its own file
-            pushed(lab, {"bin/steward": "raise SystemExit(__file__)"})
+        elif tried:  # a fix that does not start either; what it says is long, and differs by trial
+            pushed(lab, {"bin/steward": "raise SystemExit(__file__ + 'x' * 4000)"})
         else:
             git("add", "--all", cwd=lab.tool)
             git("commit", "--quiet", "--allow-empty", "-m", "my change", cwd=lab.tool)
         tick()
-        pushed(lab, {"more": "theirs again\n"})
+        if not tried:
+            pushed(lab, {"more": "theirs again\n"})
         tick()
-        (text,) = said()[1:]
-        assert {"detached": "; switch back to the branch", "revert": "It said: bin/steward"}.get(
+        (text,) = said()[len(texts) :]
+        assert {"detached": "; switch back to the branch", "revert": "; merge a fix there"}.get(
             state, fix[state]
         ) in text
     # Followed again, then stuck again: a new cause, though its words are the old one's
+    before = len(said())
     if state == "detached":  # by the step it names
         git("switch", "--quiet", "main", cwd=lab.tool)
     else:
@@ -2400,14 +2406,14 @@ def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_per
     assert git("rev-parse", "HEAD", cwd=lab.tool) == head == installs(lab)[-1]
     git("checkout", "--quiet", "--detach", cwd=lab.tool)
     tick()
-    assert len(said()) == 3
+    assert len(said()) == before + 1
     # Origin's tip does not start, and the checkout holds it, with the owner's fix on top: nothing to merge
     git("switch", "--quiet", "main", cwd=lab.tool)
     pushed(lab, {"bin/steward": "raise SystemExit(1)"})
     git("pull", "--quiet", "--ff-only", cwd=lab.tool)
     git("commit", "--quiet", "--allow-empty", "-m", "a fix", cwd=lab.tool)
     tick()
-    assert len(said()) == 3 and installs(lab)[-1] == git("rev-parse", "HEAD", cwd=lab.tool) != head
+    assert len(said()) == before + 1 and installs(lab)[-1] == git("rev-parse", "HEAD", cwd=lab.tool) != head
     assert capfd.readouterr().out == ""  # the watcher's stdout holds only its lines
 
 

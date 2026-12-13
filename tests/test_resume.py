@@ -1148,7 +1148,7 @@ def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
     }.get(state, said)
     assert untaken(lab) and not installs(lab)
     if state == "diverged":
-        assert said.startswith(f"{tool} cannot fast-forward to its branch on origin: they have diverged")
+        assert said.startswith(f"{tool} cannot fast-forward to its branch on origin, for the cause git names")
         assert "then rebase onto origin's (`git pull --rebase`)" in said and ". Git said: " in said
     if state == "install":
         broken.unlink()
@@ -2334,7 +2334,7 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     assert told(lab) == ["monitor.started", "tool.stuck", *["tool.stuck", "tool.updated"] * 2]
 
 
-@pytest.mark.parametrize("state", ["detached", "diverged", "dirty", "install", "mode", "revert"])
+@pytest.mark.parametrize("state", ["detached", "diverged", "dirty", "install", "mode", "revert", "untracked"])
 def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_per_state(lab, capfd, state):
     def tick():
         resume_module._tick(lab.root, dict(os.environ))
@@ -2351,6 +2351,10 @@ def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_per
     elif state == "dirty":
         write_script(lab.tool / "install", ours)
         (lab.tool / "more").write_text("mine\n")
+    elif state == "untracked":  # a file where the merge needs a directory
+        (lab.tool / "thing").write_text("mine\n")
+        (lab.tool_seed / "thing").mkdir()
+        (lab.tool_seed / "thing" / "a").write_text("theirs\n")
     kept = git("rev-parse", "HEAD", cwd=lab.tool), git("status", "--porcelain", cwd=lab.tool)
     write_script(lab.tool_seed / "install", "exit 3" if state == "install" else "exit 0")
     if state == "mode":
@@ -2375,6 +2379,7 @@ def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_per
         "mode": f"{lab.tool / 'install'} cannot run; check that it is there",
         "revert": "It said: it takes no hand-over from a running watcher",
     }
+    fix["untracked"] = fix["dirty"]
     assert all(fix[state] in text for text in texts)
     if not arrives:
         assert (git("rev-parse", "HEAD", cwd=lab.tool), git("status", "--porcelain", cwd=lab.tool)) == kept
@@ -2429,7 +2434,8 @@ def test_a_merge_whose_write_fails_leaves_each_file_as_it_was_and_arrives_once_w
     for name in ("gone", "shut"):
         (lab.tool_seed / name).mkdir()
     ready = f"print({watch.RENEWED!r})"
-    old = pushed(lab, {"bin/steward": ready, "gone/a": "old\n", "more": "old\n", "shut/a": "old\n"})
+    olds = {name: "old\n" for name in ("gone/a", "more", "shut/a", "thing")}
+    old = pushed(lab, {"bin/steward": ready, **olds})
     assert tick() == [] and git("rev-parse", "HEAD", cwd=lab.tool) == old
     (lab.tool / "mine").write_text("a hand's\n")
     left = lab.tool / ".git" / "steward-old"  # by an update that was killed
@@ -2438,15 +2444,28 @@ def test_a_merge_whose_write_fails_leaves_each_file_as_it_was_and_arrives_once_w
     before = held()
     shutil.rmtree(lab.tool_seed / "gone")
     (lab.tool_seed / "fresh").mkdir()
-    head = pushed(lab, {"fresh/a": "new\n", "more": "new\n", "shut/a": "new\n"})
+    (lab.tool_seed / "thing").unlink()
+    (lab.tool_seed / "thing" / "in").mkdir(parents=True)
+    head = pushed(lab, {name: "new\n" for name in ("fresh/a", "more", "shut/a", "thing/in/a")})
     (lab.tool / "shut").chmod(0o555)  # git deletes, adds and replaces the others, then fails here
     try:
         (text,) = tick()
-        assert "; clear what stopped the write" in text and "shut/a" in text.partition("Git said")[2]
+        assert ". A write that failed: clear what" in text and "shut/a" in text.partition("Git said")[2]
         assert held() == before and git("rev-parse", "HEAD", cwd=lab.tool) == old
         assert not (lab.tool / "fresh").exists() and not left.exists()
-        assert len(tick()) == 1
-        make = os.mkdir
+        run, make = dispatch.source_git, os.mkdir
+
+        def narrow(*args, **kwargs):  # git makes `thing`, then can make nothing in it
+            mask = os.umask(0o222 if "merge" in args else 0o022)
+            try:
+                return run(*args, **kwargs)
+            finally:
+                os.umask(mask)
+
+        with monkeypatch.context() as masked:
+            masked.setattr(dispatch, "source_git", narrow)
+            assert len(tick()) == 1
+        assert held() == before and not (lab.tool / "fresh").exists()
 
         def full(path, *args, **kwargs):
             if Path(path) == lab.tool / "gone":
@@ -2455,7 +2474,7 @@ def test_a_merge_whose_write_fails_leaves_each_file_as_it_was_and_arrives_once_w
 
         with monkeypatch.context() as disk:  # not even for a directory: what is left is said
             disk.setattr(os, "mkdir", full)
-            assert "Not put back:  D gone/a. Git said: " in tick()[-1]
+            assert f"Not put back: {lab.tool / 'gone' / 'a'}. Git said: " in tick()[-1]
         git("restore", "gone/a", cwd=lab.tool)  # by the step it names
         assert held() == before
     finally:

@@ -228,9 +228,12 @@ whichever project's watcher or resume makes it.
 - **A merge that fails part way,** as on a full disk, leaves no mix: before it, steward makes a hard link to
   each file it may touch and to git's index, in `steward-old/` in the checkout's git directory, and without
   every link starts no merge. It puts them back by a rename, which needs no space, and removes each file that
-  was not there before, all before it gives the lock back, so a hand's change stays. The line then names what
-  git could not write, and what could not be put back, if anything; a later tick tries again. A kill or a power
-  cut in the middle is not covered: the next merge only clears the links it left.
+  was not there before, with the directories that leaves empty, all before it gives the lock back, so a hand's
+  change stays. What could not be put back, if anything, is named with its step. A kill or a power cut in the
+  middle is not covered: the next merge only clears the links it left.
+- **Why a merge fails, steward does not tell:** one text serves every failure. It says that the checkout is as
+  it was, gives the step for commits of its own or a change there, and the one for a write that failed, for
+  which alone it says that the next try updates by itself, and quotes git, whose words name the cause.
 - **What cannot update is left as it is,** and said as a `TOOL` line with its fix (`tool.stuck`): a checkout on
   no branch, one origin lacks, diverged or changed by a hand, a failed write, trial or `install`, and, once
   it has lasted an hour, anything else, such as an origin that does not answer. A failed trial's fix is made

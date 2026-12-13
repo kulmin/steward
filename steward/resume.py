@@ -240,31 +240,22 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
     look = functools.partial(git, errors="surrogateescape")  # for paths
     names = look("diff-tree", "-r", "-z", "--name-only", "--no-renames", "HEAD", tip).split("\0")[:-1]
     index = Path(look("rev-parse", "--path-format=absolute", "--git-path", "index"))
-    changed = functools.partial(git, "status", "--porcelain", "--untracked-files", "--", *map(Written, names))
-    own = git("rev-list", "--max-count=1", "HEAD", f"^{tip}") or changed()  # for which git refuses the merge
     try:
-        with _swapping(tool), _restoring(index, *(tool / name for name in names)):
+        with _swapping(tool), _restoring(index, *(tool / name for name in names)) as left:
             git("merge", "--ff-only", "--quiet", tip, writes=[ref])
-    except dispatch.Failed as failed:
-        left = ""
-        if own:
-            why = (
-                "they have diverged, or a change there is in the way; commit your change, if there is one, "
-                "then rebase onto origin's (`git pull --rebase`), which keeps your commits"
-            )
-        else:
-            why = (
-                "git could not write all of it; clear what stopped the write, such as a full disk or a "
-                "directory without write permission, and the next try updates it"
-            )
-            if left := changed():
-                why += (
-                    ", once you put back what steward could not (`git restore <file>`; delete an added one)"
-                )
-        stuck = Marked(
-            (f"{tool}, the tool's own checkout, cannot fast-forward to its branch on origin: {why}",)
+    except dispatch.Failed as failed:  # git's words name the cause: each kind's step is here, no guess at it
+        but = ", but for what steward could not put back: first `git restore <file>`, or delete an added one"
+        words = (  # in parts, so that none is cut, however long what follows is (`plain.fitted`)
+            f"{tool}, the tool's own checkout, cannot fast-forward to its branch on origin, for the cause "
+            f"git names, and is as it was{but if left else ''}",
+            ". Commits of its own, or a change or a merge there in the way: finish what is under way; commit "
+            "your change, if there is one, then rebase onto origin's (`git pull --rebase`), which keeps your "
+            "commits; for a change `git status` does not show, first `git update-index --no-skip-worktree "
+            "<file>`, then the same with `--no-assume-unchanged`",
+            ". A write that failed: clear what stopped it, such as a full disk or a directory without write "
+            "permission, and the next try updates it",
         )
-        stuck = stuck.marked("Not put back", Written(left)) if left else stuck
+        stuck = Marked(words).marked("Not put back", *filter(None, [Written(" ".join(map(str, left)))]))
         raise Refusal(*stuck.marked("Git said", parts(failed)[-1])) from None
     return branch, git("rev-parse", "HEAD")
 
@@ -287,29 +278,37 @@ def _swapping(tool: Path) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def _restoring(*paths: Path) -> Iterator[None]:
+def _restoring(*paths: Path) -> Iterator[list[Path]]:
     """Where a merge that fails leaves each of `paths`, git's index, then each file it may touch, as it was
     before, a hand's change too. By a hard link to each, made beside the index: git replaces a file, never
     writes into it, so a rename puts it back, on a full disk too. Without every link, no merge starts. Under
-    the lock of `_swapping`, so links already there are those of a process that was killed."""
-    scratch, kept = paths[0].with_name("steward-old"), {}
+    `_swapping`'s lock, so links already there are a killed process's. Yields what it could not put back."""
+
+    def there(path: Path) -> bool:
+        return path.is_symlink() or (path.exists() and not path.is_dir())
+
+    scratch, kept, left = paths[0].with_name("steward-old"), {}, []
     shutil.rmtree(scratch, ignore_errors=True)
     scratch.mkdir()
     for path in paths:
-        if path.is_symlink() or (path.exists() and not path.is_dir()):
+        if there(path):
             kept[path] = scratch / str(len(kept))
             os.link(path, kept[path], follow_symlinks=False)
     try:
-        yield
+        yield left
     except BaseException:
         for path in sorted(paths, key=kept.__contains__):  # the new first, which may be in the way
-            with contextlib.suppress(OSError):  # the caller looks at what is left
+            try:
                 if path in kept:
                     path.parent.mkdir(parents=True, exist_ok=True)
                     kept[path].replace(path)
-                else:
+                elif there(path):
                     path.unlink()
-                    os.removedirs(path.parent)
+            except OSError:
+                left.append(path)
+            if path not in kept:  # then each directory git made for it, written or not, if it is empty
+                with contextlib.suppress(OSError):
+                    os.removedirs(next(folder for folder in path.parents if folder.exists()))
         raise
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

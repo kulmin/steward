@@ -309,8 +309,8 @@ def _restoring(*paths: Path) -> Iterator[list[Path]]:
                     path.unlink()
             except OSError:
                 left.append(path)
-            if path not in kept and not behind(path):  # then each directory git made for it, if it is empty
-                with contextlib.suppress(OSError):
+            with contextlib.suppress(OSError):  # then each directory git made for it, if it is empty
+                if path not in kept and not behind(path):
                     os.removedirs(next(folder for folder in path.parents if folder.exists()))
         raise
     finally:

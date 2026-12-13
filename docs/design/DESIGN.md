@@ -205,25 +205,36 @@ while a root coordinates any project on it, steward's own or not, and nobody run
 running, `git pull` and `install` by hand update it. One lock, in the `local/` of the project that holds the
 checkout, admits one update at a time, whichever project's watcher or resume makes it. Each project runs
 `install` once per commit, as `local/installed` there records it.
+- **A commit that does not start never gets here.** Every `steward` command of the host runs from that
+  checkout, so before the merge the commit is tried from a copy in a temporary directory: its launcher loads
+  every module but the viewer and prints the help of `steward watch`, told of no project, Orca or home. One
+  that fails is said once and left, and a later good commit is merged over it.
 - **Running processes.** The update changes the files under them, so each process runs to its end on the one
   version it started with: the launcher loads every module before the command's first step (but the viewer,
-  for any command but `view`, so none pays for its web stack), and the contract a lane start gives is read
-  then too. It loads them under a shared lock on the checkout's directory, which the merge takes alone, so
-  none loads half of each version; it waits 60 s at most, so no process that holds that lock stops steward.
-  The merge runs with stops held back, so none cuts git short between two files. What a running process
-  starts afterwards (a watcher, a supervisor) is the new version, as after a pull by hand.
-- **The watchers and the relay** leave the old code themselves: between two ticks each looks at
-  `local/installed`, and once `install` has run since it started it ends as a stop ends it and execs its own
-  command line, on the new code. It keeps its PID, its session and its stdout, so the root's Monitor, the
-  root's end and `handoff` find it as before, and resumes at its cursor. The relay also arms a watcher the
-  new version adds; a Codex root's next start does. The viewer and a lane's supervisor stay on the version
-  they started with until they end.
+  for any command but `view`, so none pays for its web stack), under a shared lock on the checkout's
+  directory, which the merge takes alone, so none loads half of each version; it waits 60 s at most, so no
+  process that holds that lock stops steward. The merge runs with stops held back, so none cuts git short
+  between two files. What a running process starts afterwards (a watcher, a supervisor) is the new version,
+  as after a pull by hand.
+- **The watchers and the relay** go on with the new code by themselves: before each tick each compares the
+  modules' times with those it loaded, and execs its own command line once they differ and the checkout's
+  steward starts. It asks that here too, as a hand may edit the checkout or commit to it, which no update
+  tried. It stays the same watcher to every reader: it keeps its PID, its session, its stdout and its lock,
+  whose descriptor the exec hands over, so the lock is never free; its `started_at`, from which the alarm
+  counts; and what would else say a line twice to the root or forget a wait (`watch.KEPT`: the Runs
+  `NOPULL` named, GitHub's rate-limit wait, when each check is due, a lane's unstamped `PROMPT`), through
+  the lock's file. It writes no `monitor.started` and prints no START. The runner of a group of checks first
+  lets its runs in flight end, starting none meanwhile. What only its log would hold twice is not kept. The
+  relay also arms a watcher the new version adds; a Codex root's next start does. The viewer and a lane's
+  supervisor stay on the version they started with until they end. Watchers that changed only at the root's
+  next start would be simpler, but a root runs for weeks, and after a change of the cache's schema its old
+  watchers and the new commands would reset the cache in turn until then.
 - **What cannot update is left as it is.** A checkout on no branch, on one origin lacks, diverged, with a
-  change in the way, or whose `install` fails, is said once, as a `TOOL` line with its fix (`tool.stuck`),
-  and again only once it was updated since (`tool.updated`) or steward's words for the cause change; what git
-  said may change with each merge, so it does not count. The log holds what was said, so a watcher started
-  again repeats nothing. An origin that does not answer is a line in the watcher's log alone, as each tick
-  tries again.
+  change in the way, or whose `install` fails or cannot run, is said once, as a `TOOL` line with its fix
+  (`tool.stuck`), and again only once it was updated since (`tool.updated`) or steward's words for the cause
+  change; what git said may change with each merge, so it does not count. The log holds what was said, so a
+  watcher started again repeats nothing. What the next try may find gone, such as an origin that does not
+  answer, is a line in the watcher's log, and said so too once it has lasted an hour.
 
 **Project resolution.** The coordinator runs in the project root, and lanes, on both backends, in worktrees
 under `<root>/local/worktrees/`. So the tool looks for the project in this order:
@@ -2950,7 +2961,8 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
   group for each level of `secrets.agent_prefix` with `keepassxc-cli mkdir`, one call per level (`agents`, then
   `agents/freightclaims`), as `mkdir` needs the parent group to exist. It refuses as `unlock` does under agent
   markers or without a terminal on stdin. Then, before its prompt, it refuses a `keepassxc-cli` it does not
-  find, an empty `agent_prefix`, and a vault or a key file already at its path, a link to nothing included.
+  find, an empty `agent_prefix`, and a vault or a key file already at its path, a link to nothing included,
+  as is a `vault/` that is a link to nothing (a disk not mounted), behind which a vault may be.
   Two passwords that differ make nothing. The password goes onto the tool's stdin alone, twice for
   `db-create` (typed and repeated) and once for each `mkdir`, never argv, the environment or a log. All it
   makes is the owner's alone from the start (umask 077); `keepassxc-cli` 2.8 makes the key file mode 400,
@@ -3309,7 +3321,10 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     event or a report. The command that starts the agent never holds it.
   - **Doctor's `secret.keyring` line** shows whether this works here, by the login and the look alone, as
     a command decides: `on` with a login, the entry there and its keyring unlocked; `off` and why (no login,
-    no keyring, no entry, one that does not answer); WARN for an entry in a locked keyring; unused unless the backend is `keepassxc` and `agent_prefix` is set.
+    no keyring, no entry, one that does not answer); WARN for an entry in a locked keyring, and, before any of
+    these, for a project with no vault yet, naming `steward secret create` (#584), or a vault's path steward
+    cannot look at, its folder a link to nothing included; unused unless the backend is `keepassxc` and
+    `agent_prefix` is set.
 - **One writer and merging.** Only the lease holder writes the vault. If Syncthing still produces
   a conflict copy of `agents.kdbx` (`syncthing.CONFLICT`), `handoff` and `resume` stop and name the copy.
   They never merge it themselves, since only the owner's own process holds the vault password (#373): the
@@ -3683,7 +3698,10 @@ epoch, and that the owner corrects the cause on this machine.
    or git's `--init` copy, which git does not record.
 5. **Memory and secrets.** Create the memory symlink, write each agent's guard at the root where it is
    missing (`init.guard_root`, §2), then check the backend `[secrets] backend` names
-   (§6.5); resume never prompts. For `keepassxc`, fail fast if the key file is missing, and check that the
+   (§6.5); resume never prompts. For `keepassxc`, a project with no vault yet (nothing at
+   `vault/agents.kdbx`) has no key file on any machine: warn and name `steward secret create` (#584). A
+   vault's path steward cannot look at, or whose folder is a link to nothing, refuses. With a vault, fail
+   fast if the key file is missing, and check that the
    owner-started broker (#373) answers for the agent prefix, or warn and name `steward secret unlock`; a
    broker steward cannot ask, as its folder cannot be reached, is warned of with the cause and fix §6.5's
    table names for that step's errno, never read as no broker. For

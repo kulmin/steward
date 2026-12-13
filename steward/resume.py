@@ -26,6 +26,9 @@ import signal
 import stat
 import subprocess
 import sys
+import tarfile
+import tempfile
+import time
 import zoneinfo
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
@@ -33,6 +36,7 @@ from typing import NoReturn
 
 from steward import (
     cache,
+    clock,
     config,
     dispatch,
     environment,
@@ -55,8 +59,10 @@ from steward import (
 from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.project import register, registry_path, resolve
 
+INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `install` at for the project
 INSTALL_WAIT = 600  # seconds the tool's `install` may take
 LOADING = 60  # seconds its update waits for the stewards that load its code, each a moment
+LASTING = 3600  # seconds `watch tool` tries again before it says what keeps failing
 SETUP_WAIT = 3600  # seconds a repo's `setup` may take, as long as a lane's whole checkout (`dispatch`)
 PAGE = 1000  # files of Syncthing's need list in one answer
 AGAIN = "; `steward resume` again is safe"
@@ -137,7 +143,7 @@ def _held(error: Exception, epoch: int) -> Refusal:
 
 
 class Later(Refusal):
-    """Why the tool is not updated now, which the next try may find gone, so the coordinator need not act:
+    """Why the tool is not updated now, which the next try may find gone, so the coordinator need not act yet:
     origin did not answer, or processes were still loading the tool's code."""
 
 
@@ -146,10 +152,9 @@ def _tool(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
     (`handoff._tool`), fast-forwarded to its branch on origin, through steward's own git directory for it and
     asked of GitHub at its slug, never by what its own config names; then its `install` runs, its stdout
     `output`, when the commit it is at is not the one this host last installed for the project
-    (`watch.INSTALLED`), so a run again after an install that failed installs again. One at a time on this
-    host, whichever project runs it, by a lock beside the checkout, in its own project's `local/`. Returns
-    what it found, whether the tool's commit changed since this process looked first, so this run's code is
-    the old one, and whether `install` ran."""
+    (`INSTALLED`), so a run again after an install that failed installs again. One at a time on this
+    host, whichever project runs it, by a lock beside the checkout, in its own project's `local/`. Returns what it found, whether this run's code is the old one, as the tool's commit changed since this
+    process looked first or its modules since it loaded them, and whether `install` ran."""
     dispatch.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
     tool, slug = handoff._tool()
     started = dispatch.source_git(tool, "rev-parse", "HEAD")  # before the lock, which another's update holds
@@ -161,15 +166,31 @@ def _tool(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
         if not alone:
             raise process.Cancelled
         branch, head = _pulled(tool, slug)
-        installs = watch.installed(root) != f"{head}\n"
-        if installs:
-            _install(root, tool, head, output)
+        record = events.local_dir(root) / INSTALLED
+        try:
+            installed = events.contents(record, whose="steward", top=events.local_dir(root))
+        except FileNotFoundError:
+            installed = None
+        except OSError as error:  # a link or a FIFO there refuses with its own line (`events.planted`)
+            if error.strerror:
+                dispatch.unlooked(error)
+            raise
+        if installs := installed != f"{head}\n".encode():
+            _install(tool, output)
+            top = events.local_dir(root)
+            _written(record, stat.S_IFREG, lambda: events.replace(record, f"{head}\n", top=top))
     ran = "and installed again" if installs else "installed"
-    return f"tool: {tool} is at origin's {branch}, {head[:12]}, {ran}", head != started, installs
+    return (
+        f"tool: {tool} is at origin's {branch}, {head[:12]}, {ran}",
+        head != started or watch.stale(),
+        installs,
+    )
 
 
 def _pulled(tool: Path, slug: str) -> tuple[str, str]:
-    """The branch the tool's checkout `tool` is on and its commit, once that is fast-forwarded to origin's."""
+    """The branch the tool's checkout `tool` is on and its commit, once that is fast-forwarded to origin's. A
+    commit whose steward does not start is never merged, as each command of this host runs from the checkout:
+    it is tried from a copy of its own first, by a command that reads no project, log or Orca (`starts`)."""
     git = functools.partial(dispatch.source_git, tool)
     if not (branch := handoff._branch(tool)):
         raise Refused(
@@ -197,6 +218,17 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
         git(*dispatch.FETCH, url, tip, remote=url, grows=common)
     except Refusal as unanswered:
         raise Later(*unanswered.args) from None
+    with tempfile.TemporaryDirectory(prefix="steward-") as scratch:  # shown to start before it is merged
+        packed, copy = Path(scratch) / "tar", Path(scratch) / "steward"
+        git("archive", "--format=tar", f"--output={packed}", tip)
+        with tarfile.open(packed) as files:
+            files.extractall(copy, filter="data")
+        if said := watch.starts(copy):
+            broken = (
+                f"the steward at the tip of {tool}'s branch on origin does not start, so this host stays on "
+                "the code it has; merge a fix there, which then arrives by itself",
+            )
+            raise Refusal(*Marked(broken).marked("The commit", tip).marked("It said", Written(said)))
     try:
         with _swapping(tool):
             git("merge", "--ff-only", "--quiet", tip, writes=[ref])
@@ -229,22 +261,21 @@ def _swapping(tool: Path) -> Iterator[None]:
             signal.pthread_sigmask(signal.SIG_SETMASK, masked)
 
 
-def _install(root: Path, tool: Path, head: str, output: int | None) -> None:
-    """Run the tool's `install`, then record `head`, the commit it ran at, which the project's watchers leave
-    the old code for (`watch._renewed`)."""
+def _install(tool: Path, output: int | None) -> None:
+    """Run the tool's `install`."""
     install = tool / "install"
     try:
         with process.group([str(install)], cwd=tool, stdin=subprocess.DEVNULL, stdout=output) as child:
             code = child.wait(timeout=INSTALL_WAIT)
     except FileNotFoundError:
         raise Refused(f"{tool}, the tool's own checkout, has no `install`; check it out whole") from None
+    except OSError as error:
+        cannot = Marked((f"{install} cannot run; make it run, as its first line and its mode bits say how",))
+        raise Refusal(*cannot.marked("The system said", Written(str(error)))) from None
     except subprocess.TimeoutExpired:  # its group is killed as the block is left
         raise Refused(f"the tool's `install` gave no answer in {INSTALL_WAIT} s; run it yourself") from None
     if code:
         raise Refused(f"the tool's `install` exited {code}; run {install} and correct what it says")
-    local = events.local_dir(root)
-    record = local / watch.INSTALLED
-    _written(record, stat.S_IFREG, lambda: events.replace(record, f"{head}\n", top=local))
 
 
 def _again(args: argparse.Namespace) -> NoReturn:
@@ -576,10 +607,11 @@ def _kept(sub: Path, sha: str) -> str | None:
 
 def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> None:
     """Step 5's check of the backend `[secrets] backend` names, which never prompts: none is used while
-    `secrets.agent_prefix` is empty (doctor's rule). For keepassxc the key file must be here, as it never
-    syncs, and the agent the owner unlocks (#373), or one the OS keyring starts (#447), answer for the prefix,
-    else a warning names why none does and both remedies, or, for an agent steward cannot ask, as its folder
-    cannot be reached, the cause and fix `secret.CAUSES` names for that step's errno; for secret-service, a
+    `secrets.agent_prefix` is empty (doctor's rule). For keepassxc a project with no vault yet is warned of
+    (`secret.unmade`, #584); with one, the key file must be here, as it never syncs, and the agent the owner
+    unlocks (#373), or one the OS keyring starts (#447), answer for the prefix, else a warning names why none
+    does and both remedies, or, for an agent steward cannot ask, as its folder cannot be reached, the cause
+    and fix `secret.CAUSES` names for that step's errno; for secret-service, a
     lookup through the owner's desktop keyring, by `secret-tool` where doctor finds it, answer, else a
     warning. The lookup matches no entry and its output goes nowhere, so no value is read."""
     prefix = project.agent_prefix
@@ -587,6 +619,9 @@ def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> Non
         _say("secrets: none used, as secrets.agent_prefix is empty")
         return
     if project.secret_backend == "keepassxc":
+        if secret.unmade(root):
+            _say(f"WARN: secrets: {secret.UNMADE}")
+            return
         key = root / "local" / "keys" / "agents.keyx"
         if not dispatch.probe(stat.S_ISREG, key):
             raise Refused(
@@ -704,13 +739,16 @@ def _report(root: Path, zone: zoneinfo.ZoneInfo, environ: dict[str, str]) -> Non
 
 
 # `steward watch tool`: step 1 alone, again and again, while a root coordinates here (#585).
+# `since`: when (`time.monotonic`) the tries that fail for now began
+_FAILING: dict[str, float] = watch.KEPT.setdefault("failing", {})
 
 
 def _tick(root: Path, environ: dict[str, str], *_) -> None:
     """Update the tool (`_tool`), and say in the log why it cannot be (`tool.stuck`), once until it is at
     origin's commit and installed again (`tool.updated`), or the cause is another: by the log, so a watcher
     started again says nothing twice, and by steward's own words, as what git said names other files with
-    each merge. What the next try may find gone (`Later`) is a line on stderr, as any failed tick's."""
+    each merge. What the next try may find gone, `Later` or any error but a refusal, is a line on stderr, as
+    any failed tick's, until it has lasted LASTING: then it is said so too, whatever it is."""
     host = events.host_id(root, environ, create=True)
     connection = cache.refresh(root)
     try:
@@ -720,15 +758,22 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
     told = next((lanes.event_data(row).get("cause") for row in last if row["kind"] == "tool.stuck"), None)
     try:
         said, _, installs = _tool(root, output=2)  # stdout holds only the watcher's lines
-    except Later:
-        raise
-    except (Refused, config.ConfigError) as error:
+    except watch.ERRORS as error:
         why = Marked(parts(error))
+        if isinstance(error, Later) or not isinstance(error, (Refused, config.ConfigError)):
+            if time.monotonic() < _FAILING.setdefault("since", time.monotonic()) + LASTING:
+                raise
+            lasting = (
+                f"{dispatch.CHECKOUT}, the tool's own checkout, could not be updated for "
+                f"{clock.span(LASTING)}, so this host may run old code; clear what stops it",
+            )
+            why = Marked(lasting).marked("The last try said", *map(Written, why))
         cause = log.recordable(*why.split()[0])
         if cause == told:
             return
         kind, data = "tool.stuck", {"cause": cause, "text": plain.fitted(*why)}
     else:
+        _FAILING.clear()
         if not (installs or told):
             return
         kind, data = "tool.updated", {"text": said}

@@ -1646,6 +1646,10 @@ def left(kdbx, key):
     return sorted(os.listdir(kdbx.parent)), sorted(os.listdir(key.parent))
 
 
+DEAD = (  # what `secret.unmade` says of the vault's folder, a link to nothing
+    "{} is a link to nothing, so steward cannot tell whether the project has a vault; restore what it "
+    "links to"
+)
 NEXT = (
     "; `steward secret remember` keeps the vault's password in the OS keyring, or `steward secret unlock` "
     "opens it"
@@ -1692,7 +1696,17 @@ def test_create_makes_the_vault_its_key_file_and_groups_with_the_password_on_std
 
 
 @pytest.mark.parametrize(
-    "case", ["agent markers", "no terminal", "no prefix", "vault", "link", "secret-service", "key file"]
+    "case",
+    [
+        "agent markers",
+        "no terminal",
+        "no prefix",
+        "vault",
+        "link",
+        "dead folder",
+        "secret-service",
+        "key file",
+    ],
 )
 def test_create_refuses_before_its_prompt_and_makes_nothing(vault, project, tmp_path, monkeypatch, case):
     # Only the owner, at a terminal of their own, is asked, and never for a refusal: a prefix that names no
@@ -1707,9 +1721,12 @@ def test_create_refuses_before_its_prompt_and_makes_nothing(vault, project, tmp_
         key.unlink()
     if case == "link":
         kdbx.symlink_to(tmp_path / "nothing")
+    if case == "dead folder":
+        kdbx.parent.rmdir()
+        kdbx.parent.symlink_to(tmp_path / "nothing")
     if case == "agent markers":
         monkeypatch.setenv("CLAUDECODE", "1")
-    there = sorted([*kdbx.parent.iterdir(), *key.parent.iterdir()])
+    there = sorted([*kdbx.parent.glob("*"), *key.parent.iterdir()])
     with terminal(project, tmp_path, "secret", "create", tty=case != "no terminal", prompt=False) as session:
         status, out, err = session.done()
     assert (status, out) == (1, "") and err == "steward secret create: " + {
@@ -1719,11 +1736,12 @@ def test_create_refuses_before_its_prompt_and_makes_nothing(vault, project, tmp_
         'set it in project.toml first, for example "agents/<project>/"',
         "vault": f"refused: a vault is already at {kdbx}{NEXT}",
         "link": f"refused: a vault is already at {kdbx}{NEXT}",
+        "dead folder": DEAD.format(kdbx.parent),
         "secret-service": f"refused: a vault is already at {kdbx}",
         "key file": f"refused: a key file is already at {key}, and a new vault gets a new one; move it away "
         "first",
     }[case] + "\n"
-    assert not vault.exists() and sorted([*kdbx.parent.iterdir(), *key.parent.iterdir()]) == there
+    assert not vault.exists() and sorted([*kdbx.parent.glob("*"), *key.parent.iterdir()]) == there
 
 
 @pytest.mark.parametrize(
@@ -1882,6 +1900,23 @@ def test_doctor_shows_whether_the_agent_starts_from_the_os_keyring_without_readi
         "OK",
         "off: steward cannot look into the OS keyring: gdbus could not look for it (exit 1)",
     )
+    vault_path = project / "vault" / "agents.kdbx"
+    vault_path.parent.chmod(0)  # never read as no vault, which would name `create`
+    try:
+        status, said = line()
+    finally:
+        vault_path.parent.chmod(0o700)
+    assert status == "WARN" and said.startswith(
+        f"off: steward cannot look at {vault_path} (Permission denied)"
+    )
+    vault_path.unlink()  # a project whose vault is still to be made (#584), whatever the keyring holds
+    assert line() == ("WARN", f"off: {secret.UNMADE}")
+    vault_path.symlink_to(tmp_path / "nothing")  # a link to nothing is never read as no vault: the file's
+    assert secret.UNMADE not in line()[1]
+    vault_path.unlink()
+    vault_path.parent.rmdir()
+    vault_path.parent.symlink_to(tmp_path / "nothing")  # and the folder's
+    assert line() == ("WARN", f"off: {DEAD.format(vault_path.parent)}")
     assert "secret-tool" not in (tmp_path / "keyring-argv").read_text()
 
 

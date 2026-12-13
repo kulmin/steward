@@ -162,12 +162,6 @@ CHECKOUT_WAIT = 3600  # and the one that writes a lane's whole tree (`add_worktr
 # git directory does not change at all (`git`'s `grows`): however long it takes while it progresses
 GIT_STALL = 120
 CHECKOUT = Path(__file__).resolve().parent.parent
-# The skills a lane's contract holds (`contract`), read as this module loads, so a steward that runs on across
-# the tool's update gives the contract of its own version, whole
-CONTRACTS = {
-    name: (CHECKOUT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
-    for name in ("steward-lane", "steward-gate")
-}
 OWN_LIMITS = (errno.EMFILE, errno.ENFILE, errno.ENOMEM)  # steward's, which stop its reading, never a lane's
 # The link check's bound on the entries it reads of a lane's git directory (`followed`), before every git of
 # steward's there, a watcher tick's too: 130 ms of reading in the worst run measured, on a loaded host
@@ -2055,7 +2049,9 @@ def snippets(config: Config, kind: str) -> list[tuple[str, str]]:
 def contract(kind: str) -> str:
     """The lane contract (DESIGN §1): the steward-lane skill, and for a gate the steward-gate skill too."""
     names = ("steward-lane", "steward-gate") if kind == "gate" else ("steward-lane",)
-    return "\n\n".join(CONTRACTS[name] for name in names)
+    return "\n\n".join(
+        (CHECKOUT / "skills" / name / "SKILL.md").read_text(encoding="utf-8") for name in names
+    )
 
 
 def preamble(

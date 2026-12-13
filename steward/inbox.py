@@ -441,7 +441,8 @@ def _text(root: Path, value: object) -> str:
     return plain.text_of(root, value).strip()
 
 
-_SAID: dict[str, str] = {}  # the Runs this watcher said it cannot pull, and still cannot, with their remedy
+# The Runs this watcher said it cannot pull, and still cannot, with their remedy
+_SAID: dict[str, str] = watch.KEPT.setdefault("nopull", {})
 
 
 def _tick(root: Path, environ: dict[str, str], interval: float, spare: orca.Spare | None = None, *_) -> None:

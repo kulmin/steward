@@ -58,7 +58,7 @@ from typing import BinaryIO, NoReturn
 # (`watch.refused`) can load no module to word itself (#417)
 from steward import config, environment, events, lanes, lease, log, process, watch
 from steward.config import Config, ConfigError
-from steward.dispatch import SCRUBBED_NAMES, Marked, Refusal, Refused, Written, parts
+from steward.dispatch import SCRUBBED_NAMES, Marked, Refusal, Refused, Written, parts, probe
 from steward.events import EventError
 from steward.project import ProjectError, resolve
 from steward.scrub import SecretError
@@ -89,6 +89,10 @@ TOTP = "totp"  # the field whose value is an entry's current TOTP code, never it
 # or a period beside `TOTP Seed`) and KeePass 2.x's `TimeOtp-Secret-Base32`. No read hands them out
 SEEDS = ("otp", "totp seed", "totp settings", "timeotp-secret-base32")
 VAULT = Path("vault", "agents.kdbx")  # below the root
+UNMADE = (  # what resume and doctor say while `unmade`
+    "the project has no vault here yet, so no lane reads a secret; where no other machine has one, the owner "
+    "makes it with `steward secret create` at their own terminal"
+)
 # In `local/`, where no Codex lane writes: the resolved path of each file a `get --to-file` of this host
 # made, which doctor flags while it names a file through no link (`left`): never a path a log names (#451)
 MADE = "secret-files.json"
@@ -685,7 +689,7 @@ def _create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
         else ""
     )
     kdbx, key = vault.vault, vault.key_file
-    if os.path.lexists(kdbx):
+    if not unmade(root):
         raise Refusal(f"refused: a vault is already at {kdbx}{then}")
     if os.path.lexists(key):
         raise Refusal(
@@ -811,12 +815,30 @@ def _forget(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     return 0
 
 
+def unmade(root: Path) -> bool:
+    """Whether nothing is at the vault's path, not even a link to nothing: what resume, doctor and `create`
+    ask (#584). A path steward cannot look at refuses (`dispatch.probe`), as does a folder that is a link to
+    nothing, such as one on a disk not mounted, through which any look finds nothing."""
+    vault = root / VAULT
+    if probe(stat.S_ISLNK, vault.parent, follow=False) and not probe(lambda mode: True, vault.parent):
+        raise Refused(
+            f"{vault.parent} is a link to nothing, so steward cannot tell whether the project has a vault; "
+            "restore what it links to"
+        )
+    return not probe(lambda mode: True, vault, follow=False)
+
+
 def autonomy(project: Config, environ: dict[str, str]) -> tuple[str, ...]:
     """Doctor's `secret.keyring` line: whether a command that needs the vault starts the agent from the OS
-    keyring with no prompt (#447), as `_remembered` decides: the owner's login in `environ` first, then the
-    keyring's look, which reads no password."""
+    keyring with no prompt (#447): a vault to unlock first (`unmade`), then, as `_remembered` decides, the
+    owner's login in `environ` and the keyring's look, which reads no password."""
     if project.secret_backend != "keepassxc" or not project.agent_prefix:
         return "OK", "unused: only keepassxc's agent unlocks from it, while secrets.agent_prefix is set"
+    try:
+        if unmade(project.root):
+            return "WARN", f"off: {UNMADE}"
+    except Refused as error:
+        return "WARN", "off: ", *parts(error)
     if _login(environ) is None:
         return "OK", f"off: {NO_LOGIN}"
     found = keyring(project)

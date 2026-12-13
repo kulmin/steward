@@ -92,7 +92,15 @@ class Runs:
         self.root, self.group, self.environ = root, group, environ
         self.started: dict[str, _Run] = {}
         self.ended: dict[str, tuple[config.Check, tuple | None]] = {}  # each one's check and what it `said`
-        self.due: dict[str, float] = {}  # monotonic
+        self.due: dict[str, float] = watch.KEPT.setdefault("due", {})  # monotonic
+        self.leaving = False  # for the tool's new code, so no run starts (`rests`)
+
+    def rests(self, leaving: bool) -> bool:
+        """Whether no run is in flight, nor an outcome unwritten, which the watcher waits for before it leaves
+        for the tool's new code: each run ends by its own timeout at the latest, and a check due meanwhile
+        starts there."""
+        self.leaving = leaving
+        return not (self.started or self.ended)
 
     def end(self, name: str, late: bool = False, last: bool = False) -> None:
         """End the run of `name`: kill what is left of its group, reap its leader and keep its outcome until
@@ -131,6 +139,7 @@ class Runs:
     def close(self) -> None:
         """At the watcher's end, which kills every run in flight: what a busy cache leaves unwritten then is
         named on stderr."""
+        watch.KEPT.pop("due", None)  # the next runner's checks are due at once
         for name in list(self.started):
             self.end(name, last=True)
         try:
@@ -151,6 +160,8 @@ def _tick(root: Path, environ: dict[str, str], interval: float, runs: Runs, *_) 
         elif time.monotonic() - run.began >= run.check.timeout:
             runs.end(name, late=True)
     runs.write()
+    if runs.leaving:
+        return
     for check in config.load(root).checks:
         if check.group != runs.group or check.name in runs.started:
             continue
@@ -259,4 +270,5 @@ watch.WATCHERS["checks"] = watch.Watcher(
     lambda root, group, environ: closing(Runs(root, group, environ)),
     interval=1.0,
     grouped=True,
+    rests=Runs.rests,
 )

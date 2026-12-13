@@ -2150,19 +2150,18 @@ def _agent_tmp(launch: dict, environ: Mapping[str, str]) -> list[tuple[str, ...]
     scratchpads beside it first (`dispatch.scratchpads`), giving the owner's bits back on each directory in
     it, and nothing else (#427, #589). Stops at the first it cannot delete, or whose scratchpads it cannot
     tell, as the directory itself may be all that names them, and returns what is left of it, by its cause,
-    as `_remove` does: a link there or above it, or the first entry it could not delete, a name the lane
-    chose, behind its marker."""
+    as `_remove` does: a link at or above any of them, before it deletes one, or the first entry it could not
+    delete, a name the lane chose, behind its marker."""
     for tmp in dispatch.agent_tmp(launch, environ):
         try:
             held = [*dispatch.scratchpads(tmp, environ, restore=True), tmp]
         except Refusal as refused:
             return [Marked((f"its agent's temporary directory {tmp}: ", *refused.args))]
+        held = [path for path in held if os.path.lexists(path)]
+        if at := dispatch.linked(held):
+            link = f"{at} is a link{dispatch.FOUND}; clear that, then retire the lane"
+            return [(f"its agent's temporary directory {tmp}: ", link)]
         for path in held:
-            if not os.path.lexists(path):
-                continue
-            if at := dispatch.linked([path]):
-                link = f"{at} is a link{dispatch.FOUND}; clear that, then retire the lane"
-                return [(f"its agent's temporary directory {path}: ", link)]
             failed = dispatch.delete(path, restore=True)
             if not os.path.lexists(path):
                 continue

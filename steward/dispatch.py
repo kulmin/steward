@@ -2025,30 +2025,35 @@ def scratchpads(tmp: Path, environ: Mapping[str, str], *, restore: bool = False)
     """The directories `s/<12 digits>` Claude Code 2.1.346 keeps beside `tmp`, its own for a lane's tree
     (`agent_tmp`), for the sessions that ran there: a scratchpad each, named by the session's id alone
     (DESIGN §2, `lane retire`). Those sessions are the ones the tree's slug names, in `tmp` and in Claude's
-    transcripts, which outlive it. One that another slug names too, in either place, may be someone else's
-    and is left out. A look that fails is never read as nothing there: it raises Refusal, naming what it
-    looked up, once `restore`, a retire's, gave the owner's bits back on `tmp` alone. None for a directory in
-    the root, a plain lane's own or a Codex home, which holds all of its agent's."""
+    transcripts, which outlive it. A scratchpad is the lane's only on proof: one whose session another slug
+    names too, in either place, may be someone else's and is left out, and while steward cannot tell, it
+    raises Refusal, saying why: a look failed, once `restore`, a retire's, gave the owner's bits back on `tmp`
+    alone, never through a link; or, beside a scratchpad, Claude's transcripts are missing, or in one folder
+    for every tree. None for a directory in the root, a plain lane's own or a Codex home, which holds all of
+    its agent's."""
     from steward import environment  # here, as environment imports this module
 
     top, slug = tmp.parent, tmp.name
     if top.name != f"claude-{os.getuid()}":
         return []
-    if at := linked([tmp]):
-        raise Refusal(f"{at} is a link{FOUND}; clear that, then retire the lane")
 
-    def look(how: Callable, path: Path, nothing: object = None):
+    def untold(why: str, step: str, marker: str, path: Path) -> Refusal:
+        said = f"steward could not tell which scratchpads are its sessions' ({why}), so it deletes nothing "
+        cause = Marked((said, f"there; {step}, then retire the lane"))
+        return Refusal(*cause.marked(marker, Written(str(path))))
+
+    def look(how: Callable, path: Path, *missing: object):
+        """`how(path)`, or `missing` where nothing is there; without one, that is a failed look too."""
         try:
             return how(path)
-        except (FileNotFoundError, NotADirectoryError):
-            return nothing
         except OSError as error:
-            said = f"steward could not tell which scratchpads are its sessions' ({error.strerror}), so it "
-            step = "deletes nothing there; make what it could not look up readable, then retire the lane"
-            raise Refusal(*Marked((said, step)).marked("It could not look up", Written(str(path)))) from None
+            if missing and isinstance(error, (FileNotFoundError, NotADirectoryError)):
+                return missing[0]
+            step = "make what it could not look up readable, or set the CLAUDE_CONFIG_DIR its agent had"
+            raise untold(str(error.strerror), step, "It could not look up", path) from None
 
-    mode = getattr(look(os.lstat, tmp), "st_mode", 0)
-    if restore and stat.S_ISDIR(mode) and mode & stat.S_IRWXU != stat.S_IRWXU:
+    mode = getattr(look(os.lstat, tmp, None), "st_mode", 0)
+    if restore and stat.S_ISDIR(mode) and mode & stat.S_IRWXU != stat.S_IRWXU and not linked([tmp]):
         look(lambda path: os.chmod(path, stat.S_IMODE(mode) | stat.S_IRWXU), tmp)
     projects, found = environment.claude_dir(environ) / "projects", []
     named = {
@@ -2056,10 +2061,14 @@ def scratchpads(tmp: Path, environ: Mapping[str, str], *, restore: bool = False)
     }
     for session in sorted(filter(CLAUDE_SESSION.fullmatch, named)):
         number = int.from_bytes(hashlib.sha256(session.encode()).digest()[:8], "big")
-        if look(os.lstat, scratchpad := top / "s" / f"{number % 10**12:012}") is None:
+        if look(os.lstat, scratchpad := top / "s" / f"{number % 10**12:012}", None) is None:
             continue
-        others = [at / name for at in (projects, top) for name in look(os.listdir, at, []) if name != slug]
-        if all(look(os.lstat, at / name) is None for at in others for name in (session, f"{session}.jsonl")):
+        if environ.get("CLAUDE_CONFIG_DIR") and environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
+            why = "CLAUDE_CODE_PROJECT_DIR_NAME has Claude keep every tree's transcripts in one folder"
+            raise untold(why, "delete the scratchpad if it is the lane's", "The scratchpad", scratchpad)
+        others = [at / name for at in (projects, top) for name in look(os.listdir, at) if name != slug]
+        names = (session, f"{session}.jsonl")
+        if all(look(os.lstat, at / name, None) is None for at in others for name in names):
             found.append(scratchpad)
     return found
 

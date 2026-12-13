@@ -685,9 +685,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`projects/<slug>/` in its config directory, by the retire's environment), which outlive it, so `doctor`
   finds what an earlier retire left. A session another slug names too, in either place, may be someone else's,
   and a scratchpad no session of the lane's accounts for has no owner steward can tell: both are kept. They
-  go before the slug's own directory, which may be all that names them. A look that fails is never read as
-  nothing there: but for the slug's own directory, whose owner's bits the retire first gives back, it deletes
-  nothing and names what it could not look up, and a retire again tries again. Left behind, by choice, is the
+  go before the slug's own directory, which may be all that names them. A retire deletes on proof alone: while
+  steward cannot tell whose a scratchpad is, it deletes neither, says why, and a retire again tries again.
+  That is so when a look fails, but for the slug's own directory, whose owner's bits the retire first gives
+  back; when there is a scratchpad but no `projects/`, which Claude must have written, so the config directory
+  is not the agent's; and while `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_PROJECT_DIR_NAME` are both set, as Claude
+  then keeps every tree's transcripts in one folder. Left behind, by choice, is the
   same version's `bash-edit-diff/`, its Bash tool's diffs, named by another hash of the session id: 17 to 35
   inodes and 14 to 82 KB a session, over 14 sessions.
   Codex 0.166.0 keeps none of its own; a Codex Orca lane's `CODEX_HOME` in the root is on its record

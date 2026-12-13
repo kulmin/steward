@@ -769,7 +769,8 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
     # none. A live lane with none of its own in the root is named by what its start recorded (`tmp_own`): a
     # steward before #427 started it, or its own, within the bound (`plain.TMP_MOST`, here the test root's
     # own path), could not be made; never one whose start has not launched its agent yet (`launched`). And a
-    # retired lane's session's scratchpad, which its transcript still names (#589), never a live lane's.
+    # retired lane's session's scratchpad, which its transcript still names (#589), never a live lane's, nor
+    # a lane with nothing left there, under a link too; and once, why steward could not look them up.
     top = Path(os.environ["CLAUDE_CODE_TMPDIR"], f"claude-{os.getuid()}")
     tmp = project / "local" / "lanes" / "lane_01S.tmp"
     claude = {
@@ -788,6 +789,9 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
         record = {"backend": "plain", "kind": "author", "agent": agent, "worktree": str(tree), **more}
         lanes.write_record(project, lane, record)
         claude[lane].mkdir(parents=True)
+    (linked := tmp_path / top.name).symlink_to(top)
+    record = {"backend": "orca", "kind": "author", "agent": "claude", "worktree": str(tmp_path / "gone")}
+    lanes.write_record(project, "lane_01K", {**record, "tmp": [str(linked / "-gone")], "retired": True})
     scratchpads = {}
     for lane, session in (
         ("lane_01R", f"{0:08}-0000-4000-8000-{1:012}"),
@@ -821,6 +825,15 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
     ]
     missing = [check["detail"] for check in report["checks"] if check["name"] == "lane.worktree"]
     assert [detail.split("'")[0] for detail in missing] == ["lane_01L"], missing
+    left.rmdir()
+    os.chmod(unread := environment.claude_dir(os.environ) / "projects" / left.name, 0)
+    try:
+        report = doctor.diagnose(str(project), dict(os.environ), project)
+    finally:
+        os.chmod(unread, 0o700)
+    (warned,) = [check["detail"] for check in report["checks"] if "lane_01R" in check["detail"]]
+    assert warned.startswith("lane_01R is retired, but steward could not tell which scratchpads")
+    assert warned.endswith(f"It could not look up: {unread}")
 
 
 def test_doctor_warns_when_the_logs_run_more_than_a_day_past_this_hosts_clock(project):

@@ -23,6 +23,7 @@ import functools
 import itertools
 import math
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -236,16 +237,35 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
                 files.extractall(copy, filter="fully_trusted")
         where = f"at the tip of {tool}'s branch on origin ({tip[:12]})"
         _tried(copy, where, "merge a fix there, which arrives by itself")
+    look = functools.partial(git, errors="surrogateescape")  # for paths
+    names = look("diff-tree", "-r", "-z", "--name-only", "--no-renames", "HEAD", tip).split("\0")[:-1]
+    index = Path(look("rev-parse", "--path-format=absolute", "--git-path", "index"))
+    changed = functools.partial(git, "status", "--porcelain", "--untracked-files", "--", *map(Written, names))
+    own = git("rev-list", "--max-count=1", "HEAD", f"^{tip}") or changed()  # for which git refuses the merge
     try:
-        with _swapping(tool):
+        with _swapping(tool), _restoring(index, *(tool / name for name in names)):
             git("merge", "--ff-only", "--quiet", tip, writes=[ref])
     except dispatch.Failed as failed:
-        stuck = (
-            f"{tool}, the tool's own checkout, cannot fast-forward to its branch on origin: they have "
-            "diverged, or a change there is in the way; commit your change, if there is one, then rebase "
-            "onto origin's (`git pull --rebase`), which keeps your commits"
+        left = ""
+        if own:
+            why = (
+                "they have diverged, or a change there is in the way; commit your change, if there is one, "
+                "then rebase onto origin's (`git pull --rebase`), which keeps your commits"
+            )
+        else:
+            why = (
+                "git could not write all of it; clear what stopped the write, such as a full disk or a "
+                "directory without write permission, and the next try updates it"
+            )
+            if left := changed():
+                why += (
+                    ", once you put back what steward could not (`git restore <file>`; delete an added one)"
+                )
+        stuck = Marked(
+            (f"{tool}, the tool's own checkout, cannot fast-forward to its branch on origin: {why}",)
         )
-        raise Refusal(*Marked((stuck,)).marked("Git said", parts(failed)[-1])) from None
+        stuck = stuck.marked("Not put back", Written(left)) if left else stuck
+        raise Refusal(*stuck.marked("Git said", parts(failed)[-1])) from None
     return branch, git("rev-parse", "HEAD")
 
 
@@ -264,6 +284,35 @@ def _swapping(tool: Path) -> Iterator[None]:
             yield
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, masked)
+
+
+@contextlib.contextmanager
+def _restoring(*paths: Path) -> Iterator[None]:
+    """Where a merge that fails leaves each of `paths`, git's index, then each file it may touch, as it was
+    before, a hand's change too. By a hard link to each, made beside the index: git replaces a file, never
+    writes into it, so a rename puts it back, on a full disk too. Without every link, no merge starts. Under
+    the lock of `_swapping`, so links already there are those of a process that was killed."""
+    scratch, kept = paths[0].with_name("steward-old"), {}
+    shutil.rmtree(scratch, ignore_errors=True)
+    scratch.mkdir()
+    for path in paths:
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            kept[path] = scratch / str(len(kept))
+            os.link(path, kept[path], follow_symlinks=False)
+    try:
+        yield
+    except BaseException:
+        for path in sorted(paths, key=kept.__contains__):  # the new first, which may be in the way
+            with contextlib.suppress(OSError):  # the caller looks at what is left
+                if path in kept:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    kept[path].replace(path)
+                else:
+                    path.unlink()
+                    os.removedirs(path.parent)
+        raise
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def _install(tool: Path, output: int | None) -> None:

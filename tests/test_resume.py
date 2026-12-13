@@ -2417,6 +2417,54 @@ def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_per
     assert capfd.readouterr().out == ""  # the watcher's stdout holds only its lines
 
 
+def test_a_merge_whose_write_fails_leaves_each_file_as_it_was_and_arrives_once_writes_work(lab, monkeypatch):
+    def tick():
+        resume_module._tick(lab.root, dict(os.environ))
+        return [event["data"]["text"] for event in logged(lab.root, "tool.stuck")]
+
+    def held():
+        files = [path for path in lab.tool.rglob("*") if ".git" not in path.parts and path.is_file()]
+        return {path: path.read_text() for path in files}, git("status", "--porcelain", cwd=lab.tool)
+
+    for name in ("gone", "shut"):
+        (lab.tool_seed / name).mkdir()
+    ready = f"print({watch.RENEWED!r})"
+    old = pushed(lab, {"bin/steward": ready, "gone/a": "old\n", "more": "old\n", "shut/a": "old\n"})
+    assert tick() == [] and git("rev-parse", "HEAD", cwd=lab.tool) == old
+    (lab.tool / "mine").write_text("a hand's\n")
+    left = lab.tool / ".git" / "steward-old"  # by an update that was killed
+    left.mkdir()
+    (left / "0").write_text("older\n")
+    before = held()
+    shutil.rmtree(lab.tool_seed / "gone")
+    (lab.tool_seed / "fresh").mkdir()
+    head = pushed(lab, {"fresh/a": "new\n", "more": "new\n", "shut/a": "new\n"})
+    (lab.tool / "shut").chmod(0o555)  # git deletes, adds and replaces the others, then fails here
+    try:
+        (text,) = tick()
+        assert "; clear what stopped the write" in text and "shut/a" in text.partition("Git said")[2]
+        assert held() == before and git("rev-parse", "HEAD", cwd=lab.tool) == old
+        assert not (lab.tool / "fresh").exists() and not left.exists()
+        assert len(tick()) == 1
+        make = os.mkdir
+
+        def full(path, *args, **kwargs):
+            if Path(path) == lab.tool / "gone":
+                raise OSError(errno.ENOSPC, "no space")
+            make(path, *args, **kwargs)
+
+        with monkeypatch.context() as disk:  # not even for a directory: what is left is said
+            disk.setattr(os, "mkdir", full)
+            assert "Not put back:  D gone/a. Git said: " in tick()[-1]
+        git("restore", "gone/a", cwd=lab.tool)  # by the step it names
+        assert held() == before
+    finally:
+        (lab.tool / "shut").chmod(0o755)
+    tick()
+    assert told(lab)[-1] == "tool.updated" and git("rev-parse", "HEAD", cwd=lab.tool) == head
+    assert (lab.tool / "more").read_text() == "new\n" and held()[1] == before[1]
+
+
 def test_what_fails_for_now_is_said_once_it_has_lasted_and_no_cause_twice_around_it(lab, monkeypatch):
     def tick(lasting=3600):
         monkeypatch.setattr(resume_module, "LASTING", lasting)

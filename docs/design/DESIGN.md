@@ -225,8 +225,14 @@ whichever project's watcher or resume makes it.
   tries the same code again 5 minutes after the last trial, and changed code at the next tick. Going over is
   no start of the relay, so it arms no watcher then, as `steward handoff` may have stopped them. Watchers
   that a steward from before this started do not go over: after its first install, a root is restarted once.
+- **A merge that fails part way,** as on a full disk, leaves no mix: before it, steward makes a hard link to
+  each file it may touch and to git's index, in `steward-old/` in the checkout's git directory, and without
+  every link starts no merge. It puts them back by a rename, which needs no space, and removes each file that
+  was not there before, all before it gives the lock back, so a hand's change stays. The line then names what
+  git could not write, and what could not be put back, if anything; a later tick tries again. A kill or a power
+  cut in the middle is not covered: the next merge only clears the links it left.
 - **What cannot update is left as it is,** and said as a `TOOL` line with its fix (`tool.stuck`): a checkout on
-  no branch, on one origin lacks, diverged or with a change in the way, a failed trial or `install`, and, once
+  no branch, one origin lacks, diverged or changed by a hand, a failed write, trial or `install`, and, once
   it has lasted an hour, anything else, such as an origin that does not answer. A failed trial's fix is made
   where the code is: on origin, or in a checkout a hand changed, and each step named leads back to the tip of
   the branch the checkout followed. Each state is said once until the next update (`tool.updated`), whatever

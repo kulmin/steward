@@ -1,5 +1,6 @@
 import contextlib
 import errno
+import hashlib
 import json
 import os
 import re
@@ -795,7 +796,8 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
         transcript = environment.claude_dir(os.environ) / "projects" / claude[lane].name / f"{session}.jsonl"
         transcript.parent.mkdir(parents=True)
         transcript.touch()
-        scratchpads[lane] = top / "s" / dispatch._session_names(session)[0]
+        number = int.from_bytes(hashlib.sha256(session.encode()).digest()[:8], "big")
+        scratchpads[lane] = top / "s" / str(number)[-12:]
         scratchpads[lane].mkdir(parents=True)
     (tmp_path / "worktrees" / "lane_01M").mkdir(parents=True)
     tmp.mkdir()

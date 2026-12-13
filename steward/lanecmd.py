@@ -2146,24 +2146,30 @@ def _remove(
 
 
 def _agent_tmp(launch: dict, environ: Mapping[str, str]) -> list[tuple[str, ...]]:
-    """Delete each of the lane's agent's temporary directories (`dispatch.agent_dirs`), giving the owner's
-    bits back on each directory in it, and nothing else (#427). Stops at the first it cannot delete, as the
-    last names the sessions of those before it, and returns what is left of it, by its cause, as `_remove`
-    does: a link there or above it, or the first entry it could not delete, a name the lane chose, behind
-    its marker."""
-    for tmp in dispatch.agent_dirs(launch, environ):
-        if not os.path.lexists(tmp):
-            continue
-        if at := dispatch.linked([tmp]):
-            link = f"{at} is a link{dispatch.FOUND}; clear that, then retire the lane"
-            return [(f"its agent's temporary directory {tmp}: ", link)]
-        failed = dispatch.delete(tmp, restore=True)
-        if not os.path.lexists(tmp):
-            continue
-        why = f" ({failed[1].strerror or failed[1]})" if failed else ""
-        said = f"its agent's temporary directory {tmp}: steward could not delete all of it{why}; "
-        found = Marked((said, "make what is left deletable, then retire the lane"))
-        return [found.marked("The first entry left", Written(failed[0])) if failed else found]
+    """Delete each of the lane's agent's temporary directories (`dispatch.agent_tmp`), its sessions'
+    scratchpads beside it first (`dispatch.scratchpads`), giving the owner's bits back on each directory in
+    it, and nothing else (#427, #589). Stops at the first it cannot delete, or whose scratchpads it cannot
+    tell, as the directory itself may be all that names them, and returns what is left of it, by its cause,
+    as `_remove` does: a link there or above it, or the first entry it could not delete, a name the lane
+    chose, behind its marker."""
+    for tmp in dispatch.agent_tmp(launch, environ):
+        try:
+            held = [*dispatch.scratchpads(tmp, environ, restore=True), tmp]
+        except Refusal as refused:
+            return [Marked((f"its agent's temporary directory {tmp}: ", *refused.args))]
+        for path in held:
+            if not os.path.lexists(path):
+                continue
+            if at := dispatch.linked([path]):
+                link = f"{at} is a link{dispatch.FOUND}; clear that, then retire the lane"
+                return [(f"its agent's temporary directory {path}: ", link)]
+            failed = dispatch.delete(path, restore=True)
+            if not os.path.lexists(path):
+                continue
+            why = f" ({failed[1].strerror or failed[1]})" if failed else ""
+            said = f"its agent's temporary directory {path}: steward could not delete all of it{why}; "
+            found = Marked((said, "make what is left deletable, then retire the lane"))
+            return [found.marked("The first entry left", Written(failed[0])) if failed else found]
     return []
 
 

@@ -311,7 +311,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         for missing in _missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)
         for left in _agent_leftovers(config.root, launches, environ):
-            check("lane.tmp", "WARN", left)
+            check("lane.tmp", "WARN", *left)
         why = plain.unlistenable(plain.server(config.root))
         if why and chosen == "plain" and plain.tmux(environ):  # what `plain.spawn` refuses
             check("tmux.server", "FAIL", why, "; until then, `lane start` refuses")
@@ -828,15 +828,16 @@ def _missing_worktrees(launches: dict[str, dict]) -> list[str]:
     ]
 
 
-def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, str]) -> list[str]:
+def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, str]) -> list[tuple[str, ...]]:
     """Each live plain lane whose start launched its agent (`launched`) with no temporary directory of its own
     inside the root, by what its record shows (`tmp_own`): its start found the root too deep for one
     (`plain.TMP_MOST`) or could not make it, or a steward before #427 started it, with what it uses instead
     once a spawn recorded that; and
     each lane this host retired, or stopped once a removal of steward's took its worktree (`removing`), whose
-    agent's temporary directories (`dispatch.agent_dirs`) are still there, as a retire before #427 or #589 or
-    one that could not delete all of them left them, with the retire that removes them."""
-    found = []
+    agent's temporary directory (`dispatch.agent_tmp`) or a scratchpad of its sessions'
+    (`dispatch.scratchpads`) is still there, as a retire before #427 or #589 or one that could not delete all
+    of it left it, with the retire that removes it, or why steward cannot tell."""
+    found: list[tuple[str, ...]] = []
     for lane, launch in launches.items():
         gone = launch.get("retired") or (launch.get("removing") and not os.path.lexists(launch["worktree"]))
         live = not gone and launch.get("launched", True) and launch.get("backend") == "plain"
@@ -850,17 +851,24 @@ def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, s
             if launch.get("tmp_own") is None:  # its start tried none
                 why = "a steward before #427 started it"
             uses = f", {', '.join(launch['tmp'])}, which its retire deletes" if launch.get("tmp") else ""
-            found.append(
-                f"{lane}'s agent has no temporary directory inside the root, as {why}: "
-                f"it uses its default{uses}"
-            )
-        for tmp in dispatch.agent_dirs(launch, environ) if gone else ():
-            if os.path.lexists(tmp):
-                state = "retired" if launch.get("retired") else "stopped, its worktree removed"
-                found.append(
-                    f"{lane} is {state}, but its agent's temporary directory {tmp} is still there: make it "
-                    f"deletable, then run `steward lane retire {lane}`, which removes it"
+            said = f"{lane}'s agent has no temporary directory inside the root, as {why}: "
+            found.append((said, f"it uses its default{uses}"))
+        state = "retired" if launch.get("retired") else "stopped, its worktree removed"
+        for tmp in dispatch.agent_tmp(launch, environ) if gone else ():
+            try:
+                held = [*dispatch.scratchpads(tmp, environ), tmp]
+            except dispatch.Refusal as refused:
+                if not os.path.lexists(tmp):  # else the retire named below says it, unless it can clear it
+                    found.append((f"{lane} is {state}, but ", *refused.args))
+                held = [tmp]
+            found += [
+                (
+                    f"{lane} is {state}, but its agent's temporary directory {path} is still there: make it ",
+                    f"deletable, then run `steward lane retire {lane}`, which removes it",
                 )
+                for path in held
+                if os.path.lexists(path)
+            ]
     return found
 
 

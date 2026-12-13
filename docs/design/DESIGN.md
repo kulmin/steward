@@ -391,7 +391,7 @@ takes descriptors.
   file.
 - **Agent leftovers** (`lane.tmp`): the coordinator's `doctor` warns about each lane this host retired, or
   stopped once a removal of steward's took its tree (`removing`), with each of its agent's temporary
-  directories still there, its sessions' too (`lane retire`, #427, #589), naming the one-line cleanup:
+  directories still there, its sessions' scratchpads too (`lane retire`, #427, #589), naming the one-line cleanup:
   `steward lane retire <lane>` again, which deletes them. Such a stopped lane's missing tree is no
   `lane.worktree` failure: steward removed it, so no work is lost.
   It also warns about each live plain lane whose agent has no temporary directory inside the root, naming
@@ -676,18 +676,20 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   cannot be known, each of `TMP`, `TEMP` and `/tmp`, under each of which a retire deletes that slug alone;
   each resolved; its slug the tree's real path, the agent's cwd, with each UTF-16 unit but an ASCII letter or
   digit a `-`, cut past 200 units to its first 200, a `-` and the path's 32-bit Java-style hash in base 36.
-  Claude Code 2.1.346 still makes that directory, one `<session id>/` in it per session, but keeps more of a
-  session beside it, in `<root>/claude-<uid>/`, under names that show no tree (#589): an interactive
-  session's scratchpad in `s/<12 digits>/`, the first 8 bytes of the SHA-256 of its session id, as a
-  big-endian number, modulo 10^12; and its Bash tool's diffs in `bash-edit-diff/<n>-<m>-<hex>/`, `<n>` the
-  wyhash (`Bun.hash`) of its session id and `<m>` that of a directory. Its JavaScript ships compiled, so the
-  rules were read from a host's directories, each matched to its session's transcript, not from its source. A
-  retire deletes those too (`dispatch.agent_dirs`), for each session, by a UUID, that the tree's slug names:
-  in the slug's own directory, or in Claude's transcripts (`projects/<slug>/` in its config directory, by
-  the retire's environment), which outlive it, so `doctor` finds what an earlier retire left. A session
-  another slug names too, in either place, may be someone else's, and one nothing names has no owner steward
-  can tell: both are kept. They go before the slug's own directory, and the first that cannot be deleted ends
-  the deletion, so what names them is there for the next retire.
+  Claude Code 2.1.346 still makes that directory, with one `<session id>/` in it per session, but keeps an
+  interactive session's scratchpad beside it, in `<root>/claude-<uid>/s/<12 digits>/`, a name that shows no
+  tree (#589): the first 8 bytes of the SHA-256 of the session id, as a big-endian number, modulo 10^12. Its
+  JavaScript ships compiled, so the rule was read from a host's directories, each matched to its session's
+  transcript, not from its source. A retire deletes those too (`dispatch.scratchpads`), for each session, by a
+  UUID, that the tree's slug names: in the slug's own directory, or in Claude's transcripts
+  (`projects/<slug>/` in its config directory, by the retire's environment), which outlive it, so `doctor`
+  finds what an earlier retire left. A session another slug names too, in either place, may be someone else's,
+  and a scratchpad no session of the lane's accounts for has no owner steward can tell: both are kept. They
+  go before the slug's own directory, which may be all that names them. A look that fails is never read as
+  nothing there: but for the slug's own directory, whose owner's bits the retire first gives back, it deletes
+  nothing and names what it could not look up, and a retire again tries again. Left behind, by choice, is the
+  same version's `bash-edit-diff/`, its Bash tool's diffs, named by another hash of the session id: 17 to 35
+  inodes and 14 to 82 KB a session, over 14 sessions.
   Codex 0.166.0 keeps none of its own; a Codex Orca lane's `CODEX_HOME` in the root is on its record
   as its agent's own directory too (§7 item 4). The deletion
   is the tree's, never through a link, and gives the owner's bits back on each directory in it first, so a

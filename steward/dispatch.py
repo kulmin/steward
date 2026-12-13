@@ -10,7 +10,6 @@ from __future__ import annotations
 import abc
 import contextlib
 import errno
-import glob
 import hashlib
 import itertools
 import json
@@ -54,7 +53,7 @@ NO_MAINTENANCE = "'maintenance.auto'='false'"
 # The names an agent's temporary root comes from, first to last: Claude Code's own, then Node's `os.tmpdir()`
 # (`agent_tmp`), which a plain lane's agent gets as its record pins them (`plain.spawn`, #427).
 TMP_NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")
-# A Claude Code session's id, as it names the session's transcript and, in each layout, its directories
+# A Claude Code session's id, which names its transcript and its directory under its tree's slug
 CLAUDE_SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 # The owner's Codex home (`owner_codex_home`), which steward hands every Codex it runs on a home of its own
 # (`orcabackend.codex_env`), whose `$CODEX_HOME` is then steward's: the steward commands that Codex runs find
@@ -2022,61 +2021,47 @@ def agent_tmp(launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
     return [Path(top, slug) for top in tops]
 
 
-def agent_dirs(launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
-    """What a retire deletes: each directory of `agent_tmp`, after those Claude Code 2.1.346 keeps beside it
-    for the sessions that ran in the lane's tree, named by the session's id alone (DESIGN §2, `lane retire`):
-    `s/<id>`, its scratchpad, and each `bash-edit-diff/<id>-*`. The lane's sessions are those its slug names:
-    in the tree's own directory there, and in Claude's transcripts (`projects/<slug>/`), which outlive it.
-    One that another directory's slug names too, in either place, may be someone else's: it is kept, as is a
-    directory no such session accounts for. The tree's own comes last, as it may be all that names a
-    session."""
+def scratchpads(tmp: Path, environ: Mapping[str, str], *, restore: bool = False) -> list[Path]:
+    """The directories `s/<12 digits>` Claude Code 2.1.346 keeps beside `tmp`, its own for a lane's tree
+    (`agent_tmp`), for the sessions that ran there: a scratchpad each, named by the session's id alone
+    (DESIGN §2, `lane retire`). Those sessions are the ones the tree's slug names, in `tmp` and in Claude's
+    transcripts, which outlive it. One that another slug names too, in either place, may be someone else's
+    and is left out. A look that fails is never read as nothing there: it raises Refusal, naming what it
+    looked up, once `restore`, a retire's, gave the owner's bits back on `tmp` alone. None for a directory in
+    the root, a plain lane's own or a Codex home, which holds all of its agent's."""
     from steward import environment  # here, as environment imports this module
 
-    def names(directory: Path) -> list[str]:
+    top, slug = tmp.parent, tmp.name
+    if top.name != f"claude-{os.getuid()}":
+        return []
+    if at := linked([tmp]):
+        raise Refusal(f"{at} is a link{FOUND}; clear that, then retire the lane")
+
+    def look(how: Callable, path: Path, nothing: object = None):
         try:
-            return sorted(os.listdir(directory))
-        except OSError:
-            return []
+            return how(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return nothing
+        except OSError as error:
+            said = f"steward could not tell which scratchpads are its sessions' ({error.strerror}), so it "
+            step = "deletes nothing there; make what it could not look up readable, then retire the lane"
+            raise Refusal(*Marked((said, step)).marked("It could not look up", Written(str(path)))) from None
 
+    mode = getattr(look(os.lstat, tmp), "st_mode", 0)
+    if restore and stat.S_ISDIR(mode) and mode & stat.S_IRWXU != stat.S_IRWXU:
+        look(lambda path: os.chmod(path, stat.S_IMODE(mode) | stat.S_IRWXU), tmp)
     projects, found = environment.claude_dir(environ) / "projects", []
-    for tmp in agent_tmp(launch, environ):
-        top = tmp.parent
-        # Not a directory in the root (a plain lane's own, a Codex home), which holds all of its agent's
-        if top.name == f"claude-{os.getuid()}":
-            edits = names(top / "bash-edit-diff")
-            named = {name.removesuffix(".jsonl") for name in (*names(tmp), *names(projects / tmp.name))}
-            for session in sorted(filter(CLAUDE_SESSION.fullmatch, named)):
-                scratchpad, edit = _session_names(session)
-                held = [top / "s" / scratchpad]
-                held += [top / "bash-edit-diff" / name for name in edits if name.startswith(f"{edit}-")]
-                if not (held := [path for path in held if os.path.lexists(path)]):
-                    continue
-                at = [glob.glob(f"{glob.escape(str(base))}/*/{session}*") for base in (projects, top)]
-                if {Path(path).parent.name for path in itertools.chain(*at)} == {tmp.name}:
-                    found += held
-        found.append(tmp)
+    named = {
+        name.removesuffix(".jsonl") for at in (tmp, projects / slug) for name in look(os.listdir, at, [])
+    }
+    for session in sorted(filter(CLAUDE_SESSION.fullmatch, named)):
+        number = int.from_bytes(hashlib.sha256(session.encode()).digest()[:8], "big")
+        if look(os.lstat, scratchpad := top / "s" / f"{number % 10**12:012}") is None:
+            continue
+        others = [at / name for at in (projects, top) for name in look(os.listdir, at, []) if name != slug]
+        if all(look(os.lstat, at / name) is None for at in others for name in (session, f"{session}.jsonl")):
+            found.append(scratchpad)
     return found
-
-
-def _session_names(session: str) -> tuple[str, str]:
-    """What Claude Code 2.1.346 names a session's directories by (`agent_dirs`), of its 36-byte id: under
-    `s/`, the first 8 bytes of its SHA-256 as a big-endian number, its last 12 decimal digits; under
-    `bash-edit-diff/`, its `Bun.hash`, wyhash with seed 0, here for 36 bytes alone."""
-    raw = session.encode()
-    digits = int.from_bytes(hashlib.sha256(raw).digest()[:8], "big") % 10**12
-    one, two = 0xA0761D6478BD642F, 0xE7037ED1A0B428DB
-
-    def word(at: int) -> int:
-        return int.from_bytes(raw[at : at + 8], "little")
-
-    def mix(left: int, right: int) -> int:
-        return (left * right) % 2**64 ^ (left * right) >> 64
-
-    state = mix(one, two)
-    for at in (0, 16):
-        state = mix(word(at) ^ two, word(at + 8) ^ state)
-    product = (word(20) ^ two) * (word(28) ^ state)
-    return f"{digits:012}", str(mix(product % 2**64 ^ one ^ len(raw), product >> 64 ^ two))
 
 
 def unpushed(record: dict, tips: Mapping[str, str] | None = None) -> list[str]:

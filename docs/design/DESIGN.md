@@ -200,10 +200,11 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
 
 **Updating (#585).** The tool repo is moved by git, not by Syncthing. `steward watch tool`, which `steward
 root` arms as every other watcher, runs `steward resume`'s step 1 (§6.6) every 5 minutes: it asks origin for
-the tip of the branch the checkout is on, fast-forwards to it and runs `install`, once per commit and project
-(`local/installed`). So a host follows `main` while a root coordinates any project on it, steward's own or
-not; with no root running, `git pull` and `install` by hand update it. One lock, in the `local/` of the
-project that holds the checkout, admits one update at a time, whichever project's watcher or resume makes it.
+the tip of the branch the checkout is on, fast-forwards to it, unless HEAD holds it already, and runs
+`install`, once per commit and project (`local/installed`). So a host follows `main` while a root
+coordinates any project on it, steward's own or not; with no root running, `git pull` and `install` by hand
+update it. One lock, in the `local/` of the project that holds the checkout, admits one update at a time,
+whichever project's watcher or resume makes it.
 - **The trial.** Every command of the host runs from that checkout, so a commit is tried from a temporary copy
   before it is merged: told of no project, Orca or home, its launcher must load every module but the viewer
   and print `steward watch`'s help, with the word by which a watcher takes a hand-over. One that fails is left,
@@ -221,12 +222,17 @@ project that holds the checkout, admits one update at a time, whichever project'
   else say a line twice to the root or forget a wait. What the new code cannot use of it counts as none kept. A
   runner of checks first lets its runs in flight end, and runs on under an invalid project.toml. Whatever fails
   up to the exec, or code that changed since its trial, leaves the process on its code, doing all its work: it
-  tries the same code again 5 minutes after the last trial, and changed code at the next tick.
+  tries the same code again 5 minutes after the last trial, and changed code at the next tick. Going over is
+  no start of the relay, so it arms no watcher then, as `steward handoff` may have stopped them. Watchers
+  that a steward from before this started do not go over: after its first install, a root is restarted once.
 - **What cannot update is left as it is,** and said as a `TOOL` line with its fix (`tool.stuck`): a checkout on
   no branch, on one origin lacks, diverged or with a change in the way, a failed trial or `install`, and, once
   it has lasted an hour, anything else, such as an origin that does not answer. A failed trial's fix is made
-  where the code is: on origin, or in a checkout a hand changed. Each cause, by steward's own words, is said
-  once until the next update (`tool.updated`), whatever fails between, as the log holds it.
+  where the code is: on origin, or in a checkout a hand changed, and each step named leads back to the tip of
+  the branch the checkout followed. Each state is said once until the next update (`tool.updated`), whatever
+  fails between, as the log holds it: the checkout's HEAD, steward's own words for the cause and what a
+  steward that failed its trial said. So a step taken that did not help is said, a merge that does not
+  arrive is not, and an `install` that fails is said once per merge, never per poll.
 
 **Project resolution.** The coordinator runs in the project root, and lanes, on both backends, in worktrees
 under `<root>/local/worktrees/`. So the tool looks for the project in this order:
@@ -1869,7 +1875,7 @@ and never repeats an unchanged state:
   cursor, so a re-arm neither repeats nor loses one; a watcher printing its own lines stops so too. With no
   cursor yet it starts at this host's last `root.started`, else at the log's end; with one, never before
   the start of the root that followed this host's last Codex root, whose watchers gave the lines until then
-  as inbox entries. As it starts, the relay arms each watcher that does not run for the Claude root
+  as inbox entries. As the root starts it, the relay arms each watcher that does not run for the Claude root
   `steward root` recorded last (`local/monitors/root.armed`: its pid, start time and agent), while that
   root runs: one that crashed, or a group of `[[checks]]` added since. It starts each from a child that
   ends at once, so none is in the process tree the end of its Monitor ends, and each ends with the root
@@ -1926,7 +1932,7 @@ and never repeats an unchanged state:
   a blob, which syncs apart from its event, so a delivery naming a blob not here yet is held back (named on
   stderr) and printed by a later drain.
 - `steward watch tool` keeps the tool's checkout at its branch's tip on origin (above, Updating), and prints
-  `TOOL <checkout> <why>` once when it cannot. It needs no lease, as it changes this host alone.
+  `TOOL <checkout> <why>` once per state when it cannot. It needs no lease, as it changes this host alone.
 - `steward watch expectations` prints `OVERDUE` once when an open expectation passes its due time, and
   `MET` when its lane reports done or its check command (`steward expect add --check`) exits 0; a closed
   one prints nothing more. A check runs as the owner, outside any lane's sandbox, so the watcher runs only
@@ -3632,9 +3638,10 @@ epoch, and that the owner corrects the cause on this machine.
 1. **Tool.** Update the tool repo and re-run `install` if it changed, the step `steward watch tool` makes
    again and again while a root runs (§2, Updating). The tool's checkout, where
    handoff's step 2 requires it, is fast-forwarded to its branch on origin, read through steward's own git
-   directory and asked of GitHub at its slug; `install` runs when its commit is not the one this host last
-   installed for the project (`local/installed`), so a run again after an install that failed installs
-   again. No branch, a branch origin lacks, or one that cannot fast-forward refuses.
+   directory and asked of GitHub at its slug, unless it holds that tip already; `install` runs when its
+   commit is not the one this host last installed for the project (`local/installed`), so a run again after
+   an install that failed installs again. No branch, a branch origin lacks, or one that cannot fast-forward
+   refuses.
 2. **Sync.** Syncthing reports the folder up to date from the previous holder (or warns when it is offline).
    There must be no conflict copies; a vault copy is named for the owner to merge (§6.5). The check is
    handoff's code: no conflict copy is in what syncs of the root (handoff's walk), the vault's named first;

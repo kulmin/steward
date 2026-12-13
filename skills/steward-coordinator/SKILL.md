@@ -82,7 +82,8 @@ Every wake runs the same steps, in one turn:
      unblocks.
    - `TOOL <checkout> <why>` from `watch tool`: the installed steward can no longer follow its branch on
      origin, and the line names the fix. Make it there, keeping every commit and change you did not make; the
-     next tick updates it. It is said once, so until you do, this host runs old code.
+     next tick updates it. It is said once, and once more when a step taken did not help, so until you do,
+     this host runs old code.
    - `UNDELIVERED` from `watch lanes`: no relaunch delivers the message it names any more, for the reason
      in parentheses. Fix that cause, then send the message again with `steward lane send <lane>`, or retire
      the lane.

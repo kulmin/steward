@@ -40,6 +40,7 @@ from steward import (
     lanecmd,
     lanes,
     lease,
+    process,
     project,
     secret,
     watch,
@@ -1135,17 +1136,19 @@ def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
     tool = f"steward resume: {lab.tool}, the tool's own checkout,"
     again = "; `steward resume` again is safe"
     assert said == {
-        "detached": f"{tool} is on no branch, so steward cannot tell what to pull; put its commits on a "
-        f"branch (`git switch -c <name>`), or switch to the branch that holds them{again}\n",
+        "detached": f"{tool} is on no branch, so steward cannot tell what to pull; keep its commits on a "
+        "branch (`git branch <name>`), then switch back to the branch it followed (`git switch <branch>`)"
+        f"{again}\n",
         "unknown": f"steward resume: origin has no branch of the name {lab.tool}'s is, so steward cannot "
-        f"tell what to pull; push it{again}. Its branch: mine\n",
+        "tell what to pull; switch back to the branch it followed (`git switch <branch>`)"
+        f"{again}. Its branch: mine\n",
         "install": f"steward resume: the tool's `install` exited 3; run {lab.tool / 'install'} and correct "
         f"what it says{again}\n",
     }.get(state, said)
     assert untaken(lab) and not installs(lab)
     if state == "diverged":
         assert said.startswith(f"{tool} cannot fast-forward to its branch on origin: they have diverged")
-        assert "rebase it onto origin's (`git pull --rebase`)" in said and ". Git said: " in said
+        assert "then rebase onto origin's (`git pull --rebase`)" in said and ". Git said: " in said
     if state == "install":
         broken.unlink()
         resume(capsys)
@@ -2299,7 +2302,11 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     assert line.startswith("TOOL steward the steward at the tip of ") and "ImportError: broken" in line
     assert "; merge a fix there" in line == relay.line() and git("rev-parse", "HEAD", cwd=lab.tool) == old
 
-    # The fix: each goes on as the same watcher, whose lock is never free, and the relay after its last line
+    # The fix: each goes on as the same watcher, whose lock is never free, and the relay after its last line.
+    # A Claude root is on record, whose other watchers `steward handoff` stopped: going over starts none
+    root = {"pid": os.getpid(), "started": process.start_time(os.getpid()), "agent": "claude"}
+    (monitor.parent / watch.ROOT).write_text(json.dumps(root))
+    assert watch.claude_root(lab.root)
     (monitor.parent / watch.RELAY).unlink()  # as a read of it that fails
     head = pushed(lab, {"steward/pr.py": whole, "steward/watch.py": renewing(lab)})
     while not select.select([lanes_.process.stdout], [], [], 0)[0]:
@@ -2325,7 +2332,7 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
 
 
 @pytest.mark.parametrize("state", ["detached", "diverged", "dirty", "install", "mode", "revert"])
-def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_until_it_can(lab, capfd, state):
+def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_per_state(lab, capfd, state):
     def tick():
         resume_module._tick(lab.root, dict(os.environ))
 
@@ -2350,30 +2357,57 @@ def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_unt
     pushed(lab, {})
     tick()
     tick()
+    arrives = state in ("install", "mode")  # each merge, so HEAD moves with it
     pushed(lab, {"more": "theirs\n"})  # one more file in the way: git's words change, the cause does not
     tick()
-    (text,) = said()
+    tick()
+    text, *more = said()
+    assert more == [text] * arrives
     fix = {
-        "detached": "is on no branch, so steward cannot tell what to pull; put its commits on a branch",
-        "diverged": "rebase it onto origin's (`git pull --rebase`)",
-        "dirty": "or commit your change, which keeps your commits. Git said: ",
+        "detached": "is on no branch, so steward cannot tell what to pull; keep its commits on a branch",
+        "diverged": "then rebase onto origin's (`git pull --rebase`)",
+        "dirty": "; commit your change, if there is one, then rebase onto origin's",
         "install": f"the tool's `install` exited 3; run {lab.tool / 'install'} and correct what it says",
         "mode": f"{lab.tool / 'install'} cannot run; check that it is there",
         "revert": "It said: it takes no hand-over from a running watcher",
     }
     assert fix[state] in text
-    if state not in ("install", "mode"):
+    if not arrives:
         assert (git("rev-parse", "HEAD", cwd=lab.tool), git("status", "--porcelain", cwd=lab.tool)) == kept
+        # A step taken that leaves it stuck is said once more, and no further merge is
+        if state == "detached":
+            git("switch", "--quiet", "--create", "mine", cwd=lab.tool)
+        elif state == "revert":  # a fix that does not start either, and names its own file
+            pushed(lab, {"bin/steward": "raise SystemExit(__file__)"})
+        else:
+            git("add", "--all", cwd=lab.tool)
+            git("commit", "--quiet", "--allow-empty", "-m", "my change", cwd=lab.tool)
+        tick()
+        pushed(lab, {"more": "theirs again\n"})
+        tick()
+        (text,) = said()[1:]
+        assert {"detached": "; switch back to the branch", "revert": "It said: bin/steward"}.get(
+            state, fix[state]
+        ) in text
     # Followed again, then stuck again: a new cause, though its words are the old one's
-    git("checkout", "--quiet", "--force", "-B", "main", "origin/main", cwd=lab.tool)
-    git("clean", "--quiet", "--force", cwd=lab.tool)
+    if state == "detached":  # by the step it names
+        git("switch", "--quiet", "main", cwd=lab.tool)
+    else:
+        git("checkout", "--quiet", "--force", "-B", "main", "origin/main", cwd=lab.tool)
     write_script(lab.tool_seed / "install", ours)
     head = pushed(lab, {"bin/steward": f"print({watch.RENEWED!r})"})
     tick()
     assert git("rev-parse", "HEAD", cwd=lab.tool) == head == installs(lab)[-1]
     git("checkout", "--quiet", "--detach", cwd=lab.tool)
     tick()
-    assert len(said()) == 2
+    assert len(said()) == 3
+    # Origin's tip does not start, and the checkout holds it, with the owner's fix on top: nothing to merge
+    git("switch", "--quiet", "main", cwd=lab.tool)
+    pushed(lab, {"bin/steward": "raise SystemExit(1)"})
+    git("pull", "--quiet", "--ff-only", cwd=lab.tool)
+    git("commit", "--quiet", "--allow-empty", "-m", "a fix", cwd=lab.tool)
+    tick()
+    assert len(said()) == 3 and installs(lab)[-1] == git("rev-parse", "HEAD", cwd=lab.tool) != head
     assert capfd.readouterr().out == ""  # the watcher's stdout holds only its lines
 
 

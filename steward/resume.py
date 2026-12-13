@@ -152,14 +152,20 @@ def _for_now() -> Iterator[None]:
         raise watch.Later(*parts(error)) from None
 
 
+class Unfit(Refusal):
+    """A steward no watcher may go over to (`_tried`): what it said tells one such from another."""
+
+
 def _tried(checkout: Path, where: str, fix: str) -> None:
-    """Refuses the steward in `checkout`, with the `fix`, unless a watcher may go over to it."""
+    """Refuses the steward in `checkout`, with the `fix`, unless a watcher may go over to it. What it said
+    names its files from `checkout` on, as a copy's own path is another at each trial."""
     if said := watch.starts(checkout):
         stays = (
             f"the steward {where} does not start, or takes no hand-over from a running watcher, so what "
             f"runs here stays on its code; {fix}",
         )
-        raise Refusal(*Marked(stays).marked("It said", Written(said)))
+        said = said.replace(f"{checkout}/", "")
+        raise Unfit(*Marked(stays).marked("It said", Written(said)))
 
 
 def _tool(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
@@ -195,19 +201,21 @@ def _tool(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
             _install(tool, output)
             _written(record, stat.S_IFREG, lambda: events.replace(record, f"{head}\n", top=top))
     ran = "and installed again" if installs else "installed"
-    said = f"tool: {tool} is at origin's {branch}, {head[:12]}, {ran}"
+    said = f"tool: {tool} holds origin's {branch}, at {head[:12]}, {ran}"
     return said, head != started or bool(watch.changed()), installs
 
 
 def _pulled(tool: Path, slug: str) -> tuple[str, str]:
-    """The branch the tool's checkout `tool` is on and its commit, once that is fast-forwarded to origin's. A
-    commit that fails its trial is never merged, as each command of this host runs from the checkout: it is
-    tried from a copy of its own first (`_tried`)."""
+    """The branch the tool's checkout `tool` is on and its commit, once that holds origin's, fast-forwarded to
+    it when it does not yet. A commit that fails its trial is never merged, as each command of this host runs
+    from the checkout: it is tried from a copy of its own first (`_tried`). Each step a refusal names leads
+    back to the branch the checkout followed, as it would follow any other it is left on."""
     git = functools.partial(dispatch.source_git, tool)
     if not (branch := handoff._branch(tool)):
         raise Refused(
-            f"{tool}, the tool's own checkout, is on no branch, so steward cannot tell what to pull; put its "
-            "commits on a branch (`git switch -c <name>`), or switch to the branch that holds them"
+            f"{tool}, the tool's own checkout, is on no branch, so steward cannot tell what to pull; keep "
+            "its commits on a branch (`git branch <name>`), then switch back to the branch it followed "
+            "(`git switch <branch>`)"
         )
     ref = ("refs/heads/", Written(branch))
     common = dispatch.common_dir(tool)
@@ -218,14 +226,15 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
         listed = [line.partition("\t") for line in git("ls-remote", url, ref, remote=url).split("\n")]
     tip = next((sha for sha, _, name in listed if name == f"refs/heads/{branch}"), "")
     if not tip:
-        unknown = Marked(
-            (f"origin has no branch of the name {tool}'s is, so steward cannot tell what to pull; push it",)
+        unknown = (
+            f"origin has no branch of the name {tool}'s is, so steward cannot tell what to pull; switch "
+            "back to the branch it followed (`git switch <branch>`)"
         )
-        raise Refusal(*unknown.marked("Its branch", Written(branch)))
-    if git("rev-parse", "HEAD") == tip:
-        return branch, tip
+        raise Refusal(*Marked((unknown,)).marked("Its branch", Written(branch)))
+    if git("merge-base", "HEAD", tip, check=False) == tip:  # HEAD holds it: nothing to merge, so to try
+        return branch, git("rev-parse", "HEAD")
     with tempfile.TemporaryDirectory(prefix="steward-") as scratch:
-        packed, copy = Path(scratch) / "tar", Path(scratch) / "steward"
+        packed, copy = (at := Path(scratch).resolve()) / "tar", at / "steward"  # as its launcher names it
         with _for_now():
             git(*dispatch.FETCH, url, tip, remote=url, grows=common)
             git("archive", "--format=tar", f"--output={packed}", tip)
@@ -238,8 +247,8 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
     except dispatch.Failed as failed:
         stuck = (
             f"{tool}, the tool's own checkout, cannot fast-forward to its branch on origin: they have "
-            "diverged, or a change there is in the way; rebase it onto origin's (`git pull --rebase`), or "
-            "commit your change, which keeps your commits"
+            "diverged, or a change there is in the way; commit your change, if there is one, then rebase "
+            "onto origin's (`git pull --rebase`), which keeps your commits"
         )
         raise Refusal(*Marked((stuck,)).marked("Git said", parts(failed)[-1])) from None
     return branch, git("rev-parse", "HEAD")
@@ -743,11 +752,13 @@ _FAILING: dict[str, float] = watch.KEPT.setdefault("failing", {})
 
 
 def _tick(root: Path, environ: dict[str, str], *_) -> None:
-    """Update the tool (`_tool`), and say in the log why it cannot be (`tool.stuck`), once until it is at
-    origin's commit and installed again (`tool.updated`), whatever fails between: by the log, so a watcher
-    started again says nothing twice, and by steward's own words, as what git said names other files with
-    each merge. What the next try may find gone, any error but a refusal, is a line on stderr, as any failed
-    tick's, until it has lasted LASTING: then it is said so too, whatever it is."""
+    """Update the tool (`_tool`), and say in the log why it cannot be (`tool.stuck`), once per state until it
+    holds origin's commit and is installed again (`tool.updated`), whatever fails between: by the log, so a
+    watcher started again says nothing twice. A state is the checkout's HEAD, so a step taken that did not
+    help is said, and steward's own words, as what git said names other files with each merge, with what a
+    steward that failed its trial said (`Unfit`). What the next try may find gone, any error but a refusal, is
+    a line on stderr, as any failed tick's, until it has lasted LASTING: then it is said so too, whatever it
+    is."""
     host = events.host_id(root, environ, create=True)
     connection = cache.refresh(root)
     try:
@@ -774,7 +785,11 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
                 f"{clock.span(LASTING)}, so this host may run old code; clear what stops it",
             )
             why = Marked(lasting).marked("The last try said", *map(Written, why))
-        cause = log.recordable(*why.split()[0])
+        head = ""
+        with contextlib.suppress(*watch.ERRORS):  # none where the tool has no checkout steward may ask
+            shown = ("rev-parse", "HEAD", "--symbolic-full-name", "HEAD")  # its commit, and its branch
+            head = dispatch.source_git(handoff._tool()[0], *shown, check=False)
+        cause = plain.fitted(Written(head), ": ", *(why if isinstance(error, Unfit) else why.split()[0]))
         if cause in told:
             return
         kind, data = "tool.stuck", {"cause": cause, "text": plain.fitted(*why)}

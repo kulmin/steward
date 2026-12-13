@@ -462,7 +462,8 @@ def relay(root: Path, environ: dict[str, str], interval: float, renewal: _Renewa
     watcher's lock, only its own, shared, which doctor probes (`relaying`): a re-arm never refuses, and two
     relays at once only repeat a line, with its subject. As it starts, it arms each watcher of its root that
     does not run (`_rearm`), so a re-arm brings back one that stopped. It starts after its cursor
-    (`_relay_start`), and goes on with the tool's new code once that is here (`_Renewal`)."""
+    (`_relay_start`), and goes on with the tool's new code once that is here (`_Renewal`), which is no start:
+    it arms none then, as `steward handoff` may have stopped them."""
     renewal = renewal or _Renewal()
     local, file = events.local_dir(root), cache.monitors_dir(root) / RELAY
     host = renewal.own.get("host") or events.host_id(root, environ, create=True)
@@ -471,7 +472,8 @@ def relay(root: Path, environ: dict[str, str], interval: float, renewal: _Renewa
     cause = "steward cannot take the relay's lock, so it does not run"
     stopped = _stopped()  # the Monitor's end: between a line and its cursor, it would repeat that line
     with renewal.lock(root, "relay", cause, shared=True) as lock:
-        _attempt("relay", lambda: _rearm(root, environ))
+        if renewal.handed is None:
+            _attempt("relay", lambda: _rearm(root, environ))
         if not (cursor := renewal.own.get("cursor")):
             cursor = _relay_start(root, host, events.stored(file, (str, str, str), top=local))
 

@@ -524,10 +524,11 @@ def _kept(sub: Path, sha: str) -> str | None:
 
 def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> None:
     """Step 5's check of the backend `[secrets] backend` names, which never prompts: none is used while
-    `secrets.agent_prefix` is empty (doctor's rule). For keepassxc the key file must be here, as it never
-    syncs, and the agent the owner unlocks (#373), or one the OS keyring starts (#447), answer for the prefix,
-    else a warning names why none does and both remedies, or, for an agent steward cannot ask, as its folder
-    cannot be reached, the cause and fix `secret.CAUSES` names for that step's errno; for secret-service, a
+    `secrets.agent_prefix` is empty (doctor's rule). For keepassxc a project with no vault yet is warned of
+    (`secret.unmade`, #584); with one, the key file must be here, as it never syncs, and the agent the owner
+    unlocks (#373), or one the OS keyring starts (#447), answer for the prefix, else a warning names why none
+    does and both remedies, or, for an agent steward cannot ask, as its folder cannot be reached, the cause
+    and fix `secret.CAUSES` names for that step's errno; for secret-service, a
     lookup through the owner's desktop keyring, by `secret-tool` where doctor finds it, answer, else a
     warning. The lookup matches no entry and its output goes nowhere, so no value is read."""
     prefix = project.agent_prefix
@@ -535,6 +536,9 @@ def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> Non
         _say("secrets: none used, as secrets.agent_prefix is empty")
         return
     if project.secret_backend == "keepassxc":
+        if secret.unmade(root):
+            _say(f"WARN: secrets: {secret.UNMADE}")
+            return
         key = root / "local" / "keys" / "agents.keyx"
         if not dispatch.probe(stat.S_ISREG, key):
             raise Refused(

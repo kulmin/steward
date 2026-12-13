@@ -37,6 +37,7 @@ from steward import (
     lanes,
     lease,
     project,
+    secret,
 )
 from steward import resume as resume_module
 from steward.syncthing import BEGIN, END, TREE, ignores
@@ -2096,11 +2097,16 @@ def test_a_resume_counts_any_change_of_a_git_directory_as_progress(lab, taker, c
     assert git("rev-parse", "refs/remotes/origin/main", cwd=taker / "src" / "app") == main
 
 
-@pytest.mark.parametrize("state", ["nokey", "unreached", "noagent", "planted", "answers", "unanswered"])
+@pytest.mark.parametrize(
+    "state", ["novault", "nokey", "unreached", "noagent", "planted", "answers", "unanswered"]
+)
 def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsys, monkeypatch, state):
     toml(lab, 'agent_prefix = ""', 'agent_prefix = "agents/project/"')
     key, sockets = taker / "local" / "keys" / "agents.keyx", taker / "local" / "secret"
-    if state != "nokey":
+    if state != "novault":  # a fake, as its key file is
+        (taker / "vault").mkdir(exist_ok=True)
+        (taker / "vault" / "agents.kdbx").write_bytes(b"kdbx")
+    if state not in ("novault", "nokey"):
         key.parent.mkdir(parents=True)
         key.write_bytes(b"key")
     if state == "unreached":  # listed, never searched: steward cannot tell whether an agent is there
@@ -2130,6 +2136,11 @@ def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsy
             f"steward resume: the vault's key file {key} is not here, as it never syncs; copy it from a "
             f"machine that has it, out of band, mode 600{HELD}{AGAIN}\n"
         )
+        return
+    if state == "novault":  # no machine has its key file (#584): each later step is made, to the end
+        assert f"WARN: secrets: {secret.UNMADE}\n" in said.out and "key file" not in said.out + said.err
+        assert "run: started a coordinator run here (plain)\n" in said.out and logged(taker, "run.started")
+        assert said.out.endswith("resumed: this machine coordinates the project now\n")
         return
     if state == "unreached":  # by its cause and fix, never read as no agent
         assert (

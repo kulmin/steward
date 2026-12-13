@@ -3282,7 +3282,9 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     event or a report. The command that starts the agent never holds it.
   - **Doctor's `secret.keyring` line** shows whether this works here, by the login and the look alone, as
     a command decides: `on` with a login, the entry there and its keyring unlocked; `off` and why (no login,
-    no keyring, no entry, one that does not answer); WARN for an entry in a locked keyring; unused unless the backend is `keepassxc` and `agent_prefix` is set.
+    no keyring, no entry, one that does not answer); WARN for an entry in a locked keyring, and, before any of
+    these, for a project with no vault yet, naming `steward secret create` (#584), or a vault's path steward
+    cannot look at; unused unless the backend is `keepassxc` and `agent_prefix` is set.
 - **One writer and merging.** Only the lease holder writes the vault. If Syncthing still produces
   a conflict copy of `agents.kdbx` (`syncthing.CONFLICT`), `handoff` and `resume` stop and name the copy.
   They never merge it themselves, since only the owner's own process holds the vault password (#373): the
@@ -3655,7 +3657,9 @@ epoch, and that the owner corrects the cause on this machine.
    or git's `--init` copy, which git does not record.
 5. **Memory and secrets.** Create the memory symlink, write each agent's guard at the root where it is
    missing (`init.guard_root`, §2), then check the backend `[secrets] backend` names
-   (§6.5); resume never prompts. For `keepassxc`, fail fast if the key file is missing, and check that the
+   (§6.5); resume never prompts. For `keepassxc`, a project with no vault yet (nothing at
+   `vault/agents.kdbx`) has no key file on any machine: warn and name `steward secret create` (#584). With a
+   vault, fail fast if the key file is missing, and check that the
    owner-started broker (#373) answers for the agent prefix, or warn and name `steward secret unlock`; a
    broker steward cannot ask, as its folder cannot be reached, is warned of with the cause and fix §6.5's
    table names for that step's errno, never read as no broker. For

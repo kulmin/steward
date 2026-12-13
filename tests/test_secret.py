@@ -1882,6 +1882,17 @@ def test_doctor_shows_whether_the_agent_starts_from_the_os_keyring_without_readi
         "OK",
         "off: steward cannot look into the OS keyring: gdbus could not look for it (exit 1)",
     )
+    vault_path = project / "vault" / "agents.kdbx"
+    vault_path.parent.chmod(0)  # never read as no vault, which would name `create`
+    try:
+        status, said = line()
+    finally:
+        vault_path.parent.chmod(0o700)
+    assert status == "WARN" and said.startswith(
+        f"off: steward cannot look at {vault_path} (Permission denied)"
+    )
+    vault_path.unlink()  # a project whose vault is still to be made (#584), whatever the keyring holds
+    assert line() == ("WARN", f"off: {secret.UNMADE}")
     assert "secret-tool" not in (tmp_path / "keyring-argv").read_text()
 
 

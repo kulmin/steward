@@ -55,7 +55,7 @@ def test_a_command_imports_no_other_commands_web_stack(project):
     result = steward("now", cwd=project, env={"PYTHONPROFILEIMPORTTIME": "1"})
     assert result.returncode == 0, result.stderr
     imported = {line.rpartition("|")[2].strip() for line in result.stderr.splitlines() if "|" in line}
-    assert "steward.cli" in imported and not imported & {"http.server", "email", "ssl"}
+    assert "steward.dispatch" in imported and not imported & {"http.server", "email", "ssl"}
 
 
 @pytest.fixture

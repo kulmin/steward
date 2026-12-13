@@ -4133,7 +4133,7 @@ def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_a
     quit_flag = lab.tmp / "quit"
     write_script(fake_bin / "codex", f'while [ ! -e "{quit_flag}" ]; do sleep 0.05; done')
     armed = [name for name in watch.instances(lab.root) if name != "inbox"]
-    assert armed == ["checks prod", "expectations", "github", "lanes"]
+    assert armed == ["checks prod", "expectations", "github", "lanes", "tool"]
 
     def running():  # each watcher a root arms takes its lock in its own time, after or before a wake
         return [name for name in watch.instances(lab.root) if watch.running(lab.root, name)]
@@ -4147,8 +4147,8 @@ def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_a
             stderr=subprocess.PIPE,
         )
 
-    def lines():
-        return sorted(message["subject"] for message in wakes(lab))
+    def lines():  # but `watch tool`'s, that the suite's checkout is no repo of a project
+        return sorted(each["subject"] for each in wakes(lab) if not each["subject"].startswith("TOOL "))
 
     def watchers():  # doctor's line, by the root's agent, never the caller's: here a plain shell's (#582)
         report = json.loads(steward("doctor", "--json", cwd=lab.root).stdout)

@@ -2,9 +2,13 @@
 """Launcher: runs the steward package from the checkout this file lives in, also through a symlink."""
 
 import codecs
+import fcntl
+import importlib
 import locale
 import os
+import pkgutil
 import sys
+import time
 
 # The first 3.11 whose possessive repeats, which the scrub uses, match right (DESIGN §2)
 if sys.version_info < (3, 11, 5):
@@ -20,8 +24,35 @@ if "utf8" not in sys._xoptions and {
 } != {"utf-8"}:
     os.execv(sys.executable, [sys.executable, "-X", "utf8", *sys.orig_argv[1:]])
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+CHECKOUT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, CHECKOUT)
+WAIT = 60  # seconds at most: the update's merge, which ends within them (`dispatch.GIT_WAIT`)
 
-from steward.cli import main
 
-sys.exit(main())
+def load():
+    """Load all of steward and return its `cli`. The tool's update (`resume._tool`) changes these files under
+    running processes, so each loads every module here, before its first step, and runs to its end on that one
+    version. It holds the checkout's lock, shared, meanwhile, which the update's merge takes alone: none loads
+    some modules from before it and some from after. Past WAIT, or where the lock cannot be taken, it loads
+    them all the same: whoever may read the checkout may hold its lock, and none may stop steward by it."""
+    descriptor, deadline = os.open(CHECKOUT, os.O_RDONLY), time.monotonic() + WAIT
+    try:
+        while time.monotonic() < deadline:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.02)
+            except OSError:
+                break
+        # `__main__` runs a command; the viewer's web stack is no other command's to pay for
+        code, skipped = os.path.join(CHECKOUT, "steward"), {"__main__"} | ({"view"} - {*sys.argv})
+        for module in pkgutil.iter_modules([code]):  # one that cannot be read is absent
+            if module.name not in skipped and os.access(f"{code}/{module.name}.py", os.R_OK):
+                importlib.import_module(f"steward.{module.name}")
+        return importlib.import_module("steward.cli")
+    finally:
+        os.close(descriptor)
+
+
+sys.exit(load().main())

@@ -87,12 +87,20 @@ class Runs:
     Closed as the watcher ends, which kills every run in flight and writes every outcome kept."""
 
     def __init__(self, root: Path, group: str, environ: dict[str, str]):
-        if not any(check.group == group for check in config.load(root).checks):
+        # One gone over to the tool's new code ran before, so it runs on, whatever project.toml holds by now
+        if not ("watcher" in watch.KEPT or any(each.group == group for each in config.load(root).checks)):
             raise Refusal("project.toml declares no check in the group ", Written(group))
         self.root, self.group, self.environ = root, group, environ
         self.started: dict[str, _Run] = {}
         self.ended: dict[str, tuple[config.Check, tuple | None]] = {}  # each one's check and what it `said`
-        self.due: dict[str, float] = {}  # monotonic
+        self.due: dict[str, float] = watch.KEPT.setdefault("due", {})  # monotonic
+        self.leaving = False  # for the tool's new code, so no run starts (`rests`)
+
+    def rests(self, leaving: bool) -> bool:
+        """Whether no run is in flight, nor an outcome unwritten: the tool's new code waits for both, and each
+        run ends by its own timeout at the latest; a check due meanwhile starts there."""
+        self.leaving = leaving
+        return not (self.started or self.ended)
 
     def end(self, name: str, late: bool = False, last: bool = False) -> None:
         """End the run of `name`: kill what is left of its group, reap its leader and keep its outcome until
@@ -151,6 +159,8 @@ def _tick(root: Path, environ: dict[str, str], interval: float, runs: Runs, *_) 
         elif time.monotonic() - run.began >= run.check.timeout:
             runs.end(name, late=True)
     runs.write()
+    if runs.leaving:
+        return
     for check in config.load(root).checks:
         if check.group != runs.group or check.name in runs.started:
             continue
@@ -259,4 +269,5 @@ watch.WATCHERS["checks"] = watch.Watcher(
     lambda root, group, environ: closing(Runs(root, group, environ)),
     interval=1.0,
     grouped=True,
+    rests=Runs.rests,
 )

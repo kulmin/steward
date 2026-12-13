@@ -683,7 +683,8 @@ def _items(text: str) -> list:
 
 
 # `steward watch github`, its `prs` mirror, and the readers of both: `pr wait` and `steward now`.
-_LIMITED = {"times": 0, "until": 0.0}  # the rate-limited answers in a row, and the monotonic time to wait for
+# The rate-limited answers in a row, and the monotonic time to wait for
+_LIMITED = watch.KEPT.setdefault("limited", {"times": 0, "until": 0.0})
 _SAID: set[str] = set()  # the lines the watcher said of a part of a poll it skipped, each said once
 
 

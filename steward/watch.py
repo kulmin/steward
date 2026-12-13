@@ -10,9 +10,11 @@ same subject, and never loses one, even after `steward cache rebuild`.
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import datetime
 import fcntl
+import functools
 import json
 import math
 import os
@@ -42,6 +44,9 @@ PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` p
 RELAY = "relay.cursor"  # the relay's cursor; not `.json`, which names a watcher's file here (`cache`)
 ROOT = "root.armed"  # the root `steward root` last armed the watchers for (`arm`), which a relay re-arms for
 ARMED = {"pid": range(1, 2**31), "started": str, "agent": str}  # what that file holds
+RENEWED = "STEWARD_RENEWED"  # names the lock's descriptor to the process a watcher execs (`_Renewal`)
+STARTS = 120  # seconds the tool's new code may take to show that it starts, its wait for a merge among them
+RETRIED = 300  # seconds after a trial of it until the same code is tried again
 LINE = "watch.line"  # a line a watcher a Claude root armed gives outside its events (`deliver`)
 Armed = tuple[
     str, dict[str, str]
@@ -54,7 +59,6 @@ _UNRESOLVED: dict[str, str] = {}  # and why tmux last could not say whether each
 _UNTOLD: set[str] = set()  # and those whose agent it last could not tell runs (ps or Orca), which it said
 _UNSHOWN: set[str] = set()  # and those whose terminal Orca last could not show, which it said once
 _UNREAD: set[str] = set()  # and those whose prompt's draft Orca last could not read, which it said once
-_UNSTAMPED: dict[str, tuple[str, str]] = {}  # and each one's unstamped wait: its sign of life, its key
 
 
 class Watcher(NamedTuple):
@@ -74,14 +78,22 @@ class Watcher(NamedTuple):
     # them (`expect`'s owner requests): the only lines of a `LINE` a relay prints, so one a lane logs in that
     # form prints nothing it did not give.
     lines: Callable[[Path], dict[str, str]] = lambda root: {}
+    # Whether it may leave for the tool's new code (`_Renewal.go`), as nothing it started runs, given what
+    # `owns` made and whether it is to leave, so it starts nothing meanwhile.
+    rests: Callable[[object, bool], bool] = lambda owned, leaving: True
 
 
+# What a watcher keeps as it goes on with the tool's new code (`_Renewal`), by name, plain values alone: what
+# would else say a line twice to the root or forget a wait. Each module takes its own part here.
+KEPT: dict[str, dict] = {}
+# The unstamped wait of each lane `watch lanes` said PROMPT for: its sign of life, its key
+_UNSTAMPED: dict[str, tuple[str, str]] = KEPT.setdefault("unstamped", {})
 WATCHERS: dict[str, Watcher] = {}  # each watcher's module registers it (`names`); `lanes` is below
 
 
 def names() -> list[str]:
     """Every watcher's name, sorted: the ones `steward watch` takes."""
-    from steward import checks, expect, inbox, pr  # noqa: F401 - which register their watchers, and import this
+    from steward import checks, expect, inbox, pr, resume  # noqa: F401 - register theirs, and import this
 
     return sorted(WATCHERS)
 
@@ -134,6 +146,7 @@ def _start(root: Path, environ: dict[str, str], names: list[str], flag: str, pid
 
 def configure(parser: argparse.ArgumentParser) -> None:
     every = names()
+    parser.epilog = f"A running watcher goes on with the tool's new code by itself, its lock in {RENEWED}."
     relays = "relay: a Claude root's one Monitor, printing every line of the watchers `steward root` arms"
     parser.add_argument(
         "watcher",
@@ -148,7 +161,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         type=_interval,
         metavar="<s>",
         help=f"seconds between ticks (github: {WATCHERS['github'].interval:g}; checks: "
-        f"{WATCHERS['checks'].interval:g}; the others: {INTERVAL:g})",
+        f"{WATCHERS['checks'].interval:g}; tool: {WATCHERS['tool'].interval:g}; the others: {INTERVAL:g})",
     )
     armed = parser.add_mutually_exclusive_group()
     armed.add_argument(
@@ -178,6 +191,7 @@ def _interval(text: str) -> float:
 
 
 def run(args: argparse.Namespace) -> int:
+    renewal = _Renewal(os.environ.pop(RENEWED, None), lambda: resolve(args.project, environ, Path.cwd()))
     environ, watcher, parent = dict(os.environ), WATCHERS.get(args.watcher), args.wake or args.parent
     if watcher is None and (args.group or parent):
         takes = "takes no group, --wake or --parent"
@@ -195,10 +209,10 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, environ, Path.cwd()).root
         if watcher is None:
-            return relay(root, environ, args.interval or RELAYED)
+            return relay(root, environ, args.interval or RELAYED, renewal)
         interval = args.interval or watcher.interval
         agent = "codex" if args.wake else "claude" if args.parent else None
-        return _watch(root, args.watcher, args.group, interval, environ, ended, agent)
+        return _watch(root, args.watcher, args.group, interval, environ, ended, agent, renewal)
     except ERRORS as error:  # a refusal may name what a lane or Orca wrote
         print(
             log.inert(f"steward watch {args.watcher}: {log.recordable(*dispatch.parts(error))}"),
@@ -216,19 +230,35 @@ def locked(
     timeout: float | None = None,
     shared: bool = False,
     until: Callable[[], bool] = lambda: False,
-) -> Iterator[bool]:
-    """Hold an exclusive lock on `path`, below `top` (`events.own_file`), or a `shared` one; with a `timeout`,
-    yields False when another still holds it after that many seconds, or once `until`. Every lock steward
-    takes is taken here, and a lock the system refuses takes the one form (`refused`), so every command and
-    watcher that prints it gives steward's `cause` first; a planted or linked file's refusal, steward's own,
-    stays the OSError it is."""
+) -> Iterator[int]:
+    """Hold an exclusive lock on `path`, below `top` (`events.own_file`), or a `shared` one, and yield its
+    descriptor, never 0 (`flocked`); with a `timeout`, yields 0 when another still holds it after that many
+    seconds, or once `until`. Every lock steward takes is taken here, and a lock the system refuses takes the
+    one form (`refused`), so every command and watcher that prints it gives steward's `cause` first; a planted
+    or linked file's refusal, steward's own, stays the OSError it is."""
     try:
         descriptor = events.own_file(path, "lock", top=top)
     except OSError as error:
         if error.errno is None:
             raise
         raise Refusal(*refused(cause, top, error)) from None
+    with flocked(descriptor, timeout=timeout, shared=shared, until=until) as held:
+        yield held
+
+
+@contextlib.contextmanager
+def flocked(
+    descriptor: int,
+    *,
+    timeout: float | None = None,
+    shared: bool = False,
+    until: Callable[[], bool] = lambda: False,
+) -> Iterator[int]:
+    """`locked`, on the open file or directory `descriptor`, which it closes as the block is left."""
     try:
+        if not descriptor:  # stdin is closed, so the file took its number, which would read as not held
+            descriptor = os.dup(0)
+            os.close(0)
         deadline = time.monotonic() + (timeout or 0)
         while True:
             try:
@@ -237,10 +267,10 @@ def locked(
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline or until():
-                    yield False
+                    yield 0
                     return
                 time.sleep(0.02)
-        yield True
+        yield descriptor
     finally:
         os.close(descriptor)
 
@@ -318,23 +348,134 @@ def _lock(root: Path, name: str) -> Path:
     return cache.monitors_dir(root) / f"{name}.lock"
 
 
-def relay(root: Path, environ: dict[str, str], interval: float) -> int:
+def _code() -> list[int] | None:
+    """When the tool's launcher and each of steward's modules were last written; a name that cannot be read,
+    as the link to nowhere an editor locks a file by, counts as absent. None when they cannot be listed (by no
+    `glob`, which raises then or finds none, by Python's version)."""
+    code, times = os.path.dirname(__file__), []
+    try:
+        names = sorted(name for name in os.listdir(code) if name.endswith(".py"))
+    except OSError:
+        return None
+    for name in ("../bin/steward", *names):
+        with contextlib.suppress(OSError):
+            times.append(os.stat(f"{code}/{name}").st_mtime_ns)
+    return times
+
+
+_LOADED = _code()  # as this process loaded them: the launcher holds off a merge meanwhile (`bin/steward`)
+
+
+def changed() -> list[int] | None:
+    """The tool's code now (`_code`), once it is not what this process loaded; also None when a look fails."""
+    return code if (code := _code()) != _LOADED else None
+
+
+class Later(Refusal):
+    """What failed for now, which says nothing of the tool's code and the next try may find gone."""
+
+
+def starts(checkout: Path) -> str | None:
+    """Why no watcher may go over to the steward in `checkout`, as it said, or None once its launcher loaded
+    every module a watcher runs on and its help named `RENEWED`, by which it takes a hand-over. Told of no
+    project, Orca or home of this host's, it reads none. `Later` unless it ran and ended by itself."""
+    argv = [sys.executable, str(checkout / "bin" / "steward"), "watch", "--help"]
+    how = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+    how["env"] = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(checkout)}
+    try:
+        with process.group(argv, cwd=checkout, **how) as child:
+            said = child.communicate(timeout=STARTS)[0].decode(errors="replace").strip()
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Later("the tool's new code could not be tried: ", Written(str(error))) from None
+    if child.returncode < 0:
+        raise Later(f"the trial of the tool's new code was ended by signal {-child.returncode}")
+    if child.returncode:
+        return said.rpartition("\n")[2] or f"exit status {child.returncode}"
+    return None if RENEWED in said else "it takes no hand-over from a running watcher"
+
+
+class _Renewal:
+    """How a watcher or the relay goes on with the tool's new code (`go`): it execs itself, keeping its PID,
+    its session, its stdout and its lock, whose descriptor it hands over (`RENEWED`), so no one finds that
+    lock free meanwhile, and what it keeps (`KEPT`), in the lock's file; its `own` too, what a start reads, so
+    none of those reads fails again. `ready` raises while the rest of a start would refuse."""
+
+    def __init__(self, handed: str | None = None, ready: Callable[[], object] = bool):
+        self.ready = ready
+        self.handed = int(handed) if handed else None  # the lock's descriptor, in a process that went on so
+        # The code last tried, whether it passed, and when (`time.monotonic`) it is tried again
+        self.judged, self.passed, self.again = _LOADED, False, 0.0
+        if self.handed is not None:
+            os.set_inheritable(self.handed, False)
+            said, kept = os.pread(self.handed, os.fstat(self.handed).st_size, 0), {}
+            with contextlib.suppress(ValueError, SyntaxError, TypeError):  # another version's, or two relays'
+                kept = dict(ast.literal_eval(said.decode()))
+            for name, values in kept.items():
+                with contextlib.suppress(AttributeError, TypeError, ValueError):  # of no use here: none kept
+                    KEPT.setdefault(name, {}).update(values)
+            KEPT.setdefault("watcher", {})  # there once it has gone over, whatever was kept
+        self.own = own if events.fits(own := KEPT.get("watcher"), {**cache.MONITOR, "since": float}) else {}
+
+    def lock(self, root: Path, name: str, cause: str, **how) -> contextlib.AbstractContextManager[int]:
+        """The lock of the watcher `name`, taken as `how` says (`locked`), or the one handed over."""
+        if self.handed is None:
+            return locked(_lock(root, name), top=events.local_dir(root), cause=cause, **how)
+        return flocked(self.handed, **how)
+
+    def go(self, lock: int, done: Callable[[], bool], rests: Callable[[bool], bool] = bool, **own) -> None:
+        """Between two ticks: go over to the tool's code once it is new (`changed`), it passed its trial
+        (`starts`), asked here too as a hand may change the checkout, the watcher `rests`, and the code is
+        still what was tried, handing over `lock`, `KEPT` and its `own`. Whatever fails on the way, the
+        process stays on its code and does all its work: it tries the same code again RETRIED after its last
+        trial, and changed code at the next tick. A stop meanwhile takes the signal's default action."""
+        code = changed()
+        if code and (code != self.judged or time.monotonic() >= self.again):
+            self.judged, self.passed = code, False
+            with contextlib.suppress(*ERRORS, process.Cancelled):
+                self.passed = starts(dispatch.CHECKOUT) is None
+            self.again = time.monotonic() + RETRIED
+        goes = bool(code) and self.passed  # a change undone holds nothing back
+        if not (rests(goes) and goes):
+            return
+        handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+        process.catch(signal.SIG_DFL, *handlers)
+        with contextlib.suppress(*ERRORS):
+            if not done():
+                self.ready()
+                os.ftruncate(lock, 0)
+                os.pwrite(lock, repr({**KEPT, "watcher": own}).encode(), 0)
+                os.set_inheritable(lock, True)
+                environ = {**os.environ, RENEWED: str(lock)}
+                if changed() == code:  # last, as it was tried a while ago
+                    os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], environ)
+        os.set_inheritable(lock, False)
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+        self.passed = False  # until `again`, so what `rests` held back goes on
+        rests(False)
+
+
+def relay(root: Path, environ: dict[str, str], interval: float, renewal: _Renewal | None = None) -> int:
     """`steward watch relay`, the one Monitor a Claude root arms (#540): print each line the watchers of this
     host wrote since the relay's cursor, as each prints it, moving the cursor past it once it is printed and
     flushed, until it is stopped. It prints no START, so a re-arm wakes the root for nothing, and takes no
     watcher's lock, only its own, shared, which doctor probes (`relaying`): a re-arm never refuses, and two
     relays at once only repeat a line, with its subject. As it starts, it arms each watcher of its root that
     does not run (`_rearm`), so a re-arm brings back one that stopped. It starts after its cursor
-    (`_relay_start`)."""
+    (`_relay_start`), and goes on with the tool's new code once that is here (`_Renewal`), which is no start:
+    it arms none then, as `steward handoff` may have stopped them."""
+    renewal = renewal or _Renewal()
     local, file = events.local_dir(root), cache.monitors_dir(root) / RELAY
-    host = events.host_id(root, environ, create=True)
+    host = renewal.own.get("host") or events.host_id(root, environ, create=True)
     watchers = {f"monitor:{name}": WATCHERS[name] for name in names()}
     kinds = sorted({LINE, *(kind for watcher in watchers.values() for kind in watcher.tags)})
     cause = "steward cannot take the relay's lock, so it does not run"
-    with locked(_lock(root, "relay"), top=local, cause=cause, shared=True):
-        stopped = _stopped()  # the Monitor's end: between a line and its cursor, it would repeat that line
-        _attempt("relay", lambda: _rearm(root, environ))
-        cursor = _relay_start(root, host, events.stored(file, (str, str, str), top=local))
+    stopped = _stopped()  # the Monitor's end: between a line and its cursor, it would repeat that line
+    with renewal.lock(root, "relay", cause, shared=True) as lock:
+        if renewal.handed is None:
+            _attempt("relay", lambda: _rearm(root, environ))
+        if not (cursor := renewal.own.get("cursor")):
+            cursor = _relay_start(root, host, events.stored(file, (str, str, str), top=local))
 
         def tick() -> None:
             nonlocal cursor
@@ -350,6 +491,7 @@ def relay(root: Path, environ: dict[str, str], interval: float) -> int:
 
         try:
             while not stopped():
+                renewal.go(lock, stopped, host=host, cursor=cursor)
                 started = time.monotonic()
                 _attempt("relay", tick)
                 _rest(started, interval, stopped)
@@ -433,6 +575,7 @@ def _watch(
     environ: dict[str, str],
     ended: Callable[[], bool] | None = None,
     agent: str | None = None,
+    renewal: _Renewal | None = None,
 ) -> int:
     """Run `steward watch <kind> [<group>]`, the watcher `name` (`instances`), whose events are its kind's
     (`monitor:<kind>`) and, for a grouped one, of its group alone. With `ended`, whether the root that armed
@@ -440,13 +583,15 @@ def _watch(
     waits for its lock however long another holds it, as one armed by that root's predecessor ends within a
     tick, and a leased one waits for the lease, as the root may take it later or lose it for a while, holding
     its lock meanwhile, so it reads as running (#540). With `agent` too, that root's, it gives each line to
-    that root (`deliver`) in place of printing it."""
+    that root (`deliver`) in place of printing it. Gone over to the tool's new code (`_Renewal`), it is the
+    same watcher to every reader: no event, no START, and its `started_at`, as `doctor.alarm` reads it."""
+    renewal = renewal or _Renewal()
     watcher, directory = WATCHERS[kind], cache.monitors_dir(root)
     name = f"{kind} {group}" if group else kind
     runs = f"steward cannot take the lock of `steward watch {name}`, so it does not run"
     owns = watcher.owns(root, group, environ)  # first, so a group it refuses leaves no lock file behind
     waits = {"timeout": PROBED} if ended is None else {"timeout": math.inf, "until": ended}
-    lock = locked(_lock(root, name), top=events.local_dir(root), cause=runs, **waits)
+    lock = renewal.lock(root, name, runs, **waits)
     armed = (agent, environ) if agent else None
     with lock as alone, owns as owned:
         if ended and ended():  # while it waited for its lock
@@ -454,30 +599,41 @@ def _watch(
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
         said: list[str] = []  # the line said for the last read of the lease that failed or refused (`_holds`)
-        since = _holds(root, name, environ, said, ended is not None, None) if watcher.leased else None
+        kept = renewal.own  # from the code before
+        since = kept.get("since")
+        if watcher.leased:
+            since = _holds(root, name, environ, said, ended is not None, since)
         file, actor = directory / f"{name}.json", f"monitor:{kind}"
-        host = events.host_id(root, environ, create=True)
+        host = kept.get("host") or events.host_id(root, environ, create=True)
         # none yet, or one written by hand
-        earlier = events.stored(file, cache.MONITOR, top=events.local_dir(root)) or {}
+        earlier = kept if "cursor" in kept else events.stored(file, cache.MONITOR, top=directory.parent) or {}
         beat = clock.iso(clock.now(environ))
-        monitor = {"host": host, "pid": os.getpid(), "started_at": beat, "last_beat": beat}
+        monitor = {"host": host, "pid": os.getpid()}
+        monitor |= {"started_at": kept.get("started_at", beat), "last_beat": beat}
         monitor |= {"last_event": earlier.get("last_event"), "cursor": earlier.get("cursor")}
         _save(root, file, monitor)
-        data = {"watcher": name, "pid": os.getpid(), "cursor": _cursor(monitor)}
-        _attempt(
-            name,
-            lambda: events.append(
-                root, "monitor.started", actor=actor, subject=f"monitor:{name}", data=data, environ=environ
-            ),
-        )
+
+        def record(kind: str, **data: object) -> None:
+            data = {"watcher": name, **data, "cursor": _cursor(monitor)}
+            _attempt(
+                name,
+                lambda: events.append(
+                    root, kind, actor=actor, subject=f"monitor:{name}", data=data, environ=environ
+                ),
+            )
+
+        if renewal.handed is None:
+            record("monitor.started", pid=os.getpid())
         stopped = _stopped()
 
         def done() -> bool:
             return stopped() or bool(ended and ended())
 
         try:
-            print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
+            if renewal.handed is None:
+                print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
             while not done():
+                renewal.go(alone, done, functools.partial(watcher.rests, owned), **monitor, since=since)
                 started = time.monotonic()
                 if not watcher.leased or since is not None:
                     _attempt(
@@ -493,18 +649,7 @@ def _watch(
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         finally:  # information only: a watcher a signal's default action ends records no stop (`running`)
-            data = {"watcher": name, "cursor": _cursor(monitor)}
-            _attempt(
-                name,
-                lambda: events.append(
-                    root,
-                    "monitor.stopped",
-                    actor=actor,
-                    subject=f"monitor:{name}",
-                    data=data,
-                    environ=environ,
-                ),
-            )
+            record("monitor.stopped")
         return 0
 
 

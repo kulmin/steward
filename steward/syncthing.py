@@ -5,12 +5,10 @@ Syncthing anything (DESIGN §6.6)."""
 
 from __future__ import annotations
 
-import http.client
 import ipaddress
 import json
 import os
 import re
-import ssl
 import stat
 import sys
 import urllib.parse
@@ -428,6 +426,9 @@ def rest(
     empty answer). The API key is read from config.xml for this call alone and sent only to a loopback
     address, never printed, logged or put in argv; a GUI that listens on any other address refuses, naming
     it. Unreachable for whatever stops the call, within TIMEOUT, or WALK_WAIT for one of the WALKS."""
+    import http.client  # here alone, as every command loads this module (`bin/steward`)
+    import ssl
+
     timeout = WALK_WAIT if path in WALKS else TIMEOUT
     file = _config_file(environ)
     if file is None:

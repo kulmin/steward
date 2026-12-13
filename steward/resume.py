@@ -18,17 +18,27 @@ Nothing resume makes sits in the synced folder before its exclusion is in effect
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
+import itertools
+import math
 import os
+import shutil
+import signal
 import stat
 import subprocess
 import sys
+import tarfile
+import tempfile
+import time
 import zoneinfo
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import NoReturn
 
 from steward import (
     cache,
+    clock,
     config,
     dispatch,
     environment,
@@ -42,6 +52,7 @@ from steward import (
     now,
     orca,
     orcabackend,
+    plain,
     process,
     secret,
     syncthing,
@@ -52,6 +63,8 @@ from steward.project import register, registry_path, resolve
 
 INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `install` at for the project
 INSTALL_WAIT = 600  # seconds the tool's `install` may take
+LOADING = 60  # seconds its update waits for the stewards that load its code, each a moment
+LASTING = 3600  # seconds `watch tool` tries again before it says what keeps failing
 SETUP_WAIT = 3600  # seconds a repo's `setup` may take, as long as a lane's whole checkout (`dispatch`)
 PAGE = 1000  # files of Syncthing's need list in one answer
 AGAIN = "; `steward resume` again is safe"
@@ -92,7 +105,9 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
     handoff._readable(root)  # first, as the cache, the lanes and every check read what it covers
     zone = zoneinfo.ZoneInfo(project.timezone)
     _projects(root, environ)  # before step 1, which writes `local/`, and the arbiter's clone in step 2
-    if _tool(root, environ):
+    said, changed, _ = _tool(root)
+    _say(said)
+    if changed:
         _again(args)
     checked = _synced(root, project, args.steal, environ)
     epoch, previous = _lease(root, project, args, environ, zone, checked)
@@ -129,77 +144,199 @@ def _held(error: Exception, epoch: int) -> Refusal:
     return Refusal(*Marked(parts(error)).then(held))
 
 
-def _tool(root: Path, environ: dict[str, str]) -> bool:
-    """Step 1: the tool's checkout, at its project's `src/<name>` (`handoff._tool`), fast-forwarded to its
-    branch on origin, through steward's own git directory for it and asked of GitHub at its slug, never by
-    what its own config names; then its `install` runs when the commit it is at is not the one this host last
-    installed for the project (`INSTALLED`), so a run again after an install that failed installs again.
-    Whether the fast-forward changed the tool's commit, so this run's code is the old one."""
+@contextlib.contextmanager
+def _for_now() -> Iterator[None]:
+    """Where what fails says nothing of the tool's commit, so it is `watch.Later`."""
+    try:
+        yield
+    except (Refusal, OSError, tarfile.TarError) as error:
+        raise watch.Later(*parts(error)) from None
+
+
+def _tried(checkout: Path, where: str, fix: str) -> None:
+    """Refuses the steward in `checkout`, with the `fix`, unless a watcher may go over to it."""
+    if said := watch.starts(checkout):
+        stays = (
+            f"the steward {where} does not start, or takes no hand-over from a running watcher, so what "
+            f"runs here stays on its code; {fix}",
+        )
+        raise Refusal(*Marked(stays).marked("It said", Written(said)))
+
+
+def _tool(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
+    """Step 1, and each tick of `steward watch tool`: the tool's checkout, at its project's `src/<name>`
+    (`handoff._tool`), fast-forwarded to its branch on origin, through steward's own git directory for it and
+    asked of GitHub at its slug, never by what its own config names; then its `install` runs, its stdout
+    `output`, when the commit it is at is not the one this host last installed for the project (`INSTALLED`),
+    so a run again after an install that failed installs again. One at a time on this host, whichever project
+    runs it, by a lock beside the checkout, in its own project's `local/`. Returns what it found, whether this
+    run's code is the old one, as the tool's commit changed since this process looked first or its modules
+    since it loaded them, and whether `install` ran."""
     dispatch.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
     tool, slug = handoff._tool()
+    started = dispatch.source_git(tool, "rev-parse", "HEAD")  # before the lock, which another's update holds
+    local = events.local_dir(tool.parent.parent)
+    cause = "steward cannot take the lock of the tool's update, so it does not update it"
+    with watch.locked(
+        local / "tool.lock", top=local, cause=cause, timeout=math.inf, until=lambda: process.cancelled
+    ) as alone:
+        if not alone:
+            raise process.Cancelled
+        branch, head = _pulled(tool, slug)
+        record = (top := events.local_dir(root)) / INSTALLED
+        try:
+            installed = events.contents(record, whose="steward", top=top)
+        except FileNotFoundError:
+            installed = None
+        except OSError as error:  # a link or a FIFO there refuses with its own line (`events.planted`)
+            if error.strerror:
+                dispatch.unlooked(error)
+            raise
+        if installs := installed != f"{head}\n".encode():
+            _install(tool, output)
+            _written(record, stat.S_IFREG, lambda: events.replace(record, f"{head}\n", top=top))
+    ran = "and installed again" if installs else "installed"
+    said = f"tool: {tool} holds origin's {branch}, at {head[:12]}, {ran}"
+    return said, head != started or bool(watch.changed()), installs
+
+
+def _pulled(tool: Path, slug: str) -> tuple[str, str]:
+    """The branch the tool's checkout `tool` is on and its commit, once that holds origin's, fast-forwarded to
+    it when it does not yet. A commit that fails its trial is never merged, as each command of this host runs
+    from the checkout: it is tried from a copy of its own first (`_tried`). Each step a refusal names leads
+    back to the branch the checkout followed, as it would follow any other it is left on."""
     git = functools.partial(dispatch.source_git, tool)
     if not (branch := handoff._branch(tool)):
         raise Refused(
-            f"{tool}, the tool's own checkout, is on no branch, so steward cannot tell what to pull; put its "
-            "commits on a branch (`git switch -c <name>`), or switch to the branch that holds them"
+            f"{tool}, the tool's own checkout, is on no branch, so steward cannot tell what to pull; "
+            "finish or abort a rebase or a bisect there, if one is under way; else keep its commits on a "
+            "branch (`git branch <name>`), then switch back to the branch it followed (`git switch <branch>`)"
         )
     ref = ("refs/heads/", Written(branch))
     common = dispatch.common_dir(tool)
     url = dispatch.origin_url(tool, slug)
     # ls-remote lists each ref whose tail its pattern matches, a glob (`refs/heads/a/refs/heads/<branch>`):
     # only the line of the exact name is the branch's
-    listed = (line.partition("\t") for line in git("ls-remote", url, ref, remote=url).split("\n"))
+    with _for_now():
+        listed = [line.partition("\t") for line in git("ls-remote", url, ref, remote=url).split("\n")]
     tip = next((sha for sha, _, name in listed if name == f"refs/heads/{branch}"), "")
     if not tip:
-        unknown = Marked(
-            (f"origin has no branch of the name {tool}'s is, so steward cannot tell what to pull; push it",)
+        unknown = (
+            f"origin has no branch of the name {tool}'s is, so steward cannot tell what to pull; switch "
+            "back to the branch it followed (`git switch <branch>`)"
         )
-        raise Refusal(*unknown.marked("Its branch", Written(branch)))
-    git(*dispatch.FETCH, url, tip, remote=url, grows=common)
-    started = git("rev-parse", "HEAD")
+        raise Refusal(*Marked((unknown,)).marked("Its branch", Written(branch)))
+    if git("merge-base", "HEAD", tip, check=False) == tip:  # HEAD holds it: nothing to merge, so to try
+        return branch, git("rev-parse", "HEAD")
+    with tempfile.TemporaryDirectory(prefix="steward-") as scratch:
+        packed, copy = Path(scratch, "tar"), Path(scratch, "steward")
+        with _for_now():
+            git(*dispatch.FETCH, url, tip, remote=url, grows=common)
+            git("archive", "--format=tar", f"--output={packed}", tip)
+            with tarfile.open(packed) as files:  # trusted, as what it holds is run: a link leads anywhere
+                files.extractall(copy, filter="fully_trusted")
+        where = f"at the tip of {tool}'s branch on origin ({tip[:12]})"
+        _tried(copy, where, "merge a fix there, which arrives by itself")
+    look = functools.partial(git, errors="surrogateescape")  # for paths
+    names = look("diff-tree", "-r", "-z", "--name-only", "--no-renames", "HEAD", tip).split("\0")[:-1]
+    index = Path(look("rev-parse", "--path-format=absolute", "--git-path", "index"))
     try:
-        git("merge", "--ff-only", "--quiet", tip, writes=[ref])
-    except dispatch.Failed as failed:
-        stuck = (
-            f"{tool}, the tool's own checkout, cannot fast-forward to its branch on origin: they have "
-            "diverged, or a change there is in the way; rebase it onto origin's (`git pull --rebase`), or "
-            "commit your change, which keeps your commits"
+        with _swapping(tool), _restoring(index, *(tool / name for name in names)) as left:
+            git("merge", "--ff-only", "--quiet", tip, writes=[ref])
+    except dispatch.Failed as failed:  # git's words name the cause: each kind's step is here, no guess at it
+        but = ", but for what steward could not put back: first `git restore <file>`, or delete an added one"
+        words = (  # in parts, so that none is cut, however long what follows is (`plain.fitted`)
+            f"{tool}, the tool's own checkout, cannot fast-forward to its branch on origin, for the cause "
+            f"git names, and is as it was{but if left else ''}",
+            ". Commits of its own, or a change or a merge there in the way: finish what is under way; commit "
+            "your change, if there is one, then rebase onto origin's (`git pull --rebase`), which keeps your "
+            "commits; for a change `git status` does not show, first `git update-index --no-skip-worktree "
+            "<file>`, then the same with `--no-assume-unchanged`",
+            ". A write that failed: clear what stopped it, such as a full disk or a directory without write "
+            "permission, and the next try updates it",
         )
-        raise Refusal(*Marked((stuck,)).marked("Git said", parts(failed)[-1])) from None
-    head = git("rev-parse", "HEAD")
-    record = events.local_dir(root) / INSTALLED
+        stuck = Marked(words).marked("Not put back", *filter(None, [Written(" ".join(map(str, left)))]))
+        raise Refusal(*stuck.marked("Git said", parts(failed)[-1])) from None
+    return branch, git("rev-parse", "HEAD")
+
+
+@contextlib.contextmanager
+def _swapping(tool: Path) -> Iterator[None]:
+    """Where the merge changes the files of the tool's checkout `tool`: no steward loads its code meanwhile,
+    as each holds the same lock, shared, while it does (`bin/steward`), and a stop waits until the block is
+    left, so none leaves the checkout half updated."""
+    with watch.flocked(os.open(tool, os.O_RDONLY | os.O_DIRECTORY), timeout=LOADING) as alone:
+        if not alone:
+            raise watch.Later(f"stewards were still loading {tool}'s code after {LOADING} s")
+        masked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+        try:
+            if process.cancelled:  # by a stop before the mask, which would kill the git as it starts
+                raise process.Cancelled
+            yield
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, masked)
+
+
+@contextlib.contextmanager
+def _restoring(*paths: Path) -> Iterator[list[Path]]:
+    """Where a merge that fails leaves each of `paths`, git's index, then each file it may touch, as it was
+    before, a hand's change too. By a hard link to each, made beside the index: git replaces a file, never
+    writes into it, so a rename puts it back, on a full disk too. Without every link, no merge starts. Under
+    `_swapping`'s lock, so links already there are a killed process's. Yields what it could not put back."""
+
+    def behind(path: Path) -> bool:  # a link the merge replaces, so `path` is what that leads to
+        return any(above.is_symlink() and above in paths for above in path.parents)
+
+    def there(path: Path) -> bool:
+        return not behind(path) and (path.is_symlink() or (path.exists() and not path.is_dir()))
+
+    scratch, kept, left = paths[0].with_name("steward-old"), {}, []
+    shutil.rmtree(scratch, ignore_errors=True)
+    scratch.mkdir()
+    for path in paths:
+        if there(path):
+            kept[path] = scratch / str(len(kept))
+            os.link(path, kept[path], follow_symlinks=False)
     try:
-        installed = events.contents(record, whose="steward", top=events.local_dir(root)).decode(
-            errors="replace"
-        )
-    except FileNotFoundError:
-        installed = None
-    except OSError as error:  # a link or a FIFO there refuses with its own line (`events.planted`)
-        if error.strerror:
-            dispatch.unlooked(error)
+        yield left
+    except BaseException:
+        for path in sorted(paths, key=kept.__contains__):  # the new first, which may be in the way
+            try:
+                if path in kept:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    kept[path].replace(path)
+                elif there(path):
+                    path.unlink()
+            except OSError:
+                left.append(path)
+            with contextlib.suppress(OSError):  # then each directory git made for it, if it is empty
+                if path not in kept and not behind(path):
+                    os.removedirs(next(folder for folder in path.parents if folder.exists()))
         raise
-    if installed == f"{head}\n":
-        _say(f"tool: {tool} is at origin's {branch}, {head[:12]}, installed")
-        return head != started
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _install(tool: Path, output: int | None) -> None:
+    """Run the tool's `install`."""
+    install = tool / "install"
     try:
-        with process.group([str(tool / "install")], cwd=tool, stdin=subprocess.DEVNULL) as child:
+        with process.group([str(install)], cwd=tool, stdin=subprocess.DEVNULL, stdout=output) as child:
             code = child.wait(timeout=INSTALL_WAIT)
-    except FileNotFoundError:
-        raise Refused(f"{tool}, the tool's own checkout, has no `install`; check it out whole") from None
+    except OSError as error:
+        cannot = Marked((f"{install} cannot run; check that it is there, its mode bits and its first line",))
+        raise Refusal(*cannot.marked("The system said", Written(str(error)))) from None
     except subprocess.TimeoutExpired:  # its group is killed as the block is left
         raise Refused(f"the tool's `install` gave no answer in {INSTALL_WAIT} s; run it yourself") from None
     if code:
-        raise Refused(f"the tool's `install` exited {code}; correct what it said above")
-    _written(record, stat.S_IFREG, lambda: events.replace(record, f"{head}\n", top=events.local_dir(root)))
-    _say(f"tool: {tool} is at origin's {branch}, {head[:12]}, and installed again")
-    return head != started
+        raise Refused(f"the tool's `install` exited {code}; run {install} and correct what it says")
 
 
 def _again(args: argparse.Namespace) -> NoReturn:
     """Resume again from the start, with the same arguments, in a fresh process on the tool's new code (its
-    launcher, `bin/steward`, under this interpreter), once step 1 has changed the tool: so no module of the
-    old code runs beside one of the new, which this process would import later. Every step is safe to make
-    again, and step 1 then finds the tool at origin's commit, installed, and goes on."""
+    launcher, `bin/steward`, under this interpreter), once step 1 has changed the tool, as this process runs
+    the old code, which it loaded whole. Every step is safe to make again, and step 1 then finds the tool at
+    origin's commit, installed, and goes on."""
     argv = ["resume", "--project", args.project, *(["--steal"] if args.steal else [])]
     argv += ["--reason", args.reason] if args.reason else []
     _say("tool: changed, so resume runs again on the new code")
@@ -653,3 +790,69 @@ def _report(root: Path, zone: zoneinfo.ZoneInfo, environ: dict[str, str]) -> Non
         connection.close()
     now.show(found)
     _say("resumed: this machine coordinates the project now")
+
+
+# `steward watch tool`: step 1 alone, again and again, while a root coordinates here (#585).
+# `since`: when (`time.monotonic`) the tries that fail for now began
+_FAILING: dict[str, float] = watch.KEPT.setdefault("failing", {})
+
+
+def _tick(root: Path, environ: dict[str, str], *_) -> None:
+    """Update the tool (`_tool`), and say in the log why it cannot be (`tool.stuck`), once per state until it
+    holds origin's commit and is installed again (`tool.updated`), whatever fails between: by the log, so a
+    watcher started again says nothing twice. A state is the checkout's HEAD, when its code was written, if
+    that was tried, and steward's own words, which name the commit tried on origin: never what git or a trial
+    said, which may differ each time. What the next try may find gone, any error but a refusal, is a line on
+    stderr, as any failed tick's, until it has lasted LASTING: then it is said so too, whatever it is."""
+    host = events.host_id(root, environ, create=True)
+    connection = cache.refresh(root)
+    try:
+        rows = cache.query(connection, kind="tool", host=host, actor="monitor:tool")
+    finally:
+        connection.close()
+    since = itertools.takewhile(lambda row: row["kind"] == "tool.stuck", reversed(rows))
+    told = {lanes.event_data(row).get("cause") for row in since}
+    written = 0
+    try:
+        said, changed, installs = _tool(root, output=2)  # stdout holds only the watcher's lines
+        if changed:  # maybe by a hand, which nothing tried
+            written = sum(watch.changed() or ())  # another number after each save
+            fix = "undo or correct the change there; if only the hand-over is missing, start the root again"
+            _tried(dispatch.CHECKOUT, f"in {dispatch.CHECKOUT}", fix)
+    except Exception as error:  # of any kind, as a commit may hold anything: none ends this watcher
+        why = Marked(parts(error))
+        if isinstance(error, (Refused, config.ConfigError)) and not isinstance(error, watch.Later):
+            _FAILING.clear()  # origin answered
+        elif time.monotonic() < _FAILING.setdefault("since", time.monotonic()) + LASTING:
+            watch.say("tool", error, "tool")
+            return
+        else:
+            lasting = (
+                f"{dispatch.CHECKOUT}, the tool's own checkout, could not be updated for "
+                f"{clock.span(LASTING)}, so this host may run old code; clear what stops it",
+            )
+            why = Marked(lasting).marked("The last try said", *map(Written, why))
+        head = ""
+        with contextlib.suppress(*watch.ERRORS):  # none where the tool has no checkout steward may ask
+            shown = ("rev-parse", "HEAD", "--symbolic-full-name", "HEAD")  # its commit, and its branch
+            head = dispatch.source_git(handoff._tool()[0], *shown, check=False)
+        cause = plain.fitted(Written(head), f" {written}: ", *why.split()[0])
+        if cause in told:
+            return
+        kind, data = "tool.stuck", {"cause": cause, "text": plain.fitted(*why)}
+    else:
+        _FAILING.clear()
+        if not (installs or told):
+            return
+        kind, data = "tool.updated", {"text": said}
+    who = {"actor": "monitor:tool", "subject": f"tool:{dispatch.CHECKOUT.name}"}
+    events.append(root, kind, **who, data=data, environ=environ, inline=("cause",))
+
+
+watch.WATCHERS["tool"] = watch.Watcher(
+    "TOOL once when steward's own checkout cannot follow its branch on origin, with the fix; else it "
+    "fast-forwards the checkout and runs its install, and the watchers and the relay go on with the new code",
+    {"tool.stuck": "TOOL"},
+    _tick,
+    interval=300.0,
+)

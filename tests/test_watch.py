@@ -25,7 +25,7 @@ import pytest
 from helpers import CHECKOUT, RESTART, STEP, on_host, soon, steward, write_script
 from lanefixtures import git, orca_lab, plain_lab
 
-from steward import blobs, cache, events, inbox, init, lanecmd, lanes, process, watch
+from steward import blobs, cache, events, inbox, init, lanecmd, lanes, process, resume, watch
 from steward import expect as expect_module
 from steward import orca as orca_module
 from steward.clock import Hlc
@@ -417,10 +417,13 @@ def logged(root, kind):
 @pytest.mark.parametrize("name", ["inbox", "github"])
 def test_one_watcher_of_each_name_per_project(project, watching, name):
     # A drain's probe for a watcher holds the watcher's lock for an instant: a starting watcher waits it out.
+    # The first is started with its stdin closed, whose number, 0, a file it opens then takes; by Python
+    # itself, as an `env` may open another in its place
+    closed = ("sh", "-c", 'exec "$0" "$@" <&-', sys.executable, CHECKOUT / "bin" / "steward")
     with watch.locked(
         cache.monitors_dir(project) / f"{name}.lock", top=events.local_dir(project), cause="held"
     ):
-        first = watching(name, project)
+        first = watching(name, project, launcher=closed)
         time.sleep(0.8)  # past its start, within its retries (watch.PROBED)
     assert first.line() == f"START {name} -"
     second = watching(name, project)
@@ -514,6 +517,8 @@ def test_a_claude_root_s_watchers_run_detached_and_its_one_relay_prints_their_li
     write_script(fake_bin / "claude", f'while [ ! -e "{quit_flag}" ]; do sleep 0.05; done')
     names = watch.instances(project)
     reminded = owner_request(project)  # at T0, an hour before the root's clock: its first tick reminds
+    # The suite's checkout is no repo of a project, which `watch tool` says once: here, before any relay
+    resume._tick(project, {**os.environ, **LATER})
 
     def running():
         return [name for name in watch.instances(project) if watch.running(project, name)]
@@ -587,22 +592,23 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
         (line,) = (check["detail"] for check in report["checks"] if check["name"] == "watchers")
         return line, re.findall(r"^  (\w+)  (\w+)  last beat", steward("now", cwd=project).stdout, re.M)
 
+    names = ("expectations", "github", "inbox", "lanes", "tool")
     with on_host(project, "otherhost"):
         first = watching("inbox", project)
         assert first.line() == "START inbox -"
         first.process.send_signal(number)
         assert first.process.wait(timeout=20) == (0 if number == signal.SIGTERM else -number)
     assert watchers() == (
-        f"not running: expectations, github, inbox, lanes; {RESTART}",
-        [("expectations", "stopped"), ("github", "stopped"), ("inbox", "stopped"), ("lanes", "stopped")],
+        f"not running: expectations, github, inbox, lanes, tool; {RESTART}",
+        [(name, "stopped") for name in names],
     )
     assert not (cache.monitors_dir(project) / "lanes.lock").exists()  # their probe only reads
 
     then = watching("inbox", project)
     assert then.line() == "START inbox -"
     assert watchers() == (
-        f"not running: expectations, github, lanes; {RESTART}",
-        [("expectations", "stopped"), ("github", "stopped"), ("inbox", "running"), ("lanes", "stopped")],
+        f"not running: expectations, github, lanes, tool; {RESTART}",
+        [(name, "running" if name == "inbox" else "stopped") for name in names],
     )
     then.stop()
     ended = ["monitor.started", "monitor.stopped"] if number == signal.SIGTERM else ["monitor.started"]
@@ -1303,6 +1309,7 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "  github  stopped  last beat -  pid -\n"  # never ran here
         "  inbox  stopped  last beat -  pid -\n"
         "  lanes  stopped  last beat -  pid -\n"
+        "  tool  stopped  last beat -  pid -\n"
         "Pins\n"
         f"  {pin}  ship S6 first\n"
     )

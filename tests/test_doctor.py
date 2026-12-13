@@ -767,7 +767,8 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
     # retire removed its worktree (`removing`), where no work was lost (#427). Never a Codex lane's: it keeps
     # none. A live lane with none of its own in the root is named by what its start recorded (`tmp_own`): a
     # steward before #427 started it, or its own, within the bound (`plain.TMP_MOST`, here the test root's
-    # own path), could not be made; never one whose start has not launched its agent yet (`launched`).
+    # own path), could not be made; never one whose start has not launched its agent yet (`launched`). And a
+    # retired lane's session's scratchpad, which its transcript still names (#589), never a live lane's.
     top = Path(os.environ["CLAUDE_CODE_TMPDIR"], f"claude-{os.getuid()}")
     tmp = project / "local" / "lanes" / "lane_01S.tmp"
     claude = {
@@ -786,6 +787,16 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
         record = {"backend": "plain", "kind": "author", "agent": agent, "worktree": str(tree), **more}
         lanes.write_record(project, lane, record)
         claude[lane].mkdir(parents=True)
+    scratchpads = {}
+    for lane, session in (
+        ("lane_01R", f"{0:08}-0000-4000-8000-{1:012}"),
+        ("lane_01M", f"{0:08}-0000-4000-8000-{2:012}"),
+    ):
+        transcript = environment.claude_dir(os.environ) / "projects" / claude[lane].name / f"{session}.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.touch()
+        scratchpads[lane] = top / "s" / dispatch._session_names(session)[0]
+        scratchpads[lane].mkdir(parents=True)
     (tmp_path / "worktrees" / "lane_01M").mkdir(parents=True)
     tmp.mkdir()
     own = os.path.realpath(plain.own_tmp(project, "lane_01M"))
@@ -799,7 +810,10 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
         "it uses its default",
         f"lane_01M's agent has no temporary directory inside the root, as {own} could not be made: it uses "
         f"its default, {claude['lane_01M']}, which its retire deletes",
-        f"lane_01R is retired, but its agent's temporary directory {left} {then.format('lane_01R')}",
+        *(
+            f"lane_01R is retired, but its agent's temporary directory {each} {then.format('lane_01R')}"
+            for each in (scratchpads["lane_01R"], left)
+        ),
         f"lane_01S is stopped, its worktree removed, but its agent's temporary directory {tmp} "
         + then.format("lane_01S"),
     ]

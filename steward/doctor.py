@@ -834,8 +834,8 @@ def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, s
     (`plain.TMP_MOST`) or could not make it, or a steward before #427 started it, with what it uses instead
     once a spawn recorded that; and
     each lane this host retired, or stopped once a removal of steward's took its worktree (`removing`), whose
-    agent's temporary directory (`dispatch.agent_tmp`) is still there, as a retire before #427 or one that
-    could not delete all of it left it, with the retire that removes it."""
+    agent's temporary directories (`dispatch.agent_dirs`) are still there, as a retire before #427 or #589 or
+    one that could not delete all of them left them, with the retire that removes them."""
     found = []
     for lane, launch in launches.items():
         gone = launch.get("retired") or (launch.get("removing") and not os.path.lexists(launch["worktree"]))
@@ -854,7 +854,7 @@ def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, s
                 f"{lane}'s agent has no temporary directory inside the root, as {why}: "
                 f"it uses its default{uses}"
             )
-        for tmp in dispatch.agent_tmp(launch, environ) if gone else ():
+        for tmp in dispatch.agent_dirs(launch, environ) if gone else ():
             if os.path.lexists(tmp):
                 state = "retired" if launch.get("retired") else "stopped, its worktree removed"
                 found.append(

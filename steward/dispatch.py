@@ -10,6 +10,8 @@ from __future__ import annotations
 import abc
 import contextlib
 import errno
+import glob
+import hashlib
 import itertools
 import json
 import os
@@ -52,6 +54,8 @@ NO_MAINTENANCE = "'maintenance.auto'='false'"
 # The names an agent's temporary root comes from, first to last: Claude Code's own, then Node's `os.tmpdir()`
 # (`agent_tmp`), which a plain lane's agent gets as its record pins them (`plain.spawn`, #427).
 TMP_NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")
+# A Claude Code session's id, as it names the session's transcript and, in each layout, its directories
+CLAUDE_SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 # The owner's Codex home (`owner_codex_home`), which steward hands every Codex it runs on a home of its own
 # (`orcabackend.codex_env`), whose `$CODEX_HOME` is then steward's: the steward commands that Codex runs find
 # the owner's here, and the plain lanes they start run on it (`lane_env`).
@@ -2016,6 +2020,63 @@ def agent_tmp(launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
         slug = f"{slug[:200]}-{digits}"
     tops = {os.path.realpath(os.path.join(tree, root, f"claude-{os.getuid()}")): None for root in roots}
     return [Path(top, slug) for top in tops]
+
+
+def agent_dirs(launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
+    """What a retire deletes: each directory of `agent_tmp`, after those Claude Code 2.1.346 keeps beside it
+    for the sessions that ran in the lane's tree, named by the session's id alone (DESIGN §2, `lane retire`):
+    `s/<id>`, its scratchpad, and each `bash-edit-diff/<id>-*`. The lane's sessions are those its slug names:
+    in the tree's own directory there, and in Claude's transcripts (`projects/<slug>/`), which outlive it.
+    One that another directory's slug names too, in either place, may be someone else's: it is kept, as is a
+    directory no such session accounts for. The tree's own comes last, as it may be all that names a
+    session."""
+    from steward import environment  # here, as environment imports this module
+
+    def names(directory: Path) -> list[str]:
+        try:
+            return sorted(os.listdir(directory))
+        except OSError:
+            return []
+
+    projects, found = environment.claude_dir(environ) / "projects", []
+    for tmp in agent_tmp(launch, environ):
+        top = tmp.parent
+        # Not a directory in the root (a plain lane's own, a Codex home), which holds all of its agent's
+        if top.name == f"claude-{os.getuid()}":
+            edits = names(top / "bash-edit-diff")
+            named = {name.removesuffix(".jsonl") for name in (*names(tmp), *names(projects / tmp.name))}
+            for session in sorted(filter(CLAUDE_SESSION.fullmatch, named)):
+                scratchpad, edit = _session_names(session)
+                held = [top / "s" / scratchpad]
+                held += [top / "bash-edit-diff" / name for name in edits if name.startswith(f"{edit}-")]
+                if not (held := [path for path in held if os.path.lexists(path)]):
+                    continue
+                at = [glob.glob(f"{glob.escape(str(base))}/*/{session}*") for base in (projects, top)]
+                if {Path(path).parent.name for path in itertools.chain(*at)} == {tmp.name}:
+                    found += held
+        found.append(tmp)
+    return found
+
+
+def _session_names(session: str) -> tuple[str, str]:
+    """What Claude Code 2.1.346 names a session's directories by (`agent_dirs`), of its 36-byte id: under
+    `s/`, the first 8 bytes of its SHA-256 as a big-endian number, its last 12 decimal digits; under
+    `bash-edit-diff/`, its `Bun.hash`, wyhash with seed 0, here for 36 bytes alone."""
+    raw = session.encode()
+    digits = int.from_bytes(hashlib.sha256(raw).digest()[:8], "big") % 10**12
+    one, two = 0xA0761D6478BD642F, 0xE7037ED1A0B428DB
+
+    def word(at: int) -> int:
+        return int.from_bytes(raw[at : at + 8], "little")
+
+    def mix(left: int, right: int) -> int:
+        return (left * right) % 2**64 ^ (left * right) >> 64
+
+    state = mix(one, two)
+    for at in (0, 16):
+        state = mix(word(at) ^ two, word(at + 8) ^ state)
+    product = (word(20) ^ two) * (word(28) ^ state)
+    return f"{digits:012}", str(mix(product % 2**64 ^ one ^ len(raw), product >> 64 ^ two))
 
 
 def unpushed(record: dict, tips: Mapping[str, str] | None = None) -> list[str]:

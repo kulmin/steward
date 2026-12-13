@@ -2146,26 +2146,25 @@ def _remove(
 
 
 def _agent_tmp(launch: dict, environ: Mapping[str, str]) -> list[tuple[str, ...]]:
-    """Delete each of the lane's agent's temporary directories (`dispatch.agent_tmp`), giving the owner's bits
-    back on each directory in it, and nothing else (#427). Returns what is left, by its cause, as `_remove`
+    """Delete each of the lane's agent's temporary directories (`dispatch.agent_dirs`), giving the owner's
+    bits back on each directory in it, and nothing else (#427). Stops at the first it cannot delete, as the
+    last names the sessions of those before it, and returns what is left of it, by its cause, as `_remove`
     does: a link there or above it, or the first entry it could not delete, a name the lane chose, behind
     its marker."""
-    left: list[tuple[str, ...]] = []
-    for tmp in dispatch.agent_tmp(launch, environ):
+    for tmp in dispatch.agent_dirs(launch, environ):
         if not os.path.lexists(tmp):
             continue
         if at := dispatch.linked([tmp]):
             link = f"{at} is a link{dispatch.FOUND}; clear that, then retire the lane"
-            left.append((f"its agent's temporary directory {tmp}: ", link))
-            continue
+            return [(f"its agent's temporary directory {tmp}: ", link)]
         failed = dispatch.delete(tmp, restore=True)
         if not os.path.lexists(tmp):
             continue
         why = f" ({failed[1].strerror or failed[1]})" if failed else ""
         said = f"its agent's temporary directory {tmp}: steward could not delete all of it{why}; "
         found = Marked((said, "make what is left deletable, then retire the lane"))
-        left.append(found.marked("The first entry left", Written(failed[0])) if failed else found)
-    return left
+        return [found.marked("The first entry left", Written(failed[0])) if failed else found]
+    return []
 
 
 def _shown(names: set[str]) -> Written:

@@ -284,8 +284,11 @@ def _restoring(*paths: Path) -> Iterator[list[Path]]:
     writes into it, so a rename puts it back, on a full disk too. Without every link, no merge starts. Under
     `_swapping`'s lock, so links already there are a killed process's. Yields what it could not put back."""
 
+    def behind(path: Path) -> bool:  # a link the merge replaces, so `path` is what that leads to
+        return any(above.is_symlink() and above in paths for above in path.parents)
+
     def there(path: Path) -> bool:
-        return path.is_symlink() or (path.exists() and not path.is_dir())
+        return not behind(path) and (path.is_symlink() or (path.exists() and not path.is_dir()))
 
     scratch, kept, left = paths[0].with_name("steward-old"), {}, []
     shutil.rmtree(scratch, ignore_errors=True)
@@ -306,7 +309,7 @@ def _restoring(*paths: Path) -> Iterator[list[Path]]:
                     path.unlink()
             except OSError:
                 left.append(path)
-            if path not in kept:  # then each directory git made for it, written or not, if it is empty
+            if path not in kept and not behind(path):  # then each directory git made for it, if it is empty
                 with contextlib.suppress(OSError):
                     os.removedirs(next(folder for folder in path.parents if folder.exists()))
         raise

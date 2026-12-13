@@ -2431,10 +2431,13 @@ def test_a_merge_whose_write_fails_leaves_each_file_as_it_was_and_arrives_once_w
         files = [path for path in lab.tool.rglob("*") if ".git" not in path.parts and path.is_file()]
         return {path: path.read_text() for path in files}, git("status", "--porcelain", cwd=lab.tool)
 
-    for name in ("gone", "shut"):
+    for name in ("gone", "real", "shut"):
         (lab.tool_seed / name).mkdir()
+    links = [lab.tool_seed / name for name in ("link", "shut/link")]  # the merge makes each a directory
+    for link in links:
+        link.symlink_to(lab.tool / "real")
     ready = f"print({watch.RENEWED!r})"
-    olds = {name: "old\n" for name in ("gone/a", "more", "shut/a", "thing")}
+    olds = {name: "old\n" for name in ("gone/a", "more", "real/a", "shut/a", "thing")}
     old = pushed(lab, {"bin/steward": ready, **olds})
     assert tick() == [] and git("rev-parse", "HEAD", cwd=lab.tool) == old
     (lab.tool / "mine").write_text("a hand's\n")
@@ -2446,7 +2449,11 @@ def test_a_merge_whose_write_fails_leaves_each_file_as_it_was_and_arrives_once_w
     (lab.tool_seed / "fresh").mkdir()
     (lab.tool_seed / "thing").unlink()
     (lab.tool_seed / "thing" / "in").mkdir(parents=True)
-    head = pushed(lab, {name: "new\n" for name in ("fresh/a", "more", "shut/a", "thing/in/a")})
+    for link in links:
+        link.unlink()
+        link.mkdir()
+    news = ("fresh/a", "link/a", "more", "shut/a", "shut/link/a", "thing/in/a")
+    head = pushed(lab, {name: "new\n" for name in news})
     (lab.tool / "shut").chmod(0o555)  # git deletes, adds and replaces the others, then fails here
     try:
         (text,) = tick()

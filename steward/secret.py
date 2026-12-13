@@ -689,7 +689,7 @@ def _create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
         else ""
     )
     kdbx, key = vault.vault, vault.key_file
-    if os.path.lexists(kdbx):
+    if not unmade(root):
         raise Refusal(f"refused: a vault is already at {kdbx}{then}")
     if os.path.lexists(key):
         raise Refusal(
@@ -816,9 +816,16 @@ def _forget(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
 
 
 def unmade(root: Path) -> bool:
-    """Whether nothing is at the vault's path, not even a link to nothing, as `create` asks before it makes
-    one (#584); a path steward cannot look at refuses (`dispatch.probe`)."""
-    return not probe(lambda mode: True, root / VAULT, follow=False)
+    """Whether nothing is at the vault's path, not even a link to nothing: what resume, doctor and `create`
+    ask (#584). A path steward cannot look at refuses (`dispatch.probe`), as does a folder that is a link to
+    nothing, such as one on a disk not mounted, through which any look finds nothing."""
+    vault = root / VAULT
+    if probe(stat.S_ISLNK, vault.parent, follow=False) and not probe(lambda mode: True, vault.parent):
+        raise Refused(
+            f"{vault.parent} is a link to nothing, so steward cannot tell whether the project has a vault; "
+            "restore what it links to"
+        )
+    return not probe(lambda mode: True, vault, follow=False)
 
 
 def autonomy(project: Config, environ: dict[str, str]) -> tuple[str, ...]:

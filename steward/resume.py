@@ -151,10 +151,11 @@ def _tool(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
     """Step 1, and each tick of `steward watch tool`: the tool's checkout, at its project's `src/<name>`
     (`handoff._tool`), fast-forwarded to its branch on origin, through steward's own git directory for it and
     asked of GitHub at its slug, never by what its own config names; then its `install` runs, its stdout
-    `output`, when the commit it is at is not the one this host last installed for the project
-    (`INSTALLED`), so a run again after an install that failed installs again. One at a time on this
-    host, whichever project runs it, by a lock beside the checkout, in its own project's `local/`. Returns what it found, whether this run's code is the old one, as the tool's commit changed since this
-    process looked first or its modules since it loaded them, and whether `install` ran."""
+    `output`, when the commit it is at is not the one this host last installed for the project (`INSTALLED`),
+    so a run again after an install that failed installs again. One at a time on this host, whichever project
+    runs it, by a lock beside the checkout, in its own project's `local/`. Returns what it found, whether this
+    run's code is the old one, as the tool's commit changed since this process looked first or its modules
+    since it loaded them, and whether `install` ran."""
     dispatch.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
     tool, slug = handoff._tool()
     started = dispatch.source_git(tool, "rev-parse", "HEAD")  # before the lock, which another's update holds

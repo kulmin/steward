@@ -759,8 +759,7 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
     try:
         said, changed, installs = _tool(root, output=2)  # stdout holds only the watcher's lines
         if changed:  # maybe by a hand, which nothing tried
-            fix = "undo or correct what was changed there by hand, or, where only the hand-over is missing, "
-            fix += "start the root again, which runs that version"
+            fix = "undo or correct the change there; if only the hand-over is missing, start the root again"
             _tried(dispatch.CHECKOUT, f"in {dispatch.CHECKOUT}", fix)
     except Exception as error:  # of any kind, as a commit may hold anything: none ends this watcher
         why = Marked(parts(error))
@@ -784,10 +783,8 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
         if not (installs or told):
             return
         kind, data = "tool.updated", {"text": said}
-    subject = f"tool:{dispatch.CHECKOUT.name}"
-    events.append(
-        root, kind, actor="monitor:tool", subject=subject, data=data, environ=environ, inline=("cause",)
-    )
+    who = {"actor": "monitor:tool", "subject": f"tool:{dispatch.CHECKOUT.name}"}
+    events.append(root, kind, **who, data=data, environ=environ, inline=("cause",))
 
 
 watch.WATCHERS["tool"] = watch.Watcher(

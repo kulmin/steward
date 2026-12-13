@@ -408,9 +408,9 @@ class _Renewal:
     def go(self, lock: int, done: Callable[[], bool], rests: Callable[[bool], bool] = bool, **own) -> None:
         """Between two ticks: go over to the tool's code once it is new, it passed its trial (`starts`), asked
         here too as a hand may change the checkout, and the watcher `rests`, handing over `lock`, `KEPT` and
-        its `own`. Whatever fails on the way, the process stays on its code: the same code is tried again
-        after RETRIED, whatever came of its trial, and changed code or a failed exec at the next tick. A stop
-        meanwhile takes the signal's default action."""
+        its `own`. Whatever fails on the way, the process stays on its code and does all its work: it tries
+        the same code again RETRIED after its last trial, and changed code at the next tick. A stop meanwhile
+        takes the signal's default action."""
         if (code := _code()) != self.judged or time.monotonic() >= self.again:
             self.judged, self.passed = code, False
             with contextlib.suppress(*ERRORS, process.Cancelled):
@@ -430,6 +430,8 @@ class _Renewal:
         os.set_inheritable(lock, False)
         for number, handler in handlers.items():
             signal.signal(number, handler)
+        self.passed = False  # until `again`, so what `rests` held back goes on
+        rests(False)
 
 
 def relay(root: Path, environ: dict[str, str], interval: float, renewal: _Renewal | None = None) -> int:
@@ -557,9 +559,8 @@ def _watch(
     waits for its lock however long another holds it, as one armed by that root's predecessor ends within a
     tick, and a leased one waits for the lease, as the root may take it later or lose it for a while, holding
     its lock meanwhile, so it reads as running (#540). With `agent` too, that root's, it gives each line to
-    that root (`deliver`) in place of printing it. Once it went over to the tool's new code
-    (`_Renewal`) it is the same watcher to every reader: no event, no START, and its `started_at`, as a new
-    one says that a root started (`doctor.alarm`)."""
+    that root (`deliver`) in place of printing it. Gone over to the tool's new code (`_Renewal`), it is the
+    same watcher to every reader: no event, no START, and its `started_at`, as `doctor.alarm` reads it."""
     renewal = renewal or _Renewal()
     watcher, directory = WATCHERS[kind], cache.monitors_dir(root)
     name = f"{kind} {group}" if group else kind

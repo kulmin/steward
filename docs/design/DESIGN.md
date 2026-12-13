@@ -219,8 +219,8 @@ project that holds the checkout, admits one update at a time, whichever project'
   descriptor the exec hands over, so that is never free; and, through the lock's file, its `started_at`, its
   last good read of the lease and `watch.KEPT`: what would else say a line twice to the root or forget a wait.
   What the new code cannot use of it counts as none kept. A runner of checks first lets its runs in flight end.
-  Whatever fails on the way, the process stays on its code: after a trial that did not pass, for any reason, it
-  tries the same code again 5 minutes later, and changed code or a failed exec at the next tick.
+  Whatever fails on the way, the process stays on its code and does all its work: it tries the same code again 5
+  minutes after its last trial, whether that or the exec failed, and changed code at the next tick.
 - **What cannot update is left as it is,** and said as a `TOOL` line with its fix (`tool.stuck`): a checkout on
   no branch, on one origin lacks, diverged or with a change in the way, a failed trial or `install`, and, once
   it has lasted an hour, anything else, such as an origin that does not answer. A failed trial's fix is made

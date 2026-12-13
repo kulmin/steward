@@ -2394,20 +2394,22 @@ def test_what_fails_for_now_is_said_once_it_has_lasted_and_no_cause_twice_around
 
 def test_a_watcher_that_cannot_go_over_stays_on_its_code_and_tries_again_after_a_while(lab, monkeypatch):
     lock, renewal = os.open(lab.tmp / "lock", os.O_RDWR | os.O_CREAT), watch._Renewal()
-    trial = Mock(side_effect=[watch.Later("no answer in time"), "it does not start", None])
-    now, tried = [0], []
+    trial = Mock(side_effect=[watch.Later("no answer in time"), "it does not start", None, None])
+    now, tried, rests = [0], [], Mock(return_value=True)
     monkeypatch.setattr(watch, "_code", lambda: ["new"])
     monkeypatch.setattr(watch, "starts", trial)
     monkeypatch.setattr(os, "execve", Mock(side_effect=[OSError(errno.ENOMEM, "no memory"), Execed()]))
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
     handler, after = signal.getsignal(signal.SIGTERM), watch.RETRIED
-    for now[0] in (0, after - 1, after, 2 * after - 1, 2 * after):  # the last passes, and its exec fails
-        renewal.go(lock, lambda: False)
+    for now[0] in (0, after - 1, after, 2 * after - 1, 2 * after, 3 * after - 1):  # at 2 * after, no exec
+        renewal.go(lock, lambda: False, rests)
         tried.append(trial.call_count)
+        assert rests.call_args.args == (False,)  # it stays, so it holds nothing back
         assert signal.getsignal(signal.SIGTERM) == handler and not os.get_inheritable(lock)
-    assert tried == [1, 1, 2, 2, 3]  # neither at once nor never
+    assert tried == [1, 1, 2, 2, 3, 3]  # neither at once nor never
+    now[0] = 3 * after
     with pytest.raises(Execed):
-        renewal.go(lock, lambda: False)
+        renewal.go(lock, lambda: False, rests)
     signal.signal(signal.SIGTERM, handler)
     os.close(lock)
 

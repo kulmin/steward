@@ -417,10 +417,12 @@ def logged(root, kind):
 @pytest.mark.parametrize("name", ["inbox", "github"])
 def test_one_watcher_of_each_name_per_project(project, watching, name):
     # A drain's probe for a watcher holds the watcher's lock for an instant: a starting watcher waits it out.
+    # The first is started with its stdin closed, whose number, 0, a file it opens then takes
+    closed = ("sh", "-c", 'exec "$0" "$@" <&-', CHECKOUT / "bin" / "steward")
     with watch.locked(
         cache.monitors_dir(project) / f"{name}.lock", top=events.local_dir(project), cause="held"
     ):
-        first = watching(name, project)
+        first = watching(name, project, launcher=closed)
         time.sleep(0.8)  # past its start, within its retries (watch.PROBED)
     assert first.line() == f"START {name} -"
     second = watching(name, project)

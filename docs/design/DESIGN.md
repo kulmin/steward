@@ -213,14 +213,15 @@ project that holds the checkout, admits one update at a time, whichever project'
   module it can read before the command's first step (the viewer's web stack for `view` alone), under a shared
   lock on the checkout's directory, waited for 60 s at most, which the merge takes alone, with stops held back.
   What a process starts afterwards is the new version. The viewer and a lane's supervisor stay on theirs.
-- **The watchers and the relay** go over between two ticks, once the modules' times differ from those they
-  loaded and the checkout passes the trial, asked again as a hand may have changed it: each execs its own
-  command line, the same watcher to every reader. It keeps its PID, its session, its stdout and its lock, whose
-  descriptor the exec hands over, so that is never free; and, through the lock's file, its `started_at`, its
-  last good read of the lease and `watch.KEPT`: what would else say a line twice to the root or forget a wait.
-  What the new code cannot use of it counts as none kept. A runner of checks first lets its runs in flight end.
-  Whatever fails on the way, the process stays on its code and does all its work: it tries the same code again 5
-  minutes after its last trial, whether that or the exec failed, and changed code at the next tick.
+- **The watchers and the relay** go over between two ticks, once the times of the launcher and the modules
+  differ from those they loaded and the checkout passes the trial, asked again as a hand may have changed it:
+  each execs its own command line, the same watcher to every reader. It keeps its PID, its session, its stdout
+  and its lock, whose descriptor the exec hands over, so that is never free; and, through the lock's file, what
+  its start read (host id, cursor, `started_at`), its last good read of the lease and `watch.KEPT`: what would
+  else say a line twice to the root or forget a wait. What the new code cannot use of it counts as none kept. A
+  runner of checks first lets its runs in flight end, and runs on under an invalid project.toml. Whatever fails
+  up to the exec, or code that changed since its trial, leaves the process on its code, doing all its work: it
+  tries the same code again 5 minutes after the last trial, and changed code at the next tick.
 - **What cannot update is left as it is,** and said as a `TOOL` line with its fix (`tool.stuck`): a checkout on
   no branch, on one origin lacks, diverged or with a change in the way, a failed trial or `install`, and, once
   it has lasted an hour, anything else, such as an origin that does not answer. A failed trial's fix is made

@@ -87,7 +87,8 @@ class Runs:
     Closed as the watcher ends, which kills every run in flight and writes every outcome kept."""
 
     def __init__(self, root: Path, group: str, environ: dict[str, str]):
-        if not any(check.group == group for check in config.load(root).checks):
+        # One gone over to the tool's new code ran before, so it runs on, whatever project.toml holds by now
+        if not ("watcher" in watch.KEPT or any(each.group == group for each in config.load(root).checks)):
             raise Refusal("project.toml declares no check in the group ", Written(group))
         self.root, self.group, self.environ = root, group, environ
         self.started: dict[str, _Run] = {}

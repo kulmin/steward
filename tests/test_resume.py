@@ -2280,6 +2280,7 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     ]
     for watcher in started:
         assert watcher.line().startswith("START ")
+    events.append(lab.root, "root.started", actor="root", data={}, environ=os.environ)  # a relay starts there
     relay = watching("relay", lab.root, launcher=(launcher,))
     soon(lambda: watch.relaying(lab.root) and runs.exists(), "the relay and the check's run")
     monitor = cache.monitors_dir(lab.root) / "lanes.json"
@@ -2298,7 +2299,8 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     assert line.startswith("TOOL steward the steward at the tip of ") and "ImportError: broken" in line
     assert "; merge a fix there" in line == relay.line() and git("rev-parse", "HEAD", cwd=lab.tool) == old
 
-    # The fix: each goes on as the same watcher, whose lock is never free
+    # The fix: each goes on as the same watcher, whose lock is never free, and the relay after its last line
+    (monitor.parent / watch.RELAY).unlink()  # as a read of it that fails
     head = pushed(lab, {"steward/pr.py": whole, "steward/watch.py": renewing(lab)})
     while not select.select([lanes_.process.stdout], [], [], 0)[0]:
         assert watch.running(lab.root, "lanes")
@@ -2308,10 +2310,15 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     soon(lambda: installs(lab) == [old, head], "the install")
     assert json.loads(monitor.read_text())["started_at"] == since
     checks.quiet()  # it waits for its run, whose outcome it would lose
+    valid = (lab.root / "project.toml").read_text()
+    (lab.root / "project.toml").write_text(f"{valid}\n[[checks")  # which stops no watcher that runs
     go.touch()
     assert [checks.line(), checks.line()] == ["ALERT c down", "NEW"]
     assert relay.line() == "ALERT c down"
     checks.quiet()
+    (lab.root / "project.toml").write_text(valid)
+    checks.quiet()
+    assert checks.process.poll() is None
     assert runs.read_text().split() == ["start", "end"]  # and knows that the next is due in a day
     assert len(logged(lab.root, "monitor.started")) == 3 and not logged(lab.root, "monitor.stopped")
     assert told(lab) == ["monitor.started", *["tool.stuck", "tool.updated"] * 2]
@@ -2393,22 +2400,32 @@ def test_what_fails_for_now_is_said_once_it_has_lasted_and_no_cause_twice_around
 
 
 def test_a_watcher_that_cannot_go_over_stays_on_its_code_and_tries_again_after_a_while(lab, monkeypatch):
-    lock, renewal = os.open(lab.tmp / "lock", os.O_RDWR | os.O_CREAT), watch._Renewal()
-    trial = Mock(side_effect=[watch.Later("no answer in time"), "it does not start", None, None])
+    lock = os.open(lab.tmp / "lock", os.O_RDWR | os.O_CREAT)
+    renewal = watch._Renewal(None, Mock(side_effect=[project.ProjectError("gone"), None, None, None]))
+    trial = Mock(side_effect=[watch.Later("no answer in time"), "it does not start", *[None] * 4])
     now, tried, rests = [0], [], Mock(return_value=True)
-    monkeypatch.setattr(watch, "_code", lambda: ["new"])
     monkeypatch.setattr(watch, "starts", trial)
+    with monkeypatch.context() as full:  # no descriptor left: a look at the modules that fails is no change
+        for name in ("listdir", "scandir"):
+            full.setattr(os, name, Mock(side_effect=OSError(errno.ENFILE, "too many open files")))
+        renewal.go(lock, lambda: False, rests)
+    assert not trial.called
+    monkeypatch.setattr(watch, "_code", lambda: ["new"])
     monkeypatch.setattr(os, "execve", Mock(side_effect=[OSError(errno.ENOMEM, "no memory"), Execed()]))
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
     handler, after = signal.getsignal(signal.SIGTERM), watch.RETRIED
-    for now[0] in (0, after - 1, after, 2 * after - 1, 2 * after, 3 * after - 1):  # at 2 * after, no exec
+    # At 2 * after, the project does not resolve; at 3 * after, no exec
+    for now[0] in (0, after - 1, after, 2 * after - 1, 2 * after, 3 * after - 1, 3 * after, 4 * after - 1):
         renewal.go(lock, lambda: False, rests)
         tried.append(trial.call_count)
         assert rests.call_args.args == (False,)  # it stays, so it holds nothing back
         assert signal.getsignal(signal.SIGTERM) == handler and not os.get_inheritable(lock)
-    assert tried == [1, 1, 2, 2, 3, 3]  # neither at once nor never
-    now[0] = 3 * after
-    with pytest.raises(Execed):
+    assert tried == [1, 1, 2, 2, 3, 3, 4, 4]  # neither at once nor never
+    now[0] = 4 * after
+    monkeypatch.setattr(watch, "_code", Mock(side_effect=[["edited"], *[["half an edit"]] * 3]))
+    renewal.go(lock, lambda: False, rests)  # saved during the trial, which so says nothing of it
+    assert trial.call_count == 5 and rests.call_args.args == (False,)
+    with pytest.raises(Execed):  # once that passed its own, at once
         renewal.go(lock, lambda: False, rests)
     signal.signal(signal.SIGTERM, handler)
     os.close(lock)

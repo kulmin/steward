@@ -196,7 +196,7 @@ def _tool(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
             _written(record, stat.S_IFREG, lambda: events.replace(record, f"{head}\n", top=top))
     ran = "and installed again" if installs else "installed"
     said = f"tool: {tool} is at origin's {branch}, {head[:12]}, {ran}"
-    return said, head != started or watch._code() != watch._LOADED, installs
+    return said, head != started or bool(watch.changed()), installs
 
 
 def _pulled(tool: Path, slug: str) -> tuple[str, str]:

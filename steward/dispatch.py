@@ -2028,8 +2028,9 @@ def scratchpads(tmp: Path, environ: Mapping[str, str], *, restore: bool = False)
     transcripts, which outlive it. A scratchpad is the lane's only on proof: one whose session another slug
     names too, in either place, may be someone else's and is left out, and while steward cannot tell, it
     raises Refusal, saying why: a look failed, once `restore`, a retire's, gave the owner's bits back on `tmp`
-    alone, never through a link; or, beside a scratchpad whose session `tmp` names, Claude's transcripts are
-    missing, or in one folder for every tree. One that only a transcript names is not found, and not reported,
+    alone, never through a link; or, only for a scratchpad whose session steward found, by `tmp` or by a
+    transcript in `projects/<slug>/`, there is no `projects/` (so only `tmp` can have named it), or one folder
+    holds every tree's transcripts. One that only a transcript names is not found, and not reported,
     from a config directory that lacks that transcript, or from that one folder. A config directory that is
     not the agent's but has a `projects/` can let another session's through, when `tmp` names that session and
     no other slug steward finds does. None for a directory in the root, a plain lane's own or a Codex home,

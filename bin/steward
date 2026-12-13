@@ -45,9 +45,10 @@ def load():
                 time.sleep(0.02)
             except OSError:
                 break
-        for module in pkgutil.iter_modules([os.path.join(CHECKOUT, "steward")]):
-            # `__main__` runs a command; the viewer's web stack is no other command's to pay for
-            if module.name != "__main__" and (module.name != "view" or "view" in sys.argv):
+        # `__main__` runs a command; the viewer's web stack is no other command's to pay for
+        code, skipped = os.path.join(CHECKOUT, "steward"), {"__main__"} | ({"view"} - {*sys.argv})
+        for module in pkgutil.iter_modules([code]):  # one that cannot be read is absent
+            if module.name not in skipped and os.access(f"{code}/{module.name}.py", os.R_OK):
                 importlib.import_module(f"steward.{module.name}")
         return importlib.import_module("steward.cli")
     finally:

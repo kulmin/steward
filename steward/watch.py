@@ -46,6 +46,7 @@ ROOT = "root.armed"  # the root `steward root` last armed the watchers for (`arm
 ARMED = {"pid": range(1, 2**31), "started": str, "agent": str}  # what that file holds
 RENEWED = "STEWARD_RENEWED"  # names the lock's descriptor to the process a watcher execs (`_Renewal`)
 STARTS = 120  # seconds the tool's new code may take to show that it starts, its wait for a merge among them
+RETRIED = 300  # seconds after a trial of it until the same code is tried again
 LINE = "watch.line"  # a line a watcher a Claude root armed gives outside its events (`deliver`)
 Armed = tuple[
     str, dict[str, str]
@@ -92,8 +93,7 @@ WATCHERS: dict[str, Watcher] = {}  # each watcher's module registers it (`names`
 
 def names() -> list[str]:
     """Every watcher's name, sorted: the ones `steward watch` takes."""
-    # which register their watchers, and import this module
-    from steward import checks, expect, inbox, pr, resume  # noqa: F401
+    from steward import checks, expect, inbox, pr, resume  # noqa: F401 - register theirs, and import this
 
     return sorted(WATCHERS)
 
@@ -346,8 +346,13 @@ def _lock(root: Path, name: str) -> Path:
 
 
 def _code() -> list[int]:
-    """When each of steward's modules in the tool's checkout was last written."""
-    return [path.stat().st_mtime_ns for path in sorted(Path(__file__).parent.glob("*.py"))]
+    """When each of steward's modules in the tool's checkout was last written; a name that cannot be read, as
+    the link to nowhere an editor locks a file by, counts as absent."""
+    times = []
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        with contextlib.suppress(OSError):
+            times.append(path.stat().st_mtime_ns)
+    return times
 
 
 _LOADED = _code()  # as this process loaded them: the launcher holds off a merge meanwhile (`bin/steward`)
@@ -383,7 +388,8 @@ class _Renewal:
 
     def __init__(self, handed: str | None = None):
         self.handed = int(handed) if handed else None  # the lock's descriptor, in a process that went on so
-        self.judged = (_LOADED, False)  # the code last tried, and whether to go over to it
+        # The code last tried, whether it passed, and when (`time.monotonic`) it is tried again
+        self.judged, self.passed, self.again = _LOADED, False, 0.0
         if self.handed is not None:
             os.set_inheritable(self.handed, False)
             said, kept = os.pread(self.handed, os.fstat(self.handed).st_size, 0), {}
@@ -399,23 +405,18 @@ class _Renewal:
             return locked(_lock(root, name), top=events.local_dir(root), cause=cause, **how)
         return flocked(self.handed, **how)
 
-    def go(
-        self,
-        lock: int,
-        done: Callable[[], bool],
-        rests: Callable[[bool], bool] = lambda leaving: True,
-        **own: object,
-    ) -> None:
+    def go(self, lock: int, done: Callable[[], bool], rests: Callable[[bool], bool] = bool, **own) -> None:
         """Between two ticks: go over to the tool's code once it is new, it passed its trial (`starts`), asked
         here too as a hand may change the checkout, and the watcher `rests`, handing over `lock`, `KEPT` and
-        its `own`. Whatever fails on the way, the process stays on its code and the next tick tries again, or,
-        after a failed trial, the next change. A stop meanwhile takes the signal's default action."""
-        leaving = False
-        with contextlib.suppress(*ERRORS, process.Cancelled):
-            if (code := _code()) != self.judged[0]:
-                self.judged = (code, code != _LOADED and starts(dispatch.CHECKOUT) is None)
-            leaving = self.judged[1]
-        if not (rests(leaving) and leaving):
+        its `own`. Whatever fails on the way, the process stays on its code: the same code is tried again
+        after RETRIED, whatever came of its trial, and changed code or a failed exec at the next tick. A stop
+        meanwhile takes the signal's default action."""
+        if (code := _code()) != self.judged or time.monotonic() >= self.again:
+            self.judged, self.passed = code, False
+            with contextlib.suppress(*ERRORS, process.Cancelled):
+                self.passed = code != _LOADED and starts(dispatch.CHECKOUT) is None
+            self.again = time.monotonic() + RETRIED
+        if not (rests(self.passed) and self.passed):
             return
         handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
         process.catch(signal.SIG_DFL, *handlers)

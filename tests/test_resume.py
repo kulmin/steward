@@ -16,7 +16,9 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path, PurePosixPath
+from unittest.mock import Mock
 
 import pytest
 from helpers import CHECKOUT, ME, ORCA_FAKES, PEER, Cut, cut, soon, steward, write_script
@@ -2254,10 +2256,8 @@ def told(lab):
 
 def renewing(lab):
     """The tool's `watch.py`, where a watcher or the relay that goes on with it says NEW."""
-    code, taken = (
-        (lab.tool_seed / "steward" / "watch.py").read_text(),
-        "        if self.handed is not None:\n",
-    )
+    code = (lab.tool_seed / "steward" / "watch.py").read_text()
+    taken = "        if self.handed is not None:\n"
     assert code.count(taken) == 1
     return code.replace(taken, f'{taken}            print("NEW", flush=True)\n')
 
@@ -2273,6 +2273,8 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
         toml.write('\n[[checks]]\nname = "c"\ngroup = "g"\ncommand = ["./c.sh"]\ninterval = 86400\n')
     resume_module._tool(lab.root)
     (old,) = installs(lab)
+    for name in (".#pr.py", "gone.py"):  # an editor's lock, and a module no one can read: both are absent
+        (lab.tool / "steward" / name).symlink_to("nowhere")
     tool, lanes_, checks = started = [
         watching(name, lab.root, launcher=(launcher,)) for name in ("tool", "lanes", "checks g")
     ]
@@ -2288,13 +2290,13 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     whole = edited.read_text()
     edited.write_text("def")
     line = tool.line()
-    assert line.startswith("TOOL steward the steward in ") and relay.line() == line
+    assert line.startswith("TOOL steward the steward in ") and "; undo or correct " in line == relay.line()
     edited.write_text(whole)
     soon(lambda: told(lab)[-1] == "tool.updated", "the edit undone")
     pushed(lab, {"steward/pr.py": "raise ImportError('broken')\n"})
     line = tool.line()
     assert line.startswith("TOOL steward the steward at the tip of ") and "ImportError: broken" in line
-    assert relay.line() == line and git("rev-parse", "HEAD", cwd=lab.tool) == old
+    assert "; merge a fix there" in line == relay.line() and git("rev-parse", "HEAD", cwd=lab.tool) == old
 
     # The fix: each goes on as the same watcher, whose lock is never free
     head = pushed(lab, {"steward/pr.py": whole, "steward/watch.py": renewing(lab)})
@@ -2390,25 +2392,20 @@ def test_what_fails_for_now_is_said_once_it_has_lasted_and_no_cause_twice_around
     assert git("rev-parse", "HEAD", cwd=lab.tool) == head
 
 
-def test_a_watcher_that_cannot_go_over_stays_on_its_code_and_tries_again(lab, monkeypatch):
+def test_a_watcher_that_cannot_go_over_stays_on_its_code_and_tries_again_after_a_while(lab, monkeypatch):
     lock, renewal = os.open(lab.tmp / "lock", os.O_RDWR | os.O_CREAT), watch._Renewal()
-    trials = iter([watch.Later("no process to be had"), None])
-    execs = iter([OSError(errno.ENOMEM, "no memory"), Execed()])
-
-    def next_of(outcomes):
-        def call(*args):
-            if outcome := next(outcomes):
-                raise outcome
-
-        return call
-
+    trial = Mock(side_effect=[watch.Later("no answer in time"), "it does not start", None])
+    now, tried = [0], []
     monkeypatch.setattr(watch, "_code", lambda: ["new"])
-    monkeypatch.setattr(watch, "starts", next_of(trials))
-    monkeypatch.setattr(os, "execve", next_of(execs))
-    handler = signal.getsignal(signal.SIGTERM)
-    for _ in range(2):  # no trial, then no exec
+    monkeypatch.setattr(watch, "starts", trial)
+    monkeypatch.setattr(os, "execve", Mock(side_effect=[OSError(errno.ENOMEM, "no memory"), Execed()]))
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    handler, after = signal.getsignal(signal.SIGTERM), watch.RETRIED
+    for now[0] in (0, after - 1, after, 2 * after - 1, 2 * after):  # the last passes, and its exec fails
         renewal.go(lock, lambda: False)
+        tried.append(trial.call_count)
         assert signal.getsignal(signal.SIGTERM) == handler and not os.get_inheritable(lock)
+    assert tried == [1, 1, 2, 2, 3]  # neither at once nor never
     with pytest.raises(Execed):
         renewal.go(lock, lambda: False)
     signal.signal(signal.SIGTERM, handler)

@@ -152,12 +152,12 @@ def _for_now() -> Iterator[None]:
         raise watch.Later(*parts(error)) from None
 
 
-def _tried(checkout: Path, where: str) -> None:
-    """Refuses the steward in `checkout` unless a running watcher may go over to it (`watch.starts`)."""
+def _tried(checkout: Path, where: str, fix: str) -> None:
+    """Refuses the steward in `checkout`, with the `fix`, unless a watcher may go over to it."""
     if said := watch.starts(checkout):
         stays = (
             f"the steward {where} does not start, or takes no hand-over from a running watcher, so what "
-            "runs here stays on its code; merge a fix into its branch on origin, which arrives by itself",
+            f"runs here stays on its code; {fix}",
         )
         raise Refusal(*Marked(stays).marked("It said", Written(said)))
 
@@ -231,7 +231,7 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
             git("archive", "--format=tar", f"--output={packed}", tip)
             with tarfile.open(packed) as files:  # trusted, as what it holds is run: a link leads anywhere
                 files.extractall(copy, filter="fully_trusted")
-        _tried(copy, f"at the tip of {tool}'s branch on origin")
+        _tried(copy, f"at the tip of {tool}'s branch on origin", "merge a fix there, which arrives by itself")
     try:
         with _swapping(tool):
             git("merge", "--ff-only", "--quiet", tip, writes=[ref])
@@ -759,7 +759,9 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
     try:
         said, changed, installs = _tool(root, output=2)  # stdout holds only the watcher's lines
         if changed:  # maybe by a hand, which nothing tried
-            _tried(dispatch.CHECKOUT, f"in {dispatch.CHECKOUT}")
+            fix = "undo or correct what was changed there by hand, or, where only the hand-over is missing, "
+            fix += "start the root again, which runs that version"
+            _tried(dispatch.CHECKOUT, f"in {dispatch.CHECKOUT}", fix)
     except Exception as error:  # of any kind, as a commit may hold anything: none ends this watcher
         why = Marked(parts(error))
         if isinstance(error, (Refused, config.ConfigError)) and not isinstance(error, watch.Later):

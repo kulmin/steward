@@ -210,7 +210,7 @@ project that holds the checkout, admits one update at a time, whichever project'
   a revert to a steward without the hand-over too (to go back there, check it out by hand and start the root
   again), and a later good one is merged over it. Whatever stops the trial from its end is no verdict.
 - **Running processes** each run to their end on the one version they started with: the launcher loads every
-  module before the command's first step (the viewer, with its web stack, for `view` alone), under a shared
+  module it can read before the command's first step (the viewer's web stack for `view` alone), under a shared
   lock on the checkout's directory, waited for 60 s at most, which the merge takes alone, with stops held back.
   What a process starts afterwards is the new version. The viewer and a lane's supervisor stay on theirs.
 - **The watchers and the relay** go over between two ticks, once the modules' times differ from those they
@@ -219,11 +219,13 @@ project that holds the checkout, admits one update at a time, whichever project'
   descriptor the exec hands over, so that is never free; and, through the lock's file, its `started_at`, its
   last good read of the lease and `watch.KEPT`: what would else say a line twice to the root or forget a wait.
   What the new code cannot use of it counts as none kept. A runner of checks first lets its runs in flight end.
-  Whatever fails on the way, the process stays on its code and tries again at the next tick.
+  Whatever fails on the way, the process stays on its code: after a trial that did not pass, for any reason, it
+  tries the same code again 5 minutes later, and changed code or a failed exec at the next tick.
 - **What cannot update is left as it is,** and said as a `TOOL` line with its fix (`tool.stuck`): a checkout on
   no branch, on one origin lacks, diverged or with a change in the way, a failed trial or `install`, and, once
-  it has lasted an hour, anything else, such as an origin that does not answer. Each cause, by steward's own
-  words, is said once until the next update (`tool.updated`), whatever fails between, as the log holds it.
+  it has lasted an hour, anything else, such as an origin that does not answer. A failed trial's fix is made
+  where the code is: on origin, or in a checkout a hand changed. Each cause, by steward's own words, is said
+  once until the next update (`tool.updated`), whatever fails between, as the log holds it.
 
 **Project resolution.** The coordinator runs in the project root, and lanes, on both backends, in worktrees
 under `<root>/local/worktrees/`. So the tool looks for the project in this order:

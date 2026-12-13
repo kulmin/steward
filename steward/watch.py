@@ -42,6 +42,7 @@ PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` p
 RELAY = "relay.cursor"  # the relay's cursor; not `.json`, which names a watcher's file here (`cache`)
 ROOT = "root.armed"  # the root `steward root` last armed the watchers for (`arm`), which a relay re-arms for
 ARMED = {"pid": range(1, 2**31), "started": str, "agent": str}  # what that file holds
+INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `install` at for the project
 LINE = "watch.line"  # a line a watcher a Claude root armed gives outside its events (`deliver`)
 Armed = tuple[
     str, dict[str, str]
@@ -81,7 +82,8 @@ WATCHERS: dict[str, Watcher] = {}  # each watcher's module registers it (`names`
 
 def names() -> list[str]:
     """Every watcher's name, sorted: the ones `steward watch` takes."""
-    from steward import checks, expect, inbox, pr  # noqa: F401 - which register their watchers, and import this
+    # which register their watchers, and import this module
+    from steward import checks, expect, inbox, pr, resume  # noqa: F401
 
     return sorted(WATCHERS)
 
@@ -148,7 +150,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         type=_interval,
         metavar="<s>",
         help=f"seconds between ticks (github: {WATCHERS['github'].interval:g}; checks: "
-        f"{WATCHERS['checks'].interval:g}; the others: {INTERVAL:g})",
+        f"{WATCHERS['checks'].interval:g}; tool: {WATCHERS['tool'].interval:g}; the others: {INTERVAL:g})",
     )
     armed = parser.add_mutually_exclusive_group()
     armed.add_argument(
@@ -228,6 +230,19 @@ def locked(
         if error.errno is None:
             raise
         raise Refusal(*refused(cause, top, error)) from None
+    with flocked(descriptor, timeout=timeout, shared=shared, until=until) as alone:
+        yield alone
+
+
+@contextlib.contextmanager
+def flocked(
+    descriptor: int,
+    *,
+    timeout: float | None = None,
+    shared: bool = False,
+    until: Callable[[], bool] = lambda: False,
+) -> Iterator[bool]:
+    """`locked`, on the open file or directory `descriptor`, which it closes as the block is left."""
     try:
         deadline = time.monotonic() + (timeout or 0)
         while True:
@@ -318,6 +333,42 @@ def _lock(root: Path, name: str) -> Path:
     return cache.monitors_dir(root) / f"{name}.lock"
 
 
+def installed(root: Path) -> str | None:
+    """What `INSTALLED` holds, or None before the first install."""
+    local = events.local_dir(root)
+    try:
+        return events.contents(local / INSTALLED, whose="steward", top=local).decode(errors="replace")
+    except FileNotFoundError:
+        return None
+    except OSError as error:  # a link or a FIFO there refuses with its own line (`events.planted`)
+        if error.strerror:
+            dispatch.unlooked(error)
+        raise
+
+
+def _renewed(root: Path) -> Callable[[], bool]:
+    """Whether the tool was installed anew for this project (`resume._tool`) since this call, the first step
+    of a watcher or the relay: what it loaded is then the old code, whole, which it leaves between two ticks
+    (`_renew`). A record it cannot read counts as none."""
+
+    def record() -> str | None:
+        with contextlib.suppress(OSError, Refused):
+            return installed(root)
+        return None
+
+    loaded = record()
+    return lambda: record() != loaded
+
+
+def _renew(done: Callable[[], bool]) -> None:
+    """Run this process again as it was started, on the code installed since, unless it is `done`: the exec
+    keeps its PID, its session and its stdout, and it resumes at its cursor, as a re-arm does. A stop that
+    comes from here on ends it by the signal's default action, as no handler would live to act on it."""
+    process.catch(signal.SIG_DFL, signal.SIGTERM, signal.SIGINT)
+    if not done():
+        os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
+
+
 def relay(root: Path, environ: dict[str, str], interval: float) -> int:
     """`steward watch relay`, the one Monitor a Claude root arms (#540): print each line the watchers of this
     host wrote since the relay's cursor, as each prints it, moving the cursor past it once it is printed and
@@ -325,7 +376,8 @@ def relay(root: Path, environ: dict[str, str], interval: float) -> int:
     watcher's lock, only its own, shared, which doctor probes (`relaying`): a re-arm never refuses, and two
     relays at once only repeat a line, with its subject. As it starts, it arms each watcher of its root that
     does not run (`_rearm`), so a re-arm brings back one that stopped. It starts after its cursor
-    (`_relay_start`)."""
+    (`_relay_start`), and runs again on the tool's new code once that is installed (`_renewed`)."""
+    renewed = _renewed(root)
     local, file = events.local_dir(root), cache.monitors_dir(root) / RELAY
     host = events.host_id(root, environ, create=True)
     watchers = {f"monitor:{name}": WATCHERS[name] for name in names()}
@@ -349,12 +401,14 @@ def relay(root: Path, environ: dict[str, str], interval: float) -> int:
                 events.replace(file, json.dumps(cursor), top=local)
 
         try:
-            while not stopped():
+            while not stopped() and not renewed():
                 started = time.monotonic()
                 _attempt("relay", tick)
                 _rest(started, interval, stopped)
         except BrokenPipeError:  # the reader is gone: the relay ends
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+            return 0
+    _renew(stopped)
     return 0
 
 
@@ -440,7 +494,9 @@ def _watch(
     waits for its lock however long another holds it, as one armed by that root's predecessor ends within a
     tick, and a leased one waits for the lease, as the root may take it later or lose it for a while, holding
     its lock meanwhile, so it reads as running (#540). With `agent` too, that root's, it gives each line to
-    that root (`deliver`) in place of printing it."""
+    that root (`deliver`) in place of printing it. Once the tool's new code is installed, it ends as a stop
+    ends it, then runs again on that code (`_renewed`)."""
+    renewed = _renewed(root)
     watcher, directory = WATCHERS[kind], cache.monitors_dir(root)
     name = f"{kind} {group}" if group else kind
     runs = f"steward cannot take the lock of `steward watch {name}`, so it does not run"
@@ -477,7 +533,7 @@ def _watch(
 
         try:
             print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
-            while not done():
+            while not done() and not renewed():
                 started = time.monotonic()
                 if not watcher.leased or since is not None:
                     _attempt(
@@ -492,6 +548,7 @@ def _watch(
                     since = _holds(root, name, environ, said, ended is not None, since)
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+            return 0
         finally:  # information only: a watcher a signal's default action ends records no stop (`running`)
             data = {"watcher": name, "cursor": _cursor(monitor)}
             _attempt(
@@ -505,7 +562,8 @@ def _watch(
                     environ=environ,
                 ),
             )
-        return 0
+    _renew(done)
+    return 0
 
 
 def _stopped() -> Callable[[], bool]:

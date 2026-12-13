@@ -198,7 +198,32 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
    is refused (step 1 or 2), never on doctor's verdict, which on a second machine FAILs on `lease` until
    `steward resume`, whose step 1 runs `install`, takes the lease (§6.6, #454).
 
-Updating is `git pull` followed by `install`. The tool repo is moved by git, not by Syncthing.
+**Updating (#585).** The tool repo is moved by git, not by Syncthing. `steward watch tool`, which `steward
+root` arms as every other watcher, runs `steward resume`'s step 1 (§6.6) every 5 minutes: it asks origin for
+the tip of the branch the checkout is on, fast-forwards to it and runs `install`. So a host follows `main`
+while a root coordinates any project on it, steward's own or not, and nobody runs a command; with no root
+running, `git pull` and `install` by hand update it. One lock, in the `local/` of the project that holds the
+checkout, admits one update at a time, whichever project's watcher or resume makes it. Each project runs
+`install` once per commit, as `local/installed` there records it.
+- **Running processes.** The update changes the files under them, so each process runs to its end on the one
+  version it started with: the launcher loads every module before the command's first step (but the viewer,
+  for any command but `view`, so none pays for its web stack), and the contract a lane start gives is read
+  then too. It loads them under a shared lock on the checkout's directory, which the merge takes alone, so
+  none loads half of each version; it waits 60 s at most, so no process that holds that lock stops steward.
+  The merge runs with stops held back, so none cuts git short between two files. What a running process
+  starts afterwards (a watcher, a supervisor) is the new version, as after a pull by hand.
+- **The watchers and the relay** leave the old code themselves: between two ticks each looks at
+  `local/installed`, and once `install` has run since it started it ends as a stop ends it and execs its own
+  command line, on the new code. It keeps its PID, its session and its stdout, so the root's Monitor, the
+  root's end and `handoff` find it as before, and resumes at its cursor. The relay also arms a watcher the
+  new version adds; a Codex root's next start does. The viewer and a lane's supervisor stay on the version
+  they started with until they end.
+- **What cannot update is left as it is.** A checkout on no branch, on one origin lacks, diverged, with a
+  change in the way, or whose `install` fails, is said once, as a `TOOL` line with its fix (`tool.stuck`),
+  and again only once it was updated since (`tool.updated`) or steward's words for the cause change; what git
+  said may change with each merge, so it does not count. The log holds what was said, so a watcher started
+  again repeats nothing. An origin that does not answer is a line in the watcher's log alone, as each tick
+  tries again.
 
 **Project resolution.** The coordinator runs in the project root, and lanes, on both backends, in worktrees
 under `<root>/local/worktrees/`. So the tool looks for the project in this order:
@@ -1897,6 +1922,8 @@ and never repeats an unchanged state:
   after its ack, and resumes a paused round (`lane start --resume`) rather than replacing it. A long text is
   a blob, which syncs apart from its event, so a delivery naming a blob not here yet is held back (named on
   stderr) and printed by a later drain.
+- `steward watch tool` keeps the tool's checkout at its branch's tip on origin, installed (above, Updating), and
+  prints `TOOL <checkout> <why>` once when it cannot. It needs no lease, as it changes this host alone.
 - `steward watch expectations` prints `OVERDUE` once when an open expectation passes its due time, and
   `MET` when its lane reports done or its check command (`steward expect add --check`) exits 0; a closed
   one prints nothing more. A check runs as the owner, outside any lane's sandbox, so the watcher runs only
@@ -3595,7 +3622,8 @@ the fix: an owner's include above the block, which may reach a nested `.git` whe
 not exclude; a checkout whose name ends in a space, which no line can hold as Syncthing trims each, is
 renamed. A refusal once this host holds the lease, from the moment its take's push lands, says so, with its
 epoch, and that the owner corrects the cause on this machine.
-1. **Tool.** `git pull` the tool repo and re-run `install` if it changed. The tool's checkout, where
+1. **Tool.** Update the tool repo and re-run `install` if it changed, the step `steward watch tool` makes
+   again and again while a root runs (§2, Updating). The tool's checkout, where
    handoff's step 2 requires it, is fast-forwarded to its branch on origin, read through steward's own git
    directory and asked of GitHub at its slug; `install` runs when its commit is not the one this host last
    installed for the project (`local/installed`), so a run again after an install that failed installs

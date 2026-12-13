@@ -18,12 +18,16 @@ Nothing resume makes sits in the synced folder before its exclusion is in effect
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
+import math
 import os
+import signal
 import stat
 import subprocess
 import sys
 import zoneinfo
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import NoReturn
 
@@ -42,6 +46,7 @@ from steward import (
     now,
     orca,
     orcabackend,
+    plain,
     process,
     secret,
     syncthing,
@@ -50,8 +55,8 @@ from steward import (
 from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.project import register, registry_path, resolve
 
-INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `install` at for the project
 INSTALL_WAIT = 600  # seconds the tool's `install` may take
+LOADING = 60  # seconds its update waits for the stewards that load its code, each a moment
 SETUP_WAIT = 3600  # seconds a repo's `setup` may take, as long as a lane's whole checkout (`dispatch`)
 PAGE = 1000  # files of Syncthing's need list in one answer
 AGAIN = "; `steward resume` again is safe"
@@ -92,7 +97,9 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
     handoff._readable(root)  # first, as the cache, the lanes and every check read what it covers
     zone = zoneinfo.ZoneInfo(project.timezone)
     _projects(root, environ)  # before step 1, which writes `local/`, and the arbiter's clone in step 2
-    if _tool(root, environ):
+    said, changed, _ = _tool(root)
+    _say(said)
+    if changed:
         _again(args)
     checked = _synced(root, project, args.steal, environ)
     epoch, previous = _lease(root, project, args, environ, zone, checked)
@@ -129,14 +136,40 @@ def _held(error: Exception, epoch: int) -> Refusal:
     return Refusal(*Marked(parts(error)).then(held))
 
 
-def _tool(root: Path, environ: dict[str, str]) -> bool:
-    """Step 1: the tool's checkout, at its project's `src/<name>` (`handoff._tool`), fast-forwarded to its
-    branch on origin, through steward's own git directory for it and asked of GitHub at its slug, never by
-    what its own config names; then its `install` runs when the commit it is at is not the one this host last
-    installed for the project (`INSTALLED`), so a run again after an install that failed installs again.
-    Whether the fast-forward changed the tool's commit, so this run's code is the old one."""
+class Later(Refusal):
+    """Why the tool is not updated now, which the next try may find gone, so the coordinator need not act:
+    origin did not answer, or processes were still loading the tool's code."""
+
+
+def _tool(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
+    """Step 1, and each tick of `steward watch tool`: the tool's checkout, at its project's `src/<name>`
+    (`handoff._tool`), fast-forwarded to its branch on origin, through steward's own git directory for it and
+    asked of GitHub at its slug, never by what its own config names; then its `install` runs, its stdout
+    `output`, when the commit it is at is not the one this host last installed for the project
+    (`watch.INSTALLED`), so a run again after an install that failed installs again. One at a time on this
+    host, whichever project runs it, by a lock beside the checkout, in its own project's `local/`. Returns
+    what it found, whether the tool's commit changed since this process looked first, so this run's code is
+    the old one, and whether `install` ran."""
     dispatch.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
     tool, slug = handoff._tool()
+    started = dispatch.source_git(tool, "rev-parse", "HEAD")  # before the lock, which another's update holds
+    local = events.local_dir(tool.parent.parent)
+    cause = "steward cannot take the lock of the tool's update, so it does not update it"
+    with watch.locked(
+        local / "tool.lock", top=local, cause=cause, timeout=math.inf, until=lambda: process.cancelled
+    ) as alone:
+        if not alone:
+            raise process.Cancelled
+        branch, head = _pulled(tool, slug)
+        installs = watch.installed(root) != f"{head}\n"
+        if installs:
+            _install(root, tool, head, output)
+    ran = "and installed again" if installs else "installed"
+    return f"tool: {tool} is at origin's {branch}, {head[:12]}, {ran}", head != started, installs
+
+
+def _pulled(tool: Path, slug: str) -> tuple[str, str]:
+    """The branch the tool's checkout `tool` is on and its commit, once that is fast-forwarded to origin's."""
     git = functools.partial(dispatch.source_git, tool)
     if not (branch := handoff._branch(tool)):
         raise Refused(
@@ -148,17 +181,25 @@ def _tool(root: Path, environ: dict[str, str]) -> bool:
     url = dispatch.origin_url(tool, slug)
     # ls-remote lists each ref whose tail its pattern matches, a glob (`refs/heads/a/refs/heads/<branch>`):
     # only the line of the exact name is the branch's
-    listed = (line.partition("\t") for line in git("ls-remote", url, ref, remote=url).split("\n"))
+    try:
+        listed = [line.partition("\t") for line in git("ls-remote", url, ref, remote=url).split("\n")]
+    except Refusal as unanswered:
+        raise Later(*unanswered.args) from None
     tip = next((sha for sha, _, name in listed if name == f"refs/heads/{branch}"), "")
     if not tip:
         unknown = Marked(
             (f"origin has no branch of the name {tool}'s is, so steward cannot tell what to pull; push it",)
         )
         raise Refusal(*unknown.marked("Its branch", Written(branch)))
-    git(*dispatch.FETCH, url, tip, remote=url, grows=common)
-    started = git("rev-parse", "HEAD")
+    if git("rev-parse", "HEAD") == tip:
+        return branch, tip
     try:
-        git("merge", "--ff-only", "--quiet", tip, writes=[ref])
+        git(*dispatch.FETCH, url, tip, remote=url, grows=common)
+    except Refusal as unanswered:
+        raise Later(*unanswered.args) from None
+    try:
+        with _swapping(tool):
+            git("merge", "--ff-only", "--quiet", tip, writes=[ref])
     except dispatch.Failed as failed:
         stuck = (
             f"{tool}, the tool's own checkout, cannot fast-forward to its branch on origin: they have "
@@ -166,40 +207,51 @@ def _tool(root: Path, environ: dict[str, str]) -> bool:
             "commit your change, which keeps your commits"
         )
         raise Refusal(*Marked((stuck,)).marked("Git said", parts(failed)[-1])) from None
-    head = git("rev-parse", "HEAD")
-    record = events.local_dir(root) / INSTALLED
+    return branch, git("rev-parse", "HEAD")
+
+
+@contextlib.contextmanager
+def _swapping(tool: Path) -> Iterator[None]:
+    """Where the merge changes the files of the tool's checkout `tool`: no steward loads its code meanwhile,
+    as each holds the same lock, shared, while it does (`bin/steward`), and no signal ends the git halfway,
+    which would leave the checkout half updated: one waits until the block is left."""
+    with watch.flocked(os.open(tool, os.O_RDONLY | os.O_DIRECTORY), timeout=LOADING) as alone:
+        if not alone:
+            raise Later(f"stewards were still loading {tool}'s code after {LOADING} s")
+        masked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+        try:
+            if (
+                process.cancelled
+            ):  # by a stop that came before the mask: the group would be killed as it starts
+                raise process.Cancelled
+            yield
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, masked)
+
+
+def _install(root: Path, tool: Path, head: str, output: int | None) -> None:
+    """Run the tool's `install`, then record `head`, the commit it ran at, which the project's watchers leave
+    the old code for (`watch._renewed`)."""
+    install = tool / "install"
     try:
-        installed = events.contents(record, whose="steward", top=events.local_dir(root)).decode(
-            errors="replace"
-        )
-    except FileNotFoundError:
-        installed = None
-    except OSError as error:  # a link or a FIFO there refuses with its own line (`events.planted`)
-        if error.strerror:
-            dispatch.unlooked(error)
-        raise
-    if installed == f"{head}\n":
-        _say(f"tool: {tool} is at origin's {branch}, {head[:12]}, installed")
-        return head != started
-    try:
-        with process.group([str(tool / "install")], cwd=tool, stdin=subprocess.DEVNULL) as child:
+        with process.group([str(install)], cwd=tool, stdin=subprocess.DEVNULL, stdout=output) as child:
             code = child.wait(timeout=INSTALL_WAIT)
     except FileNotFoundError:
         raise Refused(f"{tool}, the tool's own checkout, has no `install`; check it out whole") from None
     except subprocess.TimeoutExpired:  # its group is killed as the block is left
         raise Refused(f"the tool's `install` gave no answer in {INSTALL_WAIT} s; run it yourself") from None
     if code:
-        raise Refused(f"the tool's `install` exited {code}; correct what it said above")
-    _written(record, stat.S_IFREG, lambda: events.replace(record, f"{head}\n", top=events.local_dir(root)))
-    _say(f"tool: {tool} is at origin's {branch}, {head[:12]}, and installed again")
-    return head != started
+        raise Refused(f"the tool's `install` exited {code}; run {install} and correct what it says")
+    local = events.local_dir(root)
+    record = local / watch.INSTALLED
+    _written(record, stat.S_IFREG, lambda: events.replace(record, f"{head}\n", top=local))
 
 
 def _again(args: argparse.Namespace) -> NoReturn:
     """Resume again from the start, with the same arguments, in a fresh process on the tool's new code (its
-    launcher, `bin/steward`, under this interpreter), once step 1 has changed the tool: so no module of the
-    old code runs beside one of the new, which this process would import later. Every step is safe to make
-    again, and step 1 then finds the tool at origin's commit, installed, and goes on."""
+    launcher, `bin/steward`, under this interpreter), once step 1 has changed the tool, as this process runs
+    the old code, which it loaded whole. Every step is safe to make again, and step 1 then finds the tool at
+    origin's commit, installed, and goes on."""
     argv = ["resume", "--project", args.project, *(["--steal"] if args.steal else [])]
     argv += ["--reason", args.reason] if args.reason else []
     _say("tool: changed, so resume runs again on the new code")
@@ -649,3 +701,47 @@ def _report(root: Path, zone: zoneinfo.ZoneInfo, environ: dict[str, str]) -> Non
         connection.close()
     now.show(found)
     _say("resumed: this machine coordinates the project now")
+
+
+# `steward watch tool`: step 1 alone, again and again, while a root coordinates here (#585).
+
+
+def _tick(root: Path, environ: dict[str, str], *_) -> None:
+    """Update the tool (`_tool`), and say in the log why it cannot be (`tool.stuck`), once until it is at
+    origin's commit and installed again (`tool.updated`), or the cause is another: by the log, so a watcher
+    started again says nothing twice, and by steward's own words, as what git said names other files with
+    each merge. What the next try may find gone (`Later`) is a line on stderr, as any failed tick's."""
+    host = events.host_id(root, environ, create=True)
+    connection = cache.refresh(root)
+    try:
+        last = cache.query(connection, kind="tool", host=host, actor="monitor:tool")[-1:]
+    finally:
+        connection.close()
+    told = next((lanes.event_data(row).get("cause") for row in last if row["kind"] == "tool.stuck"), None)
+    try:
+        said, _, installs = _tool(root, output=2)  # stdout holds only the watcher's lines
+    except Later:
+        raise
+    except (Refused, config.ConfigError) as error:
+        why = Marked(parts(error))
+        cause = log.recordable(*why.split()[0])
+        if cause == told:
+            return
+        kind, data = "tool.stuck", {"cause": cause, "text": plain.fitted(*why)}
+    else:
+        if not (installs or told):
+            return
+        kind, data = "tool.updated", {"text": said}
+    subject = f"tool:{dispatch.CHECKOUT.name}"
+    events.append(
+        root, kind, actor="monitor:tool", subject=subject, data=data, environ=environ, inline=("cause",)
+    )
+
+
+watch.WATCHERS["tool"] = watch.Watcher(
+    "TOOL once when steward's own checkout cannot follow its branch on origin, with the fix; else it "
+    "fast-forwards the checkout and runs its install, and the watchers and the relay go on with the new code",
+    {"tool.stuck": "TOOL"},
+    _tick,
+    interval=300.0,
+)

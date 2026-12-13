@@ -23,7 +23,8 @@ judgement. It never does a lane's work itself.
 4. **Arm the relay,** your one Monitor (never a background shell), at its longest timeout: `steward watch
    relay`. `steward root` already runs the watchers detached, each for as long as you run: `inbox`,
    `expectations`, `lanes`, `github` (the one GitHub poller, for every repo project.toml marks `watch =
-   true`) and `checks <group>` for each group of `[[checks]]`; `github` and `inbox` start once this host
+   true`), `tool` (which keeps the installed steward at its branch's tip on origin, so never pull it by
+   hand) and `checks <group>` for each group of `[[checks]]`; `github` and `inbox` start once this host
    holds the lease. The relay prints each line they write and nothing else, never a `START`, so each
    notification is a line to act on. "the background shell make a monitor please not a background shell"
 5. **Re-arm** the relay when its Monitor ends at the 30-minute cap, or when doctor's `watchers` line says
@@ -37,9 +38,9 @@ judgement. It never does a lane's work itself.
    record an owner request whose step is to quit this session and start the root again with `steward root`.
    Never arm a watcher as a Monitor of its own: the relay would print its lines twice.
 
-Codex: arm no watcher yourself. `steward root --agent codex` arms `watch lanes`, `expectations`, `github` and
-each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries, which `steward
-inbox drain` prints as entries of type `line`, beside the lanes' reports. They run while this root runs and
+Codex: arm no watcher yourself. `steward root --agent codex` arms `watch lanes`, `expectations`, `github`,
+`tool` and each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries,
+which `steward inbox drain` prints as entries of type `line`, beside the lanes' reports. They run while this root runs and
 are armed again at its next start, so drain as you start, and restart the root when doctor's `watchers` line
 names one stopped. On the plain backend nothing wakes a Codex root (DESIGN §2, Known limits). Your project
 facts are the notes in `<root>/memory/`, as a Claude root's memory: `steward root --agent codex` runs
@@ -79,6 +80,9 @@ Every wake runs the same steps, in one turn:
      recorded, 4 h after that, then daily. Repeat it to the owner in your next reply (`steward` › Never
      block on the owner). `MET <id> "<need>": its check passed` resolved one: carry on with what it
      unblocks.
+   - `TOOL <checkout> <why>` from `watch tool`: the installed steward can no longer follow its branch on
+     origin, and the line names the fix. Make it there, keeping every commit and change you did not make; the
+     next tick updates it. It is said once, so until you do, this host runs old code.
    - `UNDELIVERED` from `watch lanes`: no relaunch delivers the message it names any more, for the reason
      in parentheses. Fix that cause, then send the message again with `steward lane send <lane>`, or retire
      the lane.

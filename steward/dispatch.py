@@ -10,6 +10,7 @@ from __future__ import annotations
 import abc
 import contextlib
 import errno
+import hashlib
 import itertools
 import json
 import os
@@ -52,6 +53,8 @@ NO_MAINTENANCE = "'maintenance.auto'='false'"
 # The names an agent's temporary root comes from, first to last: Claude Code's own, then Node's `os.tmpdir()`
 # (`agent_tmp`), which a plain lane's agent gets as its record pins them (`plain.spawn`, #427).
 TMP_NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")
+# A Claude Code session's id, which names its transcript and its directory under its tree's slug
+CLAUDE_SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 # The owner's Codex home (`owner_codex_home`), which steward hands every Codex it runs on a home of its own
 # (`orcabackend.codex_env`), whose `$CODEX_HOME` is then steward's: the steward commands that Codex runs find
 # the owner's here, and the plain lanes they start run on it (`lane_env`).
@@ -2016,6 +2019,62 @@ def agent_tmp(launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
         slug = f"{slug[:200]}-{digits}"
     tops = {os.path.realpath(os.path.join(tree, root, f"claude-{os.getuid()}")): None for root in roots}
     return [Path(top, slug) for top in tops]
+
+
+def scratchpads(tmp: Path, environ: Mapping[str, str], *, restore: bool = False) -> list[Path]:
+    """The directories `s/<12 digits>` Claude Code 2.1.346 keeps beside `tmp`, its own for a lane's tree
+    (`agent_tmp`), for the sessions that ran there: a scratchpad each, named by the session's id alone
+    (DESIGN §2, `lane retire`). Those sessions are the ones the tree's slug names, in `tmp` and in Claude's
+    transcripts, which outlive it. A scratchpad is the lane's only on proof: one whose session another slug
+    names too, in either place, may be someone else's and is left out, and while steward cannot tell, it
+    raises Refusal, saying why: a look failed, once `restore`, a retire's, gave the owner's bits back on `tmp`
+    alone, never through a link; or, only for a scratchpad whose session steward found, by `tmp` or by a
+    transcript in `projects/<slug>/`, there is no `projects/` (so only `tmp` can have named it), or one folder
+    holds every tree's transcripts. One that only a transcript names is not found, and not reported,
+    from a config directory that lacks that transcript, or from that one folder. A config directory that is
+    not the agent's but has a `projects/` can let another session's through, when `tmp` names that session and
+    no other slug steward finds does. None for a directory in the root, a plain lane's own or a Codex home,
+    which holds all of its agent's."""
+    from steward import environment  # here, as environment imports this module
+
+    top, slug = tmp.parent, tmp.name
+    if top.name != f"claude-{os.getuid()}":
+        return []
+
+    def untold(why: str, step: str, marker: str, path: Path) -> Refusal:
+        said = f"steward could not tell which scratchpads are its sessions' ({why}), so it deletes nothing "
+        cause = Marked((said, f"there; {step}, then retire the lane"))
+        return Refusal(*cause.marked(marker, Written(str(path))))
+
+    def look(how: Callable, path: Path, *missing: object):
+        """`how(path)`, or `missing` where nothing is there; without one, that is a failed look too."""
+        try:
+            return how(path)
+        except OSError as error:
+            if missing and isinstance(error, (FileNotFoundError, NotADirectoryError)):
+                return missing[0]
+            step = "make what it could not look up readable, or set the CLAUDE_CONFIG_DIR its agent had"
+            raise untold(str(error.strerror), step, "It could not look up", path) from None
+
+    mode = getattr(look(os.lstat, tmp, None), "st_mode", 0)
+    if restore and stat.S_ISDIR(mode) and mode & stat.S_IRWXU != stat.S_IRWXU and not linked([tmp]):
+        look(lambda path: os.chmod(path, stat.S_IMODE(mode) | stat.S_IRWXU), tmp)
+    projects, found = environment.claude_dir(environ) / "projects", []
+    named = {
+        name.removesuffix(".jsonl") for at in (tmp, projects / slug) for name in look(os.listdir, at, [])
+    }
+    for session in sorted(filter(CLAUDE_SESSION.fullmatch, named)):
+        number = int.from_bytes(hashlib.sha256(session.encode()).digest()[:8], "big")
+        if look(os.lstat, scratchpad := top / "s" / f"{number % 10**12:012}", None) is None:
+            continue
+        if environ.get("CLAUDE_CONFIG_DIR") and environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
+            why = "CLAUDE_CODE_PROJECT_DIR_NAME has Claude keep every tree's transcripts in one folder"
+            raise untold(why, "delete the scratchpad if it is the lane's", "The scratchpad", scratchpad)
+        others = [at / name for at in (projects, top) for name in look(os.listdir, at) if name != slug]
+        names = (session, f"{session}.jsonl")
+        if all(look(os.lstat, at / name, None) is None for at in others for name in names):
+            found.append(scratchpad)
+    return found
 
 
 def unpushed(record: dict, tips: Mapping[str, str] | None = None) -> list[str]:

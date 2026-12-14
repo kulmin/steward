@@ -84,8 +84,8 @@ UNCARRIED = {
 }
 
 FAKE_AGENT = """\
-#!{python}
-import json, os, subprocess, sys, time, tomllib
+#!{python} -IS
+import json, os, subprocess, sys, time
 calls = {calls!r}
 os.makedirs(calls, exist_ok=True)
 here = (os.getcwd(), os.path.realpath(os.getcwd()))
@@ -112,6 +112,7 @@ if {agent!r} == "codex" and "exec" not in sys.argv:
     # Interactive, as `steward launch` runs it in an Orca lane's terminal: its trust dialog in a folder no
     # `-c projects` override trusts (or FAKE_CODEX_DIALOG), which it shows until it ends; else its prompt,
     # where Orca names it codex (`fakeorca`), and the task Orca types into it
+    import tomllib
     settings = [value for flag, value in zip(sys.argv, sys.argv[1:]) if flag == "-c"]
     projects = {{}}
     for setting in settings:

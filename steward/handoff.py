@@ -602,8 +602,13 @@ def _peers(environ: dict[str, str], folder: dict) -> dict[str, tuple[str, bool]]
 def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict[Path, list[Path]]) -> None:
     """Syncthing's own word on each file of `areas`, as only it knows what its ignore patterns match: refused
     unless, once it has scanned the project (`scan`), its index holds the file at its size and time here, not
-    ignored, nor only another device's copy. One listing per area, however many files: of the root itself, its
-    own entries alone."""
+    ignored, nor only another device's copy. A live lane may log meanwhile (#618), so a day file of this
+    host's own, which no other host writes, that grew from before the scan to after the listing is held to its
+    size alone, any between the two: a clock set back may give it any time. One listing per area, however many
+    files: of the root itself, its own entries alone."""
+    own = events.log_dir(root) / events.host_id(root, environ, create=False)
+    days = (path for files in areas.values() for path in files if path.parent == own)
+    before = {path: path.stat().st_size for path in days if events.LOG_FILE.fullmatch(path.name)}
     syncthing.rest(environ, "/rest/db/scan", post=True, **scan)
     try:
         for area, files in areas.items():
@@ -614,9 +619,9 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
             tree = syncthing.rest(environ, "/rest/db/browse", folder=scan["folder"], prefix=prefix, **depth)
             indexed = _indexed(tree)
             for path in sorted(files):
-                found = path.stat()
-                kept = (found.st_size, found.st_mtime_ns // 10**9)
-                if indexed.get(path.relative_to(area).as_posix()) != kept:
+                found, held = path.stat(), indexed.get(path.relative_to(area).as_posix())
+                grown = held and path in before and before[path] <= held[0] <= found.st_size != before[path]
+                if not grown and held != (found.st_size, found.st_mtime_ns // 10**9):
                     raise Refused(
                         f"the Syncthing folder that holds {root} does not sync {path}, which the next "
                         "machine needs: Syncthing's index has no copy of it as it is here, as an ignore "

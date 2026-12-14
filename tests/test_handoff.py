@@ -11,6 +11,7 @@ import socket
 import stat
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
@@ -528,6 +529,61 @@ def test_a_handoff_refuses_before_the_release_when_syncthing_does_not_index_what
     assert not any(line.startswith("released_at: ") for line in commit(lab.origin)[1])
 
 
+def listing(lab, syncthing, monkeypatch, area, before, after):
+    """Run `before` and `after` around the moment Syncthing lists the root's top-level `area`."""
+    listed = syncthing.tree
+
+    def tree(prefix, levels=-1):
+        if prefix != f"{lab.root.name}/{area}":
+            return listed(prefix, levels)
+        before()
+        found = listed(prefix, levels)
+        after()
+        return found
+
+    monkeypatch.setattr(syncthing, "tree", tree)
+
+
+@pytest.mark.parametrize("clock", [(1, 2), (-5, -4)])
+def test_a_handoff_passes_its_log_written_before_and_after_syncthing_lists_it(
+    lab, syncthing, monkeypatch, clock
+):
+    # As a live lane's supervisor or agent writes it while `--park` checks (#618), at each time of `clock` in
+    # seconds from its last write before the scan, on a clock set back since too: the index holds the day file
+    # neither as it was before the scan nor as it is after the listing
+    assert cli.main(["note", "a day file in this host's log"]) == 0
+    (day,) = (lab.root / "state" / "log" / host(lab.root)).glob("*.jsonl")
+    environ, times = dict(os.environ), [day.stat().st_mtime + step for step in clock]
+
+    def write():
+        lanes.append(lab.root, "lane_2", "lane.heartbeat", {"phase": "one"}, environ, by="lane:lane_2")
+        os.utime(day, (times.pop(0),) * 2)
+
+    listing(lab, syncthing, monkeypatch, "state", write, write)
+    assert cli.main(["handoff"]) == 0
+    assert len(logged(lab, "lane.heartbeat")) == 2
+
+
+@pytest.mark.parametrize("at", ["memory/note.md", "state/log/{host}/note.md"])
+def test_a_handoff_refuses_a_file_syncthing_ignores_saved_while_it_is_asked(
+    lab, syncthing, monkeypatch, capsys, at
+):
+    # The index holds only the peer's copy of the note, between the two saves here in size and time, and a
+    # save that Syncthing ignores never leaves this machine (#618); beside this host's day files too
+    note = lab.root / at.format(host=host(lab.root))
+    note.parent.mkdir(parents=True, exist_ok=True)
+
+    def save(size, age):
+        note.write_bytes(b"n" * size)
+        os.utime(note, (time.time() - age,) * 2)
+
+    save(100, 7 * 86400)
+    area = at.partition("/")[0]
+    listing(lab, syncthing, monkeypatch, area, lambda: save(150, 86400), lambda: save(200, 0))
+    assert f"does not sync {note}, which the next machine needs" in refused(capsys)
+    assert unchanged(lab)
+
+
 def test_a_handoff_refuses_before_any_change_when_syncthing_cannot_be_asked(
     lab, syncthing, isolated_env, capsys
 ):
@@ -633,6 +689,7 @@ def test_a_handoff_refuses_before_any_change_on_a_linked_local_which_the_stignor
         "new",
         "older",
         "resized",
+        "edited",
         "notSharing",
     ],
 )
@@ -661,6 +718,9 @@ def test_a_handoff_refuses_before_any_change_on_a_folder_that_would_not_carry_th
         syncthing.files[f"{lab.root.name}/{ignored[folder].relative_to(lab.root).as_posix()}"] = "ignored"
     elif folder in ("older", "resized"):  # Syncthing holds only a peer's copy, as this host ignores the file
         syncthing.files[f"{lab.root.name}/vault/agents.kdbx"] = folder
+    elif folder == "edited":  # the same of an earlier day's file, edited here since at its length
+        (edited := day.with_name("2026-01-01.jsonl")).touch()
+        syncthing.files[edited.relative_to(lab.tmp).as_posix()] = "older"
     else:  # connected, but it has not accepted the folder
         syncthing.remote = "notSharing"
     said = refused(capsys, "--to", "peer")
@@ -673,6 +733,7 @@ def test_a_handoff_refuses_before_any_change_on_a_folder_that_would_not_carry_th
             for each, path in {**ignored, "rules": rule}.items()
         },
         **{each: f"{holds} does not sync {vault}, {unsynced}" for each in ("older", "resized")},
+        "edited": f"{holds} does not sync {day.with_name('2026-01-01.jsonl')}, {unsynced}",
         "notSharing": f"{holds}: peer does not share it back, so it would not receive the log; share it on "
         "peer, then hand off",
     }[folder] in said

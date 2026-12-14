@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -1161,6 +1162,67 @@ def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp
         f"path:{tmp_path / 'linked' / 'src' / 'lib'}",
         f"path:{root / 'src' / 'docs'}",
     ]
+
+
+@pytest.mark.parametrize(
+    ("held", "named"),
+    [
+        ({}, "o/app coordinator"),
+        ({"root": {"type": "image", "source": "github", "label": "o/old coordinator"}}, "o/app coordinator"),
+        ({"root": {"type": "emoji", "emoji": "x"}}, None),
+        ({"root": None}, None),
+        ({"other": {"type": "image", "source": "github", "label": "o/app coordinator"}}, None),
+    ],
+    ids=["none-yet", "its-primary-repo-changed", "the-owners", "the-owner-reset-it", "another-root-has-it"],
+)
+def test_init_names_the_root_in_orca_by_its_primary_repo_unless_the_owner_or_another_root_did(
+    tmp_path, fake_bin, monkeypatch, held, named
+):
+    # Orca groups repos by that name, so a project's coordinators on two machines share one heading (#592)
+    root, other = tmp_path / "project", tmp_path / "other"
+    git("init", "--quiet", str(other), cwd=tmp_path)
+    root.mkdir()
+    repos = [f'[[repos]]\nname = "{name}"\nslug = "o/{name}"\n' for name in ("ops", "app")]
+    (root / "project.toml").write_text(f'{repos[0]}role = "ops"\n\n{repos[1]}')
+    for name in ("ops", "app"):
+        git("init", "--quiet", str(root / "src" / name), cwd=root)
+    runtime = Path(os.environ["TMUX_TMPDIR"])  # a short path, as a socket's is bounded
+    for name, value in {
+        "ORCA_TERMINAL_HANDLE": "term_1",
+        "ORCA_PANE_KEY": "pane_1",
+        "ORCA_WORKTREE_ID": f"repo::{root}",
+        "ORCA_USER_DATA_PATH": runtime,
+        "FAKE_ORCA_STATE": tmp_path / "orca",
+        "FAKE_ORCA_REPOS": json.dumps([str(root), str(other)]),
+    }.items():
+        monkeypatch.setenv(name, str(value))
+    write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
+    ids = {"root": str(root).encode().hex(), "other": str(other).encode().hex()}
+    (tmp_path / "orca").mkdir()
+    state = {"icons": {ids[which]: icon for which, icon in held.items()}}
+    (tmp_path / "orca" / "state.json").write_text(json.dumps(state))
+    transport = {"kind": "unix", "endpoint": str(runtime / "orca.sock")}
+    (runtime / "orca-runtime.json").write_text(json.dumps({"authToken": "t", "transports": [transport]}))
+    asked = []
+    with (
+        socket.socket(socket.AF_UNIX) as server,
+        concurrent.futures.ThreadPoolExecutor() as pool,
+    ):
+        server.bind(transport["endpoint"])
+        server.listen()
+        server.settimeout(0.1)
+        running = pool.submit(steward, "init", str(root), cwd=root)
+        while not running.done():
+            with contextlib.suppress(TimeoutError):
+                connection, _ = server.accept()
+                with connection, connection.makefile() as lines:
+                    asked.append(json.loads(lines.readline()))
+                    connection.sendall(b"{}\n")
+    assert running.result().returncode == 0, running.result().stderr
+    icon = {"type": "image", "source": "github", "src": "https://github.com/o.png?size=64", "label": named}
+    params = {"repo": f"id:{ids['root']}", "updates": {"repoIcon": icon}}
+    request = {"id": "steward", "authToken": "t", "method": "repo.update", "params": params}
+    assert asked == ([request] if named else [])
 
 
 def test_init_prints_a_refusal_of_orcas_withheld_with_its_own_words(tmp_path, fake_bin, monkeypatch):

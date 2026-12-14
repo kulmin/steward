@@ -287,8 +287,12 @@ def run(args: argparse.Namespace) -> int:
         root = resolve(args.project, environ, Path.cwd()).root
         return ACTIONS[args.action](root, args, environ)
     except (*ERRORS, ValueError) as error:  # it may name what a lane, git, Orca or the owner wrote
-        print(log.inert(f"steward lane {args.action}: {recordable(*dispatch.parts(error))}"), file=sys.stderr)
+        _say(args.action, recordable(*dispatch.parts(error)))
         return 2 if isinstance(error, UsageError) else 1
+
+
+def _say(action: str, reason: str) -> None:
+    print(log.inert(f"steward lane {action}: {reason}"), file=sys.stderr)
 
 
 def _body(text: str) -> str:
@@ -426,23 +430,11 @@ def start(
                 "since its tmux new-session gave no answer: retire it first "
                 f"(`steward lane retire {other}`), which finds out and stops it"
             )
-    adopt = _hand_over(root, resumed, repo, url, args.agent_stopped, environ) if resumed else None
+    adopt = None  # the branch and tip of a resumed lane, from its worktree's detach on (`_hand_over`)
 
     # The lane id comes first: every event from here on, refusals included, names it.
     lane = lanes.new_id(environ)
     branch = args.branch or pr or f"steward/{lane.lower()}"
-
-    def refuse(error: Exception, *step: str, when: str = "", **data) -> Refused:
-        """Record the refusal `error` makes with its `step` (`_denied`), cut to fit its event
-        (`plain.fitted`), and return it to raise, whole, as `recordable` shows it. A resume's lane is stopped
-        by now (`_hand_over`), so each refusal of one says so first, and how to run it again, `when`."""
-        if resumed:
-            again = f"{when}run `steward lane start --resume {resumed}` again, as before"
-            step = (f"; lane {resumed} is stopped, its worktree detached with nothing lost: {again}", *step)
-        parts = _denied(source, error, step)
-        reason = plain.fitted(*parts)
-        lanes.append(root, lane, "lane.refused", {**refs, "reason": reason, **data}, environ, by="root")
-        return Refused(f"{lane}: {recordable(*parts)}")
 
     # The copy every owner-side action reads (lanes.record): the log's may be a lane.started a lane forged.
     # Written before the start makes anything, and given the worktree as it is made, so whatever a refusal
@@ -464,22 +456,39 @@ def start(
         **({"redispatching": redispatched.lane} if redispatched else {}),
     }
 
-    def abandon(error: Exception) -> Refused:
-        """The one end of a start refused once its record exists: remove the worktree it made unless an agent
-        may have run there (`launched`); retire the lane once nothing is left, else name what is. Under the
-        lane's lock, which the start holds."""
-        record, data = lanes.owned(root, lane), {}
-        if record["launched"]:  # `lane retire` stops what is on record first, or refuses while none is
-            data |= {"dispatch": record["dispatch"]} if record.get("dispatch") else {}
-            left = [(f"the worktree {record['worktree']}, where its agent may still write",)]
-        else:
-            left = _remove(root, lane, backend, record, record["checked_out"])
+    def refuse(error: Exception) -> int:
+        """The one end of a start refused from here on: remove the worktree it made unless an agent may have
+        run there (`launched`), print why, whole, and only then log it, cut to fit its event
+        (`plain.fitted`), so a log that cannot be written hides nothing; retire the lane once nothing is
+        left. Under the lane's lock, which the start holds once its record exists. A resume's lane is stopped
+        by now, so its refusal says where that lane's commits are and what to run."""
+        record, data, left, step = {}, {}, [], ()
+        try:
+            record = lanes.record(root, lane) or {}
+            if record.get("launched"):  # `lane retire` stops what is on record first, or refuses if none is
+                data |= {"dispatch": record["dispatch"]} if record.get("dispatch") else {}
+                left = [(f"the worktree {record['worktree']}, where its agent may still write",)]
+            elif record:
+                left = _remove(root, lane, backend, record, record["checked_out"])
+        except ERRORS as failed:  # the disk is full, say: named as what is left, never in place of `error`
+            left = [dispatch.parts(failed)]
+        if adopt:
+            handed, tip = adopt
+            step = (f"; lane {resumed} is stopped, its commits on branch ", Written(handed), f" at {tip}")
+            then = f", or in lane {lane} where its agent committed since: `steward now` lists both"
+            if not record.get("launched"):
+                then = f": once the cause is put right{f' and lane {lane} is retired' if left else ''}, run "
+                then += f"`steward lane start --resume {resumed}` again"
+            step += (then,)
         if left:  # not retired: `lane retire` retires it once what is left is gone
-            step = (f"; left for `steward lane retire {lane}`: ", *_joined(left))
-            return refuse(error, *step, when=f"once lane {lane} is retired, ", **data)
-        refusal = refuse(error, **data)
-        _retired(root, lane, environ)
-        return refusal
+            step += (f"; left for `steward lane retire {lane}`: ", *_joined(left))
+        parts = _denied(source, error, step)
+        _say("redispatch" if redispatched else "start", f"{lane}: {recordable(*parts)}")
+        data |= {**refs, "reason": plain.fitted(*parts)}
+        lanes.append(root, lane, "lane.refused", data, environ, by="root")
+        if record and not left:
+            _retired(root, lane, environ)
+        return 1
 
     # Under the lane's lock from before its record exists to its launch and its expectation, so a `lane
     # retire` meanwhile waits for the start's end (an agent it stops and an expectation it closes, or a
@@ -489,8 +498,10 @@ def start(
         # This lane's slot and memory, taken by its record under the lock they are counted under, so a start
         # that took the last since the count above refuses this one: a resume too, which is then run again,
         # rather than every start waiting on the lock through each other's fetches.
-        full = None
         try:
+            if resumed:
+                with _hand_over(root, resumed, repo, url, args.agent_stopped, environ) as adopt:
+                    pass  # `adopt` is set before the hand-over's end, which may fail too
             target = dispatch.resolve_target(
                 source,
                 repo,
@@ -514,9 +525,6 @@ def start(
                     raise Refusal(
                         "the launch record could not be written: ", *dispatch.parts(error)
                     ) from None
-        except ERRORS as error:
-            raise refuse(error, when="once there is room, " if full else "") from None
-        try:
             worktree = backend.prepare(lane, source, target)
             # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip
             # (lane_git). Recorded as git made the tree, so every removal names the tree's repo.
@@ -640,12 +648,13 @@ def start(
                 lanes.update_record(root, resumed, resumed_by=lane)
             if redispatched:  # for every machine's view of the log alone, which a lane may write
                 lanes.append(root, redispatched.lane, "lane.redispatched", {"as": lane}, environ, by="root")
+            expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
+            expectation |= {"what": "worker_done by due", "due_at": due_at}
+            lanes.append(root, lane, "expect.added", expectation, environ, by="root")
         except ERRORS as error:
-            raise abandon(error) from None
-        # Outside the `try`: a failed append leaves a launched lane, which is the retire's to stop.
-        expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}
-        expectation |= {"what": "worker_done by due", "due_at": due_at}
-        lanes.append(root, lane, "expect.added", expectation, environ, by="root")
+            if resumed and not adopt:  # the hand-over's own checks, which name what to put right
+                raise
+            return refuse(error)
     print(lane)
     return 0
 
@@ -700,14 +709,16 @@ def _denied(source: Path, error: Exception, step: tuple[str, ...] = ()) -> Marke
     return Marked(said).then(*step)
 
 
+@contextlib.contextmanager
 def _hand_over(
     root: Path, lane: str, repo: config.Repo, url: str, agent_stopped: bool, environ: Mapping[str, str]
-) -> tuple[str, str]:
+) -> Iterator[tuple[str, str]]:
     """Free the branch of the stopped author lane `lane` for the lane that resumes it (`lane start --resume`):
     its agent is stopped, as `lane retire` stops it, and so is the lane (`lane.stopped`), so neither `lane
     send`, a relaunch nor `watch lanes` runs or judges it again beside the lane that resumes it; its worktree,
     clean and at its branch's tip, is detached there, its check (`_changed`) fetching what a partial clone
-    lacks of HEAD's trees from origin at `url` (`origin_url`, #144). Returns that branch and tip. They are
+    lacks of HEAD's trees from origin at `url` (`origin_url`, #144). Yields that branch and tip once it is
+    detached, before it records the stop, so a caller whose hand-over fails there has them too. They are
     this host's launch record's, so the commits taken over are the lane's own, never a local branch's that no
     lane of steward's held. A start refused after this leaves the lane detached, with nothing lost, and a
     second `--resume` of it goes on from there."""
@@ -774,10 +785,10 @@ def _hand_over(
             raise Refused(recordable(*refused)) from None
         else:
             reason += (": its worktree is detached at ", tip, f", and its branch {branch} handed over")
+            yield branch, tip
         finally:  # whatever follows the stop, as `lane retire` records a lane it stopped, whatever it says
             lanes.append(root, lane, "lane.stopped", {"reason": plain.fitted(*reason)}, environ, by="root")
             expect.close_lane(root, environ, lane)
-    return branch, tip
 
 
 def _uncarried(what: str, text: str) -> str | None:

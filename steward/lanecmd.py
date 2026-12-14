@@ -37,6 +37,7 @@ from steward import (
     orca,
     orcabackend,
     plain,
+    process,
     scrub,
 )
 from steward.config import SLUG, ConfigError, parse_duration
@@ -496,7 +497,7 @@ def start(
     # retire` meanwhile waits for the start's end (an agent it stops and an expectation it closes, or a
     # refusal that retired the lane) and never removes a tree the start is making; and a lane with a record
     # and no process yet reads as starting by its lock (`lanes.on_host`).
-    with lanes.locked(root, lane):
+    with contextlib.ExitStack() as locks:
         # This lane's slot and memory, taken by its record under the lock they are counted under, so a start
         # that took the last since the count above refuses this one. A resume's lane is stopped by now
         # (`_hand_over`): whatever refuses here (a start that took the room it freed, the lock, the cache, the
@@ -504,6 +505,7 @@ def start(
         # through each other's fetches.
         full = None
         try:
+            locks.enter_context(lanes.locked(root, lane))
             with _room(root, project, environ, resumed) as full:
                 if full:
                     raise Refusal(full)
@@ -660,7 +662,9 @@ def _room(
     past `[lanes] max` (`now.slots`), counted from the cache only while it is set, or past the host's memory
     (`now.memory`), `besides` the lane a resume stops. So two starts, of two projects too, never both take the
     last slot or the same free memory, which a start takes by its launch record before it lets go. The lock
-    is on the registry's directory itself, which makes nothing more outside a root (decision 24)."""
+    is on the registry's directory itself, which makes nothing more outside a root (decision 24). Every
+    project's starts wait on it, so past `lanes.LOCK_WAIT` one refuses, naming the process that holds it where
+    that can be told: it may be paused or stuck."""
     from steward import watch  # which imports this module
 
     home = registry_path(environ).parent
@@ -669,7 +673,15 @@ def _room(
     except OSError as error:
         cause = "steward cannot take the lock of this host's lane starts, so it starts no lane"
         raise Refusal(*watch.refused(cause, home, error)) from None
-    with watch.flocked(descriptor):
+    with watch.flocked(descriptor, timeout=lanes.LOCK_WAIT) as held:
+        if not held:
+            said = "another `steward lane start` still holds the lock of this host's lane starts after "
+            said += f"{lanes.LOCK_WAIT:g} s, so this one starts no lane: try again later"
+            pid, command = process.locking(home) or (None, "")
+            if pid is None:
+                raise Refused(said)
+            refusal = Marked((f"{said}, or end process {pid}, which holds it, if it is stuck",))
+            raise Refusal(*refusal.marked("Its command", Written(command)))
         full = None
         if project.lanes_max:
             with contextlib.closing(cache.refresh(root)) as connection:

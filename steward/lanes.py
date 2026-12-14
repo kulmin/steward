@@ -21,10 +21,11 @@ import sqlite3
 import sys
 from collections.abc import Collection, Iterator, Mapping
 from pathlib import Path
+from typing import NamedTuple
 
-from steward import cache, clock, events
+from steward import cache, clock, events, log
 from steward.dispatch import TMP_NAMES, Refusal, Refused, Written, parts
-from steward.project import registered
+from steward.project import ProjectError, registered
 
 TERMINAL = ("done", "failed", "stopped", "retired", "parked")
 # Kinds only the agent itself writes: one of them after a relaunch shows it read what the relaunch delivered.
@@ -528,44 +529,58 @@ def records(root: Path) -> dict[str, dict]:
     return found
 
 
-def on_host(environ: Mapping[str, str]) -> list[tuple[Path, str]]:
-    """Each live lane of every project on this host, with its project's root: one not retired that still
-    starts, whose supervisor runs, or in whose worktree any process works, as the agent does, a settled one's
-    that waits for its retire too. By the processes and the lane's lock, which its start holds from before its
-    record until its agent runs, never the log: a lane that a reboot or a kill ended stays `running` there for
-    good. What steward cannot read, a launch record or the processes, counts as live, never as ended."""
-    found = []
-    for root in registered(environ):
-        if not root.is_dir():  # it moved away, so it has no lane here
-            continue
+class OnHost(NamedTuple):
+    live: list[tuple[Path, str]]  # each live lane, with its project's root
+    untold: dict[Path, str]  # each root whose lanes cannot be told, and why
+    unread: str | None  # why the registry cannot be read, so of which only the caller's own root is here
+
+
+def on_host(own: Path, environ: Mapping[str, str]) -> OnHost:
+    """Each live lane of every project on this host, `own` the caller's, registered or not: one not retired
+    that still starts, whose supervisor runs, or in whose worktree any process works, as the agent does, a
+    settled one's that waits for its retire too. By the processes and the lane's lock, which its start holds
+    from before its record until its agent runs, never the log: a lane that a reboot or a kill ended stays
+    `running` there for good. What steward cannot read, a launch record or the processes, counts as live,
+    never as ended. Each root is judged once, whatever names an earlier steward registered it by."""
+    roots, unread = [own], None
+    try:
+        for root in registered(environ):
+            if not any(events.same(root, kept) for kept in roots):
+                roots.append(root)
+    except ProjectError as error:
+        unread = log.recordable(*parts(error))
+    live, untold = [], {}
+    for root in roots:
         try:
-            names = os.listdir(state_dir(root))
-        except FileNotFoundError:  # it never had a lane
+            names = sorted(os.listdir(state_dir(root)))
+        except FileNotFoundError:  # it never had a lane, or it moved away
+            if not os.path.isdir(root):
+                untold[root] = "not there"
             continue
         except OSError:
-            found.append((root, UNREADABLE))
+            untold[root] = "lanes steward cannot read"
             continue
-        for name in sorted(names):
+        for name in names:
             lane = name.removesuffix(".launch.json")
             if lane != name and NAME.fullmatch(lane) and _lives(root, lane):
-                found.append((root, lane))
-    return found
-
-
-UNREADABLE = "lanes steward cannot read"  # in place of the lanes of a project whose records it cannot list
+                live.append((root, lane))
+    return OnHost(live, untold, unread)
 
 
 def _lives(root: Path, lane: str) -> bool:
     from steward import plain, process  # plain imports this module
 
-    launch = events.stored(record_path(root, lane), RECORD, top=events.local_dir(root))
-    if launch is None:
-        return True
-    if launch.get("retired"):
-        return False
     try:
-        works = launch.get("worktree") and process.inside(launch["worktree"])
-        return plain.running(launch) or bool(works) or held(root, lane)
+        # First: a start that lets go of it after this has its agent on record or at work by then, for the
+        # reads below, and one that let go before it too
+        starts = held(root, lane)
+        launch = events.stored(record_path(root, lane), RECORD, top=events.local_dir(root))
+        if launch is None:
+            return True
+        if launch.get("retired"):
+            return False
+        tree = launch.get("worktree")
+        return starts or plain.running(launch) or bool(tree and process.inside(tree))
     except (OSError, Refused):  # the processes cannot be listed, or the lock not read
         return True
 

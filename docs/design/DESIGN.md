@@ -316,13 +316,19 @@ one whose coordinator ended before it retired the lane keeps nothing for good.
   of 16, 32 and 64 GiB, where a first lane so starts with 4, 6 and 10 GiB available.
 - Available is Linux's `MemAvailable`, `free`'s available column; on macOS, `vm_stat`'s pages free, inactive
   and speculative; never swap. A start refuses while it cannot be read.
-- The 2 GiB rest on steward's own lanes (2026-12-14): an agent alone held some 250 MiB, one with its tests on
-  2 workers up to 850. A project whose lanes run more (builds, a dev stack) sets a higher floor.
-- The starts of every project take one lock, on the registry's directory itself, so it makes no file there.
-- A registered project that moved away, or whose lanes cannot be read, refuses no start; `steward now` and
-  doctor name it, and a registry that cannot be read, whose lanes then go uncounted.
+- The 2 GiB rest on one short sample of steward's own lanes (2026-12-14, 29 minutes): the highest peak was 850
+  MiB, of a lane that ran its tests on 2 workers in that time, though what ran at the peak itself is not
+  known; an agent alone held some 250. They are 2.4 times that peak, a margin chosen, not measured, and
+  unproven for a lane that builds or runs a dev stack: a project with such lanes sets a higher floor.
+- The starts of every project take one lock, on the registry's directory itself, so it makes no file there. A
+  start that does not get it in 60 s refuses, naming the process that holds it where Linux's `/proc/locks`
+  tells, so one that is paused or stuck never leaves the others waiting without a word.
+- The caller's own project always counts, registered or not, and each root once, whatever names it is
+  registered by. A registered project that moved away, or whose lanes cannot be read, refuses no start;
+  `steward now` and doctor name it, and a registry that cannot be read, whose lanes then go uncounted.
 - `watch lanes` says `LOW` once the memory available falls below the floor while lanes run, with the three
-  lanes of any project whose processes hold most, and not again until a lane may start: steward ends none.
+  lanes of any project whose processes hold most, and not again until a lane may start, which
+  `local/monitors/lanes.low` keeps for a watcher armed again meanwhile: steward ends none.
   Each project's watcher says it to its own coordinator. A container a lane started is no process of its, so
   it is not counted as the lane's.
 

@@ -14,6 +14,7 @@ root's pins.
 from __future__ import annotations
 
 import argparse
+import collections
 import contextvars
 import datetime
 import os
@@ -29,7 +30,7 @@ from pathlib import Path
 from steward import blobs, cache, clock, config, dispatch, events, lanes, log, plain, watch
 from steward.dispatch import Refused, parts
 from steward.lanes import as_text
-from steward.project import ProjectError, registered, resolve
+from steward.project import resolve
 
 LIVE = ("starting", "running", "asked")
 # Where the host says how much memory is available, which the floor is held against (`host_memory`): Linux;
@@ -40,9 +41,9 @@ VM_COUNTS = (b"page size of", b"Pages free:", b"Pages inactive:", b"Pages specul
 # The part of the host's memory that is the floor while a project sets none (`floor`): what running lanes may
 # still grow by is more on a host that holds more of them, so a share of its memory and no size
 FLOOR_PART = 8
-# The MiB a start keeps for a lane until it is RAMP old (`memory`): an agent alone held some 250 MiB, and one
-# with its tests on 2 workers up to 850, measured on steward's own lanes (#595). A project whose lanes run
-# more (builds, a dev stack) sets a higher floor
+# The MiB a start keeps for a lane until it is RAMP old (`memory`): 2.4 times the highest peak, 850 MiB, of
+# one short sample of steward's own lanes (#595, DESIGN §2). A project whose lanes run more (builds, a dev
+# stack) sets a higher floor
 LANE_MB = 2048
 RAMP = 30 * 60  # seconds
 # While `steward view` renders a page: every text `text` returns, which that page's version is made of.
@@ -220,29 +221,18 @@ def memory(
         available, total = host_memory(environ)
     except Refused as error:
         return [str(error)], str(error)
-    live, unread = [], None
-    try:
-        live = lanes.on_host(environ)
-        missing = [root for root in registered(environ) if not root.is_dir()]
-    except ProjectError as error:
-        unread = log.recordable(*parts(error))
+    host = lanes.on_host(project.root, environ)
     least, source = floor(project, total)
-    young = sum(lane != besides and lanes.age(lane, environ) < RAMP for _, lane in live)
+    young = sum(lane != besides and lanes.age(lane, environ) < RAMP for _, lane in host.live)
     needs = least + LANE_MB * (1 + young)
     limit = f"a lane starts with {needs} MiB of memory available: a floor of {least} MiB ({source}), "
     limit += f"{LANE_MB} for the lane"
     if young:
         limit += f" and {LANE_MB * young} for {young} started on this host in the last {clock.span(RAMP)}"
-    elsewhere = f"live lanes of other projects on this host cannot be told, so none is counted: {unread}"
-    if unread is None:
-        others: dict[Path, list[str]] = {}
-        for root, lane in live:
-            if not events.same(root, project.root):
-                others.setdefault(root, []).append(lane)
-        named = [
-            f"{root}: {lanes.UNREADABLE if lanes.UNREADABLE in found else len(found)}"
-            for root, found in others.items()
-        ] + [f"{root}: not there" for root in missing]
+    elsewhere = f"live lanes of other projects on this host cannot be told, so none is counted: {host.unread}"
+    if host.unread is None:
+        found = {**collections.Counter(root for root, _ in host.live), **host.untold}
+        named = [f"{root}: {said}" for root, said in found.items() if root != project.root]
         elsewhere = f"live lanes of other projects on this host: {', '.join(named) or 'none'}"
     low = f"the host has {available} MiB of memory available, and {limit}" if available < needs else None
     return [limit, elsewhere, f"{available} MiB of memory available"], low

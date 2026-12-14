@@ -158,16 +158,17 @@ def test_doctor_passes_on_a_fresh_project_and_reports_the_environment(project, f
 
 
 def test_now_and_doctor_show_the_lane_slots_and_the_memory_limit_the_projects_on_the_host_share(
-    project, tmp_path
+    project, tmp_path, request
 ):
     # Only a live lane takes a slot, never a settled one, and doctor warns while `lane start` refuses (#543).
-    # The other projects' live lanes are named, and so is a project that moved away or whose lanes cannot be
-    # read, neither of which refuses a start (#595).
-    for name in ("busy", "gone", "unread"):
+    # The other projects' live lanes are named, and so is a project that moved away or lies in a directory
+    # steward cannot search, neither of which refuses a start (#595).
+    for name in ("busy", "gone", "shut/unread"):
         register(tmp_path / name, os.environ)
     (tmp_path / "busy" / "local").mkdir(parents=True)
-    (tmp_path / "unread" / "local").mkdir(parents=True)
-    (tmp_path / "unread" / "local" / "lanes").write_text("")
+    (tmp_path / "shut" / "unread").mkdir(parents=True)
+    (tmp_path / "shut").chmod(0)
+    request.addfinalizer(lambda: (tmp_path / "shut").chmod(0o700))
     lanes.write_record(tmp_path / "busy", "lane_d", {"backend": "plain", "kind": "author"})
     limit_lanes(project, max=2, min_available_mb=15000)
     for lane in ("lane_a", "lane_b", "lane_c"):
@@ -180,8 +181,8 @@ def test_now_and_doctor_show_the_lane_slots_and_the_memory_limit_the_projects_on
     shown = [
         "2 of 2 lane slots in use",
         limit,
-        f"live lanes of other projects on this host: {tmp_path / 'busy'}: 1, {tmp_path / 'unread'}: lanes "
-        f"steward cannot read, {tmp_path / 'gone'}: not there",
+        f"live lanes of other projects on this host: {tmp_path / 'busy'}: 1, {tmp_path / 'gone'}: not "
+        f"there, {tmp_path / 'shut' / 'unread'}: lanes steward cannot read",
         "12000 MiB of memory available",
     ]
     refuses = (

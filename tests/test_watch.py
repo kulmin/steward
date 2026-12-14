@@ -22,7 +22,7 @@ import types
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, RESTART, STEP, on_host, set_memory, soon, steward, write_script
+from helpers import CHECKOUT, RESTART, STEP, TIMEOUT, on_host, set_memory, soon, steward, write_script
 from lanefixtures import git, orca_lab, plain_lab
 
 from steward import blobs, cache, events, inbox, init, lanecmd, lanes, process, resume, watch
@@ -2761,20 +2761,28 @@ def test_an_error_a_lane_tick_meets_that_is_no_refusal_keeps_its_type(project, c
 
 def test_low_memory_is_said_once_per_episode_with_the_lanes_that_hold_most_and_ends_none(plain):
     # Memory that falls below the floor while lanes run is said before the kernel kills something for it,
-    # once until a lane may start again, not on each tick nor as it wavers around the floor (#595). What a
-    # lane started outside its tree counts for it, and steward ends no lane.
-    lab = plain
+    # once until a lane may start again, not on each tick nor as it wavers around the floor, nor by a watcher
+    # armed again, as each tick here is a new one's (#595). What a lane started outside its tree counts for
+    # it, and steward ends no lane.
+    lab, said = plain, []
+    tick = "import os, pathlib; from steward import watch; watch._tick_lanes(pathlib.Path.cwd(), os.environ)"
+
+    def ticks(available):
+        set_memory(available)
+        argv, path = [sys.executable, "-c", tick], {**os.environ, "PYTHONPATH": str(CHECKOUT)}
+        subprocess.run(argv, cwd=lab.root, env=path, check=True, timeout=TIMEOUT)
+        host = events.host_id(lab.root, os.environ, create=True)
+        return watch._after(lab.root, host, ["host.low"], None)
+
+    assert ticks(8000) == []  # no lane runs
+    set_memory(60000)
     hold = "import time; held = b'x' * (120 << 20); time.sleep(60)"
     lab.set_behaviour(f'cd / && exec {sys.executable} -c "{hold}"')
     lane = lab.started("--kind", "author")
     tree = lanes.owned(lab.root, lane)["worktree"]
     lab.wait(lambda: process.resident([tree]).get(tree, 0) > 120, what="the lane's memory", lane=lane)
-    said = []
     for available in (60000, 8191, 8000, 8200, 8000, 60000, 8000):  # the floor is 8192, a start needs 12288
-        set_memory(available)
-        watch._tick_lanes(lab.root, dict(os.environ))
-        rows = watch._after(lab.root, events.host_id(lab.root, os.environ, create=False), ["host.low"], None)
-        said.append(len(rows))
+        said.append(len(rows := ticks(available)))
     assert said == [0, 1, 1, 1, 1, 1, 2]
     line = watch._line(lab.root, watch.WATCHERS["lanes"], rows[0])
     low = "LOW memory 8191 MiB available on this host, below the floor of 8192 MiB (1/8 of this host's 65536 "

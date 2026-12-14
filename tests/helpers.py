@@ -50,6 +50,8 @@ ORCA_FAKES = {
     name: f'[ "$*" = --version ] && echo "${{FAKE_ORCA_VERSION-{orca.PROVEN}}}" && exit\n{fake}'
     for name, fake in ORCA_FAKES.items()
 }
+# No Orca CLI here, on a Mac either, where steward looks past PATH, and in /Applications with no directory set
+NO_ORCA = {"PATH": "", "ORCA_CLI_BIN_DIR": "/nowhere"}
 # A secret-shaped string, and how `log.recordable` opens a reason it withholds from what it did not write.
 GITHUB_TOKEN = "ghp_" + "A1b2" * 9
 WITHHELD = "steward withheld what it did not write, which holds a secret-shaped string (GitHub token): "

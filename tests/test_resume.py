@@ -344,6 +344,9 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
     syncthing_config(isolated_env)
     if platform == "darwin":  # handoff and resume, in this process
         monkeypatch.setattr(sys, "platform", "darwin")
+        (lab.tmp / "Orca.app").mkdir()
+        write_script(lab.tmp / "Orca.app" / "orca", ORCA_FAKES["stateful"])
+        monkeypatch.setenv("ORCA_CLI_BIN_DIR", str(lab.tmp / "Orca.app"))
     other = None
     try:
         # The lab's machine parks it as it hands off: told, it pushes and reports done, and is parked; the

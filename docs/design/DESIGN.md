@@ -1941,7 +1941,9 @@ and never repeats an unchanged state:
   `handoff`, which stopped them on purpose whatever it did with the lease (`--here` keeps it, and a project may
   have none), is followed by none of the explicit acts that take the project up here again: `run.started`, which
   `steward resume` logs, a `root.started` of `steward root`'s, or a `lease.taken` or `lease.stolen` of this host's;
-  or the last lease this host's log holds is released or another machine's. It starts each
+  or the last lease this host's log holds is released or another machine's, in a project that still has one. One
+  whose lock it cannot read it starts too, as `steward root` and `steward adopt` do (`watch.not_running`): that
+  one fails alone and says why in its log. It starts each
   from a child that ends at once, so none is in the process tree the end of its Monitor ends, and each ends
   with the root (`--parent`). So the coordinator brings back a stopped watcher itself, by re-arming the relay,
   and doctor's `watchers` line says so. While the record names no live root (none runs yet, or a session
@@ -1963,7 +1965,10 @@ and never repeats an unchanged state:
     the new watchers wait for the locks of those it left.
   - *One at a time.* An adoption holds `root.armed.lock` from its first check to its end, and the kernel frees it
     however that comes. Another waits a minute for it, then refuses, unless its session is on record already.
-    `steward root` waits for no adoption: one that finds its record before the write refuses.
+    `steward root` waits for none of that. The two share one short lock, of the record's directory, round the
+    logged start and the record alone, and round adopt's last look at the record before them (`launch._record`):
+    an adoption that finds `steward root`'s record there refuses and logs no start, after which a relay would
+    start, and one that wrote first is followed by `steward root`'s record, never written over it.
   - *Before the write,* in this order: it refuses in a lane or outside the root (the write gate); where no agent's
     process is above it, as in a sandbox that shows none; while another root on record lives; in a Codex session
     whose tools run in the shared `codex app-server`, which outlives the session and serves others, so nothing
@@ -1980,7 +1985,9 @@ and never repeats an unchanged state:
     `adopted`, from which a relay starts as from any root's.
   - *Refused or killed before the write,* the session is no root, the relay and doctor know none, and nothing is
     taken back: the guard, this machine's lease and a start logged once more are true of the next adoption too,
-    which goes on from them. The refusal says "you are not the coordinator" and names the lease when this machine
+    which goes on from them. Only a kill or a failed write between the last two leaves that start. Where it was
+    Codex's, the relay of the next Claude root starts at that root's own start, as after any Codex root, so a line
+    an earlier Claude root's relay left unprinted stays in the log alone. The refusal says "you are not the coordinator" and names the lease when this machine
     holds it by then.
   - *After it* the session is the root, and what fails is a `warning:`. It starts each watcher that does not run
     for this root yet, by the root its lock's file names, so it also brings back a Codex root's, waits until each
@@ -1988,8 +1995,10 @@ and never repeats an unchanged state:
     started keeps no other from it. It names what the session keeps from its start: its MCP servers, and for
     Codex that no project notes were loaded. Run again in the root's session it says `ready`, writes nothing to
     the record, and does the same; an origin that cannot be read is then only named.
-  - Off Linux it reads the processes through `ps` and the session's directory through `lsof`, as the rest of
-    steward does; not run on a Mac.
+  - The options that keep a session from its guard's file, and the shared server's subcommand, count only as
+    arguments of their own, by the boundaries Linux's `/proc` keeps, never in a prompt's text. Off Linux it reads
+    the processes through `ps`, which gives no boundaries, so there a prompt that names such an option is refused
+    too, and the session's directory through `lsof`, as the rest of steward does; not run on a Mac.
 - **The alarm outside the root (#545).** Every watcher lives in or under the root's session, so nothing in
   it notices the session stopping: the #538 audit counted seven such outages in 14.6 days, about 8.6 h, each
   ended only when the owner happened to look. `install --timer` places a user timer (systemd units

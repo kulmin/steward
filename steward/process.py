@@ -61,13 +61,14 @@ def begun(pid: int) -> float:
     return time.time() - seconds
 
 
-def command(pid: int) -> str | None:
-    """The process's command line, its arguments joined by spaces, or None when no such process exists; off
-    Linux, read through ps, Unlisted when ps cannot tell (`_ps`)."""
+def command(pid: int, between: str = " ") -> str | None:
+    """The process's command line, its arguments joined by `between`, or None when no such process exists; off
+    Linux, read through ps, which joins them by spaces alone, Unlisted when ps cannot tell (`_ps`)."""
     if sys.platform.startswith("linux"):
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as file:
-                return file.read().replace(b"\0", b" ").decode(errors="replace").strip()
+                line = file.read().replace(b"\0", between.encode()).decode(errors="replace")
+                return line.strip(between).strip()
         except OSError:
             return None
     return _ps("-ww", "-o", "command=", "-p", str(pid)).strip() or None  # whole, past the terminal's width

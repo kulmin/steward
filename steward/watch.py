@@ -136,7 +136,7 @@ def away(root: Path, environ: dict[str, str]) -> str | None:
     `steward handoff` stopped them on purpose, whatever it did with the lease, and nothing took the project up
     here since: `steward resume` (`run.started`), `steward root`, or this host taking the lease, never an
     adoption's start; or the last lease this host's log holds is not this host's, but never before a first
-    one, which a root may take."""
+    one, which a root may take, nor in a project that has no lease now (`lease.arbiter`)."""
     from steward import lease  # which imports the cache, which imports this module
 
     here = events.host_id(root, environ, create=True)
@@ -154,7 +154,7 @@ def away(root: Path, environ: dict[str, str]) -> str | None:
                 "`steward handoff` stopped them, and the project was not taken up here since: only if it is"
                 " to go on here, run `steward resume`, then `steward adopt`, or start it with `steward root`"
             )
-    if last is not None and not lease.holds(last, here):
+    if last is not None and not lease.holds(last, here) and lease.arbiter(config.load(root)):
         return UNHELD
     return None
 
@@ -170,8 +170,7 @@ def arm(root: Path, environ: dict[str, str], agent: str, pid: int) -> list[str]:
     earlier root ends within a tick, and a new one waits for its lock however long that takes, but for one of
     the same root, armed twice as it started, which leaves (`_watch`)."""
     names = [name for name in instances(root) if not (agent == "codex" and name == "inbox")]
-    stopped = [name for name in names if not (running(root, name) and _serves(root, name, pid))]
-    _start(root, environ, stopped, "--wake" if agent == "codex" else "--parent", pid)
+    _start(root, environ, not_running(root, names, pid), "--wake" if agent == "codex" else "--parent", pid)
     return names
 
 
@@ -401,6 +400,18 @@ def running(root: Path, name: str) -> bool:
     return held(_lock(root, name), top=events.local_dir(root), cause=cause)
 
 
+def not_running(root: Path, names: list[str], pid: int | None = None) -> list[str]:
+    """The watchers of `names` that do not run (`running`), or not for the root `pid`, to start each: also one
+    whose lock steward cannot read, so it keeps no other from its start, and its own log says why."""
+
+    def runs(name: str) -> bool:
+        with contextlib.suppress(*ERRORS):
+            return running(root, name) and (pid is None or _serves(root, name, pid))
+        return False
+
+    return [name for name in names if not runs(name)]
+
+
 def relaying(root: Path) -> bool:
     """Whether a relay runs on this host, by the lock each holds shared while it runs (`relay`)."""
     cause = "steward cannot read the relay's lock, so it cannot tell whether one runs"
@@ -584,13 +595,12 @@ def _rearm(root: Path, environ: dict[str, str]) -> None:
     Monitor ends, and ends with that root (`--parent`). None while `away` says why."""
     if not (armed := claude_root(root)) or away(root, environ):
         return
-    stopped = [name for name in instances(root) if not running(root, name)]
-    if not stopped:
+    if not (down := not_running(root, instances(root))):
         return
     child = os.fork()
     if child == 0:
         try:
-            _attempt("relay", lambda: _start(root, environ, stopped, "--parent", armed["pid"]))
+            _attempt("relay", lambda: _start(root, environ, down, "--parent", armed["pid"]))
         finally:
             os._exit(0)
     os.waitpid(child, 0)

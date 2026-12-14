@@ -743,7 +743,7 @@ UNFIT = {  # the session's agent, its arguments, its cwd below the root, its env
     "other folder": ("codex", ("-C", "/"), "", {}, "keeps it off the owner: it was started with -C"),
     "untrusted": ("codex", (), "", {}, "its config does not trust the root"),
     "unreadable guard": ("claude", (), "", {}, "cannot be read as claude's settings"),
-    "shared server": ("codex", ("-p", "a", "--b", "app-server"), "", {}, "its tools in a shared app server"),
+    "shared server": ("codex", ("-p", "a b", "--b", "app-server"), "", {}, "tools in a shared app server"),
 }
 
 
@@ -785,7 +785,9 @@ def test_a_session_is_found_on_either_system_under_any_name_of_its_home(
     home = tmp_path / "zoë's b" / ("x" * 80)
     home.mkdir(exist_ok=True)
     trust(project)
-    session = Session(home, agent, project)
+    # A prompt may name what a session is refused for: Linux alone tells it from an option
+    named = "why do claude --restricted, --setting-sources user and codex -C src --cd src --worktree fail?"
+    session = Session(home, agent, project, *([named] if platform == "linux" else []))
     cut = (
         f'case "$*" in *-ww*) exec {shutil.which("ps")} "$@" ;; esac; {shutil.which("ps")} "$@" | cut -c1-79'
     )
@@ -799,6 +801,42 @@ def test_a_session_is_found_on_either_system_under_any_name_of_its_home(
         found, given, pids = environment.session()
         launch._fit(project, found, given, pids[0], dict(os.environ))
         assert (found, pids) == (agent, [session.process.pid])
+    finally:
+        session.end()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_a_watcher_whose_lock_cannot_be_read_keeps_no_root_and_no_other_watcher_from_starting(
+    project, watching, tmp_path, monkeypatch, capsys
+):
+    # #593: each stands alone, whether `steward root`, the relay or `steward adopt` starts them.
+    directory = cache.monitors_dir(project)
+    directory.mkdir()
+    (directory / "lanes.lock").touch(0)
+    names = [name for name in watch.instances(project) if name != "lanes"]
+
+    def others():
+        return all(watch.running(project, name) for name in names)
+
+    launcher = [CHECKOUT / "bin" / "steward", "root", "--agent", "claude"]
+    session = Session(tmp_path / "agents", "claude", project, launcher=launcher)
+    try:
+        soon(others, "each watcher `steward root` starts but that one")
+        soon(lambda: "cannot take the lock" in (directory / "lanes.log").read_text(), "its own reason")
+        first = directory / f"{names[0]}.json"
+        soon(first.exists, "its state")
+        os.kill(json.loads(first.read_text())["pid"], signal.SIGKILL)
+        soon(lambda: not others(), "the crash")
+        relay = watching("relay", project)
+        soon(others, "the re-armed watcher")
+        relay.stop()
+        monkeypatch.setattr(environment, "session", lambda: ("claude", "", [session.process.pid]))
+        monkeypatch.setattr(launch, "ARMED", 0.1)
+        assert launch.run_adopt(argparse.Namespace(project=str(project))) == 0
+        said = capsys.readouterr().out
+        assert re.search(
+            r"\nwarning: not every watcher runs.*: not running 0\.1 s after their start: lanes;", said
+        )
     finally:
         session.end()
 

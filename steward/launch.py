@@ -15,7 +15,7 @@ import sys
 import time
 import unicodedata
 import zoneinfo
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -45,16 +45,17 @@ from steward.project import resolve
 NO_IDE = {"CLAUDE_CODE_AUTO_CONNECT_IDE": "0"}
 ARMED = 10.0  # seconds `steward adopt` gives the watchers it started to take their locks
 WAITED = 60.0  # seconds it waits for another one to end
+# Both patterns read arguments with a NUL between each (`environment.session`), so none in a prompt's text.
 # The arguments of Codex's shared server: its subcommand, after options alone, each with a value or none, as
-# codex 0.177.4 has many that take one, so in no prompt's later words
-SERVER = re.compile(r"(?:-\S+ (?:[^-\s]\S* )?)*app-server(?: |$)")
+# codex 0.177.4 has many that take one
+SERVER = re.compile(r"(?:-[^\0]+\0(?:[^-\0][^\0]*\0)?)*app-server(?:\0|$)")
 # The options with which a session never reads the file its guard is in (`dispatch.NO_ASK_FILES`): Claude's
 # (2.1.346) that leave out the setting source `local`, and Codex's (0.177.4) that work in another folder
 UNREAD = {
     "claude": re.compile(
-        r"(?:^| )(--restricted(?= |$)|--setting-sources(?:[= ](?!(?:\S*,)?local(?:[, ]|$))\S*|$))"
+        r"(?:^|\0)(--restricted(?=\0|$)|--setting-sources(?:[=\0](?!(?:[^\0]*,)?local(?:[,\0]|$))[^\0]*|$))"
     ),
-    "codex": re.compile(r"(?:^| )(-C\S*|--cd(?=[= ])|--worktree(?= |$))"),
+    "codex": re.compile(r"(?:^|\0)(-C[^\0]*|--cd(?=[=\0])|--worktree(?=\0|$))"),
 }
 # Claude 2.1.322 matches an `allowedMcpServers` `serverUrl` entry against a server's URL (`l3` in its bundle)
 # as its WHATWG URL parser reads the entry: `*` is a wildcard in all but the user and the fragment, and a path
@@ -181,12 +182,22 @@ def run_root(args: argparse.Namespace) -> int:
             export_memory(root)
             given, data["agent_mcp"] = orcabackend.codex_env(os.environ, home), orcabackend.CODEX_OWN
             os.chdir(root)
-        events.append(root, "root.started", actor="root", data=data, environ=os.environ)
-        _arm("root", project, agent, watch.claim(root, agent)["pid"])
+        _arm("root", project, agent, _record(root, data, os.environ)["pid"])
         os.execvpe(argv[0], argv, {**os.environ, **given})
     except log.ERRORS as error:
         print(log.inert(f"steward root: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
+
+
+def _record(root: Path, data: dict, environ: Mapping[str, str], session: list[int] | None = None) -> dict:
+    """Log the start of a root, `data`, and put it on record (`watch.claim`): this process, or the `session`
+    adopted, refused first while another root is on record. One step, under a lock of the record's directory
+    alone, so `steward root` waits for no adoption's lease and no adoption writes over its record."""
+    with watch.flocked(events.beneath(events.local_dir(root), cache.monitors_dir(root), make=True)):
+        if session:
+            watch.claimed(root, session)
+        events.append(root, "root.started", actor="root", data=data, environ=environ)
+        return watch.claim(root, data["agent"], session[0] if session else None)
 
 
 def _arm(command: str, project: config.Config, agent: str, pid: int) -> list[str]:
@@ -268,10 +279,7 @@ def _adopt(root: Path, environ: dict[str, str], alone: bool) -> list[str]:
     held, released = _lease(root, project, environ, new)
     if new:
         try:
-            data = {"agent": agent, "adopted": True}
-            events.append(root, "root.started", actor="root", data=data, environ=environ)
-            watch.claimed(root, session)  # `steward root`, which waits for no adoption, may have started
-            last = watch.claim(root, agent, session[0])
+            last = _record(root, {"agent": agent, "adopted": True}, environ, session)
         except watch.ERRORS as error:
             raise dispatch.Refusal(
                 *parts(error), f"; lease: {held}" if held and not released else ""
@@ -286,7 +294,7 @@ def _adopt(root: Path, environ: dict[str, str], alone: bool) -> list[str]:
             lines.append(f"watchers: none started: {why}")
         elif names := _arm("adopt", project, agent, pid):
             deadline = time.monotonic() + ARMED
-            while stopped := [name for name in names if not watch.running(root, name)]:
+            while stopped := watch.not_running(root, names):
                 if time.monotonic() >= deadline:
                     raise Refused(
                         f"not running {ARMED:g} s after their start: {', '.join(stopped)}; each one's log in"
@@ -320,10 +328,10 @@ def _fit(root: Path, agent: str, given: str, pid: int, environ: dict[str, str]) 
             dispatch.Written(at or "a directory steward cannot read"),
         )
     elif option := UNREAD[agent].search(given):
-        why = (f"it was started with {option[1]}",)
+        why = (f"it was started with {option[1]}".replace("\0", " "),)
     elif agent == "claude" and environ.get("CLAUDE_CODE_RESTRICTED", "0") not in ("", "0"):
         why = ("it was started with CLAUDE_CODE_RESTRICTED set",)
-    elif agent == "codex" and not orcabackend.trusts(environ, given, root):
+    elif agent == "codex" and not orcabackend.trusts(environ, given.replace("\0", " "), root):
         why = ("its config does not trust the root, which Codex asks for as it starts there",)
     elif agent == "codex" and file.exists() and file.stat().st_ctime > process.begun(pid):
         why = ("that changed after it started, and Codex is only known to read it as it starts",)

@@ -18,7 +18,7 @@ from steward.dispatch import Written, worktrees_dir
 
 # A command line that runs an agent, by its name or its path, or an interpreter's that runs its path: before
 # any option, so no shell's script counts, and not split at spaces, which a home's path may hold
-AGENT = re.compile(rf"(?:(?! -).)*?(?:^|/)({'|'.join(AGENTS)})(?:\.js)?(?: |$)", re.DOTALL)
+AGENT = re.compile(rf"(?:(?![ \0]-).)*?(?:^|/)({'|'.join(AGENTS)})(?:\.js)?(?:[ \0]|$)", re.DOTALL)
 CODEX_VARIABLES = ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
 # Where Claude Code reads its managed settings, which bind every user of the host
 MANAGED = Path("/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code")
@@ -41,16 +41,17 @@ def agent(environ: Mapping[str, str]) -> str:
 
 def session() -> tuple[str, str, list[int]] | None:
     """The agent session whose tool runs this process: its agent, by the command's name and never by a
-    variable, which a session inherits from one it was started in; its arguments; and its process, the nearest
+    variable, which a session inherits from one it was started in; its arguments, a NUL between each, and
+    between each word where ps joined them by spaces (`process.command`); and its process, the nearest
     above this one, then those above it that only started it (npm's `codex`, a node that waits for the
     binary), which hand it their own arguments. One with other arguments is a session of its own, whose tool
     started this one with no shell left between (`codex exec` in a root's). None when no agent's process is
     above this one, as in a sandbox that shows none."""
     runs, pids = None, []
     for pid in process.above():
-        line = process.command(pid) or ""
+        line = process.command(pid, "\0") or ""
         found = AGENT.match(line)
-        its = (found[1], line[found.end() :]) if found else None
+        its = (found[1], line[found.end() :].replace("\0" if "\0" in line else " ", "\0")) if found else None
         if runs and its != runs:
             break
         if its:

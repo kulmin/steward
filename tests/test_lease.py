@@ -768,30 +768,54 @@ def test_the_lease_a_killed_adoption_still_pushes_is_this_machine_s_for_the_next
     assert held.startswith(f"held by {host(lab.root)} since ") and not released
 
 
-def test_an_adoption_gives_way_to_a_steward_root_started_meanwhile_and_names_the_lease_it_took(
-    lab, monkeypatch, capsys
+@pytest.mark.parametrize("step", ["lease", "write"])
+def test_a_steward_root_started_during_an_adoption_is_the_root_and_the_log_says_so(
+    lab, monkeypatch, capsys, step
 ):
-    # #593: `steward root` waits for no adoption. The refusal says what is so: no coordinator, and the lease
-    # that stays this machine's.
-    append = events.append
+    # #593: `steward root` waits for no lease step, and the adoption it overtakes then refuses, naming the
+    # lease that stays this machine's, with no start logged, which a relay would start after. One that comes
+    # as the adoption writes goes after it, so its record is never written over.
+    append, take = events.append, launch._lease
+    root = threading.Thread(
+        target=launch.run_root, args=[argparse.Namespace(project=str(lab.root), agent="claude")]
+    )
 
-    def meanwhile(root, kind, **given):
-        if kind == "root.started":
-            watch.claim(root, "claude")
-        return append(root, kind, **given)
+    def leased(*args):
+        found = take(*args)
+        if step == "lease":
+            root.start()
+            root.join()
+        return found
 
-    monkeypatch.setattr(events, "append", meanwhile)
+    def writing(folder, kind, **given):
+        if step == "write" and given.get("data", {}).get("adopted"):
+            root.start()
+            root.join(1)  # in vain, as it waits for this write
+        return append(folder, kind, **given)
+
+    monkeypatch.setattr(launch, "_lease", leased)
+    monkeypatch.setattr(events, "append", writing)
+    monkeypatch.setattr(launch, "_arm", lambda *_: [])
+    monkeypatch.setattr(os, "execvpe", lambda *_: None)
     session = subprocess.Popen(["sleep", "60"], cwd=lab.root)
     monkeypatch.setattr(environment, "session", lambda: ("claude", "", [session.pid]))
     try:
-        assert launch.run_adopt(argparse.Namespace(project=str(lab.root))) == 1
+        code = launch.run_adopt(argparse.Namespace(project=str(lab.root)))
+        root.join()
     finally:
         session.kill()
         session.wait()
+    assert watch.armed(lab.root)["pid"] == os.getpid()
+    starts = [
+        event["data"].get("adopted", False) for event in lab.events() if event["kind"] == "root.started"
+    ]
     said = capsys.readouterr().err
+    if step == "write":
+        assert (code, starts) == (0, [True, False]), said
+        return
+    assert (code, starts) == (1, [False]), said
     assert said.startswith("steward adopt: you are not the coordinator: another session coordinates "), said
     assert f"; lease: took the lease: held by {host(lab.root)} " in said, said
-    assert watch.armed(lab.root)["pid"] == os.getpid()
 
 
 def test_a_session_on_record_stays_the_root_while_origin_is_away_and_arms_nothing_after_a_handoff(
@@ -832,6 +856,14 @@ def test_a_session_on_record_stays_the_root_while_origin_is_away_and_arms_nothin
         events.append(lab.root, "handoff", actor="root", data={"to": "peer"}, environ=dict(os.environ))
         assert steward("lease", "take", cwd=lab.root).returncode == 0
         assert session.steward("adopt")[0] == 0 and running() == names
+        # One this host released keeps no watcher from its start once the project has no lease to take
+        handoff._stop_watchers(lab.root)
+        assert steward("lease", "release", cwd=lab.root).returncode == 0
+        toml, slug = lab.root / "project.toml", 'slug = "kulmin/app"\n'
+        toml.write_text(toml.read_text().replace(slug, f'{slug}role = "reference"\n'))
+        assert lease.arbiter(config.load(lab.root)) is None
+        code, said = session.steward("adopt")
+        assert code == 0 and "none started" not in said and running() == names, said
     finally:
         session.end()
 

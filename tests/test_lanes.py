@@ -5221,7 +5221,7 @@ def test_retire_refuses_in_one_line_an_older_record_that_project_toml_gives_no_r
     # answer there, it refuses in one line, and stops the lane, as every refusal after its agent's stop does.
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lab.wait_unlocked(lane, "lane.exited")  # past its supervisor's last write of the record
     path = lanes.record_path(lab.root, lane)
     record = json.loads(path.read_text())
     del record["slug"]
@@ -8329,6 +8329,22 @@ def test_a_group_ps_cannot_list_is_a_refusal_never_nothing_left(ps, leader, plat
         group.stdin.close()
         group.stdout.close()
         group.wait()
+
+
+def test_a_process_never_seems_to_have_started_before_it_did_where_macos_rounds_its_age_up(
+    monkeypatch, fake_bin
+):
+    # macOS's ps gives 1 s for an age of 0.52 s: a Codex started after its config file was written read as
+    # started before it, so `steward adopt` refused it (#614). Faked, with the start as that ps cuts it.
+    started = time.time() - 0.52
+    start = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(started))
+    write_script(
+        fake_bin / "ps",
+        f'case "$*/$LC_ALL/$TZ" in *lstart=*/C/UTC0) echo "{start}";; *etime=*) echo 00:01;;\n'
+        "*) exit 2;; esac",
+    )
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert started <= process.begun(os.getpid()) <= started + 1
 
 
 def test_off_linux_a_process_that_ended_reads_as_gone(monkeypatch):

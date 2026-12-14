@@ -1964,16 +1964,19 @@ and never repeats an unchanged state:
   outside the root (the write gate); where no agent's process is above it, as in a sandbox that shows none;
   while another root on record lives; in a Codex session whose tools run in the shared `codex app-server`,
   which outlives the session and serves others, so nothing could end with it; in a session whose process did
-  not start at the root; where the agent's guard file there cannot take the guard; in a Codex session whose
+  not start at the root; where the agent's guard file there cannot take the guard; in a Claude session whose
+  command line names `--setting-sources` without `local`, so it never reads that file; in a Codex session whose
   guard is missing or changed after it started, as Codex is only known to read that file as it starts; and
   while another machine holds the lease, or origin cannot say. It records the session first and takes a lease
   no machine ever held only then, so it takes none beside another root. It never steals a lease, and leaves a
   released one, naming `steward resume`, as a plain take gives up the lanes a handoff parked. The record says
   that the adoption is unfinished (`adopted: false`) until the lease is known and the start is logged: until
-  then a refusal takes the record back, the relay arms nothing for it, and doctor names the command that goes
-  on. From then on the session is the root, and what fails is a `warning:`, never a refusal. Every run makes
-  every step, each only where the state lacks it, so the next one finishes what a kill left, wherever it fell;
-  a kill between the log's write and the record's only logs the start twice. It writes Claude's guard where it is missing, which a running session takes up: a plain `claude`
+  then a refusal takes the record back, both read again under the lock, so overlapping runs of one session
+  never undo each other's; the relay arms nothing for it, and doctor names the command that goes on. From then
+  on the session is the root, and what fails is a `warning:`, never a refusal. Every run makes every step,
+  each only where the state lacks it, so the next one finishes what a kill left, wherever it fell; a kill
+  between the log's write and the record's only logs the start twice. It writes Claude's guard where it is
+  missing, which a running session takes up: a plain `claude`
   2.1.346 in a directory with no `.claude/` asked through AskUserQuestion, and, once the deny was written there
   as it ran, told that a permission rule denied the tool (2026-12-14). It logs `root.started` with `adopted`,
   from which a relay starts as from any root's, waits until each watcher runs, and names what the session

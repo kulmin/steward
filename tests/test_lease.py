@@ -774,7 +774,7 @@ def test_the_lease_a_killed_adoption_still_pushes_is_this_machine_s_for_the_next
         return found
 
     monkeypatch.setattr(lease, "read", stale)
-    held, released = launch._lease(lab.root, config.load(lab.root), dict(os.environ), True)
+    held, released = launch._lease(lab.root, config.load(lab.root), dict(os.environ))
     assert held.startswith(f"held by {host(lab.root)} since ") and not released
 
 

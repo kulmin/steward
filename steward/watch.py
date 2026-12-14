@@ -126,7 +126,7 @@ def _record(root: Path) -> Iterator[Callable[[dict], None]]:
 def claim(root: Path, agent: str, session: list[int] | None = None) -> dict:
     """Record the root the watchers run for (`ROOT`), by its pid and start time, so a reused pid is never it:
     this process, which `steward root` execs its agent in, in place of any other; or the running `session`
-    `steward adopt` runs in (`environment.session`), its adoption unfinished until `settle`, refused while
+    `steward adopt` runs in (`environment.session`), its adoption unfinished until `finish`, refused while
     another root lives. Returns the record: that of a session on record already, by any of its processes, as
     it is. Read and written under one lock, so of two sessions at once one wins."""
     with _record(root) as write:
@@ -138,12 +138,22 @@ def claim(root: Path, agent: str, session: list[int] | None = None) -> dict:
     return last
 
 
-def settle(root: Path, session: list[int], finished: bool) -> None:
-    """End the adoption of `session`, unless another root is on record since: as `finished`, or by taking its
-    record back."""
+def finish(root: Path, last: dict, session: list[int], log_start: Callable[[], object]) -> None:
+    """End the adoption of `session`, whose record `claim` gave as `last`: log its start and record it as
+    finished, unless an overlapping run of the same session did. One that refused meanwhile may have taken the
+    record back, so it is written whole; refused when another root has it since."""
     with _record(root) as write:
-        if (last := armed(root)) and last["pid"] in session:
-            write({**last, "adopted": True} if finished else {})  # {} names no root (`armed`)
+        if unfinished(claimed(root, session)):
+            log_start()
+            write({**last, "adopted": True})
+
+
+def disclaim(root: Path, session: list[int]) -> None:
+    """Take back the record of `session` while its adoption is unfinished still, as an overlapping run of the
+    same session may have finished it since the caller looked."""
+    with _record(root) as write:
+        if (last := armed(root)) and last["pid"] in session and unfinished(last):
+            write({})  # which names no root (`armed`)
 
 
 def claimed(root: Path, session: list[int]) -> dict | None:

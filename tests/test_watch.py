@@ -617,7 +617,7 @@ def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(
     (project / ".claude" / "settings.local.json").unlink()  # which a running Claude reads once it is there
     dead = {"pid": os.getpid(), "started": "0", "agent": "codex"}
     events.replace(record, json.dumps(dead), top=events.local_dir(project))
-    session = Session(tmp_path / "agents", "claude", project)
+    session = Session(tmp_path / "agents", "claude", project, "--setting-sources=user,local")
     other = Session(tmp_path / "agents", "claude", project)
     try:
         with watch.locked(record.parent / "lanes.lock", top=events.local_dir(project), cause="held"):
@@ -733,6 +733,7 @@ UNFIT = {  # the session's agent, its arguments, its cwd below the root, its env
     "a lane": ("claude", (), "", {"STEWARD_LANE": "lane_1"}, "the role here is lane "),
     "no guard": ("codex", (), "", {}, "lets the codex coordinator ask the owner interactively, and this"),
     "late guard": ("codex", (), "", {}, "config.toml changed after this session started, and Codex"),
+    "guard not read": ("claude", ("--setting-sources", "user"), "", {}, "user, which leaves out `local`"),
     "unreadable guard": ("claude", (), "", {}, "cannot be read as claude's settings"),
     "shared server": ("codex", ("-p", "a", "--b", "app-server"), "", {}, "its tools in a shared app server"),
 }
@@ -814,6 +815,38 @@ def test_of_two_sessions_adopting_at_once_one_wins_and_the_other_refuses(project
         with ThreadPoolExecutor(2) as pool:
             refused, won = sorted(pool.map(claim, sessions), key=lambda said: isinstance(said, dict))
         assert won == read(project) and f"still runs: claude, pid {won['pid']}" in refused
+    finally:
+        for session in sessions:
+            session.kill()
+            session.wait()
+
+
+def test_overlapping_adoptions_of_one_session_leave_it_on_record_when_either_finishes(project):
+    # #593: the one that refuses, whatever it read before, takes back no record the other finished; nor does
+    # one taken back stand in the other's way, unless another session was recorded in between.
+    sessions = [subprocess.Popen(["sleep", "60"]) for _ in range(2)]
+    one, other, starts = [sessions[0].pid], [sessions[1].pid], []
+
+    def finish(last):
+        watch.finish(project, last, one, lambda: starts.append(last["pid"]))
+
+    try:
+        last = watch.claim(project, "claude", one)
+        finish(last)
+        watch.disclaim(project, one)
+        finish(last)
+        assert watch.armed(project) == {**last, "adopted": True} and starts == one
+        events.replace(cache.monitors_dir(project) / watch.ROOT, "{}", top=events.local_dir(project))
+        last = watch.claim(project, "claude", one)
+        watch.disclaim(project, one)
+        assert watch.armed(project) is None
+        finish(last)
+        assert watch.armed(project) == {**last, "adopted": True} and starts == one * 2
+        events.replace(cache.monitors_dir(project) / watch.ROOT, "{}", top=events.local_dir(project))
+        watch.claim(project, "claude", other)
+        with pytest.raises(Refused, match="another session coordinates"):
+            finish(last)
+        assert watch.armed(project)["pid"] == other[0] and starts == one * 2
     finally:
         for session in sessions:
             session.kill()

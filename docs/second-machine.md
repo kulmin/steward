@@ -104,7 +104,8 @@ to be made, and resume goes on.
 - **Syncthing**: `brew services start syncthing`. Its GUI is at http://127.0.0.1:8384. Steward reads its API
   key from `~/Library/Application Support/Syncthing/config.xml`, its default place on macOS.
 - **Claude Code** and **Orca**, as on the Linux host. Orca's CLI is named `orca` on a Mac, and steward finds it
-  inside the app with nothing to link or set.
+  inside `/Applications/Orca.app` with nothing to link or set. In an Orca terminal it finds it wherever the app
+  is.
 - **KeePassXC**: `brew install --cask keepassxc`. Steward finds `keepassxc-cli` inside
   `/Applications/KeePassXC.app`. The vault (`vault/agents.kdbx`) syncs, but its key file never does: copy
   `~/Projects/steward/local/keys/agents.keyx` from the Linux host by hand, after step 3, to the same path under
@@ -305,6 +306,8 @@ these ran on a real Mac (macOS 27.2.1, arm64, Orca 1.4.310):
 - `steward init` of four projects, with their clones, and, from an Orca terminal, its registering each root and
   clone in Orca and setting the coordinators' shared heading, through a link `orca-ide` made by hand, which
   steward no longer needs (#610);
+- with no such link and no `ORCA_CLI_COMMAND`, `steward doctor` finding the app's `orca`, in an Orca terminal and
+  outside one, and, in one, reaching Orca, and `steward init` finding the root and its clone in Orca;
 - `keepassxc-cli` found in `KeePassXC.app`;
 - `steward alarm on`, twice, with its notification seen;
 - `steward adopt` by a real Claude and a real Codex in a scratch root, and its refusal by the lease in a root
@@ -312,7 +315,7 @@ these ran on a real Mac (macOS 27.2.1, arm64, Orca 1.4.310):
 
 These have not yet been run on a Mac:
 
-- steward finding Orca's `orca` with no link made by hand, and a lane;
+- a lane;
 - Syncthing's case-conflict report for a name that differs only by case;
 - recall through Claude's memory link;
 - `steward secret unlock` with the copied key file;

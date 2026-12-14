@@ -599,7 +599,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   lacks it, then `repo set --external-worktree-visibility show`, as a new Orca repo hides worktrees it did not
   make), `git worktree add`, a wait until Orca has discovered the worktree (`worktree
   show`; orca-ide 1.4.223 rescans a repo's worktrees only every 30 s and refuses `worker-start` on one it has
-  not found), the agent's launch and its prompt wait, and only then `task-create` and `worker-start`.
+  not found), its label in Orca's sidebar, the agent's launch and its prompt wait, and only then `task-create` and `worker-start`.
   `task-create` needs a Run bound to the coordinator's terminal, so the start reads it (`run-current`) before
   it makes the lane id, so a Run refusal makes nothing, and, when none is, creates and binds one (`run-create`,
   as steward creates Orca projects on demand) only once the agent sits at its prompt, right before
@@ -620,6 +620,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   lanes' messages in the old one. That check and create, like `repo list` and `repo add`, run under one
   host-wide lock, since Orca refuses neither duplicate (orca-ide 1.4.223): two starts at once bind one Run
   and add a repo once.
+- **A lane's label in Orca's sidebar** (#612). Orca names a worktree by its branch, or by its repo when it has
+  none. A lane on a new branch is linked to its issue, whose title Orca then shows, also once the lane's PR is
+  open; one on a PR's branch is left alone, as Orca finds the PR and shows its title; and a gate, which has
+  no branch, is linked to its PR and named `gate PR #<N>`. The start sets it once, so a name the owner gives
+  later stays, and what Orca refuses costs the label alone. No lane is put below the coordinator: Orca lists a
+  worktree with a parent under the parent's project, so the lane would leave its repo's heading.
 - **The agent's input holds no control character.** Before it calls Orca or tmux, changes anything or stops
   a resumed lane, and before it names a lane, so nothing is recorded, `lane start` refuses in one line a
   brief, a rule snippet, or of what the preamble names the repo's setup, the project root, the base or the

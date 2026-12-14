@@ -81,6 +81,7 @@ shows one the operator closed; with FAKE_ORCA_FORGETS_CLOSED, `terminal_handle_s
 handle it forgot. FAKE_ORCA_CLOSE_FAILS
 fails `terminal close` as Orca does one that cannot confirm the process stopped, and leaves the terminal;
 FAKE_ORCA_CLOSE_LEAVES answers it closed and leaves it live, as Orca does when it did not kill the PTY.
+`worktree set` keeps the name and links it is given, which `worktree show` then answers.
 `worker-list` answers a page of `--limit` workers (100 by default) from its `--cursor`, newest first, and the
 next page's `nextCursor` while more follow.
 `terminal list` lists the terminal of each dispatch not closed, as many as its `--limit` (200 by default),
@@ -130,6 +131,7 @@ READINESS = "agent_readiness"  # the stage FAKE_ORCA_START_FAILS names for an ag
 STATE = Path(os.environ["FAKE_ORCA_STATE"])
 COMMAND = " ".join(part for part in sys.argv[1:3] if not part.startswith("--"))
 RUN = "run_test"
+LINKS = {"pr": "linkedPR", "issue": "linkedIssue"}  # `worktree set`'s flags and the fields they set
 # What Orca types before a brief it then pastes into Claude, and how (orca-ide 1.4.305's source)
 LEAD = "Please carry out this task from my Orca coordinator by following the brief I pasted below."
 PASTE = re.compile("\x1b\\[200~(.*?)\x1b\\[201~", re.S)
@@ -180,6 +182,7 @@ def state():
         data.setdefault("names", {})  # each renamed repo's display name, by its path
         data.setdefault("fields", {})  # what Orca holds of a repo beyond the fixture, by its id
         data.setdefault("worktrees", [])  # Orca's record of each worktree it found
+        data.setdefault("labels", {})  # what `worktree set` set of each worktree's row, by its path
         data.setdefault("removing", [])  # the worktrees whose removal has not finished
         data.setdefault("seq", 0)
         data.setdefault("failedStarts", 0)  # the starts FAKE_ORCA_START_FAILS failed
@@ -373,8 +376,21 @@ def worktree_show(args):
         mark("scan", Path(path).name).touch()
         emit(fixture("worktree-not-found"), 1)
     result = fixture("worktree-show")["result"]
-    result["worktree"] |= {"path": path}
+    with state() as data:
+        result["worktree"] |= {"path": path, **data["labels"].get(path, {})}
     ok(result)
+
+
+def worktree_set(args):
+    path = args["worktree"].removeprefix("path:")
+    if not discovered(path):
+        emit(fixture("worktree-not-found"), 1)
+    label = {row: int(args[link]) for link, row in LINKS.items() if link in args}
+    if "display-name" in args:
+        label |= {"displayName": args["display-name"], "displayNameMode": "fixed"}
+    with state() as data:
+        data["labels"].setdefault(path, {}).update(label)
+    worktree_show(args)
 
 
 def worktree_rm(args):
@@ -1121,6 +1137,7 @@ def main():
         "repo set": repo_set,
         "project setup-update": setup_update,
         "worktree show": worktree_show,
+        "worktree set": worktree_set,
         "worktree rm": worktree_rm,
         "orchestration run-current": run_current,
         "orchestration run-create": run_create,

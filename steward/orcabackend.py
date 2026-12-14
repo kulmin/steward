@@ -578,6 +578,7 @@ class OrcaBackend(DispatchBackend):
         brief = blobs.get(self.root, record["brief"]).decode()
         title = f"{lane} {record['kind']} {record['repo']}"
         self._orca(orca.await_worktree, Path(record["worktree"]))  # before the task, so a refusal leaves none
+        orca.label_worktree(self.environ, record)
         tasks: dict[str, bool] = {}  # each task the start made and no worker took, and whether Orca failed it
         run: str | None = None  # the coordinator's Run
         bound: bool | None = False  # whether this start bound that Run; None: Orca may have (`Unbound`)

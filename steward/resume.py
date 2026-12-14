@@ -303,6 +303,8 @@ def _restoring(*paths: Path) -> Iterator[list[Path]]:
         for path in sorted(paths, key=kept.__contains__):  # the new first, which may be in the way
             try:
                 if path in kept:
+                    if there(path) and os.path.samestat(os.lstat(path), os.lstat(kept[path])):
+                        continue  # git left it: macOS refuses the rename where its directory is read-only
                     path.parent.mkdir(parents=True, exist_ok=True)
                     kept[path].replace(path)
                 elif there(path):

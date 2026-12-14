@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 from helpers import KEY, ME, ORCA_FAKES, PEER, Cut, FakeSyncthing, cut, write_script
-from lanefixtures import COORDINATOR, WAIT, build, git, stop
+from lanefixtures import COORDINATOR, DEEP, WAIT, build, git, stop
 from test_lease import OTHER, commit, host, read
 
 from steward import (
@@ -327,7 +327,7 @@ def test_a_handoff_refuses_what_steward_cannot_look_at_naming_it_and_its_cause(l
     elif probe == "log":  # the log's directory of host directories, in a directory steward cannot search
         looked, closed = lab.root / "state" / "log", [(lab.root / "state", 0o600)]
     elif probe == "config":  # Syncthing's config.xml, with an older one where Syncthing 1.27 on keeps it
-        looked = Path(os.environ["XDG_CONFIG_HOME"]) / "syncthing" / "config.xml"
+        looked = syncthing.config
         older = Path(os.environ["XDG_STATE_HOME"]) / "syncthing"
         older.mkdir(parents=True)
         shutil.copy(looked, older)
@@ -749,7 +749,7 @@ def test_a_syncthing_index_of_any_depth_is_read_whole_or_refused_by_its_cause(la
     for _ in range(1499):
         tree = [{"name": "d", "modTime": stamp, "size": 0, "children": tree}]
     assert handoff._indexed(tree)["/".join(["d"] * 1500)] == (4, 1767222000)
-    syncthing.browsed = b"[" * 100_000 + b"]" * 100_000
+    syncthing.browsed = DEEP.encode()
     with pytest.raises(Unreachable) as raised:
         rest(dict(os.environ), "/rest/db/browse", folder="projects")
     assert (

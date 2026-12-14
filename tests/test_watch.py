@@ -23,7 +23,19 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from helpers import ADOPT, CHECKOUT, STEP, TIMEOUT, Cut, on_host, set_memory, soon, steward, write_script
+from helpers import (
+    ADOPT,
+    CHECKOUT,
+    STEP,
+    TIMEOUT,
+    Cut,
+    needs,
+    on_host,
+    set_memory,
+    soon,
+    steward,
+    write_script,
+)
 from lanefixtures import Session, git, orca_lab, plain_lab
 
 from steward import (
@@ -337,12 +349,15 @@ def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(
     assert told == (1, f"steward {' '.join(COMMANDS[taker])}: {line}" if taker in COMMANDS else line)
 
 
+ROOTS = "/Users" if sys.platform == "darwin" else ""  # root's own directory, where macOS's / is read-only
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root makes the missing directories")
 @pytest.mark.parametrize(
     "name, value, refused",
     [
-        ("HOME", "/nonexistent", "/nonexistent"),  # a service account's home
-        ("XDG_CONFIG_HOME", "/mnt/gone/cfg", "/mnt/gone"),  # a drive that is not mounted
+        ("HOME", f"{ROOTS}/nonexistent", f"{ROOTS}/nonexistent"),  # a service account's home
+        ("XDG_CONFIG_HOME", f"{ROOTS}/mnt/gone/cfg", f"{ROOTS}/mnt" if ROOTS else "/mnt/gone"),  # unmounted
     ],
     ids=["no home", "unmounted"],
 )
@@ -869,6 +884,8 @@ def test_a_session_is_found_on_either_system_under_any_name_of_its_home(
     # A home may hold a space or a letter past ASCII, which the agent's path and the root's then hold too.
     # macOS tells both through tools alone: its ps cuts a line at the terminal's width unless it is asked not
     # to (`-ww`), and lsof escapes each byte its locale does not print. Faked here, on no real Mac.
+    if platform == "linux":
+        needs("/proc")
     home = tmp_path / "zoë's b" / ("x" * 80)
     home.mkdir(exist_ok=True)
     session = Session(home, agent, project)
@@ -1361,9 +1378,9 @@ def test_a_check_steward_cannot_run_fails_its_expectation_alone(project, watchin
     elif unusable == "fifo":  # which main read blocking, so the tick hung (#206)
         check.unlink()
         os.mkfifo(check)
-    else:  # past the 128 KiB Linux takes for one argument
+    else:  # past the 128 KiB Linux takes for one argument, and the 1 MiB macOS takes for all
         check.write_bytes(
-            {"undecodable": b"\xff", "nul": b"true\0", "too long": b"true " + b"#" * 2**17}[unusable]
+            {"undecodable": b"\xff", "nul": b"true\0", "too long": b"true " + b"#" * 2**20}[unusable]
         )
     watcher = watching("expectations", project, LATER)
     assert watcher.line() == "START expectations -"
@@ -1906,7 +1923,10 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
     dead = supervisor(dies)
     process.stop_group(dead["pid"], dead["pid_start"])  # the lane's process is gone, with no lane.exited
     orphaned = supervisor(asks)
-    os.kill(orphaned["pid"], signal.SIGKILL)  # its agent lives on, orphaned, while the lane waits
+    # Its agent lives on, orphaned, while the lane waits; but without /proc steward finds no such agent and
+    # relaunches nothing (DESIGN, "Process identity"), so there the agent ends too
+    end = os.kill if Path("/proc").is_dir() else os.killpg
+    end(orphaned["pid"], signal.SIGKILL)
     lab.wait(lambda: not process.alive(orphaned["pid"], orphaned["pid_start"]), what="the supervisor")
 
     # A synced line is foreign input: a lane started without a worktree is judged, and ends nothing; one

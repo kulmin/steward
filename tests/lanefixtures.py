@@ -378,7 +378,7 @@ def stop(lab):
         json.loads((lab.tmp / "orca" / "state.json").read_text()) if lab.tmp.joinpath("orca").exists() else {}
     )
     for worker in [*state.get("dispatches", {}).values(), *state.get("terminals", {}).values()]:
-        with contextlib.suppress(ProcessLookupError):
+        with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: a group of zombies is EPERM
             os.killpg(worker["pid"], signal.SIGKILL)
     if HAS_TMUX:
         subprocess.run(["tmux", "-S", str(lab.tmux_socket), "kill-server"], capture_output=True)

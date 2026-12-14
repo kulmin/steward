@@ -34,6 +34,8 @@ from helpers import (
     Cut,
     MacSocket,
     cut,
+    folds,
+    needs,
     soon,
     steward,
     write_script,
@@ -587,6 +589,8 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
             init.claude_memory(at, os.environ).parent for at in (old, new, new / "src" / "app")
         )
         own = new / "local" / "git" / "app"
+        # Where the disk folds case each of Claude's directories answers to both names, so none moves
+        keyed = [] if folds(lab.tmp) else [(gone, root_dir), (clone.parent, clone_dir)]
         in_orca = [
             f"Orca still has {path}, of {old}, where the root was; {init.ORCA_REMOVE}"
             for path in (old, old / "src" / "app")
@@ -598,7 +602,7 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
                 f"{old} is still registered; {step}",
                 *(
                     f"Claude's project directory {at} is still keyed by {old}; {step}, which moves it to {to}"
-                    for at, to in [(gone, root_dir), (clone.parent, clone_dir)]
+                    for at, to in keyed
                 ),
                 f"{own} leads into {old}; {step}, which removes it",
                 *in_orca,
@@ -607,8 +611,7 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
         assert cli.main(["init"]) == 0
         out = capsys.readouterr().out
         for line in [
-            f"moved: {gone} to {root_dir}",
-            f"moved: {clone.parent} to {clone_dir}",
+            *(f"moved: {at} to {to}" for at, to in keyed),
             f"unregistered: {old}",
             f"removed: {own}, which led into {old}; steward makes it again",
             *(f"todo: {detail}" for detail in in_orca),
@@ -654,7 +657,9 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
         machine += [lab.projects / ".stignore", *(new / "local" / "git").rglob("*")]
 
         def held(path):
-            return os.readlink(path) if path.is_symlink() else path.read_text() if path.is_file() else ""
+            if path.is_symlink():  # where the disk folds case, one by the old name leads to the root
+                return "" if folds(lab.tmp) and path.exists() else os.readlink(path)
+            return path.read_text() if path.is_file() else ""
 
         assert not [path for path in machine if str(old) in f"{path}\n{held(path)}"]
         assert "/freightclaims/" not in held(lab.projects / ".stignore")
@@ -1873,6 +1878,7 @@ def test_a_resume_walks_a_chain_of_directories_deeper_than_pythons_recursion_lim
     # Python 3.11's os.walk, which CI runs, recurses once per level: each walk of resume's goes by a stack, of
     # the root's synced files and its rules/ (init's), of ~/Projects and of the tool's git directory, which a
     # lane writes, so none raises
+    needs("paths past 1024 bytes")
     chains = [taker / "rules" / "deep", lab.projects / "elsewhere", lab.tool / ".git" / "deep"]
     try:
         for at in chains:
@@ -2545,12 +2551,23 @@ def test_a_merge_whose_write_fails_leaves_each_file_as_it_was_and_arrives_once_w
     news = ("fresh/a", "link/a", "more", "shut/a", "shut/link/a", "thing/in/a")
     head = pushed(lab, {name: "new\n" for name in news})
     (lab.tool / "shut").chmod(0o555)  # git deletes, adds and replaces the others, then fails here
+    replace = os.replace
+
+    # macOS refuses a rename in a directory it may not write, where Linux takes one between two links of one
+    # file as done (#614)
+    def macos(source, target, **at):
+        if not at and not os.access(Path(target).parent, os.W_OK):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), source, None, target)
+        replace(source, target, **at)
+
+    monkeypatch.setattr(os, "replace", macos)
     try:
         (text,) = tick()
         assert ". A write that failed: clear what" in text and "shut/a" in text.partition("Git said")[2]
+        assert "Not put back" not in text
         assert held() == before and git("rev-parse", "HEAD", cwd=lab.tool) == old
         assert not (lab.tool / "fresh").exists() and not left.exists()
-        run, make = dispatch.source_git, os.mkdir
+        run = dispatch.source_git
 
         def narrow(*args, **kwargs):  # git makes `thing`, then can make nothing in it
             mask = os.umask(0o222 if "merge" in args else 0o022)
@@ -2564,13 +2581,13 @@ def test_a_merge_whose_write_fails_leaves_each_file_as_it_was_and_arrives_once_w
             assert len(tick()) == 1
         assert held() == before and not (lab.tool / "fresh").exists()
 
-        def full(path, *args, **kwargs):
-            if Path(path) == lab.tool / "gone":
+        def full(source, target, **at):
+            if Path(target) == lab.tool / "gone" / "a":
                 raise OSError(errno.ENOSPC, "no space")
-            make(path, *args, **kwargs)
+            macos(source, target, **at)
 
-        with monkeypatch.context() as disk:  # not even for a directory: what is left is said
-            disk.setattr(os, "mkdir", full)
+        with monkeypatch.context() as disk:  # not even for a directory's entry: what is left is said
+            disk.setattr(os, "replace", full)
             assert f"Not put back: {lab.tool / 'gone' / 'a'}. Git said: " in tick()[-1]
         git("restore", "gone/a", cwd=lab.tool)  # by the step it names
         assert held() == before

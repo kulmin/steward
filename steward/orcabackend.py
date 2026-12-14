@@ -533,7 +533,8 @@ class OrcaBackend(DispatchBackend):
         if identity is None and (identity := _identity(tree)):
             lanes.update_record(self.root, lane, identity=identity)
         if counts_as_worktrees(gitdir):
-            # A tree with no directory or index has none to check out: its HEAD alone leaves the branch. The
+            # A tree whose directory is gone has no index to check out, and one with no index may hold the
+            # `index.lock` of a git killed in its checkout (#608): its HEAD alone leaves the branch. The
             # checkout reads HEAD's trees with no transport, which a git of steward's fetched from origin at
             # its URL before every path here, so a partial clone lacks none (#144): a retire's `_work`
             # (`lanecmd._changed`), a refused start's own checkout (`add_worktree`), whose failed fetch this

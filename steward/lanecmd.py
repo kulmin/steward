@@ -1787,10 +1787,13 @@ def _retire(
             # stopped, or a refused start's, before any agent ran there. A link lost any other way may have
             # left work that only its git directory still reads, and the step deletes (#70, #79, #112).
             head = None if linked else launch.get("removing")
-            # A start killed before its checkout left no work either: no index, and a `.git` at most (#608)
-            bare = launch.get("launched") is False and not (gitdir and os.path.lexists(gitdir / "index"))
-            if bare and (not present or all(at.name == ".git" and at.is_file() for at in worktree.iterdir())):
-                head = head or launch.get("checked_out")
+            # A start killed before its checkout left no work either: no index, and a `.git` at most (#608),
+            # which a tree steward cannot list never shows
+            index = gitdir is not None and os.path.lexists(gitdir / "index")
+            if launch.get("launched") is False and not index:
+                with contextlib.suppress(OSError):
+                    if not present or all(at.name == ".git" and at.is_file() for at in worktree.iterdir()):
+                        head = head or launch.get("checked_out")
             if not linked and not head and gitdir is None:
                 reasons.append(
                     (
@@ -1811,10 +1814,12 @@ def _retire(
                         says = " lost its git link, though no removal of steward's took it; "
                     elif not work:
                         says = None
-                    elif present:  # only a directory there has work to commit
-                        says = " holds work; commit and push it, then retire the lane; otherwise, "
-                    else:
+                    elif not present:
                         says = ", its directory gone, holds work; "
+                    elif index:
+                        says = " holds work; commit and push it, then retire the lane; otherwise, "
+                    else:  # a commit there would delete every file of HEAD's it does not add
+                        says = " has no index and holds work; "
                     if says:
                         reasons.append((f"the worktree {worktree}{says}", *_by_hand(launch, work, said)))
                 except Refused as error:
@@ -2153,13 +2158,15 @@ def _stop(
 def _completed(root: Path, lane: str, launch: dict) -> dict:
     """The lane's launch record, with the git directory git made for a start cut off before it recorded one,
     only while that names the lane's tree (#608), and without the lock a git killed there left, untranslated
-    (`add_worktree`), never the owner's. As it is for an older steward's, which has no `checked_out`."""
+    (`add_worktree`), never the owner's, nor one it cannot read or delete, which `_remove` then names. As it
+    is for an older steward's, which has no `checked_out`."""
     cut_off = launch.get("launched") is False and launch.get("checked_out") and not launch.get("gitdir")
     if cut_off and launch.get("worktree") and not dispatch.followed(launch, registrations=True):
         gitdir = Path(dispatch._common(root / "src" / launch["repo"]), "worktrees", lane)
         if (link := dispatch.recorded(gitdir)) and events.same(link.parent, dispatch.resolved(launch)[0]):
-            if (lock := gitdir / "locked").is_file() and events.contents(lock).strip() == b"initializing":
-                lock.unlink()
+            with contextlib.suppress(OSError):
+                if events.contents(lock := gitdir / "locked").strip() == b"initializing":
+                    lock.unlink()
             return lanes.update_record(root, lane, gitdir=str(gitdir))
     return launch
 

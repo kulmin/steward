@@ -950,11 +950,12 @@ def source_git(
     stdin: str = "",
     quiet: bool = False,
     grows: Path | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> str:
     """git in the source checkout `source`, against steward's own common directory for it (`own_common`),
     never through a link a lane made there, nor on the way to a ref of `writes` or its reflog, nor, for a git
     that reads every tree's registration, in one (`planted`); bounded by the growth of `grows` (`git`)."""
-    own = {"GIT_COMMON_DIR": str(own_common(source))}
+    own = {**(env or {}), "GIT_COMMON_DIR": str(own_common(source))}
     if cause := planted(source, *writes, registrations=registrations):
         raise Refusal(*cause)
     return git(
@@ -1390,7 +1391,7 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
     writes = [("refs/heads/", Written(target.branch))] if target.branch else []
     try:
         add = ("worktree", "add", "--quiet", "--no-checkout", *options, str(path), start)
-        source_git(source, *add, writes=writes, registrations=True)
+        source_git(source, *add, writes=writes, registrations=True, env={"LC_ALL": "C"})  # for `_completed`
         # As `worktree add` checks a tree out, in the tree, whose `.git` git just wrote, fetching from origin
         # what a partial clone lacks (#144).
         checkout = ("reset", "--hard", "--no-recurse-submodules", "--quiet")
@@ -1411,6 +1412,14 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
             git("config", "--file", config, ("branch.", branch, f".{key}"), value, cwd=Path("/"))
 
 
+def recorded(gitdir: Path) -> Path | None:
+    """The `.git` of the tree git records in its registration `gitdir`, relative to that or not, or None."""
+    with contextlib.suppress(OSError):
+        if named := os.fsdecode(events.contents(gitdir / "gitdir").strip()):
+            return gitdir / named
+    return None
+
+
 def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
     """Remove a lane's worktree, never its branch, and no other tree's registration: no repository-wide
     prune, which deletes the git directory of every tree whose directory is gone, another lane's or the
@@ -1427,15 +1436,10 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
     there, at = None, linked(paths)
     if at is None:
         delete(tree)
-        if gitdir is not None and gitdir.is_dir():
-            try:  # the tree's `.git`, as git records it, relative to the git directory or not
-                recorded = os.fsdecode(events.contents(gitdir / "gitdir").strip())
-            except OSError:
-                recorded = ""
-            listed = (gitdir / recorded).parent  # this tree, when a top it cannot delete kept its `.git`
-            # Not `Path.exists`, which raises on Python 3.11 on a path too long or that cannot be searched
-            if recorded and os.path.exists(gitdir / recorded) and not events.same(listed, tree):
-                there = listed
+        link = recorded(gitdir) if gitdir else None  # this tree's, if its top could not be deleted
+        # Not `Path.exists`, which raises on Python 3.11 on a path too long or that cannot be searched
+        if link and os.path.exists(link) and not events.same(link.parent, tree):
+            there = link.parent
         # None, or empty, is prunable too, and so is a git directory that is no directory, a file a lane left
         # there, but not once a link swapped in at the tree hid its `.git` from `exists`, which reads through
         # one: the look keeps the pair on the tree's side

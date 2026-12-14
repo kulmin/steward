@@ -2550,31 +2550,100 @@ def test_a_spawn_whose_record_fails_starts_no_agent_and_says_what_may_still_run(
     assert os.listdir(lab.calls) == ["1.json"] if path != "start" else not lab.calls.exists()  # none its own
 
 
-def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_removes_it(lab, monkeypatch):
+@pytest.mark.parametrize(
+    "at",
+    [
+        *("adding", "added", "added, a resume", "checking out", "another's", "made", "refused"),
+        *("work", "work, no index", "lock", "older"),
+        pytest.param(
+            "unreadable", marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
+        ),
+    ],
+)
+def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_removes_it(
+    either_lab, monkeypatch, at
+):
+    # Killed while git adds the tree, whose registration git then keeps locked, or once it did, before the
+    # record names that registration (#608), as its checkout began too, or with it on record. The retire frees
+    # the branch each time, as a start refused there does itself, and leaves the registration of another tree,
+    # whose directory is gone, one in the lane's name too. Work left in the tree, the owner's lock, and a tree
+    # and a lock steward cannot read keep it until they are gone, and only work in a tree checked out is to be
+    # committed; an older steward's record, which names no commit checked out, is refused.
+    lab = either_lab
+    registrations = lab.source / ".git" / "worktrees"
+    git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "owner"), cwd=lab.source)
+    shutil.rmtree(lab.tmp / "owner")
+    how, branch, resumed = ("--branch", "steward/fix-it"), "steward/fix-it", []
+    if at == "added, a resume":
+        resumed = [lab.started("--kind", "author", "--pr", "7")]
+        how, branch = ("--pr", "7", "--resume", *resumed), "feature"
+
+    name, last = {
+        "made": ("preamble", ()),
+        "work": ("git", ("rev-parse", "--absolute-git-dir")),  # the tree checked out
+        "refused": ("git", ("rev-parse", "--absolute-git-dir")),
+    }.get(at, ("source_git", ("worktree", "add")))
+    called = getattr(dispatch, name)
+
     def cut_off(*args, **kwargs):
+        answer = called(*args, **kwargs)
+        if any(word not in args for word in last):
+            return answer
+        if at == "refused":
+            raise dispatch.Refused("refused")
+        if at in ("adding", "unreadable"):
+            (registrations / Path(args[-2]).name / "locked").write_text("initializing\n")
+        elif at == "checking out":
+            (registrations / Path(args[-2]).name / "index.lock").touch()
         raise KeyboardInterrupt  # Ctrl-C, or the coordinator's tool timeout: nothing is logged
 
-    monkeypatch.setattr(dispatch, "preamble", cut_off)
-    monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    with pytest.raises(KeyboardInterrupt):
-        cli.main(
-            [
-                "lane",
-                "start",
-                "--kind",
-                "author",
-                "--branch",
-                "steward/fix-it",
-                "--spec",
-                str(lab.tmp / "spec.md"),
-            ]
-        )
-    (lane,) = lanes.records(lab.root)
+    with monkeypatch.context() as patched:
+        patched.setattr(dispatch, name, cut_off)
+        patched.chdir(lab.root)
+        with contextlib.nullcontext() if at == "refused" else pytest.raises(KeyboardInterrupt):
+            cli.main(["lane", "start", "--kind", "author", *how, "--spec", str(lab.tmp / "spec.md")])
+    (lane,) = set(lanes.records(lab.root)) - set(resumed)
     worktree = lanes.owned(lab.root, lane)["worktree"]
-    assert lab.events() == [] and f"{lane}  author  {worktree}" in steward("now", cwd=lab.root).stdout
-    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not os.path.exists(worktree)
-    lab.started("--kind", "author", "--branch", "steward/fix-it")
+    if at == "refused":
+        assert lab.kinds(lane) == ["lane.refused", "lane.retired"]
+    else:
+        assert lab.events(lane) == [] and f"{lane}  author  {worktree}" in steward("now", cwd=lab.root).stdout
+    if at == "another's":
+        shutil.copy(registrations / "owner" / "gitdir", registrations / lane / "gitdir")
+    notes, why = Path(worktree, "notes"), None
+    if at.startswith("work"):
+        why = "has no index and holds work; its" if "no index" in at else "holds work; commit and push it"
+        notes.write_text("mine")
+    elif at == "lock":
+        why = "git keeps it locked"
+        git("worktree", "lock", "--reason", "inspecting", worktree, cwd=lab.source)
+    elif at == "unreadable":
+        why = "is not readable and searchable by you"
+        (registrations / lane / "locked").chmod(0)
+        Path(worktree).chmod(0)
+    elif at == "older":
+        why = "has no git directory on record"
+        record = lanes.owned(lab.root, lane)
+        del record["checked_out"]
+        lanes.record_path(lab.root, lane).write_text(json.dumps(record))
+    if why:
+        kept = steward("lane", "retire", lane, cwd=lab.root)
+        assert kept.returncode == 1 and why in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
+        assert os.path.isdir(worktree) and (registrations / lane / "HEAD").is_file()
+        if at == "older":
+            return
+        if at == "unreadable":
+            Path(worktree).chmod(0o755)
+            (registrations / lane / "locked").chmod(0o644)
+        notes.unlink() if notes.exists() else git("worktree", "unlock", worktree, cwd=lab.source)
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and not os.path.exists(worktree), retired.stderr
+    assert (registrations / "owner").is_dir() and (registrations / lane).is_dir() == (at == "another's")
+    if at == "another's":
+        return
+    following = lab.started("--kind", "author", *how)
+    assert git("branch", "--show-current", cwd=worktree_of(lab, following)) == branch
 
 
 # `lane start`, paused just before its expectation, as a start descheduled there would be, until `go` exists

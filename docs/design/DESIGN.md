@@ -870,7 +870,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   its directory gone too, save what the receipt above covers and what has no git directory: the checks read
   through the launch record's git directory, whatever is left of it, whose HEAD, index and `modules` the
   removal would delete, its index's staged changes standing for the uncommitted ones a gone directory took
-  with it, and what they cannot read counts as work (#275). A directory in the tree the owner cannot read and
+  with it, and what they cannot read counts as work (#275). Of a start killed before it recorded that git
+  directory, whose registration holds the branch, a retire first records the one git made, only while its
+  `gitdir` names the lane's tree, and lifts git's own lock there, never the owner's, so the same checks run
+  (#608): one killed before its checkout, with no index and at most a `.git` in the tree, holds no work, while
+  one killed during it is kept and named, as its missing files read as changes. A tree or a lock steward
+  cannot read is never taken for untouched or git's own. With no index there, the refusal of work never says
+  to commit it, which would delete every file not checked out from the branch: only the step by hand.
+  A directory in the tree the owner cannot read and
   search, of which `git status` only warns, listing nothing in it, refuses a retire or a resume before
   anything is removed or handed over, found by a walk that follows no link: the refusal names it, and its
   step makes it and all in it readable and writable by the owner, each directory searchable too, after which

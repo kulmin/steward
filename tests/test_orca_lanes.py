@@ -11,6 +11,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import time
 import tomllib
 import types
@@ -192,6 +193,34 @@ def test_an_orca_lane_round_trip(lab):
     assert call["stdin"] == blobs.get(lab.root, started["brief"]).decode()
     positions = [call["stdin"].index(part) for part in (skill("steward-lane"), spec, RULE)]
     assert call["stdin"].startswith(f"# Steward lane {lane}\n") and positions == sorted(positions)
+
+
+@pytest.mark.parametrize("told", [True, False], ids=["in an Orca terminal", "ORCA_CLI_BIN_DIR unset"])
+def test_on_macos_init_doctor_and_lane_start_run_the_orca_of_orcas_app(
+    lab, fake_bin, monkeypatch, capsys, told
+):
+    # There it is named `orca` (#610). The one on PATH is another program, and fails the test once it runs
+    lab.set_behaviour("exec sleep 60")
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    app = lab.tmp / "Orca.app"
+    app.mkdir()
+    with monkeypatch.context() as mac:  # this process alone, never the lab's own steps
+        mac.setattr(sys, "platform", "darwin")
+        if told:
+            mac.setenv("ORCA_CLI_BIN_DIR", str(app))
+        else:
+            mac.delenv("ORCA_CLI_BIN_DIR")
+            mac.setattr(orca, "APP_BIN", str(app))
+        assert orca.cli(os.environ) is None  # never the `orca-ide` or the `orca` on PATH in its place
+        write_script(app / "orca", ORCA_FAKES["stateful"])
+        assert cli.main(["init"]) == 0
+        assert f"registered in Orca: {lab.root}\n" in capsys.readouterr().out
+        report = doctor.diagnose(None, dict(os.environ), lab.root)
+        assert (report["orca"]["cli"], report["orca"]["reachable"]) == (str(app / "orca"), True)
+        assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
+    lane = capsys.readouterr().out.strip()
+    assert lanes.record(lab.root, lane)["backend"] == "orca"
+    assert "orchestration worker-start" in commands(lab)
 
 
 def test_a_claude_orca_lane_runs_on_its_role_s_servers_alone_in_the_permission_mode_orca_gives(lab):
@@ -2237,7 +2266,7 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
         "unanswered": ("worktree rm did not answer within 120 s", orcabackend.RETRY),
         "removing": (
             "worktree rm: Orca still removes it in the background (result.removing)",
-            f"run orca-ide {orca.PROVEN}, whose answers steward reads, or a steward that reads this Orca's",
+            f"run Orca {orca.PROVEN}, whose answers steward reads, or a steward that reads this Orca's",
         ),
     }[unknown]
     assert "".join(left) == (
@@ -2454,7 +2483,7 @@ def test_a_lane_tick_says_an_orca_refusal_as_it_reads(lab, capsys):
     lane = lab.started("--kind", "investigate")
     capsys.readouterr()
     watch._tick_lanes(lab.root, {**os.environ, "ORCA_CLI_COMMAND": "orca-gone"})
-    said = f"steward watch lanes: {lane}: Orca: the Orca CLI is not on PATH. Its name: orca-gone\n"
+    said = f"steward watch lanes: {lane}: Orca: the Orca CLI was not found. Its name: orca-gone\n"
     assert capsys.readouterr() == ("", said * 2)
 
 
@@ -3418,7 +3447,7 @@ def test_a_retire_or_resume_whose_worker_stop_never_ran_leaves_the_lane_running(
         path.chmod(0o755)
     stop = "Orca: orchestration worker-stop: "  # only the stop says it so
     unstarted = f"{stop}the Orca CLI did not start. The system said: "
-    gone = "Orca: the Orca CLI is not on PATH. Its name: "
+    gone = "Orca: the Orca CLI was not found. Its name: "
     refusals = [
         ({"TMUX": f"{lab.tmp}/no-tmux,1,0"}, dispatched, f"{stop}refused: this is no coordinator's"),
         ({"ORCA_CLI_COMMAND": "orca-gone"}, dispatched, f"{gone}orca-gone\n"),

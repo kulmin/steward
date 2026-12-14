@@ -1,7 +1,7 @@
 """The one module that calls the Orca CLI (DESIGN §2), so Orca's version drift can break only here.
 
-Every call but one (`_request`) runs `$ORCA_CLI_COMMAND`, else `orca-ide` (never bare `orca`), with `--json`,
-and reads Orca's envelope `{"ok": …, "result": …, "error": …}`; an `orchestration` call also passes `--full`,
+Every call but one (`_request`) runs the command `_name` chooses (never a bare `orca`), with `--json`, and
+reads Orca's envelope `{"ok": …, "result": …, "error": …}`; an `orchestration` call also passes `--full`,
 as orca-ide (1.4.256 on) otherwise answers a compact view that leaves fields steward reads out
 (`worker-list`'s `dispatchStatus`, `run-current`'s `run`). The readers below take only the fields steward
 uses and name the one that is missing, so `doctor` can check the installed CLI's real output against them
@@ -63,6 +63,8 @@ LEAD = "Please carry out this task from my Orca coordinator by following the bri
 # unanswered question. A re-prove on another version sets it (the steward-coordinator skill, "Orca: re-prove
 # an upgrade"), and doctor's `orca.cli` line warns while the installed Orca is another.
 PROVEN = "1.4.305"
+# Where Orca.app keeps its CLI on macOS, for a process outside its terminals, which set ORCA_CLI_BIN_DIR to it
+APP_BIN = "/Applications/Orca.app/Contents/Resources/bin"
 
 
 class OrcaError(Parted):
@@ -119,12 +121,18 @@ class StartFailed(OrcaError):
 
 
 def cli(environ: Mapping[str, str]) -> str | None:
-    """The Orca CLI's path: `$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca` (Linux screen reader)."""
+    """The path of the Orca CLI `_name` chooses, or None when it is not there."""
     return shutil.which(_name(environ), path=environ.get("PATH"))
 
 
 def _name(environ: Mapping[str, str]) -> str:
-    return environ.get("ORCA_CLI_COMMAND") or "orca-ide"
+    """The Orca CLI's command: `$ORCA_CLI_COMMAND`, else `orca-ide`, or on macOS, where it is named `orca`,
+    the app's own by its path (#610). Never a bare `orca`, which may be another program (on Linux, the GNOME
+    screen reader)."""
+    named = "orca-ide"
+    if sys.platform == "darwin":
+        named = os.path.join(environ.get("ORCA_CLI_BIN_DIR") or APP_BIN, "orca")
+    return environ.get("ORCA_CLI_COMMAND") or named
 
 
 # The variable each multiplexer sets in every session it serves.
@@ -288,7 +296,7 @@ def call(
             refused = Marked((f"{verb}: refused: this is no coordinator's Orca terminal at its root",))
             raise Uncalled(*refused.marked("Why", *why))  # what ORCA_* say, behind a marker (#356)
     if command is None:
-        raise Uncalled(*Marked(("the Orca CLI is not on PATH",)).marked("Its name", Written(_name(environ))))
+        raise Uncalled(*Marked(("the Orca CLI was not found",)).marked("Its name", Written(_name(environ))))
     full = ["--full"] if args[0] == "orchestration" else []  # Orca's whole record, not its compact view
     try:
         code, out, err = _run(command, [*args, *full, "--json"], environ, timeout, until, every)

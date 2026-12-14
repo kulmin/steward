@@ -113,7 +113,7 @@ FIELD = 300
 def require(environ: Mapping[str, str], reason: tuple[str, ...]) -> None:
     """Refuse when the chosen Orca does not answer; a lane never falls back to plain (DESIGN §2)."""
     if orca.cli(environ) is None:
-        raise Refusal("the orca backend is chosen (", *reason, "), but the Orca CLI is not on PATH")
+        raise Refusal("the orca backend is chosen (", *reason, "), but the Orca CLI was not found")
     if orca.probe(environ) is None:
         raise Refusal("the orca backend is chosen (", *reason, "), but Orca does not answer")
 
@@ -1367,7 +1367,7 @@ def _retried(error: orca.OrcaError) -> str:
     then retry; when it answered in a shape steward does not read (`ContractError`), which every retry gets
     again, run the Orca steward reads; else clear what it names."""
     if isinstance(error, orca.ContractError):
-        return f"run orca-ide {orca.PROVEN}, whose answers steward reads, or a steward that reads this Orca's"
+        return f"run Orca {orca.PROVEN}, whose answers steward reads, or a steward that reads this Orca's"
     return RETRY if isinstance(error, orca.Unanswered) else "clear that"
 
 

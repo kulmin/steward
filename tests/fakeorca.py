@@ -537,6 +537,8 @@ def terminal_env(terminal, worktree):
     env = {key: value for key, value in os.environ.items() if not key.startswith(("STEWARD_", "ORCA_"))}
     env |= {"ORCA_TERMINAL_HANDLE": terminal, "ORCA_PANE_KEY": f"pane_{terminal}"}
     env["ORCA_WORKTREE_ID"] = f"repo_fake::{worktree}"  # as Orca sets it in each terminal
+    if app := os.environ.get("ORCA_CLI_BIN_DIR"):  # which Orca sets there too, to its CLI's directory (#610)
+        env["ORCA_CLI_BIN_DIR"] = app
     env["PATH"] = f"{os.environ['FAKE_ORCA_PATH']}{os.pathsep}{env['PATH']}"
     return env
 

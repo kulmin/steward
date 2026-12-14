@@ -202,13 +202,9 @@ def _start(root: Path, environ: dict[str, str], names: list[str], flag: str, pid
                     start_new_session=True,
                 )
         except ERRORS as error:
-            failed += [
-                "; " if failed else "",
-                f"`steward watch {name}` does not start: ",
-                *dispatch.parts(error),
-            ]
+            failed += [f"`steward watch {name}` does not start: ", *dispatch.parts(error), "; "]
     if failed:
-        raise Refusal(*failed)
+        raise Refusal(*failed[:-1])
 
 
 def configure(parser: argparse.ArgumentParser) -> None:

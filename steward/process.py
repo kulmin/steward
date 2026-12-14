@@ -13,6 +13,7 @@ leaves it: an exception, a signal (`leave`), a watcher's stop (`cancel`).
 
 from __future__ import annotations
 
+import calendar
 import contextlib
 import fcntl
 import functools
@@ -52,8 +53,12 @@ def start_time(pid: int) -> str | None:
 
 
 def begun(pid: int) -> float:
-    """When the running process started, as `time.time` counts, at most a second late: ps gives its age in
-    whole seconds (`[[days-]hours:]minutes:seconds`), the same on every system and in every locale."""
+    """When the running process started, as `time.time` counts, at most a second late and never early: on
+    Linux by its age, which ps cuts to whole seconds (`[[days-]hours:]minutes:seconds`); elsewhere by its
+    start, which ps cuts too, where macOS's rounds the age, up as well (#614)."""
+    if not sys.platform.startswith("linux"):
+        said = _ps("-o", "lstart=", "-p", str(pid), LC_ALL="C", TZ="UTC0").strip()
+        return calendar.timegm(time.strptime(said, "%a %b %d %H:%M:%S %Y")) + 1
     days, _, age = _ps("-o", "etime=", "-p", str(pid)).strip().rpartition("-")
     seconds = int(days or 0) * 86400
     for place, part in enumerate(reversed(age.split(":"))):
@@ -290,14 +295,17 @@ def _members(pgid: int) -> list[int]:
     return [int(row[0]) for row in rows if int(row[1]) == pgid and not row[2].startswith("Z")]
 
 
-def _ps(*options: str) -> str:
-    """What ps prints with `options`, decoded with replacements, as a `/proc` read is: under a locale that is
-    not UTF-8, its lstart's month names may not be, and a command line or ps's own message may be any bytes.
+def _ps(*options: str, **environ: str) -> str:
+    """What ps prints with `options`, run with `environ` beside steward's own, decoded with replacements, as a
+    `/proc` read is: under a locale that is not UTF-8, its lstart's month names may not be, and a command line
+    or ps's own message may be any bytes.
     Unlisted when ps is missing, cannot run or exits with an error, as its empty output would read as no
     process at all (#339); only a `-p` query's status 1 with nothing on stderr, no such process, reads as its
     empty output: procps and BSD ps exit 1 for their errors too, with a message."""
     try:
-        listed = subprocess.run(["ps", *options], capture_output=True, text=True, errors="replace")
+        listed = subprocess.run(
+            ["ps", *options], env={**os.environ, **environ}, capture_output=True, text=True, errors="replace"
+        )
     except OSError as error:
         raise Unlisted(str(error)) from None
     if listed.returncode and not (listed.returncode == 1 and "-p" in options and not listed.stderr.strip()):

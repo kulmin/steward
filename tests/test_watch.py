@@ -889,13 +889,18 @@ def test_a_session_is_found_on_either_system_under_any_name_of_its_home(
     home = tmp_path / "zoë's b" / ("x" * 80)
     home.mkdir(exist_ok=True)
     session = Session(home, agent, project)
-    cut = (
-        f'case "$*" in *-ww*) exec {shutil.which("ps")} "$@" ;; esac; {shutil.which("ps")} "$@" | cut -c1-79'
-    )
+    # A start as macOS cuts it, as Linux's ps reckons one from the boot, up to a second off
+    began = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime())
+    ps = shutil.which("ps")
+    cut = f'case "$*" in *lstart=*) echo "{began}"; exit;; *-ww*) exec {ps} "$@" ;; esac\n'
+    cut += f'{ps} "$@" | cut -c1-79'
     write_script(fake_bin / "ps", cut)
     escaped = "".join(chr(byte) if 32 <= byte < 127 else f"\\x{byte:02x}" for byte in os.fsencode(project))
     rows = f"p{os.getpid()}\nfcwd\nn/\np{session.process.pid}\nfcwd\nn{escaped}\n"
     write_script(fake_bin / "lsof", f"cat <<'ROWS'\n{rows}ROWS")
+    # Linux shows a process just started with no command line yet, so steward looked past it, for an agent
+    # above the suite itself
+    soon(lambda: process.command(session.process.pid), "command line of the session")
     monkeypatch.setattr(os, "getppid", lambda: session.process.pid)  # as the command its tool runs sees it
     monkeypatch.setattr(sys, "platform", platform)
     try:

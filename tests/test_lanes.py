@@ -8489,14 +8489,36 @@ def test_a_supervisor_with_no_pid_on_record_is_never_taken_for_stopped(lab, monk
     assert [event["kind"] for event in lab.events(lane)].count("lane.supervisor") == 1  # nothing relaunched
 
 
-@pytest.mark.parametrize("ended", ["before the SIGTERM", "by the SIGTERM"])
-def test_a_group_of_ended_processes_alone_is_ended_where_macos_refuses_to_signal_it(monkeypatch, ended):
-    # macOS answers EPERM for a group whose every process has ended and is not reaped yet, where Linux takes
-    # the signal: it read as another user's process, so a lane that had just ended refused its retire (#614).
+@pytest.mark.parametrize(
+    ("platform", "ended"),
+    [
+        ("darwin", "before the SIGTERM"),
+        ("darwin", "by the SIGTERM"),
+        ("darwin", "by the SIGTERM, listed as exiting at first"),
+        ("linux", "by the SIGTERM"),
+    ],
+)
+def test_a_group_no_process_is_listed_in_is_ended_at_an_eperm_of_macos_never_of_linux(
+    monkeypatch, fake_bin, tmp_path, platform, ended
+):
+    # macOS answers EPERM for a group whose every process has ended and is not reaped yet, or is exiting,
+    # which its ps lists as `?E` until it is a zombie: read as another user's process, it refused the retire
+    # of a lane that had just ended (#614). Linux takes a signal to such a group, so its EPERM is another
+    # user's process, which ps does not list where /proc hides it (`hidepid=2`): never an end. Faked: another
+    # user's process takes root.
+    monkeypatch.setattr(sys, "platform", platform)
     sleeping = [sys.executable, "-c", "import time; time.sleep(60)", "lane", "supervise", "lane_x"]
     leader, killpg = subprocess.Popen(sleeping, start_new_session=True), os.killpg
+    if ended.endswith("at first"):
+        ps, looked = shutil.which("ps"), tmp_path / "looked"
+        exiting = f"{ps} \"$@\" | sed -E 's/^( *[0-9]+ +{leader.pid} +)Z/\\1?E/'"
+        write_script(
+            fake_bin / "ps",
+            f'case "$*" in *pgid=*) [ -e "{looked}" ] || {{ : > "{looked}"; {exiting}; exit; }};; esac\n'
+            f'exec {ps} "$@"',
+        )
 
-    def macos(group, number):
+    def eperm(group, number):
         if ended == "before the SIGTERM":
             killpg(group, signal.SIGKILL)
             soon(lambda: process.start_time(group) is None, "end of the leader")
@@ -8505,9 +8527,13 @@ def test_a_group_of_ended_processes_alone_is_ended_where_macos_refuses_to_signal
         killpg(group, number)
 
     started = {"via": "background", "pid": leader.pid, "pid_start": process.start_time(leader.pid)}
-    monkeypatch.setattr(os, "killpg", macos)
+    monkeypatch.setattr(os, "killpg", eperm)
     try:
-        plain.end_supervisor("lane_x", {"supervisor": started})
+        if platform == "linux":
+            with pytest.raises(dispatch.Refused, match="holds a process steward may not signal"):
+                plain.end_supervisor("lane_x", {"supervisor": started})
+        else:
+            plain.end_supervisor("lane_x", {"supervisor": started})
         assert process.start_time(leader.pid) is None
     finally:
         leader.kill()

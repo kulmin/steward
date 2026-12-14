@@ -8347,13 +8347,62 @@ def test_a_process_never_seems_to_have_started_before_it_did_where_macos_rounds_
     assert started <= process.begun(os.getpid()) <= started + 1
 
 
+# One process's start as macOS's ps writes it in each locale and zone, as measured there (#624).
+STARTS = {
+    ("", ""): "Tue Dec 15 04:33:39 2026",  # the owner's own, 8 h ahead of UTC
+    ("C", "UTC0"): "Mon Dec 14 20:33:39 2026",
+    ("de_DE.UTF-8", ""): "Di. 15 Dez. 04:33:39 2026",
+    ("C", "America/New_York"): "Mon Dec 14 15:33:39 2026",
+}
+
+
+@pytest.fixture
+def called_from(monkeypatch, fake_bin):
+    """macOS's ps, faked, for a process that runs: its start follows the caller's locale and zone, which what
+    this returns sets."""
+    rows = "\n".join(f"'{where}/{zone}') echo '{said}';;" for (where, zone), said in STARTS.items())
+    state = 'case "$*" in *stat=*) echo S; exit;; esac'
+    write_script(fake_bin / "ps", f'{state}\ncase "$LC_ALL/$TZ" in\n{rows}\n*) exit 2;; esac')
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    def call(where, zone):
+        monkeypatch.setenv("LC_ALL", where)
+        monkeypatch.setenv("TZ", zone)
+
+    return call
+
+
+def test_off_linux_a_process_has_one_start_time_whatever_the_callers_locale_and_zone(called_from):
+    # A live supervisor, root or vault's terminal read as another process once the Mac changed its zone, or
+    # for a command run in another locale, as over SSH (#624).
+    called_from("", "")
+    started = process.start_time(os.getpid())
+    for where in STARTS:
+        called_from(*where)
+        assert process.alive(os.getpid(), started), where
+
+
+@pytest.mark.parametrize("where", STARTS)
+def test_off_linux_a_process_on_record_from_before_624_still_runs_and_no_later_one_passes_for_it(
+    called_from, where
+):
+    # A supervisor or root that runs through the update is on record as ps wrote its start in the caller's
+    # locale and zone then, so from there it is neither taken for ended nor a later process for it (#624).
+    called_from(*where)
+    assert process.alive(os.getpid(), STARTS[where])
+    assert not process.alive(os.getpid(), STARTS[where].replace(":39", ":38"))
+
+
 def test_off_linux_a_process_that_ended_reads_as_gone(monkeypatch):
     # ps exits 1 for a pid that names no process, on procps and BSD alike: off Linux that is a supervisor
-    # that ended, never a ps that failed, else every retire or resume of such a lane refuses (#339).
+    # that ended, never a ps that failed, else every retire or resume of such a lane refuses (#339). Its start
+    # is an error that `steward adopt` says in one line, for a session that ends as it is adopted (#624).
     ended = subprocess.Popen(["true"])
     ended.wait()
     monkeypatch.setattr(sys, "platform", "darwin")
     assert process.start_time(ended.pid) is None
+    with pytest.raises(watch.ERRORS, match=f"process {ended.pid} has ended"):
+        process.begun(ended.pid)
 
 
 def test_off_linux_a_relaunch_whose_start_time_ps_cannot_tell_is_on_record_and_may_run(lab, monkeypatch):

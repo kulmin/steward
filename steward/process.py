@@ -31,8 +31,8 @@ from pathlib import Path
 
 
 def start_time(pid: int) -> str | None:
-    """The process's start time as the OS reports it, or None when no such process exists; off Linux, read
-    through ps, Unlisted when ps cannot tell (`_ps`)."""
+    """The process's start time, or None when no such process exists: on Linux as the OS reports it, elsewhere
+    in seconds since the epoch, read through ps (`_lstart`), Unlisted when ps cannot tell (`_ps`)."""
     if pid <= 0:
         return None
     if sys.platform.startswith("linux"):
@@ -49,7 +49,15 @@ def start_time(pid: int) -> str | None:
     state = _ps("-o", "stat=", "-p", str(pid)).strip()
     if not state or state.startswith("Z"):
         return None
-    return _ps("-o", "lstart=", "-p", str(pid)).strip() or None
+    at = _lstart(pid)
+    return None if at is None else str(at)
+
+
+def _lstart(pid: int) -> int | None:
+    """When the process started, as `time.time` counts, cut to the whole second, or None when no such process
+    exists: from ps in the C locale and in UTC, so neither the caller's locale nor its zone changes it."""
+    said = _ps("-o", "lstart=", "-p", str(pid), LC_ALL="C", TZ="UTC0").strip()
+    return calendar.timegm(time.strptime(said, "%a %b %d %H:%M:%S %Y")) if said else None
 
 
 def begun(pid: int) -> float:
@@ -57,8 +65,9 @@ def begun(pid: int) -> float:
     Linux by its age, which ps cuts to whole seconds (`[[days-]hours:]minutes:seconds`); elsewhere by its
     start, which ps cuts too, where macOS's rounds the age, up as well (#614)."""
     if not sys.platform.startswith("linux"):
-        said = _ps("-o", "lstart=", "-p", str(pid), LC_ALL="C", TZ="UTC0").strip()
-        return calendar.timegm(time.strptime(said, "%a %b %d %H:%M:%S %Y")) + 1
+        if (at := _lstart(pid)) is None:
+            raise Unlisted(f"process {pid} has ended")
+        return at + 1
     days, _, age = _ps("-o", "etime=", "-p", str(pid)).strip().rpartition("-")
     seconds = int(days or 0) * 86400
     for place, part in enumerate(reversed(age.split(":"))):
@@ -208,8 +217,15 @@ def ends(pid: int) -> Callable[[], bool]:
 
 
 def alive(pid: int | None, started: str | None) -> bool:
-    """Whether the process recorded as (`pid`, `started`) still runs: same PID and same start time."""
-    return bool(pid and started) and start_time(pid) == started
+    """Whether the process recorded as (`pid`, `started`) still runs: same PID and same start time. Off Linux,
+    a record from before #624 holds the start as ps wrote it in its recorder's locale and zone, so it is
+    compared with what ps writes in the caller's, as it was then."""
+    if not (pid and started):
+        return False
+    now = start_time(pid)
+    if now and not sys.platform.startswith("linux") and not started.isdigit():
+        now = _ps("-o", "lstart=", "-p", str(pid)).strip()
+    return now == started
 
 
 class Unidentified(Exception):

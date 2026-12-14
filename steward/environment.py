@@ -39,20 +39,24 @@ def agent(environ: Mapping[str, str]) -> str:
     return "none"
 
 
-def session() -> tuple[str, list[int]] | None:
+def session() -> tuple[str, str, list[int]] | None:
     """The agent session whose tool runs this process: its agent, by the command's name and never by a
-    variable, which a session inherits from one it was started in; and its process, the nearest above this
-    one, then those above it that only started it (npm's `codex`, a node that waits for the binary). None when
-    no agent's process is above this one, as in a sandbox that shows none."""
-    agent, pids = None, []
+    variable, which a session inherits from one it was started in; its arguments; and its process, the nearest
+    above this one, then those above it that only started it (npm's `codex`, a node that waits for the
+    binary), which hand it their own arguments. One with other arguments is a session of its own, whose tool
+    started this one with no shell left between (`codex exec` in a root's). None when no agent's process is
+    above this one, as in a sandbox that shows none."""
+    runs, pids = None, []
     for pid in process.above():
-        found = AGENT.match(process.command(pid) or "")
-        if agent and not (found and found[1] == agent):
+        line = process.command(pid) or ""
+        found = AGENT.match(line)
+        its = (found[1], line[found.end() :]) if found else None
+        if runs and its != runs:
             break
-        if found:
-            agent = found[1]
+        if its:
+            runs = its
             pids.append(pid)
-    return (agent, pids) if agent else None
+    return (*runs, pids) if runs else None
 
 
 def role(

@@ -420,7 +420,7 @@ class Session:
         directory.mkdir(exist_ok=True)
         loop = 'while read -r line; do sh -c "$line"; done'
         starts = f'if [ -z "$INNER" ]; then INNER=1 "$0" "$@"; exit; fi\n{loop}' if wrapped else loop
-        script = write_script(directory / agent, starts)
+        script = self.script = write_script(directory / agent, starts)
         env = {**os.environ, "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}", **(env or {})}
         pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
         self.process = subprocess.Popen(
@@ -437,6 +437,11 @@ class Session:
             assert line, f"the session ended: {said}"
             said.append(line)
         return int(line.split()[1]), "".join(said)
+
+    def nest(self, *args):
+        """Run an agent of the same name with `args` directly under the session, no shell left between, as
+        `bash -lc '<one command>'` leaves none: it runs each later command until the session ends."""
+        self.process.stdin.write(f"INNER=1 exec {shlex.join([str(self.script), *args])}\n")
 
     def end(self):
         self.process.stdin.close()

@@ -26,7 +26,20 @@ import pytest
 from helpers import ADOPT, CHECKOUT, STEP, on_host, soon, steward, write_script
 from lanefixtures import Session, git, orca_lab, plain_lab
 
-from steward import blobs, cache, events, inbox, init, lanecmd, lanes, launch, process, resume, watch
+from steward import (
+    blobs,
+    cache,
+    dispatch,
+    events,
+    inbox,
+    init,
+    lanecmd,
+    lanes,
+    launch,
+    process,
+    resume,
+    watch,
+)
 from steward import expect as expect_module
 from steward import orca as orca_module
 from steward.clock import Hlc
@@ -575,7 +588,7 @@ def test_a_claude_root_s_watchers_run_detached_and_its_one_relay_prints_their_li
         assert root.wait(timeout=20) == 0, root.stderr.read().decode()
     soon(lambda: running() == [], "the watchers to end with their root")
     # Once that root ended, as for a root session `steward root` did not start (`claude --resume`), no relay
-    # arms them: only a restart through `steward root` does.
+    # arms them: only `steward adopt` in the session to coordinate, or a start by `steward root`, does.
     assert doctor() == ("WARN", f"not running: {', '.join(['checks g', *names])}; {ADOPT}")
 
 
@@ -599,6 +612,7 @@ def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(
     def starts():
         return [event["data"] for event in logged(project, "root") if event["kind"] == "root.started"]
 
+    (project / ".claude" / "settings.local.json").unlink()  # which a running Claude reads once it is there
     dead = {"pid": os.getpid(), "started": "0", "agent": "codex"}
     events.replace(record, json.dumps(dead), top=events.local_dir(project))
     session = Session(tmp_path / "agents", "claude", project)
@@ -611,6 +625,11 @@ def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(
         assert f"watchers: {', '.join(names)} run for as long as it lives" in said and "kept: the MCP" in said
         soon(lambda: (record.parent / "lanes.json").exists(), "the watcher that waited for its lock")
         assert starts() == [{"agent": "claude", "adopted": True}]
+        assert init.guard_root(project, write=False)[0][0]
+        twin = steward(
+            "watch", "lanes", "--parent", str(pid), cwd=project
+        )  # armed twice, it waits for no handoff
+        assert twin.returncode == 1 and "another `steward watch lanes` runs" in twin.stderr
         relay = watching("relay", project)
         soon(lambda: watch.relaying(project), "the relay's lock")
         assert doctor() == ("OK", f"{', '.join(names)} run detached; the relay runs")
@@ -633,7 +652,16 @@ def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(
         session.end()
     try:
         soon(lambda: running() == [], "the watchers to end with their session")
-        assert other.steward("adopt")[0] == 0  # the next, as one that resumed the session that ended
+        # The next, as one that resumed the session that ended. Once it is on record, a watcher that cannot
+        # start is a warning, never a refusal, and all else of the adoption is said and done.
+        (record.parent / "tool.log").unlink()
+        (record.parent / "tool.log").mkdir()
+        code, said = other.steward("adopt")
+        assert code == 0 and said.startswith("adopted: ") and "\nkept: the MCP" in said, said
+        assert "\nwarning: not every watcher was started" in said and len(starts()) == 2
+        (record.parent / "tool.log").rmdir()
+        code, said = other.steward("adopt")
+        assert code == 0 and said.startswith("ready: ") and "warning:" not in said, said
         assert running() == names
     finally:
         other.end()
@@ -653,6 +681,9 @@ def test_adopting_in_a_session_steward_root_started_changes_nothing(project, tmp
         assert code == 0 and f"ready: this {agent} session (pid {session.process.pid}) coordinates " in said
         assert (cache.monitors_dir(project) / watch.ROOT).read_bytes() == record and "kept:" not in said
         assert [event["kind"] for event in logged(project, "root")].count("root.started") == 1
+        session.nest("exec")  # an agent its tool runs is a session of its own, never the root
+        code, said = session.steward("adopt")
+        assert code == 1 and said.endswith(f" still runs: {agent}, pid {session.process.pid}\n"), said
     finally:
         session.end()
 
@@ -660,8 +691,10 @@ def test_adopting_in_a_session_steward_root_started_changes_nothing(project, tmp
 UNFIT = {  # the session's agent, its arguments, its cwd below the root, its environment, what it says
     "below the root": ("claude", (), "src", {}, "this claude session was not started at the root "),
     "a lane": ("claude", (), "", {"STEWARD_LANE": "lane_1"}, "the role here is lane "),
-    "no guard": ("claude", (), "", {}, "lets the claude coordinator ask the owner interactively, and this"),
-    "shared server": ("codex", ("app-server",), "", {}, "runs its tools in a shared app server"),
+    "no guard": ("codex", (), "", {}, "lets the codex coordinator ask the owner interactively, and this"),
+    "late guard": ("codex", (), "", {}, "config.toml changed after this session started, and Codex"),
+    "unreadable guard": ("claude", (), "", {}, "cannot be read as claude's settings"),
+    "shared server": ("codex", ("-c", "a=1", "app-server"), "", {}, "runs its tools in a shared app server"),
 }
 
 
@@ -669,17 +702,25 @@ UNFIT = {  # the session's agent, its arguments, its cwd below the root, its env
 def test_a_session_that_cannot_coordinate_is_told_why_and_nothing_changes(project, tmp_path, cause):
     agent, args, below, env, why = UNFIT[cause]
     (project / "src").mkdir(exist_ok=True)
+    guard = project / dispatch.NO_ASK_FILES[agent][0]
     if cause == "no guard":
-        (project / ".claude" / "settings.local.json").unlink()
+        guard.unlink()
+    elif cause == "unreadable guard":
+        guard.write_text("[")
     session = Session(tmp_path / "agents", agent, project / below, *args, env=env)
     try:
+        if cause == "late guard":  # as `steward init` adds it once adopt refused for want of it
+            soon(lambda: process.begun(session.process.pid) < time.time() - 1, "a second of the session")
+            guard.unlink()
+            init.guard_root(project)
+        held = guard.read_bytes() if guard.exists() else None
         code, said = session.steward("adopt")
     finally:
         session.end()
     assert code == 1 and said.startswith("steward adopt: ") and why in said, said
     assert not (cache.monitors_dir(project) / watch.ROOT).exists()
     assert "root.started" not in [event["kind"] for event in logged(project, "root")]
-    assert cause != "no guard" or not (project / ".claude" / "settings.local.json").exists()
+    assert (guard.read_bytes() if guard.exists() else None) == held
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])

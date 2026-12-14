@@ -49,6 +49,16 @@ def start_time(pid: int) -> str | None:
     return _ps("-o", "lstart=", "-p", str(pid)).strip() or None
 
 
+def begun(pid: int) -> float:
+    """When the running process started, as `time.time` counts, at most a second late: ps gives its age in
+    whole seconds (`[[days-]hours:]minutes:seconds`), the same on every system and in every locale."""
+    days, _, age = _ps("-o", "etime=", "-p", str(pid)).strip().rpartition("-")
+    seconds = int(days or 0) * 86400
+    for place, part in enumerate(reversed(age.split(":"))):
+        seconds += int(part) * 60**place
+    return time.time() - seconds
+
+
 def command(pid: int) -> str | None:
     """The process's command line, its arguments joined by spaces, or None when no such process exists; off
     Linux, read through ps, Unlisted when ps cannot tell (`_ps`)."""

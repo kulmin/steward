@@ -465,11 +465,11 @@ def quoted(root: Path) -> str:
     return "".join(words)
 
 
-def guard_root(root: Path, *, write: bool = True) -> list[tuple[bool, str]]:
+def guard_root(root: Path, *, write: bool = True) -> list[tuple[bool | None, str]]:
     """Each agent's guard against interactive questions at the root (`dispatch.NO_ASK_FILES`), which a
     coordinator session there reads from its working directory: whether it holds, and a line that says so.
-    One missing is written, beside what the file holds (`dispatch.guarded`), unless doctor only looks
-    (`write`); a file steward cannot read as the agent's stays as it is."""
+    One missing is written, beside what the file holds (`dispatch.guarded`), unless the caller only looks
+    (`write`), as doctor does; a file steward cannot read as the agent's stays as it is, its answer None."""
     said = []
     for agent, (name, _) in dispatch.NO_ASK_FILES.items():
         path = root / name
@@ -482,7 +482,7 @@ def guard_root(root: Path, *, write: bool = True) -> list[tuple[bool, str]]:
         # a link, no JSON or TOML as the agent reads it, of another shape, or too deep for Python's json
         except (OSError, ValueError, RecursionError) as error:
             said.append(
-                (False, f"{path} cannot be read as {agent}'s settings ({error}); add its guard by hand")
+                (None, f"{path} cannot be read as {agent}'s settings ({error}); add its guard by hand")
             )
         else:
             if text is None:

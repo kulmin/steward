@@ -30,6 +30,7 @@ from steward import (
     doctor,
     events,
     expect,
+    handoff,
     inbox,
     lease,
     log,
@@ -716,11 +717,14 @@ def test_a_holder_only_command_refuses_with_the_lease_line_where_origin_says_ano
     assert steward("now", cwd=lab.root).returncode == 0  # a read-only command works everywhere
 
 
-@pytest.mark.parametrize("last", ["none", "another's", "released"])
+@pytest.mark.parametrize("last", ["none", "another's", "released", "unreadable"])
 def test_an_adopted_session_takes_only_a_lease_no_machine_held_and_never_steals_one(lab, last):
     # #593: one another machine holds refuses the adoption before anything changes; one a handoff released
-    # stays, as a plain take would give up the lanes it parked, which `steward resume` takes over.
-    if last != "none":
+    # stays, as a plain take would give up the lanes it parked, which `steward resume` takes over. One that
+    # cannot be read refuses too, the record taken back.
+    if last == "unreadable":
+        lab.origin.rename(lab.tmp / "away")
+    elif last != "none":
         hold(lab.origin, OTHER, epoch=2, released_at=T0 if last == "released" else None)
         before = commit(lab.origin)
     session = Session(lab.tmp / "agents", "claude", lab.root)
@@ -733,12 +737,55 @@ def test_an_adopted_session_takes_only_a_lease_no_machine_held_and_never_steals_
             assert watch.armed(lab.root) is None and commit(lab.origin) == before
             assert not [name for name in watch.instances(lab.root) if watch.running(lab.root, name)]
             return
+        if last == "unreadable":
+            assert code == 1 and said.startswith("steward adopt: ") and watch.armed(lab.root) is None, said
+            return
         assert code == 0 and watch.armed(lab.root)["pid"] == session.process.pid, said
         if last == "none":
             assert f"host: {host(lab.root)}" in commit(lab.origin)[1]
         else:
             assert f"lease: released by {OTHER}" in said and "`steward resume`" in said
             assert commit(lab.origin) == before
+    finally:
+        session.end()
+
+
+def test_a_session_on_record_stays_the_root_while_origin_is_away_and_arms_nothing_after_a_handoff(
+    lab, monkeypatch
+):
+    # #593: the coordinator runs `steward adopt` at every start and compaction, so a network fault is a note
+    # and never stands it down; and neither that nor its relay brings back what a handoff stopped here.
+    names = watch.instances(lab.root)
+
+    def running():
+        return [name for name in names if watch.running(lab.root, name)]
+
+    session = Session(lab.tmp / "agents", "claude", lab.root)
+    try:
+        assert session.steward("adopt")[0] == 0
+        lab.origin.rename(lab.tmp / "away")
+        code, said = session.steward("adopt")
+        assert code == 0 and said.startswith("ready: ") and "\nlease: not read from origin now: " in said, (
+            said
+        )
+        (lab.tmp / "away").rename(lab.origin)
+
+        handoff._stop_watchers(lab.root)
+        assert steward("lease", "release", cwd=lab.root).returncode == 0
+        code, said = session.steward("adopt")
+        assert code == 0 and "\nwatchers: none started, as this machine does not hold the lease" in said, said
+        (check,) = (
+            check
+            for check in doctor.diagnose(str(lab.root), dict(os.environ), lab.root)["checks"]
+            if check["name"] == "watchers"
+        )
+        assert "this machine does not hold the lease" in check["detail"]
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "fork", lambda: pytest.fail("the relay armed what the handoff stopped"))
+            watch._rearm(lab.root, dict(os.environ))
+        assert running() == []
+        assert steward("lease", "take", cwd=lab.root).returncode == 0
+        assert session.steward("adopt")[0] == 0 and running() == names
     finally:
         session.end()
 

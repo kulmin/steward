@@ -4194,7 +4194,8 @@ def test_an_adopted_codex_session_is_woken_in_the_root_s_orca_terminal_and_says_
     def running():
         return [name for name in watch.instances(lab.root) if watch.running(lab.root, name)]
 
-    outside = Session(lab.tmp / "agents", "codex", lab.root, env={"ORCA_TERMINAL_HANDLE": ""})
+    prompt = "fix the app-server crash"  # which is no shared server's command line
+    outside = Session(lab.tmp / "agents", "codex", lab.root, prompt, env={"ORCA_TERMINAL_HANDLE": ""})
     code, said = outside.steward("adopt")
     assert code == 0 and "where nothing wakes an idle Codex" in said and "watchers:" not in said, said
     assert running() == []

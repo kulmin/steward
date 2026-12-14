@@ -203,11 +203,10 @@ def _files() -> dict[Path, bytes]:
     if sys.platform == "darwin":
         agent = {"Label": TIMER, "ProgramArguments": [*ARGV], "StartInterval": EVERY}
         return {Path.home() / "Library" / "LaunchAgents" / f"{TIMER}.plist": plistlib.dumps(agent)}
-    first = _show("UnitPath").strip()  # its first path is beside that folder, quoted where a shell needs it
-    with contextlib.suppress(ValueError, IndexError):  # no such list: refused as it is
-        first = re.sub(r"\\([$`])", r"\1", shlex.split(first)[0])  # two escapes shlex keeps
-    if not first.endswith("/systemd/user.control"):
-        raise Refused(f"the systemd user manager names no folder of this user's units, but {first!r}")
+    said = _show("UnitPath").strip()  # its first path is beside that folder, in quotes where it has a space
+    first = said.split('"')[1] if said.startswith('"') else said.split(" ")[0]
+    if not re.fullmatch(r"""[^"'\\`$\x00-\x1f\x7f-\x9f]*/systemd/user\.control""", first):  # or it is escaped
+        raise Refused(f"steward cannot place the timer in a folder systemd names like this: {first!r}")
     units = Path(first).with_suffix("")
     about = "[Unit]\nDescription=steward alarm: notify when a project's coordinator looks down\n\n"
     service = f"{about}[Service]\nType=oneshot\nExecStart={' '.join(map(_quoted, ARGV))}\n"

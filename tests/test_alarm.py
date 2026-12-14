@@ -1,6 +1,5 @@
 import os
 import plistlib
-import re
 import shlex
 import sys
 from pathlib import Path
@@ -38,11 +37,11 @@ class Host:
     def systemd(self, refuses: str = "nothing") -> None:
         """Its user manager runs a command in its own environment, as a timer's, never in the caller's, and
         reads `$$` as `$` in each argument, but never in the program's path. It holds the units in `units`
-        alone, and refuses the verb `refuses`. It quotes a path in a list as systemd's `shell_maybe_quote`."""
+        alone, and refuses the verb `refuses`. It quotes a path with a space in a list."""
         timer = self.loaded / "steward-alarm.timer"
         first = f"{self.units}.control"
-        if re.search(r"""[\s"\\`$*?\['()<>|&;!]""", first):
-            first = '"' + re.sub(r'(["\\`$])', r"\\\1", first) + '"'
+        if " " in first:
+            first = f'"{first}"'
         answers = rf"""units={shlex.quote(str(self.units))}; first={shlex.quote(first)}
         case "$2" in
         {refuses}) echo "$2 refused" >&2; exit 1;;
@@ -266,7 +265,7 @@ def test_linux_runs_a_python_whose_path_systemd_takes_as_no_program(host, monkey
     assert host.alarm("status")[0] == 0  # it reads the path back from the unit
 
 
-@pytest.mark.parametrize("config", [".config", "a (b)", "a$b`c\"d\\e'f"])
+@pytest.mark.parametrize("config", [".config", "a (b)"])
 def test_linux_judges_and_places_the_units_its_manager_reads_whatever_the_shell_names(
     host, monkeypatch, config
 ):
@@ -285,13 +284,23 @@ def test_linux_judges_and_places_the_units_its_manager_reads_whatever_the_shell_
     assert os.listdir(host.units) == [] and not (host.home / "other").exists()
 
 
-@pytest.mark.parametrize("answer", ["", "[unprintable] /etc/systemd/user", "/home/o'b/systemd/user"])
-def test_linux_places_nothing_where_its_manager_names_no_folder_of_the_users(host, monkeypatch, answer):
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "",
+        "[unprintable] /etc/systemd/user",  # systemd 245, for a space
+        *(f"~/{name}/systemd/user.control" for name in ("o'b", 'a"b', "a\\b", "a$b", "a`b", "a\x01b")),
+        r'"~/a\tb/systemd/user.control" /etc/systemd/user',  # since 246, for a tab
+        r'"~/a\$b\`c\"d\\e/systemd/user.control" /etc/systemd/user',
+    ],
+)
+def test_linux_places_nothing_in_a_folder_its_manager_does_not_name_plainly(host, monkeypatch, answer):
     monkeypatch.setattr(sys, "platform", "linux")
-    host.fake(host.ours, "systemctl", f"echo {shlex.quote(answer)}")
+    answer = answer.replace("~", str(host.home))
+    host.fake(host.ours, "systemctl", f"printf '%s\\n' {shlex.quote(answer)}")
     before = sorted(host.home.rglob("*"))
     code, said = host.alarm("on")
-    assert code == 1 and "names no folder of this user's units" in said and said.count("\n") == 1
+    assert code == 1 and "steward cannot place the timer in" in said and said.count("\n") == 1
     assert sorted(host.home.rglob("*")) == before
 
 

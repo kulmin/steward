@@ -442,16 +442,17 @@ def _watchers(root: Path, agent: str, environ: dict[str, str]) -> tuple[str, ...
     that is to coordinate arms them itself by `steward adopt` (#593). A Claude root's relay arms each that
     stopped as it starts (`watch.claude_root`), so a re-arm of the relay, which the root runs itself, is the
     remedy; a Codex root runs no `inbox` (C1) and no relay, as Orca's nudge wakes it (C5), and arms each that
-    stopped by `steward adopt`. While another machine may hold the lease (`watch.away`), neither does. The
-    root's agent is that of the root on record, while it runs (`watch.armed`), else `agent`, the one `steward
-    root` starts (`dispatch.agent`), never the caller's: doctor may run in a plain shell (#582)."""
+    stopped by `steward adopt`. While `watch.away` says why, neither does, and for a session whose adoption
+    was cut off (`watch.unfinished`) only its next `steward adopt` does. The root's agent is that of the root
+    on record, while it runs (`watch.armed`), else `agent`, the one `steward root` starts (`dispatch.agent`),
+    never the caller's: doctor may run in a plain shell (#582)."""
     try:
         last = watch.armed(root)
         codex = (last["agent"] if last else agent) == "codex"
         names = [name for name in watch.instances(root) if not (codex and name == "inbox")]
         stopped = [name for name in names if not watch.running(root, name)]
         relayed = codex or watch.relaying(root)
-        away = bool(stopped and last) and watch.away(root, environ)
+        away = watch.away(root, environ) if stopped and last else None
     except log.ERRORS as error:  # a `local/` that loops or that this user cannot read, say
         return "WARN", *dispatch.parts(error)
     said = [f"not running: {', '.join(stopped)}"] if stopped else []
@@ -460,10 +461,13 @@ def _watchers(root: Path, agent: str, environ: dict[str, str]) -> tuple[str, ...
             "no root on record runs on this host, so nothing arms them: the session at the root that is to"
             " coordinate runs `steward adopt`, or the owner starts one with `steward root`"
         )
-    elif away:
+    elif last and watch.unfinished(last):
         said.append(
-            "this machine does not hold the lease; once it does, `steward adopt` by the root arms each"
+            f"the {last['agent']} session on record (pid {last['pid']}) did not finish `steward adopt`:"
+            " it runs that again, as nothing else arms a watcher for it"
         )
+    elif away:
+        said.append(away)
     elif codex and stopped:
         said.append("`steward adopt` arms each, run by the root in its Orca terminal")
     elif not relayed:

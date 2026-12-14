@@ -1911,8 +1911,11 @@ and never repeats an unchanged state:
   the start of the root that followed this host's last Codex root, whose watchers gave the lines until then
   as inbox entries. As the root starts it, the relay arms each watcher that does not run for the Claude root
   recorded last (`local/monitors/root.armed`: its pid, start time and agent), while that root runs: one that
-  crashed, or a group of `[[checks]]` added since. It arms none while the last lease this host's log holds is
-  released or another machine's, as `steward handoff` stopped them on purpose (`watch.away`). It starts each
+  crashed, or a group of `[[checks]]` added since. It arms none while `watch.away` says why: this host's last
+  `handoff`, which stopped them on purpose whatever it did with the lease (`--here` keeps it, and a project may
+  have none), is followed by no `run.started`, which `steward resume` logs, and no `root.started` of `steward
+  root`'s, the two explicit acts that take the project up here again; or the last lease this host's log holds is
+  released or another machine's. It starts each
   from a child that ends at once, so none is in the process tree the end of its Monitor ends, and each ends
   with the root (`--parent`). So the coordinator brings back a stopped watcher itself, by re-arming the relay,
   and doctor's `watchers` line says so. While the record names no live root (none runs yet, or a session
@@ -1938,17 +1941,20 @@ and never repeats an unchanged state:
   not start at the root; where the agent's guard file there cannot take the guard; in a Codex session whose
   guard is missing or changed after it started, as Codex is only known to read that file as it starts; and
   while another machine holds the lease, or origin cannot say. It records the session first and takes a lease
-  no machine ever held only then, so it takes none beside another root; where it cannot, it takes the record
-  back. It never steals a lease, and leaves a released one, naming `steward resume`, as a plain take gives up
-  the lanes a handoff parked. From then on the session is the root, and what fails is a `warning:`, never a
-  refusal. It writes Claude's guard where it is missing, which a running session takes up: a plain `claude`
+  no machine ever held only then, so it takes none beside another root. It never steals a lease, and leaves a
+  released one, naming `steward resume`, as a plain take gives up the lanes a handoff parked. The record says
+  that the adoption is unfinished (`adopted: false`) until the lease is known and the start is logged: until
+  then a refusal takes the record back, the relay arms nothing for it, and doctor names the command that goes
+  on. From then on the session is the root, and what fails is a `warning:`, never a refusal. Every run makes
+  every step, each only where the state lacks it, so the next one finishes what a kill left, wherever it fell;
+  a kill between the log's write and the record's only logs the start twice. It writes Claude's guard where it is missing, which a running session takes up: a plain `claude`
   2.1.346 in a directory with no `.claude/` asked through AskUserQuestion, and, once the deny was written there
   as it ran, told that a permission rule denied the tool (2026-12-14). It logs `root.started` with `adopted`,
   from which a relay starts as from any root's, waits until each watcher runs, and names what the session
-  keeps from its start: its MCP servers, and for Codex that no project notes were loaded. In a session on
-  record already it starts only a watcher that stopped, so it also brings back a Codex root's, and none while
-  this host does not hold the lease (`watch.away`); there an origin that cannot be read is only named, as the
-  session stays the root. Off Linux it reads the processes through `ps`
+  keeps from its start: its MCP servers, and for Codex that no project notes were loaded. It starts each
+  watcher that does not run for this root yet, by the root its lock's file names, so it also brings back a
+  Codex root's, and none while `watch.away` says why, which it prints with what ends that. Once the session is
+  the root, an origin that cannot be read is only named. Off Linux it reads the processes through `ps`
   and the session's directory through `lsof`, as the rest of steward does; not run on a Mac.
 - **The alarm outside the root (#545).** Every watcher lives in or under the root's session, so nothing in
   it notices the session stopping: the #538 audit counted seven such outages in 14.6 days, about 8.6 h, each

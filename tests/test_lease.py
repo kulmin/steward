@@ -32,6 +32,7 @@ from steward import (
     expect,
     handoff,
     inbox,
+    launch,
     lease,
     log,
     pr,
@@ -717,11 +718,21 @@ def test_a_holder_only_command_refuses_with_the_lease_line_where_origin_says_ano
     assert steward("now", cwd=lab.root).returncode == 0  # a read-only command works everywhere
 
 
-@pytest.mark.parametrize("last", ["none", "another's", "released", "unreadable"])
-def test_an_adopted_session_takes_only_a_lease_no_machine_held_and_never_steals_one(lab, last):
+@pytest.mark.parametrize(
+    ("last", "killed"),
+    [
+        ("none", False),
+        ("another's", False),
+        ("another's", True),
+        ("released", False),
+        ("unreadable", False),
+        ("unreadable", True),
+    ],
+)
+def test_an_adopted_session_takes_only_a_lease_no_machine_held_and_never_steals_one(lab, last, killed):
     # #593: one another machine holds refuses the adoption before anything changes; one a handoff released
     # stays, as a plain take would give up the lanes it parked, which `steward resume` takes over. One that
-    # cannot be read refuses too, the record taken back.
+    # cannot be read refuses too, the record taken back, also that of an adoption `killed` before this one.
     if last == "unreadable":
         lab.origin.rename(lab.tmp / "away")
     elif last != "none":
@@ -729,6 +740,8 @@ def test_an_adopted_session_takes_only_a_lease_no_machine_held_and_never_steals_
         before = commit(lab.origin)
     session = Session(lab.tmp / "agents", "claude", lab.root)
     try:
+        if killed:
+            watch.claim(lab.root, "claude", [session.process.pid])
         code, said = session.steward("adopt")
         if last == "another's":
             assert code == 1 and re.fullmatch(
@@ -745,9 +758,24 @@ def test_an_adopted_session_takes_only_a_lease_no_machine_held_and_never_steals_
             assert f"host: {host(lab.root)}" in commit(lab.origin)[1]
         else:
             assert f"lease: released by {OTHER}" in said and "`steward resume`" in said
+            assert "\nwatchers: none started: this machine does not hold the lease" in said, said
             assert commit(lab.origin) == before
     finally:
         session.end()
+
+
+def test_the_lease_a_killed_adoption_still_pushes_is_this_machine_s_for_the_next_one(lab, monkeypatch):
+    # #593: a kill -9 of `steward adopt` leaves its git, whose push lands after the next one's read.
+    read = lease.read
+
+    def stale(source, url):
+        if (found := read(source, url)) is None:
+            hold(lab.origin, host(lab.root))
+        return found
+
+    monkeypatch.setattr(lease, "read", stale)
+    held, released = launch._lease(lab.root, config.load(lab.root), dict(os.environ), True)
+    assert held.startswith(f"held by {host(lab.root)} since ") and not released
 
 
 def test_a_session_on_record_stays_the_root_while_origin_is_away_and_arms_nothing_after_a_handoff(
@@ -773,7 +801,7 @@ def test_a_session_on_record_stays_the_root_while_origin_is_away_and_arms_nothin
         handoff._stop_watchers(lab.root)
         assert steward("lease", "release", cwd=lab.root).returncode == 0
         code, said = session.steward("adopt")
-        assert code == 0 and "\nwatchers: none started, as this machine does not hold the lease" in said, said
+        assert code == 0 and "\nwatchers: none started: this machine does not hold the lease" in said, said
         (check,) = (
             check
             for check in doctor.diagnose(str(lab.root), dict(os.environ), lab.root)["checks"]

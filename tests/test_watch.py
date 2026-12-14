@@ -30,6 +30,8 @@ from steward import (
     blobs,
     cache,
     dispatch,
+    doctor,
+    environment,
     events,
     inbox,
     init,
@@ -667,6 +669,44 @@ def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(
         other.end()
 
 
+def test_an_adoption_that_was_killed_is_finished_by_the_next_one_and_by_nothing_else(
+    project, tmp_path, monkeypatch
+):
+    # #593: a kill once the session is on record leaves that alone. Until an adoption ends, the session is no
+    # root: its relay arms nothing, as another machine may hold the lease, and doctor names what goes on.
+    names = watch.instances(project)
+    guard, start = project / ".claude" / "settings.local.json", {"agent": "claude", "adopted": True}
+
+    def starts():
+        return [event["data"] for event in logged(project, "root") if event["kind"] == "root.started"]
+
+    guard.unlink()
+    session = Session(tmp_path / "agents", "claude", project)
+    try:
+        watch.claim(project, "claude", [session.process.pid])
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "fork", lambda: pytest.fail("the relay armed a session that is no root yet"))
+            watch._rearm(project, dict(os.environ))
+        report = doctor.diagnose(str(project), dict(os.environ), project)
+        (line,) = (check["detail"] for check in report["checks"] if check["name"] == "watchers")
+        assert f"(pid {session.process.pid}) did not finish `steward adopt`" in line
+        # One of an earlier root's watchers still holds its lock: this root's waits for it, never left out
+        local = events.local_dir(project)
+        with watch.locked(cache.monitors_dir(project) / "lanes.lock", top=local, cause="held"):
+            code, said = session.steward("adopt")
+        assert code == 0 and said.startswith("adopted: ") and "\nkept: the MCP" in said, said
+        assert guard.exists() and starts() == [start]
+        soon(lambda: all(watch.running(project, name) for name in names), "every watcher")
+        # Cut off after that start, before it said anything: the next one says what this session keeps, and a
+        # guard that could not be written then is written now
+        guard.unlink()
+        code, said = session.steward("adopt")
+        assert code == 0 and said.startswith("ready: ") and "\nkept: the MCP" in said, said
+        assert guard.exists() and starts() == [start]
+    finally:
+        session.end()
+
+
 @pytest.mark.parametrize("agent", ["claude", "codex"])
 def test_adopting_in_a_session_steward_root_started_changes_nothing(project, tmp_path, agent):
     # Codex here as npm installs it: `steward root` records the node process that waits for the binary, whose
@@ -694,7 +734,7 @@ UNFIT = {  # the session's agent, its arguments, its cwd below the root, its env
     "no guard": ("codex", (), "", {}, "lets the codex coordinator ask the owner interactively, and this"),
     "late guard": ("codex", (), "", {}, "config.toml changed after this session started, and Codex"),
     "unreadable guard": ("claude", (), "", {}, "cannot be read as claude's settings"),
-    "shared server": ("codex", ("-c", "a=1", "app-server"), "", {}, "runs its tools in a shared app server"),
+    "shared server": ("codex", ("-p", "a", "--b", "app-server"), "", {}, "its tools in a shared app server"),
 }
 
 
@@ -745,7 +785,9 @@ def test_a_session_is_found_on_either_system_under_any_name_of_its_home(
     monkeypatch.setattr(os, "getppid", lambda: session.process.pid)  # as the command its tool runs sees it
     monkeypatch.setattr(sys, "platform", platform)
     try:
-        assert launch._adoptable(project) == (agent, [session.process.pid])
+        found, given, pids = environment.session()
+        launch._fit(project, found, given, pids[0])
+        assert (found, pids) == (agent, [session.process.pid])
     finally:
         session.end()
 
@@ -770,8 +812,8 @@ def test_of_two_sessions_adopting_at_once_one_wins_and_the_other_refuses(project
     monkeypatch.setattr(watch, "armed", armed)
     try:
         with ThreadPoolExecutor(2) as pool:
-            refused, won = sorted(pool.map(claim, sessions), key=lambda said: isinstance(said, tuple))
-        assert won == (read(project)["pid"], True) and f"still runs: claude, pid {won[0]}" in refused
+            refused, won = sorted(pool.map(claim, sessions), key=lambda said: isinstance(said, dict))
+        assert won == read(project) and f"still runs: claude, pid {won['pid']}" in refused
     finally:
         for session in sessions:
             session.kill()

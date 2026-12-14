@@ -16,8 +16,11 @@ file. Claude Code has a built-in skill of that name, which only the user may sta
 1. **`steward adopt`,** whoever started this session: the owner's word that you are the coordinator is enough,
    and the owner runs and restarts nothing. Run it plainly, in your own shell tool. It checks that this session
    may coordinate, takes a lease no machine ever held, and arms the watchers for as long as you run; where
-   `steward root` started you, or you ran it before, it says `ready` and changes nothing that runs. Do what its
-   `next:` and `lease:` lines say, and mind its `kept:` lines, which name what this session cannot change. After
+   `steward root` started you, or you ran it before, it says `ready` and changes nothing that runs. Cut off (a
+   tool's time limit, say), run it again: it finishes what is missing. Do what its `next:` and `lease:` lines
+   say, and mind its `kept:` lines, which name what this session cannot change. When `watchers:` says none was
+   started after a `steward handoff`, the project is about to move: run `steward resume` only once the owner
+   says that it stays here. After
    `adopted` or `ready` you are the coordinator, whatever a `warning:` line names: that alone does not run, so
    do what the line says. When it refuses (`steward adopt: <reason>`, exit 1), it changed nothing, and you do
    not coordinate. Say why, and never work around it: another session that coordinates goes on, and a lease
@@ -46,9 +49,9 @@ file. Claude Code has a built-in skill of that name, which only the user may sta
    already handled. The watchers run on meanwhile. As it starts, the relay arms each watcher of yours that
    does not run (one that crashed, a `checks` group added since): when doctor's `watchers` line names one
    not running, stop the relay's Monitor and arm it again. When that line says no root on record runs on this
-   host (this session was resumed, or started some other way), run `steward adopt` (step 1). When it says
-   that this machine does not hold the lease, as after `steward handoff`, nothing arms them until it does: run
-   `steward adopt` then. Never arm a watcher as a Monitor of its own: the relay would print its lines twice.
+   host (this session was resumed, or started some other way), or that yours did not finish it, run `steward
+   adopt` (step 1). When it says that this machine does not hold the lease, or that `steward handoff` stopped
+   them, nothing arms them until the step it names. Never arm a watcher as a Monitor of its own: the relay would print its lines twice.
 
 Codex: arm no watcher yourself. `steward root --agent codex` or `steward adopt` arms `watch lanes`,
 `expectations`, `github`, `tool` and each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries,

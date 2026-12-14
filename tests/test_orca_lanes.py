@@ -3199,9 +3199,14 @@ def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, m
     assert retire.index("orchestration worker-stop") < retire.index("worktree rm")
 
 
-@pytest.mark.parametrize("command", ["retire", "resume"])
 @pytest.mark.parametrize(
-    "failing", ["orchestration worker-stop", "orchestration worker-release", "terminal show"]
+    ("failing", "command"),
+    [
+        ("orchestration worker-stop", "retire"),
+        ("orchestration worker-release", "retire"),
+        ("terminal show", "retire"),
+        ("orchestration worker-stop", "resume"),  # whose stop is the retire's (`lanecmd._stop`)
+    ],
 )
 def test_an_orca_call_that_fails_to_stop_a_lane_stops_it_naming_orca_s_answer_written(
     lab, monkeypatch, command, failing
@@ -3232,17 +3237,21 @@ def test_an_orca_call_that_fails_to_stop_a_lane_stops_it_naming_orca_s_answer_wr
         done = steward("lane", "retire", lane, "--agent-stopped", cwd=lab.root)
         assert done.returncode == 0 and lab.status(lane) == "retired" and not worktree.exists(), done.stderr
     else:
-        if failing == "terminal show":  # which the resuming lane's start reads, as it waits for its prompt
-            monkeypatch.delenv("FAKE_ORCA_FAILS")
         done = lab.start(
             "--kind", "author", "--agent", "codex", "--pr", "7", "--resume", lane, "--agent-stopped"
         )
         assert done.returncode == 0 and lanes.owned(lab.root, lane).get("resumed_by"), done.stderr
 
 
-@pytest.mark.parametrize("command", ["retire", "resume"])
 @pytest.mark.parametrize(
-    "terminal", ["closes", "none on record", "terminal close fails", "terminal show fails"]
+    ("terminal", "command"),
+    [
+        *(
+            (each, "retire")
+            for each in ("closes", "none on record", "terminal close fails", "terminal show fails")
+        ),
+        *((each, "resume") for each in ("closes", "none on record")),  # whose stop is the retire's
+    ],
 )
 def test_a_dispatch_orca_has_no_record_of_is_stopped_once_orca_shows_its_terminal_gone(
     lab, monkeypatch, command, terminal
@@ -3276,8 +3285,6 @@ def test_a_dispatch_orca_has_no_record_of_is_stopped_once_orca_shows_its_termina
         assert worktree.is_dir() and not lanes.owned(lab.root, lane).get("resumed_by")
         assert "worktree rm" not in commands(lab)[before:]
         assert not json.loads((lab.orca / "state.json").read_text())["terminals"][opened].get("closed")
-        if command == "resume" and terminal == "terminal show fails":  # the resuming lane's start reads it
-            monkeypatch.delenv("FAKE_ORCA_FAILS")
         done = go("--agent-stopped")
     else:
         done = go()

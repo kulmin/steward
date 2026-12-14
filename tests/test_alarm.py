@@ -9,6 +9,7 @@ from helpers import CHECKOUT, write_script
 from steward import alarm, cli, doctor
 
 LAUNCHER = CHECKOUT / "bin" / "steward"
+SHOW = "systemctl --user show --property=ActiveState --value steward-alarm.timer"
 LIBNOTIFY = "install the package `libnotify-bin` (Debian, Ubuntu)"
 
 
@@ -20,7 +21,8 @@ class Host:
         self.home, self.capsys = home, capsys
         self.ours, self.theirs = tmp / "shell", tmp / "manager"  # the caller's PATH, the timer's
         self.log, self.sent = tmp / "calls", tmp / "sent"
-        for directory in (self.ours, self.theirs):
+        self.loaded = tmp / "loaded"  # what the service manager holds, by name
+        for directory in (self.ours, self.theirs, self.loaded):
             directory.mkdir()
         monkeypatch.setenv("PATH", str(self.ours))
         monkeypatch.chdir(tmp)  # no project's
@@ -31,15 +33,43 @@ class Host:
     def notifier(self, where: Path, name: str, body: str = "") -> None:
         write_script(where / name, f'for last; do :; done; echo "$last" >> "{self.sent}"\n{body}')
 
-    def systemd(self) -> None:
-        """Its user manager runs a command in its own environment, as a timer's, never in the caller's."""
-        theirs = f'{{"PATH":"{self.theirs}"}}'
-        self.fake(self.ours, "systemctl", f"case \"$*\" in *json) echo '{theirs}';; esac")
-        run = 'while [ "${1#--}" != "$1" ]; do shift; done\n'
+    def systemd(self, refuses: str = "nothing") -> None:
+        """Its user manager runs a command in its own environment, as a timer's, never in the caller's, and
+        reads `$$` as `$` in each argument, but never in the program's path. It refuses the verb `refuses`."""
+        timer = self.loaded / "steward-alarm.timer"
+        answers = rf"""case "$2" in
+        {refuses}) echo "$2 refused" >&2; exit 1;;
+        enable) : > "{timer}";;
+        stop) /bin/rm "{timer}" 2>/dev/null || exit 5;;
+        show) [ -e "{timer}" ] && echo active || echo inactive;;
+        show-environment) echo "LANG=C"; echo "PATH=\$'{self.theirs}'";;
+        esac"""
+        self.fake(self.ours, "systemctl", answers)
+        run = """while [ "${1#--}" != "$1" ]; do shift; done
+        case "$1" in *\\$*) echo "Failed to find executable $1" >&2; exit 1;; esac
+        for word; do shift; set -- "$@" "$(printf %s "$word" | /bin/sed 's/[$][$]/$/g')"; done\n"""
         run += f'exec /usr/bin/env -i HOME="$HOME" PATH="{self.theirs}" "$@"'
         self.fake(self.ours, "systemd-run", run)
         self.fake(self.theirs, "busctl")
         self.notifier(self.theirs, "notify-send")
+
+    def launchd(self, refuses: str = "nothing", exit_code: int = 0) -> None:
+        """It holds each agent it was given under its label, and one that runs at its load has ended. At each
+        look at the test's agent it keeps what it holds then, which is what a kill of `on` there leaves."""
+        self.fake(
+            self.ours,
+            "launchctl",
+            f"""name="${{2##*/}}"; held="{self.loaded}/$name"
+            case "$1 $2" in
+            {refuses}*) echo "$1 refused" >&2; exit 1;;
+            bootstrap*) /bin/cp "$3" "{self.loaded}/$(/usr/bin/basename "$3" .plist)";;
+            bootout*) /bin/rm "$held" 2>/dev/null || exit 3;;
+            print*/steward-alarm*)
+                [ -e "$held" ] || {{ echo "Could not find service \\"$name\\" in domain" >&2; exit 113; }}
+                [ "$name" = steward-alarm ] || /bin/cp -r "{self.loaded}" "{self.loaded}-killed"
+                echo "	last exit code = {exit_code}";;
+            esac""",
+        )
 
     def alarm(self, action: str) -> tuple[int, str]:
         code = cli.main(["alarm", action])
@@ -72,23 +102,25 @@ def test_linux_places_tests_and_removes_the_systemd_timer_over_one_install_place
     service, timer = units / "steward-alarm.service", units / "steward-alarm.timer"
     assert host.alarm("status") == (1, "off: `steward alarm on` turns it on\n")
     assert host.alarm("off") == (0, "off: no timer was placed\n")
+    host.calls()
     assert host.doctor() == [] and host.calls() == []
     units.mkdir(parents=True)
-    service.write_text("[Service]\nExecStart=/an/older/checkout\n")
+    service.write_text(f'[Service]\nExecStart="{sys.executable}" "{LAUNCHER}" "alarm"\n')
     timer.write_text("[Timer]\n")
+    (host.loaded / timer.name).touch()
     assert host.alarm("status") == (0, f"on: {service}, {timer}\n")
     host.calls()
     assert host.alarm("on") == (0, f"on: {service}, {timer}; it sent a test notification\n")
-    ran = f"{sys.executable} {LAUNCHER} alarm test"
-    assert host.calls() == [
-        "systemctl --user show-environment",
+    ran = f"/usr/bin/env {sys.executable} {LAUNCHER} alarm test"
+    assert host.calls()[:4] == [
+        SHOW,
         "systemctl --user daemon-reload",
         "systemctl --user enable --now steward-alarm.timer",
         f"systemd-run --user --quiet --collect --wait --pipe {ran}",
     ]
     assert len(host.shown()) == 1
     about = "[Unit]\nDescription=steward alarm: notify when a project's coordinator looks down\n\n"
-    argv = f'"{sys.executable}" "{LAUNCHER}" "alarm"'
+    argv = f'"/usr/bin/env" "{sys.executable}" "{LAUNCHER}" "alarm"'
     assert service.read_text() == f"{about}[Service]\nType=oneshot\nExecStart={argv}\n"
     assert timer.read_text() == (
         f"{about}[Timer]\nOnStartupSec=300\nOnUnitActiveSec=300\n\n[Install]\nWantedBy=timers.target\n"
@@ -98,14 +130,16 @@ def test_linux_places_tests_and_removes_the_systemd_timer_over_one_install_place
     host.calls()
     assert host.alarm("off") == (0, f"off: removed {service}, {timer}\n")
     assert host.calls() == [
-        "systemctl --user show-environment",
-        "systemctl --user disable --now steward-alarm.timer",
+        SHOW,
+        "systemctl --user disable steward-alarm.timer",
+        "systemctl --user stop steward-alarm.timer",
+        SHOW,
         "systemctl --user daemon-reload",
     ]
     assert os.listdir(units) == []
 
 
-@pytest.mark.parametrize("state", ["no notifier", "no notification service", "stopped"])
+@pytest.mark.parametrize("state", ["no notifier", "no notification service", "stopped", "unreachable"])
 def test_linux_says_when_a_placed_timer_cannot_notify(host, monkeypatch, state):
     monkeypatch.setattr(sys, "platform", "linux")
     host.systemd()
@@ -118,17 +152,21 @@ def test_linux_says_when_a_placed_timer_cannot_notify(host, monkeypatch, state):
         host.notifier(host.theirs, "notify-send", refusal)
         host.fake(host.theirs, "busctl", refusal)
         says = "was not provided; it shows only in a desktop session"
-    if state != "stopped":
+    if state in ("no notifier", "no notification service"):
         code, said = host.alarm("on")
         assert (
             code == 1 and "the timer is placed, but its test notification failed: " in said and says in said
         )
     else:
         assert host.alarm("on")[0] == 0
-        host.fake(host.ours, "systemctl", 'case "$*" in *is-active*) echo inactive; exit 3;; esac')
-        says = "its timer does not run (systemctl: inactive): run `steward alarm on`"
+        host.systemd(refuses="show")  # as through `su`
+        says = "whether its timer runs cannot be told: no systemd user manager of this user answers here"
+    if state == "stopped":
+        host.systemd()
+        (host.loaded / "steward-alarm.timer").unlink()
+        says = "its timer does not run: run `steward alarm on`"
     code, said = host.alarm("status")
-    assert code == 1 and said.startswith("placed, but it cannot notify: ") and says in said
+    assert code == 1 and said.startswith("placed, but ") and says in said
     ((status, detail),) = host.doctor()
     assert status == "WARN" and says in detail
 
@@ -145,46 +183,107 @@ def test_a_host_whose_service_manager_does_not_answer_is_told_so_and_gets_no_fil
     before = sorted(host.home.rglob("*"))
     code, said = host.alarm("on")
     assert code == 1 and said.startswith("steward alarm on: no ") and said.count("\n") == 1
-    assert "so no timer can run" in said
     assert sorted(host.home.rglob("*")) == before
 
 
 @pytest.mark.parametrize("exit_code", [0, 1])
 def test_macos_places_tests_and_removes_the_launchd_agent(host, monkeypatch, exit_code):
-    # Faked: launchd holds the plist it was last given, and one that runs at its load has ended
     monkeypatch.setattr(sys, "platform", "darwin")
-    loaded = host.ours.parent / "loaded"
-    host.fake(
-        host.ours,
-        "launchctl",
-        f"""case "$1 $2" in
-        bootstrap*) /bin/cat "$3" >> "{loaded}"; echo "<!-- end -->" >> "{loaded}";;
-        *steward-alarm) [ -e "{loaded}" ] || exit 113; echo "	last exit code = {exit_code}";;
-        esac""",
-    )
-    domain = f"gui/{os.getuid()}"
+    host.launchd(exit_code=exit_code)
     plist = host.home / "Library" / "LaunchAgents" / "steward-alarm.plist"
+    spare = host.home / "Library" / "Caches" / "steward-alarm-test.plist"
     code, said = host.alarm("on")
-    load = [f"launchctl bootout {domain}/steward-alarm", f"launchctl bootstrap {domain} {plist}"]
-    asked = f"launchctl print {domain}/steward-alarm"
-    assert host.calls() == [f"launchctl print {domain}", *load, asked, *load]
     assert code == exit_code and "Script Editor in System Settings > Notifications" in said
     assert ("its test notification failed" in said) == bool(exit_code)
-    agent = {
-        "Label": "steward-alarm",
-        "ProgramArguments": [sys.executable, str(LAUNCHER), "alarm"],
-        "StartInterval": 300,
+    argv = ["/usr/bin/env", sys.executable, str(LAUNCHER), "alarm"]
+    agent = {"Label": "steward-alarm", "ProgramArguments": argv, "StartInterval": 300}
+    test = {"Label": "steward-alarm-test", "ProgramArguments": [*argv, "test"], "RunAtLoad": True}
+    # A kill during the test leaves the timer's own agent whole, and the test's, which never runs again
+    killed = {
+        path.name: plistlib.loads(path.read_bytes()) for path in Path(f"{host.loaded}-killed").iterdir()
     }
-    held = [plistlib.loads(each.encode()) for each in loaded.read_text().split("<!-- end -->\n")[:-1]]
-    test = {**agent, "ProgramArguments": [*agent["ProgramArguments"], "test"], "RunAtLoad": True}
-    assert held == [test, agent]
+    assert killed == {"steward-alarm": agent, "steward-alarm-test": test}
+    assert os.listdir(host.loaded) == ["steward-alarm"] and not spare.exists()
     assert plistlib.loads(plist.read_bytes()) == agent
     assert host.alarm("status") == (0, f"on: {plist}\n")
     assert host.doctor() == []  # nothing changes there
-    host.calls()
+    for left in (host.loaded / spare.stem, spare):
+        left.write_bytes(plistlib.dumps(test))
     assert host.alarm("off") == (0, f"off: removed {plist}\n")
-    assert host.calls() == [f"launchctl print {domain}", load[0]]
-    assert not plist.exists()
+    assert os.listdir(host.loaded) == [] and not plist.exists() and not spare.exists()
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+@pytest.mark.parametrize("gone", ["python", "checkout"])
+def test_a_timer_whose_program_is_gone_is_not_on(host, monkeypatch, platform, gone):
+    monkeypatch.setattr(sys, "platform", platform)
+    host.systemd()
+    host.launchd()
+    path = host.home / gone  # a versioned Python upgraded away, or a moved checkout
+    path.symlink_to(sys.executable if gone == "python" else LAUNCHER)
+    argv = ("/usr/bin/env", path, LAUNCHER) if gone == "python" else ("/usr/bin/env", sys.executable, path)
+    monkeypatch.setattr(alarm, "ARGV", (*map(str, argv), "alarm"))
+    assert host.alarm("on")[0] == 0
+    path.unlink()
+    says = f"its timer runs {path}, which is not there: run `steward alarm on`"
+    code, said = host.alarm("status")
+    assert code == 1 and said.startswith(f"placed, but {says}")
+    assert host.doctor() == ([("WARN", says)] if platform == "linux" else [])
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_off_says_removed_only_once_nothing_is_loaded(host, monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
+    host.systemd()
+    host.launchd()
+    assert host.alarm("on")[0] == 0
+    files = alarm.placed(os.environ)
+    host.systemd(refuses="stop")
+    host.launchd(refuses="bootout")
+    code, said = host.alarm("off")
+    assert (
+        code == 1 and "the timer still runs (" in said and " refused): run `steward alarm off` again" in said
+    )
+    assert alarm.placed(os.environ) == files and host.alarm("status")[0] == 0
+    host.systemd()
+    host.launchd()
+    for path in files:  # by hand
+        path.unlink()
+    assert host.alarm("status") == (1, "a timer runs that has no file here: `steward alarm off` stops it\n")
+    assert host.alarm("off") == (0, "off: stopped a timer that has no file here\n")
+    assert os.listdir(host.loaded) == []
+
+
+def test_linux_runs_a_python_whose_path_systemd_takes_as_no_program(host, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    host.systemd()
+    python = host.home / "a $b\"c'd\\e%f" / "python"
+    python.parent.mkdir()
+    python.symlink_to(sys.executable)
+    monkeypatch.setattr(alarm, "ARGV", tuple(str(python) if w == sys.executable else w for w in alarm.ARGV))
+    code, said = host.alarm("on")
+    assert code == 0 and len(host.shown()) == 1, said
+    assert host.alarm("status")[0] == 0  # it reads the path back from the unit
+
+
+def test_doctor_runs_where_the_timers_folder_may_not_be_searched(host, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    closed = host.home / ".config" / "systemd"
+    closed.mkdir(parents=True)
+    closed.chmod(0)
+    try:
+        assert host.doctor() == []
+    finally:
+        closed.chmod(0o700)
+
+
+@pytest.mark.parametrize("variable", ["STEWARD_LANE", "ORCA_WORKTREE_ID"])
+def test_a_lane_does_not_turn_the_hosts_alarm_on(host, monkeypatch, variable):
+    host.systemd()
+    monkeypatch.setenv(variable, {"STEWARD_LANE": "lane_1"}.get(variable, "id::/p/local/worktrees/lane_1"))
+    code, said = host.alarm("on")
+    assert code == 1 and said.startswith("steward alarm on: refused: the timer is the host's")
+    assert host.calls() == [] and alarm.placed(os.environ) == []
 
 
 def test_macos_sends_the_test_notification_through_osascript_and_says_when_it_fails(host, monkeypatch):

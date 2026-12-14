@@ -305,5 +305,6 @@ yet been run on a Mac:
 - `keepassxc-cli` from `KeePassXC.app`, and `steward secret unlock` with the copied key file;
 - `steward secret remember` keeping the password in the login Keychain through `security`, and the agent
   starting from it with no prompt after a restart;
-- `steward alarm on` showing its test notification from launchd, then `steward alarm status` and `off`;
+- `steward alarm on` showing its test notification from launchd, a second `on` over the placed agent, then
+  `steward alarm status` and `off`;
 - a whole handoff, resume and redispatch between two real machines.

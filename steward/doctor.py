@@ -208,7 +208,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if git:
         check("git.heap", *_heap())
     if sys.platform != "darwin" and alarm.placed(environ):
-        why = alarm.fault()
+        why = alarm.fault(environ)
         check("alarm", "WARN" if why else "OK", Written(why or "its timer runs and can notify the desktop"))
 
     project = config = root = None

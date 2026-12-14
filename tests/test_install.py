@@ -60,7 +60,7 @@ def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, shared, e
     assert result.stdout == f"steward {__version__}\n"
 
 
-def test_install_leaves_a_placed_alarm_timer_and_names_the_command_that_sets_it_up(isolated_env, fake_bin):
+def test_install_leaves_a_placed_alarm_timer(isolated_env, fake_bin):
     # `steward resume` and every update run it plain; `steward alarm` alone sets up the timer (#594)
     calls, units = isolated_env / "calls", isolated_env / ".config" / "systemd" / "user"
     changes = "*enable*|*disable*|*daemon-reload*"
@@ -69,11 +69,6 @@ def test_install_leaves_a_placed_alarm_timer_and_names_the_command_that_sets_it_
     for suffix in ("service", "timer"):
         (units / f"steward-alarm.{suffix}").write_text("placed")
     assert install().returncode == 0
-    for flag in ("--timer", "--no-timer"):
-        old = install(flag)
-        assert (
-            old.returncode == 2 and "`steward alarm on`" in old.stderr and "`steward alarm off`" in old.stderr
-        )
     assert {path.read_text() for path in units.iterdir()} == {"placed"} and not calls.exists()
 
 

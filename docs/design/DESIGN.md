@@ -1924,16 +1924,21 @@ and never repeats an unchanged state:
   it notices the session stopping: the #538 audit counted seven such outages in 14.6 days, about 8.6 h, each
   ended only when the owner happened to look. `steward alarm on` places a user timer (systemd units
   `steward-alarm.service` and `.timer` on Linux, the launchd agent `steward-alarm` on macOS), which runs
-  bare `steward alarm` every 5 minutes, by the Python `on` ran under; `steward alarm off` removes it, `steward
-  alarm status` says whether it is on, and `install` leaves it as it is (#594). They are the files `install
-  --timer` placed before, so `on` replaces such a timer and `off` removes it, and one left alone runs on.
-  `on` has the service manager run `steward alarm test`, which sends one notification, as it runs the
-  timer's own, so in that environment and not the caller's shell: `systemd-run` on Linux, and on macOS the
-  agent itself, whose plist holds the test for its first load. Where that fails, `on` leaves the timer,
-  exits 1 and names the fix; where no service manager answers, it writes nothing. While the timer is placed
-  on Linux, doctor's `alarm` line, as `status`, WARNs when it does not run, when `notify-send` is not on the
-  user manager's `PATH` or when no notification service answers it (`GetServerInformation`, which shows
-  nothing). On macOS, `osascript` succeeds even where macOS hides the notification, so there only the owner's
+  bare `steward alarm` every 5 minutes, by the Python `on` ran under, an argument of `/usr/bin/env`, as
+  systemd runs no program whose own path holds a `$`, a quote or a backslash; `steward alarm off` removes it,
+  `steward alarm status` says whether it is on, and `install` leaves it as it is (#594). They are the files
+  `install --timer` placed before, so `on` replaces such a timer and `off` removes it, and one left alone runs
+  on. `on` has the service manager run `steward alarm test`, which sends one notification, as it runs the
+  timer's own, so in that environment and not the caller's shell: `systemd-run` on Linux, and on macOS an
+  agent of its own, `steward-alarm-test`, which runs once at its load, so an `on` killed meanwhile leaves the
+  timer whole and nothing that runs again; the next `on` or `off` removes it. Where the test fails, `on`
+  leaves the timer, exits 1 and names the fix; where no service manager answers, it writes nothing. A lane's
+  `on` is refused: the timer is the host's, and a lane's worktree goes away. `off` stops the timer by its
+  name, also without a file, and exits 1, keeping the files, while it is still loaded. `status` says `on` only
+  while the timer runs and the programs it names are there, as a checkout moves and a Python is upgraded
+  away. While the timer is placed on Linux, doctor's `alarm` line, as `status`, WARNs when that does not hold,
+  when `notify-send` is not on the user manager's `PATH` or when no notification service answers it
+  (`GetServerInformation`, which shows nothing). On macOS, `osascript` succeeds even where macOS hides the notification, so there only the owner's
   eyes prove it, and doctor has no such line. A run whose notification fails exits 1. The alarm reads each
   project the registry holds and raises a desktop
   notification (`notify-send`, or `osascript`'s `display notification`) naming the root of each whose

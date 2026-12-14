@@ -35,12 +35,7 @@ def link(source: str, target: str) -> bool:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    if {"--timer", "--no-timer"} & {*sys.argv[1:]}:
-        parser.error(
-            "the alarm's timer is now set up by `steward alarm on` and removed by `steward alarm off`"
-        )
-    parser.parse_args()
+    argparse.ArgumentParser(description=__doc__).parse_args()
     home = os.path.expanduser("~")
     bin_dir = os.path.join(home, ".local", "bin")
     if not link(STEWARD, os.path.join(bin_dir, "steward")):

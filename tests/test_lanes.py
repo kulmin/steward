@@ -2290,9 +2290,12 @@ def test_a_refused_resume_does_the_rest_of_its_end_when_one_step_fails(lab, monk
         assert cli.main(["lane", "retire", new]) == 0 and _resume(lab, lane) == 0
 
 
-@pytest.mark.parametrize("unwritten", ["resumed_by", "expect.added"])
+@pytest.mark.parametrize(
+    ("unwritten", "what"),
+    [("lane.supervisor", "supervisor"), ("resumed_by", "expectation"), ("expect.added", "expectation")],
+)
 def test_a_start_that_cannot_record_all_once_its_agent_runs_warns_and_keeps_its_lane_live(
-    lab, monkeypatch, capsys, unwritten
+    lab, monkeypatch, capsys, unwritten, what
 ):
     # The agent runs, so a `lane.refused` would log a healthy lane failed, for good (#601).
     lab.set_behaviour("exec sleep 60")
@@ -2304,7 +2307,8 @@ def test_a_start_that_cannot_record_all_once_its_agent_runs_warns_and_keeps_its_
         code = _resume(lab, lane)
     out, said = capsys.readouterr()
     (new,) = set(lanes.records(lab.root)) - {lane}
-    cause = "its expectation is not logged: [Errno 28] No space left on device"
+    plain.end_supervisor(new, lanes.owned(lab.root, new))  # the fixture ends only what the log names
+    cause = f"its {what} is not logged: [Errno 28] No space left on device"
     assert (code, out, said) == (0, f"{new}\n", f"steward lane start: {new}: it runs; {cause}\n")
     assert "lane.refused" not in lab.kinds(new) and lab.status(new) not in lanes.TERMINAL
 

@@ -640,12 +640,15 @@ def start(
             if redispatched:  # its vouch used up first: a start cut off after this leaves it used, so none
                 with lease.vouching(root) as found:
                     found[redispatched.lane] = (redispatched.digest, lane)
-            backend.start(lane)
+            unlogged = backend.start(lane)
         except ERRORS as error:
             if resumed and not adopt:  # the hand-over's own checks, which name what to put right
                 raise
             return refuse(error)
-        try:  # the agent runs: what fails from here on is no refusal, which would log its lane failed
+        # The agent runs: what fails from here on is no refusal, which would log its lane failed
+        if unlogged:
+            _say(args.action, "it runs; its supervisor is not logged: ", *dispatch.parts(unlogged), lane=lane)
+        try:
             if resumed:  # its commits are on this lane's branch now, so `lane retire` may remove its worktree
                 lanes.update_record(root, resumed, resumed_by=lane)
             if redispatched:  # for every machine's view of the log alone, which a lane may write

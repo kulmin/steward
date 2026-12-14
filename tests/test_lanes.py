@@ -37,6 +37,7 @@ from helpers import (
     fed_after,
     limit_lanes,
     old_host_id,
+    set_memory,
     skill,
     steward,
     write_script,
@@ -50,7 +51,6 @@ from steward import (
     config,
     dispatch,
     doctor,
-    events,
     lanecmd,
     lanes,
     log,
@@ -2094,12 +2094,12 @@ def test_a_start_refused_for_the_lane_slots_stops_no_lane(lab, monkeypatch, caps
     lane = lab.started("--kind", "author", "--pr", "7")
     limit_lanes(lab.root, max=1)
     monkeypatch.chdir(lab.root)
-    status, lock = lab.status(lane), lanes.state_dir(lab.root) / "slots.lock"
+    status, lock = lab.status(lane), registry_path(os.environ).parent
     if cause == "cap":
         lanes.write_record(lab.root, "lane_unfinished", {"backend": "plain", "kind": "author"})
-    elif cause == "lock":  # as a lane may plant one
-        lock.unlink()
-        lock.symlink_to(lab.tmp / "elsewhere")
+    elif cause == "lock":  # no directory of steward's there to lock
+        shutil.rmtree(lock)
+        lock.write_text("")
     records = lanes.records(lab.root)
 
     def busy(root, **_):
@@ -2123,70 +2123,86 @@ def _stopped(lane, when=""):
     return f"; lane {lane} is stopped, its worktree detached with nothing lost: {when}{again}"
 
 
-def test_a_start_that_takes_the_slot_a_resume_freed_refuses_the_resume_with_how_to_run_it_again(
-    lab, monkeypatch, capsys
+@pytest.mark.parametrize("last", ["slot", "memory"])
+def test_a_start_that_takes_the_room_a_resume_freed_refuses_the_resume_with_how_to_run_it_again(
+    lab, monkeypatch, capsys, last
 ):
-    # A start counts the slots again as it takes one, by its launch record, under their lock (#543), so two
-    # starts never both take the last: here one takes the slot a resume freed as it stopped its lane, holding
-    # the lock while the resume waits for it, and the resume, refused once it has stopped that lane, says the
-    # lane lost nothing and how to resume it again.
+    # A start counts the slots and the host's memory again as it takes its own, by its launch record, under
+    # the one lock of the host's starts (#543, #595), so two never both take the last, though they are of two
+    # projects: here one takes what a resume freed as it stopped its lane, holding the lock while the resume
+    # waits for it, and the resume, refused once it has stopped that lane, says the lane lost nothing and how
+    # to resume it again.
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author", "--pr", "7")
-    limit_lanes(lab.root, max=1)
     monkeypatch.chdir(lab.root)
-    lock, real = lanes.state_dir(lab.root) / "slots.lock", dispatch.resolve_target
-    held, finished = threading.Event(), threading.Event()
+    if last == "slot":
+        limit_lanes(lab.root, max=1)
+        root, taken, full = lab.root, "lane_other", FULL
+    else:
+        set_memory(5000, total=16384)  # for one lane
+        register(root := lab.tmp / "other", os.environ)
+        (root / "local").mkdir(parents=True)
+        taken, full = (
+            lanes.new_id(os.environ),
+            "the host has 5000 MiB of memory available, and " + ONE_STARTED,
+        )
+    home, real, flocked = registry_path(os.environ).parent, dispatch.resolve_target, watch.flocked
+    held, asked, starting = threading.Event(), threading.Event(), contextlib.ExitStack()
 
     def other():
-        with watch.locked(lock, top=events.local_dir(lab.root), cause="the test's"):
+        starting.enter_context(lanes.locked(root, taken))  # as its start holds it, till the resume refused
+        with watch.flocked(os.open(home, os.O_RDONLY)):
             held.set()
-            waiting, deadline = f":{os.stat(lock).st_ino} ", time.monotonic() + TIMEOUT
-            # Until the kernel lists the resume as waiting for the lock
-            while not finished.is_set() and time.monotonic() < deadline:
-                if any(
-                    "->" in line and waiting in line for line in Path("/proc/locks").read_text().splitlines()
-                ):
-                    break
-                time.sleep(0.02)
-            lanes.write_record(lab.root, "lane_other", {"backend": "plain", "kind": "author"})
+            asked.wait(TIMEOUT)  # until the resume asks for the lock, or ended without
+            lanes.write_record(root, taken, {"backend": "plain", "kind": "author"})
 
     taker = threading.Thread(target=other)
+
+    def asks(descriptor, **how):
+        if os.path.samestat(os.fstat(descriptor), os.stat(home)):
+            asked.set()
+        return flocked(descriptor, **how)
 
     def resolve_target(*args, **kwargs):  # once the resume has stopped its lane
         taker.start()
         assert held.wait(TIMEOUT)
+        monkeypatch.setattr(watch, "flocked", asks)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(dispatch, "resolve_target", resolve_target)
-    code = _resume(lab, lane)
-    finished.set()
-    taker.join(TIMEOUT)
+    with starting:
+        code = _resume(lab, lane)
+        asked.set()
+        taker.join(TIMEOUT)
     said = capsys.readouterr().err
     assert code == 1, said
     assert re.fullmatch(
-        rf"steward lane start: lane_\w+: {re.escape(FULL + _stopped(lane, 'once a slot is free, '))}\n", said
+        rf"steward lane start: lane_\w+: {re.escape(full + _stopped(lane, 'once there is room, '))}\n", said
     )
-    assert set(lanes.records(lab.root)) == {lane, "lane_other"} and lab.status(lane) == "stopped"
+    assert taken in lanes.records(root) and lab.status(lane) == "stopped"
+    assert set(lanes.records(lab.root)) - {taken} == {lane}
 
 
-@pytest.mark.parametrize("cause", ["lock", "cache"])
+@pytest.mark.parametrize("cause", ["lane's lock", "lock", "cache"])
 def test_a_resume_refused_by_the_second_count_says_how_to_run_it_again(lab, monkeypatch, capsys, cause):
-    # The slots' lock or the cache they are counted from may refuse the count a start takes its slot by, too
-    # (#543): a resume refused there has stopped its lane, so it says the lane lost nothing and how to resume
-    # it again, with no word of a slot, as none is full.
+    # The new lane's lock, the slots' or the cache they are counted from may refuse the count a start takes
+    # its slot by, too (#543): a resume refused there has stopped its lane, so it says the lane lost nothing
+    # and how to resume it again, with no word of room, as none is full.
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author", "--pr", "7")
     limit_lanes(lab.root, max=1)
     monkeypatch.chdir(lab.root)
-    lock, real = lanes.state_dir(lab.root) / "slots.lock", dispatch.resolve_target
+    lock, real = registry_path(os.environ).parent, dispatch.resolve_target
 
     def busy(root, **_):
         raise cache.Busy("database is locked")
 
     def resolve_target(*args, **kwargs):  # once the resume has stopped its lane, before the second count
-        if cause == "lock":  # as a lane may plant one
-            lock.unlink()
-            lock.symlink_to(lab.tmp / "elsewhere")
+        if cause == "lane's lock":  # no file can be made there
+            lanes.state_dir(lab.root).chmod(0o500)
+        elif cause == "lock":  # no directory of steward's there to lock
+            shutil.rmtree(lock)
+            lock.write_text("")
         else:
             start.setattr(cache, "refresh", busy)
         return real(*args, **kwargs)
@@ -2195,11 +2211,13 @@ def test_a_resume_refused_by_the_second_count_says_how_to_run_it_again(lab, monk
     with monkeypatch.context() as start:  # only for the start, never the lab's own steps
         start.setattr(dispatch, "resolve_target", resolve_target)
         code = _resume(lab, lane)
+    lanes.state_dir(lab.root).chmod(0o700)
     said = capsys.readouterr().err
     assert code == 1, said
-    assert _stopped(lane) in said and "slot is free" not in said
+    assert said.startswith("steward lane start: lane_") and _stopped(lane) in said
+    assert "once there is room" not in said
     if cause == "cache":
-        assert said.startswith("steward lane start: lane_") and "database is locked" in said
+        assert "database is locked" in said
     assert lanes.records(lab.root) == records and lab.status(lane) == "stopped"
 
 
@@ -2213,48 +2231,50 @@ Pages throttled:                              0.
 Pages wired down:                        200000."""
 
 
+DEFAULT = "a lane starts with {} MiB of memory available: a floor of {} MiB (1/8 of this host's {} MiB, no "
+DEFAULT += "[lanes] min_available_mb), 2048 for the lane"
+ONE_STARTED = f"{DEFAULT.format(6144, 2048, 16384)} and 2048 for 1 started on this host in the last 30m"
+
+
 @pytest.mark.parametrize(
-    ("platform", "reading", "refused"),
+    ("platform", "floor", "total", "available", "refused"),
     [
-        ("linux", "MemFree:         1024000 kB\nMemAvailable:   20480000 kB\n", None),
+        ("linux", None, 16384, 4096, None),
+        ("linux", None, 32768, 6143, DEFAULT.format(6144, 4096, 32768)),
+        ("linux", None, 65536, 10239, DEFAULT.format(10240, 8192, 65536)),
+        ("linux", 1000, 65536, 3048, None),
         (
             "linux",
-            "MemFree:         9216000 kB\nMemAvailable:   10240000 kB\n",
-            "the host has 10000 MiB of memory available, below the floor of 15000 MiB ([lanes] "
-            "min_available_mb)",
+            15000,
+            32768,
+            10000,
+            "a lane starts with 17048 MiB of memory available: a floor of 15000 MiB ([lanes] "
+            "min_available_mb), 2048 for the lane",
         ),
-        (
-            "linux",
-            None,
-            "the host's available memory cannot be read ({}: No such file or directory), so its floor "
-            "([lanes] min_available_mb) cannot be checked",
-        ),
-        (
-            "darwin",
-            VM_STAT,
-            "the host has 14062 MiB of memory available, below the floor of 15000 MiB ([lanes] "
-            "min_available_mb)",
-        ),
+        ("linux", None, None, None, None),
+        ("darwin", None, 131072, 14062, DEFAULT.format(18432, 16384, 131072)),
     ],
-    ids=["available-above-though-free-below", "available-below", "unreadable", "macos-vm-stat"],
+    ids=["16-GB", "32-GB", "64-GB", "own-lower", "own-higher", "unreadable", "macos"],
 )
-def test_lane_start_holds_the_memory_floor_against_the_available_memory(
-    lab, monkeypatch, capsys, platform, reading, refused
+def test_lane_start_leaves_the_floor_of_available_memory_free_once_its_lane_has_grown(
+    lab, monkeypatch, capsys, platform, floor, total, available, refused
 ):
-    # `[lanes] min_available_mb` is held against the memory the host counts as available, never as free,
-    # which leaves out the cache the kernel gives back (#543): Linux's MemAvailable, or on macOS, which has no
-    # /proc, vm_stat's pages free, inactive and speculative; a host whose memory cannot be read refuses every
-    # start while a floor is set. The floor needs no cache, so a start reads none. The memory and the platform
-    # are faked, never the host's.
-    fake = lab.tmp / "memory"
-    if platform == "darwin":
-        monkeypatch.setattr(now, "VM_STAT", str(write_script(fake, f"cat <<'EOF'\n{reading}\nEOF")))
-        monkeypatch.setattr(now, "MEMINFO", str(lab.tmp / "no-proc"))
+    # With no `[lanes]` set, a start leaves an eighth of the host's own memory free, so a 16 GB host runs a
+    # lane too, and a project's own floor wins, lower or higher (#595). It is held against what the host
+    # counts as available, never as free, which leaves out the cache the kernel gives back (#543): Linux's
+    # MemAvailable, or on macOS, which has no /proc, vm_stat's pages free, inactive and speculative; a host
+    # whose memory cannot be read refuses every start. It needs no cache, so a start reads none. The memory
+    # and the platform are faked, never the host's.
+    meminfo = Path(os.environ["STEWARD_MEMINFO"])
+    if available is None:
+        meminfo.unlink()
+    elif platform == "linux":
+        set_memory(available, total)
     else:
-        if reading:
-            fake.write_text(reading)
-        monkeypatch.setattr(now, "MEMINFO", str(fake))
-    limit_lanes(lab.root, min_available_mb=15000)
+        monkeypatch.delenv("STEWARD_MEMINFO")
+        monkeypatch.setattr(now, "VM_STAT", str(write_script(lab.tmp / "vm", f"cat <<'EOF'\n{VM_STAT}\nEOF")))
+    if floor:
+        limit_lanes(lab.root, min_available_mb=floor)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
 
@@ -2264,13 +2284,121 @@ def test_lane_start_holds_the_memory_floor_against_the_available_memory(
     with monkeypatch.context() as start:  # only for the start, never the lab's own steps
         start.setattr(sys, "platform", platform)
         start.setattr(cache, "refresh", unread)
+        if platform == "darwin":
+            pages = {"SC_PHYS_PAGES": total * 2**20 // 2**14, "SC_PAGE_SIZE": 2**14}
+            start.setattr(os, "sysconf", pages.__getitem__)
         code = cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
     said = capsys.readouterr().err
-    if refused is None:
-        assert code == 0, said
-    else:
-        assert (code, said) == (1, f"steward lane start: {refused.format(fake)}\n")
-        assert lanes.records(lab.root) == {}
+    if refused:
+        refused = f"the host has {available} MiB of memory available, and {refused}"
+    elif available is None:
+        refused = (
+            f"the host's memory cannot be read ({meminfo}: No such file or directory), so the floor lane "
+        )
+        refused += "starts leave free cannot be checked"
+    assert (code, said) == ((1, f"steward lane start: {refused}\n") if refused else (0, ""))
+    assert bool(lanes.records(lab.root)) == (refused is None)
+
+
+def test_a_lane_another_project_just_started_keeps_its_memory_until_it_ends_or_is_no_longer_young(lab):
+    # One on the host that has just started counts for what it will need, which no reading shows yet, so a
+    # start of another project does not pass on the same free memory (#595). It keeps none once its start was
+    # killed, nor, however long it lives on, as one its coordinator left behind, past half an hour.
+    set_memory(5000, total=16384)  # for one lane
+    register(other := lab.tmp / "other", os.environ)
+    (other / "local").mkdir(parents=True)
+    clock_then = {"STEWARD_CLOCK": "2026-01-01T00:00:00Z"}
+    old, young = lanes.new_id(clock_then), lanes.new_id(os.environ)
+    for lane in (old, young):
+        lanes.write_record(other, lane, {"backend": "plain", "kind": "author"})
+    with lanes.locked(other, old):  # as each one's start holds it
+        with lanes.locked(other, young):
+            refused = lab.start("--kind", "author")
+        said = f"steward lane start: the host has 5000 MiB of memory available, and {ONE_STARTED}\n"
+        assert (refused.returncode, refused.stderr) == (1, said)
+        lab.started("--kind", "author")
+
+
+def test_a_start_refuses_once_another_held_the_lock_of_the_hosts_starts_too_long(lab, monkeypatch, capsys):
+    # One paused or stuck in its count holds up the starts of every project on the host: each refuses in a
+    # bounded time, in one line that names the process to end where the system tells which it is (#595).
+    monkeypatch.setattr(lanes, "LOCK_WAIT", 0.1)
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    with watch.flocked(os.open(registry_path(os.environ).parent, os.O_RDONLY)):
+        code = cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
+    said = "steward lane start: another `steward lane start` still holds the lock of this host's lane starts "
+    said += "after 0.1 s, so this one starts no lane: try again later"
+    if sys.platform.startswith("linux"):
+        said += f", or end process {os.getpid()}, which holds it, if it is stuck. Its command: "
+    err = capsys.readouterr().err
+    assert code == 1 and err.startswith(said) and err.count("\n") == 1, err
+    assert lanes.records(lab.root) == {}
+
+
+def test_each_project_on_the_host_counts_once_and_the_callers_own_always(tmp_path):
+    # An earlier steward registered one root under several names, and the caller's own may not be registered,
+    # as after a move, or the registry not be read: no lane counts twice, nor does one of the caller's go
+    # uncounted, which would let its starts pass on the same memory (#595).
+    own, other, link = (tmp_path / name for name in ("own", "other", "link"))
+    for root in (own, other):
+        (root / "local").mkdir(parents=True)
+        lanes.write_record(root, "lane_a", {"backend": "plain", "kind": "author"})
+    link.symlink_to(other)
+    registry = registry_path(os.environ)
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text("".join(f"[[projects]]\nroot = {json.dumps(str(root))}\n" for root in (other, link)))
+    with lanes.locked(own, "lane_a"), lanes.locked(other, "lane_a"):  # as each one's start holds it
+        assert lanes.on_host(own, os.environ) == ([(own, "lane_a"), (other, "lane_a")], {}, None)
+        registry.write_text("[[projects]\n")
+        live, _, unread = lanes.on_host(own, os.environ)
+    assert live == [(own, "lane_a")] and str(registry) in unread
+
+
+def test_a_lane_that_launches_its_agent_while_another_start_counts_is_live(tmp_path, monkeypatch):
+    # Its start lets go of its lock only once its agent runs, here after the count listed the processes: a
+    # count that read the lock last would find neither, and pass on the memory the lane will take (#595).
+    (tmp_path / "local").mkdir()
+    lanes.write_record(tmp_path, "lane_a", {"backend": "plain", "kind": "author", "worktree": str(tmp_path)})
+    with contextlib.ExitStack() as start:
+        start.enter_context(lanes.locked(tmp_path, "lane_a"))
+        monkeypatch.setattr(process, "inside", lambda tree: start.close() or [])
+        assert lanes.on_host(tmp_path, os.environ).live == [(tmp_path, "lane_a")]
+
+
+def test_a_lane_is_live_on_the_host_from_its_record_until_nothing_runs_it(lab, monkeypatch, capsys):
+    # What every project on the host reads of the others' lanes (#595): a lane that starts holds its
+    # lock from before its record, so it counts while its checkout runs no process yet, and nothing it leaves
+    # running keeps that lock, so one whose agent was killed, which the log shows running for good, does not.
+    lab.set_behaviour("exec sleep 60")
+    monkeypatch.chdir(lab.root)
+    write, add, seen = lanes.write_record, plain.add_worktree, []
+
+    def write_record(root, lane, record):
+        write(root, lane, record)
+        seen.append(lanes.on_host(lab.root, os.environ).live)
+
+    def add_worktree(*args):
+        seen.append(lanes.on_host(lab.root, os.environ).live)
+        add(*args)
+
+    monkeypatch.setattr(lanes, "write_record", write_record)
+    monkeypatch.setattr(plain, "add_worktree", add_worktree)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
+    lane = capsys.readouterr().out.strip()
+    lab.wait(lambda: lab.call(1), what="the agent", lane=lane)
+    live = [(lab.root, lane)]
+    assert [*seen, lanes.on_host(lab.root, os.environ).live] == [live, live, live]
+    lab.wait(lambda: not lanes.held(lab.root, lane), what="the lane's lock, free while its agent runs")
+    supervisor = lanes.owned(lab.root, lane)["supervisor"]
+    os.killpg(supervisor["pid"], signal.SIGKILL)
+    lab.wait(lambda: not process._members(supervisor["pid"]), what="the end of the lane's processes")
+    assert lanes.on_host(lab.root, os.environ).live == [] and lab.status(lane) in now.LIVE
+    # What steward cannot read counts as live, and a root that moved away has no lane here
+    lanes.record_path(lab.root, lane).write_text("{")
+    register(lab.tmp / "gone", os.environ)
+    assert lanes.on_host(lab.root, os.environ).live == live
 
 
 @pytest.mark.parametrize("ended", [True, False], ids=["ended", "unended"])

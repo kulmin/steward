@@ -2550,14 +2550,19 @@ def test_a_spawn_whose_record_fails_starts_no_agent_and_says_what_may_still_run(
     assert os.listdir(lab.calls) == ["1.json"] if path != "start" else not lab.calls.exists()  # none its own
 
 
-@pytest.mark.parametrize("at", ["adding", "added", "added, a resume", "another's", "made"])
+@pytest.mark.parametrize(
+    "at",
+    ["adding", "added", "added, a resume", "another's", "made", "work", "work, no index", "lock", "older"],
+)
 def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_removes_it(
     either_lab, monkeypatch, at
 ):
     # Killed while git adds the tree, whose registration git then keeps locked, or once it did, before the
     # record names that registration (#608), or with it on record. The retire frees the branch each time, and
-    # leaves the registration of another tree, whose directory is gone, one in the lane's name too.
-    lab, add = either_lab, dispatch.source_git
+    # leaves the registration of another tree, whose directory is gone, one in the lane's name too. Work left
+    # in the tree, checked out or not, and the owner's lock keep it until they are gone; an older steward's
+    # record, which names no commit checked out, is refused.
+    lab = either_lab
     registrations = lab.source / ".git" / "worktrees"
     git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "owner"), cwd=lab.source)
     shutil.rmtree(lab.tmp / "owner")
@@ -2566,18 +2571,23 @@ def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_rem
         resumed = [lab.started("--kind", "author", "--pr", "7")]
         how, branch = ("--pr", "7", "--resume", *resumed), "feature"
 
+    name, last = {
+        "made": ("preamble", ()),
+        "work": ("git", ("rev-parse", "--absolute-git-dir")),  # the tree checked out
+    }.get(at, ("source_git", ("worktree", "add")))
+    called = getattr(dispatch, name)
+
     def cut_off(*args, **kwargs):
-        if at != "made":
-            if args[1:3] != ("worktree", "add"):
-                return add(*args, **kwargs)
-            add(*args, **kwargs)
-            if at == "adding":
-                (registrations / Path(args[-2]).name / "locked").write_text("initializing")
+        answer = called(*args, **kwargs)
+        if any(word not in args for word in last):
+            return answer
+        if at == "adding":
+            (registrations / Path(args[-2]).name / "locked").write_text("initializing\n")
         raise KeyboardInterrupt  # Ctrl-C, or the coordinator's tool timeout: nothing is logged
 
     (lab.tmp / "spec.md").write_text("Do the thing.")
     with monkeypatch.context() as patched:
-        patched.setattr(dispatch, "preamble" if at == "made" else "source_git", cut_off)
+        patched.setattr(dispatch, name, cut_off)
         patched.chdir(lab.root)
         with pytest.raises(KeyboardInterrupt):
             cli.main(["lane", "start", "--kind", "author", *how, "--spec", str(lab.tmp / "spec.md")])
@@ -2586,6 +2596,25 @@ def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_rem
     assert lab.events(lane) == [] and f"{lane}  author  {worktree}" in steward("now", cwd=lab.root).stdout
     if at == "another's":
         shutil.copy(registrations / "owner" / "gitdir", registrations / lane / "gitdir")
+    notes, why = Path(worktree, "notes"), None
+    if at.startswith("work"):
+        why = "holds work"
+        notes.write_text("mine")
+    elif at == "lock":
+        why = "git keeps it locked"
+        git("worktree", "lock", "--reason", "inspecting", worktree, cwd=lab.source)
+    elif at == "older":
+        why = "has no git directory on record"
+        record = lanes.owned(lab.root, lane)
+        del record["checked_out"]
+        lanes.record_path(lab.root, lane).write_text(json.dumps(record))
+    if why:
+        kept = steward("lane", "retire", lane, cwd=lab.root)
+        assert kept.returncode == 1 and why in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
+        assert os.path.isdir(worktree) and (registrations / lane / "HEAD").is_file()
+        if at == "older":
+            return
+        notes.unlink() if notes.exists() else git("worktree", "unlock", worktree, cwd=lab.source)
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and not os.path.exists(worktree), retired.stderr
     assert (registrations / "owner").is_dir() and (registrations / lane).is_dir() == (at == "another's")

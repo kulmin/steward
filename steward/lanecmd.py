@@ -466,7 +466,7 @@ def start(
             if record.get("launched"):  # `lane retire` stops what is on record first, or refuses if none is
                 left = [(f"the worktree {record['worktree']}, where its agent may still write",)]
             elif record:
-                left = _remove(root, lane, backend, record, record["checked_out"])
+                left = _remove(root, lane, backend, _completed(root, lane, record), record["checked_out"])
         except ERRORS as failed:  # the disk is full, say: named as what is left, never in place of `error`
             left = [dispatch.parts(failed)]
         if adopt:
@@ -1748,6 +1748,7 @@ def _retire(
             if left := _agent_tmp(launch, environ):
                 raise Refused(f"{lane} is retired, but could not remove {recordable(*left[0])}")
             return f"{lane} is already retired"
+        launch = _completed(root, lane, launch)
         kept = _stop(backend, lane, launch, agent_stopped)
         reasons: list[tuple[str, ...]] = [kept] if kept else []
         head = launch.get("removing")  # what is left of a removal that took the link keeps its receipt
@@ -1777,19 +1778,19 @@ def _retire(
             and gitdir is not None
             and (dispatch.counts_as_worktrees(gitdir) or (gitdir.is_dir() and not launch.get("removing")))
         )
-        # A start killed before it recorded the git directory launched no agent: as a refused start's, its
-        # tree holds its checkout alone (`abandon`, #608)
-        if gitdir is None and launch.get("launched") is False:
-            head = launch["checked_out"]
-        elif not reasons and (present or listed):
+        if not reasons and (present or listed):
             linked = not present or dispatch.whole(worktree, gitdir)
-            # A tree whose git link is gone, or was never recorded (an older steward's record), is refused:
-            # the tree's own `.git` is the lane's to redirect. Only a removal of steward's that took the link
-            # (`removing`, see `_remove`) says it holds no work: an earlier retire's, which found it clean and
-            # pushed at that head, its agent stopped, or a refused start's, before any agent ran there. A link
-            # lost any other way may have left work that only its git directory still reads, and the step
-            # deletes (#70, #79, #112).
+            # A tree whose git link is gone, or was never recorded (a start cut off before it recorded the git
+            # directory, or an older steward's record), is refused: the tree's own `.git` is the lane's to
+            # redirect. Only a removal of steward's that took the link (`removing`, see `_remove`) says it
+            # holds no work: an earlier retire's, which found it clean and pushed at that head, its agent
+            # stopped, or a refused start's, before any agent ran there. A link lost any other way may have
+            # left work that only its git directory still reads, and the step deletes (#70, #79, #112).
             head = None if linked else launch.get("removing")
+            # A start killed before its checkout left no work either: no index, and a `.git` at most (#608)
+            bare = launch.get("launched") is False and not (gitdir and os.path.lexists(gitdir / "index"))
+            if bare and (not present or all(at.name == ".git" and at.is_file() for at in worktree.iterdir())):
+                head = head or launch.get("checked_out")
             if not linked and not head and gitdir is None:
                 reasons.append(
                     (
@@ -2149,6 +2150,20 @@ def _stop(
     return backend.stop(lane, agent_stopped)
 
 
+def _completed(root: Path, lane: str, launch: dict) -> dict:
+    """The lane's launch record, with the git directory git made for a start cut off before it recorded one,
+    only while that names the lane's tree (#608), and without the lock a git killed there left, untranslated
+    (`add_worktree`), never the owner's. As it is for an older steward's, which has no `checked_out`."""
+    cut_off = launch.get("launched") is False and launch.get("checked_out") and not launch.get("gitdir")
+    if cut_off and launch.get("worktree") and not dispatch.followed(launch, registrations=True):
+        gitdir = Path(dispatch._common(root / "src" / launch["repo"]), "worktrees", lane)
+        if (link := dispatch.recorded(gitdir)) and events.same(link.parent, dispatch.resolved(launch)[0]):
+            if (lock := gitdir / "locked").is_file() and events.contents(lock).strip() == b"initializing":
+                lock.unlink()
+            return lanes.update_record(root, lane, gitdir=str(gitdir))
+    return launch
+
+
 def _remove(
     root: Path, lane: str, backend: dispatch.DispatchBackend, launch: dict, head: str | None
 ) -> list[tuple[str, ...]]:
@@ -2170,13 +2185,7 @@ def _remove(
     if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git and Orca refuse it, and so does steward
         return [dispatch.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]
     lanes.update_record(root, lane, removing=head)
-    source = root / "src" / launch["repo"]
-    # A start cut off before it recorded the registration: deleted first, as `add_worktree` deletes a refused
-    # start's, though git, killed as it made the tree, left it locked
-    if not gitdir and launch.get("launched") is False and (gitdir := dispatch.unrecorded(source, launch)):
-        launch = {**launch, "gitdir": str(gitdir)}
-        dispatch.delete(gitdir)
-    left = backend.remove(lane, source, launch)
+    left = backend.remove(lane, root / "src" / launch["repo"], launch)
     if left and dispatch.whole(Path(worktree), gitdir):
         lanes.update_record(root, lane, removing=None)
     if not left:  # the MCP config steward rendered beside it (`mcp.arguments`), no lane's work

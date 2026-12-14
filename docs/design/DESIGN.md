@@ -865,15 +865,17 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   root's repository from such a tree. A start killed
   before `lane.started` (in its checkout, say) logs nothing, so `steward now` lists the launch records with neither
   `lane.started` nor a retirement as unfinished starts, for `lane retire`. A refused start removes the
-  worktree it made unchecked only while no agent was ever launched there, since only its checkout is there,
-  and so does `lane retire` of a start killed before it recorded the tree's git directory, which then launched
-  none: first the registration git made there, which holds the branch, locked or not, only while its
-  `gitdir` names the tree steward chose for the lane (#608). Else
+  worktree it made unchecked only while no agent was ever launched there, since only its checkout is there;
   `lane retire` removes a worktree only once the owner's checks find it clean and pushed, launched or not,
   its directory gone too, save what the receipt above covers and what has no git directory: the checks read
   through the launch record's git directory, whatever is left of it, whose HEAD, index and `modules` the
   removal would delete, its index's staged changes standing for the uncommitted ones a gone directory took
-  with it, and what they cannot read counts as work (#275). A directory in the tree the owner cannot read and
+  with it, and what they cannot read counts as work (#275). Of a start killed before it recorded that git
+  directory, whose registration holds the branch, a retire first records the one git made, only while its
+  `gitdir` names the lane's tree, and lifts git's own lock there, never the owner's, so the same checks run
+  (#608): one killed before its checkout, with no index and at most a `.git` in the tree, holds no work, while
+  one killed during it is kept and named, as its missing files read as changes.
+  A directory in the tree the owner cannot read and
   search, of which `git status` only warns, listing nothing in it, refuses a retire or a resume before
   anything is removed or handed over, found by a walk that follows no link: the refusal names it, and its
   step makes it and all in it readable and writable by the owner, each directory searchable too, after which

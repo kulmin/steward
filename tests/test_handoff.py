@@ -544,33 +544,42 @@ def listing(lab, syncthing, monkeypatch, area, before, after):
     monkeypatch.setattr(syncthing, "tree", tree)
 
 
-def test_a_handoff_passes_its_log_written_before_and_after_syncthing_lists_it(lab, syncthing, monkeypatch):
-    # As a live lane's supervisor or agent writes it while `--park` checks (#618): the index holds the day
-    # file neither as it was before the scan nor as it is after the listing
+@pytest.mark.parametrize("back", [0, 5])
+def test_a_handoff_passes_its_log_written_before_and_after_syncthing_lists_it(
+    lab, syncthing, monkeypatch, back
+):
+    # As a live lane's supervisor or agent writes it while `--park` checks (#618), on a clock set `back` by
+    # some seconds since the scan too: the index holds the day file neither as it was before the scan nor as
+    # it is after the listing
     assert cli.main(["note", "a day file in this host's log"]) == 0
+    (day,) = (lab.root / "state" / "log" / host(lab.root)).glob("*.jsonl")
     environ = dict(os.environ)
 
     def write():
         lanes.append(lab.root, "lane_2", "lane.heartbeat", {"phase": "one"}, environ, by="lane:lane_2")
+        os.utime(day, (time.time() - back,) * 2)
 
     listing(lab, syncthing, monkeypatch, "state", write, write)
     assert cli.main(["handoff"]) == 0
     assert len(logged(lab, "lane.heartbeat")) == 2
 
 
+@pytest.mark.parametrize("at", ["memory/note.md", "state/log/{host}/note.md"])
 def test_a_handoff_refuses_a_file_syncthing_ignores_saved_while_it_is_asked(
-    lab, syncthing, monkeypatch, capsys
+    lab, syncthing, monkeypatch, capsys, at
 ):
     # The index holds only the peer's copy of the note, between the two saves here in size and time, and a
-    # save that Syncthing ignores never leaves this machine (#618)
-    note = lab.root / "memory" / "note.md"
+    # save that Syncthing ignores never leaves this machine (#618); beside this host's day files too
+    note = lab.root / at.format(host=host(lab.root))
+    note.parent.mkdir(parents=True, exist_ok=True)
 
     def save(size, age):
         note.write_bytes(b"n" * size)
         os.utime(note, (time.time() - age,) * 2)
 
     save(100, 7 * 86400)
-    listing(lab, syncthing, monkeypatch, "memory", lambda: save(150, 86400), lambda: save(200, 0))
+    area = at.partition("/")[0]
+    listing(lab, syncthing, monkeypatch, area, lambda: save(150, 86400), lambda: save(200, 0))
     assert f"does not sync {note}, which the next machine needs" in refused(capsys)
     assert unchanged(lab)
 

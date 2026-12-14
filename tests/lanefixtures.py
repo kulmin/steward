@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from helpers import CHECKOUT, ORCA_FAKES, steward, write_script
+from helpers import CHECKOUT, ORCA_FAKES, SAMPLES, steward, write_script
 
 from steward import cache, dispatch, lanes, lease, plain, process
 
@@ -333,7 +333,7 @@ def build(root, tmp_path, fake_bin, monkeypatch, made):
         git("clone", "--quiet", "https://github.com/kulmin/app.git", str(lab.source), cwd=tmp_path)
         hold(lab.origin, (root / "local" / "host-id").read_text().strip())
         for path, template in repos.items():
-            shutil.copytree(path, template, symlinks=True)
+            shutil.copytree(path, template, symlinks=True, ignore=SAMPLES)
     (root / "rules" / "touch-it-move-it.md").write_text(RULE)
     lab.configure()
     # Claude's config in the test's HOME, where steward records a Claude Orca lane's worktree trusted, and

@@ -87,11 +87,12 @@ def isolated_env(tmp_path, monkeypatch):
 def running_with(variable):
     """The processes whose environment holds `variable` (NAME=value), with their command lines; never the
     multiprocessing resource tracker that serves this runner until it exits."""
-    found = {}
-    for entry in Path("/proc").glob("[0-9]*"):
+    found, encoded = {}, variable.encode()
+    for pid in filter(str.isdigit, os.listdir("/proc")):  # after every row, so as text, not `Path`s
         try:
-            if variable.encode() in (entry / "environ").read_bytes().split(b"\0"):
-                found[int(entry.name)] = process.command(int(entry.name)) or ""
+            with open(f"/proc/{pid}/environ", "rb") as environ:
+                if encoded in environ.read().split(b"\0"):
+                    found[int(pid)] = process.command(int(pid)) or ""
         except OSError:  # gone, or not ours
             continue
     return {pid: line for pid, line in found.items() if "multiprocessing.resource_tracker" not in line}

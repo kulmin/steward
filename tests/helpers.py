@@ -159,6 +159,8 @@ import steward
 for module in pkgutil.iter_modules(steward.__path__):
     if module.name != "__main__":  # which runs a command
         importlib.import_module(f"steward.{module.name}")
+# the parser every command makes before it reads its arguments, made here once: each child parses with its own
+steward.cli.build_parser = lambda parser=steward.cli.build_parser(): parser
 del sys.path[0]  # which the launcher inserts again
 # the launcher's own test: under any other encoding it would exec itself, so the caller runs it by exec
 encodings = (sys.getfilesystemencoding(), locale.getpreferredencoding(False))
@@ -407,6 +409,10 @@ def _forked(control, argv, cwd, environ, stdin, text, timeout):
     return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
 
 
+# What no template of a repository holds: git's sample hooks, which would be most of the files a row copies
+SAMPLES = shutil.ignore_patterns("*.sample")
+
+
 def initialised(root, made):
     """`root`, a freshly initialised project root: the worker's first `steward init --new` of its name (in
     `made`), copied and registered in the test's HOME."""
@@ -416,7 +422,7 @@ def initialised(root, made):
         register(root, os.environ)
     else:
         assert steward("init", "--new", str(root)).returncode == 0
-        shutil.copytree(root, template, symlinks=True)
+        shutil.copytree(root, template, symlinks=True, ignore=SAMPLES)
     return root
 
 

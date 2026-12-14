@@ -1470,10 +1470,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `CODEX_THREAD_ID`, `CODEX_SESSION_ID` and `CODEX_CI` (C1, #512). These are what the lane's own `orca` and
   `steward lane` commands need, so nothing is cleared there.
 - **Process identity.** Steward records the supervisor's PID together with its start time
-  (`/proc/<pid>/stat` on Linux, `ps -o lstart=` on macOS) and checks both before every liveness check and
-  signal, so a reused PID is treated as gone and never signalled; before a signal the leader's command line
-  must still be `lane supervise <lane>`, or read empty, as a leader's does in its exit window (its memory
-  released before it is a zombie), when it runs no other program. Stopping signals the supervisor's process
+  (`/proc/<pid>/stat` on Linux; on macOS `ps -o lstart=`, asked in the C locale and in UTC and kept in seconds
+  since the epoch, so it is one whatever the caller's locale and zone; a record from before #624 holds the
+  text `ps` wrote, and is compared with what it writes in the caller's) and checks both before every liveness
+  check and signal, so a reused PID is treated as gone and never signalled; before a signal the leader's
+  command line must still be `lane supervise <lane>`, or read empty, as a leader's does in its exit window (its
+  memory released before it is a zombie), when it runs no other program. Stopping signals the supervisor's process
   group: SIGTERM, then SIGKILL for whatever is left once the leader has ended or 5 s passed. Steward signals
   a group only once it identifies it as the supervisor's: its recorded leader, with its recorded start
   time, or, when the leader is gone (an orphaned agent, a child the agent left), a living member that

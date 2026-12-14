@@ -16,6 +16,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path, PurePosixPath
 from unittest.mock import Mock
@@ -2618,7 +2619,9 @@ def test_the_tool_s_files_change_only_while_no_steward_loads_them_and_no_stop_cu
     handler = signal.signal(signal.SIGTERM, lambda *_: stops.append(None))
     try:
         with resume_module._swapping(lab.tool):
-            os.kill(os.getpid(), signal.SIGTERM)
+            # To this thread: pytest-xdist's worker has another, which may take a signal sent to the process, so
+            # the handler runs meanwhile; `steward watch tool` and `steward resume` have one alone (#602)
+            signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
             assert not stops
         assert stops
     finally:

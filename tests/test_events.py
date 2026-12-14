@@ -542,6 +542,31 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
     assert tree(outside) == before
 
 
+@pytest.mark.parametrize("directory", ["there", "gone"])
+def test_a_file_another_caller_creates_at_the_same_moment_opens_where_macos_answers_enoent(
+    tmp_path, monkeypatch, directory
+):
+    # macOS answers ENOENT to the loser of two `openat(O_CREAT)` of one new name, and finds it the next time:
+    # a lock or a day file that two commands first made at once refused one of them (#614)
+    path, opened, creates = tmp_path / "local" / "init.lock", os.open, []
+
+    def macos(name, flags, mode=0o777, *, dir_fd=None):
+        if flags & os.O_CREAT:
+            creates.append(name)
+            if directory == "gone" or len(creates) == 1:
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
+        return opened(name, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", macos)
+    if directory == "there":
+        os.close(events.own_file(path, "lock", top=tmp_path))
+        assert path.is_file()
+    else:  # never without end, and refused as before
+        with pytest.raises(FileNotFoundError) as refused:
+            events.own_file(path, "lock", top=tmp_path)
+        assert refused.value.filename == str(path) and len(creates) == events.CREATES
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes in a read-only directory")
 @pytest.mark.parametrize("write", ["a file in a directory it makes", "a file it replaces"])
 def test_a_refusal_below_a_walked_directory_names_the_whole_path(project, write):

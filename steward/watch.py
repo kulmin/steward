@@ -44,7 +44,7 @@ PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` p
 RELAY = "relay.cursor"  # the relay's cursor; not `.json`, which names a watcher's file here (`cache`)
 LOW = "lanes.low"  # whether `watch lanes` said LOW and no lane may start since (`_memory`); no `.json` either
 ROOT = "root.armed"  # this host's last root (`claim`), which the watchers run for and a relay re-arms for
-# What that file holds; `adopted` only for a session `steward adopt` recorded: whether that finished
+# What that file holds; `adopted`: whether `steward adopt` recorded it, not `steward root`
 ARMED = {"pid": range(1, 2**31), "started": str, "agent": str, "adopted": bool}
 UNHELD = "this machine does not hold the lease: once it does, run `steward adopt`"  # `away`
 RENEWED = "STEWARD_RENEWED"  # names the lock's descriptor to the process a watcher execs (`_Renewal`)
@@ -113,47 +113,14 @@ def instances(root: Path) -> list[str]:
     ]
 
 
-@contextlib.contextmanager
-def _record(root: Path) -> Iterator[Callable[[dict], None]]:
-    """What writes the record of this host's last root (`ROOT`), under its lock, so that what the caller reads
-    of it there is what it changes."""
-    local, file = events.local_dir(root), cache.monitors_dir(root) / ROOT
-    cause = "steward cannot take the lock of the root's record"
-    with locked(file.with_name(f"{ROOT}.lock"), top=local, cause=cause):
-        yield lambda last: events.replace(file, json.dumps(last), top=local)
-
-
-def claim(root: Path, agent: str, session: list[int] | None = None) -> dict:
-    """Record the root the watchers run for (`ROOT`), by its pid and start time, so a reused pid is never it:
-    this process, which `steward root` execs its agent in, in place of any other; or the running `session`
-    `steward adopt` runs in (`environment.session`), its adoption unfinished until `finish`, refused while
-    another root lives. Returns the record: that of a session on record already, by any of its processes, as
-    it is. Read and written under one lock, so of two sessions at once one wins."""
-    with _record(root) as write:
-        if session and (last := claimed(root, session)):
-            return last
-        pid = session[0] if session else os.getpid()
-        last = {"pid": pid, "started": process.start_time(pid), "agent": agent}
-        write(last := last | ({"adopted": False} if session else {}))
+def claim(root: Path, agent: str, adopted: int | None = None) -> dict:
+    """Record the root the watchers run for (`ROOT`), by its pid and start time, so a reused pid is never it,
+    in place of any other, and return the record: this process, which `steward root` execs its agent in, or
+    the session `adopted`, for which this is the one write that makes it the root (`launch.run_adopt`)."""
+    pid = adopted or os.getpid()
+    last = {"pid": pid, "started": process.start_time(pid), "agent": agent, "adopted": bool(adopted)}
+    events.replace(cache.monitors_dir(root) / ROOT, json.dumps(last), top=events.local_dir(root))
     return last
-
-
-def finish(root: Path, last: dict, session: list[int], log_start: Callable[[], object]) -> None:
-    """End the adoption of `session`, whose record `claim` gave as `last`: log its start and record it as
-    finished, unless an overlapping run of the same session did. One that refused meanwhile may have taken the
-    record back, so it is written whole; refused when another root has it since."""
-    with _record(root) as write:
-        if unfinished(claimed(root, session)):
-            log_start()
-            write({**last, "adopted": True})
-
-
-def disclaim(root: Path, session: list[int]) -> None:
-    """Take back the record of `session` while its adoption is unfinished still, as an overlapping run of the
-    same session may have finished it since the caller looked."""
-    with _record(root) as write:
-        if (last := armed(root)) and last["pid"] in session and unfinished(last):
-            write({})  # which names no root (`armed`)
 
 
 def claimed(root: Path, session: list[int]) -> dict | None:
@@ -164,17 +131,12 @@ def claimed(root: Path, session: list[int]) -> dict | None:
     raise Refused(f"another session coordinates {root} and still runs: {last['agent']}, pid {last['pid']}")
 
 
-def unfinished(last: dict | None) -> bool:
-    """Whether the root on record (`armed`) is none yet: no session, or one whose `steward adopt` was cut off
-    before it knew that no other machine holds the lease and logged the start. Only its next one goes on."""
-    return last is None or last.get("adopted") is False
-
-
 def away(root: Path, environ: dict[str, str]) -> str | None:
     """Why no watcher is armed for a root on record (`_rearm`, `steward adopt`) and what ends that, or None:
-    `steward handoff` stopped them on purpose, whatever it did with the lease, and neither `steward resume`
-    (`run.started`) nor `steward root` took the project up here since, which no adoption does; or the last
-    lease this host's log holds is not this host's, but never before a first one, which a root may take."""
+    `steward handoff` stopped them on purpose, whatever it did with the lease, and nothing took the project up
+    here since: `steward resume` (`run.started`), `steward root`, or this host taking the lease, never an
+    adoption's start; or the last lease this host's log holds is not this host's, but never before a first
+    one, which a root may take."""
     from steward import lease  # which imports the cache, which imports this module
 
     here = events.host_id(root, environ, create=True)
@@ -182,7 +144,8 @@ def away(root: Path, environ: dict[str, str]) -> str | None:
         last = lease.logged(connection)
         rows = connection.execute(
             "SELECT kind, data FROM events WHERE host = ? AND actor = 'root'"
-            " AND kind IN ('handoff', 'run.started', 'root.started') ORDER BY hlc DESC, id DESC",
+            " AND kind IN ('handoff', 'run.started', 'root.started', 'lease.taken', 'lease.stolen')"
+            " ORDER BY hlc DESC, id DESC",
             (here,),
         )
         turns = (row["kind"] for row in rows if not lanes.event_data(row).get("adopted"))
@@ -221,20 +184,31 @@ def _serves(root: Path, name: str, pid: int) -> bool:
 
 def _start(root: Path, environ: dict[str, str], names: list[str], flag: str, pid: int) -> None:
     """Start each watcher of `names` for the root `pid` (`arm`), in a session of its own, its stderr its log
-    in `local/monitors/` (`<name>.log`), as nothing of the terminal's is read once the agent draws there."""
+    in `local/monitors/` (`<name>.log`), as nothing of the terminal's is read once the agent draws there. One
+    that cannot be started keeps no other from it: refused once each was tried, naming those that failed."""
     launcher = [sys.executable, str(dispatch.CHECKOUT / "bin" / "steward"), "--project", str(root), "watch"]
+    failed: list[str] = []
     for name in names:
         log_file = cache.monitors_dir(root) / f"{name}.log"
-        with os.fdopen(events.own_file(log_file, "data", top=events.local_dir(root)), "ab") as stderr:
-            subprocess.Popen(
-                [*launcher, *name.split(), flag, str(pid)],
-                cwd=root,
-                env=environ,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=stderr,
-                start_new_session=True,
-            )
+        try:
+            with os.fdopen(events.own_file(log_file, "data", top=events.local_dir(root)), "ab") as stderr:
+                subprocess.Popen(
+                    [*launcher, *name.split(), flag, str(pid)],
+                    cwd=root,
+                    env=environ,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=stderr,
+                    start_new_session=True,
+                )
+        except ERRORS as error:
+            failed += [
+                "; " if failed else "",
+                f"`steward watch {name}` does not start: ",
+                *dispatch.parts(error),
+            ]
+    if failed:
+        raise Refusal(*failed)
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -602,9 +576,9 @@ def armed(root: Path) -> dict | None:
 
 def claude_root(root: Path) -> dict | None:
     """This host's last root while it runs (`armed`), when it is a Claude one, for which alone a relay arms
-    the watchers (`_rearm`), and no adoption of it was cut off (`unfinished`)."""
+    the watchers (`_rearm`)."""
     last = armed(root)
-    return None if unfinished(last) or last["agent"] != "claude" else last
+    return last if last and last["agent"] == "claude" else None
 
 
 def _rearm(root: Path, environ: dict[str, str]) -> None:

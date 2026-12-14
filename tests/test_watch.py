@@ -23,14 +23,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from helpers import ADOPT, CHECKOUT, STEP, TIMEOUT, on_host, set_memory, soon, steward, write_script
-from lanefixtures import Session, git, orca_lab, plain_lab
+from helpers import ADOPT, CHECKOUT, STEP, TIMEOUT, Cut, on_host, set_memory, soon, steward, write_script
+from lanefixtures import Session, git, orca_lab, plain_lab, trust
 
 from steward import (
     blobs,
     cache,
     dispatch,
-    doctor,
     environment,
     events,
     inbox,
@@ -45,7 +44,7 @@ from steward import (
 from steward import expect as expect_module
 from steward import orca as orca_module
 from steward.clock import Hlc
-from steward.dispatch import RESTORE, Refusal, Refused, Written
+from steward.dispatch import RESTORE, Refusal, Written
 from steward.expect import close_lane as expectations_close
 from steward.expect import tick as expectations_tick
 from steward.orca import call as orca_call
@@ -655,13 +654,16 @@ def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(
     try:
         soon(lambda: running() == [], "the watchers to end with their session")
         # The next, as one that resumed the session that ended. Once it is on record, a watcher that cannot
-        # start is a warning, never a refusal, and all else of the adoption is said and done.
-        (record.parent / "tool.log").unlink()
-        (record.parent / "tool.log").mkdir()
+        # start is a warning, never a refusal, and all else of the adoption is said and done, the others' too.
+        broken = record.parent / f"{names[0]}.log"
+        broken.unlink()
+        broken.mkdir()
         code, said = other.steward("adopt")
         assert code == 0 and said.startswith("adopted: ") and "\nkept: the MCP" in said, said
-        assert "\nwarning: not every watcher was started" in said and len(starts()) == 2
-        (record.parent / "tool.log").rmdir()
+        assert "\nwarning: not every watcher runs" in said and len(starts()) == 2
+        assert re.findall("`steward watch (.+?)` does not start", said) == names[:1]
+        soon(lambda: running() == names[1:], "each watcher but that one")
+        broken.rmdir()
         code, said = other.steward("adopt")
         assert code == 0 and said.startswith("ready: ") and "warning:" not in said, said
         assert running() == names
@@ -669,40 +671,36 @@ def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(
         other.end()
 
 
-def test_an_adoption_that_was_killed_is_finished_by_the_next_one_and_by_nothing_else(
-    project, tmp_path, monkeypatch
+@pytest.mark.parametrize("written", [False, True], ids=["before the write", "after it"])
+def test_an_adoption_killed_around_its_one_write_leaves_no_root_or_a_whole_one(
+    project, tmp_path, monkeypatch, written
 ):
-    # #593: a kill once the session is on record leaves that alone. Until an adoption ends, the session is no
-    # root: its relay arms nothing, as another machine may hold the lease, and doctor names what goes on.
-    names = watch.instances(project)
-    guard, start = project / ".claude" / "settings.local.json", {"agent": "claude", "adopted": True}
-
-    def starts():
-        return [event["data"] for event in logged(project, "root") if event["kind"] == "root.started"]
-
+    # #593: before it nothing arms a watcher for the session, and the next adoption starts anew; after it the
+    # relay would arm them, and the next one says `ready` and what the session keeps, which was never said.
+    names, claim = watch.instances(project), watch.claim
+    guard = project / ".claude" / "settings.local.json"
     guard.unlink()
     session = Session(tmp_path / "agents", "claude", project)
+
+    def killed(*args):
+        if written:
+            claim(*args)
+        raise Cut
+
     try:
-        watch.claim(project, "claude", [session.process.pid])
         with monkeypatch.context() as patched:
-            patched.setattr(os, "fork", lambda: pytest.fail("the relay armed a session that is no root yet"))
-            watch._rearm(project, dict(os.environ))
-        report = doctor.diagnose(str(project), dict(os.environ), project)
-        (line,) = (check["detail"] for check in report["checks"] if check["name"] == "watchers")
-        assert f"(pid {session.process.pid}) did not finish `steward adopt`" in line
+            patched.setattr(environment, "session", lambda: ("claude", "", [session.process.pid]))
+            patched.setattr(watch, "claim", killed)
+            with pytest.raises(Cut):
+                launch.run_adopt(argparse.Namespace(project=str(project)))
+        assert guard.exists() and bool(watch.claude_root(project)) is written
         # One of an earlier root's watchers still holds its lock: this root's waits for it, never left out
         local = events.local_dir(project)
         with watch.locked(cache.monitors_dir(project) / "lanes.lock", top=local, cause="held"):
             code, said = session.steward("adopt")
-        assert code == 0 and said.startswith("adopted: ") and "\nkept: the MCP" in said, said
-        assert guard.exists() and starts() == [start]
+        assert code == 0 and said.startswith("ready: " if written else "adopted: "), said
+        assert "\nkept: the MCP" in said and "warning:" not in said, said
         soon(lambda: all(watch.running(project, name) for name in names), "every watcher")
-        # Cut off after that start, before it said anything: the next one says what this session keeps, and a
-        # guard that could not be written then is written now
-        guard.unlink()
-        code, said = session.steward("adopt")
-        assert code == 0 and said.startswith("ready: ") and "\nkept: the MCP" in said, said
-        assert guard.exists() and starts() == [start]
     finally:
         session.end()
 
@@ -729,11 +727,21 @@ def test_adopting_in_a_session_steward_root_started_changes_nothing(project, tmp
 
 
 UNFIT = {  # the session's agent, its arguments, its cwd below the root, its environment, what it says
-    "below the root": ("claude", (), "src", {}, "this claude session was not started at the root "),
+    "below the root": ("claude", (), "src", {}, "keeps it off the owner: it was not started at the root "),
     "a lane": ("claude", (), "", {"STEWARD_LANE": "lane_1"}, "the role here is lane "),
-    "no guard": ("codex", (), "", {}, "lets the codex coordinator ask the owner interactively, and this"),
-    "late guard": ("codex", (), "", {}, "config.toml changed after this session started, and Codex"),
-    "guard not read": ("claude", ("--setting-sources", "user"), "", {}, "user, which leaves out `local`"),
+    "no guard": (
+        "codex",
+        (),
+        "",
+        {},
+        "lets the codex coordinator ask the owner interactively. `steward init",
+    ),
+    "late guard": ("codex", (), "", {}, "keeps it off the owner: that changed after it started, and Codex"),
+    "other settings": ("claude", ("--setting-sources", "user"), "", {}, "with --setting-sources user."),
+    "no settings": ("claude", ("--restricted", "--tools", "default"), "", {}, "started with --restricted."),
+    "restricted": ("claude", (), "", {"CLAUDE_CODE_RESTRICTED": "1"}, "with CLAUDE_CODE_RESTRICTED set"),
+    "other folder": ("codex", ("-C", "/"), "", {}, "keeps it off the owner: it was started with -C"),
+    "untrusted": ("codex", (), "", {}, "its config does not trust the root"),
     "unreadable guard": ("claude", (), "", {}, "cannot be read as claude's settings"),
     "shared server": ("codex", ("-p", "a", "--b", "app-server"), "", {}, "its tools in a shared app server"),
 }
@@ -744,6 +752,7 @@ def test_a_session_that_cannot_coordinate_is_told_why_and_nothing_changes(projec
     agent, args, below, env, why = UNFIT[cause]
     (project / "src").mkdir(exist_ok=True)
     guard = project / dispatch.NO_ASK_FILES[agent][0]
+    trust(project, "untrusted" if cause == "untrusted" else "trusted")
     if cause == "no guard":
         guard.unlink()
     elif cause == "unreadable guard":
@@ -775,6 +784,7 @@ def test_a_session_is_found_on_either_system_under_any_name_of_its_home(
     # to (`-ww`), and lsof escapes each byte its locale does not print. Faked here, on no real Mac.
     home = tmp_path / "zoë's b" / ("x" * 80)
     home.mkdir(exist_ok=True)
+    trust(project)
     session = Session(home, agent, project)
     cut = (
         f'case "$*" in *-ww*) exec {shutil.which("ps")} "$@" ;; esac; {shutil.which("ps")} "$@" | cut -c1-79'
@@ -787,66 +797,44 @@ def test_a_session_is_found_on_either_system_under_any_name_of_its_home(
     monkeypatch.setattr(sys, "platform", platform)
     try:
         found, given, pids = environment.session()
-        launch._fit(project, found, given, pids[0])
+        launch._fit(project, found, given, pids[0], dict(os.environ))
         assert (found, pids) == (agent, [session.process.pid])
     finally:
         session.end()
 
 
-def test_of_two_sessions_adopting_at_once_one_wins_and_the_other_refuses(project, monkeypatch):
-    # Each waits, as it reads the record, for the other to read it too: under the one lock it never does.
-    sessions = [subprocess.Popen(["sleep", "60"]) for _ in range(2)]
-    read, both = watch.armed, threading.Barrier(2)
+def test_of_two_sessions_adopting_at_once_one_wins_and_the_other_refuses(project, monkeypatch, capsys):
+    # Each waits, as it reads the record, for the other to read it too: under the one lock it never does. One
+    # that waited for that lock in vain refuses, but for the session on record, the root whoever runs.
+    sessions = [subprocess.Popen(["sleep", "60"], cwd=project) for _ in range(2)]
+    read, both, its = watch.claimed, threading.Barrier(2), threading.local()
 
-    def armed(root):
-        found = read(root)
+    def claimed(root, session):
+        found = read(root, session)
         with contextlib.suppress(threading.BrokenBarrierError):
             both.wait(0.5)
         return found
 
-    def claim(session):
-        try:
-            return watch.claim(project, "claude", [session.pid])
-        except Refused as error:
-            return str(error)
+    def adopt(session):
+        its.pid = session.pid
+        return launch.run_adopt(argparse.Namespace(project=str(project)))
 
-    monkeypatch.setattr(watch, "armed", armed)
+    monkeypatch.setattr(environment, "session", lambda: ("claude", "", [its.pid]))
+    monkeypatch.setattr(launch, "_arm", lambda *_: [])
+    lock = cache.monitors_dir(project) / f"{watch.ROOT}.lock"
     try:
-        with ThreadPoolExecutor(2) as pool:
-            refused, won = sorted(pool.map(claim, sessions), key=lambda said: isinstance(said, dict))
-        assert won == read(project) and f"still runs: claude, pid {won['pid']}" in refused
-    finally:
-        for session in sessions:
-            session.kill()
-            session.wait()
-
-
-def test_overlapping_adoptions_of_one_session_leave_it_on_record_when_either_finishes(project):
-    # #593: the one that refuses, whatever it read before, takes back no record the other finished; nor does
-    # one taken back stand in the other's way, unless another session was recorded in between.
-    sessions = [subprocess.Popen(["sleep", "60"]) for _ in range(2)]
-    one, other, starts = [sessions[0].pid], [sessions[1].pid], []
-
-    def finish(last):
-        watch.finish(project, last, one, lambda: starts.append(last["pid"]))
-
-    try:
-        last = watch.claim(project, "claude", one)
-        finish(last)
-        watch.disclaim(project, one)
-        finish(last)
-        assert watch.armed(project) == {**last, "adopted": True} and starts == one
-        events.replace(cache.monitors_dir(project) / watch.ROOT, "{}", top=events.local_dir(project))
-        last = watch.claim(project, "claude", one)
-        watch.disclaim(project, one)
-        assert watch.armed(project) is None
-        finish(last)
-        assert watch.armed(project) == {**last, "adopted": True} and starts == one * 2
-        events.replace(cache.monitors_dir(project) / watch.ROOT, "{}", top=events.local_dir(project))
-        watch.claim(project, "claude", other)
-        with pytest.raises(Refused, match="another session coordinates"):
-            finish(last)
-        assert watch.armed(project)["pid"] == other[0] and starts == one * 2
+        with monkeypatch.context() as patched, watch.locked(lock, top=events.local_dir(project), cause=""):
+            patched.setattr(launch, "WAITED", 0.1)
+            assert adopt(sessions[0]) == 1 and watch.armed(project) is None
+            assert "another `steward adopt` still runs" in capsys.readouterr().err
+        with monkeypatch.context() as patched, ThreadPoolExecutor(2) as pool:
+            patched.setattr(watch, "claimed", claimed)
+            assert sorted(pool.map(adopt, sessions)) == [0, 1]
+        won = watch.armed(project)["pid"]
+        assert f"still runs: claude, pid {won}" in capsys.readouterr().err
+        with monkeypatch.context() as patched, watch.locked(lock, top=events.local_dir(project), cause=""):
+            patched.setattr(launch, "WAITED", 0.1)
+            assert adopt(next(each for each in sessions if each.pid == won)) == 0
     finally:
         for session in sessions:
             session.kill()

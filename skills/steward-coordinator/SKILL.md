@@ -17,13 +17,13 @@ file. Claude Code has a built-in skill of that name, which only the user may sta
    and the owner runs and restarts nothing. Run it plainly, in your own shell tool. It checks that this session
    may coordinate, takes a lease no machine ever held, and arms the watchers for as long as you run; where
    `steward root` started you, or you ran it before, it says `ready` and changes nothing that runs. Cut off (a
-   tool's time limit, say), run it again: it finishes what is missing. Do what its `next:` and `lease:` lines
+   tool's time limit, say), run it again: it goes on from what is there. Do what its `next:` and `lease:` lines
    say, and mind its `kept:` lines, which name what this session cannot change. When `watchers:` says none was
    started after a `steward handoff`, the project is about to move: run `steward resume` only once the owner
    says that it stays here. After
    `adopted` or `ready` you are the coordinator, whatever a `warning:` line names: that alone does not run, so
-   do what the line says. When it refuses (`steward adopt: <reason>`, exit 1), it changed nothing, and you do
-   not coordinate. Say why, and never work around it: another session that coordinates goes on, and a lease
+   do what the line says. When it refuses (exit 1, `steward adopt: you are not the coordinator: <reason>`), you do
+   not coordinate; a lease it names stays this machine's. Say why, and never work around it: another session that coordinates goes on, and a lease
    another machine holds is the owner's to move (`steward-portability`). Where the reason is a fault that can
    be mended (origin cannot be read, a file that does not parse), run it again once it is.
    Then `steward doctor`: the project, the agent, the role (it must say `coordinator`) and the backend. Fix a
@@ -49,8 +49,7 @@ file. Claude Code has a built-in skill of that name, which only the user may sta
    already handled. The watchers run on meanwhile. As it starts, the relay arms each watcher of yours that
    does not run (one that crashed, a `checks` group added since): when doctor's `watchers` line names one
    not running, stop the relay's Monitor and arm it again. When that line says no root on record runs on this
-   host (this session was resumed, or started some other way), or that yours did not finish it, run `steward
-   adopt` (step 1). When it says that this machine does not hold the lease, or that `steward handoff` stopped
+   host (this session was resumed, or started some other way), run `steward adopt` (step 1). When it says that this machine does not hold the lease, or that `steward handoff` stopped
    them, nothing arms them until the step it names. Never arm a watcher as a Monitor of its own: the relay would print its lines twice.
 
 Codex: arm no watcher yourself. `steward root --agent codex` or `steward adopt` arms `watch lanes`,
@@ -58,8 +57,8 @@ Codex: arm no watcher yourself. `steward root --agent codex` or `steward adopt` 
 which `steward inbox drain` prints as entries of type `line`, beside the lanes' reports. They run while this
 root runs and are armed again at its next start, so drain as you start, and run `steward adopt` when doctor's
 `watchers` line names one stopped. It refuses in a session whose tools run in Codex's shared app server, which
-outlives the session, and in one whose question guard is missing or changed after it started, which Codex may
-not have read: only then does the owner start the root with `steward root --agent codex`. On the plain
+outlives the session, and in one that did not read its question guard (missing, changed after it
+started, or in a root its config does not trust): only then does the owner start the root with `steward root --agent codex`. On the plain
 backend nothing wakes a Codex root (DESIGN §2, Known limits). Your project
 facts are the notes in `<root>/memory/`, as a Claude root's memory: `steward root --agent codex` runs
 `steward memory export` before it launches you, which writes them into your home's `AGENTS.md`, so you

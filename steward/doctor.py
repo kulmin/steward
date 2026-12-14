@@ -442,10 +442,9 @@ def _watchers(root: Path, agent: str, environ: dict[str, str]) -> tuple[str, ...
     that is to coordinate arms them itself by `steward adopt` (#593). A Claude root's relay arms each that
     stopped as it starts (`watch.claude_root`), so a re-arm of the relay, which the root runs itself, is the
     remedy; a Codex root runs no `inbox` (C1) and no relay, as Orca's nudge wakes it (C5), and arms each that
-    stopped by `steward adopt`. While `watch.away` says why, neither does, and for a session whose adoption
-    was cut off (`watch.unfinished`) only its next `steward adopt` does. The root's agent is that of the root
-    on record, while it runs (`watch.armed`), else `agent`, the one `steward root` starts (`dispatch.agent`),
-    never the caller's: doctor may run in a plain shell (#582)."""
+    stopped by `steward adopt`. While `watch.away` says why, neither does. The root's agent is that of the
+    root on record, while it runs (`watch.armed`), else `agent`, the one `steward root` starts
+    (`dispatch.agent`), never the caller's: doctor may run in a plain shell (#582)."""
     try:
         last = watch.armed(root)
         codex = (last["agent"] if last else agent) == "codex"
@@ -460,11 +459,6 @@ def _watchers(root: Path, agent: str, environ: dict[str, str]) -> tuple[str, ...
         said.append(
             "no root on record runs on this host, so nothing arms them: the session at the root that is to"
             " coordinate runs `steward adopt`, or the owner starts one with `steward root`"
-        )
-    elif last and watch.unfinished(last):
-        said.append(
-            f"the {last['agent']} session on record (pid {last['pid']}) did not finish `steward adopt`:"
-            " it runs that again, as nothing else arms a watcher for it"
         )
     elif away:
         said.append(away)

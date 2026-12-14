@@ -1939,9 +1939,9 @@ and never repeats an unchanged state:
   recorded last (`local/monitors/root.armed`: its pid, start time and agent), while that root runs: one that
   crashed, or a group of `[[checks]]` added since. It arms none while `watch.away` says why: this host's last
   `handoff`, which stopped them on purpose whatever it did with the lease (`--here` keeps it, and a project may
-  have none), is followed by no `run.started`, which `steward resume` logs, and no `root.started` of `steward
-  root`'s, the two explicit acts that take the project up here again; or the last lease this host's log holds is
-  released or another machine's. It starts each
+  have none), is followed by none of the explicit acts that take the project up here again: `run.started`, which
+  `steward resume` logs, a `root.started` of `steward root`'s, or a `lease.taken` or `lease.stolen` of this host's;
+  or the last lease this host's log holds is released or another machine's. It starts each
   from a child that ends at once, so none is in the process tree the end of its Monitor ends, and each ends
   with the root (`--parent`). So the coordinator brings back a stopped watcher itself, by re-arming the relay,
   and doctor's `watchers` line says so. While the record names no live root (none runs yet, or a session
@@ -1951,40 +1951,45 @@ and never repeats an unchanged state:
   `line:<fresh id>`), as a Codex root's logs an `inbox.line`; the relay prints one only as the line this
   host's record holds under that id (below), so one a lane logs in that form prints nothing it did not give.
 - **A session `steward root` did not start becomes the root by `steward adopt` (#593),** run in its own shell
-  tool once the owner says that it coordinates. It and `steward root` record the root in the same
-  `root.armed` (`watch.claim`), under `root.armed.lock`, so of two sessions at once one wins, and arm by the
-  same `watch.arm`; `steward root` takes the record whoever holds it, as before, and now records a plain
-  Codex root too, for which it arms nothing, so no second session adopts beside it. The root is the agent's
-  own process, never the command's shell: the nearest process above the command whose command line runs
-  `claude` or `codex` (`environment.session`), by no variable, as a session inherits those. One directly above
-  it counts as the same session only with the same arguments, as npm's `codex` hands the binary its own; with
-  others it is a session whose tool started this one (`codex exec`), which is refused. Its start time is
-  recorded with its pid, so a dead former root, its pid reused or not, holds nothing up, and the new watchers
-  wait for the locks of those it left. A refusal changed nothing and gives the reason: in a lane or
-  outside the root (the write gate); where no agent's process is above it, as in a sandbox that shows none;
-  while another root on record lives; in a Codex session whose tools run in the shared `codex app-server`,
-  which outlives the session and serves others, so nothing could end with it; in a session whose process did
-  not start at the root; where the agent's guard file there cannot take the guard; in a Claude session whose
-  command line names `--setting-sources` without `local`, so it never reads that file; in a Codex session whose
-  guard is missing or changed after it started, as Codex is only known to read that file as it starts; and
-  while another machine holds the lease, or origin cannot say. It records the session first and takes a lease
-  no machine ever held only then, so it takes none beside another root. It never steals a lease, and leaves a
-  released one, naming `steward resume`, as a plain take gives up the lanes a handoff parked. The record says
-  that the adoption is unfinished (`adopted: false`) until the lease is known and the start is logged: until
-  then a refusal takes the record back, both read again under the lock, so overlapping runs of one session
-  never undo each other's; the relay arms nothing for it, and doctor names the command that goes on. From then
-  on the session is the root, and what fails is a `warning:`, never a refusal. Every run makes every step,
-  each only where the state lacks it, so the next one finishes what a kill left, wherever it fell; a kill
-  between the log's write and the record's only logs the start twice. It writes Claude's guard where it is
-  missing, which a running session takes up: a plain `claude`
-  2.1.346 in a directory with no `.claude/` asked through AskUserQuestion, and, once the deny was written there
-  as it ran, told that a permission rule denied the tool (2026-12-14). It logs `root.started` with `adopted`,
-  from which a relay starts as from any root's, waits until each watcher runs, and names what the session
-  keeps from its start: its MCP servers, and for Codex that no project notes were loaded. It starts each
-  watcher that does not run for this root yet, by the root its lock's file names, so it also brings back a
-  Codex root's, and none while `watch.away` says why, which it prints with what ends that. Once the session is
-  the root, an origin that cannot be read is only named. Off Linux it reads the processes through `ps`
-  and the session's directory through `lsof`, as the rest of steward does; not run on a Mac.
+  tool once the owner says that it coordinates. The root on record is in `root.armed` (`watch.claim`), for which
+  `watch.arm` arms: there is one, or none, and no state between. `steward root` takes the record whoever holds
+  it, as before, and now records a plain Codex root too, for which it arms nothing, so no second session adopts
+  beside it. Adopt writes it once, as the last step that can refuse.
+  - *Who.* The root is the agent's own process, never the command's shell: the nearest process above the command
+    whose command line runs `claude` or `codex` (`environment.session`), by no variable, as a session inherits
+    those. One directly above it counts as the same session only with the same arguments, as npm's `codex` hands
+    the binary its own; with others it is a session whose tool started this one (`codex exec`), which is refused.
+    Its start time is recorded with its pid, so a dead former root, its pid reused or not, holds nothing up, and
+    the new watchers wait for the locks of those it left.
+  - *One at a time.* An adoption holds `root.armed.lock` from its first check to its end, and the kernel frees it
+    however that comes. Another waits a minute for it, then refuses, unless its session is on record already.
+    `steward root` waits for no adoption: one that finds its record before the write refuses.
+  - *Before the write,* in this order: it refuses in a lane or outside the root (the write gate); where no agent's
+    process is above it, as in a sandbox that shows none; while another root on record lives; in a Codex session
+    whose tools run in the shared `codex app-server`, which outlives the session and serves others, so nothing
+    could end with it; and in a session that does not read the file its guard is in (`launch._fit`, the one place
+    that says so): one not started at the root, a Claude started with `--restricted` (or its variable) or with
+    `--setting-sources` without `local`, a Codex sent to another folder, one whose config does not trust the
+    root, where it loads no `.codex/config.toml`, and one started before that file last changed, as Codex is only
+    known to read it as it starts. Then Claude's guard is written where it is missing, which a running session
+    takes up: a plain `claude` 2.1.346 in a directory with no `.claude/` asked through AskUserQuestion, and, once
+    the deny was written there as it ran, told that a permission rule denied the tool (2026-12-14). A missing
+    Codex guard, and a file that cannot take one, refuse. Then it takes a lease no machine ever held. It refuses
+    while another machine holds it or origin cannot say, never steals one, and leaves a released one, naming
+    `steward resume`, as a plain take gives up the lanes a handoff parked. Last it logs `root.started` with
+    `adopted`, from which a relay starts as from any root's.
+  - *Refused or killed before the write,* the session is no root, the relay and doctor know none, and nothing is
+    taken back: the guard, this machine's lease and a start logged once more are true of the next adoption too,
+    which goes on from them. The refusal says "you are not the coordinator" and names the lease when this machine
+    holds it by then.
+  - *After it* the session is the root, and what fails is a `warning:`. It starts each watcher that does not run
+    for this root yet, by the root its lock's file names, so it also brings back a Codex root's, waits until each
+    runs, and starts none while `watch.away` says why, which it prints with what ends that. One that cannot be
+    started keeps no other from it. It names what the session keeps from its start: its MCP servers, and for
+    Codex that no project notes were loaded. Run again in the root's session it says `ready`, writes nothing to
+    the record, and does the same; an origin that cannot be read is then only named.
+  - Off Linux it reads the processes through `ps` and the session's directory through `lsof`, as the rest of
+    steward does; not run on a Mac.
 - **The alarm outside the root (#545).** Every watcher lives in or under the root's session, so nothing in
   it notices the session stopping: the #538 audit counted seven such outages in 14.6 days, about 8.6 h, each
   ended only when the owner happened to look. `install --timer` places a user timer (systemd units

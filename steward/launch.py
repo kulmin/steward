@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import functools
 import os
 import re
 import sys
@@ -21,6 +20,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from steward import (
+    cache,
     config,
     dispatch,
     environment,
@@ -44,11 +44,18 @@ from steward.project import resolve
 # falsy, which wins over `--ide`, `autoConnectIde` and the terminal it runs in (claude 2.1.322 bundle)
 NO_IDE = {"CLAUDE_CODE_AUTO_CONNECT_IDE": "0"}
 ARMED = 10.0  # seconds `steward adopt` gives the watchers it started to take their locks
+WAITED = 60.0  # seconds it waits for another one to end
 # The arguments of Codex's shared server: its subcommand, after options alone, each with a value or none, as
 # codex 0.177.4 has many that take one, so in no prompt's later words
 SERVER = re.compile(r"(?:-\S+ (?:[^-\s]\S* )?)*app-server(?: |$)")
-# The setting sources a Claude session was started on alone (2.1.346): the guard is in the source `local`
-SOURCES = re.compile(r"(?:^| )--setting-sources(?:[= ](\S*)|$)")
+# The options with which a session never reads the file its guard is in (`dispatch.NO_ASK_FILES`): Claude's
+# (2.1.346) that leave out the setting source `local`, and Codex's (0.177.4) that work in another folder
+UNREAD = {
+    "claude": re.compile(
+        r"(?:^| )(--restricted(?= |$)|--setting-sources(?:[= ](?!(?:\S*,)?local(?:[, ]|$))\S*|$))"
+    ),
+    "codex": re.compile(r"(?:^| )(-C\S*|--cd(?=[= ])|--worktree(?= |$))"),
+}
 # Claude 2.1.322 matches an `allowedMcpServers` `serverUrl` entry against a server's URL (`l3` in its bundle)
 # as its WHATWG URL parser reads the entry: `*` is a wildcard in all but the user and the fragment, and a path
 # that parses to `/` with no query matches every path on the host unless the entry ends in `/` once its
@@ -210,62 +217,71 @@ def _arm(command: str, project: config.Config, agent: str, pid: int) -> list[str
 
 
 def run_adopt(args: argparse.Namespace) -> int:
-    """Make the agent session that runs this, which `steward root` did not start, the project's root (#593):
-    check that it may be (`_fit`), record it (`watch.claim`), take the lease none held (`_lease`), log its
-    `root.started` (`adopted`), after which a relay starts as at any root's, write Claude's guard, and arm its
-    watchers (`_arm`), bound to the agent's process. Every run makes every step, each only where the state
-    it finds lacks it, so one finishes what another, cut off anywhere, left; the record says whether the
-    session is the root yet (`watch.unfinished`). Until then a refusal takes the record back, so it changed
-    nothing; from then on what fails is a warning. No watcher is armed while `watch.away` says why."""
+    """Make the agent session that runs this, which `steward root` did not start, the project's root (#593),
+    one adoption at a time (`_adopt`), under a lock the kernel frees however this ends."""
     environ = dict(os.environ)
     try:
         root = resolve(args.project, environ, Path.cwd()).root
-        project = config.load(root)
-        if (found := environment.session()) is None:
-            raise Refused(
-                "no Claude or Codex process runs this command, as far as this shell sees, so there is no"
-                " session to adopt: the session that is to coordinate runs it itself, outside any sandbox"
-            )
-        agent, given, session = found
-        kept, lines = _kept(root, project, agent), []
-
-        @contextlib.contextmanager
-        def warned(what: str) -> Iterator[None]:
-            try:
-                yield
-            except watch.ERRORS as error:
-                lines.append(f"warning: {what}: {log.recordable(*parts(error))}")
-
-        last = watch.claimed(root, session)
-        try:
-            if watch.unfinished(last):
-                _fit(root, agent, given, session[0])
-            last = watch.claim(root, agent, session)
-            new = watch.unfinished(last)
-            held, released = _lease(root, project, environ)
-            if new:
-                data = {"agent": agent, "adopted": True}
-                start = functools.partial(
-                    events.append, root, "root.started", actor="root", data=data, environ=environ
-                )
-                with warned("this root's start is not on record; `steward adopt` again logs it"):
-                    watch.finish(root, last, session, start)
-                watch.claimed(root, session)  # refused where another root was recorded meanwhile
-        except BaseException:
-            watch.disclaim(root, session)
-            raise
+        lock, cause = cache.monitors_dir(root) / f"{watch.ROOT}.lock", "steward cannot take adopt's lock"
+        with watch.locked(lock, top=events.local_dir(root), cause=cause, timeout=WAITED) as alone:
+            lines = _adopt(root, environ, bool(alone))
     except watch.ERRORS as error:
-        print(log.inert(f"steward adopt: {log.recordable(*parts(error))}"), file=sys.stderr)
+        said = log.recordable("you are not the coordinator: ", *parts(error))
+        print(log.inert(f"steward adopt: {said}"), file=sys.stderr)
         return 1
+    for line in lines:
+        print(log.inert(line))
+    return 0
+
+
+def _adopt(root: Path, environ: dict[str, str], alone: bool) -> list[str]:
+    """Adopt the session and say what that did. One write makes it the root (`watch.claim`), once all that can
+    refuse has passed: whether it may be (`_fit`, `_guard`), the lease (`_lease`) and the log of its start,
+    from which a relay starts as at any root's. Cut off or refused before it, the session is no root, and what
+    an earlier step left is true of the next adoption too. After it, and for a session on record already,
+    `alone` or not, what fails is a warning: its watchers (`_arm`), bound to the agent's process and none
+    while `watch.away` says why, and Claude's guard."""
+    project = config.load(root)
+    if (found := environment.session()) is None:
+        raise Refused(
+            "no Claude or Codex process runs this command, as far as this shell sees, so there is no"
+            " session to adopt: the session that is to coordinate runs it itself, outside any sandbox"
+        )
+    agent, given, session = found
+    kept, lines = _kept(root, project, agent), []
+
+    @contextlib.contextmanager
+    def warned(what: str) -> Iterator[None]:
+        try:
+            yield
+        except watch.ERRORS as error:
+            lines.append(f"warning: {what}: {log.recordable(*parts(error))}")
+
+    last = watch.claimed(root, session)
+    if new := last is None:
+        if not alone:
+            raise Refused(
+                f"another `steward adopt` still runs here after {WAITED:g} s: run this again once it ended"
+            )
+        _fit(root, agent, given, session[0], environ)
+        lines.append(f"guard: {_guard(root, agent)}")
+    held, released = _lease(root, project, environ, new)
+    if new:
+        try:
+            data = {"agent": agent, "adopted": True}
+            events.append(root, "root.started", actor="root", data=data, environ=environ)
+            watch.claimed(root, session)  # `steward root`, which waits for no adoption, may have started
+            last = watch.claim(root, agent, session[0])
+        except watch.ERRORS as error:
+            raise dispatch.Refusal(
+                *parts(error), f"; lease: {held}" if held and not released else ""
+            ) from None
+    elif agent == "claude":
+        with warned("no guard keeps this session off the owner"):
+            lines.append(f"guard: {_guard(root, agent)}")
     pid = last["pid"]
     lines.insert(0, f"{'adopted' if new else 'ready'}: this {agent} session (pid {pid}) coordinates {root}")
-    if agent == "claude":  # which reads its settings again as it runs (DESIGN §2)
-        with warned(f"no guard keeps this session off the owner; `steward init {init.quoted(root)}` adds it"):
-            guarded, said = _guard(root, agent, write=True)
-            if not guarded:
-                raise Refused(said)
-            lines.append(f"guard: {said}")
-    with warned("not every watcher was started; `steward adopt` starts what does not run"):
+    with warned("not every watcher runs; `steward adopt` starts what does not"):
         if why := watch.away(root, environ) or (released and watch.UNHELD):
             lines.append(f"watchers: none started: {why}")
         elif names := _arm("adopt", project, agent, pid):
@@ -280,65 +296,65 @@ def run_adopt(args: argparse.Namespace) -> int:
             lines.append(f"watchers: {', '.join(names)} run for as long as it lives")
     if held:
         lines.append(f"lease: {held}")
-    if "adopted" in last:
+    if last.get("adopted"):
         lines += kept
     with warned("whether a relay runs is not known"):
         if agent == "claude" and not watch.relaying(root):
             lines.append("next: arm `steward watch relay` as your one Monitor, which prints their lines")
-    for line in lines:
-        print(log.inert(line))
-    return 0
+    return lines
 
 
-def _fit(root: Path, agent: str, given: str, pid: int) -> None:
+def _fit(root: Path, agent: str, given: str, pid: int, environ: dict[str, str]) -> None:
     """Refuse the `agent` session of process `pid`, with the arguments `given`, unless it can be the root of
-    `root`."""
+    `root`: no watcher could end with one whose tools run in a shared server, and one that does not read the
+    file its guard is in (`dispatch.NO_ASK_FILES`), for any reason, may ask the owner."""
     if agent == "codex" and SERVER.match(given):
         raise Refused(
             "this Codex session runs its tools in a shared app server, which outlives it and serves others,"
             " so no watcher could end with it: quit it and start `steward root --agent codex`"
         )
-    if agent == "claude" and (
-        left := [each for each in SOURCES.findall(given) if "local" not in each.split(",")]
-    ):
-        raise Refused(
-            f"this Claude session was started with --setting-sources {left[0] or repr('')}, which leaves out"
-            f" `local`, so it never reads {dispatch.NO_ASK_FILES[agent][0]}, whose guard keeps it off the"
-            " owner: start it again without that option, or with `steward root`"
-        )
-    at = process.cwds().get(pid)
+    at, file = process.cwds().get(pid), root / dispatch.NO_ASK_FILES[agent][0]
     if at is None or not events.same(at, root):
-        raise Refused(
-            f"this {agent} session was not started at the root {root} but in ",
+        why = (
+            "it was not started at the root but in ",
             dispatch.Written(at or "a directory steward cannot read"),
-            ", so it reads none of the root's settings, its guard among them: start it at the root",
         )
-    guarded, said = _guard(root, agent, write=False)
-    if guarded is None:
-        raise Refused(said)
-    if agent == "codex" and not guarded:  # only known to read it as it starts, so none written now binds it
+    elif option := UNREAD[agent].search(given):
+        why = (f"it was started with {option[1]}",)
+    elif agent == "claude" and environ.get("CLAUDE_CODE_RESTRICTED", "0") not in ("", "0"):
+        why = ("it was started with CLAUDE_CODE_RESTRICTED set",)
+    elif agent == "codex" and not orcabackend.trusts(environ, given, root):
+        why = ("its config does not trust the root, which Codex asks for as it starts there",)
+    elif agent == "codex" and file.exists() and file.stat().st_ctime > process.begun(pid):
+        why = ("that changed after it started, and Codex is only known to read it as it starts",)
+    else:
+        return
+    raise dispatch.Refusal(
+        f"this {agent} session does not read {file}, whose guard keeps it off the owner: ",
+        *why,
+        ". Once that is mended, start it again at the root, or with `steward root`",
+    )
+
+
+def _guard(root: Path, agent: str) -> str:
+    """Say that the guard of `agent` holds at the root, else refuse: Claude's is written first where it is
+    missing, as a running session reads its settings again (DESIGN §2); Codex is only known to read its own as
+    it starts."""
+    said = init.guard_root(root, write=agent == "claude")
+    guarded, line = dict(zip(dispatch.NO_ASK_FILES, said, strict=True))[agent]
+    if not guarded:
         raise Refused(
-            f"{said}, and this session started without that guard: run `steward init {init.quoted(root)}`,"
-            " which adds it, then start the session again"
+            f"{line}. `steward init {init.quoted(root)}` adds a missing guard; a Codex session reads it only"
+            " once it is started again"
         )
-    file = root / dispatch.NO_ASK_FILES[agent][0]
-    if agent == "codex" and file.stat().st_ctime > process.begun(pid):
-        raise Refused(
-            f"{file} changed after this session started, and Codex is only known to read it as it starts, so"
-            " its guard may not hold here: start the session again"
-        )
+    return line
 
 
-def _guard(root: Path, agent: str, *, write: bool) -> tuple[bool | None, str]:
-    """`init.guard_root`'s answer for `agent`."""
-    return dict(zip(dispatch.NO_ASK_FILES, init.guard_root(root, write=write), strict=True))[agent]
-
-
-def _lease(root: Path, project: config.Config, environ: dict[str, str]) -> tuple[str | None, bool]:
+def _lease(root: Path, project: config.Config, environ: dict[str, str], new: bool) -> tuple[str | None, bool]:
     """Take the lease no machine ever held, and say who holds it (None for a project without one) and whether
-    it is released. Refused while another machine holds it, never a steal, and, while the session is no root
-    yet (`watch.unfinished`), where origin cannot say. One a machine released stays: `steward resume` takes
-    over what a handoff parked, which a plain take gives up (`lease.take`)."""
+    it is released. Refused while another machine holds it, never a steal, and, for a `new` root, where origin
+    cannot say. One a machine released stays: `steward resume` takes over what a handoff parked, which a plain
+    take gives up (`lease.take`)."""
     if (repo := lease.arbiter(project)) is None:
         return None, False
     zone, here = zoneinfo.ZoneInfo(project.timezone), events.host_id(root, environ, create=True)
@@ -357,7 +373,7 @@ def _lease(root: Path, project: config.Config, environ: dict[str, str]) -> tuple
         # The push of an adoption that was killed may land after this one's read: this machine's lease too
         if isinstance(error, lease.Moved) and lease.holds(error.lease, here):
             return f"{error.lease.line(zone)}, not logged here yet", False
-        if isinstance(error, lease.Unheld) or watch.unfinished(watch.armed(root)):
+        if new or isinstance(error, lease.Unheld):
             raise
         return f"not read from origin now: {log.recordable(*parts(error))}", False
 

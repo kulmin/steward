@@ -411,6 +411,12 @@ def orca_lab(project, tmp_path, fake_bin, monkeypatch, made):
     stop(lab)
 
 
+def trust(folder, level="trusted"):
+    """Record `folder` in the config of the test's Codex home, as its trust dialog does."""
+    config = Path(os.environ["HOME"], ".codex", "config.toml")
+    config.write_text(f'[projects.{json.dumps(str(folder), ensure_ascii=False)}]\ntrust_level = "{level}"\n')
+
+
 class Session:
     """An agent's session at `cwd`: a process named as its agent's, which runs each command it is given
     through a shell of its own, as the agent's tool does, until it `end`s. Started by `launcher` (`steward

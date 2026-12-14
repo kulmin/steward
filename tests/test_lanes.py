@@ -2183,11 +2183,11 @@ def test_a_start_that_takes_the_room_a_resume_freed_refuses_the_resume_with_how_
     assert set(lanes.records(lab.root)) - {taken} == {lane}
 
 
-@pytest.mark.parametrize("cause", ["lane's lock", "lock", "cache"])
-def test_a_resume_refused_by_the_second_count_says_how_to_run_it_again(lab, monkeypatch, capsys, cause):
-    # The new lane's lock, the slots' or the cache they are counted from may refuse the count a start takes
-    # its slot by, too (#543): a resume refused there has stopped its lane, so it says the lane lost nothing
-    # and how to resume it again, with no word of room, as none is full.
+@pytest.mark.parametrize("cause", ["fetch", "lane's lock", "lock", "cache", "checkout"])
+def test_a_resume_refused_once_it_stopped_its_lane_says_how_to_run_it_again(lab, monkeypatch, capsys, cause):
+    # The fetch (#601), the new lane's lock, the slots' or the cache they are counted from as a start takes
+    # its slot (#543), or the checkout may refuse a resume that has stopped its lane: each says the lane lost
+    # nothing and how to resume it again, with no word of room, as none is full, and is logged.
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author", "--pr", "7")
     limit_lanes(lab.root, max=1)
@@ -2197,8 +2197,15 @@ def test_a_resume_refused_by_the_second_count_says_how_to_run_it_again(lab, monk
     def busy(root, **_):
         raise cache.Busy("database is locked")
 
+    def unmade(*_):
+        raise dispatch.Refusal("no checkout")
+
     def resolve_target(*args, **kwargs):  # once the resume has stopped its lane, before the second count
-        if cause == "lane's lock":  # no file can be made there
+        if cause == "fetch":
+            lab.origin.rename(lab.tmp / "gone")
+        elif cause == "checkout":
+            start.setattr(plain, "add_worktree", unmade)
+        elif cause == "lane's lock":  # no file can be made there
             lanes.state_dir(lab.root).chmod(0o500)
         elif cause == "lock":  # no directory of steward's there to lock
             shutil.rmtree(lock)
@@ -2218,7 +2225,10 @@ def test_a_resume_refused_by_the_second_count_says_how_to_run_it_again(lab, monk
     assert "once there is room" not in said
     if cause == "cache":
         assert "database is locked" in said
-    assert lanes.records(lab.root) == records and lab.status(lane) == "stopped"
+    (refused,) = (event["data"]["reason"] for event in lab.events() if event["kind"] == "lane.refused")
+    assert _stopped(lane) in refused
+    left = {each: record for each, record in lanes.records(lab.root).items() if not record.get("retired")}
+    assert left == records and lab.status(lane) == "stopped"
 
 
 # macOS's vm_stat: 900000 pages free, inactive and speculative, of 16 KiB, are 14062 MiB available

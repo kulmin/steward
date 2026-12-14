@@ -432,28 +432,18 @@ def start(
     lane = lanes.new_id(environ)
     branch = args.branch or pr or f"steward/{lane.lower()}"
 
-    def refuse(*parts: str, **data) -> Refused:
-        """Record the refusal its `parts` make, cut to fit its event (`plain.fitted`), and return it to raise,
-        whole, as `recordable` shows it."""
+    def refuse(error: Exception, *step: str, when: str = "", **data) -> Refused:
+        """Record the refusal `error` makes with its `step` (`_denied`), cut to fit its event
+        (`plain.fitted`), and return it to raise, whole, as `recordable` shows it. A resume's lane is stopped
+        by now (`_hand_over`), so each refusal of one says so first, and how to run it again, `when`."""
+        if resumed:
+            again = f"{when}run `steward lane start --resume {resumed}` again, as before"
+            step = (f"; lane {resumed} is stopped, its worktree detached with nothing lost: {again}", *step)
+        parts = _denied(source, error, step)
         reason = plain.fitted(*parts)
         lanes.append(root, lane, "lane.refused", {**refs, "reason": reason, **data}, environ, by="root")
         return Refused(f"{lane}: {recordable(*parts)}")
 
-    try:
-        target = dispatch.resolve_target(
-            source,
-            repo,
-            url,
-            kind=args.kind,
-            pr=args.pr,
-            head=args.head,
-            base=args.base,
-            branch=branch,
-            adopt=adopt,
-            at=redispatched.head if redispatched else None,
-        )
-    except Refused as error:
-        raise refuse(*_denied(source, error)) from None
     # The copy every owner-side action reads (lanes.record): the log's may be a lane.started a lane forged.
     # Written before the start makes anything, and given the worktree as it is made, so whatever a refusal
     # cannot remove, a plain `lane retire` can. `launched`: whether an agent may have run there (`start`);
@@ -469,8 +459,6 @@ def start(
         "repo": repo.name,
         "pr": args.pr,
         "slug": repo.slug,
-        "branch": target.branch,
-        "checked_out": target.sha,
         "launched": False,
         "source": os.path.realpath(source),
         **({"redispatching": redispatched.lane} if redispatched else {}),
@@ -488,8 +476,8 @@ def start(
             left = _remove(root, lane, backend, record, record["checked_out"])
         if left:  # not retired: `lane retire` retires it once what is left is gone
             step = (f"; left for `steward lane retire {lane}`: ", *_joined(left))
-            return refuse(*_denied(source, error, step), **data)
-        refusal = refuse(*_denied(source, error), **data)
+            return refuse(error, *step, when=f"once lane {lane} is retired, ", **data)
+        refusal = refuse(error, **data)
         _retired(root, lane, environ)
         return refusal
 
@@ -499,27 +487,35 @@ def start(
     # and no process yet reads as starting by its lock (`lanes.on_host`).
     with contextlib.ExitStack() as locks:
         # This lane's slot and memory, taken by its record under the lock they are counted under, so a start
-        # that took the last since the count above refuses this one. A resume's lane is stopped by now
-        # (`_hand_over`): whatever refuses here (a start that took the room it freed, the lock, the cache, the
-        # record) refuses the resume, which is then run again, rather than every start waiting on the lock
-        # through each other's fetches.
+        # that took the last since the count above refuses this one: a resume too, which is then run again,
+        # rather than every start waiting on the lock through each other's fetches.
         full = None
         try:
+            target = dispatch.resolve_target(
+                source,
+                repo,
+                url,
+                kind=args.kind,
+                pr=args.pr,
+                head=args.head,
+                base=args.base,
+                branch=branch,
+                adopt=adopt,
+                at=redispatched.head if redispatched else None,
+            )
             locks.enter_context(lanes.locked(root, lane))
             with _room(root, project, environ, resumed) as full:
                 if full:
                     raise Refusal(full)
                 try:
-                    lanes.write_record(root, lane, launch)
+                    checkout = {"branch": target.branch, "checked_out": target.sha}
+                    lanes.write_record(root, lane, launch | checkout)
                 except OSError as error:
                     raise Refusal(
                         "the launch record could not be written: ", *dispatch.parts(error)
                     ) from None
         except ERRORS as error:
-            again = f"run `steward lane start --resume {resumed}` again, as before"
-            stopped = f"; lane {resumed} is stopped, its worktree detached with nothing lost: "
-            step = (stopped, "once there is room, " if full else "", again) if resumed else ()
-            raise refuse(*_denied(source, error, step)) from None
+            raise refuse(error, when="once there is room, " if full else "") from None
         try:
             worktree = backend.prepare(lane, source, target)
             # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip

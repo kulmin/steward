@@ -80,30 +80,34 @@ CODEX_ROOT = {
 }
 
 
-def codex_set(held: bytes | None) -> dict[str, object]:
-    """What the Codex config `held` sets each key of `CODEX_ROOT` to, None where it does not; ValueError when
-    it is no UTF-8 TOML."""
+def codex_lacks(held: bytes | None) -> dict[str, str | None]:
+    """The keys of `CODEX_ROOT` that the Codex config `held` does not hold as needed, each with the key by
+    which the owner set it otherwise, None where nothing sets it: `default_permissions` sets the sandbox too,
+    and Codex takes no `sandbox_mode` beside it (0.177.4). ValueError when `held` is no UTF-8 TOML."""
     import tomllib  # here alone, as every command's start-up imports this module (#441)
 
-    config, found = tomllib.loads((held or b"").decode()), {}
-    for key in CODEX_ROOT:
+    config, lacks = tomllib.loads((held or b"").decode()), {}
+    for key, (value, _) in CODEX_ROOT.items():
         at: object = config
         for part in key.split("."):
             at = at.get(part) if isinstance(at, dict) else None
-        found[key] = at
-    return found
+        if key == "sandbox_mode" and "default_permissions" in config:
+            lacks[key] = "default_permissions"
+        elif at != value:
+            lacks[key] = None if at is None else key
+    return lacks
 
 
 def guarded(agent: str, held: bytes | None) -> str | None:
     """The agent's guard file (`NO_ASK_FILES`) with its guard, from `held`, what the file holds (None: no
-    file): None when it lacks nothing, else the text with what it lacks beside what it holds: Claude's deny in
-    its JSON, and in Codex's TOML each key of `CODEX_ROOT` it does not set, so a value of the owner's stays.
+    file): None when steward has nothing it can add, else the text with that beside what it holds: Claude's
+    deny in its JSON, and in Codex's TOML each key nothing sets (`codex_lacks`), so the owner's values stay.
     Steward writes no TOML, so a bare key goes above the first table, one of a table below that table's header
-    or in a table appended, and the text is read back. Claude's is read as Claude reads it
-    (`environment.claude_value`: a BOM, an invalid byte, UTF-16LE, a blank file) and written as its own save
-    writes it (`claude_dumps`), so Claude reads after whatever it read before, the deny added (#578).
-    ValueError when `held` cannot take it: no JSON as Claude reads it, no UTF-8 TOML, another shape, or the
-    tool turned on; RecursionError when it is nested deeper than Python's json reads or writes."""
+    or in a table appended, and the text is read back, as a table written inline takes none. Claude's is read
+    as Claude reads it (`environment.claude_value`: a BOM, an invalid byte, UTF-16LE, a blank file), written
+    as its own save writes it (`claude_dumps`), so Claude reads after whatever it read before, the deny added
+    (#578). ValueError when `held` is no JSON as Claude reads it or of another shape, or no UTF-8 TOML;
+    RecursionError when it is nested deeper than Python's json reads or writes."""
     from steward import environment  # here, as environment imports this module
 
     if agent == "claude":
@@ -116,14 +120,10 @@ def guarded(agent: str, held: bytes | None) -> str | None:
             return None
         deny.append("AskUserQuestion")
         return environment.claude_dumps(found) + "\n"
-    given = codex_set(held)
-    if next(iter(given.values())) not in (None, False):
-        raise ValueError("it turns Codex's question tools on")
-    if None not in given.values():
-        return None
+    unset = [key for key, by in codex_lacks(held).items() if by is None]
     text = (held or b"").decode()
     text += "\n" if text and not text.endswith("\n") else ""
-    for key in (key for key, value in given.items() if value is None):
+    for key in unset:
         table, _, name = key.rpartition(".")
         line = f"{name} = {json.dumps(CODEX_ROOT[key][0])}\n"
         if not table:
@@ -132,9 +132,10 @@ def guarded(agent: str, held: bytes | None) -> str | None:
             text = text[: header.end()] + line + text[header.end() :]
         else:
             text += f"[{table}]\n{line}"
-    if None in codex_set(text.encode()).values():
-        raise ValueError("it sets one of its tables another way, which steward cannot add to")
-    return text
+    with contextlib.suppress(ValueError):
+        if unset and None not in codex_lacks(text.encode()).values():
+            return text
+    return None
 
 
 # githooks(5)'s events, each of which `hook.<event>.enabled=false` turns off whole (git 2.54 and later).

@@ -841,6 +841,12 @@ def test_a_session_on_record_stays_the_root_while_origin_is_away_and_arms_nothin
         events.append(lab.root, "handoff", actor="root", data={"to": "peer"}, environ=dict(os.environ))
         assert steward("lease", "take", cwd=lab.root).returncode == 0
         assert session.steward("adopt")[0] == 0 and running() == names
+        # One another machine stole refuses even the session on record: one machine coordinates
+        mine = git("rev-parse", lease.REF, cwd=lab.origin).strip()
+        hold(lab.origin, OTHER, epoch=9, parent=mine)
+        code, said = session.steward("adopt")
+        assert code == 1 and "you are not the coordinator: LEASE: held by " + OTHER in said, said
+        git("update-ref", lease.REF, mine, cwd=lab.origin)
         # One this host released keeps no watcher from its start once the project has no lease to take
         handoff._stop_watchers(lab.root)
         assert steward("lease", "release", cwd=lab.root).returncode == 0

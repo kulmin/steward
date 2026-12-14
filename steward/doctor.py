@@ -562,7 +562,7 @@ def _root_guard(root: Path) -> tuple[str, ...]:
     interactively, and let a Codex coordinate (`init.guard_root`, #448, #593): a root made before that lacks
     it until init or resume writes it."""
     if unguarded := [said for guarded, said in guard_root(root, write=False).values() if not guarded]:
-        return "WARN", f"{'; '.join(unguarded)}; run `steward init {quoted(root)}`, which adds that"
+        return "WARN", "; ".join(unguarded)
     return "OK", "no coordinator session at the root can ask the owner interactively"
 
 

@@ -622,7 +622,7 @@ def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(
         with watch.locked(record.parent / "lanes.lock", top=events.local_dir(project), cause="held"):
             code, said = session.steward("adopt")
         pid = session.process.pid
-        assert code == 0 and said.startswith(f"adopted: this claude session (pid {pid}) coordinates "), said
+        assert code == 0 and f"\nadopted: this claude session (pid {pid}) coordinates " in said, said
         assert f"watchers: {', '.join(names)} run for as long as it lives" in said and "kept: the MCP" in said
         soon(lambda: (record.parent / "lanes.json").exists(), "the watcher that waited for its lock")
         assert starts() == [{"agent": "claude", "adopted": True}]
@@ -777,39 +777,53 @@ def adopt(project, monkeypatch, capsys):
     session.wait()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes in a mode-500 directory")
 @pytest.mark.parametrize(
-    "cause", ["shared server", "no settings", "late settings", "no process and the owner's"]
+    "cause",
+    ["shared server", "no settings", "late settings", "no process and the owner's", "no process, unwritable"],
 )
 def test_a_codex_session_that_cannot_coordinate_is_told_the_one_way_that_works(
     project, adopt, monkeypatch, cause
 ):
-    # #593: whatever keeps it out, one refusal, once the root's file holds what the next session reads; the
-    # owner's own value stays and is named, or the next one would be refused the same.
-    file, set_first = project / ".codex" / "config.toml", ""
+    # #593: whatever keeps it out, one refusal, once the root's file holds what the next session reads; first
+    # comes the step that mends what it still lacks, or the next one would be refused the same.
+    file, first = project / ".codex" / "config.toml", ""
     if cause == "no settings":
         file.unlink()
     elif cause.endswith("the owner's"):
         file.write_text('sandbox_mode = "read-only"\n')
-        set_first = f'set sandbox_mode = "danger-full-access" in {file}, which sets it otherwise, then '
+        first = (
+            f'set by hand in {file}: sandbox_mode = "danger-full-access" in place of its sandbox_mode. Then '
+        )
+    elif cause.endswith("unwritable"):
+        file.write_text(file.read_text().replace('approval_policy = "never"\n', ""))
+        file.parent.chmod(0o500)
+        init_first = f"run `steward init {project}` from a normal shell, which adds that"
+        first = f"{file} does not set approval_policy: {init_first}. Then "
     elif cause == "late settings":
         soon(lambda: process.begun(adopt.pid) < time.time() - 1, "a second of the session")
         file.touch()
     monkeypatch.delenv("CLAUDECODE", raising=False)
     monkeypatch.setenv("CODEX_THREAD_ID", "t")
-    given = {"shared server": "app-server --listen x"}.get(cause, None if set_first else "")
+    given = {"shared server": "app-server --listen x"}.get(cause, None if first else "")
     code, said = adopt("codex", given)
+    file.parent.chmod(0o700)
     assert code == 1 and said.endswith(
-        f"steward adopt: you are not the coordinator: {set_first}quit this Codex and start"
+        f"steward adopt: you are not the coordinator: {first}quit this Codex and start"
         " `codex --no-daemon` at the root, and trust the folder if it asks\n"
     ), said
     assert ("has full access to this machine" in said) is (cause == "no settings")
-    assert init.guard_root(project, write=False)["codex"][0] and watch.armed(project) is None
-    assert ('sandbox_mode = "read-only"' in file.read_text()) is bool(set_first)
+    assert init.guard_root(project, write=False)["codex"][0] is not bool(first)
+    assert watch.armed(project) is None
+    assert ('sandbox_mode = "read-only"' in file.read_text()) is cause.endswith("the owner's")
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes in a mode-500 directory")
-def test_a_claude_adoption_needs_nothing_of_codex_s_file_and_says_what_it_writes_there(project, adopt):
-    # #593: that file gives every Codex at the root full access, so it is never written in silence
+def test_a_claude_adoption_needs_nothing_of_codex_s_file_and_says_what_it_writes_there(
+    project, adopt, monkeypatch, capsys
+):
+    # #593: that file gives every Codex at the root full access, so it is never written in silence, also by an
+    # adoption cut off as it reads the lease: the next one finds the file whole and says nothing of it
     file = project / ".codex" / "config.toml"
     file.unlink()
     file.parent.chmod(0o500)
@@ -819,8 +833,16 @@ def test_a_claude_adoption_needs_nothing_of_codex_s_file_and_says_what_it_writes
         assert f"{file} does not set " in said and "cannot be written" in said, said
     finally:
         file.parent.chmod(0o700)
-    code, said = adopt("claude")
-    assert code == 0 and f"\nguard: wrote: {file}, so a codex session at the root " in said, said
+
+    def cut(*_):
+        raise Cut
+
+    monkeypatch.setattr(launch, "_lease", cut)
+    with pytest.raises(Cut):
+        adopt("claude")
+    said = capsys.readouterr().err
+    assert f"guard: wrote: {file}, so a codex session at the root " in said, said
+    assert "has full access to this machine" in said, said
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root opens a mode-000 file")
@@ -860,7 +882,7 @@ def test_a_session_is_found_on_either_system_under_any_name_of_its_home(
     monkeypatch.setattr(sys, "platform", platform)
     try:
         found, given, pids = environment.session()
-        launch._fit(project, found, given, pids[0], [])
+        launch._fit(project, found, given, pids[0])
         assert (found, pids) == (agent, [session.process.pid])
     finally:
         session.end()

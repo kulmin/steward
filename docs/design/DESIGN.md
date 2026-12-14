@@ -1269,16 +1269,20 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   them), and written as Claude's own save writes it, as `trust` writes Claude's config (#578), so the deny
   is never added to a file Claude then skips, nor refused on one Claude reads. A file it cannot read as the
   agent's (no JSON as Claude reads it, no UTF-8 TOML, nested deeper than Python's json reads or writes, or of
-  another shape) stays as it is, with a line naming what to add, never a traceback. Codex's also gets what a
-  plain `codex` at the root needs to coordinate (`dispatch.CODEX_ROOT`, #593): `sandbox_mode =
+  another shape), or cannot add to, stays as it is, with a line naming what to add, never a traceback.
+  Codex's also gets what a plain `codex` at the root needs to coordinate (`dispatch.CODEX_ROOT`, #593): `sandbox_mode =
   "danger-full-access"` and `approval_policy = "never"`, as `steward root --agent codex` passes, since the
   default sandbox hides the session's process from steward and a coordinator needs `gh`, git and the host
   outside the root; and `features.daemon_auto_start = false`, so it starts no shared server for its tools. So
   any Codex in the trusted root has full access and asks for no approval, which each command that writes it
-  says once, in those words. A value the owner set stays, steward never writes the owner's `~/.codex`, and
+  says once, in those words and at once, before anything slow. A value the owner set stays, and
+  `default_permissions` counts as the sandbox's, beside which steward adds no `sandbox_mode`. Which keys the
+  file does not hold as needed, unset or set otherwise, is one answer (`dispatch.codex_lacks`), which init's
+  line, doctor and `steward adopt`'s refusal of a Codex read: each names the step that mends it, `steward init`
+  from a normal shell or the keys and values to set by hand. Steward never writes the owner's `~/.codex`, and
   Codex elsewhere and in the clones under `src/` is unchanged. `steward resume`, `steward root` and `steward
   adopt` write both files the same way, as Syncthing carries no dot name, and doctor's `root.guard` line is a
-  WARN, naming `steward init`, while either lacks any of this, as on a root made before #448. Each channel was
+  WARN, with that step, while either lacks any of this, as on a root made before #448. Each channel was
   probed with the agent against a local fake API that records the tools a request offers (Claude Code
   2.1.316 interactive with `--dangerously-skip-permissions`, project, local, worktree and root files and
   both flags; Codex 0.166.0, exec, with the flag and with a trusted and an untrusted project file;

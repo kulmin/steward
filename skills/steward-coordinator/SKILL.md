@@ -57,7 +57,8 @@ Codex: arm no watcher yourself. `steward root --agent codex` or `steward adopt` 
 `expectations`, `github`, `tool` and each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries,
 which `steward inbox drain` prints as entries of type `line`, beside the lanes' reports. They run while this
 root runs and are armed again at its next start, so drain as you start, and run `steward adopt` when doctor's
-`watchers` line names one stopped. Where it refuses, tell the owner what it says: quit this Codex and start
+`watchers` line names one stopped. Where it refuses, pass on the whole refusal to the owner: first the step
+that mends the root's `.codex/config.toml`, if it names one, then quit this Codex and start
 `codex --no-daemon` at the root, and trust the folder if it asks. On the plain
 backend nothing wakes a Codex root (DESIGN §2, Known limits). Your project
 facts are the notes in `<root>/memory/`, as a Claude root's memory: `steward root --agent codex` runs

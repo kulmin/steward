@@ -642,7 +642,7 @@ def test_init_guards_a_coordinator_at_the_root_from_asking_the_owner_and_keeps_t
     )
     status, detail = guard(root)
     assert "config.toml does not set tools." in detail and "sandbox_mode" in detail, detail
-    assert status == "WARN" and f"run `steward init {root}`, which adds that" in detail
+    assert status == "WARN" and f"run `steward init {root}` from a normal shell" in detail
     again = steward("init", str(root))
     assert again.returncode == 0, again.stderr
     assert "full access" not in steward("init", str(root)).stdout
@@ -655,38 +655,62 @@ ASKS = "[tools]\nexperimental_request_user_input = { enabled = false }\n"
 
 
 @pytest.mark.parametrize(
-    ("held", "kept"),
+    ("held", "kept", "by_hand"),
     [
-        (ASKS.rstrip("\n"), {}),
+        (ASKS.rstrip("\n"), {}, ""),
         (
             f"# mine\n{ASKS}[features] # mine\nhooks = true\n[features.deep]\nx = 1\n",
             {"hooks": True, "deep": {"x": 1}},
+            "",
         ),
         (
             'sandbox_mode = "read-only"\n[features]\ndaemon_auto_start = true\n',
             {"sandbox_mode": "read-only", "daemon_auto_start": True},
+            'sandbox_mode = "danger-full-access" in place of its sandbox_mode, '
+            "features.daemon_auto_start = false in place of its features.daemon_auto_start",
         ),
-        ("features = { hooks = true }\n", None),
+        (
+            'default_permissions = ":workspace"\n',
+            {"sandbox_mode": None},
+            'sandbox_mode = "danger-full-access" in place of its default_permissions',
+        ),
+        (
+            f'approval_policy = "on-request"\nfeatures = {{ hooks = true }}\n{ASKS}',
+            None,
+            'approval_policy = "never" in place of its approval_policy, sandbox_mode = "danger-full-access",'
+            " features.daemon_auto_start = false",
+        ),
     ],
-    ids=["the guard alone", "a features table", "the owner's values", "features inline"],
+    ids=[
+        "the guard alone",
+        "a features table",
+        "the owner's values",
+        "the owner's permission profile",
+        "features inline",
+    ],
 )
-def test_the_settings_a_codex_coordinator_needs_join_what_its_file_holds(tmp_path, held, kept):
+def test_the_settings_a_codex_coordinator_needs_join_what_its_file_holds(tmp_path, held, kept, by_hand):
     # #593: a bare key after the guard's `[tools]` would be one of that table, with no error, and a second
-    # `[features]` is none of TOML's. What the owner set stays, and so does a file that cannot take them.
+    # `[features]` is none of TOML's. What the owner set stays, a permission profile as the sandbox it sets
+    # too, and so does a file that cannot take them; each key left to set is named with its value.
     file = tmp_path / ".codex" / "config.toml"
     file.parent.mkdir()
     file.write_text(held)
     guarded, said = init.guard_root(tmp_path)["codex"]
+    assert guarded is not bool(by_hand), said
+    left = (
+        f"set by hand in {file}: {by_hand}" if by_hand else f"ok: {file} holds what a codex coordinator needs"
+    )
+    assert init.guard_root(tmp_path, write=False)["codex"] == (guarded, left)
     if kept is None:
-        assert not guarded and "add its guard by hand" in said and file.read_text() == held
+        assert said == left and file.read_text() == held
         return
     found = tomllib.loads(file.read_text())
-    assert guarded and found["tools"] == {"experimental_request_user_input": {"enabled": False}}, said
+    assert found["tools"] == {"experimental_request_user_input": {"enabled": False}}, said
     settings = {"approval_policy": "never", "sandbox_mode": "danger-full-access", "daemon_auto_start": False}
-    top = {key: found[key] for key in ("approval_policy", "sandbox_mode")}
+    top = {key: found.get(key) for key in ("approval_policy", "sandbox_mode")}
     assert {**top, **found["features"]} == {**settings, **kept}
     assert ("has full access to this machine" in said) is ("sandbox_mode" not in kept)
-    assert init.guard_root(tmp_path, write=False)["codex"][1].startswith("ok: ")
 
 
 @pytest.mark.parametrize(

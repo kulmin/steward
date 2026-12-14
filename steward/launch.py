@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import json
 import os
 import re
 import sys
@@ -171,8 +170,7 @@ def run_root(args: argparse.Namespace) -> int:
             export_memory(root)
             given, data["agent_mcp"] = orcabackend.codex_env(os.environ, home), orcabackend.CODEX_OWN
             os.chdir(root)
-        for line in _guards(root):  # for a session started there without steward's flags
-            print(log.inert(f"steward root: {line}"), file=sys.stderr)
+        _guards(root)  # for a session started there without steward's flags
         _arm("root", project, agent, _record(root, data, os.environ)["pid"])
         os.execvpe(argv[0], argv, {**os.environ, **given})
     except log.ERRORS as error:
@@ -221,14 +219,14 @@ def _arm(command: str, project: config.Config, agent: str, pid: int) -> list[str
 def run_adopt(args: argparse.Namespace) -> int:
     """Make the agent session that runs this, which `steward root` did not start, the project's root (#593),
     one adoption at a time (`_adopt`), under a lock the kernel frees however this ends, which a session on
-    record needs no more. What it wrote is said however it ends."""
+    record needs no more."""
     environ, lines = dict(os.environ), []
     code = 0
     try:
         root = resolve(args.project, environ, Path.cwd()).root
         if (found := environment.session()) is None:
             if environment.agent(environ) == "codex":  # its sandbox hides it: this says so, never who it is
-                raise _again(root, lines)
+                raise _again(root)
             raise Refused(
                 "no Claude or Codex process runs this command, as far as this shell sees, so there is no"
                 " session to adopt: the session that is to coordinate runs it itself, outside any sandbox"
@@ -276,8 +274,8 @@ def _adopt(
             raise Refused(
                 f"another `steward adopt` still runs here after {WAITED:g} s: run this again once it ended"
             )
-        _fit(root, agent, given, session[0], lines)
-    lines += _guards(root)
+        _fit(root, agent, given, session[0])
+    _guards(root)
     if new and not init.guard_root(root, write=False)[agent][0]:
         raise Refused("no guard keeps this session off the owner, as the warning above says")
     with warned("the lease was not read"):
@@ -314,7 +312,7 @@ def _adopt(
             lines.append("next: arm `steward watch relay` as your one Monitor, which prints their lines")
 
 
-def _fit(root: Path, agent: str, given: str, pid: int, lines: list[str]) -> None:
+def _fit(root: Path, agent: str, given: str, pid: int) -> None:
     """Refuse the `agent` session of process `pid`, with the arguments `given`, unless it can be the root of
     `root`: one not started there reads no guard of the root's. Codex reads its file only as it starts, so one
     that started before what it needs was there is refused too, and one whose tools run in a shared server,
@@ -326,7 +324,7 @@ def _fit(root: Path, agent: str, given: str, pid: int, lines: list[str]) -> None
             here and given.split()[:1] != ["app-server"] and init.guard_root(root, write=False)["codex"][0]
         )
         if not ready or (root / name).stat().st_ctime > process.begun(pid):
-            raise _again(root, lines)
+            raise _again(root)
     elif not here:
         raise dispatch.Refusal(
             f"this claude session does not read {root / name}, whose guard keeps it off the owner: it was not"
@@ -336,31 +334,23 @@ def _fit(root: Path, agent: str, given: str, pid: int, lines: list[str]) -> None
         )
 
 
-def _again(root: Path, lines: list[str]) -> Refused:
-    """The one refusal of a Codex session, whatever keeps it from coordinating, once its file holds what the
-    next one needs (`_guards`, in `lines`), naming each key the owner set otherwise, which stays."""
-    lines += _guards(root)
-    path, otherwise = root / dispatch.NO_ASK_FILES["codex"], []
-    with contextlib.suppress(*watch.ERRORS):  # `lines` says why
-        given = dispatch.codex_set(events.contents(path, whose="owner", top=root))
-        otherwise = [
-            f"{key} = {json.dumps(value)}"
-            for key, (value, _) in dispatch.CODEX_ROOT.items()
-            if given[key] not in (None, value)
-        ]
-    first = f"set {', '.join(otherwise)} in {path}, which sets it otherwise, then " if otherwise else ""
+def _again(root: Path) -> Refused:
+    """The one refusal of a Codex session, whatever keeps it from coordinating, once its file holds what
+    steward can add (`_guards`): first each step that mends what the next one's still lacks."""
+    _guards(root)
+    guarded, said = init.guard_root(root, write=False)["codex"]
     return Refused(
-        f"{first}quit this Codex and start `codex --no-daemon` at the root, and trust the folder if it asks"
+        f"{'' if guarded else f'{said}. Then '}quit this Codex and start `codex --no-daemon` at the root, and"
+        " trust the folder if it asks"
     )
 
 
-def _guards(root: Path) -> list[str]:
-    """Write what the agents' files at the root lack (`init.guard_root`); say what was written, or why not."""
-    return [
-        f"{'guard' if guarded else 'warning'}: {said}"
-        for guarded, said in init.guard_root(root).values()
-        if not said.startswith("ok: ")
-    ]
+def _guards(root: Path) -> None:
+    """Write what the agents' files at the root lack (`init.guard_root`), and say at once what was written, as
+    it may give full access, or why not."""
+    for guarded, said in init.guard_root(root).values():
+        if not said.startswith("ok: "):
+            print(log.inert(f"{'guard' if guarded else 'warning'}: {said}"), file=sys.stderr, flush=True)
 
 
 def _lease(root: Path, project: config.Config, environ: dict[str, str]) -> tuple[str | None, bool]:

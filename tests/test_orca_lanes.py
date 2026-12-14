@@ -1603,6 +1603,30 @@ def test_an_orca_fix_round_is_on_the_pr_branch(lab):
     assert git("rev-parse", "HEAD", cwd=worktree) == git("rev-parse", "feature", cwd=lab.seed)
 
 
+@pytest.mark.parametrize(
+    ("args", "name", "pr", "issue"),
+    [
+        (("gate", "--pr", "7"), "gate PR #7", 7, None),
+        (("author", "--issue", "4"), None, None, 4),
+        (("author", "--pr", "7", "--issue", "4"), None, None, None),
+        (("gate", "--pr", "7"), None, None, None),
+    ],
+    ids=["gate", "new branch", "PR's branch", "refused"],
+)
+def test_a_lane_says_in_orcas_sidebar_what_it_works_on(lab, monkeypatch, request, args, name, pr, issue):
+    # Orca titles a worktree on a branch by its linked issue, else by its branch's PR, while its name is
+    # automatic, and one without a branch by its name alone (#612). A refused label costs the start nothing.
+    if "refused" in request.node.name:
+        monkeypatch.setenv("FAKE_ORCA_FAILS", "worktree set")
+    head = ("--head", git("rev-parse", "feature", cwd=lab.seed)) if args[0] == "gate" else ()
+    lane = lab.started("--kind", *args, *head)
+    worktree = data_of(lab, lane, "lane.started")["worktree"]
+    row = raw("worktree", "show", "--worktree", f"path:{worktree}")["worktree"]
+    assert (row["linkedPR"], row["linkedIssue"]) == (pr, issue)
+    named = row["displayName"] if row["displayNameMode"] == "fixed" else None
+    assert named == name
+
+
 def worker_running(lab):
     """Whether any worker process the fake started (its agent terminal), or a terminal steward opened for
     one, still runs."""

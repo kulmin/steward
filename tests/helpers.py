@@ -563,8 +563,8 @@ def cut(monkeypatch, owner, name, when=lambda *args, **kwargs: True):
 
 ME, PEER = "MEMEMEM-AAAAAAA", "PEERPEE-BBBBBBB"
 KEY = "test-api-key"
-# Below HOME, where the Syncthing of the platform the suite runs on keeps its config.xml
-SYNCTHING = "Library/Application Support/Syncthing" if sys.platform == "darwin" else ".config/syncthing"
+# Below HOME, where each platform's Syncthing keeps its config.xml
+SYNCTHING = {"darwin": "Library/Application Support/Syncthing", "linux": ".config/syncthing"}
 
 
 ZONE = datetime.timezone(datetime.timedelta(hours=1))  # Syncthing names a time in its host's zone
@@ -698,7 +698,7 @@ class FakeSyncthing:
         self.configure(home, f"127.0.0.1:{self.server.server_address[1]}")
 
     def configure(self, home, address):
-        self.config = home / SYNCTHING / "config.xml"
+        self.config = home / SYNCTHING[sys.platform] / "config.xml"
         self.config.parent.mkdir(parents=True, exist_ok=True)
         gui = f'<gui enabled="true" tls="false"><address>{address}</address><apikey>{KEY}</apikey></gui>'
         self.config.write_text(f"<configuration>{gui}</configuration>\n")

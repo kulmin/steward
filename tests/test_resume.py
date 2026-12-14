@@ -22,7 +22,7 @@ from pathlib import Path, PurePosixPath
 from unittest.mock import Mock
 
 import pytest
-from helpers import CHECKOUT, ME, ORCA_FAKES, PEER, SAMPLES, Cut, cut, soon, steward, write_script
+from helpers import CHECKOUT, ME, ORCA_FAKES, PEER, SAMPLES, SYNCTHING, Cut, cut, soon, steward, write_script
 from lanefixtures import (
     CLAUDE_CONFIG,
     COORDINATOR,
@@ -325,12 +325,6 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
         checks = doctor.diagnose(None, dict(os.environ), root)["checks"]
         return [(each["status"], each["detail"]) for each in checks if each["name"] == "memory"]
 
-    def syncthing_config(fake, home):  # where the machine's Syncthing keeps it: on macOS, under its Library
-        if platform == "darwin":
-            mac = home / "Library" / "Application Support" / "Syncthing"
-            mac.mkdir(parents=True, exist_ok=True)
-            shutil.move(fake.config, mac / "config.xml")
-
     coordinating(monkeypatch, lab.root)
     assert cli.main(["init"]) == 0
     link = init.claude_memory(lab.root, os.environ)
@@ -341,8 +335,10 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
     lab.set_behaviour(PARKS)
     lane = lab.started("--kind", "author", "--issue", "396")
     branch = f"steward/{lane.lower()}"
-    syncthing_config(syncthing, isolated_env)
     if platform == "darwin":  # handoff and resume, in this process
+        mac = isolated_env / SYNCTHING["darwin"]
+        mac.mkdir(parents=True, exist_ok=True)
+        shutil.move(syncthing.config, mac / "config.xml")
         monkeypatch.setattr(sys, "platform", "darwin")
         (lab.tmp / "Orca.app").mkdir()
         write_script(lab.tmp / "Orca.app" / "orca", ORCA_FAKES["stateful"])
@@ -380,7 +376,6 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
         }.items():
             monkeypatch.setenv(name, str(value))
         other = FakeSyncthing(b, b / "Projects")
-        syncthing_config(other, b)
         lab.taker, tool = b / "Projects" / "project", b / "Projects" / "steward" / "src" / "steward"
         shutil.copytree(lab.tool, tool, symlinks=True)
         shutil.copy(lab.tool.parents[1] / "project.toml", tool.parents[1])
@@ -2290,7 +2285,7 @@ def test_a_resume_starts_a_run_anew_once_its_own_has_ended(lab, taker, capsys):
 def test_a_resume_on_macos_asks_syncthing_where_it_keeps_its_config_there_and_folds_names(
     lab, taker, syncthing, capsys, monkeypatch, isolated_env
 ):
-    mac, linux = isolated_env / "Library/Application Support/Syncthing", isolated_env / ".config/syncthing"
+    mac, linux = isolated_env / SYNCTHING["darwin"], isolated_env / SYNCTHING["linux"]
     for folder in (mac, linux):
         folder.mkdir(parents=True, exist_ok=True)
     shutil.move(syncthing.config, mac / "config.xml")

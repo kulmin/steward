@@ -689,6 +689,7 @@ def test_a_handoff_refuses_before_any_change_on_a_linked_local_which_the_stignor
         "new",
         "older",
         "resized",
+        "edited",
         "notSharing",
     ],
 )
@@ -717,6 +718,9 @@ def test_a_handoff_refuses_before_any_change_on_a_folder_that_would_not_carry_th
         syncthing.files[f"{lab.root.name}/{ignored[folder].relative_to(lab.root).as_posix()}"] = "ignored"
     elif folder in ("older", "resized"):  # Syncthing holds only a peer's copy, as this host ignores the file
         syncthing.files[f"{lab.root.name}/vault/agents.kdbx"] = folder
+    elif folder == "edited":  # the same of an earlier day's file, edited here since at its length
+        (edited := day.with_name("2026-01-01.jsonl")).touch()
+        syncthing.files[edited.relative_to(lab.tmp).as_posix()] = "older"
     else:  # connected, but it has not accepted the folder
         syncthing.remote = "notSharing"
     said = refused(capsys, "--to", "peer")
@@ -729,6 +733,7 @@ def test_a_handoff_refuses_before_any_change_on_a_folder_that_would_not_carry_th
             for each, path in {**ignored, "rules": rule}.items()
         },
         **{each: f"{holds} does not sync {vault}, {unsynced}" for each in ("older", "resized")},
+        "edited": f"{holds} does not sync {day.with_name('2026-01-01.jsonl')}, {unsynced}",
         "notSharing": f"{holds}: peer does not share it back, so it would not receive the log; share it on "
         "peer, then hand off",
     }[folder] in said

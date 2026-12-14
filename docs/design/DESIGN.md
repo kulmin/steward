@@ -3702,10 +3702,11 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    it holds, holds each at its size and modification time here, else Syncthing ignores it or holds only
    another device's copy, as only its own matcher knows what its patterns, their order, `#include` and the
    filesystem's case ignore. A lane `--park` has yet to park may log between the listing and the look at the
-   file, so this host's own day files, which only grow and which no other host writes, are looked at before
-   the scan too, and the index may hold each at any size from the one look to the other, whatever its time,
-   as a clock may be set back (#618); every other file it holds exactly as it is after the listing, as an
-   ignored one saved meanwhile would else pass on another device's copy; and the device
+   file, so this host's own day files, which no other host writes, are looked at before the scan too, and of
+   one that grew from the one look to the other the index may hold any size between, whatever its time, as a
+   clock may be set back (#618); every other file, a day file that did not grow too, it holds exactly as it
+   is after the listing, as an ignored one saved meanwhile, or edited by hand at its length, would else pass
+   on another device's copy; and the device
    `--to` names (by its name or ID), or with no `--to` at least one device that shares the folder, is
    connected, and each device the sync waits for shares the folder back (`/rest/db/completion`'s
    `remoteState` is `valid`).

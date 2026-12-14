@@ -1269,7 +1269,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   them), and written as Claude's own save writes it, as `trust` writes Claude's config (#578), so the deny
   is never added to a file Claude then skips, nor refused on one Claude reads. A file it cannot read as the
   agent's (no JSON as Claude reads it, no UTF-8 TOML, nested deeper than Python's json reads or writes, or of
-  another shape), or cannot add to, stays as it is, with a line naming what to add, never a traceback.
+  another shape) stays as it is, with a line that says why and to mend it, then run `steward init`, and names no
+  key, as steward does not know what the file sets; one it cannot add to stays too, with a line naming what to
+  add; never a traceback. No agent edits either file by hand: that is the owner's (`steward-coordinator`).
   Codex's also gets what a plain `codex` at the root needs to coordinate (`dispatch.CODEX_ROOT`, #593): `sandbox_mode =
   "danger-full-access"` and `approval_policy = "never"`, as `steward root --agent codex` passes, since the
   default sandbox hides the session's process from steward and a coordinator needs `gh`, git and the host

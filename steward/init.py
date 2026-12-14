@@ -472,21 +472,20 @@ def guard_root(root: Path, *, write: bool = True) -> dict[str, tuple[bool, str]]
     (`dispatch.CODEX_ROOT`): whether the file holds it all, and a line that says so, or what was written and
     gives the agent, then each step that mends the rest. What nothing sets is written, beside what the file
     holds (`dispatch.guarded`), unless the caller only looks (`write`); all else in it stays as it is."""
-    found = {}
+    found, init = {}, f"run `steward init {quoted(root)}` from a normal shell"
     for agent, name in dispatch.NO_ASK_FILES.items():
         path, text, did, steps = root / name, None, [], []
-        lacks = dict.fromkeys(dispatch.CODEX_ROOT) if agent == "codex" else {}
+        lacks: dict[str, str | None] = {}  # none named of a file steward cannot read
         try:
             try:
                 held = events.contents(path, whose="owner", top=root)
             except FileNotFoundError:
                 held = None
             text = dispatch.guarded(agent, held)
-            lacks = dispatch.codex_lacks(held) if lacks else {}
+            lacks = dispatch.codex_lacks(held) if agent == "codex" else {}
         # a link, no JSON or TOML as the agent reads it, of another shape, or too deep for Python's json
         except (OSError, ValueError, RecursionError) as error:
-            add = "" if lacks else "; add its guard by hand"
-            steps.append(f"{path} cannot be read as {agent}'s settings ({error}){add}")
+            steps.append(f"{path} cannot be read as {agent}'s settings ({error}): mend it, then {init}")
         if text is not None:
             unset = [key for key, by in lacks.items() if by is None]
             lacks = {key: by for key, by in lacks.items() if by}
@@ -501,8 +500,7 @@ def guard_root(root: Path, *, write: bool = True) -> dict[str, tuple[bool, str]]
             except OSError as error:
                 why += f", and cannot be written ({error})"
             if not did:
-                init = f"run `steward init {quoted(root)}` from a normal shell, which adds that"
-                steps.append(f"{path} {why}: {init}")
+                steps.append(f"{path} {why}: {init}, which adds that")
         owners = "stays, and only the owner changes it, if a Codex is to coordinate here"
         for step, owned in (
             (f"what the owner set in {path} {owners}", True),

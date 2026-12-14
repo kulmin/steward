@@ -303,9 +303,34 @@ lane's log and MCP config (`local/worktrees/`), the lane locks and launch record
 watcher state (`local/monitors/`), the cache (`local/cache/`), the lock on what steward creates in Orca
 (`local/orca.lock`) and the host id (`local/host-id`, §3). Every path derives from the root alone: `XDG_*` never moves one, and steward sets none
 for its lanes. Where host-wide items (heavy slots, dev-stack locks) live is open, for the owner when `heavy`
-lands: they bound the host's RAM across projects, which per-root slots would not, and the owner's rule allows
-nothing of steward outside a root (decision 24; PHASE-1B, Open questions). Everything that changes over time is
-an event (§3).
+lands: the owner's rule allows nothing of steward outside a root (decision 24; PHASE-1B, Open questions).
+Everything that changes over time is an event (§3).
+
+**The host's memory limit** (#595). The lanes of every project on a host share its memory, so each `lane
+start` counts them all: it refuses unless the host has available its floor, 2 GiB for the new lane, and 2 GiB
+for each live lane of any project (`lanes.on_host`) that started there in the last 30 minutes, as no reading
+shows yet what such a lane will need. An older lane counts by what it uses alone, which the reading shows, so
+one whose coordinator ended before it retired the lane keeps nothing for good.
+- The floor is the project's `[lanes] min_available_mb`, else an eighth of the host's memory, worked out on
+  the host that starts the lane, as project.toml syncs between hosts of other sizes: 2, 4 and 8 GiB on hosts
+  of 16, 32 and 64 GiB, where a first lane so starts with 4, 6 and 10 GiB available.
+- Available is Linux's `MemAvailable`, `free`'s available column; on macOS, `vm_stat`'s pages free, inactive
+  and speculative; never swap. A start refuses while it cannot be read.
+- The 2 GiB rest on one short sample of steward's own lanes (2026-12-14, 29 minutes): the highest peak was 850
+  MiB, of a lane that ran its tests on 2 workers in that time, though what ran at the peak itself is not
+  known; an agent alone held some 250. They are 2.4 times that peak, a margin chosen, not measured, and
+  unproven for a lane that builds or runs a dev stack: a project with such lanes sets a higher floor.
+- The starts of every project take one lock, on the registry's directory itself, so it makes no file there. A
+  start that does not get it in 60 s refuses, naming the process that holds it where Linux's `/proc/locks`
+  tells, so one that is paused or stuck never leaves the others waiting without a word.
+- The caller's own project always counts, registered or not, and each root once, whatever names it is
+  registered by. A registered project that moved away, or whose lanes cannot be read, refuses no start;
+  `steward now` and doctor name it, and a registry that cannot be read, whose lanes then go uncounted.
+- `watch lanes` says `LOW` once the memory available falls below the floor while lanes run, with the three
+  lanes of any project whose processes hold most, and not again until a lane may start, which
+  `local/monitors/lanes.low` keeps for a watcher armed again meanwhile: steward ends none.
+  Each project's watcher says it to its own coordinator. A container a lane started is no process of its, so
+  it is not counted as the lane's.
 
 A lane may write `state/`, and a Claude lane any directory of the owner's, `local/` too, so steward reaches
 each file it writes there, or reads and acts on, a directory at a time from the root or from `local/`, each
@@ -664,10 +689,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   what is left of the first attempt is its failed task and dispatch in the Run's history. A second such
   failure, and any other failure, refuses as above, in Orca's words. So a refused start leaves no
   worktree, task, running worker or terminal behind, and it retires itself (`lane.retired`) once that
-  removal is confirmed. The start holds the lane's lock from its
-  launch record to its launch and its `worker_done` expectation, or its refusal, so a `lane retire` meanwhile
-  waits for it, and a start that finds its lane retired by a retire that took the lock first makes nothing
-  and logs nothing. A command that waits for a lane's lock refuses after 60 s, in one line naming the lane,
+  removal is confirmed. The start holds the lane's lock from before
+  its launch record exists to its launch and its `worker_done` expectation, or its refusal, so a `lane
+  retire` meanwhile waits for it. So which lanes live on the host, of every project registered there, is read
+  without any log (`lanes.on_host`): one not retired whose supervisor runs, in whose worktree a process
+  works, or whose lock is held, as while it starts; what steward cannot read counts as live. A command that waits for a lane's lock refuses after 60 s, in one line naming the lane,
   as Orca's discovery and readiness may take longer, so the coordinator never hangs on a start; it says it waits only when its stderr is
   a terminal, so a wait that gets the lock wakes no Monitor and adds nothing to a refusal. A retire records
   `retired` on the launch record before it appends `lane.retired`; when that append fails, the next `lane
@@ -1789,7 +1815,7 @@ scripts move to the project skill and plugins.
 
 | Today | Becomes |
 | --- | --- |
-| worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout (above), whose `setup` the preamble has the lane run first, starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. Before it makes anything, it refuses while the host's available memory (Linux's `MemAvailable`, `free`'s available column; on macOS, `vm_stat`'s pages free, inactive and speculative) is below `[lanes] min_available_mb` MiB, or cannot be read; or past `[lanes] max` slots in use, a slot being a live lane's or this host's unfinished start's, counted under the slots' lock, and counted again under it as the lane's launch record takes its slot, so two starts never both take the last. A start so refused changes nothing: it stops no lane, writes no record and dispatches nothing. A resume takes the slot of the lane it stops, and counts again after that stop: whatever refuses that second count (a start that took the freed slot before the resume's record, the slots' lock, the cache, or the record's write) refuses the resume after its stop, saying the lane is detached with nothing lost and to run the resume again. With neither key set, nothing is refused and the cache is not read. |
+| worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout (above), whose `setup` the preamble has the lane run first, starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. Before it makes anything, it refuses past the host's memory limit (below), or past `[lanes] max` slots in use, a slot being a live lane's or this host's unfinished start's; both counted under one lock for every project on the host, and counted again under it as the lane's launch record takes its room, so two starts, of two projects too, never both take the last. A start so refused changes nothing: it stops no lane, writes no record and dispatches nothing. A resume takes the room of the lane it stops, and counts again after that stop: whatever refuses that second count (a start that took the freed room before the resume's record, the lock, the cache, or the record's write) refuses the resume after its stop, saying the lane is detached with nothing lost and to run the resume again. With no `max` set, no slot is refused and the cache is not read. |
 | re-dispatching after a reboot or move | `steward lane redispatch <old lane> [--head <sha>] [--model <m>] [--effort <e>]`: for a lane the lease's release vouched for, the brief its vouched `lane.started` names + one resume preamble, with that event's kind, repo, PR, agent, model and effort (§2), on the lane's pushed branch from its base, a PR's read from origin, at exactly the head its park recorded, or the one `--head` names, in a fresh worktree; a gate on the head its brief names, which `--head` cannot change; it refuses a lane that is not parked, a branch or a gate's PR whose head moved, and a lane redispatched already (its vouch used, naming the new lane, as `lane start --resume` records `resumed_by`) |
 | `resolve_lane.py`, `live_lanes.py`, `lane_sample.py`, `worker_status.py`, `worktree-free.sh` | `steward lane list\|show\|resolve\|free\|cpu`: one worker-list parser (the inventory found six that disagree) |
 | `retire-worker.sh`, `sweep-retired.sh` | `steward lane retire <lane>` and `steward lane sweep [--no-release]`, using the union of both scripts' safety tests |
@@ -2018,6 +2044,7 @@ and never repeats an unchanged state:
   minutes, `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
   record named it, and for a lane still starting on two ticks in a row) or a plain lane is `exited`, naming
   the agent's exit code and error, `UNDELIVERED` once per message a plain lane's relaunches gave up,
+  `LOW` once per episode of low memory on the host (the host's memory limit, above),
   and `UNPUSHED` once per head when
   its oldest commit that neither a remote-tracking ref nor a mirrored head holds is 30 minutes old. A
   mirrored head is the head of an open PR of the lane's own repo in a fresh snapshot (`stale_at`) of `watch
@@ -2423,8 +2450,9 @@ prints a reply's first line as it is; both indent each line after the first.
 copy, a conflict copy of a log day file, whose events no command reads (resume refuses while one is there,
 §6.6, its step 2), and a lease this host does not hold: missing, released or held elsewhere (§6.2).
 `steward now` lists a settled lane not yet retired, a stopped lane whose kept worktree needs a decision, and
-an overdue expectation; it and doctor's `lanes` line show the lane slots in use and the available memory
-against the floor (`[lanes]`), doctor warning while `lane start` refuses.
+an overdue expectation; it and doctor's `lanes` line show the lane slots in use, the host's memory limit with
+where its floor comes from (§2), the other projects' live lanes and the memory available, doctor warning while
+`lane start` refuses.
 
 ## 4. Viewer
 
@@ -4457,7 +4485,7 @@ owner's ruling of 2026-10-19.
     Nothing of steward lives outside the root: the agent key file is at `<root>/local/keys/` (§6.5), and the
     host id at `<root>/local/host-id` (§3), whose old file beside the registry is read only to adopt it. The named exceptions are the registry
     (`~/.config/steward/projects.toml`, a machine's index of roots that holds no project data) with the
-    `init.lock` beside it that guards it, and the files other tools read where they look for them
+    `init.lock` beside it that guards it, whose directory lane starts lock (§2), and the files other tools read where they look for them
     (`~/.local/bin/steward`, the skill links, Claude's memory link, `~/Projects/.stignore`, a user service
     unit, the tmux socket `steward-<hash>` in tmux's directory of a lane started before #449, §2), and the one
     record steward writes into another tool's own file: a Claude Orca lane's worktree marked trusted in

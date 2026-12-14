@@ -179,8 +179,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         The version is the bytes of log ingested; every text the render read through `now.text`, as read,
         since a blob syncs apart from its event; on the Reports page, the sections waiting for their blob,
         which a refresh indexes without a byte of log (`report.arrived`); on the Now page, the checks
-        project.toml declares, of which it lists those failing, and its Lane budget's slots in use, floor and
-        whether `lane start` refuses, never the memory available, which changes on every look; and, if it
+        project.toml declares, of which it lists those failing, and its Lane budget but the memory
+        available, which changes on every look, with whether `lane start` refuses; and, if it
         shows them, this host's watcher files, a group's runner's for each group project.toml declares, and
         whether each watcher runs (every watcher tick saves a new beat, so another page would reload on each;
         one that ended beats no more).
@@ -192,10 +192,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             shown.append(connection.execute("SELECT count(*) FROM unindexed").fetchone()[0])
         if path == "/":
             project = config.load(root)
-            (slots, *_), refused = now.budget(project, connection)
-            shown.append(
-                [[check.name for check in project.checks], slots, project.min_available_mb, bool(refused)]
-            )
+            (*limits, _), refused = now.budget(project, connection, self.server.environ)
+            shown.append([[check.name for check in project.checks], limits, bool(refused)])
         if path in WATCHER_PAGES:
             rows = {row["name"]: tuple(row) for row in connection.execute("SELECT * FROM monitors")}
             shown.append(

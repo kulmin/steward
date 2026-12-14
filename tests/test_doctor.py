@@ -278,7 +278,7 @@ REPROVE = f"; steward was proven on Orca {orca.PROVEN}: re-prove it on "
     ("version", "status", "says"),
     [
         (orca.PROVEN, "OK", f", Orca {orca.PROVEN}"),
-        ("1.4.256", "WARN", f", Orca 1.4.256{REPROVE}1.4.256"),
+        ("99.0.0", "WARN", f", Orca 99.0.0{REPROVE}99.0.0"),  # an older one's step is `test_upgrade.py`'s
         ("", "WARN", f", Orca's version unknown (`--version` said none){REPROVE}this Orca"),
     ],
     ids=["proven", "another", "unsaid"],

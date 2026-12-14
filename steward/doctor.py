@@ -34,6 +34,7 @@ from steward import (
     scrub,
     secret,
     syncthing,
+    upgrade,
     watch,
 )
 from steward.config import Config, ConfigError, load
@@ -126,12 +127,17 @@ def run_alarm(args: argparse.Namespace) -> int:
         if why:
             body = f"{root}: {why}; look at its terminal, or start it again there with `steward root`"
             print(log.inert(f"DOWN {body}"), flush=True)
-            notify = NOTIFY if sys.platform == "darwin" else ("notify-send", "--app-name=steward")
-            try:
-                subprocess.run([*notify, f"steward: {root.name}'s coordinator looks down", body], timeout=30)
-            except (OSError, subprocess.SubprocessError) as error:
-                print(log.inert(f"steward alarm: {notify[0]}: {error}"), file=sys.stderr)
+            notify(f"steward: {root.name}'s coordinator looks down", body)
     return 0
+
+
+def notify(title: str, body: str) -> None:
+    """Raise a desktop notification; one that cannot be raised is said on stderr."""
+    argv = NOTIFY if sys.platform == "darwin" else ("notify-send", "--app-name=steward")
+    try:
+        subprocess.run([*argv, title, body], timeout=30)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(log.inert(f"steward: {argv[0]}: {error}"), file=sys.stderr)
 
 
 def _down(root: Path, environ: dict[str, str]) -> str | None:
@@ -258,7 +264,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     version = orca.version(environ)
     workers = orca.probe(environ)
     reachable = workers is not None
-    check("orca.cli", *_orca_cli(cli, version, needs_orca))
+    check("orca.cli", *_orca_cli(cli, version, needs_orca, environ))
     check("orca.reachable", "FAIL" if needs_orca and not reachable else "OK", "yes" if reachable else "no")
     check("orca.in_terminal", "OK", f"{'yes' if in_terminal else 'no'} (", *terminal, ")")
     if reachable:
@@ -375,17 +381,16 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     }
 
 
-def _orca_cli(cli: str | None, version: str | None, needed: bool) -> tuple[str, ...]:
-    """Where the Orca CLI is and which Orca it runs: a WARN naming the version to re-prove unless it is the
-    one steward was proven on (`orca.PROVEN`, #546)."""
+def _orca_cli(cli: str | None, version: str | None, needed: bool, environ: dict[str, str]) -> tuple[str, ...]:
+    """Where the Orca CLI is and which Orca it runs: a WARN unless it is the one steward was proven on
+    (`orca.PROVEN`, #546), naming the version to re-prove, or how an older one gets there (#586)."""
     if not cli:
         return "FAIL" if needed else "OK", "not found"
     if version == orca.PROVEN:
         return "OK", Written(cli), f", Orca {version}"
-    proven = f"; steward was proven on Orca {orca.PROVEN}: re-prove it on "
-    if version is None:
-        return "WARN", Written(cli), ", Orca's version unknown (`--version` said none)", proven, "this Orca"
-    return "WARN", Written(cli), ", Orca ", Written(version), proven, Written(version)
+    shown = (" ", Written(version)) if version else ("'s version unknown (`--version` said none)",)
+    proven = f"; steward was proven on Orca {orca.PROVEN}: "
+    return "WARN", Written(cli), ", Orca", *shown, proven, *upgrade.outlook(environ, version)
 
 
 def _contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, ...]:

@@ -73,6 +73,11 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 def configure_root(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--agent", choices=AGENTS, help="the root session's agent (default: dispatch.agent)")
+    parser.add_argument(
+        "--prompt",
+        metavar="<text>",
+        help="the session's first message, as steward gives a root it starts again",
+    )
 
 
 def configure_memory(parser: argparse.ArgumentParser) -> None:
@@ -165,6 +170,7 @@ def run_root(args: argparse.Namespace) -> int:
                 ),
                 file=sys.stderr,
             )
+        argv += [args.prompt] if args.prompt else []
         os.execvpe(argv[0], argv, {**os.environ, **given})
     except log.ERRORS as error:
         print(log.inert(f"steward root: {log.recordable(*parts(error))}"), file=sys.stderr)

@@ -15,6 +15,7 @@ import contextlib
 import datetime
 import fcntl
 import functools
+import itertools
 import json
 import math
 import os
@@ -93,7 +94,7 @@ WATCHERS: dict[str, Watcher] = {}  # each watcher's module registers it (`names`
 
 def names() -> list[str]:
     """Every watcher's name, sorted: the ones `steward watch` takes."""
-    from steward import checks, expect, inbox, pr, resume  # noqa: F401 - register theirs, and import this
+    from steward import checks, expect, inbox, pr, resume, upgrade  # noqa: F401 - register theirs, and import this
 
     return sorted(WATCHERS)
 
@@ -161,7 +162,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
         type=_interval,
         metavar="<s>",
         help=f"seconds between ticks (github: {WATCHERS['github'].interval:g}; checks: "
-        f"{WATCHERS['checks'].interval:g}; tool: {WATCHERS['tool'].interval:g}; the others: {INTERVAL:g})",
+        f"{WATCHERS['checks'].interval:g}; orca: {WATCHERS['orca'].interval:g}; "
+        f"tool: {WATCHERS['tool'].interval:g}; the others: {INTERVAL:g})",
     )
     armed = parser.add_mutually_exclusive_group()
     armed.add_argument(
@@ -827,6 +829,19 @@ def entry(root: Path, environ: Mapping[str, str], kind: str, *, event: str, line
     if logged:
         return logged[0]["id"]
     return events.append(root, kind, actor=actor, subject=subject, data={"line": line}, environ=environ)["id"]
+
+
+def told(root: Path, environ: Mapping[str, str], name: str) -> set[str | None]:
+    """The causes the watcher `name` logged as `<name>.stuck` on this host since it last logged that it was
+    not, by the log, so a watcher started again says nothing twice."""
+    host = events.host_id(root, environ, create=True)
+    connection = cache.refresh(root)
+    try:
+        rows = cache.query(connection, kind=name, host=host, actor=f"monitor:{name}")
+    finally:
+        connection.close()
+    since = itertools.takewhile(lambda row: row["kind"] == f"{name}.stuck", reversed(rows))
+    return {lanes.event_data(row).get("cause") for row in since}
 
 
 def _save(root: Path, file: Path, monitor: dict) -> None:

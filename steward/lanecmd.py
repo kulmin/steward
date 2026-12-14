@@ -284,7 +284,11 @@ def run(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
         root = resolve(args.project, environ, Path.cwd()).root
-        return ACTIONS[args.action](root, args, environ)
+        from steward import upgrade  # which imports this module, through watch
+
+        starts = args.action in ("start", "redispatch")
+        with upgrade.starting() if starts else contextlib.nullcontext():
+            return ACTIONS[args.action](root, args, environ)
     except (*ERRORS, ValueError) as error:  # it may name what a lane, git, Orca or the owner wrote
         print(log.inert(f"steward lane {args.action}: {recordable(*dispatch.parts(error))}"), file=sys.stderr)
         return 2 if isinstance(error, UsageError) else 1

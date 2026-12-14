@@ -640,9 +640,9 @@ def _base(slug: str, base: str) -> str:
     return json.loads(_gh("api", f"repos/{slug}/git/ref/heads/{urllib.parse.quote(base)}"))["object"]["sha"]
 
 
-def _gh(*args: str, partial: bool = False) -> str:
+def _gh(*args: str, partial: bool = False, wait: float = GH_WAIT) -> str:
     """What `gh <args>` printed, a read or `merge`'s one write. It runs in a process group of its own, which
-    never outlives the call, and refuses once `GH_WAIT` seconds pass or when gh fails, quoting gh behind a
+    never outlives the call, and refuses once `wait` seconds pass or when gh fails, quoting gh behind a
     marker; with `partial`, a GraphQL answer gh fails for that still holds data, beside errors for some of
     it, is what it printed too."""
     named = " ".join(args[:3])
@@ -651,9 +651,9 @@ def _gh(*args: str, partial: bool = False) -> str:
             ["gh", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         ) as child:
             try:
-                out, err = child.communicate(timeout=GH_WAIT)
+                out, err = child.communicate(timeout=wait)
             except subprocess.TimeoutExpired:
-                raise Refusal(f"gh {named} gave no answer in {GH_WAIT} s") from None
+                raise Refusal(f"gh {named} gave no answer in {wait} s") from None
     except OSError as error:
         raise Refusal(f"gh {named} could not run: {error.strerror}") from None
     answered = False

@@ -184,6 +184,12 @@ COMMANDS: list[Command] = [
         configure="configure_root",
         run="run_root",
     ),
+    Command(  # WRITE: it ends and starts every coordinator of this host, so never a lane's
+        "upgrade-orca",
+        "move this host's Orca to the version steward is proven on, as `steward watch orca` does by itself",
+        "upgrade",
+        WRITE,
+    ),
     Command(  # WRITE: it writes the Codex root's home, in the root's local/
         "memory",
         "write the project's notes where a Codex root loads them",

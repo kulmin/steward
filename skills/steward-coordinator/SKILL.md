@@ -168,18 +168,28 @@ your terminal: the watchers run where `steward root` started this root, so recor
 is to start the root again with `steward root` from your terminal (a tmux started there will do), and run
 `steward inbox drain` there meanwhile.
 
+**Orca: the proven version comes by itself.** On a Linux host whose Orca came from its `.deb` package, `steward
+watch orca`, which `steward root` arms with the other watchers, moves an older Orca to exactly the version steward
+was proven on (`PROVEN` in `steward/orca.py`), never to another and never back from a newer one. Once no lane is
+live in any project on the host, a systemd unit restarts Orca on it. That ends you too: the unit starts each
+coordinator again with `steward root`, and your first message says so. Never install, stop or restart Orca
+yourself. Meanwhile `steward lane start` refuses: start the lane again a few minutes later. A line `ORCA <version>
+<why>` says once that the move failed, or that a coordinator may be down, with the step. Where it says that
+steward does not try again by itself, clear the cause, then run `steward upgrade-orca`; relay a coordinator that
+may be down to the owner, as it may be another project's. Where steward cannot make the move, doctor's `orca.cli`
+line names the step: record it as an owner request.
+
 **Orca: re-prove an upgrade.** Doctor's `orca.cli` line names the installed Orca and warns while it is not the
-version steward was proven on (`PROVEN` in `steward/orca.py`), naming the one to re-prove (an upgrade broke the
-orca backend once, #475). Brief one lane to re-prove it; you run none of it. On a scratch `orca-ide serve` of
-that version, with its own HOME and data (never the owner's Orca), the lane re-records each fixture in
-`tests/fixtures/orca/` that is a recording (not those `tests/fakeorca.py` says follow Orca's source) and fixes
-what the new answers break. Then it runs the live check on its PR's head there: a scratch project's root
-dispatches one lane; that lane heartbeats, asks and gets the root's reply, and reports done; the root's inbox
-watcher logs each of those messages with no nudge typed into the root's terminal; the lane retires; and
-`steward doctor` shows no FAIL. It passes only when every step does. Your own lanes on that version pass the
-live check too, once the log shows each step since the upgrade, no nudge reached your terminal, and doctor
-shows no FAIL; the re-record still needs the scratch Orca. The PR records the run and sets `PROVEN` to the
-version.
+proven one, naming a newer one to re-prove (an upgrade broke the orca backend once, #475). Brief one lane to
+re-prove it; you run none of it. On a scratch `orca-ide serve` of that version, with its own HOME and data
+(never the owner's Orca), the lane re-records each fixture in `tests/fixtures/orca/` that is a recording (not
+those `tests/fakeorca.py` says follow Orca's source) and fixes what the new answers break. Then it runs the
+live check on its PR's head there: a scratch project's root dispatches one lane; that lane heartbeats, asks
+and gets the root's reply, and reports done; the root's inbox watcher logs each of those messages with no
+nudge typed into the root's terminal; the lane retires; and `steward doctor` shows no FAIL. It passes only
+when every step does. Your own lanes on that version pass the live check too, once the log shows each step
+since the upgrade, no nudge reached your terminal, and doctor shows no FAIL; the re-record still needs the
+scratch Orca. The PR records the run and sets `PROVEN` to the version.
 
 ## Talking to the owner
 

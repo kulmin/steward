@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import functools
-import itertools
 import math
 import os
 import shutil
@@ -804,14 +803,7 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
     that was tried, and steward's own words, which name the commit tried on origin: never what git or a trial
     said, which may differ each time. What the next try may find gone, any error but a refusal, is a line on
     stderr, as any failed tick's, until it has lasted LASTING: then it is said so too, whatever it is."""
-    host = events.host_id(root, environ, create=True)
-    connection = cache.refresh(root)
-    try:
-        rows = cache.query(connection, kind="tool", host=host, actor="monitor:tool")
-    finally:
-        connection.close()
-    since = itertools.takewhile(lambda row: row["kind"] == "tool.stuck", reversed(rows))
-    told = {lanes.event_data(row).get("cause") for row in since}
+    told = watch.told(root, environ, "tool")
     written = 0
     try:
         said, changed, installs = _tool(root, output=2)  # stdout holds only the watcher's lines

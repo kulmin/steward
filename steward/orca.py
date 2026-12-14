@@ -241,6 +241,18 @@ def version(environ: Mapping[str, str]) -> str | None:
     return (_printed(environ, "--version") or "").strip() or None
 
 
+def running(environ: Mapping[str, str]) -> str | None:
+    """The version of the Orca that runs, once it is ready for commands, or None. `status` starts no Orca; its
+    answer's fields are read from orca-ide 1.4.305's source (`runtime.state`, `runtime.appVersion`)."""
+    out = _printed(environ, "status", "--json")
+    try:
+        result = {} if out is None else _result("status", 0, out, "")
+        ready = _get(result, "runtime.state", str, "status") == "ready"
+        return _get(result, "runtime.appVersion", str, "status") if ready else None
+    except OrcaError:
+        return None
+
+
 def _printed(environ: Mapping[str, str], *args: str) -> str | None:
     """What a read-only call prints when it exits 0 within the timeout, else None: no CLI, one that did not
     start, failed or hung. `STEWARD_ORCA_TIMEOUT` (seconds) shortens the timeout for tests."""

@@ -592,14 +592,14 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
         (line,) = (check["detail"] for check in report["checks"] if check["name"] == "watchers")
         return line, re.findall(r"^  (\w+)  (\w+)  last beat", steward("now", cwd=project).stdout, re.M)
 
-    names = ("expectations", "github", "inbox", "lanes", "tool")
+    names = ("expectations", "github", "inbox", "lanes", "orca", "tool")
     with on_host(project, "otherhost"):
         first = watching("inbox", project)
         assert first.line() == "START inbox -"
         first.process.send_signal(number)
         assert first.process.wait(timeout=20) == (0 if number == signal.SIGTERM else -number)
     assert watchers() == (
-        f"not running: expectations, github, inbox, lanes, tool; {RESTART}",
+        f"not running: expectations, github, inbox, lanes, orca, tool; {RESTART}",
         [(name, "stopped") for name in names],
     )
     assert not (cache.monitors_dir(project) / "lanes.lock").exists()  # their probe only reads
@@ -607,7 +607,7 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
     then = watching("inbox", project)
     assert then.line() == "START inbox -"
     assert watchers() == (
-        f"not running: expectations, github, lanes, tool; {RESTART}",
+        f"not running: expectations, github, lanes, orca, tool; {RESTART}",
         [(name, "running" if name == "inbox" else "stopped") for name in names],
     )
     then.stop()
@@ -1309,6 +1309,7 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "  github  stopped  last beat -  pid -\n"  # never ran here
         "  inbox  stopped  last beat -  pid -\n"
         "  lanes  stopped  last beat -  pid -\n"
+        "  orca  stopped  last beat -  pid -\n"
         "  tool  stopped  last beat -  pid -\n"
         "Pins\n"
         f"  {pin}  ship S6 first\n"

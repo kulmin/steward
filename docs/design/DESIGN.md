@@ -336,8 +336,9 @@ takes descriptors.
 **Environment detection.** `steward doctor` (and every command, through a cached probe) reports:
 - **Orca:** whether the CLI exists (`$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca` on Linux) and
   which Orca it is (`--version`, which answers without a running Orca): OK on the version steward's suite
-  proved (`orca.PROVEN`, orca-ide 1.4.305, re-recorded from a scratch serve, #574), else a WARN naming the
-  version to re-prove (#546); whether it is
+  proved (`orca.PROVEN`, orca-ide 1.4.305, re-recorded from a scratch serve, #574), else a WARN naming a newer
+  one to re-prove (#546), or how an older one gets there (below, "Orca moves to the proven version");
+  whether it is
   reachable (a read-only `worker-list` call that answers), and whether this process runs in an
   Orca terminal at this project: `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set, no multiplexer serves it
   (`TMUX`, `STY` and `ZELLIJ` are unset; a tmux, screen or zellij server started from an Orca terminal hands its
@@ -1945,6 +1946,45 @@ and never repeats an unchanged state:
   counts as none. It repeats each run until the root runs or drains again, and writes nothing to GitHub; the
   sign-in or the usage limit itself stays the owner's.
 
+**Orca moves to the proven version (#586).** An older Orca that its `.deb` release package installed on Linux
+moves to exactly `orca.PROVEN` by itself while a root runs. The owner allowed steward to stop and restart Orca on
+a coordinating host, only while no lane is live there.
+- **Who does it.** `steward watch orca`, armed as every other watcher, looks every 5 minutes and fetches two
+  packages with `gh`, the proven one and the installed one to go back to, each checked against the digest its
+  release publishes. Then it starts the transient systemd user unit `steward-orca`, which runs `steward
+  upgrade-orca --now`: Orca's restart ends neither it nor the Orca it starts (`KillMode=process`), and systemd
+  starts it again when it is killed. By hand, `steward upgrade-orca` does the same.
+- **When.** Only while no lane of any project registered on the host is live (`lanes.on_host`). The evidence
+  is processes, as they are all a restart can end: a lane not retired is live while its supervisor runs, any
+  process works in its worktree, or its lock is held, as its start holds it until its agent runs; so a settled
+  Orca lane's idle agent counts until its retire, and a lane that a reboot ended, which the log shows
+  `running` for good, does not. A launch record or a process list steward cannot read counts as live. The unit
+  holds one lock, `local/orca/lock` of the project that holds steward's checkout, from that check until each
+  coordinator runs again; each `lane start` and `lane redispatch` on the host holds it shared, and refuses
+  while the unit has it. The kernel frees a killed unit's lock.
+- **What can refuse is tried first,** while Orca runs: each digest, `sudo` without a password, the install
+  (`apt-get --simulate`, then `--download-only`), and, on a package on hold, the hold, which is put back on
+  whichever version ends up installed.
+- **Stopping Orca.** Only `systemctl --user stop` of `app-orca-<pid>.scope`, the scope Orca's Chromium makes for
+  itself however it was started, once that process is seen to run the package's own file: the GNOME screen
+  reader has the same name. It starts again with the arguments, directory and environment it had, the
+  environment kept in memory alone, as it may hold a secret.
+- **The coordinators.** Orca's terminals run in scopes of their own, so an old session outlives Orca. Each root
+  that `steward root` recorded in an Orca terminal is ended before Orca is, by SIGTERM and then SIGKILL to the
+  process itself, never by `/exit`, which Claude Code asks to confirm while a Monitor runs. What Orca then
+  brings back there is ended too, and `steward root --agent <the same> --prompt <text>` starts one in a new
+  terminal; the old terminal stays. The prompt has it take up its loop, as nothing else would wake it. A root
+  outside Orca runs on. A session at a root in Orca that `steward root` did not start stops the move before it
+  starts, as steward could not start it again as it was.
+- **When it fails.** Before the first coordinator ends, nothing was stopped: the cause is said once, and tried
+  again each hour. After that, steward goes back to the old package, starts Orca and each coordinator, says the
+  cause once in each of their projects, and never tries again by itself, as each try restarts them all. A
+  coordinator that does not come up is said in each project and as a desktop notification, and never started a
+  second time. `local/orca/state.json` holds the move from before the first coordinator ends until each runs
+  again, so the unit's next run, or after a reboot the next root's watcher, ends what was cut off.
+- **Where it cannot** (macOS, another install method, no `sudo` without a password, no scope of Orca's own),
+  nothing is stopped and doctor's `orca.cli` line names the step.
+
 **The phase 1 watchers.**
 - `steward watch inbox` prints `DELIVERY <id> <count> <types>`, and `NOPULL <run> <why>` (`inbox.nopull`) once
   per Run and remedy, until a pull Orca answered leaves it out, when it cannot pull a Run of live Orca lanes
@@ -1966,6 +2006,8 @@ and never repeats an unchanged state:
   stderr) and printed by a later drain.
 - `steward watch tool` keeps the tool's checkout at its branch's tip on origin (above, Updating), and prints
   `TOOL <checkout> <why>` once per state when it cannot. It needs no lease, as it changes this host alone.
+- `steward watch orca` moves this host's Orca to the version steward is proven on, and prints `ORCA <version>
+  <why>` once per cause when that failed or left a coordinator down. It needs no lease either.
 - `steward watch expectations` prints `OVERDUE` once when an open expectation passes its due time, and
   `MET` when its lane reports done or its check command (`steward expect add --check`) exits 0; a closed
   one prints nothing more. A check runs as the owner, outside any lane's sandbox, so the watcher runs only

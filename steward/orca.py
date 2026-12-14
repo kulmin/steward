@@ -1,21 +1,24 @@
 """The one module that calls the Orca CLI (DESIGN §2), so Orca's version drift can break only here.
 
-Every call runs `$ORCA_CLI_COMMAND`, else `orca-ide` (never bare `orca`), with `--json`, and reads Orca's
-envelope `{"ok": …, "result": …, "error": …}`; an `orchestration` call also passes `--full`, as orca-ide
-(1.4.256 on) otherwise answers a compact view that leaves fields steward reads out (`worker-list`'s
-`dispatchStatus`, `run-current`'s `run`). The readers below take only the fields steward uses and name the one
-that is missing, so `doctor` can check the installed CLI's real output against them (the contract). The
-shapes were recorded from orca-ide 1.4.305 on a scratch serve (`tests/fixtures/orca/`, #574), but for
-`terminal read --screen` and `terminal send --enter`, whose fake answers follow its source, and `terminal
-close`, whose answer steward does not read.
+Every call but one (`_request`) runs `$ORCA_CLI_COMMAND`, else `orca-ide` (never bare `orca`), with `--json`,
+and reads Orca's envelope `{"ok": …, "result": …, "error": …}`; an `orchestration` call also passes `--full`,
+as orca-ide (1.4.256 on) otherwise answers a compact view that leaves fields steward reads out
+(`worker-list`'s `dispatchStatus`, `run-current`'s `run`). The readers below take only the fields steward
+uses and name the one that is missing, so `doctor` can check the installed CLI's real output against them
+(the contract). The shapes were recorded from orca-ide 1.4.305 on a scratch serve (`tests/fixtures/orca/`,
+#574), but for `terminal read --screen` and `terminal send --enter`, whose fake answers follow its source, and
+`terminal close`, whose answer steward does not read.
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
+import os
 import shutil
+import socket
 import subprocess
+import sys
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -45,6 +48,8 @@ READINESS = "agent_readiness"  # the stage of a start whose agent did not become
 # `worker-start-starting.json`), where 1.4.269 failed it at READINESS: Orca still waits and types the brief
 # once the agent is ready, unless the dispatch is stopped first (`stop_worker`)
 STARTING = "starting"
+# How the name of a project's coordinators ends (`_share_heading`): no GitHub repo's name holds a space
+COORDINATOR = " coordinator"
 STALE = "terminal_handle_stale"  # its code for a terminal it forgot (recorded: `terminal-show-stale.json`)
 # How Orca's error starts when git refused its removal of a worktree, which Orca then ran to its end
 # (recorded: `worktree-rm-refused.json`; orca-ide 1.4.305 answers its own failure to delete what git left so)
@@ -405,14 +410,17 @@ def _alone(root: Path, cause: str) -> contextlib.AbstractContextManager[bool]:
 # Repos.
 
 
-def ensure_repo(environ: Mapping[str, str], root: Path, path: Path, *, show: bool = False) -> str:
+def ensure_repo(
+    environ: Mapping[str, str], root: Path, path: Path, *, show: bool = False, slug: str | None = None
+) -> str:
     """Register the git repository at `path`, the project root or one of its clones, as an Orca repo unless
     Orca has it already. Orca names a repo by its folder alone (`app`), so a clone it still names so, as it
     names one it adds and as it kept steward's earlier ones, is named `<project>/<repo>` (`freightcheck/app`),
     the project by its root's name; a name the owner gave it is kept (#443). Orca hides a repo's worktrees it
     did not make, so a clone this call adds is set to show them, and the lane worktrees steward makes under
     the root appear under it; a clone Orca had keeps the owner's setting unless `show`, which only `steward
-    init`, the owner's setup step, passes. Returns `added`; for a clone Orca had, `shown` when this call set
+    init`, the owner's setup step, passes. The root shares its heading with the project's other machines by
+    `slug` (`_share_heading`). Returns `added`; for a clone Orca had, `shown` when this call set
     it to show, `hidden` while it hides; else `ok`. Only `path` is ever added or set, so no other Orca repo
     or project changes."""
     with _alone(root, f"it cannot check {path} in Orca"):
@@ -422,6 +430,8 @@ def ensure_repo(environ: Mapping[str, str], root: Path, path: Path, *, show: boo
         if added:
             row = _get(call(environ, "repo", "add", "--path", held), "repo", dict, verb)
         if events.same(path, root):
+            if slug:
+                _share_heading(environ, row, slug)
             return "added" if added else "ok"
         if row.get("externalWorktreeVisibility") == "show":
             outcome = "added" if added else "ok"
@@ -438,6 +448,52 @@ def ensure_repo(environ: Mapping[str, str], root: Path, path: Path, *, show: boo
                 setup, name = _get(row, "id", str, verb), f"{root.name}/{path.name}"
                 call(environ, "project", "setup-update", "--setup", setup, "--display-name", name)
     return outcome
+
+
+def _share_heading(environ: Mapping[str, str], root: dict, slug: str) -> None:
+    """Give the project root, Orca's row `root`, a GitHub icon whose label names the coordinators of the repo
+    `slug`, so that Orca's sidebar shows the roots of every machine under one heading: orca-ide 1.4.305 takes
+    a project's id from that label before it makes a random one for a repo without a remote (#592). Orca asks
+    GitHub nothing about the name, and the picture is the one Orca gives the clones. An identity or icon of
+    the owner's stays, as does one the owner reset (null). A second root of one name on a host, compared as
+    Orca does without case, is left apart, as Orca splits that host's heading for two and opens New Workspace
+    in the first. It is a nicety: what Orca refuses, or no longer has, leaves its heading as it was, unsaid,
+    and the next check tries again."""
+    name = slug[: 80 - len(COORDINATOR)] + COORDINATOR  # Orca keeps 80 characters of it
+    held = root.get("repoIcon", {"label": COORDINATOR})  # none yet: as one of steward's to renew
+    label = (held or {}).get("label") or ""
+    identity = root.get("upstream") or root.get("gitRemoteIdentity")
+    if identity or label.lower() == name.lower() or not label.endswith(COORDINATOR):
+        return
+    with contextlib.suppress(OrcaError, OSError, LookupError, TypeError, ValueError):
+        rows = _get(call(environ, "repo", "list"), "repos", list, "repo list")
+        labels = [str((row.get("repoIcon") or {}).get("label")).lower() for row in rows]
+        if name.lower() not in labels:
+            picture = f"https://github.com/{slug.partition('/')[0]}.png?size=64"
+            icon = {"type": "image", "source": "github", "src": picture, "label": name}
+            _request(environ, "repo.update", {"repo": f"id:{root['id']}", "updates": {"repoIcon": icon}})
+
+
+def _request(environ: Mapping[str, str], method: str, params: dict) -> None:
+    """Send Orca a request its CLI has no command for, as that CLI sends its own (orca-ide 1.4.305's source):
+    one line of JSON, with the token of `orca-runtime.json` in Orca's data directory, to the socket that file
+    names. It returns once Orca begins to answer, and the answer is not read. The token goes to no socket in
+    a directory another user may write to, as Orca's may be in /tmp."""
+    config = Path(environ.get("XDG_CONFIG_HOME") or Path(environ["HOME"], ".config"))
+    if sys.platform == "darwin":
+        config = Path(environ["HOME"], "Library", "Application Support")
+    data = Path(environ.get("ORCA_USER_DATA_PATH") or config / "orca")
+    runtime = events.parsed(events.contents(data / "orca-runtime.json"))
+    endpoint = {way["kind"]: way for way in runtime["transports"]}["unix"]["endpoint"]
+    directory = os.stat(os.path.dirname(endpoint))
+    if directory.st_uid != os.getuid() or directory.st_mode & 0o022:
+        return
+    request = {"id": "steward", "authToken": runtime["authToken"], "method": method, "params": params}
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(REACH_TIMEOUT)
+        connection.connect(endpoint)
+        connection.sendall(json.dumps(request).encode() + b"\n")
+        connection.recv(1)
 
 
 def repos_under(environ: Mapping[str, str], top: Path) -> list[str]:

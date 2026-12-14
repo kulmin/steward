@@ -312,7 +312,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("tmux.server", "FAIL", why, "; until then, `lane start` refuses")
     if coordinator and reachable:
         init = f"run `steward init {quoted(config.root)}`"
-        check("orca.project", *_orca_repo(config.root, config.root, environ, init))
+        check("orca.project", *_orca_repo(config.root, config.root, environ, init, config.primary_slug))
         for source in clones(config):
             check(
                 "orca.repo",
@@ -867,12 +867,14 @@ def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, s
     return found
 
 
-def _orca_repo(root: Path, path: Path, environ: dict[str, str], fix: str) -> tuple[str, ...]:
+def _orca_repo(
+    root: Path, path: Path, environ: dict[str, str], fix: str, slug: str | None = None
+) -> tuple[str, ...]:
     """Whether Orca has the repository at `path`, the root as the coordinator's project or a clone as a
     lane-source repo; a missing one is registered here, as `init` does (decision 22). A clone Orca had keeps
     its setting: doctor only names one that hides the lane worktrees."""
     try:
-        outcome = orca.ensure_repo(environ, root, path)
+        outcome = orca.ensure_repo(environ, root, path, slug=slug)
     except orca.OrcaError as error:
         return "WARN", *said(error).then("; ", fix)
     except (dispatch.Refusal, OSError) as error:  # the lock it takes (`orca._alone`), steward's cause first

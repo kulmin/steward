@@ -150,7 +150,7 @@ right: 3.11.0 to 3.11.4 misread a string ended by C1 ST, so a token it splits we
 Node was rejected because `node:sqlite` is newer and less settled than Python's and npm dependencies
 creep. Go and Rust were rejected because they need a build per platform and slow iteration; they are
 worth revisiting only if startup time matters. External tools it calls: `git`, `gh` (only for its auth
-token), `orca-ide` or `$ORCA_CLI_COMMAND` (never bare `orca` on Linux), `docker` (cleanup checks),
+token), Orca's CLI (§2 says which command), `docker` (cleanup checks),
 `claude` or `codex` and optionally `tmux` (the plain dispatch backend), `secret-tool` or `keepassxc-cli` (§6.5), and Syncthing's local REST API (handoff).
 
 **Fresh machine install, one command.** The repo is `kulmin/steward` (private). Steward is itself a steward
@@ -359,7 +359,9 @@ files anyway; closing these would need a SQLite that opens files relative to a d
 takes descriptors.
 
 **Environment detection.** `steward doctor` (and every command, through a cached probe) reports:
-- **Orca:** whether the CLI exists (`$ORCA_CLI_COMMAND`, else `orca-ide`; never bare `orca` on Linux) and
+- **Orca:** whether the CLI exists (`$ORCA_CLI_COMMAND`, else `orca-ide`, or on macOS, where it is named
+  `orca`, the one in `$ORCA_CLI_BIN_DIR`, which Orca's terminals set there, else in `/Applications/Orca.app`,
+  #610; never a bare `orca`, which may be another program, on Linux the GNOME screen reader) and
   which Orca it is (`--version`, which answers without a running Orca): OK on the version steward's suite
   proved (`orca.PROVEN`, orca-ide 1.4.305, re-recorded from a scratch serve, #574), else a WARN naming the
   version to re-prove (#546); whether it is
@@ -2020,7 +2022,7 @@ and never repeats an unchanged state:
     the record, and does the same; only another machine's lease refuses it then,
     and all else is a warning: an origin, a `project.toml` or a guard's file that cannot be read.
   - Off Linux it reads the processes through `ps`, and the session's directory through `lsof`, as the rest of
-    steward does; not run on a Mac.
+    steward does; a real Claude and a real Codex adopted a scratch root so on a Mac (2026-12-14, #610).
 - **The alarm outside the root (#545).** Every watcher lives in or under the root's session, so nothing in
   it notices the session stopping: the #538 audit counted seven such outages in 14.6 days, about 8.6 h, each
   ended only when the owner happened to look. `steward alarm on` places a user timer (systemd units

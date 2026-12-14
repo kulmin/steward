@@ -10,7 +10,8 @@ project's place under the home is the same, `~/Projects/<project>` on each.
 
 Each command here is checked against steward's code, and `tests/test_skills.py` parses every `steward`
 command line in this file against the CLI, so a renamed command or flag fails the suite. A step marked
-**(unverified on a Mac)** has not yet been run on a real Mac; the list at the end names each one.
+**(unverified on a Mac)** has not yet been run on a real Mac; the end of this file says what was, and what is
+still open in the other steps.
 
 ## 0. On the Linux host: steward's part of the sync
 
@@ -93,7 +94,7 @@ of the prefix. It refuses where a vault or a key file is already there, and repl
 Until then, doctor's `secret.keyring` line and `steward resume` on any machine warn that the vault is still
 to be made, and resume goes on.
 
-## 1. Install on the Mac (unverified on a Mac)
+## 1. Install on the Mac
 
 - **Homebrew**, then `brew install python git gh syncthing`. Steward needs Python 3.11.5 or later as
   `python3` (the launcher runs `/usr/bin/env python3`): Homebrew's `/opt/homebrew/bin` must come before
@@ -102,14 +103,15 @@ to be made, and resume goes on.
 - **gh**: `gh auth login`, then `gh auth setup-git`, so git reaches GitHub over HTTPS with gh's token.
 - **Syncthing**: `brew services start syncthing`. Its GUI is at http://127.0.0.1:8384. Steward reads its API
   key from `~/Library/Application Support/Syncthing/config.xml`, its default place on macOS.
-- **Claude Code** and **Orca** (with its `orca-ide` CLI), as on the Linux host.
+- **Claude Code** and **Orca**, as on the Linux host. Orca's CLI is named `orca` on a Mac, and steward finds it
+  inside the app with nothing to link or set.
 - **KeePassXC**: `brew install --cask keepassxc`. Steward finds `keepassxc-cli` inside
   `/Applications/KeePassXC.app`. The vault (`vault/agents.kdbx`) syncs, but its key file never does: copy
   `~/Projects/steward/local/keys/agents.keyx` from the Linux host by hand, after step 3, to the same path under
   the Mac's home, mode 600.
 - `~/.local/bin` on `PATH` (for zsh, in `~/.zprofile`), where `install` links `steward`.
 
-## 2. Clear the Mac's `~/Projects`, then give it steward (unverified on a Mac)
+## 2. Clear the Mac's `~/Projects`, then give it steward
 
 Syncthing never syncs `.stignore`: each machine has its own. Until steward has written the Mac's block, the
 Mac's `~/Projects` ignores nothing, and would send each checkout of its own whole, `.git` and all, and keep
@@ -291,20 +293,30 @@ their own words (the `steward-portability` skill):
 steward resume --steal --reason "<the owner's words>"
 ```
 
-## What only a real Mac can verify
+## What a real Mac showed, and what is still open
 
-Steward's code and its tests cover each step against a fake Syncthing and local git origins. These have not
-yet been run on a Mac:
+Steward's code and its tests cover each step against a fake Syncthing and local git origins. On 2026-12-14
+these ran on a real Mac (macOS 27.2.1, arm64, Orca 1.4.310):
 
-- the Homebrew packages, and `python3` resolving to Homebrew's Python;
-- Syncthing reading and answering from `~/Library/Application Support/Syncthing`;
-- the share accepted at `~/Projects`, reading the `.stignore` steward wrote there before it, and Syncthing's
-  case-conflict report for a name that differs only by case;
-- Claude Code's memory path for a `/Users/<user>/Projects/steward` root, and recall through the link;
-- Orca on macOS: adding the root, and `steward init` registering it from an Orca terminal;
-- `keepassxc-cli` from `KeePassXC.app`, and `steward secret unlock` with the copied key file;
+- `python3` from Homebrew;
+- Syncthing's configuration read from `~/Library/Application Support/Syncthing`, and its API answering;
+- the share accepted at `~/Projects`, with the `.stignore` steward wrote there before it;
+- Claude Code's memory link for a root under `/Users/<user>`;
+- `steward init` of four projects, with their clones, and, from an Orca terminal, its registering each root and
+  clone in Orca and setting the coordinators' shared heading, through a link `orca-ide` made by hand, which
+  steward no longer needs (#610);
+- `keepassxc-cli` found in `KeePassXC.app`;
+- `steward alarm on`, twice, with its notification seen;
+- `steward adopt` by a real Claude and a real Codex in a scratch root, and its refusal by the lease in a root
+  another machine holds.
+
+These have not yet been run on a Mac:
+
+- steward finding Orca's `orca` with no link made by hand, and a lane;
+- Syncthing's case-conflict report for a name that differs only by case;
+- recall through Claude's memory link;
+- `steward secret unlock` with the copied key file;
 - `steward secret remember` keeping the password in the login Keychain through `security`, and the agent
   starting from it with no prompt after a restart;
-- `steward alarm on` showing its test notification from launchd, a second `on` over the placed agent, then
-  `steward alarm status` and `off`;
+- `steward alarm status` and `off`;
 - a whole handoff, resume and redispatch between two real machines.

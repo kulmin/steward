@@ -1412,7 +1412,7 @@ def test_only_the_coordinators_doctor_registers_in_orca_and_checks_every_lanes_w
 
 UNREAD = (
     "this Orca answers in a shape steward does not read "
-    f"(it reads orca-ide {orca.PROVEN}'s), so `lane start` refuses too; run that orca-ide, or a steward that "
+    f"(it reads Orca {orca.PROVEN}'s), so `lane start` refuses too; run that Orca, or a steward that "
     "reads this one"
 )
 

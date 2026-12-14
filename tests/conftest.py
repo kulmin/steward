@@ -45,6 +45,9 @@ def isolated_env(tmp_path, monkeypatch):
     for name in list(os.environ):
         if name.startswith(("STEWARD_", "ORCA_", "CLAUDE", "CODEX_", "GIT_")):
             monkeypatch.delenv(name)
+    # Orca's own directory for its CLI is the fakes', whose bare `orca` fails the test that runs it: none runs
+    # on Linux (#610), and no test reaches the owner's Orca.app on a Mac
+    monkeypatch.setenv("ORCA_CLI_BIN_DIR", str(tmp_path / "bin"))
     for name in ["PYTHON_COLORS", *orca.MULTIPLEXERS]:  # a test runner's tmux never reaches a test
         monkeypatch.delenv(name, raising=False)
     # No test reaches the owner's session bus or OS keyring (#447): no login for an agent the keyring starts,

@@ -119,9 +119,7 @@ import functools
 import json
 import os
 import re
-import shutil
 import signal
-import subprocess
 import sys
 import time
 import unicodedata
@@ -212,6 +210,8 @@ def flags(argv):
 
 
 def git(*args, cwd):
+    import subprocess  # only where it is used, as the suite starts the fake thousands of times; shutil too
+
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
@@ -307,6 +307,8 @@ def repo_list(args):
 
 
 def repo_add(args):
+    import subprocess
+
     path = args["path"]
     if subprocess.run(["git", "-C", path, "rev-parse"], capture_output=True).returncode != 0:
         refuse("runtime_error", f"Not a valid git repository: {path}")
@@ -386,6 +388,9 @@ def worktree_rm(args):
         null = os.open(os.devnull, os.O_RDWR)
         for descriptor in (0, 1, 2):
             os.dup2(null, descriptor)
+        import shutil
+        import subprocess
+
         # Only now, apart from the CLI, the removal shows in the state: a caller that sees it there and
         # kills the CLI leaves a removal that goes on, never one that did not start.
         with state() as data:
@@ -435,7 +440,8 @@ def trashed(path):
     """Delete the tree at `path` as orca-ide 1.4.305 deletes one whose `.git` git's removal left: moved aside
     to `.orca-trash-<uuid>` first, then deleted there, which leaves what it cannot delete and says so, as its
     error answers it (recorded: `worktree-rm-trashed.json`). None once it deleted it all."""
-    import uuid  # only here: the suite starts the fake thousands of times; uuid imports platform
+    import shutil
+    import uuid  # which imports platform
 
     trash = path.with_name(f".orca-trash-{uuid.uuid4()}")
     os.rename(path, trash)
@@ -518,6 +524,8 @@ def terminal_env(terminal, worktree):
 def opened(argv, terminal, worktree, env):
     """The process of a terminal at `worktree`, its output the terminal's log, which `terminal show`
     previews."""
+    import subprocess
+
     log = open(STATE / f"{terminal}.log", "wb")  # noqa: SIM115 - the terminal owns it
     return subprocess.Popen(
         argv,

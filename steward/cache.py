@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import json
 import os
 import sqlite3
@@ -266,9 +267,7 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
             # Another app's database at steward's version, as a lane's copy leaves, may lack steward's tables
             # or add a trigger or an index steward's writes fail on (#253): only a schema identical to the one
             # `_reset` makes in memory with this SQLite, whatever its objects are named, is current.
-            with contextlib.closing(sqlite3.connect(":memory:")) as memory:
-                _reset(memory)
-                made = _schema(memory)
+            made = _made(SCHEMA, SEARCH)
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             current = version == SCHEMA_VERSION and _schema(connection) == made
             if rebuild or not current or not _ingest(connection, root, warnings):
@@ -339,6 +338,15 @@ def _reset(connection: sqlite3.Connection) -> None:
         if _code(error) != sqlite3.SQLITE_ERROR:
             raise
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+@functools.cache
+def _made(schema: str, search: str) -> frozenset:
+    """What `_schema` reads of the cache `_reset` makes from `schema` and `search`, `SCHEMA` and `SEARCH` as
+    they are now: made once in a process, as every refresh compares with it (#591)."""
+    with contextlib.closing(sqlite3.connect(":memory:")) as memory:
+        _reset(memory)
+        return frozenset(_schema(memory))
 
 
 def _read_monitors(connection: sqlite3.Connection, root: Path) -> None:

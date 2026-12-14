@@ -250,20 +250,31 @@ def stop_group(
             return False  # the PID is another process's now, or nothing of the group is left
         if not _marked(pid, started, marker):
             raise Unidentified
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except ProcessLookupError:
+    if not _signalled(pid, signal.SIGTERM):
         return False
     deadline = time.monotonic() + grace
     while alive(pid, started) and time.monotonic() < deadline:
         time.sleep(0.05)
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(pid, signal.SIGKILL)
+    _signalled(pid, signal.SIGKILL)
     deadline = time.monotonic() + REAP_WAIT
     while (left := _members(pid)) and time.monotonic() < deadline:
         time.sleep(0.05)
     if left:
         raise Remains(left)
+    return True
+
+
+def _signalled(pgid: int, number: int) -> bool:
+    """Signal the process group: False when no live process is left in it. macOS refuses one of zombies alone
+    with EPERM (#614), as both systems do one whose every process is another user's, for which it raises."""
+    try:
+        os.killpg(pgid, number)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        if _members(pgid):
+            raise
+        return False
     return True
 
 

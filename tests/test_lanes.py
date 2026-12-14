@@ -39,6 +39,7 @@ from helpers import (
     old_host_id,
     set_memory,
     skill,
+    soon,
     steward,
     write_script,
 )
@@ -8486,6 +8487,31 @@ def test_a_supervisor_with_no_pid_on_record_is_never_taken_for_stopped(lab, monk
     assert cli.main(["lane", "retire", lane]) == 1 and "--agent-stopped" in capsys.readouterr().err
     assert cli.main(["lane", "retire", lane, "--agent-stopped"]) == 0 and lab.status(lane) == "retired"
     assert [event["kind"] for event in lab.events(lane)].count("lane.supervisor") == 1  # nothing relaunched
+
+
+@pytest.mark.parametrize("ended", ["before the SIGTERM", "by the SIGTERM"])
+def test_a_group_of_ended_processes_alone_is_ended_where_macos_refuses_to_signal_it(monkeypatch, ended):
+    # macOS answers EPERM for a group whose every process has ended and is not reaped yet, where Linux takes
+    # the signal: it read as another user's process, so a lane that had just ended refused its retire (#614).
+    sleeping = [sys.executable, "-c", "import time; time.sleep(60)", "lane", "supervise", "lane_x"]
+    leader, killpg = subprocess.Popen(sleeping, start_new_session=True), os.killpg
+
+    def macos(group, number):
+        if ended == "before the SIGTERM":
+            killpg(group, signal.SIGKILL)
+            soon(lambda: process.start_time(group) is None, "end of the leader")
+        if process.start_time(group) is None:  # a zombie: the test has not reaped it
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+        killpg(group, number)
+
+    started = {"via": "background", "pid": leader.pid, "pid_start": process.start_time(leader.pid)}
+    monkeypatch.setattr(os, "killpg", macos)
+    try:
+        plain.end_supervisor("lane_x", {"supervisor": started})
+        assert process.start_time(leader.pid) is None
+    finally:
+        leader.kill()
+        leader.wait()
 
 
 def test_a_group_steward_may_not_signal_refuses_with_its_step_first(lab, monkeypatch, capsys):

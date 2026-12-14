@@ -1488,7 +1488,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   could not start: when no pid is on record for a supervisor that may have run (a tmux one whose
   `new-session` gave no answer and that then recorded its exit, or one that a start cut off never
   recorded), when a group of the recorded number is left that steward cannot identify, when killpg refuses
-  (EPERM: every process left is another user's), when processes are still left after the SIGKILL (one
+  (EPERM: every process left is another user's; macOS answers the same once each has ended but is not reaped
+  yet, and steward counts that group as ended, #614), when processes are still left after the SIGKILL (one
   of another user's beside the lane's), and when ps cannot list what runs (missing, or failing, as a
   status 1 with a message on stderr, which, for a query of one PID, only an empty stderr makes "no such
   process"): never "nothing left" or "ended". A tmux server older than the `new-session`'s send that

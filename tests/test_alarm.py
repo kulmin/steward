@@ -1,5 +1,7 @@
 import os
 import plistlib
+import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -36,15 +38,19 @@ class Host:
     def systemd(self, refuses: str = "nothing") -> None:
         """Its user manager runs a command in its own environment, as a timer's, never in the caller's, and
         reads `$$` as `$` in each argument, but never in the program's path. It holds the units in `units`
-        alone, and refuses the verb `refuses`."""
+        alone, and refuses the verb `refuses`. It quotes a path in a list as systemd's `shell_maybe_quote`."""
         timer = self.loaded / "steward-alarm.timer"
-        answers = rf"""case "$2" in
+        first = f"{self.units}.control"
+        if re.search(r"""[\s"\\`$*?\['()<>|&;!]""", first):
+            first = '"' + re.sub(r'(["\\`$])', r"\\\1", first) + '"'
+        answers = rf"""units={shlex.quote(str(self.units))}; first={shlex.quote(first)}
+        case "$2" in
         {refuses}) echo "$2 refused" >&2; exit 1;;
-        enable) : < "{self.units}/{timer.name}" && : > "{timer}" || exit 1;;
+        enable) : < "$units/{timer.name}" && : > "{timer}" || exit 1;;
         stop) /bin/rm "{timer}" 2>/dev/null || exit 5;;
         show) case "$3" in
-            *=UnitPath) echo "{self.units}.control /run/systemd/user.control {self.units} /etc/systemd/user";;
-            *=FragmentPath) shift 4; for unit; do /bin/ls "{self.units}/$unit" 2>/dev/null; echo; done;;
+            *=UnitPath) printf '%s\n' "$first /run/systemd/user.control /etc/systemd/user";;
+            *=FragmentPath) shift 4; for unit; do /bin/ls "$units/$unit" 2>/dev/null; echo; done;;
             *) [ -e "{timer}" ] && echo active || echo inactive;;
             esac;;
         show-environment) echo "LANG=C"; echo "PATH=\$'{self.theirs}'";;
@@ -260,8 +266,12 @@ def test_linux_runs_a_python_whose_path_systemd_takes_as_no_program(host, monkey
     assert host.alarm("status")[0] == 0  # it reads the path back from the unit
 
 
-def test_linux_judges_and_places_the_units_its_manager_reads_whatever_the_shell_names(host, monkeypatch):
+@pytest.mark.parametrize("config", [".config", "a (b)", "a$b`c\"d\\e'f"])
+def test_linux_judges_and_places_the_units_its_manager_reads_whatever_the_shell_names(
+    host, monkeypatch, config
+):
     monkeypatch.setattr(sys, "platform", "linux")
+    host.units = host.home / config / "systemd" / "user"
     host.systemd()
     monkeypatch.setenv("XDG_CONFIG_HOME", str(host.home / "other"))  # which the manager does not have
     service, timer = host.units / "steward-alarm.service", host.units / "steward-alarm.timer"
@@ -273,6 +283,16 @@ def test_linux_judges_and_places_the_units_its_manager_reads_whatever_the_shell_
     assert host.alarm("on")[0] == 0 and "/gone/python" not in service.read_text()
     assert host.alarm("off") == (0, f"off: removed {service}, {timer}\n")
     assert os.listdir(host.units) == [] and not (host.home / "other").exists()
+
+
+@pytest.mark.parametrize("answer", ["", "[unprintable] /etc/systemd/user", "/home/o'b/systemd/user"])
+def test_linux_places_nothing_where_its_manager_names_no_folder_of_the_users(host, monkeypatch, answer):
+    monkeypatch.setattr(sys, "platform", "linux")
+    host.fake(host.ours, "systemctl", f"echo {shlex.quote(answer)}")
+    before = sorted(host.home.rglob("*"))
+    code, said = host.alarm("on")
+    assert code == 1 and "names no folder of this user's units" in said and said.count("\n") == 1
+    assert sorted(host.home.rglob("*")) == before
 
 
 @pytest.mark.parametrize("variable", ["STEWARD_LANE", "ORCA_WORKTREE_ID"])

@@ -203,7 +203,9 @@ def _files() -> dict[Path, bytes]:
     if sys.platform == "darwin":
         agent = {"Label": TIMER, "ProgramArguments": [*ARGV], "StartInterval": EVERY}
         return {Path.home() / "Library" / "LaunchAgents" / f"{TIMER}.plist": plistlib.dumps(agent)}
-    first = _show("UnitPath").split(" ")[0]  # beside that folder; systemd prints no path with a space here
+    first = _show("UnitPath").strip()  # its first path is beside that folder, quoted where a shell needs it
+    with contextlib.suppress(ValueError, IndexError):  # no such list: refused as it is
+        first = re.sub(r"\\([$`])", r"\1", shlex.split(first)[0])  # two escapes shlex keeps
     if not first.endswith("/systemd/user.control"):
         raise Refused(f"the systemd user manager names no folder of this user's units, but {first!r}")
     units = Path(first).with_suffix("")

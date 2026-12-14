@@ -4502,7 +4502,7 @@ owner's ruling of 2026-10-19.
     (`~/.config/steward/projects.toml`, a machine's index of roots that holds no project data) with the
     `init.lock` beside it that guards it, whose directory lane starts lock (§2), and the files other tools read where they look for them
     (`~/.local/bin/steward`, the skill links, Claude's memory link, `~/Projects/.stignore`, a user service
-    unit, the tmux socket `steward-<hash>` in tmux's directory of a lane started before #449, §2), and the one
+    unit, the alarm's launchd agent and, while `steward alarm on` runs, its test's (#594), the tmux socket `steward-<hash>` in tmux's directory of a lane started before #449, §2), and the one
     record steward writes into another tool's own file: a Claude Orca lane's worktree marked trusted in
     Claude's config, as Orca marks the folder of every agent it launches (§7 item 4). The owner's Codex home
     (`~/.codex`, or `$CODEX_HOME`) gets no such record (the coordinator's ruling for phase 5, #510): steward

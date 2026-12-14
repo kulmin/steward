@@ -23,7 +23,7 @@ from steward import cache, dispatch, lanes, lease, plain, process
 HAS_TMUX = shutil.which("tmux") is not None
 # How long Lab.wait waits once nothing it waits for runs, and the most it waits on a lane however long the
 # lane runs: twice the 30 s every healthy row met before #279, and short enough that a row whose agent hangs
-# fails inside CI's 15-minute job, whose suite takes up to about 11.5 min on a slow runner (#312, #347, #416).
+# fails inside CI's 20-minute job, whose suite takes up to about 15 min on a slow runner (#312, #347, #591).
 WAIT, WAIT_CAP = 30, 60
 COORDINATOR = {"ORCA_TERMINAL_HANDLE": "term_coordinator", "ORCA_PANE_KEY": "pane_coordinator"}
 # Claude's config as an Orca lab's HOME holds it, as Claude writes it (`claude_config`): the owner's account

@@ -178,7 +178,7 @@ def state():
         data.setdefault("repos", [])
         data.setdefault("shown", [])  # the repos that show their non-Orca worktrees
         data.setdefault("names", {})  # each renamed repo's display name, by its path
-        data.setdefault("icons", {})  # each repo's icon, by its id; null: the owner reset it
+        data.setdefault("fields", {})  # what Orca holds of a repo beyond the fixture, by its id
         data.setdefault("worktrees", [])  # Orca's record of each worktree it found
         data.setdefault("removing", [])  # the worktrees whose removal has not finished
         data.setdefault("seq", 0)
@@ -294,9 +294,9 @@ def repo_row(path):
     with state() as data:
         shown, name = path in data["shown"], data["names"].get(path, os.path.basename(path))
         ident = path.encode().hex()  # its own, never its path
-        icon = {"repoIcon": data["icons"][ident]} if ident in data["icons"] else {}
+        fields = data["fields"].get(ident, {})
     return fixture("repo-add")["result"]["repo"] | {
-        **icon,
+        **fields,
         "id": ident,
         "path": path,
         "displayName": name,

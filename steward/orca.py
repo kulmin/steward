@@ -455,18 +455,20 @@ def _share_heading(environ: Mapping[str, str], root: dict, slug: str) -> None:
     `slug`, so that Orca's sidebar shows the roots of every machine under one heading: orca-ide 1.4.305 takes
     a project's id from that label before it makes a random one for a repo without a remote (#592). Orca asks
     GitHub nothing about the name, and the picture is the one Orca gives the clones. An identity or icon of
-    the owner's stays, as does one the owner reset (null). A second root of one name on a host is left apart,
-    as Orca splits that host's heading for two and opens New Workspace in the first. It is a nicety: what Orca
-    refuses, or no longer has, leaves its heading as it was, unsaid, and the next check tries again."""
-    name = f"{slug}{COORDINATOR}"[:80]  # as much as Orca keeps
+    the owner's stays, as does one the owner reset (null). A second root of one name on a host, compared as
+    Orca does without case, is left apart, as Orca splits that host's heading for two and opens New Workspace
+    in the first. It is a nicety: what Orca refuses, or no longer has, leaves its heading as it was, unsaid,
+    and the next check tries again."""
+    name = slug[: 80 - len(COORDINATOR)] + COORDINATOR  # Orca keeps 80 characters of it
     held = root.get("repoIcon", {"label": COORDINATOR})  # none yet: as one of steward's to renew
     label = (held or {}).get("label") or ""
     identity = root.get("upstream") or root.get("gitRemoteIdentity")
-    if identity or label == name or not label.endswith(COORDINATOR):
+    if identity or label.lower() == name.lower() or not label.endswith(COORDINATOR):
         return
-    with contextlib.suppress(OrcaError, OSError, LookupError, TypeError):
+    with contextlib.suppress(OrcaError, OSError, LookupError, TypeError, ValueError):
         rows = _get(call(environ, "repo", "list"), "repos", list, "repo list")
-        if not any((row.get("repoIcon") or {}).get("label") == name for row in rows):
+        labels = [str((row.get("repoIcon") or {}).get("label")).lower() for row in rows]
+        if name.lower() not in labels:
             picture = f"https://github.com/{slug.partition('/')[0]}.png?size=64"
             icon = {"type": "image", "source": "github", "src": picture, "label": name}
             _request(environ, "repo.update", {"repo": f"id:{root['id']}", "updates": {"repoIcon": icon}})

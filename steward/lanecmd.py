@@ -451,6 +451,7 @@ def start(
         "kind": args.kind,
         "repo": repo.name,
         "pr": args.pr,
+        "issue": args.issue,
         "slug": repo.slug,
         "launched": False,
         "source": os.path.realpath(source),

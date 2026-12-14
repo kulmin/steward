@@ -23,7 +23,7 @@ import sys
 import tempfile
 import threading
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
@@ -776,7 +776,7 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
         if not os.path.lexists(own):
             return None
         try:
-            common = Path(_common(source))
+            common = _common(source)
         except OSError as error:
             return (f"{source / '.git'} cannot be read as git reads it ({error.strerror})",)
         try:
@@ -785,12 +785,14 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             return (f"{error.filename} is not the link steward made ({error.strerror})",)
         # each leads to its own name in the common directory, a link there left to the walk below: not through
         # a link on the way, as a lane swaps one in at src/<repo>, nor to another link that leads there
-        # a link once on the way to each directory they lead into, nearly all into one (#416)
-        through = {parent: linked([parent]) for parent in {Path(own, to).parent for to in led.values()}}
+        # a link once on the way to each directory they lead into, nearly all into one (#416), and as text, as
+        # each git of steward's pays for this check, whose cost was mostly its `Path`s (#591)
+        ends = {name: os.path.split(os.path.join(own, to)) for name, to in led.items()}
+        through = {parent: linked([parent]) for parent in {parent for parent, _ in ends.values()}}
         wrong = []
-        for name in led:
-            to, at = Path(own, led[name]), common / name
-            if through[to.parent] or to.name != at.name or not events.same(to.parent, at.parent):
+        for name, (parent, last) in ends.items():
+            beside, its = os.path.split(os.path.join(common, name))
+            if through[parent] or last != its or not events.same(parent, beside):
                 wrong.append(name)
         if len(wrong) == len(led):
             moved = (
@@ -799,18 +801,16 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
                 f"link, then delete {own} with all it holds, a link there alone, never what it leads to; "
                 "steward makes it again"
             )
-            return Marked((moved,)).marked("It leads to", Written(str(common)))
+            return Marked((moved,)).marked("It leads to", Written(common))
         if wrong:
             astray = f"{own / wrong[0]} leads elsewhere than where {source / '.git'} leads"
             return Marked((astray,)).marked("It leads to", Written(led[wrong[0]]))
-        paths = [common / name for name in (*LINKED.split(), "config")]
-        paths += [common / "logs" / "".join(ref) for ref in refs]
-        on = dict.fromkeys(up for path in paths for up in (*reversed(path.parents[:-1]), path))
-        if link := next((up for up in on if os.path.islink(up)), None):
+        paths = [f"{common}/{name}" for name in (*LINKED.split(), "config")]
+        paths += [f"{common}/logs/{''.join(ref)}" for ref in refs]
+        on = dict.fromkeys(up for path in paths for up in downto(path))
+        if link := next(filter(os.path.islink, on), None):
             # its path, a ref's reflog, a name origin or the owner chose: behind its marker (#318)
-            return Marked((Written(str(common)), f" holds a link{FOUND}")).marked(
-                "The link", Written(str(link))
-            )
+            return Marked((Written(common), f" holds a link{FOUND}")).marked("The link", Written(link))
         packed = (  # each remedy in steward's own text alone, in words (DESIGN)
             ": git's maintenance packs loose objects and refs, which steward turns off for its gits and "
             f"every lane's; once no lane of {source.name} is live, check that nothing below refs, reftable "
@@ -818,11 +818,11 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             "which brings all git made there back under the bound"
         )
         for name in STORE:
-            if cause := walked(Written(str(common / name)), STORE_ENTRIES, packed):
+            if cause := walked(Written(f"{common}/{name}"), STORE_ENTRIES, packed):
                 return cause
-        if os.path.lexists(alternates := common / "objects" / "info" / "alternates"):
+        if os.path.lexists(alternates := f"{common}/objects/info/alternates"):
             return (  # whoever made it: once a git wrote there, what it found through it is not copied in
-                Written(str(alternates)),
+                Written(alternates),
                 f" names other object stores, so steward uses none: check that no lane of {source.name} is "
                 f"live and that objects and objects/info of the repository {source} uses are no links, then, "
                 "whoever made it, copy every object it borrows from them into that repository, as a full "
@@ -831,9 +831,9 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             )
         if not registrations:
             return None
-        registered = Written(str(common / "worktrees"))  # where a step names any tree's registration
+        registered = Written(f"{common}/worktrees")  # where a step names any tree's registration
         try:
-            with os.scandir(common / "worktrees") as listing:  # what is no directory, git ignores
+            with os.scandir(registered) as listing:  # what is no directory, git ignores
                 held = [
                     (entry.path, entry.is_symlink())
                     for entry in listing
@@ -862,9 +862,9 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
                 return Marked((*of_tree, why)).marked("The file", commondir)
             if led is None:  # git then takes the registration itself, just walked, for it
                 continue
-            if link := next((up for up in (*reversed(led.parents[:-1]), led) if os.path.islink(up)), None):
+            if link := next(filter(os.path.islink, downto(str(led))), None):
                 through = Marked((*of_tree, f" leads through a link{FOUND}")).marked("The file", commondir)
-                return through.marked("The link", Written(str(link)))
+                return through.marked("The link", Written(link))
             if not events.same(led, common):
                 elsewhere = (
                     " leads to another common directory than the repository's, so steward uses nothing there"
@@ -1630,11 +1630,17 @@ def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | Non
         return Marked((told,)).marked("The error", Written(f"{type(error).__name__}: {error}"))
 
 
-def linked(paths: list[Path]) -> Path | None:
+def linked(paths: Sequence[Path | str]) -> str | None:
     """The first link at one of `paths` or at a directory above one, looked for from / down, one component at
     a time, so none is read through, or None."""
-    above = dict.fromkeys(up for path in paths for up in reversed(path.parents[:-1]))
-    return next((path for path in [*above, *paths] if os.path.islink(path)), None)
+    downs = [downto(str(path)) for path in paths]
+    above = dict.fromkeys(up for down in downs for up in down[:-1])
+    return next(filter(os.path.islink, [*above, *(up for down in downs for up in down[-1:])]), None)
+
+
+def downto(path: str) -> list[str]:
+    """Each directory on the way to `path`, from the one below / down, then `path` itself."""
+    return [up for up in itertools.accumulate(path.split("/"), "{}/{}".format) if up]
 
 
 def walked(

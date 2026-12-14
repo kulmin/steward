@@ -22,7 +22,7 @@ from pathlib import Path, PurePosixPath
 from unittest.mock import Mock
 
 import pytest
-from helpers import CHECKOUT, ME, ORCA_FAKES, PEER, Cut, cut, soon, steward, write_script
+from helpers import CHECKOUT, ME, ORCA_FAKES, PEER, SAMPLES, Cut, cut, soon, steward, write_script
 from lanefixtures import (
     CLAUDE_CONFIG,
     COORDINATOR,
@@ -104,7 +104,7 @@ def lab(project, tmp_path, fake_bin, monkeypatch, made, isolated_env):
         git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
         git("clone", "--quiet", "https://github.com/kulmin/steward.git", str(lab.tool), cwd=tmp_path)
         for path, template in repos.items():
-            shutil.copytree(path, template, symlinks=True)
+            shutil.copytree(path, template, symlinks=True, ignore=SAMPLES)
     monkeypatch.setattr(dispatch, "CHECKOUT", lab.tool)
     lab.taker = lab.projects / "project"
     return lab

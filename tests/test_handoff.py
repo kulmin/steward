@@ -528,6 +528,25 @@ def test_a_handoff_refuses_before_the_release_when_syncthing_does_not_index_what
     assert not any(line.startswith("released_at: ") for line in commit(lab.origin)[1])
 
 
+def test_a_handoff_passes_a_log_written_before_and_after_syncthing_lists_it(lab, syncthing, monkeypatch):
+    # As a live lane's supervisor or agent writes it while `--park` checks (#618): the index holds the day
+    # file neither as it was before the scan nor as it is after the listing
+    assert cli.main(["note", "a day file in this host's log"]) == 0
+    listed, environ = syncthing.tree, dict(os.environ)
+
+    def written(prefix, levels=-1):
+        if prefix != f"{lab.root.name}/state":
+            return listed(prefix, levels)
+        lanes.append(lab.root, "lane_2", "lane.heartbeat", {"phase": "before"}, environ, by="lane:lane_2")
+        tree = listed(prefix, levels)
+        lanes.append(lab.root, "lane_2", "lane.heartbeat", {"phase": "after"}, environ, by="lane:lane_2")
+        return tree
+
+    monkeypatch.setattr(syncthing, "tree", written)
+    assert cli.main(["handoff"]) == 0
+    assert len(logged(lab, "lane.heartbeat")) == 2
+
+
 def test_a_handoff_refuses_before_any_change_when_syncthing_cannot_be_asked(
     lab, syncthing, isolated_env, capsys
 ):

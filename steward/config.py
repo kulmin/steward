@@ -100,6 +100,12 @@ class Config(NamedTuple):
     # Keys this version does not know: a newer steward may have written them, so they warn rather than fail.
     unknown_keys: tuple[str, ...]
 
+    @property
+    def primary_slug(self) -> str | None:
+        """The slug of the first repo whose role is primary, else of the first repo; None without one."""
+        first = min(self.repos, key=lambda repo: repo.role != "primary", default=None)
+        return first and first.slug
+
 
 def parse_duration(text: str) -> int:
     """`"1h30m"` → 5400 seconds. Units d, h, m and s, largest first; the total must be positive."""

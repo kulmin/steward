@@ -2542,6 +2542,11 @@ demand"*. So:
 - **Orca projects on demand.** `steward init`, and the coordinator's `steward doctor` when it finds it
   missing, register the root as an Orca repo (`orca-ide repo add --path <root>`) whenever Orca answers and
   they run in the coordinator's Orca terminal at the root (§2), and never touch another Orca repo or project.
+  Both also give the root an icon whose label is the primary repo's slug, cut where Orca's 80 characters need
+  it, and ` coordinator`, from which Orca takes its project's id, so the coordinators of one project on every
+  machine share one heading (#592). The root gets no remote, and the space keeps the name from ever being a
+  GitHub repo's. An icon or identity of the owner's stays, and a second root of the same primary repo on one
+  host keeps a heading of its own.
 - **Every repo is cloned by `steward init`.** Each `[[repos]]` entry with nothing at `src/<repo>` yet is
   cloned there from GitHub at its slug, after steward's block of `.stignore` (§6.3) and before Orca
   registers the clones, by the one clone step resume's step 4 uses too (§6.6); a clone, or anything else,

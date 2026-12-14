@@ -146,7 +146,7 @@ def _init(root: Path, environ: dict[str, str], new: bool) -> int:
             print(log.inert(log.recordable(*said.marked("Why", *why))))
     elif orca.probe(environ) is not None:
         for path in (root, *clones(project)):
-            outcome = orca.ensure_repo(environ, root, path, show=True)
+            outcome = orca.ensure_repo(environ, root, path, show=True, slug=project.primary_slug)
             said = {
                 "added": f"registered in Orca: {path}",
                 "shown": f"set to show its lane worktrees in Orca: {path}",

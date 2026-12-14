@@ -434,6 +434,9 @@ def named(path: Path, target: Path | None = None) -> Iterator[None]:
         raise
 
 
+CREATES = 5  # the most opens of a file `regular` creates; on macOS the second one found it (#614)
+
+
 def regular(
     path: Path,
     flags: int,
@@ -449,14 +452,22 @@ def regular(
     non-blocking, so what is read or written is what was checked. A name of `whose` making, steward's or the
     owner's, is opened never through a link, and a link, a FIFO or any other file there refuses with its
     remedy (`planted`). Below a `top`, it is opened in its directory as reached from there (`beneath`), made
-    first when `flags` create the file."""
+    first when `flags` create the file. There macOS answers ENOENT to the loser of two callers, threads or
+    processes, that create one name at once, though the directory is there (#614): so a create is tried up to
+    CREATES times, and a directory that is gone answers the same each time."""
     parent = beneath(top, path.parent, make=bool(flags & os.O_CREAT)) if top else None
     name = path.name if top else path
     try:
         with named(path):
-            descriptor = os.open(
-                name, flags | os.O_NONBLOCK | (os.O_NOFOLLOW if whose else 0), mode, dir_fd=parent
-            )
+            for left in reversed(range(CREATES if flags & os.O_CREAT else 1)):
+                try:
+                    descriptor = os.open(
+                        name, flags | os.O_NONBLOCK | (os.O_NOFOLLOW if whose else 0), mode, dir_fd=parent
+                    )
+                    break
+                except FileNotFoundError:
+                    if not left:
+                        raise
     except OSError:  # ELOOP for a link, ENXIO for a FIFO no reader holds, EACCES for one at mode 000
         with contextlib.suppress(FileNotFoundError), named(path):
             if whose and not stat.S_ISREG(os.lstat(name, dir_fd=parent).st_mode):

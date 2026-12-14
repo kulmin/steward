@@ -69,6 +69,12 @@ def limit_lanes(root, **values):
     toml.write_text(text)
 
 
+def set_memory(available, total=65536):
+    """The memory, in MiB, of the host the test's steward runs on."""
+    counts = f"MemTotal: {total * 1024} kB\nMemFree: 1024 kB\nMemAvailable: {available * 1024} kB\n"
+    Path(os.environ["STEWARD_MEMINFO"]).write_text(counts)
+
+
 def skill(name):
     """A skill's SKILL.md as the checkout holds it."""
     return (CHECKOUT / "skills" / name / "SKILL.md").read_text()

@@ -22,6 +22,7 @@ from helpers import (
     WITHHELD,
     initialised,
     limit_lanes,
+    set_memory,
     steward,
     write_script,
 )
@@ -157,26 +158,43 @@ def test_doctor_passes_on_a_fresh_project_and_reports_the_environment(project, f
     }
 
 
-def test_now_and_doctor_show_the_lane_slots_in_use_and_the_available_memory_against_the_floor(
-    project, tmp_path, monkeypatch
+def test_now_and_doctor_show_the_lane_slots_and_the_memory_limit_the_projects_on_the_host_share(
+    project, tmp_path, request
 ):
     # Only a live lane takes a slot, never a settled one, and doctor warns while `lane start` refuses (#543).
-    # The memory is faked, never the host's.
+    # The other projects' live lanes are named, and so is a project that moved away or lies in a directory
+    # steward cannot search, neither of which refuses a start (#595).
+    for name in ("busy", "gone", "shut/unread"):
+        register(tmp_path / name, os.environ)
+    (tmp_path / "busy" / "local").mkdir(parents=True)
+    (tmp_path / "shut" / "unread").mkdir(parents=True)
+    (tmp_path / "shut").chmod(0)
+    request.addfinalizer(lambda: (tmp_path / "shut").chmod(0o700))
+    lanes.write_record(tmp_path / "busy", "lane_d", {"backend": "plain", "kind": "author"})
     limit_lanes(project, max=2, min_available_mb=15000)
     for lane in ("lane_a", "lane_b", "lane_c"):
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root")
     settled = {"outcome": "succeeded", "body": "ok"}
     lanes.append(project, "lane_c", "lane.done", settled, os.environ, by=lanes.actor("lane_c"))
-    (fake := tmp_path / "meminfo").write_text("MemFree:         2048000 kB\nMemAvailable:   12288000 kB\n")
-    monkeypatch.setattr(now, "MEMINFO", str(fake))
-    shown = ["2 of 2 lane slots in use", "12000 MiB of memory available, floor 15000 MiB"]
-    with contextlib.closing(cache.refresh(project)) as connection:
-        assert now.sections(project, connection, zoneinfo.ZoneInfo("UTC"), {})["Lane budget"] == shown
+    set_memory(12000)
+    limit = "a lane starts with 17048 MiB of memory available: a floor of 15000 MiB ([lanes] "
+    limit += "min_available_mb), 2048 for the lane"
+    shown = [
+        "2 of 2 lane slots in use",
+        limit,
+        f"live lanes of other projects on this host: {tmp_path / 'busy'}: 1, {tmp_path / 'gone'}: not "
+        f"there, {tmp_path / 'shut' / 'unread'}: lanes steward cannot read",
+        "12000 MiB of memory available",
+    ]
     refuses = (
         "every lane slot is in use (2 of [lanes] max 2): wait for one to settle; the host has 12000 MiB "
-        "of memory available, below the floor of 15000 MiB ([lanes] min_available_mb)"
     )
-    checks = doctor.diagnose(None, dict(os.environ), project)["checks"]
+    refuses += f"of memory available, and {limit}"
+    with lanes.locked(tmp_path / "busy", "lane_d"):  # as its start holds it
+        with contextlib.closing(cache.refresh(project)) as connection:
+            found = now.sections(project, connection, zoneinfo.ZoneInfo("UTC"), os.environ)
+        checks = doctor.diagnose(None, dict(os.environ), project)["checks"]
+    assert found["Lane budget"] == shown
     detail = f"{'; '.join(shown)}; so `lane start` refuses: {refuses}"
     assert [check for check in checks if check["name"] == "lanes"] == [
         {"name": "lanes", "status": "WARN", "detail": detail}

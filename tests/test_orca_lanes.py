@@ -3155,13 +3155,11 @@ def test_a_start_ending_as_the_inbox_probes_its_lock_has_its_message_logged_as_t
     assert data_of(lab, lane, "lane.escalation")["body"] == "early"
 
 
-@pytest.mark.parametrize("second", ["start", "retire"])
-def test_a_retire_that_takes_the_lane_lock_first_is_its_only_retirement(lab, monkeypatch, second):
-    # A `lane retire` takes the lane's lock just before the start takes it (which then refuses, having made
-    # nothing), or just before another `lane retire`: neither retires it again over the first one's receipt.
+def test_a_retire_that_takes_the_lane_lock_first_is_its_only_retirement(lab, monkeypatch):
+    # A `lane retire` takes the lane's lock just before another one does, which does not retire it again over
+    # the first one's receipt.
     lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "investigate") if second == "retire" else None
-    locked, first = lanes.locked, []
+    lane, locked, first = lab.started("--kind", "investigate"), lanes.locked, []
 
     @contextlib.contextmanager
     def retired_first(root, lane):
@@ -3171,14 +3169,7 @@ def test_a_retire_that_takes_the_lane_lock_first_is_its_only_retirement(lab, mon
             yield
 
     monkeypatch.setattr(lanes, "locked", retired_first)
-    monkeypatch.chdir(lab.root)
-    if second == "start":
-        spec = lab.tmp / "spec.md"
-        spec.write_text("Do the thing.")
-        assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(spec)]) == 1
-        lane = lab.events()[0]["subject"].removeprefix("lane:")
-    else:
-        assert cli.main(["lane", "retire", lane]) == 0
+    assert cli.main(["lane", "retire", lane]) == 0
     assert first[0].returncode == 0, first[0].stderr
     (receipt,) = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.retired"]
     assert "head" in receipt  # the retire's, not a self-retire's

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import os
 import re
 import select
@@ -24,7 +25,8 @@ import subprocess
 import sys
 import termios
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from pathlib import Path
 
 
 def start_time(pid: int) -> str | None:
@@ -71,6 +73,20 @@ def command(pid: int) -> str | None:
     return _ps("-ww", "-o", "command=", "-p", str(pid)).strip() or None  # whole, past the terminal's width
 
 
+def locking(path: Path) -> tuple[int, str] | None:
+    """The process that holds the exclusive `flock` on `path`, by its PID and command line, as Linux lists it;
+    None where that cannot be told: no such list (macOS), no such lock, or a filesystem whose device the list
+    names otherwise (btrfs)."""
+    try:
+        at, listed = os.stat(path), Path("/proc/locks").read_text()
+    except OSError:
+        return None
+    where = f"{os.major(at.st_dev):02x}:{os.minor(at.st_dev):02x}:{at.st_ino}"
+    found = re.search(rf"(?m)^\d+: FLOCK +ADVISORY +WRITE +(\d+) {where} ", listed)
+    said = command(int(found[1])) if found else None
+    return (int(found[1]), said) if said else None
+
+
 def inside(top: str) -> list[tuple[int, str]]:
     """Each process of this user's whose working directory is `top` or below it, by identity
     (`events.within`), by its PID and command line, but this one and the shells that ran it (`_launchers`).
@@ -87,6 +103,29 @@ def inside(top: str) -> list[tuple[int, str]]:
         for pid, cwd in sorted(found.items())
         if pid not in mine and within(cwd, top)
     ]
+
+
+def resident(tops: Iterable[str]) -> dict[str, int]:
+    """The memory, in MiB, resident in the processes at work in each directory of `tops` that has any: each
+    whose working directory is that one or below it, and all it started, wherever those work. A page several
+    share counts in each, so it is the most they hold. Unlisted when the processes cannot be listed."""
+    from steward.events import within  # which imports this module, through project
+
+    tops, at_work, used = list(tops), cwds(), {}
+    rows = (map(int, line.split()) for line in _ps("-A", "-o", "pid=,ppid=,rss=").splitlines())
+    listed = {pid: (parent, kib) for pid, parent, kib in rows}
+
+    @functools.cache
+    def at(pid: int) -> str | None:
+        if pid not in listed:
+            return None
+        own = (top for top in tops if pid in at_work and within(at_work[pid], top))
+        return next(own, None) or at(listed[pid][0])
+
+    for pid, (_, kib) in listed.items():
+        if top := at(pid):
+            used[top] = used.get(top, 0) + kib
+    return {top: kib // 1024 for top, kib in used.items()}
 
 
 def cwds() -> dict[int, str]:

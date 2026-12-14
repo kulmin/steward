@@ -42,6 +42,7 @@ UNPUSHED = 30 * 60  # seconds a commit may stay unpushed
 HELD = 10 * 60  # seconds a leased watcher trusts its last read of the lease here while its reads fail
 PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` probe holds for an instant
 RELAY = "relay.cursor"  # the relay's cursor; not `.json`, which names a watcher's file here (`cache`)
+LOW = "lanes.low"  # whether `watch lanes` said LOW and no lane may start since (`_memory`); no `.json` either
 ROOT = "root.armed"  # this host's last root (`claim`), which the watchers run for and a relay re-arms for
 # What that file holds; `adopted` only for a session `steward adopt` recorded: whether that finished
 ARMED = {"pid": range(1, 2**31), "started": str, "agent": str, "adopted": bool}
@@ -927,12 +928,14 @@ def _save(root: Path, file: Path, monitor: dict) -> None:
     events.replace(file, json.dumps(monitor), top=events.local_dir(root))
 
 
-# `steward watch lanes`: STALL, PROMPT, UNSENT, DEAD, UNDELIVERED and UNPUSHED, and the relaunch of a plain
-# lane nothing runs.
+# `steward watch lanes`: STALL, PROMPT, UNSENT, DEAD, UNDELIVERED, UNPUSHED and LOW, and the relaunch of a
+# plain lane nothing runs.
 
 
 @lanes.once()  # the coordinator check of each Orca call reads the launch records once a tick (#490)
 def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
+    # First, as the calls to Orca below may take minutes
+    _told("memory", lambda: _memory(root, environ), None, _UNTOLD)
     now = clock.now(environ)
     connection = cache.refresh(root)
     try:
@@ -960,6 +963,45 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
             raise  # the cache's, not the lane's: every other lane would wait for it too
         except Exception as error:
             say(lane, error)
+
+
+def _memory(root: Path, environ: dict[str, str]) -> None:
+    """LOW once per episode: the host's available memory fell below the floor lane starts leave free
+    (`now.floor`), as running lanes grew or anything else did, before the kernel kills something for it. It
+    names the lanes of every project that hold most; steward stops none, and says nothing while none runs. The
+    episode ends only once a lane may start again, so memory that stays around the floor says it once, and it
+    is on file, so a watcher armed again meanwhile does not say it again."""
+    from steward import now  # which imports this module
+
+    project = config.load(root)
+    available, total = now.host_memory(environ)
+    least, source = now.floor(project, total)
+    said, local = cache.monitors_dir(root) / LOW, events.local_dir(root)
+    if events.stored(said, bool, top=local):
+        if now.memory(project, environ)[1] is None:
+            events.replace(said, "false", top=local)
+    elif available < least and (host := lanes.on_host(root, environ)).live:
+        text = f"{available} MiB available on this host, below the floor of {least} MiB ({source}), so no "
+        data = {"text": plain.fitted(f"{text}lane starts; {_largest(host)}")}
+        events.append(
+            root, "host.low", actor="monitor:lanes", subject="host:memory", data=data, environ=environ
+        )
+        events.replace(said, "true", top=local)
+
+
+def _largest(host: lanes.OnHost) -> str:
+    """The three lanes live on this host, of any project, whose processes hold the most memory."""
+    trees = {}
+    for root, lane in host.live:
+        if tree := (lanes.record(root, lane) or {}).get("worktree"):
+            trees[tree] = f"{lane} of {root}"
+    try:
+        used = process.resident(trees)
+    except OSError as error:
+        return f"which lanes hold most cannot be told: {log.recordable(*dispatch.parts(error))}"
+    most = [f"{trees[tree]} {used[tree]} MiB" for tree in sorted(used, key=used.get, reverse=True)[:3]]
+    others = f" (other projects' cannot be told: {host.unread})" if host.unread else ""
+    return f"the lanes that hold most: {', '.join(most) or 'none'}{others}"
 
 
 def say(subject: str, error: Exception, watcher: str = "lanes") -> None:
@@ -1203,7 +1245,7 @@ def _told(lane: str, check: Callable, unknown, failing: set[str]):
     judged STALL, PROMPT, UNSENT and UNPUSHED."""
     try:
         told = check()
-    except (process.Unlisted, Refused) as error:
+    except (process.Unlisted, Refused, config.ConfigError) as error:
         if lane not in failing:
             failing.add(lane)
             say(lane, error)
@@ -1265,8 +1307,8 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write, pushed: s
 
 
 WATCHERS["lanes"] = Watcher(
-    "STALL, PROMPT, UNSENT, DEAD, UNDELIVERED and UNPUSHED lanes; relaunches a plain lane with an unread "
-    "reply that nothing runs",
+    "STALL, PROMPT, UNSENT, DEAD, UNDELIVERED and UNPUSHED lanes, and LOW memory on the host; relaunches a "
+    "plain lane with an unread reply that nothing runs",
     {
         "lane.stall": "STALL",
         "lane.prompt": "PROMPT",
@@ -1274,6 +1316,7 @@ WATCHERS["lanes"] = Watcher(
         "lane.dead": "DEAD",
         "lane.undelivered": "UNDELIVERED",
         "lane.unpushed": "UNPUSHED",
+        "host.low": "LOW",
     },
     lambda root, environ, *_: _tick_lanes(root, environ),
 )

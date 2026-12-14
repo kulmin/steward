@@ -1,18 +1,20 @@
 """`steward now`, the current state generated from the cache (DESIGN §3), and `steward pin|unpin`.
 
 After a compaction or a resume, root reads `steward now`, never a summary. It shows the live lanes with their
-kind, PR, age and phase; the lane slots in use and the available memory against the floor (`[lanes]`); lanes
-whose agent exited before it reported done, with why; settled lanes not yet retired; stopped lanes with the
-reason their worktree was kept; lanes `handoff --park` parked, each with the command that starts it again;
-starts this host left unfinished before `lane.started`, with their worktree; the open PRs `steward watch
-github` mirrors, with their head, CI and gate verdict; root's open owner requests, each with why and the
-owner's step; open lane questions, marking the lanes that wait for them; overdue expectations; the watchers,
-whether each runs, with their last beat; and root's pins.
+kind, PR, age and phase; the lane slots in use, the memory limit the lanes of every project on this host share
+(`[lanes]`) with where it comes from, and the other projects' live lanes; lanes whose agent exited before it
+reported done, with why; settled lanes not yet retired; stopped lanes with the reason their worktree was kept;
+lanes `handoff --park` parked, each with the command that starts it again; starts this host left unfinished
+before `lane.started`, with their worktree; the open PRs `steward watch github` mirrors, with their head, CI
+and gate verdict; root's open owner requests, each with why and the owner's step; open lane questions, marking
+the lanes that wait for them; overdue expectations; the watchers, whether each runs, with their last beat; and
+root's pins.
 """
 
 from __future__ import annotations
 
 import argparse
+import collections
 import contextvars
 import datetime
 import os
@@ -31,11 +33,19 @@ from steward.lanes import as_text
 from steward.project import resolve
 
 LIVE = ("starting", "running", "asked")
-# Where the host says how much memory is available, which the floor is held against (`memory`): Linux; and
-# macOS, which has no /proc, in pages of the size vm_stat's first line names
+# Where the host says how much memory is available, which the floor is held against (`host_memory`): Linux;
+# and macOS, which has no /proc, in pages of the size vm_stat's first line names
 MEMINFO = "/proc/meminfo"
 VM_STAT = "/usr/bin/vm_stat"
 VM_COUNTS = (b"page size of", b"Pages free:", b"Pages inactive:", b"Pages speculative:")
+# The part of the host's memory that is the floor while a project sets none (`floor`): what running lanes may
+# still grow by is more on a host that holds more of them, so a share of its memory and no size
+FLOOR_PART = 8
+# The MiB a start keeps for a lane until it is RAMP old (`memory`): 2.4 times the highest peak, 850 MiB, of
+# one short sample of steward's own lanes (#595, DESIGN §2). A project whose lanes run more (builds, a dev
+# stack) sets a higher floor
+LANE_MB = 2048
+RAMP = 30 * 60  # seconds
 # While `steward view` renders a page: every text `text` returns, which that page's version is made of.
 SHOWN: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("shown", default=None)
 
@@ -131,7 +141,7 @@ def sections(
     found = {
         "Lease": lease.view(connection, zone),
         "Live lanes": live,
-        "Lane budget": budget(config.load(root), connection)[0],
+        "Lane budget": budget(config.load(root), connection, environ)[0],
         "Exited before done": exited,
         "Settled, not retired": settled,
         "Stopped, worktree kept": stopped,
@@ -167,14 +177,15 @@ def _unfinished(root: Path, connection: sqlite3.Connection) -> dict[str, dict]:
     }
 
 
-def budget(project: config.Config, connection: sqlite3.Connection) -> tuple[list[str], list[str]]:
-    """The lane slots in use and, with a floor, the host's available memory against it (`[lanes]` in
-    project.toml), each a line, as `steward now`, doctor and the view show them; and why `lane start` refuses,
-    if it does."""
-    found = [slots(project, connection)]
-    if project.min_available_mb:
-        found.append(memory(project.min_available_mb))
-    return [line for line, _ in found], [why for _, why in found if why]
+def budget(
+    project: config.Config, connection: sqlite3.Connection, environ: Mapping[str, str]
+) -> tuple[list[str], list[str]]:
+    """The lane slots in use, then the host's memory limit (`memory`), each a line, as `steward now`, doctor
+    and the view show them, the memory available, which changes on every look, last; and why `lane start`
+    refuses, if it does."""
+    used, full = slots(project, connection)
+    shown, low = memory(project, environ)
+    return [used, *shown], [why for why in (full, low) if why]
 
 
 def slots(
@@ -183,7 +194,7 @@ def slots(
     """The lane slots in use, a line, and why `lane start` refuses one more past `[lanes] max`, if it does. A
     slot is a live lane's, or this host's unfinished start's (`_unfinished`), but for `besides`, the lane a
     resume stops, whose slot it takes: a start takes its slot as it writes its launch record, under the lock
-    it counts under (`lanecmd._slots`)."""
+    it counts under (`lanecmd._room`)."""
     live = connection.execute(
         f"SELECT count(*) FROM lanes WHERE status IN ({', '.join('?' * len(LIVE))}) AND id IS NOT ?",
         (*LIVE, besides),
@@ -195,33 +206,70 @@ def slots(
     return f"{used} of {most} lane slots in use", full if used >= most else None
 
 
-def memory(floor: int) -> tuple[str, str | None]:
-    """The host's available memory against `floor` MiB (`[lanes] min_available_mb`), a line, and why `lane
-    start` refuses, if it does: below the floor, or unreadable. Available as `free` and psutil count it, never
-    as free memory alone, which leaves out the cache the kernel gives back: Linux's MemAvailable, `free`'s
-    available column; on macOS, vm_stat's pages free, inactive and speculative."""
-    source = VM_STAT if sys.platform == "darwin" else MEMINFO
+def memory(
+    project: config.Config, environ: Mapping[str, str], besides: str | None = None
+) -> tuple[list[str], str | None]:
+    """The limit the lanes of every project on this host share, in lines: the memory a lane starts with at the
+    least and where that comes from, the live lanes of the other projects, and the memory available; and why
+    `lane start` refuses, if it does: less is available, or it cannot be read. A start leaves the `floor`
+    free once its lane, and each one started on the host in the last RAMP (but `besides`, the lane a resume
+    stops), has grown to LANE_MB, which no reading shows yet (#595). A lane older than that counts by what it
+    uses alone, so one its coordinator left behind keeps nothing for good. A registry that cannot be read
+    refuses no start either: the lanes it would name go uncounted, and the line of the other projects says
+    so."""
+    try:
+        available, total = host_memory(environ)
+    except Refused as error:
+        return [str(error)], str(error)
+    host = lanes.on_host(project.root, environ)
+    least, source = floor(project, total)
+    young = sum(lane != besides and lanes.age(lane, environ) < RAMP for _, lane in host.live)
+    needs = least + LANE_MB * (1 + young)
+    limit = f"a lane starts with {needs} MiB of memory available: a floor of {least} MiB ({source}), "
+    limit += f"{LANE_MB} for the lane"
+    if young:
+        limit += f" and {LANE_MB * young} for {young} started on this host in the last {clock.span(RAMP)}"
+    elsewhere = f"live lanes of other projects on this host cannot be told, so none is counted: {host.unread}"
+    if host.unread is None:
+        found = {**collections.Counter(root for root, _ in host.live), **host.untold}
+        named = [f"{root}: {said}" for root, said in found.items() if root != project.root]
+        elsewhere = f"live lanes of other projects on this host: {', '.join(named) or 'none'}"
+    low = f"the host has {available} MiB of memory available, and {limit}" if available < needs else None
+    return [limit, elsewhere, f"{available} MiB of memory available"], low
+
+
+def floor(project: config.Config, total: int) -> tuple[int, str]:
+    """The MiB of available memory lane starts leave free on a host of `total` MiB, and where that comes from:
+    `[lanes] min_available_mb`, else a share of this host's, never written to project.toml, which syncs to
+    hosts of other sizes."""
+    if project.min_available_mb:
+        return project.min_available_mb, "[lanes] min_available_mb"
+    return total // FLOOR_PART, f"1/{FLOOR_PART} of this host's {total} MiB, no [lanes] min_available_mb"
+
+
+def host_memory(environ: Mapping[str, str]) -> tuple[int, int]:
+    """The host's memory available and in all, in MiB; Refused while it cannot be read. Available as `free`
+    and psutil count it, never as free memory alone, which leaves out the cache the kernel gives back, nor
+    with swap: Linux's MemAvailable, `free`'s available column; on macOS, vm_stat's pages free, inactive and
+    speculative. `STEWARD_MEMINFO` names a file in /proc/meminfo's form to read in its place."""
+    given = environ.get("STEWARD_MEMINFO")
+    source = given or (VM_STAT if sys.platform == "darwin" else MEMINFO)
     try:
         if source == VM_STAT:
             said = subprocess.run([VM_STAT], capture_output=True).stdout
             found = dict(re.findall(rb"(page size of|Pages \w+:) +(\d+)", said))
             page, *pages = (int(found[key]) for key in VM_COUNTS)
-            available = page * sum(pages) // 2**20
-        else:
-            with open(MEMINFO, "rb") as file:
-                line = next(line for line in file if line.startswith(b"MemAvailable:"))
-            available = int(line.split()[1]) // 1024
-    except (OSError, ValueError, IndexError, KeyError, StopIteration) as error:
-        why = f"{source}: {error.strerror if isinstance(error, OSError) else 'no count of available memory'}"
-        return f"available memory unreadable ({why}), floor {floor} MiB", (
-            f"the host's available memory cannot be read ({why}), so its floor ([lanes] min_available_mb) "
-            "cannot be checked"
-        )
-    below = (
-        f"the host has {available} MiB of memory available, below the floor of {floor} MiB ([lanes] "
-        "min_available_mb)"
-    )
-    return f"{available} MiB of memory available, floor {floor} MiB", below if available < floor else None
+            total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+            return page * sum(pages) // 2**20, total // 2**20
+        with open(source, "rb") as file:
+            found = dict(re.findall(rb"(?m)^(Mem\w+): +(\d+) kB$", file.read()))
+        return int(found[b"MemAvailable"]) // 1024, int(found[b"MemTotal"]) // 1024
+    except (OSError, ValueError, KeyError) as error:
+        why = error.strerror if isinstance(error, OSError) else "no count of available memory"
+        raise Refused(
+            f"the host's memory cannot be read ({source}: {why}), so the floor lane starts leave free cannot "
+            "be checked"
+        ) from None
 
 
 def text(root: Path, value: object) -> str:

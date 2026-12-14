@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from helpers import ADOPT, CHECKOUT, STEP, on_host, soon, steward, write_script
+from helpers import ADOPT, CHECKOUT, STEP, TIMEOUT, on_host, set_memory, soon, steward, write_script
 from lanefixtures import Session, git, orca_lab, plain_lab
 
 from steward import (
@@ -1522,6 +1522,10 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "  lane_waits  author  asked  steward/x  2h00m  testing\n"
         "Lane budget\n"
         "  4 lane slots in use, no [lanes] max\n"
+        "  a lane starts with 10240 MiB of memory available: a floor of 8192 MiB (1/8 of this host's 65536 "
+        "MiB, no [lanes] min_available_mb), 2048 for the lane\n"
+        "  live lanes of other projects on this host: none\n"
+        "  60000 MiB of memory available\n"
         "Exited before done\n"
         "  lane_fails  author  steward/x: its agent exited 1: Not logged in Pins pin_1 merge now;"
         " not relaunched: no session to resume\n"
@@ -2995,6 +2999,38 @@ def test_an_error_a_lane_tick_meets_that_is_no_refusal_keeps_its_type(project, c
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "nosuch"})
     watch._tick_lanes(project, dict(os.environ))
     assert capsys.readouterr().err == "steward watch lanes: lane_1: KeyError('nosuch')\n"
+
+
+def test_low_memory_is_said_once_per_episode_with_the_lanes_that_hold_most_and_ends_none(plain):
+    # Memory that falls below the floor while lanes run is said before the kernel kills something for it,
+    # once until a lane may start again, not on each tick nor as it wavers around the floor, nor by a watcher
+    # armed again, as each tick here is a new one's (#595). What a lane started outside its tree counts for
+    # it, and steward ends no lane.
+    lab, said = plain, []
+    tick = "import os, pathlib; from steward import watch; watch._tick_lanes(pathlib.Path.cwd(), os.environ)"
+
+    def ticks(available):
+        set_memory(available)
+        argv, path = [sys.executable, "-c", tick], {**os.environ, "PYTHONPATH": str(CHECKOUT)}
+        subprocess.run(argv, cwd=lab.root, env=path, check=True, timeout=TIMEOUT)
+        host = events.host_id(lab.root, os.environ, create=True)
+        return watch._after(lab.root, host, ["host.low"], None)
+
+    assert ticks(8000) == []  # no lane runs
+    set_memory(60000)
+    hold = "import time; held = b'x' * (120 << 20); time.sleep(60)"
+    lab.set_behaviour(f'cd / && exec {sys.executable} -c "{hold}"')
+    lane = lab.started("--kind", "author")
+    tree = lanes.owned(lab.root, lane)["worktree"]
+    lab.wait(lambda: process.resident([tree]).get(tree, 0) > 120, what="the lane's memory", lane=lane)
+    for available in (60000, 8191, 8000, 8200, 8000, 60000, 8000):  # the floor is 8192, a start needs 12288
+        said.append(len(rows := ticks(available)))
+    assert said == [0, 1, 1, 1, 1, 1, 2]
+    line = watch._line(lab.root, watch.WATCHERS["lanes"], rows[0])
+    low = "LOW memory 8191 MiB available on this host, below the floor of 8192 MiB (1/8 of this host's 65536 "
+    low += "MiB, no [lanes] min_available_mb), so no lane starts; the lanes that hold most: "
+    assert (held := re.fullmatch(rf"{re.escape(low + f'{lane} of {lab.root} ')}(\d+) MiB", line)), line
+    assert int(held[1]) > 120 and lab.running(lane)
 
 
 @pytest.mark.parametrize("answers", [False, True])

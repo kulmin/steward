@@ -395,10 +395,10 @@ class PlainBackend(DispatchBackend):
     def remove(self, lane: str, source: Path, launch: dict) -> list[tuple[str, ...]]:
         return remove_worktree(launch)
 
-    def start(self, lane: str) -> None:
+    def start(self, lane: str) -> Exception | None:
         lanes.update_record(self.root, lane, launched=True)
         try:
-            spawn(self.root, lane, self.environ, relaunch=False)
+            return spawn(self.root, lane, self.environ, relaunch=False)
         except Unanswered:  # a supervisor may still run, or its new-session start one: launched, as on record
             raise
         except Refused:  # any other refusal of spawn's comes while nothing started
@@ -552,15 +552,16 @@ def end_supervisor(lane: str, record: dict) -> None:
         raise Refusal(*said.marked("The system said", Written(*error.args))) from None
 
 
-def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> None:
+def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> Exception | None:
     """Start `steward lane supervise` for the lane, in tmux or in the background, and record its PID with
     its start time, whatever ps says (`_identified`). A relaunch first ends the last supervisor's group,
     which may run though it recorded its exit, or hold the agent it orphaned, and refuses while it cannot
     (`end_supervisor`): never two writers in one tree. Its first records what its agent's temporary roots
     are (`tmp_env`), which every run of it gets (`_run`), whoever relaunches it. A supervisor whose record
     cannot be written starts no agent (`_supervise`) and is ended, so a spawn refused leaves nothing running;
-    while steward cannot end it, the refusal says it may still run (`Unanswered`). The caller holds the lane
-    lock, which the supervisor waits for."""
+    while steward cannot end it, the refusal says it may still run (`Unanswered`). Returns why a first spawn's
+    `lane.supervisor` is not logged, if it is not (`DispatchBackend.start`). The caller holds the lane lock,
+    which the supervisor waits for."""
     supervise = [
         sys.executable,
         str(CHECKOUT / "bin" / "steward"),
@@ -667,7 +668,13 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         said = f"the lane's supervisor {pid} may still run, as its launch record could not be written: "
         raise Unanswered(*Marked((said,)).then(*dispatch.parts(error), "; ", *unended)) from None
     # A relaunch's, which the watcher counts should its supervisor end before it records anything (#251).
-    lanes.append(root, lane, "lane.supervisor", data | {"relaunch": relaunch}, environ, by="root")
+    try:
+        lanes.append(root, lane, "lane.supervisor", data | {"relaunch": relaunch}, environ, by="root")
+    except ERRORS as error:
+        if relaunch:
+            raise
+        return error
+    return None
 
 
 def supervise(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) -> int:

@@ -664,10 +664,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   what is left of the first attempt is its failed task and dispatch in the Run's history. A second such
   failure, and any other failure, refuses as above, in Orca's words. So a refused start leaves no
   worktree, task, running worker or terminal behind, and it retires itself (`lane.retired`) once that
-  removal is confirmed. The start holds the lane's lock from its
-  launch record to its launch and its `worker_done` expectation, or its refusal, so a `lane retire` meanwhile
-  waits for it, and a start that finds its lane retired by a retire that took the lock first makes nothing
-  and logs nothing. A command that waits for a lane's lock refuses after 60 s, in one line naming the lane,
+  removal is confirmed. The start holds the lane's lock from before
+  its launch record exists to its launch and its `worker_done` expectation, or its refusal, so a `lane
+  retire` meanwhile waits for it. So which lanes live on the host, of every project registered there, is read
+  without any log (`lanes.on_host`): one not retired whose supervisor runs, in whose worktree a process
+  works, or whose lock is held, as while it starts; what steward cannot read counts as live. A command that waits for a lane's lock refuses after 60 s, in one line naming the lane,
   as Orca's discovery and readiness may take longer, so the coordinator never hangs on a start; it says it waits only when its stderr is
   a terminal, so a wait that gets the lock wakes no Monitor and adds nothing to a refusal. A retire records
   `retired` on the launch record before it appends `lane.retired`; when that append fails, the next `lane

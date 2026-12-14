@@ -2273,6 +2273,41 @@ def test_lane_start_holds_the_memory_floor_against_the_available_memory(
         assert lanes.records(lab.root) == {}
 
 
+def test_a_lane_is_live_on_the_host_from_its_record_until_nothing_runs_it(lab, monkeypatch, capsys):
+    # What every project on the host reads of the others' lanes (#586, #595): a lane that starts holds its
+    # lock from before its record, so it counts while its checkout runs no process yet, and nothing it leaves
+    # running keeps that lock, so one whose agent was killed, which the log shows running for good, does not.
+    lab.set_behaviour("exec sleep 60")
+    monkeypatch.chdir(lab.root)
+    write, add, seen = lanes.write_record, plain.add_worktree, []
+
+    def write_record(root, lane, record):
+        write(root, lane, record)
+        seen.append(lanes.on_host(os.environ))
+
+    def add_worktree(*args):
+        seen.append(lanes.on_host(os.environ))
+        add(*args)
+
+    monkeypatch.setattr(lanes, "write_record", write_record)
+    monkeypatch.setattr(plain, "add_worktree", add_worktree)
+    (lab.tmp / "spec.md").write_text("Do the thing.")
+    assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
+    lane = capsys.readouterr().out.strip()
+    lab.wait(lambda: lab.call(1), what="the agent", lane=lane)
+    live = [(lab.root, lane)]
+    assert [*seen, lanes.on_host(os.environ)] == [live, live, live]
+    lab.wait(lambda: not lanes.held(lab.root, lane), what="the lane's lock, free while its agent runs")
+    supervisor = lanes.owned(lab.root, lane)["supervisor"]
+    os.killpg(supervisor["pid"], signal.SIGKILL)
+    lab.wait(lambda: not process._members(supervisor["pid"]), what="the end of the lane's processes")
+    assert lanes.on_host(os.environ) == [] and lab.status(lane) in now.LIVE
+    # What steward cannot read counts as live, and a root that moved away has no lane here
+    lanes.record_path(lab.root, lane).write_text("{")
+    register(lab.tmp / "gone", os.environ)
+    assert lanes.on_host(os.environ) == live
+
+
 @pytest.mark.parametrize("ended", [True, False], ids=["ended", "unended"])
 @pytest.mark.parametrize("path", ["start", "send", "watch"])
 def test_a_spawn_whose_record_fails_starts_no_agent_and_says_what_may_still_run(

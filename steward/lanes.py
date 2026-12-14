@@ -23,6 +23,7 @@ from pathlib import Path
 
 from steward import cache, clock, events
 from steward.dispatch import TMP_NAMES, Refusal, Refused, Written, parts
+from steward.project import registered
 
 TERMINAL = ("done", "failed", "stopped", "retired", "parked")
 # Kinds only the agent itself writes: one of them after a relaunch shows it read what the relaunch delivered.
@@ -514,6 +515,48 @@ def records(root: Path) -> dict[str, dict]:
     if _READ is not None:
         _READ[root] = found
     return found
+
+
+def on_host(environ: Mapping[str, str]) -> list[tuple[Path, str]]:
+    """Each live lane of every project on this host, with its project's root: one not retired that still
+    starts, whose supervisor runs, or in whose worktree any process works, as the agent does, a settled one's
+    that waits for its retire too. By the processes and the lane's lock, which its start holds from before its
+    record until its agent runs, never the log: a lane that a reboot or a kill ended stays `running` there for
+    good. What steward cannot read, a launch record or the processes, counts as live, never as ended."""
+    found = []
+    for root in registered(environ):
+        if not root.is_dir():  # it moved away, so it has no lane here
+            continue
+        try:
+            names = os.listdir(state_dir(root))
+        except FileNotFoundError:  # it never had a lane
+            continue
+        except OSError:
+            found.append((root, UNREADABLE))
+            continue
+        for name in sorted(names):
+            lane = name.removesuffix(".launch.json")
+            if lane != name and NAME.fullmatch(lane) and _lives(root, lane):
+                found.append((root, lane))
+    return found
+
+
+UNREADABLE = "lanes steward cannot read"  # in place of the lanes of a project whose records it cannot list
+
+
+def _lives(root: Path, lane: str) -> bool:
+    from steward import plain, process  # plain imports this module
+
+    launch = events.stored(record_path(root, lane), RECORD, top=events.local_dir(root))
+    if launch is None:
+        return True
+    if launch.get("retired"):
+        return False
+    try:
+        works = launch.get("worktree") and process.inside(launch["worktree"])
+        return plain.running(launch) or bool(works) or held(root, lane)
+    except (OSError, Refused):  # the processes cannot be listed, or the lock not read
+        return True
 
 
 # The `lanes` table, projected from the events (DESIGN §3).

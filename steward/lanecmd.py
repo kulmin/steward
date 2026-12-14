@@ -476,24 +476,6 @@ def start(
         "source": os.path.realpath(source),
         **({"redispatching": redispatched.lane} if redispatched else {}),
     }
-    # This lane's slot, taken by its record under the lock it is counted under, so a start that took the last
-    # since the count above refuses this one. A resume's lane is stopped by now (`_hand_over`): whatever
-    # refuses here (a start that took the slot it freed, the lock, the cache, the record) refuses the resume,
-    # which is then run again, rather than every start waiting on the lock through each other's fetches.
-    full = None
-    try:
-        with _slots(root, project) as full:
-            if full:
-                raise Refusal(full)
-            try:
-                lanes.write_record(root, lane, launch)
-            except OSError as error:
-                raise Refusal("the launch record could not be written: ", *dispatch.parts(error)) from None
-    except ERRORS as error:
-        again = f"run `steward lane start --resume {resumed}` again, as before"
-        stopped = f"; lane {resumed} is stopped, its worktree detached with nothing lost: "
-        step = (stopped, "once a slot is free, " if full else "", again) if resumed else ()
-        raise refuse(*_denied(source, error, step)) from None
 
     def abandon(error: Exception) -> Refused:
         """The one end of a start refused once its record exists: remove the worktree it made unless an agent
@@ -512,12 +494,32 @@ def start(
         _retired(root, lane, environ)
         return refusal
 
-    # Under the lane's lock from here to its launch and its expectation, so a `lane retire` meanwhile waits
-    # for the start's end (an agent it stops and an expectation it closes, or a refusal that retired the lane)
-    # and never removes a tree the start is making.
+    # Under the lane's lock from before its record exists to its launch and its expectation, so a `lane
+    # retire` meanwhile waits for the start's end (an agent it stops and an expectation it closes, or a
+    # refusal that retired the lane) and never removes a tree the start is making; and a lane with a record
+    # and no process yet reads as starting by its lock (`lanes.on_host`).
     with lanes.locked(root, lane):
-        if lanes.owned(root, lane).get("retired"):  # by a retire that took the lock first: nothing is made
-            raise Refused(f"{lane}: retired before its start")
+        # This lane's slot, taken by its record under the lock it is counted under, so a start that took the
+        # last since the count above refuses this one. A resume's lane is stopped by now (`_hand_over`):
+        # whatever refuses here (a start that took the slot it freed, the lock, the cache, the record) refuses
+        # the resume, which is then run again, rather than every start waiting on the lock through each
+        # other's fetches.
+        full = None
+        try:
+            with _slots(root, project) as full:
+                if full:
+                    raise Refusal(full)
+                try:
+                    lanes.write_record(root, lane, launch)
+                except OSError as error:
+                    raise Refusal(
+                        "the launch record could not be written: ", *dispatch.parts(error)
+                    ) from None
+        except ERRORS as error:
+            again = f"run `steward lane start --resume {resumed}` again, as before"
+            stopped = f"; lane {resumed} is stopped, its worktree detached with nothing lost: "
+            step = (stopped, "once a slot is free, " if full else "", again) if resumed else ()
+            raise refuse(*_denied(source, error, step)) from None
         try:
             worktree = backend.prepare(lane, source, target)
             # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip

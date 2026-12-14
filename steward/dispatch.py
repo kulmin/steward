@@ -329,12 +329,13 @@ class DispatchBackend(abc.ABC):
         still there, and why, as a refusal's parts (`left`); empty once it is gone."""
 
     @abc.abstractmethod
-    def start(self, lane: str) -> None:
+    def start(self, lane: str) -> Exception | None:
         """Launch the agent of a lane whose `lane.started` is written. Under the lane's lock, which `lane
         start` holds from its launch record on, it sets the record's `launched` before anything can start the
         agent, and clears it only on a refusal that confirms nothing started; while it is set, the worktree
         may hold the agent's work. A `lane retire` meanwhile waits for the dispatch or supervisor it must
-        stop, never finding none and removing a tree an agent uses."""
+        stop, never finding none and removing a tree an agent uses. Returns why its launch is not logged when
+        the lane runs and reports without that entry, which is no refusal (#601)."""
 
     @abc.abstractmethod
     def deliverable(self, lane: str, kind: str) -> Lane:

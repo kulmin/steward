@@ -2113,6 +2113,9 @@ def test_a_resume_that_never_launched_retires_though_its_branch_holds_commits_no
     made = set(lanes.records(lab.root)) - {paused}
     assert resumed.returncode != 0 and len(made) == 1, resumed.stderr  # a refusal before its record says why
     (lane,) = made
+    # its tree still holds the branch, so the resume runs again only once it is retired (#601)
+    again = f" and lane {lane} is retired, run `steward lane start --resume {paused}` again"
+    assert again in resumed.stderr
     worktree = Path(lanes.owned(lab.root, lane)["worktree"])
     monkeypatch.delenv("FAKE_ORCA_RM_FAILS")
     retired = steward("lane", "retire", lane, cwd=lab.root)

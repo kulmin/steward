@@ -112,6 +112,13 @@ registration, a Claude project directory or a `local/git` directory (run `stewar
 (remove it in Orca's window). It warns when Orca does not answer, as the old repos may still be there. Once
 nothing is left, it says OK.
 
+The alarm's timer names steward's checkout and its Python by their paths. If this machine has the alarm on and
+the root you moved holds either, `steward alarm status` names the path that is gone; place the timer again:
+
+```sh
+steward alarm on
+```
+
 `steward now` lists each parked lane under `Parked, to re-dispatch`. Start each one again:
 
 ```sh

@@ -209,6 +209,7 @@ def test_a_long_line_of_a_worst_shape_scrubs_in_linear_time_and_bounded_memory(s
             break
     else:
         pytest.fail(f"{parts=} {fulls=}")
+    data = shape(8).encode()  # what it holds for each byte read is the same, and tracing is most of the cost
     tracemalloc.start()
     try:
         assert scan(data) is None

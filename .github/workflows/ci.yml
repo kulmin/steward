@@ -49,11 +49,11 @@ jobs:
           sys.exit(found)
           '
       - run: ruff format --check
-      # A third worker fills the time 2 leave idle while rows wait on their children: on one EPYC 7763 the suite
-      # took 663 and 685 s at 3 workers against 724 and 723 s at 2 (#416). The CPU model says which runner ran.
+      # More workers than CPUs fill the time rows spend waiting: on two EPYC 7763s the suite took 687 and 731 s
+      # at 4 workers against 723 and 777 s at 3 (#591). The CPU model says which runner ran.
       - run: |
           grep -m1 "model name" /proc/cpuinfo
-          pytest -n 3 --durations=40 || failed=$?
+          pytest -n 4 --durations=40 || failed=$?
           # The suite's time follows its rows, so only fewer or cheaper rows bring it back (#591)
           if [ $SECONDS -gt 900 ]; then
             echo "::warning title=pytest took over 15 minutes::The job is cut off at 20. Drop or merge the rows" \

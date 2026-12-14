@@ -4370,47 +4370,46 @@ def removed_as_told(text: str) -> bool:
     return True
 
 
+# What the git directory of a lane whose directory is gone holds, and what a retire's refusal names
+GONE = {
+    "commits only its detached HEAD holds": (
+        "git checkout --quiet --detach && git commit --quiet --allow-empty -m mine",
+        "(1 commits not pushed, at HEAD ",
+    ),
+    "staged changes": ("echo staged > staged && git add staged", "(uncommitted changes)"),
+    "a submodule's git directory": ('mkdir -p "$(git rev-parse --git-dir)/modules/lib"', "/modules (lib)"),
+    "nothing to lose": ("true", None),
+    "a pushed gitlink never checked out": (
+        "mkdir lib && git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),lib && "
+        "git commit --quiet -m lib && git push --quiet origin HEAD:refs/heads/lib",
+        None,
+    ),
+    "a staged gitlink its pushed .gitmodules ignores": (
+        "mkdir lib && git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),lib && "
+        "git config -f .gitmodules submodule.lib.path lib && "
+        "git config -f .gitmodules submodule.lib.ignore all && git add .gitmodules && "
+        "git commit --quiet -m lib && git push --quiet origin HEAD:refs/heads/lib && "
+        "git update-index --cacheinfo 160000,$(git rev-parse HEAD),lib",
+        "(uncommitted changes)",
+    ),
+}
+
+
+# Orca's own steps follow the check, so there one row that it refuses and one that it does not
 @pytest.mark.parametrize(
-    ("work", "refused"),
+    ("either_lab", "held"),
     [
-        (
-            "git checkout --quiet --detach && git commit --quiet --allow-empty -m mine",
-            "(1 commits not pushed, at HEAD ",
-        ),
-        ("echo staged > staged && git add staged", "(uncommitted changes)"),
-        ('mkdir -p "$(git rev-parse --git-dir)/modules/lib"', "/modules (lib)"),
-        ("true", None),
-        (
-            "mkdir lib && git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),lib && "
-            "git commit --quiet -m lib && git push --quiet origin HEAD:refs/heads/lib",
-            None,
-        ),
-        (
-            "mkdir lib && git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),lib && "
-            "git config -f .gitmodules submodule.lib.path lib && "
-            "git config -f .gitmodules submodule.lib.ignore all && git add .gitmodules && "
-            "git commit --quiet -m lib && git push --quiet origin HEAD:refs/heads/lib && "
-            "git update-index --cacheinfo 160000,$(git rev-parse HEAD),lib",
-            "(uncommitted changes)",
-        ),
+        *(("plain", held) for held in GONE),
+        *(("orca", held) for held in ("commits only its detached HEAD holds", "nothing to lose")),
     ],
-    ids=[
-        "commits only its detached HEAD holds",
-        "staged changes",
-        "a submodule's git directory",
-        "nothing to lose",
-        "a pushed gitlink never checked out",
-        "a staged gitlink its pushed .gitmodules ignores",
-    ],
+    indirect=["either_lab"],
 )
-def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_directory_there(
-    either_lab, work, refused
-):
+def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_directory_there(either_lab, held):
     # The owner deleted the lane's directory by hand; git lists the tree until it prunes it, and its git
     # directory holds the tree's HEAD and its submodules' git directories, which the removal would delete
     # (#112). The retire checks them through the launch record's git directory and refuses as it would with
     # the directory there; once the owner took the refusal's step, and only that, it retires the lane.
-    lab = either_lab
+    lab, (work, refused) = either_lab, GONE[held]
     lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.done")
@@ -5042,7 +5041,7 @@ SHARED = '"$(git rev-parse --path-format=absolute --git-common-dir)"'
         "a commit beside a promisor whose fetch runs a command",
     ],
 )
-def test_retire_never_counts_work_saved_by_refs_a_lane_writes(either_lab, work, refused):
+def test_retire_never_counts_work_saved_by_refs_a_lane_writes(lab, work, refused):
     # A lane may write any ref or config of the shared repository: a replace ref, which shows its HEAD's tree
     # as its index; a remote-tracking ref, which no remote need hold; origin's URL, or a rewrite of it, at the
     # shared repository itself, whose branches hold the lane's own; or a graft, which makes origin's tip the
@@ -5051,7 +5050,6 @@ def test_retire_never_counts_work_saved_by_refs_a_lane_writes(either_lab, work, 
     # GitHub's shape is never asked; and it says so in one line, with nothing of that URL nor git's advice.
     # Origin holds a commit never fetched here, as GitHub's refs/pull/* do, which no promisor the lane
     # configured is asked for, so no command it names runs.
-    lab = either_lab
     lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.done")
@@ -6885,56 +6883,48 @@ printf '{"status": "%s"}\\n' "$status"
 """
 
 
-@pytest.mark.parametrize("system", ["linux", "darwin"])
-@pytest.mark.parametrize(
-    ("work", "held"),
-    [
-        # A filter its own config sets for every file, which no git of steward's runs
-        (
-            'echo "* filter=mark" > "$MARK.attributes"; '
-            'git -C deps/lib config core.attributesFile "$MARK.attributes"; '
-            'git -C deps/lib config filter.mark.clean "touch $MARK; cat"',
-            None,
-        ),
-        # Its GitHub repo gained commits after the clone, which the submodule's git directory lacks, and a tag
-        # on a commit of its own, which counts as pushed though the check never fetches its history
-        (
-            'git -C "$SEED" commit --quiet --allow-empty -m more; '
-            'git -C "$SEED" tag later "$(git -C "$SEED" commit-tree -p HEAD -m later "HEAD^{tree}")"; '
-            'git -C "$SEED" push --quiet origin HEAD:main later',
-            None,
-        ),
-        ("echo edit > deps/lib/lib.txt", "uncommitted changes"),
-        ("echo new > deps/lib/new.txt", "uncommitted changes"),
-        (MINE, "1 commits not pushed"),
-        (SHALLOW, None),
-        (f"{SHALLOW}\n{MINE}", "2 commits not pushed"),
-        # The tree records a bump to lib's main: the HEAD reflog holds the commit it recorded before, which
-        # lib's main reaches and no tip in the shallow clone does
-        (
-            f"{SHALLOW}\ngit -C deps/lib checkout --quiet --detach main && git commit --quiet -am bump"
-            " && git push --quiet origin HEAD:refs/heads/bump",
-            None,
-        ),
-        # A file in its own gitlink path, which no `status` lists
-        ("echo draft > deps/lib/vendor/x/irreplaceable.txt", "gitlink paths that are not empty directories"),
-        (PULLS, None),
-    ],
-    ids=[
-        "clean",
-        "remote moved",
-        "dirty",
-        "untracked",
-        "unpushed",
-        "shallow",
-        "shallow, recorded only its own",
-        "shallow, bumped",
-        "nested gitlink",
-        "many pull refs",
-    ],
-)
+# What a lane did in its submodule, and what of it a retire's refusal names
+SUBMODULE = {
+    # A filter its own config sets for every file, which no git of steward's runs
+    "clean": (
+        'echo "* filter=mark" > "$MARK.attributes"; '
+        'git -C deps/lib config core.attributesFile "$MARK.attributes"; '
+        'git -C deps/lib config filter.mark.clean "touch $MARK; cat"',
+        None,
+    ),
+    # Its GitHub repo gained commits after the clone, which the submodule's git directory lacks, and a tag
+    # on a commit of its own, which counts as pushed though the check never fetches its history
+    "remote moved": (
+        'git -C "$SEED" commit --quiet --allow-empty -m more; '
+        'git -C "$SEED" tag later "$(git -C "$SEED" commit-tree -p HEAD -m later "HEAD^{tree}")"; '
+        'git -C "$SEED" push --quiet origin HEAD:main later',
+        None,
+    ),
+    "dirty": ("echo edit > deps/lib/lib.txt", "uncommitted changes"),
+    "untracked": ("echo new > deps/lib/new.txt", "uncommitted changes"),
+    "unpushed": (MINE, "1 commits not pushed"),
+    "shallow": (SHALLOW, None),
+    "shallow, recorded only its own": (f"{SHALLOW}\n{MINE}", "2 commits not pushed"),
+    # The tree records a bump to lib's main: the HEAD reflog holds the commit it recorded before, which
+    # lib's main reaches and no tip in the shallow clone does
+    "shallow, bumped": (
+        f"{SHALLOW}\ngit -C deps/lib checkout --quiet --detach main && git commit --quiet -am bump"
+        " && git push --quiet origin HEAD:refs/heads/bump",
+        None,
+    ),
+    # A file in its own gitlink path, which no `status` lists
+    "nested gitlink": (
+        "echo draft > deps/lib/vendor/x/irreplaceable.txt",
+        "gitlink paths that are not empty directories",
+    ),
+    "many pull refs": (PULLS, None),
+}
+
+
+# On macOS only the removal takes another way, which a refusal never reaches and no clean row's state changes
+@pytest.mark.parametrize(("system", "did"), [*(("linux", did) for did in SUBMODULE), ("darwin", "clean")])
 def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_one_that_holds_work(
-    lab, monkeypatch, capsys, system, work, held
+    lab, monkeypatch, capsys, system, did
 ):
     # A lane whose setup checked out a submodule (#464): a clean one goes with the tree, its git directory in
     # the tree's with it, and nothing is left; one that holds work keeps the tree, the refusal naming the
@@ -6942,6 +6932,7 @@ def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_on
     # submodule, at deps/lib on the PR branch, is at the tip of main of its own GitHub repo kulmin/lib, by a
     # URL relative to the app's, which the test HOME's git config sends to a local bare repo. It has a
     # submodule of its own at vendor/x, which the setup leaves uninitialised, an empty directory.
+    work, held = SUBMODULE[did]
     remote, work_tree = lab.tmp / "lib.git", lab.tmp / "lib-seed"
     git("init", "--quiet", "--bare", "--initial-branch=main", str(remote), cwd=lab.tmp)
     rewrite = f"url.{remote.with_suffix('')}.insteadOf"
@@ -8963,18 +8954,24 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
+# On Orca, whose removal goes by what git still records, one row for each of what a first retire kept
 @pytest.mark.parametrize(
-    ("kept", "left"),
+    ("either_lab", "kept", "left"),
     [
         *(
-            ("the tree", f"{what} at the {where}")
+            ("plain", "the tree", f"{what} at the {where}")
             for where in ("tree", "git directory")
             for what in ("a file", "a FIFO")
         ),
-        ("the git directory", "a file at the tree"),
-        ("the git directory", "nothing"),
-        ("both", "nothing"),
+        ("plain", "the git directory", "a file at the tree"),
+        *(
+            (backend, *row)
+            for backend in ("plain", "orca")
+            for row in (("the git directory", "nothing"), ("both", "nothing"))
+        ),
+        ("orca", "the tree", "a file at the tree"),
     ],
+    indirect=["either_lab"],
 )
 def test_a_file_left_in_place_of_a_trees_directory_or_its_git_directory_goes_with_its_retire(
     either_lab, kept, left
@@ -9093,24 +9090,26 @@ time.sleep(60)
 """
 
 
+# What of a lane's tree, its git directory or the shared store loses the owner's bits, and the mode it is left
+UNREADABLE = [
+    *(("tree", 0o000), ("git directory", 0o300), ("refs", 0o000), ("objects", 0o600), ("refs/heads", 0o000)),
+    *(("refs as it stops", 0o000), ("refs/heads as it stops", 0o000), ("refs/step", 0o000)),
+]
+# Once the lane is stopped, a resume makes a retire's own checks of these, so a retire alone proves them
+UNREADABLE_ALIKE = [
+    *(("tree", 0o600), ("git directory", 0o000), ("git directory", 0o600), ("git directory", 0o100)),
+    *(("logs", 0o300), ("index", 0o000), ("git directory/step", 0o000), ("git directory/step", 0o300)),
+]
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads and searches any directory")
-@pytest.mark.parametrize("command", ["retire", "resume"])
 @pytest.mark.parametrize(
-    ("what", "mode"),
+    ("what", "mode", "command"),
     [
-        *(("tree", 0o000), ("tree", 0o600), ("git directory", 0o000), ("git directory", 0o600)),
-        *(("git directory", 0o300), ("git directory", 0o100), ("logs", 0o300), ("index", 0o000)),
-        *(("refs", 0o000), ("objects", 0o600), ("refs/heads", 0o000)),
-        *(("refs as it stops", 0o000), ("refs/heads as it stops", 0o000)),
-        *(("git directory/step", 0o000), ("git directory/step", 0o300), ("refs/step", 0o000)),
+        *((what, mode, command) for what, mode in UNREADABLE for command in ("retire", "resume")),
+        *((what, mode, "retire") for what, mode in UNREADABLE_ALIKE),
     ],
-    ids=[
-        *("tree-000", "tree-600", "gitdir-000", "gitdir-600"),
-        *("gitdir-300", "gitdir-100", "logs-300", "index-000"),
-        *("refs-000", "objects-600", "heads-000"),
-        *("refs-000-as-it-stops", "heads-000-as-it-stops"),
-        *("step-named-in-gitdir-000", "step-named-in-gitdir-300", "step-named-in-refs-000"),
-    ],
+    ids=lambda value: f"{value:03o}" if isinstance(value, int) else value,
 )
 def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lane(lab, command, what, mode):
     # A lane may take bits off its own tree's directory, its git directory or what that holds, which git reads

@@ -246,7 +246,8 @@ def test_init_at_a_moved_root_refuses_a_session_that_runs_it_but_never_the_shell
         argv = ["sh", "-c", f"'{tool}' init; exit $?"]  # no exec of the last command
     done = subprocess.run(argv, cwd=root, capture_output=True, text=True)
     if launcher == "session":
-        assert done.returncode == 1 and f"({sys.executable} -c" in done.stderr
+        # named by what it runs: a framework Python on macOS runs on as another binary than `sys.executable`
+        assert done.returncode == 1 and f" -c {wrapper}" in done.stderr
         assert (gone / "session.jsonl").is_file() and not key.exists()
     else:
         assert done.returncode == 0, done.stderr

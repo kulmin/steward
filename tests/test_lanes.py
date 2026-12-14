@@ -2237,44 +2237,76 @@ def test_a_resume_refused_once_it_stopped_its_lane_says_how_to_run_it_again(lab,
     assert left == records and lab.status(lane) == "stopped"
 
 
-@pytest.mark.parametrize("unwritten", ["log", "removal", "resumed_by"])
-def test_a_full_disk_hides_neither_why_a_resume_is_refused_nor_its_step(lab, monkeypatch, capsys, unwritten):
-    # A refusal that cannot be logged, or whose worktree's removal cannot be recorded, still names its cause
-    # and the step (#601). Once the new lane may have launched, its agent may have committed, so the step
-    # names that lane and never says to run the resume again, which would refuse for good.
+def _full(call, when):
+    """`call`, on a disk that is full once it is to write `when`."""
+
+    def fails(*args, **kwargs):
+        if when in (*args, *kwargs):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return call(*args, **kwargs)
+
+    return fails
+
+
+@pytest.mark.parametrize("failed", ["print", "log", "removal", "launch"])
+def test_a_refused_resume_does_the_rest_of_its_end_when_one_step_fails(lab, monkeypatch, capsys, failed):
+    # A refusal whose words no one reads any more is still logged and its lane retired; one that cannot be
+    # logged, or whose worktree's removal cannot be recorded, still names its cause and steps that work, the
+    # lane slot it may still hold included (#601). Once the new lane may have launched, its agent may have
+    # committed, so the step never says to run the resume again, which would refuse for good.
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author", "--pr", "7")
+    limit_lanes(lab.root, max=1)
     monkeypatch.chdir(lab.root)
-    append, update_record = lanes.append, lanes.update_record
 
-    def unmade(*_):
-        raise dispatch.Refusal("no checkout")
+    def refused(*_, **__):
+        raise plain.Unanswered("no answer")
 
-    def full(call, when):
-        def fails(*args, **kwargs):
-            if when in (*args, *kwargs):
-                raise OSError(errno.ENOSPC, "No space left on device")
-            return call(*args, **kwargs)
-
-        return fails
+    def unread(*_):
+        raise BrokenPipeError(errno.EPIPE, "Broken pipe")
 
     with monkeypatch.context() as start:
-        if unwritten == "log":
-            start.setattr(lanes, "append", full(append, "lane.refused"))
-        else:
-            field = "removing" if unwritten == "removal" else unwritten
-            start.setattr(lanes, "update_record", full(update_record, field))
-        if unwritten != "resumed_by":
-            start.setattr(plain, "add_worktree", unmade)
+        start.setattr(plain, "spawn" if failed == "launch" else "add_worktree", refused)
+        if failed == "print":
+            start.setattr(sys.stderr, "write", unread)
+        elif failed == "log":
+            start.setattr(lanes, "append", _full(lanes.append, "lane.refused"))
+        elif failed == "removal":
+            start.setattr(lanes, "update_record", _full(lanes.update_record, "removing"))
         code = _resume(lab, lane)
     said = capsys.readouterr().err
     (new,) = set(lanes.records(lab.root)) - {lane}
-    cause, words = "no checkout", {}
-    if unwritten == "removal":
-        words = {"retired": f" and lane {new} is retired"}
-    elif unwritten == "resumed_by":
-        cause, words = "[Errno 28] No space left on device", {"launched": new}
-    assert code == 1 and f"steward lane start: {new}: {cause}{_stopped(lab, lane, **words)}" in said, said
+    assert code == 1, said
+    if failed == "print":
+        assert lab.kinds(new) == ["lane.refused", "lane.retired"]
+        return
+    words = {"removal": {"retired": f" and lane {new} is retired"}, "launch": {"launched": new}}
+    assert f"steward lane start: {new}: no answer{_stopped(lab, lane, **words.get(failed, {}))}" in said, said
+    if failed == "log":
+        assert said.endswith(
+            f"steward lane start: {new}: its refusal is not all logged: [Errno 28] No space left on device; "
+            f"its record may hold a slot until `steward lane retire {new}`\n"
+        )
+        assert cli.main(["lane", "retire", new]) == 0 and _resume(lab, lane) == 0
+
+
+@pytest.mark.parametrize("unwritten", ["resumed_by", "expect.added"])
+def test_a_start_that_cannot_record_all_once_its_agent_runs_warns_and_keeps_its_lane_live(
+    lab, monkeypatch, capsys, unwritten
+):
+    # The agent runs, so a `lane.refused` would log a healthy lane failed, for good (#601).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    monkeypatch.chdir(lab.root)
+    with monkeypatch.context() as start:
+        start.setattr(lanes, "append", _full(lanes.append, unwritten))
+        start.setattr(lanes, "update_record", _full(lanes.update_record, unwritten))
+        code = _resume(lab, lane)
+    out, said = capsys.readouterr()
+    (new,) = set(lanes.records(lab.root)) - {lane}
+    cause = "its expectation is not logged: [Errno 28] No space left on device"
+    assert (code, out, said) == (0, f"{new}\n", f"steward lane start: {new}: it runs; {cause}\n")
+    assert "lane.refused" not in lab.kinds(new) and lab.status(new) not in lanes.TERMINAL
 
 
 # macOS's vm_stat: 900000 pages free, inactive and speculative, of 16 KiB, are 14062 MiB available

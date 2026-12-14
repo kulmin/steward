@@ -13,8 +13,8 @@ LAUNCHER = CHECKOUT / "bin" / "steward"
 SKILLS = sorted(os.listdir(CHECKOUT / "skills"))
 
 
-def install(*flags):
-    return subprocess.run([CHECKOUT / "install", *flags], capture_output=True, text=True, timeout=TIMEOUT)
+def install():
+    return subprocess.run([CHECKOUT / "install"], capture_output=True, text=True, timeout=TIMEOUT)
 
 
 @pytest.mark.parametrize("existing", [None, "/stale/checkout/bin/steward"], ids=["fresh", "stale-link"])

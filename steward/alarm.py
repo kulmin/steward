@@ -13,7 +13,6 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Mapping
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
@@ -21,6 +20,7 @@ from steward import dispatch, environment, log
 from steward.dispatch import Refused, Written
 
 TIMER = "steward-alarm"  # the systemd units' name, the launchd agent's label
+DOMAIN = f"gui/{os.getuid()}"  # where launchd holds this user's agents
 EVERY = 5 * 60  # seconds between the timer's runs
 # What the timer runs: this Python, as launchd's PATH finds an older one, and as an argument of `env`, as
 # systemd runs no program whose own path holds a `$`, a quote or a backslash
@@ -65,7 +65,11 @@ def run(args: argparse.Namespace) -> int:
 
         return doctor.run_alarm(args)
     try:
-        code, line = {"on": _on, "off": _off, "status": _status, "test": _test}[args.action](os.environ)
+        if args.action in ("on", "off"):
+            role, _, why = environment.role(os.environ, Path.cwd(), None, {})
+            if role == "lane":
+                raise dispatch.Refusal("refused: the timer is the host's, not a lane's (", *why, ")")
+        code, line = {"on": _on, "off": _off, "status": _status, "test": _test}[args.action]()
     except (OSError, Refused) as error:
         said = log.recordable(*dispatch.parts(error))
         print(log.inert(f"steward alarm {args.action}: {said}"), file=sys.stderr)
@@ -86,26 +90,23 @@ def notify(title: str, body: str) -> None:
         raise Refused(f"{error}; {ALLOW if darwin else REFUSED}") from error
 
 
-def placed(environ: Mapping[str, str]) -> list[Path]:
-    """The timer's files that are there, whoever placed them (`install --timer` did before #594)."""
-    # Not `Path.exists`, which raises PermissionError under a folder it cannot search before Python 3.14
-    return [path for path in _files(environ) if os.path.exists(path)]
+def placed() -> list[Path]:
+    """The timer's files that are there, whoever placed them (`install --timer` did before #594): on Linux
+    those the user manager holds, whatever folder this shell's environment names."""
+    units = f"{TIMER}.service", f"{TIMER}.timer"
+    held = _files() if sys.platform == "darwin" else _show("FragmentPath", *units).splitlines()
+    return [Path(path) for path in held if os.path.exists(path)]
 
 
-def fault(environ: Mapping[str, str]) -> str | None:
-    """Why the placed timer raises no notification, or None, found without raising one: whether it runs, and
-    whether the programs it names are there, as a checkout moves and a Python is upgraded away. On Linux it
-    also asks the notification service, which `notify-send` would start too, for its name, in the user
-    manager's environment, which the timer's runs have."""
+def fault(files: list[Path]) -> str | None:
+    """Why the timer `placed` found raises no notification, or None, found without raising one: whether it
+    runs and the programs it names are there, and on Linux whether the notification service, which
+    `notify-send` would start too, answers in the user manager's environment, which the timer's runs have."""
+    if not _loaded():
+        return f"its timer does not run: {AGAIN}"
     try:
-        if not _loaded():
-            return f"its timer does not run: {AGAIN}"
-    except Refused as error:
-        return f"whether its timer runs cannot be told: {error}"
-    darwin = sys.platform == "darwin"
-    try:
-        held = next(iter(_files(environ))).read_bytes()
-        if darwin:
+        held = files[0].read_bytes()
+        if sys.platform == "darwin":
             argv = plistlib.loads(held)["ProgramArguments"]
         else:
             line = os.fsdecode(held).partition("\nExecStart=")[2].partition("\n")[0]
@@ -116,15 +117,13 @@ def fault(environ: Mapping[str, str]) -> str | None:
     gone = [path for path in programs if not os.path.exists(path)]
     if gone or not programs:
         return f"its timer runs {', '.join(gone) or 'nothing'}, which is not there: {AGAIN}"
-    if darwin:
+    if sys.platform == "darwin":
         return None
     try:
         theirs = {}
         for line in _call("systemctl", "--user", "show-environment").splitlines():
             name, _, value = line.partition("=")
-            if value.startswith("$'"):  # how systemd prints a value with a space or another special character
-                value = value[2:-1].encode("latin-1", "backslashreplace").decode("unicode_escape", "replace")
-            theirs[name] = value
+            theirs[name] = value[2:-1] if value.startswith("$'") else value  # so it prints one with a space
         if not shutil.which(NOTIFY_SEND[0], path=theirs.get("PATH", os.defpath)):
             return f"it cannot notify: {MISSING}"
         path = f"/{SERVICE.replace('.', '/')}"
@@ -134,17 +133,13 @@ def fault(environ: Mapping[str, str]) -> str | None:
     return None
 
 
-def _on(environ: Mapping[str, str]) -> tuple[int, str]:
+def _on() -> tuple[int, str]:
     """Place the timer, over one placed before, and have the service manager run `steward alarm test` once, as
     it runs the timer's own. Nothing is written where no service manager answers. A failed test leaves the
     timer, which notifies once what it names is fixed."""
-    role, _, why = environment.role(environ, Path.cwd(), None, {})
-    if role == "lane":
-        refused = "refused: the timer is the host's, and a lane's worktree, which it may name, goes away ("
-        raise dispatch.Refusal(refused, *why, ")")
-    _loaded()
-    files, hint = _files(environ), ""
+    files, hint = _files(), ""
     if sys.platform == "darwin":
+        _loaded()
         ((path, agent),) = files.items()
         _load(path, agent)
         hint = f"; if none appeared, {ALLOW}"
@@ -155,19 +150,19 @@ def _on(environ: Mapping[str, str]) -> tuple[int, str]:
         _call("systemctl", "--user", "daemon-reload")
         _call("systemctl", "--user", "enable", "--now", f"{TIMER}.timer")
     try:
-        _try(environ)
+        _try()
     except Refused as error:
         raise Refused(f"the timer is placed, but its test notification failed: {error}") from error
-    code, said = _status(environ)
+    code, said = _status()
     return code, f"{said}; it sent a test notification{hint}"
 
 
-def _off(environ: Mapping[str, str]) -> tuple[int, str]:
+def _off() -> tuple[int, str]:
     """Stop the timer by its name, wherever its files are, and remove those here once it is stopped."""
-    files, ran, said = placed(environ), _loaded(), ""
+    files, ran, said = placed(), _loaded(), ""
     if sys.platform == "darwin":
-        _unload(_spare(environ))  # a killed `on` leaves it
-        stops = [("launchctl", "bootout", f"{_domain()}/{TIMER}")]
+        _unload(_spare())  # a killed `on` leaves it
+        stops = [("launchctl", "bootout", f"{DOMAIN}/{TIMER}")]
     else:
         stops = [("systemctl", "--user", verb, f"{TIMER}.timer") for verb in ("disable", "stop")]
     for stop in stops:
@@ -186,30 +181,32 @@ def _off(environ: Mapping[str, str]) -> tuple[int, str]:
     return 0, f"off: {'stopped a timer that has no file here' if ran else 'no timer was placed'}"
 
 
-def _status(environ: Mapping[str, str]) -> tuple[int, str]:
+def _status() -> tuple[int, str]:
     """0 only where the timer runs and, as far as `fault` can tell, notifies."""
-    files = placed(environ)
+    files = placed()
     if not files:
-        if _loaded():
-            return 1, "a timer runs that has no file here: `steward alarm off` stops it"
-        return 1, "off: `steward alarm on` turns it on"
-    why = fault(environ)
+        runs = "a timer runs that has no file here: `steward alarm off` stops it"
+        return 1, runs if _loaded() else "off: `steward alarm on` turns it on"
+    why = fault(files)
     where = ", ".join(map(str, files))
     return (1, f"placed, but {why} ({where})") if why else (0, f"on: {where}")
 
 
-def _test(environ: Mapping[str, str]) -> tuple[int, str]:
+def _test() -> tuple[int, str]:
     notify("steward: the alarm works", "steward notifies here when a project's coordinator looks down")
     return 0, "sent a test notification"
 
 
-def _files(environ: Mapping[str, str]) -> dict[Path, bytes]:
-    """The timer's files and what each holds: systemd user units on Linux, a launchd agent on macOS."""
-    home = Path(environ.get("HOME") or os.path.expanduser("~"))
+def _files() -> dict[Path, bytes]:
+    """What `on` places and where: a launchd agent on macOS, and on Linux systemd user units, in the folder
+    of the user's own that the user manager says it reads."""
     if sys.platform == "darwin":
         agent = {"Label": TIMER, "ProgramArguments": [*ARGV], "StartInterval": EVERY}
-        return {home / "Library" / "LaunchAgents" / f"{TIMER}.plist": plistlib.dumps(agent)}
-    units = Path(environ.get("XDG_CONFIG_HOME") or home / ".config") / "systemd" / "user"
+        return {Path.home() / "Library" / "LaunchAgents" / f"{TIMER}.plist": plistlib.dumps(agent)}
+    first = _show("UnitPath").split(" ")[0]  # beside that folder; systemd prints no path with a space here
+    if not first.endswith("/systemd/user.control"):
+        raise Refused(f"the systemd user manager names no folder of this user's units, but {first!r}")
+    units = Path(first).with_suffix("")
     about = "[Unit]\nDescription=steward alarm: notify when a project's coordinator looks down\n\n"
     service = f"{about}[Service]\nType=oneshot\nExecStart={' '.join(map(_quoted, ARGV))}\n"
     every = f"{about}[Timer]\nOnStartupSec={EVERY}\nOnUnitActiveSec={EVERY}\n\n"
@@ -223,24 +220,27 @@ def _quoted(word: str) -> str:
     return f'"{escaped}"'
 
 
-def _domain() -> str:
-    return f"gui/{os.getuid()}"
+def _ask(*argv: str) -> str:
+    """What this user's service manager answers; Refused where none does."""
+    try:
+        return _call(*argv)
+    except Refused as error:
+        fix = "log in as this user, on a Mac at its desktop, not through sudo or su"
+        raise Refused(f"no service manager of this user answers here ({error}): {fix}") from error
+
+
+def _show(name: str, *units: str) -> str:
+    """The property `name` of each of `units`, or of the user manager itself."""
+    return _ask("systemctl", "--user", "show", f"--property={name}", "--value", *units)
 
 
 def _loaded() -> bool:
-    """Whether this user's service manager, asked by the timer's name, runs it; Refused where none answers."""
-    darwin = sys.platform == "darwin"
-    asked = ("systemctl", "--user", "show", "--property=ActiveState", "--value", f"{TIMER}.timer")
+    """Whether this user's service manager, asked by the timer's name, runs it."""
+    if sys.platform != "darwin":
+        return _show("ActiveState", f"{TIMER}.timer").strip() == "active"
+    _ask("launchctl", "print", DOMAIN)
     try:
-        state = _call(*(("launchctl", "print", _domain()) if darwin else asked))
-    except Refused as error:
-        fix = "sign in at this Mac's desktop" if darwin else "log in as this user, not through sudo or su"
-        manager = "launchd session" if darwin else "systemd user manager"
-        raise Refused(f"no {manager} of this user answers here ({error}): {fix}") from error
-    if not darwin:
-        return state.strip() == "active"
-    try:
-        _call("launchctl", "print", f"{_domain()}/{TIMER}")
+        _call("launchctl", "print", f"{DOMAIN}/{TIMER}")
     except Refused as error:
         if "Could not find service" not in str(error):
             raise
@@ -253,22 +253,21 @@ def _load(path: Path, agent: bytes) -> None:
     _unload(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(agent)
-    _call("launchctl", "bootstrap", _domain(), str(path))
+    _call("launchctl", "bootstrap", DOMAIN, str(path))
 
 
 def _unload(path: Path) -> None:
     with contextlib.suppress(Refused):  # when it is not loaded
-        _call("launchctl", "bootout", f"{_domain()}/{path.stem}")
+        _call("launchctl", "bootout", f"{DOMAIN}/{path.stem}")
     path.unlink(missing_ok=True)
 
 
-def _spare(environ: Mapping[str, str]) -> Path:
+def _spare() -> Path:
     """The plist of the test's own agent, in a folder launchd loads nothing from at a login."""
-    home = Path(environ.get("HOME") or os.path.expanduser("~"))
-    return home / "Library" / "Caches" / f"{TIMER}-test.plist"
+    return Path.home() / "Library" / "Caches" / f"{TIMER}-test.plist"
 
 
-def _try(environ: Mapping[str, str]) -> None:
+def _try() -> None:
     """Have the service manager run `steward alarm test` once, as it runs the timer's own, and wait for it;
     Refused when it failed. On macOS that is an agent of its own, which runs at its load and never again, so
     one a killed `on` leaves does nothing more, and the next `on` or `off` removes it."""
@@ -277,12 +276,12 @@ def _try(environ: Mapping[str, str]) -> None:
         ran = [word.replace("$", "$$") for word in argv]  # systemd reads `$` variables there too
         _call("systemd-run", "--user", "--quiet", "--collect", "--wait", "--pipe", *ran, wait=WAIT)
         return
-    spare, deadline = _spare(environ), time.monotonic() + WAIT
+    spare, deadline = _spare(), time.monotonic() + WAIT
     try:
         once = {"Label": spare.stem, "ProgramArguments": argv, "RunAtLoad": True}
         _load(spare, plistlib.dumps(once))
         while time.monotonic() < deadline:
-            held = _call("launchctl", "print", f"{_domain()}/{spare.stem}")
+            held = _call("launchctl", "print", f"{DOMAIN}/{spare.stem}")
             if ended := re.search(r"last exit code = (\d+)", held):
                 if ended[1] != "0":
                     raise Refused(f"launchd's run of it exited with {ended[1]}; {ALLOW}")
@@ -293,7 +292,7 @@ def _try(environ: Mapping[str, str]) -> None:
         _unload(spare)
 
 
-def _call(*argv: str, environ: Mapping[str, str] | None = None, wait: int = ANSWER) -> str:
+def _call(*argv: str, environ: dict[str, str] | None = None, wait: int = ANSWER) -> str:
     """The command's stdout; Refused, with what it said, when it is missing, fails or hangs."""
     try:
         ran = subprocess.run(

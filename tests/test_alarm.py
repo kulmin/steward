@@ -9,7 +9,6 @@ from helpers import CHECKOUT, write_script
 from steward import alarm, cli, doctor
 
 LAUNCHER = CHECKOUT / "bin" / "steward"
-SHOW = "systemctl --user show --property=ActiveState --value steward-alarm.timer"
 LIBNOTIFY = "install the package `libnotify-bin` (Debian, Ubuntu)"
 
 
@@ -21,6 +20,7 @@ class Host:
         self.home, self.capsys = home, capsys
         self.ours, self.theirs = tmp / "shell", tmp / "manager"  # the caller's PATH, the timer's
         self.log, self.sent = tmp / "calls", tmp / "sent"
+        self.units = home / ".config" / "systemd" / "user"  # where the user manager reads this user's units
         self.loaded = tmp / "loaded"  # what the service manager holds, by name
         for directory in (self.ours, self.theirs, self.loaded):
             directory.mkdir()
@@ -35,13 +35,18 @@ class Host:
 
     def systemd(self, refuses: str = "nothing") -> None:
         """Its user manager runs a command in its own environment, as a timer's, never in the caller's, and
-        reads `$$` as `$` in each argument, but never in the program's path. It refuses the verb `refuses`."""
+        reads `$$` as `$` in each argument, but never in the program's path. It holds the units in `units`
+        alone, and refuses the verb `refuses`."""
         timer = self.loaded / "steward-alarm.timer"
         answers = rf"""case "$2" in
         {refuses}) echo "$2 refused" >&2; exit 1;;
-        enable) : > "{timer}";;
+        enable) : < "{self.units}/{timer.name}" && : > "{timer}" || exit 1;;
         stop) /bin/rm "{timer}" 2>/dev/null || exit 5;;
-        show) [ -e "{timer}" ] && echo active || echo inactive;;
+        show) case "$3" in
+            *=UnitPath) echo "{self.units}.control /run/systemd/user.control {self.units} /etc/systemd/user";;
+            *=FragmentPath) shift 4; for unit; do /bin/ls "{self.units}/$unit" 2>/dev/null; echo; done;;
+            *) [ -e "{timer}" ] && echo active || echo inactive;;
+            esac;;
         show-environment) echo "LANG=C"; echo "PATH=\$'{self.theirs}'";;
         esac"""
         self.fake(self.ours, "systemctl", answers)
@@ -98,12 +103,11 @@ def test_linux_places_tests_and_removes_the_systemd_timer_over_one_install_place
     # #545, #594: the same units `install --timer` placed, so a host's old one is replaced and removed
     monkeypatch.setattr(sys, "platform", "linux")
     host.systemd()
-    units = host.home / ".config" / "systemd" / "user"
+    units = host.units
     service, timer = units / "steward-alarm.service", units / "steward-alarm.timer"
     assert host.alarm("status") == (1, "off: `steward alarm on` turns it on\n")
     assert host.alarm("off") == (0, "off: no timer was placed\n")
-    host.calls()
-    assert host.doctor() == [] and host.calls() == []
+    assert host.doctor() == []
     units.mkdir(parents=True)
     service.write_text(f'[Service]\nExecStart="{sys.executable}" "{LAUNCHER}" "alarm"\n')
     timer.write_text("[Timer]\n")
@@ -112,8 +116,7 @@ def test_linux_places_tests_and_removes_the_systemd_timer_over_one_install_place
     host.calls()
     assert host.alarm("on") == (0, f"on: {service}, {timer}; it sent a test notification\n")
     ran = f"/usr/bin/env {sys.executable} {LAUNCHER} alarm test"
-    assert host.calls()[:4] == [
-        SHOW,
+    assert host.calls()[1:4] == [
         "systemctl --user daemon-reload",
         "systemctl --user enable --now steward-alarm.timer",
         f"systemd-run --user --quiet --collect --wait --pipe {ran}",
@@ -125,21 +128,14 @@ def test_linux_places_tests_and_removes_the_systemd_timer_over_one_install_place
     assert timer.read_text() == (
         f"{about}[Timer]\nOnStartupSec=300\nOnUnitActiveSec=300\n\n[Install]\nWantedBy=timers.target\n"
     )
-    assert host.doctor() == [("OK", "its timer runs and can notify the desktop")]
+    assert host.doctor() == [("OK", "its timer runs and can notify")]
     assert len(host.shown()) == 1  # doctor and status show nothing
-    host.calls()
     assert host.alarm("off") == (0, f"off: removed {service}, {timer}\n")
-    assert host.calls() == [
-        SHOW,
-        "systemctl --user disable steward-alarm.timer",
-        "systemctl --user stop steward-alarm.timer",
-        SHOW,
-        "systemctl --user daemon-reload",
-    ]
-    assert os.listdir(units) == []
+    done = {"systemctl --user disable steward-alarm.timer", "systemctl --user daemon-reload"}
+    assert done <= set(host.calls()) and os.listdir(units) == os.listdir(host.loaded) == []
 
 
-@pytest.mark.parametrize("state", ["no notifier", "no notification service", "stopped", "unreachable"])
+@pytest.mark.parametrize("state", ["no notifier", "no notification service", "stopped"])
 def test_linux_says_when_a_placed_timer_cannot_notify(host, monkeypatch, state):
     monkeypatch.setattr(sys, "platform", "linux")
     host.systemd()
@@ -152,17 +148,13 @@ def test_linux_says_when_a_placed_timer_cannot_notify(host, monkeypatch, state):
         host.notifier(host.theirs, "notify-send", refusal)
         host.fake(host.theirs, "busctl", refusal)
         says = "was not provided; it shows only in a desktop session"
-    if state in ("no notifier", "no notification service"):
+    if state != "stopped":
         code, said = host.alarm("on")
         assert (
             code == 1 and "the timer is placed, but its test notification failed: " in said and says in said
         )
     else:
         assert host.alarm("on")[0] == 0
-        host.systemd(refuses="show")  # as through `su`
-        says = "whether its timer runs cannot be told: no systemd user manager of this user answers here"
-    if state == "stopped":
-        host.systemd()
         (host.loaded / "steward-alarm.timer").unlink()
         says = "its timer does not run: run `steward alarm on`"
     code, said = host.alarm("status")
@@ -181,8 +173,10 @@ def test_a_host_whose_service_manager_does_not_answer_is_told_so_and_gets_no_fil
         for name in ("systemctl", "launchctl"):
             host.fake(host.ours, name, "echo 'Failed to connect to bus' >&2; exit 1")
     before = sorted(host.home.rglob("*"))
-    code, said = host.alarm("on")
-    assert code == 1 and said.startswith("steward alarm on: no ") and said.count("\n") == 1
+    for action in ("on", "off", "status"):
+        code, said = host.alarm(action)
+        assert code == 1 and said.startswith(f"steward alarm {action}: no ") and said.count("\n") == 1
+    assert host.doctor() == []
     assert sorted(host.home.rglob("*")) == before
 
 
@@ -237,14 +231,14 @@ def test_off_says_removed_only_once_nothing_is_loaded(host, monkeypatch, platfor
     host.systemd()
     host.launchd()
     assert host.alarm("on")[0] == 0
-    files = alarm.placed(os.environ)
+    files = alarm.placed()
     host.systemd(refuses="stop")
     host.launchd(refuses="bootout")
     code, said = host.alarm("off")
     assert (
         code == 1 and "the timer still runs (" in said and " refused): run `steward alarm off` again" in said
     )
-    assert alarm.placed(os.environ) == files and host.alarm("status")[0] == 0
+    assert alarm.placed() == files and host.alarm("status")[0] == 0
     host.systemd()
     host.launchd()
     for path in files:  # by hand
@@ -266,24 +260,29 @@ def test_linux_runs_a_python_whose_path_systemd_takes_as_no_program(host, monkey
     assert host.alarm("status")[0] == 0  # it reads the path back from the unit
 
 
-def test_doctor_runs_where_the_timers_folder_may_not_be_searched(host, monkeypatch):
+def test_linux_judges_and_places_the_units_its_manager_reads_whatever_the_shell_names(host, monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
-    closed = host.home / ".config" / "systemd"
-    closed.mkdir(parents=True)
-    closed.chmod(0)
-    try:
-        assert host.doctor() == []
-    finally:
-        closed.chmod(0o700)
+    host.systemd()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(host.home / "other"))  # which the manager does not have
+    service, timer = host.units / "steward-alarm.service", host.units / "steward-alarm.timer"
+    assert host.alarm("on") == (0, f"on: {service}, {timer}; it sent a test notification\n")
+    service.write_text('[Service]\nExecStart="/gone/python"\n')
+    says = "its timer runs /gone/python, which is not there: run `steward alarm on`"
+    assert host.alarm("status") == (1, f"placed, but {says} ({service}, {timer})\n")
+    assert host.doctor() == [("WARN", says)]
+    assert host.alarm("on")[0] == 0 and "/gone/python" not in service.read_text()
+    assert host.alarm("off") == (0, f"off: removed {service}, {timer}\n")
+    assert os.listdir(host.units) == [] and not (host.home / "other").exists()
 
 
 @pytest.mark.parametrize("variable", ["STEWARD_LANE", "ORCA_WORKTREE_ID"])
-def test_a_lane_does_not_turn_the_hosts_alarm_on(host, monkeypatch, variable):
+def test_a_lane_turns_the_hosts_alarm_neither_on_nor_off(host, monkeypatch, variable):
     host.systemd()
     monkeypatch.setenv(variable, {"STEWARD_LANE": "lane_1"}.get(variable, "id::/p/local/worktrees/lane_1"))
-    code, said = host.alarm("on")
-    assert code == 1 and said.startswith("steward alarm on: refused: the timer is the host's")
-    assert host.calls() == [] and alarm.placed(os.environ) == []
+    for action in ("on", "off"):
+        code, said = host.alarm(action)
+        assert code == 1 and said.startswith(f"steward alarm {action}: refused: the timer is the host's")
+    assert host.calls() == []
 
 
 def test_macos_sends_the_test_notification_through_osascript_and_says_when_it_fails(host, monkeypatch):

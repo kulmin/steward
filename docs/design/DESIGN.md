@@ -1958,15 +1958,16 @@ and never repeats an unchanged state:
   timer's own, so in that environment and not the caller's shell: `systemd-run` on Linux, and on macOS an
   agent of its own, `steward-alarm-test`, which runs once at its load, so an `on` killed meanwhile leaves the
   timer whole and nothing that runs again; the next `on` or `off` removes it. Where the test fails, `on`
-  leaves the timer, exits 1 and names the fix; where no service manager answers, it writes nothing. A lane's
-  `on` is refused: the timer is the host's, and a lane's worktree goes away. `off` stops the timer by its
-  name, also without a file, and exits 1, keeping the files, while it is still loaded. `status` says `on` only
-  while the timer runs and the programs it names are there, as a checkout moves and a Python is upgraded
-  away. While the timer is placed on Linux, doctor's `alarm` line, as `status`, WARNs when that does not hold,
-  when `notify-send` is not on the user manager's `PATH` or when no notification service answers it
-  (`GetServerInformation`, which shows nothing). On macOS, `osascript` succeeds even where macOS hides the notification, so there only the owner's
-  eyes prove it, and doctor has no such line. A run whose notification fails exits 1. The alarm reads each
-  project the registry holds and raises a desktop
+  leaves the timer, exits 1 and names the fix; where no service manager answers, it writes nothing. On Linux
+  `on` writes where the user manager says it reads (`UnitPath`), and all judge the files it holds
+  (`FragmentPath`), whatever `XDG_CONFIG_HOME` the caller has. A lane's `on` and `off` are refused: the timer
+  is the host's. `off` stops the timer by its name, also without a file, and exits 1, keeping the files, while
+  it is still loaded. `status` says `on` only while the timer runs and the programs it names are there, as a
+  checkout moves and a Python is upgraded away. While the user manager holds the timer on Linux, doctor's
+  `alarm` line, as `status`, WARNs when that does not hold, when `notify-send` is not on its `PATH` or when no
+  notification service answers it (`GetServerInformation`, which shows nothing). On macOS, `osascript` succeeds
+  even where macOS hides the notification, so only the owner's eyes prove it, and doctor has no such line. A
+  run whose notification fails exits 1. The alarm reads each project the registry holds and raises a desktop
   notification (`notify-send`, or `osascript`'s `display notification`) naming the root of each whose
   lease this host holds (as origin says, or the log when origin cannot be read), or that has no arbiter,
   where for 10 minutes either no watcher has beaten (a monitor file's `last_beat`), which catches a root

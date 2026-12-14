@@ -207,9 +207,10 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("git", *_git(git))
     if git:
         check("git.heap", *_heap())
-    if sys.platform != "darwin" and alarm.placed(environ):
-        why = alarm.fault(environ)
-        check("alarm", "WARN" if why else "OK", Written(why or "its timer runs and can notify the desktop"))
+    with contextlib.suppress(dispatch.Refused):  # where no user manager answers, so it cannot be told
+        if sys.platform != "darwin" and (files := alarm.placed()):
+            why = alarm.fault(files)
+            check("alarm", "WARN" if why else "OK", Written(why or "its timer runs and can notify"))
 
     project = config = root = None
     launches: dict[str, dict] = {}  # read once: the role, its worktree, the Runs and the worktree checks

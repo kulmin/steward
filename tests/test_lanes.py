@@ -8504,9 +8504,9 @@ def test_a_group_no_process_is_listed_in_is_ended_at_an_eperm_of_macos_never_of_
     # macOS answers EPERM for a group whose every process has ended and is not reaped yet, or is exiting,
     # which its ps lists as `?E` until it is a zombie: read as another user's process, it refused the retire
     # of a lane that had just ended (#614). Linux takes a signal to such a group, so its EPERM is another
-    # user's process, which ps does not list where /proc hides it (`hidepid=2`): never an end. Faked: another
-    # user's process takes root.
-    monkeypatch.setattr(sys, "platform", platform)
+    # user's process, which ps does not list where /proc hides it (`hidepid=2`): never an end. Another user's
+    # process takes root, so the answer is faked, and the platform from it on: until then steward identifies
+    # the leader as it does on the host.
     sleeping = [sys.executable, "-c", "import time; time.sleep(60)", "lane", "supervise", "lane_x"]
     leader, killpg = subprocess.Popen(sleeping, start_new_session=True), os.killpg
     if ended.endswith("at first"):
@@ -8523,6 +8523,7 @@ def test_a_group_no_process_is_listed_in_is_ended_at_an_eperm_of_macos_never_of_
             killpg(group, signal.SIGKILL)
             soon(lambda: process.start_time(group) is None, "end of the leader")
         if process.start_time(group) is None:  # a zombie: the test has not reaped it
+            monkeypatch.setattr(sys, "platform", platform)
             raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
         killpg(group, number)
 
@@ -8534,16 +8535,18 @@ def test_a_group_no_process_is_listed_in_is_ended_at_an_eperm_of_macos_never_of_
                 plain.end_supervisor("lane_x", {"supervisor": started})
         else:
             plain.end_supervisor("lane_x", {"supervisor": started})
-        assert process.start_time(leader.pid) is None
+        assert leader.wait(WAIT) < 0
     finally:
         leader.kill()
         leader.wait()
 
 
-def test_a_group_steward_may_not_signal_refuses_with_its_step_first(lab, monkeypatch, capsys):
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_a_group_steward_may_not_signal_refuses_with_its_step_first(lab, monkeypatch, capsys, platform):
     # killpg refuses (EPERM) for a group whose every process another user owns, as a leftover a setuid
     # program made: the retire refuses, steward's step first and what the system said behind its marker,
-    # never a traceback (#337). Only another user's process makes it, so it is made at killpg.
+    # never a traceback (#337), on macOS once the process is still there after the wait (#614). Only another
+    # user's process makes it, so it is made at killpg, with the platform from then on.
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
@@ -8556,6 +8559,7 @@ def test_a_group_steward_may_not_signal_refuses_with_its_step_first(lab, monkeyp
 
         def refused(group: int, number: int) -> None:
             if group == held.pid:
+                monkeypatch.setattr(sys, "platform", platform)
                 raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
             killpg(group, number)
 

@@ -16,12 +16,13 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path, PurePosixPath
 from unittest.mock import Mock
 
 import pytest
-from helpers import CHECKOUT, ME, ORCA_FAKES, PEER, Cut, cut, soon, steward, write_script
+from helpers import CHECKOUT, ME, ORCA_FAKES, PEER, SAMPLES, Cut, cut, soon, steward, write_script
 from lanefixtures import CLAUDE_CONFIG, COORDINATOR, WAIT, accept_bypass, build, claude_config, git, stop
 from test_handoff import FakeSyncthing, drained, linked
 from test_lease import OTHER, SINCE, commit, host
@@ -92,7 +93,7 @@ def lab(project, tmp_path, fake_bin, monkeypatch, made, isolated_env):
         git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
         git("clone", "--quiet", "https://github.com/kulmin/steward.git", str(lab.tool), cwd=tmp_path)
         for path, template in repos.items():
-            shutil.copytree(path, template, symlinks=True)
+            shutil.copytree(path, template, symlinks=True, ignore=SAMPLES)
     monkeypatch.setattr(dispatch, "CHECKOUT", lab.tool)
     lab.taker = lab.projects / "project"
     return lab
@@ -2618,7 +2619,9 @@ def test_the_tool_s_files_change_only_while_no_steward_loads_them_and_no_stop_cu
     handler = signal.signal(signal.SIGTERM, lambda *_: stops.append(None))
     try:
         with resume_module._swapping(lab.tool):
-            os.kill(os.getpid(), signal.SIGTERM)
+            # To this thread: pytest-xdist's worker has another, which may take one sent to the process, and
+            # the handler runs then; `steward watch tool` and `steward resume` have one thread alone (#602)
+            signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
             assert not stops
         assert stops
     finally:

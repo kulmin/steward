@@ -9,7 +9,7 @@ import warnings
 from pathlib import Path
 
 import pytest
-from helpers import ORCA_FAKES, FakeSyncthing, initialised, set_memory, start_forks, write_script
+from helpers import ORCA_FAKES, FakeSyncthing, folds, initialised, set_memory, start_forks, write_script
 from lanefixtures import Watching, orca_lab, plain_lab
 
 from steward import orca, process
@@ -124,8 +124,7 @@ def fake_bin(tmp_path, monkeypatch):
 def folding(tmp_path):
     """Skips unless `tmp_path` folds case: run the rows marked folding with a `--basetemp` there, as CI does
     on a casefold ext4 (or a tmpfs mounted with `-o casefold`), with `chattr +F` on its root."""
-    (tmp_path / "Abc").touch()
-    if not (tmp_path / "abc").exists():
+    if not folds(tmp_path):
         pytest.skip("the basetemp does not fold case: run `pytest -m folding --basetemp=<casefold dir>`")
 
 

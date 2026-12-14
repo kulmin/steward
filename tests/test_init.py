@@ -13,8 +13,8 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, ME, NO_ORCA, ORCA_FAKES, fed_after, steward, write_script
-from lanefixtures import GIT_ENV, git
+from helpers import CHECKOUT, ME, NO_ORCA, ORCA_FAKES, fed_after, folds, steward, write_script
+from lanefixtures import DEEP, GIT_ENV, git
 
 from steward import config, dispatch, doctor, events, init, lease, log, plain, process, project, syncthing
 from steward.project import registered
@@ -184,7 +184,7 @@ def test_init_at_a_moved_roots_path_moves_claudes_directory_whole_never_into_one
     # Claude's project directory of the path the root moved from, its sessions and its link to the old
     # memory/, moves by one rename or not at all: never into one at the new path, which would merge them, nor
     # while another process works in the root, as a Claude session started at the old path writes there still
-    root, old = tmp_path / "Project", tmp_path / "project"
+    root, old = tmp_path / "project", tmp_path / "was"  # two names on a disk that folds case too
     assert steward("init", str(root)).returncode == 0
     (root / "local" / init.MOVED).write_text(str(old))
     gone, new = (init.claude_memory(at, os.environ).parent for at in (old, root))
@@ -215,7 +215,7 @@ def test_init_at_a_moved_roots_path_moves_claudes_directory_whole_never_into_one
     assert events.same(new / "memory", root / "memory")
 
 
-def moved_root(tmp_path, old="project", new="Project"):
+def moved_root(tmp_path, old="was", new="project"):
     """A root at `new`, as init left it, whose `moved-from` names `old`, and Claude's directory of `old`, with
     a session and a dangling link to the old memory/, where the keys differ (returned with that of `new`)."""
     root, previous = tmp_path / new, tmp_path / old
@@ -246,7 +246,8 @@ def test_init_at_a_moved_root_refuses_a_session_that_runs_it_but_never_the_shell
         argv = ["sh", "-c", f"'{tool}' init; exit $?"]  # no exec of the last command
     done = subprocess.run(argv, cwd=root, capture_output=True, text=True)
     if launcher == "session":
-        assert done.returncode == 1 and f"({sys.executable} -c" in done.stderr
+        # named by what it runs: a framework Python on macOS runs on as another binary than `sys.executable`
+        assert done.returncode == 1 and f" -c {wrapper}" in done.stderr
         assert (gone / "session.jsonl").is_file() and not key.exists()
     else:
         assert done.returncode == 0, done.stderr
@@ -399,11 +400,12 @@ def test_init_refuses_a_move_that_cannot_finish_before_it_changes_anything(isola
 
 
 def test_a_root_whose_old_name_still_opens_it_moved(tmp_path):
-    # As a filesystem that folds case opens a root by its old name: a link does the same on any filesystem.
+    # As a filesystem that folds case opens a root by its old name: a link does the same on any other.
     root, old = tmp_path / "Project", tmp_path / "project"
     assert steward("init", str(root)).returncode == 0
     (root / "local" / init.MOVED).write_text(str(old))
-    old.symlink_to(root)
+    if not folds(tmp_path):
+        old.symlink_to(root)
     assert init.moved_from(root) == old
 
 
@@ -754,7 +756,7 @@ def test_init_leaves_claude_s_settings_nested_too_deep_for_python_as_they_are_an
     # cannot be read and to mend it, then run init, never a traceback, and the file stays as it was.
     settings = tmp_path / ".claude" / "settings.local.json"
     settings.parent.mkdir()
-    held = '{"x": ' + "[" * 100000 + "]" * 100000 + "}"
+    held = f'{{"x": {DEEP}}}'
     settings.write_text(held)
     guarded, said = init.guard_root(tmp_path)["claude"]
     assert not guarded and said.startswith(f"{settings} cannot be read as claude's settings ("), said
@@ -1112,7 +1114,7 @@ def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_fol
     elif case == "its ID taken":
         shared.folders[:] = [{**home, "id": "steward-projects"}]
     elif case == "not answering":
-        (isolated_env / ".config" / "syncthing" / "config.xml").unlink()
+        shared.config.unlink()
     elif case == "a name in another case":  # the folder's index holds another device's names too (#471)
         shared.browsed = json.dumps([{"name": "App"}, {"name": "synced"}]).encode()
     elif case.startswith("one there, "):  # the folder is there, so a browse that fails asks for no new one

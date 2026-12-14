@@ -10,6 +10,7 @@ from helpers import CHECKOUT, write_script
 from steward import alarm, cli, doctor
 
 LAUNCHER = CHECKOUT / "bin" / "steward"
+HOST = sys.platform  # the real one, whatever a row fakes
 LIBNOTIFY = "install the package `libnotify-bin` (Debian, Ubuntu)"
 
 
@@ -37,7 +38,10 @@ class Host:
     def systemd(self, refuses: str = "nothing") -> None:
         """Its user manager runs a command in its own environment, as a timer's, never in the caller's, and
         reads `$$` as `$` in each argument, but never in the program's path. It holds the units in `units`
-        alone, and refuses the verb `refuses`. It quotes a path with a space in a list."""
+        alone, and refuses the verb `refuses`. It quotes a path with a space in a list. A row that fakes
+        Linux skips on another system."""
+        if sys.platform == "linux" != HOST:
+            pytest.skip(f"systemd's timer runs steward itself, which is on {HOST} here, where none is")
         timer = self.loaded / "steward-alarm.timer"
         first = f"{self.units}.control"
         if " " in first:

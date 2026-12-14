@@ -536,7 +536,7 @@ def test_a_handoff_refuses_before_any_change_when_syncthing_cannot_be_asked(
     said = refused(capsys, "--to", "nobody")
     assert "no device of that name or ID shares the Syncthing folder that holds" in said
     assert said.endswith(". The device: nobody\n")
-    shutil.rmtree(isolated_env / ".config" / "syncthing")
+    syncthing.config.unlink()
     assert "Syncthing's config.xml is not found" in refused(capsys)
     assert unchanged(lab)
 
@@ -600,7 +600,7 @@ def test_a_handoff_here_pauses_nothing_when_a_later_step_refuses(lab, syncthing,
 def test_a_handoff_here_with_no_syncthing_config_passes_only_outside_every_folder(
     lab, syncthing, isolated_env, capsys, in_a_folder
 ):
-    shutil.rmtree(isolated_env / ".config" / "syncthing")
+    syncthing.config.unlink()
     if in_a_folder:
         (lab.tmp / ".stfolder").mkdir()
         assert "Syncthing's config.xml is not found" in refused(capsys, "--here")
@@ -724,9 +724,8 @@ def test_syncthing_is_asked_where_it_keeps_its_config_and_at_the_loopback_addres
     (home / "link").symlink_to(home / "elsewhere" / "deep")
     monkeypatch.setenv("XDG_STATE_HOME", {"relative": "state", "state": str(home / "state")}.get(where, ""))
     monkeypatch.chdir(home)
-    config = home / ".config" / "syncthing" / "config.xml"
-    text = config.read_text()
-    config.unlink()
+    text = syncthing.config.read_text()
+    syncthing.config.unlink()
     for folder in (older, reads):
         (home / folder).mkdir(parents=True, exist_ok=True)
     (home / older / "config.xml").write_text(text.replace(KEY, "older-key"))

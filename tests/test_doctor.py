@@ -22,6 +22,7 @@ from helpers import (
     ORCA_FAKES,
     STEP,
     WITHHELD,
+    folds,
     initialised,
     limit_lanes,
     set_memory,
@@ -253,6 +254,8 @@ def test_doctor_says_which_bound_holds_the_heap_of_stewards_gits(project, monkey
     # XNU refuses RLIMIT_DATA below the size of the whole address map, which macOS's shared region alone
     # passes, with EINVAL, which Python raises as this ValueError: there every git of steward's runs without
     # the heap bound, never a traceback, and doctor says that none holds (#216, #229).
+    if host == "sets it" and sys.platform == "darwin":
+        pytest.skip("macOS refuses every such bound")
     if host == "refuses it":
         real = resource.setrlimit
 
@@ -953,6 +956,8 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
     # DESIGN §6.3: ~/Projects is the Syncthing folder, shared with another device, its .stignore holding
     # steward's block as steward writes it now; else memory, the log and the vault stay on this machine (#454)
     root, projects = project, isolated_env / "Projects"
+    if case.startswith(("two of the owner's", "a project's name")) and folds(tmp_path):
+        pytest.skip("this disk folds case, so no two names here differ by case alone")
     # A busy host's Syncthing, whose browse of the folder's whole index takes longer than another call may
     monkeypatch.setattr(syncthing, "TIMEOUT", 1.0)
     shared.slow = 1.5
@@ -983,7 +988,7 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
     elif case == "no other device":
         shared.folders[0]["devices"] = [{"deviceID": ME}]
     elif case == "not answering":
-        (isolated_env / ".config" / "syncthing" / "config.xml").unlink()
+        shared.config.unlink()
     elif case == "outside ~/Projects":
         root = initialised(tmp_path / "project", made)
         init.link_memory(root, os.environ)

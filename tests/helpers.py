@@ -1,6 +1,7 @@
 import atexit
 import contextlib
 import datetime
+import errno
 import json
 import locale
 import os
@@ -11,6 +12,7 @@ import select
 import selectors
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -18,8 +20,6 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-
-import pytest
 
 from steward import __version__ as steward_version
 from steward import orca
@@ -111,12 +111,14 @@ def folds(directory):
     return (directory / "abc").exists()
 
 
-def needs(what, directory=Path("/tmp")):
-    """Skip the row where it can mean nothing, as this system, or the disk of `directory`, lacks `what`."""
-    if what == "paths past 1024 bytes" and os.pathconf(directory, "PC_PATH_MAX") <= 1024:
-        pytest.skip("this system takes no path longer than 1024 bytes")
-    elif what in ("Landlock", "inotify", "SCM_MAX_FD") and sys.platform != "linux":
-        pytest.skip(f"{what} is Linux's")
+class MacSocket(socket.socket):
+    """A unix socket whose connect answers as macOS's does for a file that is no socket: with ENOTSOCK, where
+    Linux gives ECONNREFUSED, as for a socket nothing listens on."""
+
+    def connect(self, address):
+        if self.family == socket.AF_UNIX and not stat.S_ISSOCK(os.stat(address).st_mode):
+            raise OSError(errno.ENOTSOCK, os.strerror(errno.ENOTSOCK))
+        super().connect(address)
 
 
 def write_script(path, body):

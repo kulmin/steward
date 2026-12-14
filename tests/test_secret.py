@@ -23,10 +23,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, LOCKED, TIMEOUT, limited, needs, old_host_id, soon, steward, write_script
+from helpers import CHECKOUT, LOCKED, TIMEOUT, MacSocket, limited, old_host_id, soon, steward, write_script
 from lanefixtures import build
 
-from steward import cli, config, doctor, events, lanes, process, scrub, secret, watch
+from steward import cli, config, doctor, events, lanes, log, process, scrub, secret, watch
 from steward.dispatch import RESTORE, Refusal
 from steward.scrub import SecretError
 
@@ -174,6 +174,14 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     for pid in left:
         os.kill(pid, signal.SIGKILL)
     assert not left, "an agent outlived its row"
+
+
+def needs(what):
+    """Skip the row where it can mean nothing, as this system lacks `what`."""
+    if what == "paths past 1024 bytes" and os.pathconf("/tmp", "PC_PATH_MAX") <= 1024:
+        pytest.skip("this system takes no path longer than 1024 bytes")
+    elif what in ("Landlock", "inotify", "SCM_MAX_FD") and sys.platform != "linux":
+        pytest.skip(f"{what} is Linux's")
 
 
 def given(tmp_path, value=SHAPED):
@@ -2699,6 +2707,28 @@ def test_a_caller_the_agent_s_full_queue_turns_away_tries_again_for_wait_seconds
         "unlock is still at its prompt; try again once those are done, with fewer callers at once"
     )
     assert 2 <= waited < 2 + 5
+
+
+def test_a_file_at_the_socket_s_name_while_the_vault_s_lock_is_held_is_never_taken_for_a_full_queue_on_macos(
+    vault, project, monkeypatch
+):
+    # A live agent removes no file put in its socket's place. macOS tells such a file from a socket, which no
+    # retry changes: the caller is refused at once, with the system's words and no cause (#614). On Linux the
+    # two answer alike.
+    configure(project, "keepassxc")
+    monkeypatch.setattr(socket, "socket", MacSocket)
+    monkeypatch.setattr(secret, "WAIT", 2)
+    with held_vault(project) as folder:
+        (folder / secret.SOCKET).write_text("")
+        started = time.monotonic()
+        with pytest.raises(Refusal) as refused:
+            secret._asked(project, READ, None)
+        waited = time.monotonic() - started
+    assert log.recordable(*refused.value.args) == (
+        f"refused: steward cannot connect to {folder / secret.SOCKET}, the agent's socket. The system said: "
+        f"[Errno {errno.ENOTSOCK}] {os.strerror(errno.ENOTSOCK)}"
+    )
+    assert waited < 2
 
 
 def test_a_caller_refused_while_the_vault_s_lock_is_held_connects_once_the_agent_listens(

@@ -3355,7 +3355,7 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     | cwd; come back | `EACCES` | ``; run this from a directory it can read and search``, then the system's words | The open needs read and search permission on it, the `fchdir` search. | cwd: unreadable; come back: unsearchable |
     | chdir; connect | `ENOENT` | ``refused: the vault is locked; the owner unlocks it with `steward secret unlock` at their own terminal`` | An absent folder or socket holds no agent: `lock` succeeds. | chdir: absent; connect: absent |
     | connect | `ECONNREFUSED` or `EAGAIN` or `ENOTSOCK`, and the vault's lock is free | ``refused: the vault is locked; the owner unlocks it with `steward secret unlock` at their own terminal`` | A killed agent's socket: the agent holds the lock for its life. | `test_a_lock_a_logout_an_idle_agent_and_a_kill_each_clear_the_vault[killed]` |
-    | connect | `ECONNREFUSED` or `EAGAIN` or `ENOTSOCK`, and the vault's lock is held once 60 seconds of tries have passed | ``refused: the agent took no connection in 60 seconds, as other callers' requests fill its queue or an unlock is still at its prompt; try again once those are done, with fewer callers at once`` | A live agent, or an unlock at its prompt, holds the lock: until then the connect is tried again every 50 ms (below). | `test_a_caller_the_agent_s_full_queue_…`, `test_a_caller_refused_while_the_vault_s_lock_is_held_…` |
+    | connect | `ECONNREFUSED` or `EAGAIN`, and the vault's lock is held once 60 seconds of tries have passed | ``refused: the agent took no connection in 60 seconds, as other callers' requests fill its queue or an unlock is still at its prompt; try again once those are done, with fewer callers at once`` | A live agent, or an unlock at its prompt, holds the lock: until then the connect is tried again every 50 ms (below). | `test_a_caller_the_agent_s_full_queue_…`, `test_a_caller_refused_while_the_vault_s_lock_is_held_…` |
     | send; receive | `ECONNRESET` or `EPIPE` | ``refused: the agent gave no answer`` | The peer closed without reading, as for another uid. | `test_the_caller_refuses_by_its_cause_an_answer_…[closed unread]` |
     | every step | any other errno | the system's words | Not checked. | prepare: another errno; chdir: another errno; connect: another errno; come back: another errno; send: another errno; receive: another errno; `test_at_the_open_file_limit_each_step_…` (socket, cwd) |
 
@@ -3416,9 +3416,10 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     - `show --reveal`'s marker and terminal checks are a guard like `unlock`'s, not a boundary: a lane that
       clears the markers (`env -i`) and opens a pseudo-terminal of its own passes them. That gains it nothing
       `get` and `run`, LANE commands, do not already give it.
-  - **On macOS**, which CI does not run, the suite passed on 27.2.1 with the fake `keepassxc-cli` (#614):
-    `LOCAL_PEERCRED`, the session's leader read through `ps` (a failing `ps` ends the agent), the wall-clock
-    idle time and `flock` on the lock file. **Unverified there**: the core limit. macOS has no `PR_SET_DUMPABLE`, so where the system lets a debugger of the
+  - **On macOS**, which CI does not run, `tests/test_secret.py` passed on 27.2.1 with the fake
+    `keepassxc-cli` (#614): `LOCAL_PEERCRED`, the session's leader read through `ps`, the wall-clock idle time
+    and `flock` on the lock file. **Unverified there**: that a failing `ps` ends the agent, and the core limit.
+    macOS has no `PR_SET_DUMPABLE`, so where the system lets a debugger of the
     owner's attach, another process of the owner's uid may read the agent's memory.
 - **Unlock from the OS keyring (#447).** So that a coordinator runs autonomously, the owner may keep the
   vault's password in the OS keyring: Secret Service (gnome-keyring) on Linux, the login Keychain on macOS.

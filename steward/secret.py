@@ -190,7 +190,7 @@ CAUSES = (  # (steps, errnos or None, check, cause and fix, whether the system's
     (("connect",), ("ECONNREFUSED", "EAGAIN", "ENOTSOCK"), FREE, LOCKED, False),
     (
         ("connect",),
-        ("ECONNREFUSED", "EAGAIN", "ENOTSOCK"),
+        ("ECONNREFUSED", "EAGAIN"),
         HELD,
         "refused: the agent took no connection in {wait} seconds, as other callers' requests fill its queue "
         "or an unlock is still at its prompt; try again once those are done, with fewer callers at once",
@@ -956,8 +956,9 @@ def _connected(root: Path) -> socket.socket:
     socket: a full queue of callers refuses with EAGAIN on Linux and, on macOS (XNU's `unp_connect`), with
     ECONNREFUSED, as a socket nothing listens on does, so only the lock tells the two apart. That connection
     is tried again until WAIT seconds have passed (#419). A file of another kind at the socket's name refuses
-    the same way on Linux, and with ENOTSOCK on macOS (#614). Each step, the socket's making, the chdir that
-    reaches the folder and the connect, refuses by its line of CAUSES (`_refusal`)."""
+    the same way on Linux, and on macOS with ENOTSOCK, which no queue gives, so it is never tried again
+    (#614). Each step, the socket's making, the chdir that reaches the folder and the connect, refuses by its
+    line of CAUSES (`_refusal`)."""
     folder, by = root / "local" / "secret", time.monotonic() + WAIT
     while True:
         try:

@@ -32,6 +32,7 @@ from helpers import (
     SAMPLES,
     SYNCTHING,
     Cut,
+    MacSocket,
     cut,
     soon,
     steward,
@@ -2217,14 +2218,7 @@ def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsy
         sockets.mkdir(mode=0o600)
     if state == "planted, macOS faked":  # which tells such a file from a socket nothing listens on
         state = "planted"
-
-        class Socket(socket.socket):
-            def connect(self, address):
-                if self.family == socket.AF_UNIX and not stat.S_ISSOCK(os.stat(address).st_mode):
-                    raise OSError(errno.ENOTSOCK, os.strerror(errno.ENOTSOCK))
-                super().connect(address)
-
-        monkeypatch.setattr(socket, "socket", Socket)
+        monkeypatch.setattr(socket, "socket", MacSocket)
     if state == "planted":  # a file at the socket's name, where the OS keyring would start the agent
         sockets.mkdir(mode=0o700)
         (sockets / "agent.sock").write_text("")

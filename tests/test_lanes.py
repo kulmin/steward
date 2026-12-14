@@ -8186,8 +8186,7 @@ def test_a_group_whose_leader_is_in_its_exit_window_is_ended_whole():
     # A leader past the release of its memory, not yet a zombie, reads an empty command line while its start
     # time still matches: its group is still the recorded one's, so it is ended, a member that ignores
     # SIGTERM with it (#337). The leader blanks its own command line, as /proc shows it in that window.
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the leader writes its command line through /proc")
+    needs("/proc")  # through which the leader writes its command line
     blanked = """
 import signal, subprocess, sys
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -8226,8 +8225,7 @@ def test_a_group_whose_leader_is_gone_is_ended_only_through_a_member_of_the_lane
     # since the recorded start: an orphaned agent's is ended. One known only by its number, as a group whose
     # leader ended and whose number went to another group since, or a pid on record without its start time,
     # is never signalled, and steward refuses (#337).
-    if not sys.platform.startswith("linux"):
-        pytest.skip("steward identifies a leaderless group through /proc")
+    needs("/proc")  # through which steward identifies a leaderless group
     environ = {name: value for name, value in os.environ.items() if name != "STEWARD_LANE"}
     if left != "another group's":
         environ["STEWARD_LANE"] = "lane_x"
@@ -8285,8 +8283,7 @@ def test_a_group_ps_cannot_list_is_a_refusal_never_nothing_left(ps, leader, plat
     # process: steward refuses, its step first and what it was told behind its marker, never "nothing left"
     # while the lane's orphaned agent runs, never "ended" while a live supervisor's group may still hold a
     # process after the signals, and never a traceback, on any system, whatever bytes ps writes (#339).
-    if not sys.platform.startswith("linux"):
-        pytest.skip("steward reads a process's start time through /proc only on Linux, not through ps")
+    needs("/proc")  # through which steward reads a start time, as the ps here is none
     environ = {**os.environ, "STEWARD_LANE": "lane_x"}
     leaving = ["sh", "-c", "sleep 60 & echo $!; read x", "lane supervise", "lane_x"]
     group = subprocess.Popen(

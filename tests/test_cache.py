@@ -5,8 +5,8 @@ import json
 import os
 import re
 import resource
+import socket
 import sqlite3
-import stat
 import subprocess
 import sys
 import threading
@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, fed_after, on_host, steward
+from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, fed_after, needs, on_host, steward
 
 from steward import cache, clock, dispatch, events, lanecmd, lanes
 from steward.clock import Hlc
@@ -100,6 +100,12 @@ def test_a_local_file_steward_cannot_use_reads_as_one_steward_did_not_write(proj
         connection.close()
 
 
+def bound(path):
+    """Make a socket at `path`, which may be longer than a socket's address holds."""
+    with contextlib.chdir(path.parent), socket.socket(socket.AF_UNIX) as made:
+        made.bind(path.name)
+
+
 @pytest.mark.parametrize("unusable", ["fifo", "link to /dev/zero", "socket", "fifo at mode 000"])
 def test_a_local_file_that_is_not_a_regular_file_reads_as_none_and_the_command_finishes(project, unusable):
     # A lane can make one under `local/`: main read a FIFO blocking, so every refresh and command hung, and a
@@ -109,7 +115,7 @@ def test_a_local_file_that_is_not_a_regular_file_reads_as_none_and_the_command_f
     make = {
         "fifo": os.mkfifo,
         "fifo at mode 000": lambda path: os.mkfifo(path, 0),
-        "socket": lambda path: os.mknod(path, stat.S_IFSOCK | 0o600),
+        "socket": bound,
     }.get(unusable, lambda path: path.symlink_to("/dev/zero"))
     for path in (lanes.record_path(project, "lane_1"), monitors / "x.json", monitors / "inbox.lock"):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -521,7 +527,7 @@ def test_a_bad_since_is_a_usage_error(project, since):
         b'{"id":"01B","hlc":"1792097240991-0000","host":"other-0000","kind":"note","v":{}}',
         b'{"id":"01B","hlc":"1792097240991-0000","host":"other-0000","kind":"note","epoch":18446744073709551616}',
         b'{"id":"01B","hlc":"1792097240991-0000","host":"other-0000","kind":"note","subject":"\\ud800"}',
-        b"[" * 100_000,
+        b"[" * 1_000_000,
         b'{"id":"01B","hlc":"1792097240991-0000","host":"other-0000","kind":"note","data":'
         + b'{"a":' * 40_000
         + b"0"
@@ -622,7 +628,9 @@ def test_a_refresh_that_runs_out_of_disk_reports_that_error(project, command):
         preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024, 32 * 1024)),
         timeout=TIMEOUT,
     )
-    assert (result.returncode, result.stderr) == (1, f"steward {' '.join(command)}: disk I/O error\n")
+    # SQLite names what it was making before its own words from 3.5x on
+    said = rf"steward {' '.join(command)}: (fts5: [^\n]+: )?disk I/O error\n"
+    assert result.returncode == 1 and re.fullmatch(said, result.stderr), result.stderr
 
 
 def test_a_switch_to_wal_mode_that_meets_a_lock_waits_for_it_up_to_the_bound(project, monkeypatch):
@@ -680,6 +688,7 @@ def test_a_refresh_whose_warning_cannot_be_printed_leaves_no_connection_open(pro
 def test_a_day_file_past_memory_reads_its_long_line_as_malformed(project):
     # A 1 TiB line, sparse, under a 512 MiB address space: the lines around it read, and it is one warning;
     # its holes are passed unread.
+    needs("a heap bound")
     file = other_host_file(project)
     file.write_bytes(foreign_line("01A", "1792097240990-0000"))
     os.truncate(file, 2**40)

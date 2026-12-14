@@ -29,6 +29,7 @@ from helpers import (
     STEP,
     TIMEOUT,
     WITHHELD,
+    needs,
     skill,
     steward,
     write_script,
@@ -584,6 +585,8 @@ def test_steward_tells_whether_claude_would_stop_a_lane_at_its_bypass_warning(tm
     files, variables, warned, *locked = BYPASS[case]
     if locked and os.geteuid() == 0:
         pytest.skip("root searches a mode-000 folder")
+    if case.endswith("as given, not in NFC"):
+        needs("names apart by normal form")
     monkeypatch.setattr(environment, "MANAGED", tmp_path / "managed")
     home = tmp_path / "home"
     environ = {"HOME": str(home), **variables}
@@ -1244,7 +1247,8 @@ def test_a_call_asked_every_tick_keeps_all_its_cli_said_and_returns_once_the_cli
     # group (a transport's `setsid` child) holds its output on. The CLI says more than its pipe holds, which
     # it can say only while the tries read it.
     escaped = tmp_path / "escaped"
-    script = f"setsid sleep 60 & echo $! > {escaped}.new && mv {escaped}.new {escaped}\n"
+    setsid = f'{sys.executable} -c \'import os; os.setsid(); os.execvp("sleep", ["sleep", "60"])\''
+    script = f"{setsid} & echo $! > {escaped}.new && mv {escaped}.new {escaped}\n"
     script += "echo a; sleep 0.3; seq 30000"
     said = "a\n" + "".join(f"{n}\n" for n in range(1, 30001))
     began = time.monotonic()

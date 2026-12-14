@@ -60,8 +60,9 @@ def isolated_env(tmp_path, monkeypatch):
     # Claude Code's temp root, whose directory for a lane's worktree a retire deletes, never the host's (#427)
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(tmp_path / "agent-tmp"))
     # A private tmux server per test, never the owner's. Its socket lives under a short directory of its own:
-    # under tmp_path, a deep TMPDIR or basetemp pushes it past the 108-byte limit of a unix socket path.
-    tmux_tmpdir = tempfile.mkdtemp(prefix="steward-test-", dir="/tmp")
+    # under tmp_path, a deep TMPDIR or basetemp pushes it past the 108-byte limit of a unix socket path. Its
+    # name is short, as a Mac's /tmp is /private/tmp, for the 30-byte roots test_lanes makes in it.
+    tmux_tmpdir = tempfile.mkdtemp(prefix="st-", dir="/tmp")
     monkeypatch.setenv("TMUX_TMPDIR", tmux_tmpdir)
     monkeypatch.setenv("NO_COLOR", "1")
     # A host with room for every lane a test starts, whatever the one the suite runs on has (#595)

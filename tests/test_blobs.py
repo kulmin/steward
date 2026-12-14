@@ -9,7 +9,7 @@ import socket
 import subprocess
 
 import pytest
-from helpers import CHECKOUT, TIMEOUT, steward
+from helpers import CHECKOUT, TIMEOUT, needs, steward
 
 from steward import blobs, events
 
@@ -188,12 +188,12 @@ def test_a_directory_under_the_hash_is_refused_in_one_line_and_leaks_no_descript
     # put, and get let out a bare IsADirectoryError.
     ref = "blob:" + hashlib.sha256(b"the brief").hexdigest()
     (blobs.path(project, ref.removeprefix(blobs.PREFIX)) / "inside").mkdir(parents=True)
-    held = len(os.listdir("/proc/self/fd"))
+    held = len(os.listdir("/dev/fd"))
     with pytest.raises(blobs.BlobError, match="is a symlink or not a regular file, so it is refused"):
         blobs.get(project, ref)
     with pytest.raises(OSError, match="another file steward did not make: remove it"):
         blobs.put(project, b"the brief")
-    assert len(os.listdir("/proc/self/fd")) == held
+    assert len(os.listdir("/dev/fd")) == held
 
 
 @pytest.mark.parametrize(("entry", "mode"), [("socket", 0o755), ("socket", 0), ("FIFO", 0)])
@@ -309,6 +309,7 @@ def test_a_blob_whose_content_is_not_its_hashs_is_refused(project):
 
 def test_a_blob_past_the_bound_is_refused_in_one_line(project):
     # A 1 GiB blob, sparse, under a 512 MiB address space: refused before more than the bound is read (#211).
+    needs("a heap bound")
     sha = hashlib.sha256(b"the brief").hexdigest()
     target = blobs.path(project, sha)
     target.parent.mkdir(parents=True)

@@ -6,7 +6,7 @@ import threading
 import time
 
 import pytest
-from helpers import bounded_call, fed_after, steward
+from helpers import bounded_call, fed_after, needs, steward
 
 from steward import dispatch
 from steward.project import ProjectError, registered, registry_path, resolve, stored
@@ -83,6 +83,7 @@ def test_a_moved_project_resolves_at_its_new_root(tmp_path):
 def test_a_root_that_is_not_utf8_is_refused_from_every_source(tmp_path, source):
     """A registered project moved under such a path, its registered root left as a link to it, as only a link
     brings one into projects.toml. Each source refuses it in one inert line."""
+    needs("names of any bytes", tmp_path)
     registered = make_project(tmp_path / "project", slug="o/app")
     moved = registered.rename(tmp_path / "project\n\x1b[31m\u202e\udcff")
     registered.symlink_to(moved)
@@ -192,6 +193,7 @@ def test_a_value_a_lane_feeds_a_clones_config_is_read_within_the_heap_bound(tmp_
     # A lane-written `include.path` may name a FIFO that feeds one value without end: the git that reads the
     # origin remote takes at most the heap bound of every git of steward's, past which it fails (#216), so the
     # project resolves by no remote, in one line, rather than that git taking the host's memory.
+    needs("a heap bound")
     make_project(tmp_path / "one", slug="o/app")
     worktree = clone(tmp_path / "worktree", "git@github.com:o/app.git")
     fifo = tmp_path / "fifo"

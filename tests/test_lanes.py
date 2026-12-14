@@ -36,6 +36,7 @@ from helpers import (
     codex_root_env,
     fed_after,
     limit_lanes,
+    needs,
     old_host_id,
     set_memory,
     skill,
@@ -260,6 +261,7 @@ def test_a_body_on_stdin_is_read_as_utf8_under_any_locale(lab):
 
 def test_a_root_that_is_not_utf8_is_refused_in_one_line_before_init_or_a_start_writes(lab, tmp_path):
     # A line break and ESC in the root too, which the one line shows as escapes.
+    needs("names of any bytes", tmp_path)
     registry = Path(os.environ["XDG_CONFIG_HOME"], "steward")
     kept = {path.name: path.read_bytes() for path in registry.iterdir()}
     fresh = tmp_path / "fresh\n\x1b[31m\udcff"
@@ -939,6 +941,7 @@ def test_a_child_the_agent_left_holding_its_output_neither_holds_back_its_exit_n
     # stops while the agent writes and exits, so every line is still in the pipe when it reads again: on a
     # 64 KiB pipe, more than its one read before it sees the exit takes (32 KiB), which ends inside a line,
     # so the drain carries that line's head.
+    needs("/proc")
     go, agent, leftover, last = lab.tmp / "go", lab.tmp / "agent", lab.tmp / "leftover", lab.tmp / "last"
     lab.set_behaviour(
         f"""
@@ -1206,6 +1209,7 @@ def test_a_stop_for_long_with_the_blob_store_planted_is_recorded_and_its_refusal
     # A link at the end of a long path a lane made in its git directory keeps the tree, the store a link to a
     # directory of the lane's: the stop is still recorded, cut to fit with no blob, while the retire, or the
     # resume, prints its own refusal whole (#274).
+    needs("paths past 1024 bytes")
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author", "--pr", "7")
     lab.wait_unlocked(lane, "lane.exited")
@@ -1565,6 +1569,7 @@ def test_a_retire_counts_no_file_a_tracked_gitignore_or_the_owners_excludes_file
     # .git in either too (an editable install's clone in a venv) and a name that is not UTF-8, is no work: the
     # retire removes the tree, a tracked top-level file named HEAD too, which no revision git names may take
     # for a path (#144).
+    needs("names of any bytes", lab.tmp)
     home, xdg = os.environ["HOME"], os.environ["XDG_CONFIG_HOME"]
     if named == "by core.excludesFile":
         with open(f"{home}/.gitconfig", "a") as config:
@@ -3308,6 +3313,7 @@ def names_lab(lab):
     and the token in upper case at main, behind origin's stash and trunk. Returns the source's refs and
     worktrees."""
     named = ((8, "trunk"), (10, "TRUNK"), (9, "HOTFIX"), (12, "-x"), (13, "stash"), (14, "HEAD"))
+    needs("names apart by case", lab.tmp)
     for pr, name in (*named, (15, GITHUB_TOKEN)):
         tip = git("commit-tree", "main^{tree}", "-p", "main", "-m", name, cwd=lab.seed)
         git("push", "--quiet", "origin", f"{tip}:refs/heads/{name}", cwd=lab.seed)
@@ -3626,6 +3632,8 @@ def test_a_lane_branch_never_takes_a_local_branch_that_differs_only_in_case(lab,
     # Where the filesystem folds case and normalization, refs/heads/steward/fix is the file of a kept
     # Steward/Fix: -b would replace its tip. Packed, Steward/Fix is not found by a lookup of steward/fix there
     # either. PR #8's branch is café, NFC.
+    if twin == CAFE_NFD and setup == "packed":
+        needs("names apart by normal form")
     if "8" in start:
         tip = git("commit-tree", "main^{tree}", "-p", "main", "-m", CAFE, cwd=lab.seed)
         git("push", "--quiet", "origin", f"{tip}:refs/heads/{CAFE}", cwd=lab.seed)
@@ -3769,6 +3777,7 @@ def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
     # own text, and leaving the twin to a person.
     common = lab.source / ".git"
     if twin == "remote":
+        needs("a folder that keeps case apart")
         sensitive = lab.tmp / "sensitive"
         sensitive.mkdir()
         subprocess.run(["chattr", "-F", str(sensitive)], check=True)
@@ -3832,6 +3841,7 @@ def test_a_withheld_twin_is_refused_without_its_name(lab, folding):
 def test_a_repository_path_of_any_bytes_is_walked_by_them(tmp_path, folding, monkeypatch):
     # Under a path with bytes that are not UTF-8, the walk finds the twin, and the refusal names that path as
     # its bytes, once for the two refs it opens. A start that needs no such ref goes ahead.
+    needs("names of any bytes", tmp_path)
     for each, value in GIT_ENV.items():
         monkeypatch.setenv(each, value)
     source = tmp_path / os.fsdecode(b"\xff") / "app"
@@ -3991,6 +4001,7 @@ FIX = "fix\ufffd"  # valid UTF-8: U+FFFD itself, which a name that is not UTF-8 
 def test_a_name_that_is_not_utf8_is_never_taken_for_another(lab, setup):
     # Linux casefold compares a name that is not UTF-8 byte for byte, so the source's Fix\xff is never PR #8's
     # fix\ufffd, where the filesystem folds or not: neither its twin, nor held, nor the base.
+    needs("names of any bytes", lab.tmp)
     work = git("commit-tree", "main^{tree}", "-p", "main", "-m", "pr 8", cwd=lab.origin)
     git("update-ref", f"refs/heads/{FIX}", work, cwd=lab.origin)
     git("update-ref", "refs/pull/8/head", work, cwd=lab.origin)
@@ -4001,6 +4012,7 @@ def test_a_name_that_is_not_utf8_is_never_taken_for_another(lab, setup):
 
 
 def test_a_pr_branch_that_is_not_utf8_is_refused_by_its_own_bytes(lab):
+    needs("names of any bytes", lab.tmp)
     work = git("commit-tree", "main^{tree}", "-p", "main", "-m", "pr 8", cwd=lab.origin)
     subprocess.run(["git", "update-ref", b"refs/heads/fix\xff", work], cwd=lab.origin, check=True)
     git("update-ref", "refs/pull/8/head", work, cwd=lab.origin)
@@ -4279,6 +4291,7 @@ def test_claude_codes_own_directory_for_a_tree_is_found_under_the_sandbox_and_re
     # `/`, which /var's link leads to under /private/var. Claude Code resolves its root there, and steward,
     # without O_PATH, deletes by that path. A plain lane's agent has the environment its spawn gives it: its
     # record from before #427, which names none, is derived by its own environment's root, on both systems.
+    monkeypatch.setattr(sys, "platform", "linux")
     scratch = Path(os.path.realpath(tmp_path))
 
     def named(tree, environ, **given):
@@ -5324,7 +5337,7 @@ def test_steward_ended_by_a_signal_leaves_nothing_of_a_process_group_it_started(
         while time.monotonic() < deadline:
             try:
                 os.killpg(group, 0)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):  # macOS: a group of zombies is EPERM
                 break
             time.sleep(0.05)
         else:
@@ -5336,7 +5349,7 @@ def test_steward_ended_by_a_signal_leaves_nothing_of_a_process_group_it_started(
         ended.kill()
         ended.wait()
         if group is not None:
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(group, signal.SIGKILL)
 
 
@@ -6135,6 +6148,7 @@ def test_no_git_of_stewards_that_reads_every_trees_registration_follows_a_link_i
 def heap():
     """At most 1 GiB of heap for the row and every git it runs, as on main, which bounds none, so a row that
     fails never takes the host's memory."""
+    needs("a heap bound")
     soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
     resource.setrlimit(resource.RLIMIT_DATA, (1 << 30, hard))
     yield
@@ -6181,6 +6195,7 @@ def test_a_fetchs_index_pack_runs_on_few_threads_within_the_heap_bound(lab):
     # pack.threads=20 stands in for that host, and a stack of a 16th of the bound for each thread for what it
     # holds: 20 threads exceed the bound, the 3 of steward's fetch fit. Origin's own pack-objects, which runs
     # here under the bound but at GitHub in use, keeps to one thread.
+    needs("a heap bound")
     for n in range(150):  # past fetch.unpackLimit, so index-pack takes them; alike, so they are deltas
         (lab.seed / f"f{n}").write_text(f"{n}\n" + "line of text\n" * 200)
     git("add", ".", cwd=lab.seed)
@@ -6220,6 +6235,7 @@ def test_a_git_of_stewards_leaves_stewards_own_heap_limit_as_it_was(tmp_path, st
     # Each git of steward's starts with its heap bound, which steward sets on itself for the start alone
     # (`dispatch.bounded`, #416): once the git has started, or its start was refused, steward's own limit is
     # back, so no later child of steward's, an agent or Orca's CLI, starts with a git's bound.
+    needs("a heap bound")
     soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
     resource.setrlimit(resource.RLIMIT_DATA, (dispatch.GIT_MEMORY * 2, hard))
     try:
@@ -6665,6 +6681,7 @@ def test_the_link_check_reads_a_git_directory_nested_past_the_recursion_limit(tm
     # A lane may nest directories in its git directory deeper than Python's recursion limit, which a walk
     # that recurses per level (`os.walk` on 3.11) raises on, out of every retire, resume and watch tick
     # (#183): the check reads to the bottom, finding no link there, then the one a lane put there.
+    needs("paths past 1024 bytes")
     real = Path(os.path.realpath(tmp_path))
     worktree, gitdir = real / "local/worktrees/lane_deep", real / "gitdir"
     worktree.mkdir(parents=True)
@@ -6893,6 +6910,8 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
     # and retire would delete what it holds with the tree; so the owner inspects the submodules and takes the
     # refusal's steps, and the lane's own retire or resume then removes the tree, through its backend. What
     # no step clears, the refusal says so. Nothing outside the tree is touched.
+    if "\udce9" in path:
+        needs("names of any bytes", lab.tmp)
     lib, outside = lab.tmp / "lib", lab.tmp / "outside"
     git("init", "--quiet", str(lib), cwd=lab.tmp)
     (lib / "lib.txt").write_text("lib\n")
@@ -7144,6 +7163,8 @@ def test_a_gitlink_path_is_clear_as_the_filesystem_reports_it(tmp_path, monkeypa
     # or Linux casefold's) puts a/b in A, which then holds it.
     if held:
         request.getfixturevalue("folding")
+    if "\u00e9" in gitlinks:
+        needs("names apart by normal form")
     for name, value in GIT_ENV.items():
         monkeypatch.setenv(name, value)
     tree = """git init -q src/r && git -C src/r commit -q --allow-empty -m base
@@ -7280,6 +7301,7 @@ def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkey
     # A lane writes its index and its tree: 100 gitlinks under one chain a/a/…/a, 1,900 deep, nothing at
     # them, cost the coordinator's retire or resume about what `git status` costs there, never a lookup of
     # every prefix (161 s where `git status` took 0.76 s, on the walk that did).
+    needs("paths past 1024 bytes")
     for name, value in GIT_ENV.items():
         monkeypatch.setenv(name, value)
     repo, tree = tmp_path / "src" / "repo", tmp_path / "tree"
@@ -7649,6 +7671,7 @@ def test_a_source_whose_git_directory_is_not_utf8_starts_abandons_and_retires(la
     # and reads back, so the owner's commands act on the lane. A --model not UTF-8, which goes into the
     # lane.started event, refuses before the lane id; a record main df12ec1 wrote with one still retires, as
     # does one whose argv holds a NUL from project.toml, which a start now refuses in one line.
+    needs("names of any bytes", lab.tmp)
     lab.configure(backend="plain")
     shutil.rmtree(lab.source)
     byte = os.fsdecode(b"\xff")
@@ -7833,6 +7856,8 @@ def test_a_start_refuses_an_include_the_repositorys_config_makes_by_a_condition_
     # follows from no tree where the first does not hold, and one by a path git expands (`%(prefix)/`, `~/`),
     # its bytes kept where they are not UTF-8. One by a path git cannot expand, which it follows from no
     # tree, refuses nothing. The owner's own global config may hold one: steward's git matches it per tree.
+    if held == "by a path from HOME not UTF-8":
+        needs("names of any bytes", tmp_path)
     source = tmp_path / "src" / "app"
     git("init", "--quiet", str(source), cwd=tmp_path)
     git("config", "includeIf.onbranch:nomatch.path", "~nosuchuser/config", cwd=source)
@@ -8059,6 +8084,7 @@ def test_no_git_of_stewards_runs_a_command_config_names(tmp_path, monkeypatch, p
 
 
 def test_retire_stops_an_agent_whose_supervisor_was_killed(lab):
+    needs("/proc")
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
     lab.wait(lambda: lab.call(1), what="the agent", lane=lane)
@@ -8160,8 +8186,7 @@ def test_a_group_whose_leader_is_in_its_exit_window_is_ended_whole():
     # A leader past the release of its memory, not yet a zombie, reads an empty command line while its start
     # time still matches: its group is still the recorded one's, so it is ended, a member that ignores
     # SIGTERM with it (#337). The leader blanks its own command line, as /proc shows it in that window.
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the leader writes its command line through /proc")
+    needs("/proc")  # through which the leader writes its command line
     blanked = """
 import signal, subprocess, sys
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -8200,8 +8225,7 @@ def test_a_group_whose_leader_is_gone_is_ended_only_through_a_member_of_the_lane
     # since the recorded start: an orphaned agent's is ended. One known only by its number, as a group whose
     # leader ended and whose number went to another group since, or a pid on record without its start time,
     # is never signalled, and steward refuses (#337).
-    if not sys.platform.startswith("linux"):
-        pytest.skip("steward identifies a leaderless group through /proc")
+    needs("/proc")  # through which steward identifies a leaderless group
     environ = {name: value for name, value in os.environ.items() if name != "STEWARD_LANE"}
     if left != "another group's":
         environ["STEWARD_LANE"] = "lane_x"
@@ -8259,8 +8283,7 @@ def test_a_group_ps_cannot_list_is_a_refusal_never_nothing_left(ps, leader, plat
     # process: steward refuses, its step first and what it was told behind its marker, never "nothing left"
     # while the lane's orphaned agent runs, never "ended" while a live supervisor's group may still hold a
     # process after the signals, and never a traceback, on any system, whatever bytes ps writes (#339).
-    if not sys.platform.startswith("linux"):
-        pytest.skip("steward reads a process's start time through /proc only on Linux, not through ps")
+    needs("/proc")  # through which steward reads a start time, as the ps here is none
     environ = {**os.environ, "STEWARD_LANE": "lane_x"}
     leaving = ["sh", "-c", "sleep 60 & echo $!; read x", "lane supervise", "lane_x"]
     group = subprocess.Popen(
@@ -8832,6 +8855,8 @@ def test_a_supervisor_that_cannot_open_its_log_records_its_relaunch_exit(lab, ta
     # link to nothing, or to a file whose name is not UTF-8, which the record shows escaped, or withholds,
     # alone, keeping the path and the remedy (#264), when a secret follows a byte that is not UTF-8, which
     # the escape's last digit would hide from the scrub.
+    if b"\xff" in target:
+        needs("names of any bytes", lab.tmp)
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
@@ -8920,6 +8945,7 @@ def test_messages_a_lane_forged_under_long_ids_are_delivered_by_a_relaunch_whose
 def test_a_start_a_link_with_a_wide_target_refuses_records_its_exit_in_one_line(lab):
     # A link at the store whose target is as wide as a link holds, of 4-byte characters, is cut so the exit
     # still fits one line: it could not move to a blob in the store the link took (#264).
+    needs("paths past 1024 bytes")
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
@@ -9203,6 +9229,8 @@ def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
     # chain of directories a lane made in its tree and its git directory, or the path it wrote where git
     # records its tree, made every retire die (#196): steward's removal, which git's refusal leaves it,
     # deletes both, under an open-file limit far below the chain's depth (#189 too, whose check reads it).
+    if what == "a chain past the recursion limit":
+        needs("paths past 1024 bytes")
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
     launch = lanes.owned(lab.root, lane)
@@ -9882,7 +9910,7 @@ def test_the_link_check_names_the_path_of_a_directory_a_filesystem_calls_stale(t
         cause = f" or a directory in it cannot be read (Permission denied){HIDDEN}"
         told = (gitdir, cause, "; make ", gitdir, RESTORE)
     else:
-        told = (gitdir, f" or a directory in it cannot be read (Stale file handle){HIDDEN}")
+        told = (gitdir, f" or a directory in it cannot be read ({os.strerror(code)}){HIDDEN}")
     told += (". The directory: ", at)  # the name a lane chose, behind its marker (#318)
     assert dispatch.followed(launch) == told
 

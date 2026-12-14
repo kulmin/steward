@@ -23,7 +23,18 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, LOCKED, TIMEOUT, MacSocket, limited, old_host_id, soon, steward, write_script
+from helpers import (
+    CHECKOUT,
+    LOCKED,
+    TIMEOUT,
+    MacSocket,
+    limited,
+    needs,
+    old_host_id,
+    soon,
+    steward,
+    write_script,
+)
 from lanefixtures import build
 
 from steward import cli, config, doctor, events, lanes, log, process, scrub, secret, watch
@@ -174,14 +185,6 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     for pid in left:
         os.kill(pid, signal.SIGKILL)
     assert not left, "an agent outlived its row"
-
-
-def needs(what):
-    """Skip the row where it can mean nothing, as this system lacks `what`."""
-    if what == "paths past 1024 bytes" and os.pathconf("/tmp", "PC_PATH_MAX") <= 1024:
-        pytest.skip("this system takes no path longer than 1024 bytes")
-    elif what in ("Landlock", "inotify", "SCM_MAX_FD") and sys.platform != "linux":
-        pytest.skip(f"{what} is Linux's")
 
 
 def given(tmp_path, value=SHAPED):

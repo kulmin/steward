@@ -474,7 +474,7 @@ def trashed(path):
 
 
 def stop(dispatch):
-    with contextlib.suppress(ProcessLookupError):
+    with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: a group of zombies is EPERM
         os.killpg(dispatch["pid"], signal.SIGKILL)
 
 
@@ -632,7 +632,7 @@ def worker_start(args):
         emit({"id": "fake", "ok": True, "result": failed | ids | {"stage": stage, "failedStage": stage}}, 1)
     if unreadable := os.environ.get("FAKE_ORCA_START_UNREADABLE"):
         print(
-            "[" * 100000 + "]" * 100000
+            "[" * 1_000_000 + "]" * 1_000_000
             if unreadable == "nested"
             else "orca-ide: lost the connection to the app"
         )

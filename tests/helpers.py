@@ -21,6 +21,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
+
 from steward import __version__ as steward_version
 from steward import orca
 from steward.project import register, registry_path
@@ -109,6 +111,31 @@ def folds(directory):
     """Whether the disk of `directory` folds case, as a Mac's does."""
     (directory / "Abc").touch()
     return (directory / "abc").exists()
+
+
+def needs(what, directory=Path("/tmp")):
+    """Skip the row where it can mean nothing, as this system, or the disk of `directory`, lacks `what`."""
+    if what == "names of any bytes":
+        probe = os.fsencode(directory) + b"/\xff"
+        try:
+            os.mkdir(probe)
+            os.rmdir(probe)
+        except OSError:
+            pytest.skip("this disk takes no name that is not UTF-8")
+    elif what == "names apart by case" and folds(directory):
+        pytest.skip("this disk folds case, so it holds one file of the two names")
+    elif what == "names apart by normal form" and sys.platform == "darwin":
+        pytest.skip("a Mac makes one name of the two normal forms")
+    elif what == "paths past 1024 bytes" and os.pathconf(directory, "PC_PATH_MAX") <= 1024:
+        pytest.skip("this system takes no path longer than 1024 bytes")
+    elif what == "a folder that keeps case apart" and not shutil.which("chattr"):
+        pytest.skip("this system has no chattr to make one on a disk that folds case")
+    elif what == "a heap bound" and sys.platform == "darwin":
+        pytest.skip("macOS refuses every heap bound")
+    elif what in ("Landlock", "inotify", "SCM_MAX_FD") and sys.platform != "linux":
+        pytest.skip(f"{what} is Linux's")
+    elif what == "/proc" and not Path("/proc").is_dir():
+        pytest.skip("this system has no /proc")
 
 
 class MacSocket(socket.socket):

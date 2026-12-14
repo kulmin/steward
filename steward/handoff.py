@@ -602,10 +602,12 @@ def _peers(environ: dict[str, str], folder: dict) -> dict[str, tuple[str, bool]]
 def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict[Path, list[Path]]) -> None:
     """Syncthing's own word on each file of `areas`, as only it knows what its ignore patterns match: refused
     unless, once it has scanned the project (`scan`), its index holds the file at its size and time here, not
-    ignored, nor only another device's copy. A live lane may write its log meanwhile (#618), so here is from
-    before the scan to after the listing: of a file not written between, exactly as it is. One listing per
-    area, however many files: of the root itself, its own entries alone."""
-    before = {path: _stamp(path) for files in areas.values() for path in files}
+    ignored, nor only another device's copy. A live lane may log meanwhile (#618), so this host's own day
+    files, which only grow and which no other host writes, may be there as they were at any moment from before
+    the scan to after the listing; every other file exactly as it is after it. One listing per area, however
+    many files: of the root itself, its own entries alone."""
+    own = events.log_dir(root) / events.host_id(root, environ, create=False)
+    before = {path: _stamp(path) for files in areas.values() for path in files if path.parent == own}
     syncthing.rest(environ, "/rest/db/scan", post=True, **scan)
     try:
         for area, files in areas.items():
@@ -616,10 +618,9 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
             tree = syncthing.rest(environ, "/rest/db/browse", folder=scan["folder"], prefix=prefix, **depth)
             indexed = _indexed(tree)
             for path in sorted(files):
-                held = indexed.get(path.relative_to(area).as_posix())
+                held, now = indexed.get(path.relative_to(area).as_posix()), _stamp(path)
                 if held is None or not all(  # its size, then its time
-                    min(looks) <= at <= max(looks)
-                    for at, *looks in zip(held, before[path], _stamp(path), strict=True)
+                    low <= at <= high for low, at, high in zip(before.get(path, now), held, now, strict=True)
                 ):
                     raise Refused(
                         f"the Syncthing folder that holds {root} does not sync {path}, which the next "

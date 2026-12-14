@@ -11,6 +11,7 @@ import socket
 import stat
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
@@ -528,23 +529,50 @@ def test_a_handoff_refuses_before_the_release_when_syncthing_does_not_index_what
     assert not any(line.startswith("released_at: ") for line in commit(lab.origin)[1])
 
 
-def test_a_handoff_passes_a_log_written_before_and_after_syncthing_lists_it(lab, syncthing, monkeypatch):
+def listing(lab, syncthing, monkeypatch, area, before, after):
+    """Run `before` and `after` around the moment Syncthing lists the root's top-level `area`."""
+    listed = syncthing.tree
+
+    def tree(prefix, levels=-1):
+        if prefix != f"{lab.root.name}/{area}":
+            return listed(prefix, levels)
+        before()
+        found = listed(prefix, levels)
+        after()
+        return found
+
+    monkeypatch.setattr(syncthing, "tree", tree)
+
+
+def test_a_handoff_passes_its_log_written_before_and_after_syncthing_lists_it(lab, syncthing, monkeypatch):
     # As a live lane's supervisor or agent writes it while `--park` checks (#618): the index holds the day
     # file neither as it was before the scan nor as it is after the listing
     assert cli.main(["note", "a day file in this host's log"]) == 0
-    listed, environ = syncthing.tree, dict(os.environ)
+    environ = dict(os.environ)
 
-    def written(prefix, levels=-1):
-        if prefix != f"{lab.root.name}/state":
-            return listed(prefix, levels)
-        lanes.append(lab.root, "lane_2", "lane.heartbeat", {"phase": "before"}, environ, by="lane:lane_2")
-        tree = listed(prefix, levels)
-        lanes.append(lab.root, "lane_2", "lane.heartbeat", {"phase": "after"}, environ, by="lane:lane_2")
-        return tree
+    def write():
+        lanes.append(lab.root, "lane_2", "lane.heartbeat", {"phase": "one"}, environ, by="lane:lane_2")
 
-    monkeypatch.setattr(syncthing, "tree", written)
+    listing(lab, syncthing, monkeypatch, "state", write, write)
     assert cli.main(["handoff"]) == 0
     assert len(logged(lab, "lane.heartbeat")) == 2
+
+
+def test_a_handoff_refuses_a_file_syncthing_ignores_saved_while_it_is_asked(
+    lab, syncthing, monkeypatch, capsys
+):
+    # The index holds only the peer's copy of the note, between the two saves here in size and time, and a
+    # save that Syncthing ignores never leaves this machine (#618)
+    note = lab.root / "memory" / "note.md"
+
+    def save(size, age):
+        note.write_bytes(b"n" * size)
+        os.utime(note, (time.time() - age,) * 2)
+
+    save(100, 7 * 86400)
+    listing(lab, syncthing, monkeypatch, "memory", lambda: save(150, 86400), lambda: save(200, 0))
+    assert f"does not sync {note}, which the next machine needs" in refused(capsys)
+    assert unchanged(lab)
 
 
 def test_a_handoff_refuses_before_any_change_when_syncthing_cannot_be_asked(

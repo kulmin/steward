@@ -65,7 +65,9 @@ def begun(pid: int) -> float:
     Linux by its age, which ps cuts to whole seconds (`[[days-]hours:]minutes:seconds`); elsewhere by its
     start, which ps cuts too, where macOS's rounds the age, up as well (#614)."""
     if not sys.platform.startswith("linux"):
-        return _lstart(pid) + 1
+        if (at := _lstart(pid)) is None:
+            raise Unlisted(f"process {pid} has ended")
+        return at + 1
     days, _, age = _ps("-o", "etime=", "-p", str(pid)).strip().rpartition("-")
     seconds = int(days or 0) * 86400
     for place, part in enumerate(reversed(age.split(":"))):

@@ -8395,11 +8395,14 @@ def test_off_linux_a_process_on_record_from_before_624_still_runs_and_no_later_o
 
 def test_off_linux_a_process_that_ended_reads_as_gone(monkeypatch):
     # ps exits 1 for a pid that names no process, on procps and BSD alike: off Linux that is a supervisor
-    # that ended, never a ps that failed, else every retire or resume of such a lane refuses (#339).
+    # that ended, never a ps that failed, else every retire or resume of such a lane refuses (#339). Its start
+    # is an error that `steward adopt` says in one line, for a session that ends as it is adopted (#624).
     ended = subprocess.Popen(["true"])
     ended.wait()
     monkeypatch.setattr(sys, "platform", "darwin")
     assert process.start_time(ended.pid) is None
+    with pytest.raises(watch.ERRORS, match=f"process {ended.pid} has ended"):
+        process.begun(ended.pid)
 
 
 def test_off_linux_a_relaunch_whose_start_time_ps_cannot_tell_is_on_record_and_may_run(lab, monkeypatch):

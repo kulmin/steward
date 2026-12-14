@@ -300,7 +300,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if coordinator:  # what the coordinator's dispatch, merge checks and watchers need (DESIGN §6.2)
         check("lease", *_lease(config, environ))
     if coordinator:  # what `lane start` refuses past
-        check("lanes", *_budget(config))
+        check("lanes", *_budget(config, environ))
     if coordinator:  # every lane's worktree, and the Orca registrations, which only the coordinator writes
         for missing in _missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)
@@ -468,12 +468,12 @@ def _watchers(root: Path, agent: str) -> tuple[str, ...]:
     return "OK", f"{', '.join(names)} run detached" + ("" if codex else "; the relay runs")
 
 
-def _budget(config: Config) -> tuple[str, ...]:
-    """The lane slots in use and the available memory against the floor (`now.budget`), warned of while
-    `lane start` refuses."""
+def _budget(config: Config, environ: dict[str, str]) -> tuple[str, ...]:
+    """The lane slots in use and the host's memory limit (`now.budget`), warned of while `lane start`
+    refuses."""
     try:
         with contextlib.closing(cache.refresh(config.root)) as connection:
-            shown, refused = now.budget(config, connection)
+            shown, refused = now.budget(config, connection, environ)
     except log.ERRORS as error:  # a cache this user cannot write, say
         return "WARN", *dispatch.parts(error)
     if refused:

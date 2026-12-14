@@ -250,21 +250,38 @@ def stop_group(
             return False  # the PID is another process's now, or nothing of the group is left
         if not _marked(pid, started, marker):
             raise Unidentified
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except ProcessLookupError:
+    if not _signalled(pid, signal.SIGTERM):
         return False
     deadline = time.monotonic() + grace
     while alive(pid, started) and time.monotonic() < deadline:
         time.sleep(0.05)
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(pid, signal.SIGKILL)
-    deadline = time.monotonic() + REAP_WAIT
-    while (left := _members(pid)) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    if left:
+    _signalled(pid, signal.SIGKILL)
+    if left := _left(pid):
         raise Remains(left)
     return True
+
+
+def _signalled(pgid: int, number: int) -> bool:
+    """Signal the process group: False when no live process is left in it. EPERM says that every process left
+    is another user's, for which it raises: on Linux always, where ps may list none of them (`hidepid`); macOS
+    answers it too once each has ended or is exiting (#614), so there only while one is left (`_left`)."""
+    try:
+        os.killpg(pgid, number)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        if sys.platform.startswith("linux") or _left(pgid):
+            raise
+        return False
+    return True
+
+
+def _left(pgid: int) -> list[int]:
+    """The group's live processes (`_members`) still there after REAP_WAIT seconds; none once none is."""
+    deadline = time.monotonic() + REAP_WAIT
+    while (left := _members(pgid)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return left
 
 
 def _members(pgid: int) -> list[int]:

@@ -2458,31 +2458,49 @@ def test_a_spawn_whose_record_fails_starts_no_agent_and_says_what_may_still_run(
     assert os.listdir(lab.calls) == ["1.json"] if path != "start" else not lab.calls.exists()  # none its own
 
 
-def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_removes_it(lab, monkeypatch):
+@pytest.mark.parametrize("at", ["adding", "added", "added, a resume", "another's", "made"])
+def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_removes_it(
+    either_lab, monkeypatch, at
+):
+    # Killed while git adds the tree, whose registration git then keeps locked, or once it did, before the
+    # record names that registration (#608), or with it on record. The retire frees the branch each time, and
+    # leaves the registration of another tree, whose directory is gone, one in the lane's name too.
+    lab, add = either_lab, dispatch.source_git
+    registrations = lab.source / ".git" / "worktrees"
+    git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "owner"), cwd=lab.source)
+    shutil.rmtree(lab.tmp / "owner")
+    how, branch, resumed = ("--branch", "steward/fix-it"), "steward/fix-it", []
+    if at == "added, a resume":
+        resumed = [lab.started("--kind", "author", "--pr", "7")]
+        how, branch = ("--pr", "7", "--resume", *resumed), "feature"
+
     def cut_off(*args, **kwargs):
+        if at != "made":
+            if args[1:3] != ("worktree", "add"):
+                return add(*args, **kwargs)
+            add(*args, **kwargs)
+            if at == "adding":
+                (registrations / Path(args[-2]).name / "locked").write_text("initializing")
         raise KeyboardInterrupt  # Ctrl-C, or the coordinator's tool timeout: nothing is logged
 
-    monkeypatch.setattr(dispatch, "preamble", cut_off)
-    monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    with pytest.raises(KeyboardInterrupt):
-        cli.main(
-            [
-                "lane",
-                "start",
-                "--kind",
-                "author",
-                "--branch",
-                "steward/fix-it",
-                "--spec",
-                str(lab.tmp / "spec.md"),
-            ]
-        )
-    (lane,) = lanes.records(lab.root)
+    with monkeypatch.context() as patched:
+        patched.setattr(dispatch, "preamble" if at == "made" else "source_git", cut_off)
+        patched.chdir(lab.root)
+        with pytest.raises(KeyboardInterrupt):
+            cli.main(["lane", "start", "--kind", "author", *how, "--spec", str(lab.tmp / "spec.md")])
+    (lane,) = set(lanes.records(lab.root)) - set(resumed)
     worktree = lanes.owned(lab.root, lane)["worktree"]
-    assert lab.events() == [] and f"{lane}  author  {worktree}" in steward("now", cwd=lab.root).stdout
-    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and not os.path.exists(worktree)
-    lab.started("--kind", "author", "--branch", "steward/fix-it")
+    assert lab.events(lane) == [] and f"{lane}  author  {worktree}" in steward("now", cwd=lab.root).stdout
+    if at == "another's":
+        shutil.copy(registrations / "owner" / "gitdir", registrations / lane / "gitdir")
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0 and not os.path.exists(worktree), retired.stderr
+    assert (registrations / "owner").is_dir() and (registrations / lane).is_dir() == (at == "another's")
+    if at == "another's":
+        return
+    following = lab.started("--kind", "author", *how)
+    assert git("branch", "--show-current", cwd=worktree_of(lab, following)) == branch
 
 
 # `lane start`, paused just before its expectation, as a start descheduled there would be, until `go` exists

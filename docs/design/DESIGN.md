@@ -865,7 +865,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   root's repository from such a tree. A start killed
   before `lane.started` (in its checkout, say) logs nothing, so `steward now` lists the launch records with neither
   `lane.started` nor a retirement as unfinished starts, for `lane retire`. A refused start removes the
-  worktree it made unchecked only while no agent was ever launched there, since only its checkout is there;
+  worktree it made unchecked only while no agent was ever launched there, since only its checkout is there,
+  and so does `lane retire` of a start killed before it recorded the tree's git directory, which then launched
+  none: first the registration git made there, which holds the branch, locked or not, only while its
+  `gitdir` names the tree steward chose for the lane (#608). Else
   `lane retire` removes a worktree only once the owner's checks find it clean and pushed, launched or not,
   its directory gone too, save what the receipt above covers and what has no git directory: the checks read
   through the launch record's git directory, whatever is left of it, whose HEAD, index and `modules` the

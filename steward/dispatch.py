@@ -1387,6 +1387,19 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
             git("config", "--file", config, ("branch.", branch, f".{key}"), value, cwd=Path("/"))
 
 
+def unrecorded(source: Path, launch: dict) -> Path | None:
+    """The registration a start killed before it recorded one left of its tree, which holds its branch (#608):
+    the one git names by the tree, only while its `gitdir`, relative or not, names the tree's real path, so
+    never another tree's; or None. The caller looked for links on the way (`followed`)."""
+    tree = resolved(launch)[0]
+    try:
+        registration = Path(_common(source), "worktrees", tree.name)
+        named = os.fsdecode(events.contents(registration / "gitdir").strip())
+    except OSError:  # none, or one git was killed before it named the tree, which holds no branch
+        return None
+    return registration if os.path.normpath(registration / named) == str(tree / ".git") else None
+
+
 def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
     """Remove a lane's worktree, never its branch, and no other tree's registration: no repository-wide
     prune, which deletes the git directory of every tree whose directory is gone, another lane's or the

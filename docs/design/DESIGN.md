@@ -3354,7 +3354,7 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     | prepare; chdir | `EACCES` | `watch.refused`'s form: the owner's bits back on `local/`, or the nearest directory of theirs above it, or, where another user owns that one, the permissions on the path to check, then the system's words | No link is there and the folder is no other user's, both checked above. Restoring one's own bits harms nothing. | prepare: a parent without the owner's bits; chdir: the folder without the owner's bits |
     | cwd; come back | `EACCES` | ``; run this from a directory it can read and search``, then the system's words | The open needs read and search permission on it, the `fchdir` search. | cwd: unreadable; come back: unsearchable |
     | chdir; connect | `ENOENT` | ``refused: the vault is locked; the owner unlocks it with `steward secret unlock` at their own terminal`` | An absent folder or socket holds no agent: `lock` succeeds. | chdir: absent; connect: absent |
-    | connect | `ECONNREFUSED` or `EAGAIN`, and the vault's lock is free | ``refused: the vault is locked; the owner unlocks it with `steward secret unlock` at their own terminal`` | A killed agent's socket: the agent holds the lock for its life. | `test_a_lock_a_logout_an_idle_agent_and_a_kill_each_clear_the_vault[killed]` |
+    | connect | `ECONNREFUSED` or `EAGAIN` or `ENOTSOCK`, and the vault's lock is free | ``refused: the vault is locked; the owner unlocks it with `steward secret unlock` at their own terminal`` | A killed agent's socket: the agent holds the lock for its life. | `test_a_lock_a_logout_an_idle_agent_and_a_kill_each_clear_the_vault[killed]` |
     | connect | `ECONNREFUSED` or `EAGAIN`, and the vault's lock is held once 60 seconds of tries have passed | ``refused: the agent took no connection in 60 seconds, as other callers' requests fill its queue or an unlock is still at its prompt; try again once those are done, with fewer callers at once`` | A live agent, or an unlock at its prompt, holds the lock: until then the connect is tried again every 50 ms (below). | `test_a_caller_the_agent_s_full_queue_…`, `test_a_caller_refused_while_the_vault_s_lock_is_held_…` |
     | send; receive | `ECONNRESET` or `EPIPE` | ``refused: the agent gave no answer`` | The peer closed without reading, as for another uid. | `test_the_caller_refuses_by_its_cause_an_answer_…[closed unread]` |
     | every step | any other errno | the system's words | Not checked. | prepare: another errno; chdir: another errno; connect: another errno; come back: another errno; send: another errno; receive: another errno; `test_at_the_open_file_limit_each_step_…` (socket, cwd) |
@@ -3362,12 +3362,13 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     Three refusals on the way are not an errno's, and the table leaves them out. A send or a receive
     past the caller's 60 seconds, as for a stopped agent, refuses as ``refused: the agent gave no whole
     answer in time`` (`[silent]`); an agent that ends its answer before it sent any, as ``refused: the agent
-    gave no answer``. Descriptors cut short with `--file` (`MSG_CTRUNC` on Linux, `EMSGSIZE` on
-    macOS, which the receive with `--file` takes before the table) refuse as ``refused: not every --file's
-    descriptor reached steward, as its open-file limit (`ulimit -n`) leaves no room for them; raise that
+    gave no answer``. Descriptors cut short with `--file` (`MSG_CTRUNC` on Linux; on macOS `EMFILE`, as 27.2.1
+    answers, or `EMSGSIZE`, which the receive with `--file` takes before the table) refuse as ``refused: not
+    every --file's descriptor reached steward, as its open-file limit (`ulimit -n`) leaves no room for them; raise that
     limit or run with fewer descriptors open`` only when `os.dup` of as many descriptors as were asked then
     meets `EMFILE`, which raising the limit harms nothing to fix
-    (`test_descriptors_cut_short_name_the_open_file_limit_only_when_it_is_met[Linux]`, `[macOS, faked]`);
+    (`test_descriptors_cut_short_name_the_open_file_limit_only_when_it_is_met[Linux]`,
+    `[macOS, faked: EMFILE]`, `[macOS, faked: EMSGSIZE]`);
     otherwise as ``refused: not every --file's descriptor reached steward with the agent's answer (<flag
     or errno>), though its open-file limit leaves room for them``, since another cause (a security module
     refusing descriptors) is not checked: no fix (`[room, faked]`). The look at the vault's lock that a
@@ -3415,9 +3416,10 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     - `show --reveal`'s marker and terminal checks are a guard like `unlock`'s, not a boundary: a lane that
       clears the markers (`env -i`) and opens a pseudo-terminal of its own passes them. That gains it nothing
       `get` and `run`, LANE commands, do not already give it.
-  - **Unverified on macOS**, since CI runs Linux only: `LOCAL_PEERCRED`, the session's leader read through
-    `ps` (a failing `ps` ends the agent), the wall-clock idle time, `flock` on the lock file, and the core
-    limit there. macOS has no `PR_SET_DUMPABLE`, so where the system lets a debugger of the
+  - **On macOS**, which CI does not run, `tests/test_secret.py` passed on 27.2.1 with the fake
+    `keepassxc-cli` (#614): `LOCAL_PEERCRED`, the session's leader read through `ps`, the wall-clock idle time
+    and `flock` on the lock file. **Unverified there**: that a failing `ps` ends the agent, and the core limit.
+    macOS has no `PR_SET_DUMPABLE`, so where the system lets a debugger of the
     owner's attach, another process of the owner's uid may read the agent's memory.
 - **Unlock from the OS keyring (#447).** So that a coordinator runs autonomously, the owner may keep the
   vault's password in the OS keyring: Secret Service (gnome-keyring) on Linux, the login Keychain on macOS.
@@ -3435,8 +3437,11 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     `security -i` takes `add-generic-password -U -s steward -a "<path>" -w <hex>` on its stdin, so the password
     is never in argv, and `find-generic-password -w` prints the hex back, since `security` prints data it
     cannot print as hex itself. That line takes no path with a `"`, a `\` or a control character, which
-    `remember` refuses. The macOS path is read in Apple's documentation and faked in the suite, unverified on a
-    macOS host.
+    `remember` refuses. The suite fakes `security`. A probe of these calls on macOS 27.2.1, over SSH and on a
+    throwaway keychain file named in each (#614), gave the answers steward expects: 44 for no item, the hex
+    read back, a second store in place of the first. **Unverified on macOS**: the exits of a locked keychain
+    (36, 51), read in Apple's documentation, and `remember` itself, on the login Keychain in the owner's own
+    session.
   - **The look reads no secret.** Whether the entry is there and its keyring unlocked comes from a look that
     reads no password and shows no prompt: on Linux, `gdbus call` of Secret Service's `SearchItems`, which
     returns object paths alone, unlocked and locked apart (probed: `(@ao [], @ao [])` for none, the item's

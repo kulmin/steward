@@ -187,7 +187,7 @@ CAUSES = (  # (steps, errnos or None, check, cause and fix, whether the system's
     (("prepare", "chdir"), ("EACCES",), None, BITS, True),
     (("cwd", "come back"), ("EACCES",), None, "; run this from a directory it can read and search", True),
     (("chdir", "connect"), ("ENOENT",), None, LOCKED, False),
-    (("connect",), ("ECONNREFUSED", "EAGAIN"), FREE, LOCKED, False),
+    (("connect",), ("ECONNREFUSED", "EAGAIN", "ENOTSOCK"), FREE, LOCKED, False),
     (
         ("connect",),
         ("ECONNREFUSED", "EAGAIN"),
@@ -955,8 +955,10 @@ def _connected(root: Path) -> socket.socket:
     while the vault's lock is held finds an agent busy, or an unlock at its prompt over a killed agent's
     socket: a full queue of callers refuses with EAGAIN on Linux and, on macOS (XNU's `unp_connect`), with
     ECONNREFUSED, as a socket nothing listens on does, so only the lock tells the two apart. That connection
-    is tried again until WAIT seconds have passed (#419). Each step, the socket's making, the chdir that
-    reaches the folder and the connect, refuses by its line of CAUSES (`_refusal`)."""
+    is tried again until WAIT seconds have passed (#419). A file of another kind at the socket's name refuses
+    the same way on Linux, and on macOS with ENOTSOCK, which no queue gives, so it is never tried again
+    (#614). Each step, the socket's making, the chdir that reaches the folder and the connect, refuses by its
+    line of CAUSES (`_refusal`)."""
     folder, by = root / "local" / "secret", time.monotonic() + WAIT
     while True:
         try:
@@ -1239,7 +1241,7 @@ def _received(connection: socket.socket, deadline: float, files: int = 0) -> tup
     """What the peer sent until it shut its end, up to LIMIT bytes, by `deadline` (time.monotonic's), and the
     descriptors that came with it, `files` at most, each closed at exec: the system drops any more, and any at
     all where `files` is 0. Descriptors the system could not all hand over refuse, those that came closed:
-    Linux delivers fewer and sets MSG_CTRUNC, macOS fails the receive with EMSGSIZE (DESIGN §6.5). The
+    Linux delivers fewer and sets MSG_CTRUNC, macOS fails the receive (EMFILE, EMSGSIZE; DESIGN §6.5). The
     open-file limit is named as the cause only when `files` descriptors then meet it (EMFILE)."""
     said, fds = b"", []
     try:
@@ -1251,11 +1253,12 @@ def _received(connection: socket.socket, deadline: float, files: int = 0) -> tup
                 cut = "MSG_CTRUNC"
                 try:
                     chunk, given, flags, _ = socket.recv_fds(connection, 65536, files - len(fds))
-                # macOS's way: it delivers none and fails the receive, never MSG_CTRUNC
+                # macOS's way: it delivers none and fails the receive, never MSG_CTRUNC; with EMFILE at the
+                # open-file limit, seen on 27.2.1 (#614)
                 except OSError as error:
-                    if error.errno != errno.EMSGSIZE:
+                    if error.errno not in (errno.EMSGSIZE, errno.EMFILE):
                         raise
-                    chunk, given, flags, cut = b"", [], socket.MSG_CTRUNC, "EMSGSIZE"
+                    chunk, given, flags, cut = b"", [], socket.MSG_CTRUNC, errno.errorcode[error.errno]
                 for fd in given:
                     os.set_inheritable(fd, False)
                 fds += given
@@ -1901,7 +1904,9 @@ class Keychain:
     itself, so hex reads every password back one way. `store` gives `security -i` its command on stdin, never
     in argv; `find-generic-password` without `-w` reads no secret. Its exits: 44 for no item
     (errSecItemNotFound), 36 for a locked keychain that may show no prompt (errSecInteractionNotAllowed) and
-    51 for a prompt refused (errSecAuthFailed). Read in Apple's documentation, unverified on a macOS host."""
+    51 for a prompt refused (errSecAuthFailed). 44 and each call's success were seen on macOS 27.2.1, over SSH
+    and on a keychain file named in each call, never the login one; 36 and 51 are read in Apple's
+    documentation, unverified on a macOS host."""
 
     def __init__(self, vault: Path, security: str):
         self.security, self.vault = security, str(vault)
@@ -1931,7 +1936,7 @@ class Keychain:
                 "refused: `security -i` takes no path with a quote, a backslash or a control character"
             )
         line = f'add-generic-password -U -s {SERVICE} -a "{self.vault}" -w {password.hex()}\n'
-        self._called(["-i"], line.encode(), "write")  # its exit tells nothing: `remember` looks again
+        self._called(["-i"], line.encode(), "write")  # its exit proves nothing kept: `remember` looks again
 
     def remove(self) -> None:
         with contextlib.suppress(Exited):  # as for no item

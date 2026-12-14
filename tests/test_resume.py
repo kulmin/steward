@@ -12,6 +12,7 @@ import re
 import select
 import shutil
 import signal
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -22,7 +23,21 @@ from pathlib import Path, PurePosixPath
 from unittest.mock import Mock
 
 import pytest
-from helpers import CHECKOUT, ME, ORCA_FAKES, PEER, SAMPLES, SYNCTHING, Cut, cut, soon, steward, write_script
+from helpers import (
+    CHECKOUT,
+    LOCKED,
+    ME,
+    ORCA_FAKES,
+    PEER,
+    SAMPLES,
+    SYNCTHING,
+    Cut,
+    MacSocket,
+    cut,
+    soon,
+    steward,
+    write_script,
+)
 from lanefixtures import (
     CLAUDE_CONFIG,
     COORDINATOR,
@@ -2187,7 +2202,8 @@ def test_a_resume_counts_any_change_of_a_git_directory_as_progress(lab, taker, c
 
 
 @pytest.mark.parametrize(
-    "state", ["novault", "nokey", "unreached", "noagent", "planted", "answers", "unanswered"]
+    "state",
+    ["novault", "nokey", "unreached", "noagent", "planted", "planted, macOS faked", "answers", "unanswered"],
 )
 def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsys, monkeypatch, state):
     toml(lab, 'agent_prefix = ""', 'agent_prefix = "agents/project/"')
@@ -2200,12 +2216,16 @@ def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsy
         key.write_bytes(b"key")
     if state == "unreached":  # listed, never searched: steward cannot tell whether an agent is there
         sockets.mkdir(mode=0o600)
+    if state == "planted, macOS faked":  # which tells such a file from a socket nothing listens on
+        state = "planted"
+        monkeypatch.setattr(socket, "socket", MacSocket)
     if state == "planted":  # a file at the socket's name, where the OS keyring would start the agent
         sockets.mkdir(mode=0o700)
         (sockets / "agent.sock").write_text("")
         system = lab.tmp / "system"
         system.mkdir()
         write_script(system / "gdbus", "echo \"([objectpath '/item'], @ao [])\"")
+        write_script(system / "security", "")  # macOS's keyring, which holds the password too
         for tool in ("secret-tool", "keepassxc-cli"):
             write_script(system / tool, "exit 1")
         confstr = os.confstr
@@ -2240,10 +2260,7 @@ def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsy
         ) in said.out
         return
     assert {
-        "noagent": "WARN: secrets: no agent holds the vault unlocked, so no lane reads a secret: refused: "
-        "the vault is locked, and steward sees no login of the owner's here to end an agent with (no "
-        "XDG_RUNTIME_DIR, or on macOS a /dev/console that is not theirs), so it starts none from the OS "
-        "keyring; the owner unlocks it with `steward secret unlock` at their own terminal\n",
+        "noagent": f"WARN: secrets: no agent holds the vault unlocked, so no lane reads a secret: {LOCKED}\n",
         "planted": "WARN: secrets: the agent does not answer for agents/project/: "
         f"{sockets / 'agent.sock'} is a link, a FIFO or another file steward did not make: remove it, and "
         "steward makes it anew; the owner unlocks the vault with `steward secret unlock` at their own "

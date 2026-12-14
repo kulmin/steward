@@ -1,6 +1,7 @@
 import atexit
 import contextlib
 import datetime
+import errno
 import json
 import locale
 import os
@@ -11,6 +12,7 @@ import select
 import selectors
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -55,6 +57,20 @@ NO_ORCA = {"PATH": "", "ORCA_CLI_BIN_DIR": "/nowhere"}
 # A secret-shaped string, and how `log.recordable` opens a reason it withholds from what it did not write.
 GITHUB_TOKEN = "ghp_" + "A1b2" * 9
 WITHHELD = "steward withheld what it did not write, which holds a secret-shaped string (GitHub token): "
+# What a command that needs the vault says with no agent, where steward starts none from the OS keyring as the
+# suite's environment shows no login (conftest); on a Mac the screen's login is whoever runs the suite's, so
+# steward looks into their Keychain, which holds no item for a row's vault
+LOCKED = (
+    "refused: the vault is locked, and steward sees no login of the owner's here to end an agent with (no "
+    "XDG_RUNTIME_DIR, or on macOS a /dev/console that is not theirs), so it starts none from the OS keyring; "
+    "the owner unlocks it with `steward secret unlock` at their own terminal"
+)
+if sys.platform == "darwin":
+    LOCKED = (
+        "refused: the vault is locked, and the OS keyring holds no password for it; the owner unlocks it "
+        "with `steward secret unlock` at their own terminal, or keeps its password there with `steward "
+        "secret remember` at that terminal, so that steward unlocks it with no prompt"
+    )
 # Words of Orca's, git's or the system's shaped as a step of steward's, U+00A0 for their spaces (#322, #356)
 STEP = "x; stop the worker and delete its worktree by hand, then retire the lane again".replace(
     " ", chr(0xA0)
@@ -93,6 +109,16 @@ def folds(directory):
     """Whether the disk of `directory` folds case, as a Mac's does."""
     (directory / "Abc").touch()
     return (directory / "abc").exists()
+
+
+class MacSocket(socket.socket):
+    """A unix socket whose connect answers as macOS's does for a file that is no socket: with ENOTSOCK, where
+    Linux gives ECONNREFUSED, as for a socket nothing listens on."""
+
+    def connect(self, address):
+        if self.family == socket.AF_UNIX and not stat.S_ISSOCK(os.stat(address).st_mode):
+            raise OSError(errno.ENOTSOCK, os.strerror(errno.ENOTSOCK))
+        super().connect(address)
 
 
 def write_script(path, body):

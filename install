@@ -3,7 +3,6 @@
 
 import argparse
 import os
-import plistlib
 import subprocess
 import sys
 
@@ -13,8 +12,6 @@ if sys.version_info < (3, 11, 5):
 
 CHECKOUT = os.path.dirname(os.path.realpath(__file__))
 STEWARD = os.path.join(CHECKOUT, "bin", "steward")
-TIMER = "steward-alarm"  # the systemd units' name, the launchd agent's label
-EVERY = 5 * 60  # seconds between the timer's runs of `steward alarm`
 
 
 def link(source: str, target: str) -> bool:
@@ -37,72 +34,8 @@ def link(source: str, target: str) -> bool:
     return True
 
 
-def timer(home: str, on: bool) -> bool:
-    """Place (`on`) or remove the user timer that runs `steward alarm` every EVERY seconds, outside every
-    coordinator's session (#545): systemd units on Linux, a launchd agent on macOS. Each runs this Python, as
-    launchd's PATH finds an older one. False, said, when systemctl or launchctl refused a step."""
-    if sys.platform == "darwin":
-        path = os.path.join(home, "Library", "LaunchAgents", f"{TIMER}.plist")
-        domain = f"gui/{os.getuid()}"
-        agent = {
-            "Label": TIMER,
-            "ProgramArguments": [sys.executable, STEWARD, "alarm"],
-            "StartInterval": EVERY,
-        }
-        files = {path: plistlib.dumps(agent)}
-        # Unloaded first, so a placed agent runs what it now says; refused when none is loaded
-        unload = [["launchctl", "bootout", f"{domain}/{TIMER}"]]
-        load = [["launchctl", "bootstrap", domain, path]] if on else []
-    else:
-        directory = os.path.join(
-            os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "systemd", "user"
-        )
-        about = "[Unit]\nDescription=steward alarm: notify when a project's coordinator looks down\n\n"
-        argv = " ".join(_quoted(word) for word in (sys.executable, STEWARD, "alarm"))
-        service = f"{about}[Service]\nType=oneshot\nExecStart={argv}\n"
-        every = f"{about}[Timer]\nOnStartupSec={EVERY}\nOnUnitActiveSec={EVERY}\n\n"
-        every += "[Install]\nWantedBy=timers.target\n"
-        files = {
-            os.path.join(directory, f"{TIMER}.service"): service,
-            os.path.join(directory, f"{TIMER}.timer"): every,
-        }
-        reload, units = ["systemctl", "--user", "daemon-reload"], f"{TIMER}.timer"
-        if on:
-            unload, load = [], [reload, ["systemctl", "--user", "enable", "--now", units]]
-        else:  # refused when no such unit is loaded
-            unload, load = [["systemctl", "--user", "disable", "--now", units]], [reload]
-    for step in unload:
-        subprocess.run(step, capture_output=True)
-    for path, content in files.items():
-        if on:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "wb" if isinstance(content, bytes) else "w") as file:
-                file.write(content)
-        elif os.path.exists(path):
-            os.remove(path)
-    for step in load:
-        if subprocess.run(step).returncode:
-            print(f"refused: `{' '.join(step)}` failed, so the timer may not run", file=sys.stderr)
-            return False
-    print(f"timer: {'placed' if on else 'removed'} {', '.join(files)}", flush=True)
-    return True
-
-
-def _quoted(word: str) -> str:
-    """`word` as one argument of a systemd unit's ExecStart, which reads `%` specifiers and `$` variables."""
-    escaped = word.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
-    return f'"{escaped}"'
-
-
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--timer",
-        action=argparse.BooleanOptionalAction,
-        help="place (--timer) or remove (--no-timer) the user timer that runs `steward alarm` every 5"
-        " minutes; without either, a placed one stays",
-    )
-    args = parser.parse_args()
+    argparse.ArgumentParser(description=__doc__).parse_args()
     home = os.path.expanduser("~")
     bin_dir = os.path.join(home, ".local", "bin")
     if not link(STEWARD, os.path.join(bin_dir, "steward")):
@@ -124,8 +57,6 @@ def main() -> int:
         print(f"note: {bin_dir} is not on PATH; add it to run steward by name")
     # Nothing goes into the owner's Codex home: a plugin or marketplace writes its config.toml (decision 24)
     print(f"codex: reads steward's skills from the links in {shared_dir}", flush=True)
-    if args.timer is not None and not timer(home, args.timer):
-        return 1
     project = os.path.join(home, "Projects", "steward")
     # A refused init is reported, not fatal: on a second machine whose project.toml has yet to sync in, it
     # writes steward's block of ~/Projects/.stignore before the share is accepted, then waits (#471). Else

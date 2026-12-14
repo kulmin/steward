@@ -22,6 +22,7 @@ from helpers import CHECKOUT, limited, on_host, steward, write_script
 from lanefixtures import Session, build, git, hold
 
 from steward import (
+    alarm,
     cache,
     checks,
     clock,
@@ -1390,7 +1391,11 @@ def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_c
         if state in ("recovered", "restarted") and index == 0:  # logged before the restart
             monkeypatch.setenv("STEWARD_CLOCK", clock.iso(run + datetime.timedelta(seconds=1)))
             events.append(lab.root, "inbox.message", actor="monitor:inbox", data={}, environ=dict(os.environ))
-    notify = list(doctor.NOTIFY) if darwin else ["notify-send", "--app-name=steward"]
+    notify = list(alarm.NOTIFY) if darwin else ["notify-send", "--app-name=steward"]
     title = f"steward: {lab.root.name}'s coordinator looks down"
     calls = notified.read_text().split("\0")[:-1] if notified.exists() else []
     assert calls == [*notify, title, body] * len(ALARMS[state])
+    if state == "stopped":  # #594: a notification that cannot show fails the timer's run
+        write_script(lab.bin / "notify-send", "echo 'no service' >&2; exit 1")
+        assert doctor.run_alarm(argparse.Namespace(project=None)) == 1
+        assert "steward alarm: notify-send: no service; it shows only in" in capsys.readouterr().err

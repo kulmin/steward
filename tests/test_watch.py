@@ -793,7 +793,8 @@ def test_a_codex_session_that_cannot_coordinate_is_told_the_one_way_that_works(
     elif cause.endswith("the owner's"):
         file.write_text('sandbox_mode = "read-only"\n')
         first = (
-            f'set by hand in {file}: sandbox_mode = "danger-full-access" in place of its sandbox_mode. Then '
+            f"what the owner set in {file} stays, and only the owner changes it, if a Codex is to coordinate"
+            ' here: sandbox_mode = "danger-full-access" in place of its sandbox_mode. Then '
         )
     elif cause.endswith("unwritable"):
         file.write_text(file.read_text().replace('approval_policy = "never"\n', ""))

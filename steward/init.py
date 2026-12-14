@@ -503,12 +503,18 @@ def guard_root(root: Path, *, write: bool = True) -> dict[str, tuple[bool, str]]
             if not did:
                 init = f"run `steward init {quoted(root)}` from a normal shell, which adds that"
                 steps.append(f"{path} {why}: {init}")
-        if lacks:  # the owner's to set: set otherwise, or in a file steward cannot add to
-            needs = (
+        owners = "stays, and only the owner changes it, if a Codex is to coordinate here"
+        for step, owned in (
+            (f"what the owner set in {path} {owners}", True),
+            (f"set by hand in {path}", False),  # steward cannot add to the file
+        ):
+            needs = [
                 f"{key} = {json.dumps(dispatch.CODEX_ROOT[key][0])}{f' in place of its {by}' if by else ''}"
                 for key, by in lacks.items()
-            )
-            steps.append(f"set by hand in {path}: {', '.join(needs)}")
+                if bool(by) is owned
+            ]
+            if needs:
+                steps.append(f"{step}: {', '.join(needs)}")
         said = "; ".join(did + steps) or f"ok: {path} holds what a {agent} coordinator needs"
         found[agent] = not steps, said
     return found

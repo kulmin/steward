@@ -22,7 +22,8 @@ file. Claude Code has a built-in skill of that name, which only the user may sta
    started after a `steward handoff`, the project is about to move: run `steward resume` only once the owner
    says that it stays here. After
    `adopted` or `ready` you are the coordinator, whatever a `warning:` line names: that alone does not run, so
-   do what the line says. When it refuses (exit 1, `steward adopt: you are not the coordinator: <reason>`), you do
+   do what the line says, but never change a value it says the owner set. When it refuses (exit 1, `steward
+   adopt: you are not the coordinator: <reason>`), you do
    not coordinate; a lease it names stays this machine's. Say why, and never work around it: another session that coordinates goes on, and a lease
    another machine holds is the owner's to move (`steward-portability`). Where the reason is a fault that can
    be mended (origin cannot be read, a file that does not parse), run it again once it is.

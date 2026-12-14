@@ -1279,7 +1279,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `default_permissions` counts as the sandbox's, beside which steward adds no `sandbox_mode`. Which keys the
   file does not hold as needed, unset or set otherwise, is one answer (`dispatch.codex_lacks`), which init's
   line, doctor and `steward adopt`'s refusal of a Codex read: each names the step that mends it, `steward init`
-  from a normal shell or the keys and values to set by hand. Steward never writes the owner's `~/.codex`, and
+  from a normal shell or the keys and values to set by hand, which for a key set otherwise is the owner's
+  alone to do. Steward never writes the owner's `~/.codex`, and
   Codex elsewhere and in the clones under `src/` is unchanged. `steward resume`, `steward root` and `steward
   adopt` write both files the same way, as Syncthing carries no dot name, and doctor's `root.guard` line is a
   WARN, with that step, while either lacks any of this, as on a root made before #448. Each channel was

@@ -652,6 +652,7 @@ def test_init_guards_a_coordinator_at_the_root_from_asking_the_owner_and_keeps_t
 
 
 ASKS = "[tools]\nexperimental_request_user_input = { enabled = false }\n"
+OWNERS = "what the owner set in FILE stays, and only the owner changes it, if a Codex is to coordinate here"
 
 
 @pytest.mark.parametrize(
@@ -666,19 +667,19 @@ ASKS = "[tools]\nexperimental_request_user_input = { enabled = false }\n"
         (
             'sandbox_mode = "read-only"\n[features]\ndaemon_auto_start = true\n',
             {"sandbox_mode": "read-only", "daemon_auto_start": True},
-            'sandbox_mode = "danger-full-access" in place of its sandbox_mode, '
+            f'{OWNERS}: sandbox_mode = "danger-full-access" in place of its sandbox_mode, '
             "features.daemon_auto_start = false in place of its features.daemon_auto_start",
         ),
         (
             'default_permissions = ":workspace"\n',
             {"sandbox_mode": None},
-            'sandbox_mode = "danger-full-access" in place of its default_permissions',
+            f'{OWNERS}: sandbox_mode = "danger-full-access" in place of its default_permissions',
         ),
         (
             f'approval_policy = "on-request"\nfeatures = {{ hooks = true }}\n{ASKS}',
             None,
-            'approval_policy = "never" in place of its approval_policy, sandbox_mode = "danger-full-access",'
-            " features.daemon_auto_start = false",
+            f'{OWNERS}: approval_policy = "never" in place of its approval_policy; set by hand in FILE: '
+            'sandbox_mode = "danger-full-access", features.daemon_auto_start = false',
         ),
     ],
     ids=[
@@ -698,9 +699,7 @@ def test_the_settings_a_codex_coordinator_needs_join_what_its_file_holds(tmp_pat
     file.write_text(held)
     guarded, said = init.guard_root(tmp_path)["codex"]
     assert guarded is not bool(by_hand), said
-    left = (
-        f"set by hand in {file}: {by_hand}" if by_hand else f"ok: {file} holds what a codex coordinator needs"
-    )
+    left = (by_hand or "ok: FILE holds what a codex coordinator needs").replace("FILE", str(file))
     assert init.guard_root(tmp_path, write=False)["codex"] == (guarded, left)
     if kept is None:
         assert said == left and file.read_text() == held

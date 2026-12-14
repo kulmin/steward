@@ -2317,7 +2317,7 @@ def test_a_lane_another_project_just_started_keeps_its_memory_until_it_ends_or_i
 
 
 def test_a_lane_is_live_on_the_host_from_its_record_until_nothing_runs_it(lab, monkeypatch, capsys):
-    # What every project on the host reads of the others' lanes (#586, #595): a lane that starts holds its
+    # What every project on the host reads of the others' lanes (#595): a lane that starts holds its
     # lock from before its record, so it counts while its checkout runs no process yet, and nothing it leaves
     # running keeps that lock, so one whose agent was killed, which the log shows running for good, does not.
     lab.set_behaviour("exec sleep 60")

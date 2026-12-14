@@ -30,13 +30,14 @@ from steward import blobs, cache, config, events, lanes, pr, watch
 # case otherwise, as GitHub names it, case aside. `pr merge` writes its arguments to $FAKE_GH.merged as JSON,
 # and merges nothing. Every call is logged, one line each, in $FAKE_GH.calls. Any other call, such as another
 # write, fails.
-FAKE_GH = f"""#!{sys.executable}
-import json, os, re, subprocess, sys, urllib.parse
+FAKE_GH = f"""#!{sys.executable} -IS
+import json, os, re, sys
 args, served = sys.argv[1:], json.load(open(os.environ["FAKE_GH"]))
 with open(os.environ["FAKE_GH"] + ".calls", "a") as calls:
     calls.write(" ".join(args[:2]) + "\\n")
 UNRESOLVED = "Could not resolve to a PullRequest with the number of"
 def origin(*command):
+    import subprocess
     done = subprocess.run(["git", "-C", os.environ["FAKE_ORIGIN"], *command], capture_output=True, text=True)
     if done.returncode:
         sys.exit("gh: Not Found (HTTP 404)")
@@ -90,6 +91,7 @@ elif args[:2] == ["pr", "merge"]:
     with open(os.environ["FAKE_GH"] + ".merged", "w") as merged:
         json.dump(args, merged)
 elif args[0] == "api" and "/git/ref/heads/" in args[1]:
+    import urllib.parse
     name = "refs/heads/" + urllib.parse.unquote(args[1].split("/git/ref/heads/", 1)[1])
     sha = origin("rev-parse", "--verify", name).strip()
     if served.get("moved") and open(os.environ["FAKE_GH"] + ".calls").read().count("/git/ref/heads/") > 1:

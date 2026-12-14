@@ -19,7 +19,7 @@ import zoneinfo
 
 import pytest
 from helpers import CHECKOUT, limited, on_host, steward, write_script
-from lanefixtures import build, git, hold
+from lanefixtures import Session, build, git, hold
 
 from steward import (
     cache,
@@ -714,6 +714,33 @@ def test_a_holder_only_command_refuses_with_the_lease_line_where_origin_says_ano
     assert re.fullmatch(held, refused.stderr)
     assert command != "secret set" or offset == 0, "stdin was read"
     assert steward("now", cwd=lab.root).returncode == 0  # a read-only command works everywhere
+
+
+@pytest.mark.parametrize("last", ["none", "another's", "released"])
+def test_an_adopted_session_takes_only_a_lease_no_machine_held_and_never_steals_one(lab, last):
+    # #593: one another machine holds refuses the adoption before anything changes; one a handoff released
+    # stays, as a plain take would give up the lanes it parked, which `steward resume` takes over.
+    if last != "none":
+        hold(lab.origin, OTHER, epoch=2, released_at=T0 if last == "released" else None)
+        before = commit(lab.origin)
+    session = Session(lab.tmp / "agents", "claude", lab.root)
+    try:
+        code, said = session.steward("adopt")
+        if last == "another's":
+            assert code == 1 and re.fullmatch(
+                f"steward adopt: LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)\n", said
+            )
+            assert watch.armed(lab.root) is None and commit(lab.origin) == before
+            assert not [name for name in watch.instances(lab.root) if watch.running(lab.root, name)]
+            return
+        assert code == 0 and watch.armed(lab.root)["pid"] == session.process.pid, said
+        if last == "none":
+            assert f"host: {host(lab.root)}" in commit(lab.origin)[1]
+        else:
+            assert f"lease: released by {OTHER}" in said and "`steward resume`" in said
+            assert commit(lab.origin) == before
+    finally:
+        session.end()
 
 
 def test_a_leased_watcher_stops_with_the_lease_line_once_this_host_no_longer_holds_the_lease(

@@ -20,6 +20,7 @@ from unittest.mock import ANY
 
 import pytest
 from helpers import (
+    ADOPT,
     CHECKOUT,
     FIXTURES,
     GITHUB_TOKEN,
@@ -38,6 +39,7 @@ from lanefixtures import (
     RULE,
     UNCARRIED,
     WAIT_CAP,
+    Session,
     claude_config,
     git,
     orca_lab,
@@ -4156,8 +4158,7 @@ def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_a
         return line["status"], line["detail"]
 
     # Before any root, by the agent `steward root` starts (`dispatch.agent`)
-    restart = "`steward root --agent codex` arms each in the root's Orca terminal: restart it there"
-    assert watchers() == ("WARN", f"not running: {', '.join(armed)}; {restart}")
+    assert watchers() == ("WARN", f"not running: {', '.join(armed)}; {ADOPT}")
     started = root()
     try:
         lab.wait(lambda: len(lines()) == 2, what="the first root's two wakes")
@@ -4183,6 +4184,32 @@ def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_a
     assert overdue == sorted([first, second])
     drained = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()
     assert sorted(line.strip() for line in drained if line.startswith("  ")) == sorted(lined(lab))
+
+
+def test_an_adopted_codex_session_is_woken_in_the_root_s_orca_terminal_and_says_why_not_elsewhere(lab):
+    # #593: a Codex session the owner started, told that it coordinates, gets the watchers `steward root
+    # --agent codex` arms, for as long as it lives; where nothing wakes an idle Codex it says so.
+    names = [name for name in watch.instances(lab.root) if name != "inbox"]
+
+    def running():
+        return [name for name in watch.instances(lab.root) if watch.running(lab.root, name)]
+
+    outside = Session(lab.tmp / "agents", "codex", lab.root, env={"ORCA_TERMINAL_HANDLE": ""})
+    code, said = outside.steward("adopt")
+    assert code == 0 and "where nothing wakes an idle Codex" in said and "watchers:" not in said, said
+    assert running() == []
+    outside.end()
+    session = Session(lab.tmp / "agents", "codex", lab.root, env=WATCHED)
+    try:
+        code, said = session.steward("adopt")
+        assert code == 0 and f"watchers: {', '.join(names)} run for as long as it lives" in said, said
+        assert str(lab.root / "memory" / "MEMORY.md") in said and "steward watch relay" not in said
+        assert running() == names
+        late = expect(lab, "the gate", "30m")
+        lab.wait(lambda: any(late in each["subject"] for each in wakes(lab)), what="the line's wake")
+    finally:
+        session.end()
+    lab.wait(lambda: not running(), what="the watchers to end with their session")
 
 
 def test_a_line_with_a_nul_reaches_a_codex_root_and_so_does_every_later_line_of_its_group(lab):

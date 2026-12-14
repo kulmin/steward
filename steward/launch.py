@@ -1,8 +1,9 @@
 """`steward launch` and `steward root` (DESIGN §7 item 4): the interactive agents steward starts on a role's
-MCP servers alone, an Orca lane's in its terminal and the root session, rather than the user-global set.
+MCP servers alone, an Orca lane's in its terminal and the root session, rather than the user-global set; and
+`steward adopt` (DESIGN §2), by which a session started some other way becomes the root.
 
-Each execs its agent, so the agent runs as it would on its own: the same process and terminal, every signal
-reaching it, and its exit status the command's."""
+Each start execs its agent, so the agent runs as it would on its own: the same process and terminal, every
+signal reaching it, and its exit status the command's."""
 
 from __future__ import annotations
 
@@ -10,11 +11,28 @@ import argparse
 import os
 import re
 import sys
+import time
 import unicodedata
+import zoneinfo
 from pathlib import Path
 from urllib.parse import unquote
 
-from steward import config, environment, events, lanes, log, mcp, orca, orcabackend, syncthing, watch
+from steward import (
+    config,
+    dispatch,
+    environment,
+    events,
+    init,
+    lanes,
+    lease,
+    log,
+    mcp,
+    orca,
+    orcabackend,
+    process,
+    syncthing,
+    watch,
+)
 from steward.config import AGENTS, LANE_KINDS
 from steward.dispatch import NO_ASK_CLAUDE, Refused, parts
 from steward.project import resolve
@@ -22,6 +40,7 @@ from steward.project import resolve
 # Interactive Claude adds the IDE's MCP server past --strict-mcp-config and allowedMcpServers unless this is
 # falsy, which wins over `--ide`, `autoConnectIde` and the terminal it runs in (claude 2.1.322 bundle)
 NO_IDE = {"CLAUDE_CODE_AUTO_CONNECT_IDE": "0"}
+ARMED = 10.0  # seconds `steward adopt` gives the watchers it started to take their locks
 # Claude 2.1.322 matches an `allowedMcpServers` `serverUrl` entry against a server's URL (`l3` in its bundle)
 # as its WHATWG URL parser reads the entry: `*` is a wildcard in all but the user and the fragment, and a path
 # that parses to `/` with no query matches every path on the host unless the entry ends in `/` once its
@@ -120,10 +139,8 @@ def run_root(args: argparse.Namespace) -> int:
     Claude 2.1.322 admits a connector by no other key; or Codex at the root, as a Codex Orca lane starts
     (`orcabackend.codex_args`), on a home of its own in the root (`orcabackend.codex_home`) that holds the
     project's notes as they are now (`export_memory`). `root.started`
-    records the set, the connector URLs Claude's allowlist admits and the server Codex adds of its own. On
-    the plain backend, nothing wakes an idle Codex root, which it says (DESIGN §2, Known limits); in the
-    root's Orca terminal, it arms the watchers whose lines wake a Codex root there (`watch.arm`, C5). It
-    arms a Claude root's watchers on either backend, whose lines its relay prints (#540)."""
+    records the set, the connector URLs Claude's allowlist admits and the server Codex adds of its own. It
+    then arms the root's watchers (`_arm`)."""
     try:
         root = resolve(args.project, os.environ, Path.cwd()).root
         project = config.load(root)
@@ -150,25 +167,142 @@ def run_root(args: argparse.Namespace) -> int:
             given, data["agent_mcp"] = orcabackend.codex_env(os.environ, home), orcabackend.CODEX_OWN
             os.chdir(root)
         events.append(root, "root.started", actor="root", data=data, environ=os.environ)
-        terminal = orca.in_terminal(os.environ, root)
-        chosen, reason = environment.backend(project.backend, terminal)
-        # A Claude root's relay prints their lines on either backend (#540); Orca nudges a Codex root (C5)
-        if agent == "claude" or (chosen == "orca" and terminal[0]):
-            watch.arm(root, dict(os.environ), agent)
-        if agent == "codex" and chosen == "plain":
-            print(
-                log.inert(
-                    f"steward root: the plain backend runs this root ({log.recordable(*reason)}), where"
-                    " nothing wakes an idle Codex: it drains only when a turn starts (DESIGN §2, Known"
-                    " limits). To be woken, start it in the root's Orca terminal with dispatch.backend auto"
-                    " or orca, and arm no `steward watch inbox` there: Orca's nudge wakes it."
-                ),
-                file=sys.stderr,
-            )
+        pid, _ = watch.claim(root, agent)
+        _arm("root", project, agent, pid)
         os.execvpe(argv[0], argv, {**os.environ, **given})
     except log.ERRORS as error:
         print(log.inert(f"steward root: {log.recordable(*parts(error))}"), file=sys.stderr)
         return 1
+
+
+def _arm(command: str, project: config.Config, agent: str, pid: int, new: bool = True) -> list[str]:
+    """Arm the watchers of the root `pid` (`watch.arm`), for `steward root` and `steward adopt`, and return
+    their names: a Claude root's on either backend, whose lines its relay prints (#540), and a Codex root's
+    in its Orca terminal, where their lines wake it (C5). Elsewhere nothing wakes an idle Codex root (DESIGN
+    §2, Known limits), so none is armed, which it says on the plain backend, and `steward adopt` anywhere."""
+    terminal = orca.in_terminal(os.environ, project.root)
+    chosen, reason = environment.backend(project.backend, terminal)
+    if agent == "claude" or (chosen == "orca" and terminal[0]):
+        return watch.arm(project.root, dict(os.environ), agent, pid, new)
+    if chosen != "plain" and command != "adopt":
+        return []
+    runs = (
+        f"the plain backend runs this root ({log.recordable(*reason)})"
+        if chosen == "plain"
+        else f"this root is not in its Orca terminal ({log.recordable(*terminal[1])})"
+    )
+    print(
+        log.inert(
+            f"steward {command}: {runs}, where nothing wakes an idle Codex: it drains only when a turn starts"
+            " (DESIGN §2, Known limits). To be woken, start it in the root's Orca terminal with"
+            " dispatch.backend auto or orca, and arm no `steward watch inbox` there: Orca's nudge wakes it."
+        ),
+        file=sys.stderr,
+    )
+    return []
+
+
+def run_adopt(args: argparse.Namespace) -> int:
+    """Make the agent session that runs this, which `steward root` did not start, the project's root (#593):
+    check that it may be, refusing before anything changes, then record it (`watch.claim`), log its
+    `root.started` (`adopted`), after which a relay starts as at any root's, and arm its watchers (`_arm`),
+    bound to the agent's process. In a session on record already, it starts only what stopped."""
+    environ = dict(os.environ)
+    try:
+        root = resolve(args.project, environ, Path.cwd()).root
+        project = config.load(root)
+        agent, session = _adoptable(root)
+        kept = _kept(root, project, agent)
+        held = _lease(root, project, environ)
+        pid, new = watch.claim(root, agent, session)
+        if new:
+            data = {"agent": agent, "adopted": True}
+            events.append(root, "root.started", actor="root", data=data, environ=environ)
+        names = _arm("adopt", project, agent, pid, new)
+        deadline = time.monotonic() + ARMED
+        while stopped := [name for name in names if not watch.running(root, name)]:
+            if time.monotonic() >= deadline:
+                raise Refused(
+                    f"not running {ARMED:g} s after their start: {', '.join(stopped)}; each one's log in"
+                    f" {root / 'local' / 'monitors'} says why; then run `steward adopt` again"
+                )
+            time.sleep(0.05)
+        lines = [f"{'adopted' if new else 'ready'}: this {agent} session (pid {pid}) coordinates {root}"]
+        if names:
+            lines.append(f"watchers: {', '.join(names)} run for as long as it lives")
+        if held:
+            lines.append(f"lease: {held}")
+        if new:
+            lines += kept
+        if agent == "claude" and not watch.relaying(root):
+            lines.append("next: arm `steward watch relay` as your one Monitor, which prints their lines")
+    except (*log.ERRORS, ValueError) as error:
+        print(log.inert(f"steward adopt: {log.recordable(*parts(error))}"), file=sys.stderr)
+        return 1
+    for line in lines:
+        print(log.inert(line))
+    return 0
+
+
+def _adoptable(root: Path) -> tuple[str, list[int]]:
+    """The agent session that runs this and its processes (`environment.session`), refused unless it can be
+    the root of `root`; one on record as that root is."""
+    if (found := environment.session()) is None:
+        raise Refused(
+            "no Claude or Codex process runs this command, as far as this shell sees, so there is no session"
+            " to adopt: the session that is to coordinate runs it itself, outside any sandbox"
+        )
+    agent, session = found
+    if watch.claimed(root, session):
+        return found
+    if agent == "codex" and "app-server" in (process.command(session[0]) or "").split():
+        raise Refused(
+            "this Codex session runs its tools in a shared app server, which outlives it and serves others,"
+            " so no watcher could end with it: quit it and start `steward root --agent codex`"
+        )
+    at = process.cwds().get(session[0])
+    if at is None or not events.same(at, root):
+        raise Refused(
+            f"this {agent} session was not started at the root {root} but in ",
+            dispatch.Written(at or "a directory steward cannot read"),
+            ", so it reads none of the root's settings, its guard among them: start it at the root",
+        )
+    guards = dict(zip(dispatch.NO_ASK_FILES, init.guard_root(root, write=False), strict=True))
+    if not guards[agent][0]:  # an agent reads it as it starts, so writing it now would not bind this session
+        raise Refused(
+            f"{guards[agent][1]}, and this session started without that guard: run"
+            f" `steward init {init.quoted(root)}`, which adds it, then start the session again"
+        )
+    return found
+
+
+def _lease(root: Path, project: config.Config, environ: dict[str, str]) -> str | None:
+    """Take the lease no machine ever held, and say who holds it: None for a project without one. Refused
+    while another machine holds it, never a steal. One a machine released stays: `steward resume` takes over
+    what a handoff parked, which a plain take gives up (`lease.take`)."""
+    if (repo := lease.arbiter(project)) is None:
+        return None
+    (source, url), here = lease.origin(root, repo), events.host_id(root, environ, create=True)
+    zone = zoneinfo.ZoneInfo(project.timezone)
+    last = lease.current(root, source, url, here, environ)
+    if last and last.released_at:
+        return (
+            f"{last.line(zone)}: take it with `steward resume` after a handoff, which takes over the lanes"
+            " it parked, else with `steward lease take`"
+        )
+    return lease.take(root, source, url, last, "", steal=False, environ=environ, zone=zone)[0]
+
+
+def _kept(root: Path, project: config.Config, agent: str) -> list[str]:
+    """What an adopted session keeps from its start, which `steward root` would have set, and its effect."""
+    names = [server.name for server in mcp.sets(project)["coordinator"] if agent in server.agents]
+    lines = [
+        "kept: the MCP servers this session started with, so a tool of the coordinator's set"
+        f" ({', '.join(names) or 'empty'}) may be missing here, and one outside it may be here"
+    ]
+    if agent == "codex":
+        lines.append(f"kept: no project notes were loaded: read {root / 'memory' / 'MEMORY.md'} now")
+    return lines
 
 
 def run_memory(args: argparse.Namespace) -> int:

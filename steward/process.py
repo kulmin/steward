@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import os
+import re
 import select
 import selectors
 import signal
@@ -57,7 +58,7 @@ def command(pid: int) -> str | None:
                 return file.read().replace(b"\0", b" ").decode(errors="replace").strip()
         except OSError:
             return None
-    return _ps("-o", "command=", "-p", str(pid)).strip() or None
+    return _ps("-ww", "-o", "command=", "-p", str(pid)).strip() or None  # whole, past the terminal's width
 
 
 def inside(top: str) -> list[tuple[int, str]]:
@@ -67,18 +68,18 @@ def inside(top: str) -> list[tuple[int, str]]:
     directory, so a list without this one's is no list."""
     from steward.events import within  # which imports this module, through project
 
-    cwds = _cwds()
-    if os.getpid() not in cwds:
+    found = cwds()
+    if os.getpid() not in found:
         raise Unlisted("the list of working directories does not hold steward's own")
     mine = _launchers()
     return [
         (pid, command(pid) or "?")
-        for pid, cwd in sorted(cwds.items())
+        for pid, cwd in sorted(found.items())
         if pid not in mine and within(cwd, top)
     ]
 
 
-def _cwds() -> dict[int, str]:
+def cwds() -> dict[int, str]:
     """Each visible process's working directory by its PID: through Linux's /proc, elsewhere through lsof, as
     macOS has no /proc."""
     found: dict[int, str] = {}
@@ -89,19 +90,25 @@ def _cwds() -> dict[int, str]:
                     found[int(name)] = os.readlink(f"/proc/{name}/cwd")
         return found
     try:  # from `/`, as lsof lists itself too, with the working directory it inherits
-        listed = subprocess.run(
-            ["lsof", "-d", "cwd", "-Fn"], capture_output=True, text=True, errors="replace", cwd="/"
-        )
+        listed = subprocess.run(["lsof", "-d", "cwd", "-Fn"], capture_output=True, cwd="/")
     except OSError as error:
         raise Unlisted(f"lsof cannot run: {error}") from None
     if listed.returncode:
-        raise Unlisted(listed.stderr.strip() or f"lsof exited with status {listed.returncode}")
+        raise Unlisted(
+            listed.stderr.decode(errors="replace").strip() or f"lsof exited with status {listed.returncode}"
+        )
     pid = None
-    for line in listed.stdout.splitlines():
-        if line[:1] == "p":
+    for line in listed.stdout.split(b"\n"):
+        if line[:1] == b"p":
             pid = int(line[1:])
-        elif line[:1] == "n" and pid is not None:
-            found[pid] = line[1:]
+        elif line[:1] == b"n" and pid is not None:  # lsof escapes a byte its locale does not print, and `\`
+            found[pid] = os.fsdecode(
+                re.sub(
+                    rb"\\(?:x([0-9a-f]{2})|\\)",
+                    lambda escape: bytes.fromhex(escape[1].decode()) if escape[1] else b"\\",
+                    line[1:],
+                )
+            )
     return found
 
 
@@ -109,11 +116,20 @@ def _launchers() -> set[int]:
     """This process and each shell directly above it, which ran it and holds no session of its own, up to the
     first ancestor that is no shell: never that one or any above it, so a Claude session that runs steward
     through its Bash tool counts as any other process in the root."""
-    mine, pid = {os.getpid()}, os.getppid()
-    while pid > 1 and ((command(pid) or "").split() or [""])[0].rsplit("/", 1)[-1].lstrip("-") in SHELLS:
+    mine = {os.getpid()}
+    for pid in above():
+        if ((command(pid) or "").split() or [""])[0].rsplit("/", 1)[-1].lstrip("-") not in SHELLS:
+            break
         mine.add(pid)
-        pid = int(_ps("-o", "ppid=", "-p", str(pid)).strip() or 0)
     return mine
+
+
+def above() -> Iterator[int]:
+    """Each process above this one, its parent first, but for init."""
+    pid = os.getppid()
+    while pid > 1:
+        yield pid
+        pid = int(_ps("-o", "ppid=", "-p", str(pid)).strip() or 0)
 
 
 def ends(pid: int) -> Callable[[], bool]:

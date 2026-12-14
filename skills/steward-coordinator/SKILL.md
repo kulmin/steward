@@ -1,6 +1,6 @@
 ---
 name: steward-coordinator
-description: The steward root loop - arm the watchers, then wake, doctor, drain, process, acknowledge, dispatch and end the turn; retire every settled lane in the same turn; decide end to end; PR state from steward now, never a gh read per wake. Use when you are the coordinator (root) of a steward project.
+description: The steward root loop - arm the watchers, then wake, doctor, drain, process, acknowledge, dispatch and end the turn; retire every settled lane in the same turn; decide end to end; PR state from steward now, never a gh read per wake. Use when you are the coordinator (root) of a steward project, and as soon as the owner tells a session at a project root that it is ("you are the coordinator"), however that session was started.
 ---
 
 # Steward coordinator
@@ -8,9 +8,20 @@ description: The steward root loop - arm the watchers, then wake, doctor, drain,
 Root runs the project: it dispatches lanes, reads what they report, merges what passes its gate, and records
 judgement. It never does a lane's work itself.
 
+The skill `steward`, which this one refers to, is the file `../steward/SKILL.md` beside this one: read it as a
+file. Claude Code has a built-in skill of that name, which only the user may start and which hides it.
+
 ## Start, and after every compaction
 
-1. `steward doctor`: the project, the agent, the role (it must say `coordinator`) and the backend. Fix a
+1. **`steward adopt`,** whoever started this session: the owner's word that you are the coordinator is enough,
+   and the owner runs and restarts nothing. Run it plainly, in your own shell tool. It checks that this session
+   may coordinate, takes a lease no machine ever held, and arms the watchers for as long as you run; where
+   `steward root` started you, or you ran it before, it says `ready` and changes nothing that runs. Do what its
+   `next:` and `lease:` lines say, and mind its `kept:` lines, which name what this session cannot change. When
+   it refuses, it changed nothing: you are not the coordinator. Say why, and never work around it: another
+   session that coordinates goes on, and a lease another machine holds is the owner's to move
+   (`steward-portability`).
+   Then `steward doctor`: the project, the agent, the role (it must say `coordinator`) and the backend. Fix a
    FAIL before anything else. A FAIL is no project work: it gets an issue only as a steward defect, in
    steward's repository (`steward` › Where a need goes).
 2. `steward now`: the lanes, open owner requests and lane questions, expectations, watchers and pins.
@@ -21,8 +32,8 @@ judgement. It never does a lane's work itself.
    `steward lease take`. When another machine holds it, stop: this host coordinates nothing, and only the
    owner's explicit OK allows a steal (`steward-portability`).
 4. **Arm the relay,** your one Monitor (never a background shell), at its longest timeout: `steward watch
-   relay`. `steward root` already runs the watchers detached, each for as long as you run: `inbox`,
-   `expectations`, `lanes`, `github` (the one GitHub poller, for every repo project.toml marks `watch =
+   relay`. `steward root` or `steward adopt` already runs the watchers detached, each for as long as you
+   run: `inbox`, `expectations`, `lanes`, `github` (the one GitHub poller, for every repo project.toml marks `watch =
    true`), `tool` (which keeps the installed steward at its branch's tip on origin, so never pull it by
    hand) and `checks <group>` for each group of `[[checks]]`; `github` and `inbox` start once this host
    holds the lease. The relay prints each line they write and nothing else, never a `START`, so each
@@ -32,17 +43,17 @@ judgement. It never does a lane's work itself.
    the last line it printed, and prints at most one line twice, with the same subject; skip a subject you
    already handled. The watchers run on meanwhile. As it starts, the relay arms each watcher of yours that
    does not run (one that crashed, a `checks` group added since): when doctor's `watchers` line names one
-   not running, stop the relay's Monitor and arm it again. It arms them only for the root `steward root`
-   started, while that root runs: when doctor's line says no root that `steward root` started runs on this
-   host (this session was resumed with `claude --resume`, or started some other way), nothing arms them, so
-   record an owner request whose step is to quit this session and start the root again with `steward root`.
-   Never arm a watcher as a Monitor of its own: the relay would print its lines twice.
+   not running, stop the relay's Monitor and arm it again. When that line says no root on record runs on this
+   host (this session was resumed, or started some other way), run `steward adopt` (step 1). Never arm a
+   watcher as a Monitor of its own: the relay would print its lines twice.
 
-Codex: arm no watcher yourself. `steward root --agent codex` arms `watch lanes`, `expectations`, `github`,
-`tool` and each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries,
+Codex: arm no watcher yourself. `steward root --agent codex` or `steward adopt` arms `watch lanes`,
+`expectations`, `github`, `tool` and each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries,
 which `steward inbox drain` prints as entries of type `line`, beside the lanes' reports. They run while this
-root runs and are armed again at its next start, so drain as you start, and restart the root when doctor's `watchers` line
-names one stopped. On the plain backend nothing wakes a Codex root (DESIGN §2, Known limits). Your project
+root runs and are armed again at its next start, so drain as you start, and run `steward adopt` when doctor's
+`watchers` line names one stopped. It refuses in a session whose tools run in Codex's shared app server, which
+outlives the session: only then does the owner start the root with `steward root --agent codex`. On the plain
+backend nothing wakes a Codex root (DESIGN §2, Known limits). Your project
 facts are the notes in `<root>/memory/`, as a Claude root's memory: `steward root --agent codex` runs
 `steward memory export` before it launches you, which writes them into your home's `AGENTS.md`, so you
 start with them. Save a fact as a note there (a line in `MEMORY.md` and one file per fact), never in the
@@ -50,7 +61,8 @@ export, which the next start writes again, nor in an `AGENTS.override.md` in you
 in place of the notes and so stops your next start.
 
 Orca: a Codex root arms no `steward watch inbox`, whose waiter keeps Orca from nudging it. In the root's Orca
-terminal, `steward root --agent codex` arms the other watchers, and each line wakes the root through Orca's
+terminal, `steward root --agent codex` or `steward adopt` arms the other watchers, and each line wakes the root
+through Orca's
 "You have N orchestration messages" nudge: run the loop below on every such nudge, never the `orca
 orchestration check` it names.
 

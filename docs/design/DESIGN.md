@@ -1889,7 +1889,7 @@ and never repeats an unchanged state:
   again, and a new one waits for the lock of the one its predecessor armed, which ends within a tick. Its
   cursor persists, so no line is lost while no root runs: the root drains as it starts. `inbox` is never
   armed, as its waiter would keep Orca from nudging. One that stops while its root runs stays stopped
-  until the root's next start, and doctor's `watchers` line names it. Doctor tells the root's agent by the
+  until the root runs `steward adopt` (below) or starts again, and doctor's `watchers` line names it. Doctor tells the root's agent by the
   root `steward root` armed the watchers for last (`local/monitors/root.armed`, below) while that root runs,
   else by `dispatch.agent`, the one `steward root` starts, never by its caller's: from a plain shell at a
   Codex root, its line names no `inbox` and no relay (#582).
@@ -1913,13 +1913,32 @@ and never repeats an unchanged state:
   root runs: one that crashed, or a group of `[[checks]]` added since. It starts each from a child that
   ends at once, so none is in the process tree the end of its Monitor ends, and each ends with the root
   (`--parent`). So the coordinator brings back a stopped watcher itself, by re-arming the relay, and
-  doctor's `watchers` line says so. While the record names no live Claude root (none runs yet, as before the
-  first `steward root` on a host, a root session `steward root` did not start, as `claude --resume` starts
-  one, or one from before #540), the relay arms none, so doctor's line names the one remedy that does: the
-  owner starts the root with `steward root`, ending first a root session it did not start (#580). An owner
+  doctor's `watchers` line says so. While the record names no live root (none runs yet, or a session `steward
+  root` did not start, as `claude --resume` starts one), the relay arms none, so doctor's line names what
+  does: `steward adopt`, run by the session that is to coordinate, or a start with `steward root`. An owner
   request's OWNER or MET line, which no event backs, such a watcher logs once as a `watch.line` (subject
   `line:<fresh id>`), as a Codex root's logs an `inbox.line`; the relay prints one only as the line this
   host's record holds under that id (below), so one a lane logs in that form prints nothing it did not give.
+- **A session `steward root` did not start becomes the root by `steward adopt` (#593),** run in its own shell
+  tool once the owner says that it coordinates. It and `steward root` record the root in the same
+  `root.armed` (`watch.claim`), under `root.armed.lock`, so of two sessions at once one wins, and arm by the
+  same `watch.arm`; `steward root` takes the record whoever holds it, as before, and now records a plain
+  Codex root too, for which it arms nothing, so no second session adopts beside it. The root is the agent's
+  own process, never the command's shell: the nearest process above the command whose command line runs
+  `claude` or `codex` (`environment.session`), by no variable, as a session inherits those. Its start time is
+  recorded with its pid, so a dead former root, its pid reused or not, holds nothing up, and the new watchers
+  wait for the locks of those it left. Before it changes anything it refuses, with the reason: in a lane or
+  outside the root (the write gate); where no agent's process is above it, as in a sandbox that shows none;
+  while another root on record lives; in a Codex session whose tools run in the shared `codex app-server`,
+  which outlives the session and serves others, so nothing could end with it; in a session whose process did
+  not start at the root, or where the root's guard file does not deny the agent's question tool, as an agent
+  reads both as it starts; and while another machine holds the lease, or origin cannot say. It takes a lease
+  no machine ever held, never steals one, and leaves a released one, naming `steward resume`, as a plain take
+  gives up the lanes a handoff parked. It then logs `root.started` with `adopted`, from which a relay starts
+  as from any root's, waits until each watcher runs, and names what the session keeps from its start: its MCP
+  servers, and for Codex that no project notes were loaded. In a session on record already it starts only a
+  watcher that stopped, so it also brings back a Codex root's. Off Linux it reads the processes through `ps`
+  and the session's directory through `lsof`, as the rest of steward does; not run on a Mac.
 - **The alarm outside the root (#545).** Every watcher lives in or under the root's session, so nothing in
   it notices the session stopping: the #538 audit counted seven such outages in 14.6 days, about 8.6 h, each
   ended only when the owner happened to look. `install --timer` places a user timer (systemd units

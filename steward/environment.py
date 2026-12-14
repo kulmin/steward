@@ -6,14 +6,19 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import sys
 import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import events, lanes
+from steward import events, lanes, process
+from steward.config import AGENTS
 from steward.dispatch import Written, worktrees_dir
 
+# A command line that runs an agent, by its name or its path, or an interpreter's that runs its path: before
+# any option, so no shell's script counts, and not split at spaces, which a home's path may hold
+AGENT = re.compile(rf"(?:(?! -).)*?(?:^|/)({'|'.join(AGENTS)})(?:\.js)?(?: |$)", re.DOTALL)
 CODEX_VARIABLES = ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
 # Where Claude Code reads its managed settings, which bind every user of the host
 MANAGED = Path("/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code")
@@ -32,6 +37,22 @@ def agent(environ: Mapping[str, str]) -> str:
     if any(environ.get(name) for name in CODEX_VARIABLES):
         return "codex"
     return "none"
+
+
+def session() -> tuple[str, list[int]] | None:
+    """The agent session whose tool runs this process: its agent, by the command's name and never by a
+    variable, which a session inherits from one it was started in; and its process, the nearest above this
+    one, then those above it that only started it (npm's `codex`, a node that waits for the binary). None when
+    no agent's process is above this one, as in a sandbox that shows none."""
+    agent, pids = None, []
+    for pid in process.above():
+        found = AGENT.match(process.command(pid) or "")
+        if agent and not (found and found[1] == agent):
+            break
+        if found:
+            agent = found[1]
+            pids.append(pid)
+    return (agent, pids) if agent else None
 
 
 def role(

@@ -19,17 +19,18 @@ import sys
 import threading
 import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, RESTART, STEP, on_host, soon, steward, write_script
-from lanefixtures import git, orca_lab, plain_lab
+from helpers import ADOPT, CHECKOUT, STEP, on_host, soon, steward, write_script
+from lanefixtures import Session, git, orca_lab, plain_lab
 
-from steward import blobs, cache, events, inbox, init, lanecmd, lanes, process, resume, watch
+from steward import blobs, cache, events, inbox, init, lanecmd, lanes, launch, process, resume, watch
 from steward import expect as expect_module
 from steward import orca as orca_module
 from steward.clock import Hlc
-from steward.dispatch import RESTORE, Refusal, Written
+from steward.dispatch import RESTORE, Refusal, Refused, Written
 from steward.expect import close_lane as expectations_close
 from steward.expect import tick as expectations_tick
 from steward.orca import call as orca_call
@@ -575,7 +576,165 @@ def test_a_claude_root_s_watchers_run_detached_and_its_one_relay_prints_their_li
     soon(lambda: running() == [], "the watchers to end with their root")
     # Once that root ended, as for a root session `steward root` did not start (`claude --resume`), no relay
     # arms them: only a restart through `steward root` does.
-    assert doctor() == ("WARN", f"not running: {', '.join(['checks g', *names])}; {RESTART}")
+    assert doctor() == ("WARN", f"not running: {', '.join(['checks g', *names])}; {ADOPT}")
+
+
+def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(project, watching, tmp_path):
+    # #593: in a session the owner started or resumed, one command records it as the root and arms the
+    # watchers, bound to the agent's process, not to the command or its shell. A dead former root, its pid
+    # reused, and a watcher it left, still ending, hold nothing up; another session while this one lives does.
+    names, record = watch.instances(project), cache.monitors_dir(project) / watch.ROOT
+
+    def running():
+        return [name for name in names if watch.running(project, name)]
+
+    def pids():
+        return {name: json.loads((record.parent / f"{name}.json").read_text())["pid"] for name in names}
+
+    def doctor():
+        report = json.loads(steward("doctor", "--json", cwd=project).stdout)
+        (line,) = (check for check in report["checks"] if check["name"] == "watchers")
+        return line["status"], line["detail"]
+
+    def starts():
+        return [event["data"] for event in logged(project, "root") if event["kind"] == "root.started"]
+
+    dead = {"pid": os.getpid(), "started": "0", "agent": "codex"}
+    events.replace(record, json.dumps(dead), top=events.local_dir(project))
+    session = Session(tmp_path / "agents", "claude", project)
+    other = Session(tmp_path / "agents", "claude", project)
+    try:
+        with watch.locked(record.parent / "lanes.lock", top=events.local_dir(project), cause="held"):
+            code, said = session.steward("adopt")
+        pid = session.process.pid
+        assert code == 0 and said.startswith(f"adopted: this claude session (pid {pid}) coordinates "), said
+        assert f"watchers: {', '.join(names)} run for as long as it lives" in said and "kept: the MCP" in said
+        soon(lambda: (record.parent / "lanes.json").exists(), "the watcher that waited for its lock")
+        assert starts() == [{"agent": "claude", "adopted": True}]
+        relay = watching("relay", project)
+        soon(lambda: watch.relaying(project), "the relay's lock")
+        assert doctor() == ("OK", f"{', '.join(names)} run detached; the relay runs")
+        assert steward("now", cwd=project).stdout.count("  running  last beat ") == len(names)
+
+        armed, before = record.read_bytes(), pids()
+        code, said = session.steward("adopt")
+        assert (code, said.partition(":")[0]) == (0, "ready") and "next:" not in said, said
+        code, said = other.steward("adopt")
+        assert code == 1 and said.endswith(f" and still runs: claude, pid {pid}\n"), said
+        assert (record.read_bytes(), pids(), len(starts())) == (armed, before, 1)
+
+        os.kill(before["lanes"], signal.SIGKILL)
+        soon(lambda: "lanes" not in running(), "the crash")
+        relay.stop()
+        relay = watching("relay", project)
+        soon(lambda: running() == names, "the re-armed watcher")
+        relay.stop()
+    finally:
+        session.end()
+    try:
+        soon(lambda: running() == [], "the watchers to end with their session")
+        assert other.steward("adopt")[0] == 0  # the next, as one that resumed the session that ended
+        assert running() == names
+    finally:
+        other.end()
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_adopting_in_a_session_steward_root_started_changes_nothing(project, tmp_path, agent):
+    # Codex here as npm installs it: `steward root` records the node process that waits for the binary, whose
+    # tools run the command.
+    launcher = [CHECKOUT / "bin" / "steward", "root", "--agent", agent]
+    wrapped = agent == "codex"
+    session = Session(tmp_path / "agents", agent, project, launcher=launcher, wrapped=wrapped)
+    try:
+        soon(lambda: watch.armed(project), "the root's record")
+        record = (cache.monitors_dir(project) / watch.ROOT).read_bytes()
+        code, said = session.steward("adopt")
+        assert code == 0 and f"ready: this {agent} session (pid {session.process.pid}) coordinates " in said
+        assert (cache.monitors_dir(project) / watch.ROOT).read_bytes() == record and "kept:" not in said
+        assert [event["kind"] for event in logged(project, "root")].count("root.started") == 1
+    finally:
+        session.end()
+
+
+UNFIT = {  # the session's agent, its arguments, its cwd below the root, its environment, what it says
+    "below the root": ("claude", (), "src", {}, "this claude session was not started at the root "),
+    "a lane": ("claude", (), "", {"STEWARD_LANE": "lane_1"}, "the role here is lane "),
+    "no guard": ("claude", (), "", {}, "lets the claude coordinator ask the owner interactively, and this"),
+    "shared server": ("codex", ("app-server",), "", {}, "runs its tools in a shared app server"),
+}
+
+
+@pytest.mark.parametrize("cause", UNFIT)
+def test_a_session_that_cannot_coordinate_is_told_why_and_nothing_changes(project, tmp_path, cause):
+    agent, args, below, env, why = UNFIT[cause]
+    (project / "src").mkdir(exist_ok=True)
+    if cause == "no guard":
+        (project / ".claude" / "settings.local.json").unlink()
+    session = Session(tmp_path / "agents", agent, project / below, *args, env=env)
+    try:
+        code, said = session.steward("adopt")
+    finally:
+        session.end()
+    assert code == 1 and said.startswith("steward adopt: ") and why in said, said
+    assert not (cache.monitors_dir(project) / watch.ROOT).exists()
+    assert "root.started" not in [event["kind"] for event in logged(project, "root")]
+    assert cause != "no guard" or not (project / ".claude" / "settings.local.json").exists()
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("project", ["zoë's b"], indirect=True)
+def test_a_session_is_found_on_either_system_under_any_name_of_its_home(
+    project, fake_bin, tmp_path, monkeypatch, platform, agent
+):
+    # A home may hold a space or a letter past ASCII, which the agent's path and the root's then hold too.
+    # macOS tells both through tools alone: its ps cuts a line at the terminal's width unless it is asked not
+    # to (`-ww`), and lsof escapes each byte its locale does not print. Faked here, on no real Mac.
+    home = tmp_path / "zoë's b" / ("x" * 80)
+    home.mkdir(exist_ok=True)
+    session = Session(home, agent, project)
+    cut = (
+        f'case "$*" in *-ww*) exec {shutil.which("ps")} "$@" ;; esac; {shutil.which("ps")} "$@" | cut -c1-79'
+    )
+    write_script(fake_bin / "ps", cut)
+    escaped = "".join(chr(byte) if 32 <= byte < 127 else f"\\x{byte:02x}" for byte in os.fsencode(project))
+    rows = f"p{os.getpid()}\nfcwd\nn/\np{session.process.pid}\nfcwd\nn{escaped}\n"
+    write_script(fake_bin / "lsof", f"cat <<'ROWS'\n{rows}ROWS")
+    monkeypatch.setattr(os, "getppid", lambda: session.process.pid)  # as the command its tool runs sees it
+    monkeypatch.setattr(sys, "platform", platform)
+    try:
+        assert launch._adoptable(project) == (agent, [session.process.pid])
+    finally:
+        session.end()
+
+
+def test_of_two_sessions_adopting_at_once_one_wins_and_the_other_refuses(project, monkeypatch):
+    # Each waits, as it reads the record, for the other to read it too: under the one lock it never does.
+    sessions = [subprocess.Popen(["sleep", "60"]) for _ in range(2)]
+    read, both = watch.armed, threading.Barrier(2)
+
+    def armed(root):
+        found = read(root)
+        with contextlib.suppress(threading.BrokenBarrierError):
+            both.wait(0.5)
+        return found
+
+    def claim(session):
+        try:
+            return watch.claim(project, "claude", [session.pid])
+        except Refused as error:
+            return str(error)
+
+    monkeypatch.setattr(watch, "armed", armed)
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            refused, won = sorted(pool.map(claim, sessions), key=lambda said: isinstance(said, tuple))
+        assert won == (read(project)["pid"], True) and f"still runs: claude, pid {won[0]}" in refused
+    finally:
+        for session in sessions:
+            session.kill()
+            session.wait()
 
 
 @pytest.mark.parametrize(
@@ -599,7 +758,7 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
         first.process.send_signal(number)
         assert first.process.wait(timeout=20) == (0 if number == signal.SIGTERM else -number)
     assert watchers() == (
-        f"not running: expectations, github, inbox, lanes, tool; {RESTART}",
+        f"not running: expectations, github, inbox, lanes, tool; {ADOPT}",
         [(name, "stopped") for name in names],
     )
     assert not (cache.monitors_dir(project) / "lanes.lock").exists()  # their probe only reads
@@ -607,7 +766,7 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
     then = watching("inbox", project)
     assert then.line() == "START inbox -"
     assert watchers() == (
-        f"not running: expectations, github, lanes, tool; {RESTART}",
+        f"not running: expectations, github, lanes, tool; {ADOPT}",
         [(name, "running" if name == "inbox" else "stopped") for name in names],
     )
     then.stop()

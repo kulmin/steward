@@ -923,7 +923,7 @@ def _changed(
             )
 
         kept: list[tuple[str, Callable[[bytes], bool]]] = []
-        if launch.get("guard") and not sub and free(name := dispatch.NO_ASK_FILES[launch["agent"]][0]):
+        if launch.get("guard") and not sub and free(name := dispatch.NO_ASK_FILES[launch["agent"]]):
             kept.append((name, launch["guard"].encode().__eq__))
         if not sub and free(CLAUDE_LOCK):
             kept.append((CLAUDE_LOCK, _claude_lock))

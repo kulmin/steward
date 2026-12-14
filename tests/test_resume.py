@@ -23,7 +23,17 @@ from unittest.mock import Mock
 
 import pytest
 from helpers import CHECKOUT, ME, ORCA_FAKES, PEER, SAMPLES, Cut, cut, soon, steward, write_script
-from lanefixtures import CLAUDE_CONFIG, COORDINATOR, WAIT, accept_bypass, build, claude_config, git, stop
+from lanefixtures import (
+    CLAUDE_CONFIG,
+    COORDINATOR,
+    WAIT,
+    Session,
+    accept_bypass,
+    build,
+    claude_config,
+    git,
+    stop,
+)
 from test_handoff import FakeSyncthing, drained, linked
 from test_lease import OTHER, SINCE, commit, host
 
@@ -32,6 +42,7 @@ from steward import (
     cache,
     cli,
     clock,
+    config,
     dispatch,
     doctor,
     events,
@@ -244,7 +255,7 @@ def test_a_resume_takes_over_a_root_handed_off_on_another_and_runs_again_safely(
     # And each agent's guard at the root, which Syncthing did not carry
     settings = json.loads((lab.taker / ".claude" / "settings.local.json").read_text())
     assert settings["permissions"]["deny"] == ["AskUserQuestion"]
-    assert (lab.taker / ".codex" / "config.toml").read_text() == dispatch.NO_ASK_FILES["codex"][1]
+    assert (lab.taker / ".codex" / "config.toml").read_text() == dispatch.guarded("codex", None)
     # 7: a run of its own, in a new Orca Run, above every clock it got whatever its own says; the old run's
     # end is the handoff's, the one `run.ended`
     (started,) = logged(lab.taker, "run.started")
@@ -442,6 +453,68 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
         if other:
             other.server.shutdown()
             other.server.server_close()
+
+
+@pytest.mark.parametrize("project", ["home/Projects/project"], indirect=True)
+@pytest.mark.parametrize("leased", [True, False], ids=["--here", "no lease"])
+def test_a_root_handed_off_gets_no_watcher_back_until_resume_or_steward_root_takes_the_project_up(
+    lab, syncthing, monkeypatch, capsys, leased
+):
+    # #593: handoff stopped them on purpose whatever it did with the lease: kept for a move on this machine,
+    # or none to release. Neither the old root nor a new session adopting says that the move is abandoned.
+    names, agents = watch.instances(lab.root), lab.tmp / "agents"
+    monkeypatch.chdir(lab.root)
+    monkeypatch.setattr(handoff, "POLL", 0.05)
+    if not leased:
+        toml = lab.root / "project.toml"
+        toml.write_text(
+            toml.read_text().replace('slug = "kulmin/app"\n', 'slug = "kulmin/app"\nrole = "reference"\n')
+        )
+        assert lease.arbiter(config.load(lab.root)) is None
+
+    def running():
+        return [name for name in names if watch.running(lab.root, name)]
+
+    def none_started(session, word):
+        code, said = session.steward("adopt")
+        assert code == 0 and said.startswith(f"{word}: ") and running() == [], said
+        assert (
+            "\nwatchers: none started: `steward handoff` stopped them" in said and "`steward resume`" in said
+        )
+
+    old = Session(agents, "claude", lab.root)
+    try:
+        assert old.steward("adopt")[0] == 0 and running() == names
+        assert cli.main(["handoff", "--here"] if leased else ["handoff", "--to", "peer"]) == 0
+        none_started(old, "ready")
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "fork", lambda: pytest.fail("the relay armed what the handoff stopped"))
+            watch._rearm(lab.root, dict(os.environ))
+        detail = next(
+            check["detail"]
+            for check in doctor.diagnose(str(lab.root), dict(os.environ), lab.root)["checks"]
+            if check["name"] == "watchers"
+        )
+        assert "; `steward handoff` stopped them" in detail
+    finally:
+        old.end()
+    new = Session(agents, "claude", lab.root)
+    try:
+        none_started(new, "adopted")
+        if leased:  # its move abandoned as docs/move-root.md says, which ends Syncthing's pause
+            assert cli.main(["init"]) == 0
+            resume(capsys)
+            assert new.steward("adopt")[0] == 0 and running() == names
+    finally:
+        new.end()
+    if not leased:
+        soon(lambda: watch.armed(lab.root) is None, "the end of the session")
+        root = Session(agents, "claude", lab.root, launcher=[CHECKOUT / "bin" / "steward", "root"])
+        try:
+            soon(lambda: running() == names, "the watchers `steward root` arms")
+            assert f"watchers: {', '.join(names)} run" in root.steward("adopt")[1]
+        finally:
+            root.end()
 
 
 # The case rename of #472: a root of the test's `~/Projects`, as `init` makes one there

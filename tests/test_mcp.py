@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from helpers import CHECKOUT, codex_root_env, steward, write_script
 
-from steward import config, dispatch, events, launch, mcp, orcabackend, plain
+from steward import config, dispatch, events, init, launch, mcp, orcabackend, plain
 from steward.config import AGENTS, ConfigError
 from steward.dispatch import Refused
 
@@ -460,7 +460,7 @@ def test_no_root_launch_can_put_a_question_to_the_owner_whatever_its_guard_files
     # #448: the root session's agent may never ask the owner. A root without its guard files (one made
     # before #448), started from a repo's checkout, its own git root, where Claude would not read the root's
     # file anyway, still launches with the question tool denied on its own command line.
-    for name, _ in dispatch.NO_ASK_FILES.values():
+    for name in dispatch.NO_ASK_FILES.values():
         (project / name).unlink(missing_ok=True)
     argv_file = tmp_path / "argv"
     write_script(fake_bin / agent, f'printf "%s\\n" "$@" > "{argv_file}"')
@@ -469,6 +469,9 @@ def test_no_root_launch_can_put_a_question_to_the_owner_whatever_its_guard_files
     subprocess.run(["git", "init", "-q", str(checkout)], check=True)
     started = steward("root", "--agent", agent, cwd=checkout)
     assert started.returncode == 0, started.stderr
+    # It writes both, for a session started there without those flags, and says what Codex's gives (#593)
+    assert started.stderr.count("has full access to this machine") == 1
+    assert all(guarded for guarded, _ in init.guard_root(project, write=False).values())
     argv = argv_file.read_text().splitlines()
     if agent == "claude":
         settings = json.loads(argv[argv.index("--settings") + 1])

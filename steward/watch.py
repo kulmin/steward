@@ -43,8 +43,10 @@ HELD = 10 * 60  # seconds a leased watcher trusts its last read of the lease her
 PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` probe holds for an instant
 RELAY = "relay.cursor"  # the relay's cursor; not `.json`, which names a watcher's file here (`cache`)
 LOW = "lanes.low"  # whether `watch lanes` said LOW and no lane may start since (`_memory`); no `.json` either
-ROOT = "root.armed"  # the root `steward root` last armed the watchers for (`arm`), which a relay re-arms for
-ARMED = {"pid": range(1, 2**31), "started": str, "agent": str}  # what that file holds
+ROOT = "root.armed"  # this host's last root (`claim`), which the watchers run for and a relay re-arms for
+# What that file holds; `adopted`: whether `steward adopt` recorded it, not `steward root`
+ARMED = {"pid": range(1, 2**31), "started": str, "agent": str, "adopted": bool}
+UNHELD = "this machine does not hold the lease: once it does, run `steward adopt`"  # `away`
 RENEWED = "STEWARD_RENEWED"  # names the lock's descriptor to the process a watcher execs (`_Renewal`)
 STARTS = 120  # seconds the tool's new code may take to show that it starts, its wait for a merge among them
 RETRIED = 300  # seconds after a trial of it until the same code is tried again
@@ -111,44 +113,103 @@ def instances(root: Path) -> list[str]:
     ]
 
 
-def arm(root: Path, environ: dict[str, str], agent: str) -> None:
-    """Start every watcher that wakes the coordinator, naming this process, as `steward root` does before it
-    execs the root's agent, which keeps this pid: each runs at the root in a session of its own, so no signal
-    of the terminal's, nor the end of a Claude root's Monitor, reaches it, and ends with that root. A Codex
+def claim(root: Path, agent: str, adopted: int | None = None) -> dict:
+    """Record the root the watchers run for (`ROOT`), by its pid and start time, so a reused pid is never it,
+    in place of any other, and return the record: this process, which `steward root` execs its agent in, or
+    the session `adopted`, for which this is the one write that makes it the root (`launch.run_adopt`)."""
+    pid = adopted or os.getpid()
+    last = {"pid": pid, "started": process.start_time(pid), "agent": agent, "adopted": bool(adopted)}
+    events.replace(cache.monitors_dir(root) / ROOT, json.dumps(last), top=events.local_dir(root))
+    return last
+
+
+def claimed(root: Path, session: list[int]) -> dict | None:
+    """The record of this host's last root while it runs (`armed`), when that is the `session`; None while no
+    root runs, and refused while another does."""
+    if (last := armed(root)) is None or last["pid"] in session:
+        return last
+    raise Refused(f"another session coordinates {root} and still runs: {last['agent']}, pid {last['pid']}")
+
+
+def away(root: Path, environ: dict[str, str]) -> str | None:
+    """Why no watcher is armed for a root on record (`_rearm`, `steward adopt`) and what ends that, or None:
+    `steward handoff` stopped them on purpose, whatever it did with the lease, and nothing took the project up
+    here since: `steward resume` (`run.started`), `steward root`, or this host taking the lease, never an
+    adoption's start; or the last lease this host's log holds is not this host's, but never before a first
+    one, which a root may take, nor in a project that has no lease now (`lease.arbiter`)."""
+    from steward import lease  # which imports the cache, which imports this module
+
+    here = events.host_id(root, environ, create=True)
+    with contextlib.closing(cache.refresh(root)) as connection:
+        last = lease.logged(connection)
+        rows = connection.execute(
+            "SELECT kind, data FROM events WHERE host = ? AND actor = 'root'"
+            " AND kind IN ('handoff', 'run.started', 'root.started', 'lease.taken', 'lease.stolen')"
+            " ORDER BY hlc DESC, id DESC",
+            (here,),
+        )
+        turns = (row["kind"] for row in rows if not lanes.event_data(row).get("adopted"))
+        if next(turns, None) == "handoff":
+            return (
+                "`steward handoff` stopped them, and the project was not taken up here since: only if it is"
+                " to go on here, run `steward resume`, then `steward adopt`, or start it with `steward root`"
+            )
+    if last is not None and not lease.holds(last, here) and lease.arbiter(config.load(root)):
+        return UNHELD
+    return None
+
+
+def arm(root: Path, environ: dict[str, str], agent: str, pid: int) -> list[str]:
+    """Start every watcher that wakes the coordinator and does not run for the root `pid` (`claim`) yet, and
+    return the names of all: `steward root` before it execs the root's agent, which keeps its pid, and
+    `steward adopt` for the session it runs in. Each runs at the root in a session of its own, so no signal of
+    the terminal's, nor the end of a Claude root's Monitor, reaches it, and ends with that root. A Codex
     root's (C5, #519) run with `--wake`, never `inbox`, whose waiter would keep Orca from nudging the root
-    (C1); a Claude root's with `--parent`, `inbox` too, their lines printed by the relay its one Monitor
-    runs (`relay`, #540), which arms again each one that stopped since (`_rearm`), for the root this records
-    (`ROOT`). One that still runs for an earlier root ends within a tick, and a new one waits for its lock
-    however long that takes (`_watch`)."""
-    pid = os.getpid()
-    armed = {"pid": pid, "started": process.start_time(pid), "agent": agent}
-    events.replace(cache.monitors_dir(root) / ROOT, json.dumps(armed), top=events.local_dir(root))
+    (C1); a Claude root's with `--parent`, `inbox` too, their lines printed by the relay its one Monitor runs
+    (`relay`, #540), which arms again each one that stopped since (`_rearm`). One that still runs for an
+    earlier root ends within a tick, and a new one waits for its lock however long that takes, but for one of
+    the same root, armed twice as it started, which leaves (`_watch`)."""
     names = [name for name in instances(root) if not (agent == "codex" and name == "inbox")]
-    _start(root, environ, names, "--wake" if agent == "codex" else "--parent", pid)
+    _start(root, environ, not_running(root, names, pid), "--wake" if agent == "codex" else "--parent", pid)
+    return names
+
+
+def _serves(root: Path, name: str, pid: int) -> bool:
+    """Whether the lock of `steward watch <name>` names the root `pid` as the one its last holder ran for."""
+    with contextlib.suppress(OSError):
+        return events.contents(_lock(root, name), top=events.local_dir(root)) == str(pid).encode()
+    return False
 
 
 def _start(root: Path, environ: dict[str, str], names: list[str], flag: str, pid: int) -> None:
     """Start each watcher of `names` for the root `pid` (`arm`), in a session of its own, its stderr its log
-    in `local/monitors/` (`<name>.log`), as nothing of the terminal's is read once the agent draws there."""
+    in `local/monitors/` (`<name>.log`), as nothing of the terminal's is read once the agent draws there. One
+    that cannot be started keeps no other from it: refused once each was tried, naming those that failed."""
     launcher = [sys.executable, str(dispatch.CHECKOUT / "bin" / "steward"), "--project", str(root), "watch"]
+    failed: list[str] = []
     for name in names:
         log_file = cache.monitors_dir(root) / f"{name}.log"
-        with os.fdopen(events.own_file(log_file, "data", top=events.local_dir(root)), "ab") as stderr:
-            subprocess.Popen(
-                [*launcher, *name.split(), flag, str(pid)],
-                cwd=root,
-                env=environ,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=stderr,
-                start_new_session=True,
-            )
+        try:
+            with os.fdopen(events.own_file(log_file, "data", top=events.local_dir(root)), "ab") as stderr:
+                subprocess.Popen(
+                    [*launcher, *name.split(), flag, str(pid)],
+                    cwd=root,
+                    env=environ,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=stderr,
+                    start_new_session=True,
+                )
+        except ERRORS as error:
+            failed += [f"`steward watch {name}` does not start: ", *dispatch.parts(error), "; "]
+    if failed:
+        raise Refusal(*failed[:-1])
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
     every = names()
     parser.epilog = f"A running watcher goes on with the tool's new code by itself, its lock in {RENEWED}."
-    relays = "relay: a Claude root's one Monitor, printing every line of the watchers `steward root` arms"
+    relays = "relay: a Claude root's one Monitor, printing every line of the watchers armed for that root"
     parser.add_argument(
         "watcher",
         choices=[*every, "relay"],
@@ -170,14 +231,14 @@ def configure(parser: argparse.ArgumentParser) -> None:
         type=int,
         metavar="<pid>",
         help="deliver each line to the Codex root on Orca, process <pid>, as an inbox entry, and wake it "
-        "through its Orca Run; end once that process ends (`steward root` arms it)",
+        "through its Orca Run; end once that process ends (`steward root` or `adopt` arms it)",
     )
     armed.add_argument(
         "--parent",
         type=int,
         metavar="<pid>",
         help="run for the Claude root, process <pid>, whose relay prints its lines; end once that process "
-        "ends (`steward root` and the relay arm it)",
+        "ends (`steward root`, `steward adopt` and the relay arm it)",
     )
 
 
@@ -213,7 +274,7 @@ def run(args: argparse.Namespace) -> int:
             return relay(root, environ, args.interval or RELAYED, renewal)
         interval = args.interval or watcher.interval
         agent = "codex" if args.wake else "claude" if args.parent else None
-        return _watch(root, args.watcher, args.group, interval, environ, ended, agent, renewal)
+        return _watch(root, args.watcher, args.group, interval, environ, ended, agent, renewal, parent or 0)
     except ERRORS as error:  # a refusal may name what a lane or Orca wrote
         print(
             log.inert(f"steward watch {args.watcher}: {log.recordable(*dispatch.parts(error))}"),
@@ -337,6 +398,18 @@ def running(root: Path, name: str) -> bool:
     one test of a live watcher, as no event can record an end a kill -9 makes (#174)."""
     cause = f"steward cannot read the lock of `steward watch {name}`, so it cannot tell whether it runs"
     return held(_lock(root, name), top=events.local_dir(root), cause=cause)
+
+
+def not_running(root: Path, names: list[str], pid: int | None = None) -> list[str]:
+    """The watchers of `names` that do not run (`running`), or not for the root `pid`, to start each: also one
+    whose lock steward cannot read, so it keeps no other from its start, and its own log says why."""
+
+    def runs(name: str) -> bool:
+        with contextlib.suppress(*ERRORS):
+            return running(root, name) and (pid is None or _serves(root, name, pid))
+        return False
+
+    return [name for name in names if not runs(name)]
 
 
 def relaying(root: Path) -> bool:
@@ -502,33 +575,32 @@ def relay(root: Path, environ: dict[str, str], interval: float, renewal: _Renewa
 
 
 def armed(root: Path) -> dict | None:
-    """The root `steward root` armed the watchers for last on this host (`ROOT`), while it runs. None once
-    that root ended, so for a root session `steward root` did not start, as `claude --resume` starts."""
+    """This host's last root (`claim`), while it runs. None once it ended, and for a session `steward root`
+    did not start, as `claude --resume` starts one, until it runs `steward adopt`."""
     last = events.stored(cache.monitors_dir(root) / ROOT, ARMED, top=events.local_dir(root))
     return last if last and process.alive(last["pid"], last["started"]) else None
 
 
 def claude_root(root: Path) -> dict | None:
-    """The Claude root `steward root` armed the watchers for last, while it runs (`armed`): the one root for
-    which a relay arms them (`_rearm`), so doctor names the relay as a remedy only while there is one."""
+    """This host's last root while it runs (`armed`), when it is a Claude one, for which alone a relay arms
+    the watchers (`_rearm`)."""
     last = armed(root)
     return last if last and last["agent"] == "claude" else None
 
 
 def _rearm(root: Path, environ: dict[str, str]) -> None:
-    """Start each watcher that does not run for the Claude root `steward root` armed them for last, while that
-    root runs (`claude_root`): one that crashed or stopped since, or a group of checks added since. Each is
+    """Start each watcher that does not run for this host's last root, while it runs and is a Claude one
+    (`claude_root`): one that crashed or stopped since, or a group of checks added since. Each is
     started from a child that ends at once, so it is in no process tree of the relay's, which the end of its
-    Monitor ends, and ends with that root (`--parent`)."""
-    if not (armed := claude_root(root)):
+    Monitor ends, and ends with that root (`--parent`). None while `away` says why."""
+    if not (armed := claude_root(root)) or away(root, environ):
         return
-    stopped = [name for name in instances(root) if not running(root, name)]
-    if not stopped:
+    if not (down := not_running(root, instances(root))):
         return
     child = os.fork()
     if child == 0:
         try:
-            _attempt("relay", lambda: _start(root, environ, stopped, "--parent", armed["pid"]))
+            _attempt("relay", lambda: _start(root, environ, down, "--parent", armed["pid"]))
         finally:
             os._exit(0)
     os.waitpid(child, 0)
@@ -577,21 +649,31 @@ def _watch(
     ended: Callable[[], bool] | None = None,
     agent: str | None = None,
     renewal: _Renewal | None = None,
+    parent: int = 0,
 ) -> int:
     """Run `steward watch <kind> [<group>]`, the watcher `name` (`instances`), whose events are its kind's
     (`monitor:<kind>`) and, for a grouped one, of its group alone. With `ended`, whether the root that armed
     it (`arm`, `_rearm`) has ended, it ends once that root does, a kill -9 too, and never stops before: it
     waits for its lock however long another holds it, as one armed by that root's predecessor ends within a
     tick, and a leased one waits for the lease, as the root may take it later or lose it for a while, holding
-    its lock meanwhile, so it reads as running (#540). With `agent` too, that root's, it gives each line to
-    that root (`deliver`) in place of printing it. Gone over to the tool's new code (`_Renewal`), it is the
-    same watcher to every reader: no event, no START, and its `started_at`, as `doctor.alarm` reads it."""
+    its lock meanwhile, so it reads as running (#540). It never waits for one of the same root, its `parent`,
+    which the lock's file names: armed twice, it would take over from the first once a handoff stops that.
+    With `agent` too, that root's, it gives each line to that root (`deliver`) in place of printing it. Gone
+    over to the tool's new code (`_Renewal`), it is the same watcher to every reader: no event, no START, and
+    its `started_at`, as `doctor.alarm` reads it."""
     renewal = renewal or _Renewal()
     watcher, directory = WATCHERS[kind], cache.monitors_dir(root)
     name = f"{kind} {group}" if group else kind
     runs = f"steward cannot take the lock of `steward watch {name}`, so it does not run"
     owns = watcher.owns(root, group, environ)  # first, so a group it refuses leaves no lock file behind
-    waits = {"timeout": PROBED} if ended is None else {"timeout": math.inf, "until": ended}
+    asked = time.monotonic()
+
+    def settled() -> bool:
+        if ended() or time.monotonic() < asked + PROBED:  # within it, a probe may be what holds the lock
+            return ended()
+        return _serves(root, name, parent)
+
+    waits = {"timeout": PROBED} if ended is None else {"timeout": math.inf, "until": settled}
     lock = renewal.lock(root, name, runs, **waits)
     armed = (agent, environ) if agent else None
     with lock as alone, owns as owned:
@@ -599,6 +681,8 @@ def _watch(
             return 0
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
+        os.ftruncate(alone, 0)
+        os.pwrite(alone, str(parent).encode(), 0)
         said: list[str] = []  # the line said for the last read of the lease that failed or refused (`_holds`)
         kept = renewal.own  # from the code before
         since = kept.get("since")

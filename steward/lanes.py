@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import json
+import math
 import os
 import re
 import sqlite3
@@ -43,6 +44,16 @@ LOCK_WAIT = 60.0
 
 def new_id(environ: Mapping[str, str]) -> str:
     return "lane_" + events.ulid(clock.millis(clock.now(environ)))
+
+
+def age(lane: str, environ: Mapping[str, str]) -> float:
+    """Seconds between now and the lane's start, which its id holds (`new_id`), whichever is first, so one
+    dated ahead by a clock set back since is no longer young than any other; inf for no id of steward's."""
+    stamp = lane.removeprefix("lane_")
+    if len(stamp) != 26 or not set(stamp) <= set(events.CROCKFORD):
+        return math.inf
+    made = functools.reduce(lambda value, digit: value * 32 + events.CROCKFORD.index(digit), stamp[:10], 0)
+    return abs(clock.millis(clock.now(environ)) - made) / 1000
 
 
 def subject(lane: str) -> str:

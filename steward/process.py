@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import os
 import select
 import selectors
@@ -23,7 +24,7 @@ import subprocess
 import sys
 import termios
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 
 def start_time(pid: int) -> str | None:
@@ -76,6 +77,29 @@ def inside(top: str) -> list[tuple[int, str]]:
         for pid, cwd in sorted(cwds.items())
         if pid not in mine and within(cwd, top)
     ]
+
+
+def resident(tops: Iterable[str]) -> dict[str, int]:
+    """The memory, in MiB, resident in the processes at work in each directory of `tops` that has any: each
+    whose working directory is that one or below it, and all it started, wherever those work. A page several
+    share counts in each, so it is the most they hold. Unlisted when the processes cannot be listed."""
+    from steward.events import within  # which imports this module, through project
+
+    tops, cwds, used = list(tops), _cwds(), {}
+    rows = (map(int, line.split()) for line in _ps("-A", "-o", "pid=,ppid=,rss=").splitlines())
+    listed = {pid: (parent, kib) for pid, parent, kib in rows}
+
+    @functools.cache
+    def at(pid: int) -> str | None:
+        if pid not in listed:
+            return None
+        own = (top for top in tops if pid in cwds and within(cwds[pid], top))
+        return next(own, None) or at(listed[pid][0])
+
+    for pid, (_, kib) in listed.items():
+        if top := at(pid):
+            used[top] = used.get(top, 0) + kib
+    return {top: kib // 1024 for top, kib in used.items()}
 
 
 def _cwds() -> dict[int, str]:

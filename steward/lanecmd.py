@@ -42,7 +42,7 @@ from steward import (
 from steward.config import SLUG, ConfigError, parse_duration
 from steward.dispatch import Marked, Refusal, Refused, Written
 from steward.log import ERRORS, recordable
-from steward.project import GITHUB_REMOTE, resolve
+from steward.project import GITHUB_REMOTE, registry_path, resolve
 
 # Fields of lane.started that readers use as they are, so they never move to a blob.
 STARTED_INLINE = (
@@ -385,13 +385,11 @@ def start(
     # Dispatch: re-read from origin each time, once the source's own refusals are past, before anything
     # changes or a Run is bound.
     lease.hold(root, environ)
-    # The memory floor and the lane slots, their lock and the cache they are counted from, before anything is
-    # made or a resumed lane is stopped, which frees the slot the resume takes; counted again as the launch
-    # record takes this lane's (below)
-    if project.min_available_mb and (low := now.memory(project.min_available_mb)[1]):
-        raise Refused(low)
+    # The lane slots and the host's memory, their lock and the cache the slots are counted from, before
+    # anything is made or a resumed lane is stopped, which frees what the resume takes; counted again as the
+    # launch record takes this lane's (below)
     resumed = lanes.resolve(root, args.resume) if args.resume else None
-    with _slots(root, project, besides=resumed) as full:
+    with _room(root, project, environ, resumed) as full:
         if full:
             raise Refused(full)
     agent = args.agent or project.agent
@@ -499,14 +497,14 @@ def start(
     # refusal that retired the lane) and never removes a tree the start is making; and a lane with a record
     # and no process yet reads as starting by its lock (`lanes.on_host`).
     with lanes.locked(root, lane):
-        # This lane's slot, taken by its record under the lock it is counted under, so a start that took the
-        # last since the count above refuses this one. A resume's lane is stopped by now (`_hand_over`):
-        # whatever refuses here (a start that took the slot it freed, the lock, the cache, the record) refuses
-        # the resume, which is then run again, rather than every start waiting on the lock through each
-        # other's fetches.
+        # This lane's slot and memory, taken by its record under the lock they are counted under, so a start
+        # that took the last since the count above refuses this one. A resume's lane is stopped by now
+        # (`_hand_over`): whatever refuses here (a start that took the room it freed, the lock, the cache, the
+        # record) refuses the resume, which is then run again, rather than every start waiting on the lock
+        # through each other's fetches.
         full = None
         try:
-            with _slots(root, project) as full:
+            with _room(root, project, environ, resumed) as full:
                 if full:
                     raise Refusal(full)
                 try:
@@ -518,7 +516,7 @@ def start(
         except ERRORS as error:
             again = f"run `steward lane start --resume {resumed}` again, as before"
             stopped = f"; lane {resumed} is stopped, its worktree detached with nothing lost: "
-            step = (stopped, "once a slot is free, " if full else "", again) if resumed else ()
+            step = (stopped, "once there is room, " if full else "", again) if resumed else ()
             raise refuse(*_denied(source, error, step)) from None
         try:
             worktree = backend.prepare(lane, source, target)
@@ -655,19 +653,28 @@ def start(
 
 
 @contextlib.contextmanager
-def _slots(root: Path, project: config.Config, besides: str | None = None) -> Iterator[str | None]:
-    """Under the lock of the lane slots, why `lane start` refuses one more lane past `[lanes] max`, if it does
-    (`now.slots`, `besides` the lane a resume stops): counted from the cache only while it is set, so two
-    starts never both take the last slot, which a start takes by its launch record before it lets go."""
+def _room(
+    root: Path, project: config.Config, environ: Mapping[str, str], besides: str | None = None
+) -> Iterator[str | None]:
+    """Under the lock every lane start on this host takes, why `lane start` refuses one more lane, if it does:
+    past `[lanes] max` (`now.slots`), counted from the cache only while it is set, or past the host's memory
+    (`now.memory`), `besides` the lane a resume stops. So two starts, of two projects too, never both take the
+    last slot or the same free memory, which a start takes by its launch record before it lets go. The lock
+    is on the registry's directory itself, which makes nothing more outside a root (decision 24)."""
     from steward import watch  # which imports this module
 
-    cause = "steward cannot take the lock of the lane slots, so it starts no lane"
-    with watch.locked(lanes.state_dir(root) / "slots.lock", top=events.local_dir(root), cause=cause):
+    home = registry_path(environ).parent
+    try:
+        descriptor = events.beneath(home, home, make=True)
+    except OSError as error:
+        cause = "steward cannot take the lock of this host's lane starts, so it starts no lane"
+        raise Refusal(*watch.refused(cause, home, error)) from None
+    with watch.flocked(descriptor):
         full = None
         if project.lanes_max:
             with contextlib.closing(cache.refresh(root)) as connection:
                 full = now.slots(project, connection, besides)[1]
-        yield full
+        yield full or now.memory(project, environ, besides)[1]
 
 
 def _denied(source: Path, error: Exception, step: tuple[str, ...] = ()) -> Marked:

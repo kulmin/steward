@@ -82,8 +82,8 @@ class Config(NamedTuple):
     rules: dict[str, tuple[str, ...]]
     due: dict[str, int]
     lanes_max: int | None  # the most lane slots in use `lane start` allows ([lanes] max); None: no cap
-    # The host's available memory in MiB below which `lane start` refuses ([lanes] min_available_mb); None: no
-    # floor
+    # The host's available memory in MiB lane starts leave free ([lanes] min_available_mb); None: a share of
+    # the host's (`now.floor`)
     min_available_mb: int | None
     # The vault path every entry `steward secret` reads starts with, ending in a slash; empty refuses all.
     agent_prefix: str
@@ -396,9 +396,10 @@ codex = {DEFAULT_ASK_WAIT["codex"]}
 # How long a lane of each kind has before its worker_done is overdue.
 [due]
 {per_kind["due"]}
-# `steward lane start` refuses past `max` lanes live or starting, or while the host's available memory in
-# MiB (the available column of `free -m` on Linux; vm_stat's pages free, inactive and speculative on macOS)
-# is below `min_available_mb`. Unset: no cap, no floor.
+# `steward lane start` refuses past `max` lanes live or starting (unset: no cap), or when the new lane and
+# those every project just started on this host could take its available memory in MiB (the available column
+# of `free -m` on Linux; vm_stat's pages free, inactive and speculative on macOS) below `min_available_mb`
+# (unset: an eighth of each host's own memory).
 [lanes]
 # max = 4
 # min_available_mb = 15000

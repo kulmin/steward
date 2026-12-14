@@ -1922,10 +1922,20 @@ and never repeats an unchanged state:
   host's record holds under that id (below), so one a lane logs in that form prints nothing it did not give.
 - **The alarm outside the root (#545).** Every watcher lives in or under the root's session, so nothing in
   it notices the session stopping: the #538 audit counted seven such outages in 14.6 days, about 8.6 h, each
-  ended only when the owner happened to look. `install --timer` places a user timer (systemd units
+  ended only when the owner happened to look. `steward alarm on` places a user timer (systemd units
   `steward-alarm.service` and `.timer` on Linux, the launchd agent `steward-alarm` on macOS), which runs
-  `steward alarm` every 5 minutes, by install's Python; `install --no-timer` removes it, and an `install`
-  with neither leaves it as it is. The alarm reads each project the registry holds and raises a desktop
+  bare `steward alarm` every 5 minutes, by the Python `on` ran under; `steward alarm off` removes it, `steward
+  alarm status` says whether it is on, and `install` leaves it as it is (#594). They are the files `install
+  --timer` placed before, so `on` replaces such a timer and `off` removes it, and one left alone runs on.
+  `on` has the service manager run `steward alarm test`, which sends one notification, as it runs the
+  timer's own, so in that environment and not the caller's shell: `systemd-run` on Linux, and on macOS the
+  agent itself, whose plist holds the test for its first load. Where that fails, `on` leaves the timer,
+  exits 1 and names the fix; where no service manager answers, it writes nothing. While the timer is placed
+  on Linux, doctor's `alarm` line, as `status`, WARNs when it does not run, when `notify-send` is not on the
+  user manager's `PATH` or when no notification service answers it (`GetServerInformation`, which shows
+  nothing). On macOS, `osascript` succeeds even where macOS hides the notification, so there only the owner's
+  eyes prove it, and doctor has no such line. A run whose notification fails exits 1. The alarm reads each
+  project the registry holds and raises a desktop
   notification (`notify-send`, or `osascript`'s `display notification`) naming the root of each whose
   lease this host holds (as origin says, or the log when origin cannot be read), or that has no arbiter,
   where for 10 minutes either no watcher has beaten (a monitor file's `last_beat`), which catches a root

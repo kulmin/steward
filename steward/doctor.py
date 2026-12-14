@@ -18,6 +18,7 @@ import zoneinfo
 from pathlib import Path, PurePosixPath
 
 from steward import (
+    alarm,
     cache,
     clock,
     dispatch,
@@ -78,17 +79,6 @@ ALARMED = "alarmed"
 # Seconds that lead may move between two runs before the host is read as having slept, rebooted or had its
 # clock set between them
 SLEPT = 60
-# A desktop notification on macOS, its title and body the arguments that follow, which AppleScript then reads
-# as text, never as script
-NOTIFY = (
-    "osascript",
-    "-e",
-    "on run argv",
-    "-e",
-    "display notification (item 2 of argv) with title (item 1 of argv)",
-    "-e",
-    "end run",
-)
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -106,15 +96,16 @@ def run(args: argparse.Namespace) -> int:
 
 
 def run_alarm(args: argparse.Namespace) -> int:
-    """`steward alarm`, which the timer `install --timer` places runs every few minutes (#545), outside every
+    """`steward alarm`, which the timer `steward alarm on` places runs every few minutes (#545), outside every
     coordinator's session: a desktop notification for each project registered here whose coordinator looks
-    down (`_down`), naming it; with `--project`, for that project alone."""
+    down (`_down`), naming it; with `--project`, for that project alone. 1 when one could not be raised."""
     environ = dict(os.environ)
     try:
         roots = [resolve(args.project, environ, Path.cwd()).root] if args.project else registered(environ)
     except ProjectError as error:
         print(log.inert(f"steward alarm: {log.recordable(*dispatch.parts(error))}"), file=sys.stderr)
         return 1
+    code = 0
     for root in roots:
         try:
             why = _down(root, environ)
@@ -126,12 +117,12 @@ def run_alarm(args: argparse.Namespace) -> int:
         if why:
             body = f"{root}: {why}; look at its terminal, or start it again there with `steward root`"
             print(log.inert(f"DOWN {body}"), flush=True)
-            notify = NOTIFY if sys.platform == "darwin" else ("notify-send", "--app-name=steward")
             try:
-                subprocess.run([*notify, f"steward: {root.name}'s coordinator looks down", body], timeout=30)
-            except (OSError, subprocess.SubprocessError) as error:
-                print(log.inert(f"steward alarm: {notify[0]}: {error}"), file=sys.stderr)
-    return 0
+                alarm.notify(f"steward: {root.name}'s coordinator looks down", body)
+            except dispatch.Refused as error:
+                print(log.inert(f"steward alarm: {log.recordable(*dispatch.parts(error))}"), file=sys.stderr)
+                code = 1
+    return code
 
 
 def _down(root: Path, environ: dict[str, str]) -> str | None:
@@ -216,6 +207,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("git", *_git(git))
     if git:
         check("git.heap", *_heap())
+    if sys.platform != "darwin" and alarm.placed(environ):
+        why = alarm.fault()
+        check("alarm", "WARN" if why else "OK", Written(why or "its timer runs and can notify the desktop"))
 
     project = config = root = None
     launches: dict[str, dict] = {}  # read once: the role, its worktree, the Runs and the worktree checks

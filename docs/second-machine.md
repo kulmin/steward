@@ -259,6 +259,17 @@ Then `steward resume`, in order:
 
 A refusal names its fix, and `steward resume` again is safe.
 
+Then turn on the alarm, which notifies this Mac's desktop when the coordinator looks down. It is the same
+command on Linux, and a timer belongs to its machine, so each needs its own:
+
+```sh
+steward alarm on
+```
+
+It sends one test notification. If none appears, allow notifications for Script Editor in System Settings >
+Notifications, then run it again: macOS does not tell steward that it hid one. `steward alarm status` says
+whether the alarm is on, and `steward alarm off` removes it.
+
 ## 6. Start the parked lanes again
 
 `steward now` lists each parked lane under `Parked, to re-dispatch`, with its command:
@@ -294,4 +305,5 @@ yet been run on a Mac:
 - `keepassxc-cli` from `KeePassXC.app`, and `steward secret unlock` with the copied key file;
 - `steward secret remember` keeping the password in the login Keychain through `security`, and the agent
   starting from it with no prompt after a restart;
+- `steward alarm on` showing its test notification from launchd, then `steward alarm status` and `off`;
 - a whole handoff, resume and redispatch between two real machines.

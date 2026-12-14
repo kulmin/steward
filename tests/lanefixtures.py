@@ -44,7 +44,7 @@ def claude_config(config):
 
 
 # A JSON value nested past what Python's json reads, a RecursionError, on every Python 3.11+ (#572)
-DEEP = "[" * 100_000 + "]" * 100_000
+DEEP = "[" * 1_000_000 + "]" * 1_000_000
 
 
 def accept_bypass(home):

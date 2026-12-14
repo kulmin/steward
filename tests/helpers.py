@@ -87,6 +87,12 @@ ADOPT = (
 )
 
 
+def folds(directory):
+    """Whether the disk of `directory` folds case, as a Mac's does."""
+    (directory / "Abc").touch()
+    return (directory / "abc").exists()
+
+
 def write_script(path, body):
     path.write_text(f"#!/bin/sh\n{body}\n")
     path.chmod(0o755)
@@ -555,6 +561,8 @@ def cut(monkeypatch, owner, name, when=lambda *args, **kwargs: True):
 
 ME, PEER = "MEMEMEM-AAAAAAA", "PEERPEE-BBBBBBB"
 KEY = "test-api-key"
+# Below HOME, where the Syncthing of the platform the suite runs on keeps its config.xml
+SYNCTHING = "Library/Application Support/Syncthing" if sys.platform == "darwin" else ".config/syncthing"
 
 
 ZONE = datetime.timezone(datetime.timedelta(hours=1))  # Syncthing names a time in its host's zone
@@ -688,10 +696,10 @@ class FakeSyncthing:
         self.configure(home, f"127.0.0.1:{self.server.server_address[1]}")
 
     def configure(self, home, address):
-        folder = home / ".config" / "syncthing"
-        folder.mkdir(parents=True, exist_ok=True)
+        self.config = home / SYNCTHING / "config.xml"
+        self.config.parent.mkdir(parents=True, exist_ok=True)
         gui = f'<gui enabled="true" tls="false"><address>{address}</address><apikey>{KEY}</apikey></gui>'
-        (folder / "config.xml").write_text(f"<configuration>{gui}</configuration>\n")
+        self.config.write_text(f"<configuration>{gui}</configuration>\n")
 
     def tree(self, prefix, levels=-1):
         """What Syncthing (v2.1) answers `/rest/db/browse` for `prefix`: its index below it, each entry with

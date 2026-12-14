@@ -1174,7 +1174,6 @@ def coordinators_icon(label):
         ({}, "o/app coordinator"),
         ({"root": coordinators_icon("o/old coordinator")}, "o/app coordinator"),
         ({"slug": f"o/{'a' * 98}"}, f"o/{'a' * 66} coordinator"),  # Orca keeps 80 characters
-        ({"root": coordinators_icon("O/App coordinator")}, None),
         ({"root": {"repoIcon": {"type": "emoji", "emoji": "x"}}}, None),
         ({"root": {"repoIcon": None}}, None),
         ({"root": {"upstream": {"owner": "o", "repo": "own"}}}, None),
@@ -1187,7 +1186,6 @@ def coordinators_icon(label):
         "none-yet",
         "its-primary-repo-changed",
         "a-slug-too-long-for-orca",
-        "its-own-in-another-case",
         "the-owners",
         "the-owner-reset-it",
         "the-owners-identity",

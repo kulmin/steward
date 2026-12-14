@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from helpers import (
+    ADOPT,
     FIXTURES,
     GITHUB_TOKEN,
     ME,
@@ -652,11 +653,7 @@ def test_doctor_judges_the_watchers_by_the_agent_of_the_root_steward_root_armed_
     report = doctor.diagnose(str(project), dict(os.environ), project)
     (check,) = [check for check in report["checks"] if check["name"] == "watchers"]
     names = ", ".join(name for name in watch.instances(project) if not (runs and name == "inbox"))
-    remedy = (
-        "`steward root --agent codex` arms each in the root's Orca terminal: restart it there"
-        if runs
-        else "no root that `steward root` started runs on this host, so nothing arms them"
-    )
+    remedy = "`steward adopt` arms each, run by the root in its Orca terminal" if runs else ADOPT
     assert check["status"] == "WARN" and check["detail"].startswith(f"not running: {names}; {remedy}")
 
 

@@ -40,7 +40,9 @@ a scan after the move would send `local/` and the clones' working trees to every
 does not recall them; the new path may be in any folder. If Syncthing is configured here but cannot be asked,
 the handoff refuses: start Syncthing and run it again. Until init, `steward doctor`'s `moved` line names the
 paused folders. Do the `mv` before any init, as init resumes them and, before the `mv`, the block still names
-the old path. Only to abandon the move, run `steward init` at the root while it is still there.
+the old path. Only to abandon the move, run `steward init` at the root while it is still there, then `steward
+resume`, which takes the project up again: until then nothing arms the watchers the handoff stopped. Then run
+`steward adopt` in the coordinator's session.
 
 Then end the coordinator's Claude Code session, and close every terminal whose directory is in the root,
 Orca's too. A Claude session started at the old path keeps writing to the old path's project directory, so

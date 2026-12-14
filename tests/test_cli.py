@@ -158,6 +158,7 @@ ONE_PER_COMMAND = [
     ["mcp", "list", "--role", "gate"],
     ["launch", "--role", "author"],
     ["root"],
+    ["adopt"],
     ["memory", "export"],
     ["view"],
     ["lease", "show"],

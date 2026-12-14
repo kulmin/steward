@@ -15,12 +15,13 @@ repo: install, Syncthing pairing, `steward handoff --park`, then `steward resume
 
 - **Only the holder** starts lanes, checks and merges PRs (`steward pr ready`, `steward pr merge`) and runs
   `steward watch github` and `steward watch inbox`. On any other machine they refuse with `LEASE: held by
-  <host> since <time> (epoch N)`, but for the `github` and `inbox` watchers `steward root` arms: those hold
+  <host> since <time> (epoch N)`, but for the `github` and `inbox` watchers `steward root` or `steward adopt` arms: those hold
   their locks and skip each tick until this machine holds the lease. Read-only commands (`steward now`,
   `steward log`, the viewer) and `steward secret run` work everywhere.
 - `steward lease show` prints who holds it, as origin has it now; doctor's `lease` line says whether this
   machine does.
-- **No machine holds it** (a new project, or one released): take it with `steward lease take`.
+- **No machine holds it:** take it with `steward resume` after a handoff, which takes over the lanes it
+  parked, else (a new project, say) with `steward lease take`.
 - **You are done here**, moving to another machine: `steward handoff --to <device>` (the Syncthing device
   taking over). It refuses at the first check that fails, naming it and the remedy, before it changes
   anything: settle and retire every lane, commit and push every checkout, drain and acknowledge the inbox,

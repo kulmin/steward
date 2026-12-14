@@ -34,6 +34,10 @@ REF = "refs/steward/lease"
 EPOCH = re.compile(r"[1-9][0-9]{0,17}")  # below `events.MAX_EPOCH`
 DIGEST = re.compile(r"[0-9a-f]{64}")  # a parked lane's start's (`lanecmd.digested`)
 TAKE = "take it with `steward lease take`"
+RESUME = (  # a lease a machine released
+    "take it with `steward resume` after a handoff, which takes over the lanes it parked, else with"
+    " `steward lease take`"
+)
 VOUCHED = "parked"  # in `local/`: the vouch record (`vouched`)
 
 
@@ -303,7 +307,7 @@ def refusal(lease: Lease | None, zone: zoneinfo.ZoneInfo) -> Unheld:
     if lease is None:
         return Unheld(f"LEASE: no machine holds it, as origin has no {REF}: {TAKE}")
     if lease.released_at:
-        return Unheld(f"LEASE: {lease.line(zone)}: {TAKE}")
+        return Unheld(f"LEASE: {lease.line(zone)}: {RESUME}")
     return Unheld(f"LEASE: {lease.line(zone)}")
 
 

@@ -348,7 +348,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     if coordinator:  # the coordinator's pull
         check("inbox", *_inbox(runs, environ, reachable))
         inbox = {"chosen": "orca" if runs else "log", "reason": checks[-1]["detail"]}
-        check("watchers", *_watchers(config.root, config.agent))
+        check("watchers", *_watchers(config.root, config.agent, environ))
         check("owner.requests", *_requests(config.root))
 
     return {
@@ -429,34 +429,36 @@ def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool)
     return "OK", *pulled, "; this terminal coordinates it, so its pulls read it"
 
 
-def _watchers(root: Path, agent: str) -> tuple[str, ...]:
+def _watchers(root: Path, agent: str, environ: dict[str, str]) -> tuple[str, ...]:
     """Which of the watchers that wake the coordinator run on this host, by the lock `steward now` reads, all
-    of them detached, as `steward root` arms them (`watch.arm`), and for a Claude root whether its relay runs.
-    One that waits for its lock or the lease holds it, so only one that stopped is named. A Claude root's
-    relay arms each that stopped as it starts, for the root `steward root` armed them for while it runs
-    (`watch.claude_root`), so a re-arm of the relay, which the root runs itself, is the remedy; with no such
-    root (none runs yet, or a root session `steward root` did not start), only a start through `steward
-    root`, which the owner makes (#580). A Codex root runs no `inbox` (C1) and no relay, as Orca's nudge
-    wakes it (C5). The root's agent is that of the root `steward root` armed them for last, while it runs
-    (`watch.armed`), else `agent`, the one it starts (`dispatch.agent`), never the caller's: doctor may run
-    in a plain shell (#582)."""
+    of them detached, as `steward root` and `steward adopt` arm them (`watch.arm`), and for a Claude root
+    whether its relay runs. One that waits for its lock or the lease holds it, so only one that stopped is
+    named. With no root on record that runs (none yet, or a session `steward root` did not start), the session
+    that is to coordinate arms them itself by `steward adopt` (#593). A Claude root's relay arms each that
+    stopped as it starts (`watch.claude_root`), so a re-arm of the relay, which the root runs itself, is the
+    remedy; a Codex root runs no `inbox` (C1) and no relay, as Orca's nudge wakes it (C5), and arms each that
+    stopped by `steward adopt`. While `watch.away` says why, neither does. The root's agent is that of the
+    root on record, while it runs (`watch.armed`), else `agent`, the one `steward root` starts
+    (`dispatch.agent`), never the caller's: doctor may run in a plain shell (#582)."""
     try:
         last = watch.armed(root)
         codex = (last["agent"] if last else agent) == "codex"
         names = [name for name in watch.instances(root) if not (codex and name == "inbox")]
         stopped = [name for name in names if not watch.running(root, name)]
         relayed = codex or watch.relaying(root)
-        rearms = codex or watch.claude_root(root) is not None
-    except (dispatch.Refusal, OSError) as error:  # a `local/` that loops or that this user cannot read
+        away = watch.away(root, environ) if stopped and last else None
+    except log.ERRORS as error:  # a `local/` that loops or that this user cannot read, say
         return "WARN", *dispatch.parts(error)
     said = [f"not running: {', '.join(stopped)}"] if stopped else []
-    if codex and stopped:
-        said.append("`steward root --agent codex` arms each in the root's Orca terminal: restart it there")
-    elif stopped and not rearms:
+    if stopped and not last:
         said.append(
-            "no root that `steward root` started runs on this host, so nothing arms them: the owner starts"
-            " the root with `steward root`, ending first a root session it did not start"
+            "no root on record runs on this host, so nothing arms them: the session at the root that is to"
+            " coordinate runs `steward adopt`, or the owner starts one with `steward root`"
         )
+    elif away:
+        said.append(away)
+    elif codex and stopped:
+        said.append("`steward adopt` arms each, run by the root in its Orca terminal")
     elif not relayed:
         arm = "no relay runs; arm it as your one Monitor (`steward watch relay`)"
         said.append(arm + (", which arms each" if stopped else ""))
@@ -556,11 +558,11 @@ def _sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
 
 
 def _root_guard(root: Path) -> tuple[str, ...]:
-    """Whether a coordinator session at the root, of either agent, is kept from asking the owner
-    interactively (`init.guard_root`, #448): a root made before that holds no guard until init or resume
-    writes it."""
-    if unguarded := [said for guarded, said in guard_root(root, write=False) if not guarded]:
-        return "WARN", f"{'; '.join(unguarded)}; run `steward init {quoted(root)}`, which adds the guard"
+    """Whether the root's own files keep a coordinator session there, of either agent, from asking the owner
+    interactively, and let a Codex coordinate (`init.guard_root`, #448, #593): a root made before that lacks
+    it until init or resume writes it."""
+    if unguarded := [said for guarded, said in guard_root(root, write=False).values() if not guarded]:
+        return "WARN", "; ".join(unguarded)
     return "OK", "no coordinator session at the root can ask the owner interactively"
 
 

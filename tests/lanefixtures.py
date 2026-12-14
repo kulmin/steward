@@ -9,6 +9,7 @@ import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -16,7 +17,7 @@ import sys
 import time
 from pathlib import Path
 
-from helpers import CHECKOUT, ORCA_FAKES, SAMPLES, steward, write_script
+from helpers import CHECKOUT, ORCA_FAKES, SAMPLES, TIMEOUT, steward, write_script
 
 from steward import cache, dispatch, lanes, lease, plain, process
 
@@ -409,6 +410,45 @@ def orca_lab(project, tmp_path, fake_bin, monkeypatch, made):
     monkeypatch.chdir(project)
     yield lab
     stop(lab)
+
+
+class Session:
+    """An agent's session at `cwd`: a process named as its agent's, which runs each command it is given
+    through a shell of its own, as the agent's tool does, until it `end`s. Started by `launcher` (`steward
+    root`) when one is given, which execs it. With `wrapped`, as npm's `codex`: one waits for the other."""
+
+    def __init__(self, directory, agent, cwd, *args, launcher=(), env=None, wrapped=False):
+        directory.mkdir(exist_ok=True)
+        loop = 'while read -r line; do sh -c "$line"; done'
+        starts = f'if [ -z "$INNER" ]; then INNER=1 "$0" "$@"; exit; fi\n{loop}' if wrapped else loop
+        script = self.script = write_script(directory / agent, starts)
+        env = {**os.environ, "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}", **(env or {})}
+        pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+        self.process = subprocess.Popen(
+            [*(launcher or [script]), *args], cwd=cwd, env=env, text=True, **pipes
+        )
+
+    def steward(self, *args):
+        """Run `steward` with `args` in the session: its exit status and what it printed."""
+        launcher = shlex.quote(str(CHECKOUT / "bin" / "steward"))
+        self.process.stdin.write(f"{launcher} {shlex.join(args)}; echo exit $?\n")
+        self.process.stdin.flush()
+        said = []
+        while not (line := self.process.stdout.readline()).startswith("exit "):
+            assert line, f"the session ended: {said}"
+            said.append(line)
+        return int(line.split()[1]), "".join(said)
+
+    def nest(self, *args, script=None):
+        """Run an agent of the same name, or `script`, with `args` directly under the session, no shell left
+        between, as `bash -lc '<one command>'` leaves none: it runs each later command until the session
+        ends."""
+        self.process.stdin.write(f"INNER=1 exec {shlex.join([str(script or self.script), *args])}\n")
+
+    def end(self):
+        self.process.stdin.close()
+        self.process.wait(timeout=TIMEOUT)
+        self.process.stdout.close()
 
 
 class Watching:

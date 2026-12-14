@@ -1269,9 +1269,23 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   them), and written as Claude's own save writes it, as `trust` writes Claude's config (#578), so the deny
   is never added to a file Claude then skips, nor refused on one Claude reads. A file it cannot read as the
   agent's (no JSON as Claude reads it, no UTF-8 TOML, nested deeper than Python's json reads or writes, or of
-  another shape) stays as it is, with a line naming what to add, never a traceback. `steward resume` writes them the same way, as Syncthing
-  carries no dot name, and doctor's `root.guard` line is a WARN, naming `steward init`, while either is
-  missing or does not deny the tool, as on a root made before #448. Each channel was
+  another shape) stays as it is, with a line that says why and to mend it, then run `steward init`, and names no
+  key, as steward does not know what the file sets; one it cannot add to stays too, with a line naming what to
+  add; never a traceback. No agent edits either file by hand: that is the owner's (`steward-coordinator`).
+  Codex's also gets what a plain `codex` at the root needs to coordinate (`dispatch.CODEX_ROOT`, #593): `sandbox_mode =
+  "danger-full-access"` and `approval_policy = "never"`, as `steward root --agent codex` passes, since the
+  default sandbox hides the session's process from steward and a coordinator needs `gh`, git and the host
+  outside the root; and `features.daemon_auto_start = false`, so it starts no shared server for its tools. So
+  any Codex in the trusted root has full access and asks for no approval, which each command that writes it
+  says once, in those words and at once, before anything slow. A value the owner set stays, and
+  `default_permissions` counts as the sandbox's, beside which steward adds no `sandbox_mode`. Which keys the
+  file does not hold as needed, unset or set otherwise, is one answer (`dispatch.codex_lacks`), which init's
+  line, doctor and `steward adopt`'s refusal of a Codex read: each names the step that mends it, `steward init`
+  from a normal shell or the keys and values to set by hand, which for a key set otherwise is the owner's
+  alone to do. Steward never writes the owner's `~/.codex`, and
+  Codex elsewhere and in the clones under `src/` is unchanged. `steward resume`, `steward root` and `steward
+  adopt` write both files the same way, as Syncthing carries no dot name, and doctor's `root.guard` line is a
+  WARN, with that step, while either lacks any of this, as on a root made before #448. Each channel was
   probed with the agent against a local fake API that records the tools a request offers (Claude Code
   2.1.316 interactive with `--dangerously-skip-permissions`, project, local, worktree and root files and
   both flags; Codex 0.166.0, exec, with the flag and with a trusted and an untrusted project file;
@@ -1874,10 +1888,11 @@ and never repeats an unchanged state:
   whether a watcher runs is read from its lock alone, which the kernel releases however the watcher ends
   (#174). `steward now`, the viewer and the coordinator's `doctor` (`watchers`) say running or stopped by it.
 - A second copy of a watcher for the project on the same host refuses to start. It retries the first's
-  lock for a second before it refuses, since `inbox drain` probes that lock for an instant. One that
-  `steward root` arms (below) never refuses: it waits for the lock however long another holds it, as the
-  one its root's predecessor armed may be ending a tick, an inbox pull of up to 120 s among them, but
-  ends once its root ends meanwhile, never starting (#540).
+  lock for a second before it refuses, since `inbox drain` probes that lock for an instant. One armed for a
+  root (below) waits for the lock however long another holds it, as the one its root's predecessor armed may
+  be ending a tick, an inbox pull of up to 120 s among them, but ends once its root ends meanwhile, never
+  starting (#540). It refuses, after that second, only beside one armed for the same root, whose pid the
+  lock's file names: a twin, armed while the first still started, would take over once a handoff stops that.
 - Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease
   (§6.2): each reads it from origin as it starts and again before each tick, and on a host that does not
   hold it refuses with the LEASE line, or stops with it once this host released the lease or lost it to a
@@ -1915,8 +1930,8 @@ and never repeats an unchanged state:
   again, and a new one waits for the lock of the one its predecessor armed, which ends within a tick. Its
   cursor persists, so no line is lost while no root runs: the root drains as it starts. `inbox` is never
   armed, as its waiter would keep Orca from nudging. One that stops while its root runs stays stopped
-  until the root's next start, and doctor's `watchers` line names it. Doctor tells the root's agent by the
-  root `steward root` armed the watchers for last (`local/monitors/root.armed`, below) while that root runs,
+  until the root runs `steward adopt` (below) or starts again, and doctor's `watchers` line names it. Doctor tells the root's agent by the
+  root on record, which the watchers were armed for last (`local/monitors/root.armed`, below), while it runs,
   else by `dispatch.agent`, the one `steward root` starts, never by its caller's: from a plain shell at a
   Codex root, its line names no `inbox` and no relay (#582).
 - **A Claude root's watchers and its relay (#540).** A Claude Monitor ends at 30 minutes, so a watcher per
@@ -1935,17 +1950,70 @@ and never repeats an unchanged state:
   cursor yet it starts at this host's last `root.started`, else at the log's end; with one, never before
   the start of the root that followed this host's last Codex root, whose watchers gave the lines until then
   as inbox entries. As the root starts it, the relay arms each watcher that does not run for the Claude root
-  `steward root` recorded last (`local/monitors/root.armed`: its pid, start time and agent), while that
-  root runs: one that crashed, or a group of `[[checks]]` added since. It starts each from a child that
-  ends at once, so none is in the process tree the end of its Monitor ends, and each ends with the root
-  (`--parent`). So the coordinator brings back a stopped watcher itself, by re-arming the relay, and
-  doctor's `watchers` line says so. While the record names no live Claude root (none runs yet, as before the
-  first `steward root` on a host, a root session `steward root` did not start, as `claude --resume` starts
-  one, or one from before #540), the relay arms none, so doctor's line names the one remedy that does: the
-  owner starts the root with `steward root`, ending first a root session it did not start (#580). An owner
-  request's OWNER or MET line, which no event backs, such a watcher logs once as a `watch.line` (subject
+  recorded last (`local/monitors/root.armed`: its pid, start time and agent), while that root runs: one that
+  crashed, or a group of `[[checks]]` added since. It arms none while `watch.away` says why: this host's last
+  `handoff`, which stopped them on purpose whatever it did with the lease (`--here` keeps it, and a project may
+  have none), is followed by none of the explicit acts that take the project up here again: `run.started`, which
+  `steward resume` logs, a `root.started` of `steward root`'s, or a `lease.taken` or `lease.stolen` of this host's;
+  or the last lease this host's log holds is released or another machine's, in a project that still has one. One
+  whose lock it cannot read it starts too, as `steward root` and `steward adopt` do (`watch.not_running`): that
+  one fails alone and says why in its log. It starts each
+  from a child that ends at once, so none is in the process tree the end of its Monitor ends, and each ends
+  with the root (`--parent`). So the coordinator brings back a stopped watcher itself, by re-arming the relay,
+  and doctor's `watchers` line says so. While the record names no live root (none runs yet, or a session
+  `steward root` did not start, as `claude --resume` starts one), the relay arms none, so doctor's line names
+  what does: `steward adopt`, run by the session that is to coordinate, or a start with `steward root`. An
+  owner request's OWNER or MET line, which no event backs, such a watcher logs once as a `watch.line` (subject
   `line:<fresh id>`), as a Codex root's logs an `inbox.line`; the relay prints one only as the line this
   host's record holds under that id (below), so one a lane logs in that form prints nothing it did not give.
+- **A session `steward root` did not start becomes the root by `steward adopt` (#593),** run in its own shell
+  tool once the owner says that it coordinates. The root on record is in `root.armed` (`watch.claim`), for which
+  `watch.arm` arms: there is one, or none, and no state between. `steward root` takes the record whoever holds
+  it, as before, and now records a plain Codex root too, for which it arms nothing, so no second session adopts
+  beside it. Adopt writes it once, as the last step that can refuse.
+  - *Who.* The root is the agent's own process, never the command's shell: the nearest process above the command
+    whose command line runs `claude` or `codex` (`environment.session`), by no variable, as a session inherits
+    those; Claude by its versioned path too, which a session hands its tools. One directly above it counts as
+    the same session only with the same arguments, as npm's `codex` hands the binary its own; with others it is a session whose tool started this one (`codex exec`), which is refused.
+    Its start time is recorded with its pid, so a dead former root, its pid reused or not, holds nothing up, and
+    the new watchers wait for the locks of those it left.
+  - *One at a time.* An adoption holds `root.armed.lock` from its first check to its end, and the kernel frees it
+    however that comes. Another waits a minute for it, then refuses; a session on record takes none.
+    `steward root` waits for none of that. The two share one short lock, of the record's directory, round the
+    logged start and the record alone, and round adopt's last look at the record before them (`launch._record`):
+    an adoption that finds `steward root`'s record there refuses and logs no start, after which a relay would
+    start, and one that wrote first is followed by `steward root`'s record, never written over it.
+  - *Before the write,* in this order: it refuses in a lane or outside the root (the write gate); where no agent's
+    process is above it, as in a sandbox that shows none; while another root on record lives; in a Claude session
+    not started at the root, which reads no guard there; and in a Codex session that runs in the shared `codex
+    app-server`, which outlives the session and serves others, so nothing could end with it, that was not
+    started at the root, or that started before its file there last changed, as Codex is only known to read it as
+    it starts (`launch._fit`). A Codex session gets one refusal whatever the cause (`launch._again`), a hidden
+    process too: quit it and start `codex --no-daemon` at the root, and trust the folder if it asks, once the
+    root's file holds what that one needs; a key the owner set otherwise is named first. `--no-daemon`, as a
+    plain `codex` joins a shared server that already runs, whatever the root's file says (0.177.4).
+    Then what either agent's file lacks is written, and said; Claude's deny is one a running session takes up: a plain `claude` 2.1.346 in a directory with no `.claude/` asked through AskUserQuestion, and, once
+    the deny was written there as it ran, told that a permission rule denied the tool (2026-12-14). A Claude whose
+    own file cannot take its guard is refused; the other agent's file is a warning at most. Then it takes a
+    lease no machine ever held. It refuses
+    while another machine holds it or origin cannot say, never steals one, and leaves a released one, naming
+    `steward resume`, as a plain take gives up the lanes a handoff parked. Last it logs `root.started` with
+    `adopted`, from which a relay starts as from any root's.
+  - *Refused or killed before the write,* the session is no root, the relay and doctor know none, and nothing is
+    taken back: the guard, this machine's lease and a start logged once more are true of the next adoption too,
+    which goes on from them. Only a kill or a failed write between the last two leaves that start. Where it was
+    Codex's, the relay of the next Claude root starts at that root's own start, as after any Codex root, so a line
+    an earlier Claude root's relay left unprinted stays in the log alone. The refusal says "you are not the coordinator" and names the lease when this machine
+    holds it by then.
+  - *After it* the session is the root, and what fails is a `warning:`. It starts each watcher that does not run
+    for this root yet, by the root its lock's file names, so it also brings back a Codex root's, waits until each
+    runs, and starts none while `watch.away` says why, which it prints with what ends that. One that cannot be
+    started keeps no other from it. It names what the session keeps from its start: its MCP servers, and for
+    Codex that no project notes were loaded. Run again in the root's session it says `ready`, writes nothing to
+    the record, and does the same; only another machine's lease refuses it then,
+    and all else is a warning: an origin, a `project.toml` or a guard's file that cannot be read.
+  - Off Linux it reads the processes through `ps`, and the session's directory through `lsof`, as the rest of
+    steward does; not run on a Mac.
 - **The alarm outside the root (#545).** Every watcher lives in or under the root's session, so nothing in
   it notices the session stopping: the #538 audit counted seven such outages in 14.6 days, about 8.6 h, each
   ended only when the owner happened to look. `steward alarm on` places a user timer (systemd units

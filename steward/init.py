@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import errno
 import itertools
+import json
 import os
 import shlex
 import shutil
@@ -129,8 +130,8 @@ def _init(root: Path, environ: dict[str, str], new: bool) -> int:
     link_memory(root, environ)
     for warning in memory_overrides(root, environ):
         print(log.inert(f"WARN: {warning}"))
-    for guarded, said in guard_root(root):
-        print(log.inert(said if guarded else f"WARN: {said}"))
+    for guarded, said in guard_root(root).values():  # at once, before a clone, as it may give full access
+        print(log.inert(said if guarded else f"WARN: {said}"), flush=True)
     # Each repo's clone, where none is here yet, as on a new project's machine, so a lease and a lane find it;
     # after the block that excludes it, and before Orca registers it below (#573)
     for repo in project.repos:
@@ -465,39 +466,56 @@ def quoted(root: Path) -> str:
     return "".join(words)
 
 
-def guard_root(root: Path, *, write: bool = True) -> list[tuple[bool, str]]:
+def guard_root(root: Path, *, write: bool = True) -> dict[str, tuple[bool, str]]:
     """Each agent's guard against interactive questions at the root (`dispatch.NO_ASK_FILES`), which a
-    coordinator session there reads from its working directory: whether it holds, and a line that says so.
-    One missing is written, beside what the file holds (`dispatch.guarded`), unless doctor only looks
-    (`write`); a file steward cannot read as the agent's stays as it is."""
-    said = []
-    for agent, (name, _) in dispatch.NO_ASK_FILES.items():
-        path = root / name
+    coordinator session there reads from its working directory, and what else Codex's needs to coordinate
+    (`dispatch.CODEX_ROOT`): whether the file holds it all, and a line that says so, or what was written and
+    gives the agent, then each step that mends the rest. What nothing sets is written, beside what the file
+    holds (`dispatch.guarded`), unless the caller only looks (`write`); all else in it stays as it is."""
+    found, init = {}, f"run `steward init {quoted(root)}` from a normal shell"
+    for agent, name in dispatch.NO_ASK_FILES.items():
+        path, text, did, steps = root / name, None, [], []
+        lacks: dict[str, str | None] = {}  # none named of a file steward cannot read
         try:
             try:
                 held = events.contents(path, whose="owner", top=root)
             except FileNotFoundError:
                 held = None
             text = dispatch.guarded(agent, held)
+            lacks = dispatch.codex_lacks(held) if agent == "codex" else {}
         # a link, no JSON or TOML as the agent reads it, of another shape, or too deep for Python's json
         except (OSError, ValueError, RecursionError) as error:
-            said.append(
-                (False, f"{path} cannot be read as {agent}'s settings ({error}); add its guard by hand")
-            )
-        else:
-            if text is None:
-                said.append(
-                    (True, f"ok: {path} keeps the {agent} coordinator from asking the owner interactively")
-                )
-            elif not write:
-                said.append((False, f"{path} lets the {agent} coordinator ask the owner interactively"))
-            else:
-                events.replace(path, text, top=root)
-                done = "wrote" if held is None else "added the guard to"
-                said.append(
-                    (True, f"{done}: {path}, so the {agent} coordinator asks the owner nothing interactively")
-                )
-    return said
+            steps.append(f"{path} cannot be read as {agent}'s settings ({error}): mend it, then {init}")
+        if text is not None:
+            unset = [key for key, by in lacks.items() if by is None]
+            lacks = {key: by for key, by in lacks.items() if by}
+            why = f"does not set {', '.join(unset)}" if unset else "lets Claude ask the owner interactively"
+            try:
+                if write:
+                    events.replace(path, text, top=root)
+                    means = [dispatch.CODEX_ROOT[key][1] for key in unset]
+                    gives = ", ".join(means) or "asks the owner nothing interactively"
+                    done = "wrote" if held is None else f"added {', '.join(unset) or 'the guard'} to"
+                    did.append(f"{done}: {path}, so a {agent} session at the root {gives}")
+            except OSError as error:
+                why += f", and cannot be written ({error})"
+            if not did:
+                steps.append(f"{path} {why}: {init}, which adds that")
+        owners = "stays, and only the owner changes it, if a Codex is to coordinate here"
+        for step, owned in (
+            (f"what the owner set in {path} {owners}", True),
+            (f"set by hand in {path}", False),  # steward cannot add to the file
+        ):
+            needs = [
+                f"{key} = {json.dumps(dispatch.CODEX_ROOT[key][0])}{f' in place of its {by}' if by else ''}"
+                for key, by in lacks.items()
+                if bool(by) is owned
+            ]
+            if needs:
+                steps.append(f"{step}: {', '.join(needs)}")
+        said = "; ".join(did + steps) or f"ok: {path} holds what a {agent} coordinator needs"
+        found[agent] = not steps, said
+    return found
 
 
 def claude_memory(root: Path, environ: Mapping[str, str]) -> Path:

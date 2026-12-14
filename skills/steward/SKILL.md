@@ -13,7 +13,8 @@ state is an event log that `steward` commands write and read; nothing important 
 
 Run `steward doctor`. Its `role` line says which you are:
 
-- **coordinator** (root): the session in the project root. Load `steward-coordinator` now; load
+- **coordinator** (root): the session in the project root, once the owner says it is, whoever started it. Load
+  `steward-coordinator` now, whose first step, `steward adopt`, prepares the session; load
   `steward-dispatch` before every lane start or instruction to a lane, `steward-gate` when dispatching a gate
   or reading a verdict, `steward-merge` before every merge, and `steward-portability` on a LEASE line.
 - **lane**: a worker in a lane worktree, started by `steward lane start`. Your brief already holds the lane

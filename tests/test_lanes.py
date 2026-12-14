@@ -51,6 +51,7 @@ from steward import (
     config,
     dispatch,
     doctor,
+    expect,
     lanecmd,
     lanes,
     log,
@@ -2117,10 +2118,15 @@ def test_a_start_refused_for_the_lane_slots_stops_no_lane(lab, monkeypatch, caps
     assert lab.status(lane) == status and "lane.stopped" not in lab.kinds(lane)
 
 
-def _stopped(lane, when=""):
-    """The words of a resume refused once it has stopped `lane`: how to run it again, `when`."""
-    again = f"run `steward lane start --resume {lane}` again, as before"
-    return f"; lane {lane} is stopped, its worktree detached with nothing lost: {when}{again}"
+def _stopped(lab, lane, retired="", launched=None):
+    """The words of a resume refused once it has stopped `lane`: where its commits are, and how to run it
+    again, once the lane it names is `retired` too; or what lists both lanes, once the new one `launched`."""
+    branch = lanes.owned(lab.root, lane)["branch"]
+    tip = git("rev-parse", branch, cwd=lab.source)
+    then = f": once the cause is put right{retired}, run `steward lane start --resume {lane}` again"
+    if launched:
+        then = f", or in lane {launched} where its agent committed since: `steward now` lists both"
+    return f"; lane {lane} is stopped, its commits on branch {branch} at {tip}{then}"
 
 
 @pytest.mark.parametrize("last", ["slot", "memory"])
@@ -2176,29 +2182,35 @@ def test_a_start_that_takes_the_room_a_resume_freed_refuses_the_resume_with_how_
         taker.join(TIMEOUT)
     said = capsys.readouterr().err
     assert code == 1, said
-    assert re.fullmatch(
-        rf"steward lane start: lane_\w+: {re.escape(full + _stopped(lane, 'once there is room, '))}\n", said
-    )
+    assert re.fullmatch(rf"steward lane start: lane_\w+: {re.escape(full + _stopped(lab, lane))}\n", said)
     assert taken in lanes.records(root) and lab.status(lane) == "stopped"
     assert set(lanes.records(lab.root)) - {taken} == {lane}
 
 
-@pytest.mark.parametrize("cause", ["lane's lock", "lock", "cache"])
-def test_a_resume_refused_by_the_second_count_says_how_to_run_it_again(lab, monkeypatch, capsys, cause):
-    # The new lane's lock, the slots' or the cache they are counted from may refuse the count a start takes
-    # its slot by, too (#543): a resume refused there has stopped its lane, so it says the lane lost nothing
-    # and how to resume it again, with no word of room, as none is full.
+@pytest.mark.parametrize("cause", ["hand-over", "fetch", "lane's lock", "lock", "cache", "checkout"])
+def test_a_resume_refused_once_it_stopped_its_lane_says_how_to_run_it_again(lab, monkeypatch, capsys, cause):
+    # The hand-over's end, once the worktree is detached, the fetch (#601), the new lane's lock, the slots' or
+    # the cache they are counted from as a start takes its slot (#543), or the checkout may refuse a resume
+    # that has stopped its lane: each says where the lane's commits are and how to resume it again, and is
+    # logged.
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author", "--pr", "7")
     limit_lanes(lab.root, max=1)
     monkeypatch.chdir(lab.root)
     lock, real = registry_path(os.environ).parent, dispatch.resolve_target
 
-    def busy(root, **_):
+    def busy(*_, **__):
         raise cache.Busy("database is locked")
 
+    def unmade(*_):
+        raise dispatch.Refusal("no checkout")
+
     def resolve_target(*args, **kwargs):  # once the resume has stopped its lane, before the second count
-        if cause == "lane's lock":  # no file can be made there
+        if cause == "fetch":
+            lab.origin.rename(lab.tmp / "gone")
+        elif cause == "checkout":
+            start.setattr(plain, "add_worktree", unmade)
+        elif cause == "lane's lock":  # no file can be made there
             lanes.state_dir(lab.root).chmod(0o500)
         elif cause == "lock":  # no directory of steward's there to lock
             shutil.rmtree(lock)
@@ -2210,15 +2222,95 @@ def test_a_resume_refused_by_the_second_count_says_how_to_run_it_again(lab, monk
     records = lanes.records(lab.root)
     with monkeypatch.context() as start:  # only for the start, never the lab's own steps
         start.setattr(dispatch, "resolve_target", resolve_target)
+        if cause == "hand-over":
+            start.setattr(expect, "close_lane", busy)
         code = _resume(lab, lane)
     lanes.state_dir(lab.root).chmod(0o700)
     said = capsys.readouterr().err
     assert code == 1, said
-    assert said.startswith("steward lane start: lane_") and _stopped(lane) in said
-    assert "once there is room" not in said
-    if cause == "cache":
+    assert said.startswith("steward lane start: lane_") and _stopped(lab, lane) in said
+    if cause in ("hand-over", "cache"):
         assert "database is locked" in said
-    assert lanes.records(lab.root) == records and lab.status(lane) == "stopped"
+    (refused,) = (event["data"]["reason"] for event in lab.events() if event["kind"] == "lane.refused")
+    assert _stopped(lab, lane) in refused
+    left = {each: record for each, record in lanes.records(lab.root).items() if not record.get("retired")}
+    assert left == records and lab.status(lane) == "stopped"
+
+
+def _full(call, when):
+    """`call`, on a disk that is full once it is to write `when`."""
+
+    def fails(*args, **kwargs):
+        if when in (*args, *kwargs):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return call(*args, **kwargs)
+
+    return fails
+
+
+@pytest.mark.parametrize("failed", ["print", "log", "removal", "launch"])
+def test_a_refused_resume_does_the_rest_of_its_end_when_one_step_fails(lab, monkeypatch, capsys, failed):
+    # A refusal whose words no one reads any more is still logged and its lane retired; one that cannot be
+    # logged, or whose worktree's removal cannot be recorded, still names its cause and steps that work, the
+    # lane slot it may still hold included (#601). Once the new lane may have launched, its agent may have
+    # committed, so the step never says to run the resume again, which would refuse for good.
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    limit_lanes(lab.root, max=1)
+    monkeypatch.chdir(lab.root)
+
+    def refused(*_, **__):
+        raise plain.Unanswered("no answer")
+
+    def unread(*_):
+        raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+    with monkeypatch.context() as start:
+        start.setattr(plain, "spawn" if failed == "launch" else "add_worktree", refused)
+        if failed == "print":
+            start.setattr(sys.stderr, "write", unread)
+        elif failed == "log":
+            start.setattr(lanes, "append", _full(lanes.append, "lane.refused"))
+        elif failed == "removal":
+            start.setattr(lanes, "update_record", _full(lanes.update_record, "removing"))
+        code = _resume(lab, lane)
+    said = capsys.readouterr().err
+    (new,) = set(lanes.records(lab.root)) - {lane}
+    assert code == 1, said
+    if failed == "print":
+        assert lab.kinds(new) == ["lane.refused", "lane.retired"]
+        return
+    words = {"removal": {"retired": f" and lane {new} is retired"}, "launch": {"launched": new}}
+    assert f"steward lane start: {new}: no answer{_stopped(lab, lane, **words.get(failed, {}))}" in said, said
+    if failed == "log":
+        assert said.endswith(
+            f"steward lane start: {new}: its refusal is not all logged: [Errno 28] No space left on device; "
+            f"its record may hold a slot until `steward lane retire {new}`\n"
+        )
+        assert cli.main(["lane", "retire", new]) == 0 and _resume(lab, lane) == 0
+
+
+@pytest.mark.parametrize(
+    ("unwritten", "what"),
+    [("lane.supervisor", "supervisor"), ("resumed_by", "expectation"), ("expect.added", "expectation")],
+)
+def test_a_start_that_cannot_record_all_once_its_agent_runs_warns_and_keeps_its_lane_live(
+    lab, monkeypatch, capsys, unwritten, what
+):
+    # The agent runs, so a `lane.refused` would log a healthy lane failed, for good (#601).
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author", "--pr", "7")
+    monkeypatch.chdir(lab.root)
+    with monkeypatch.context() as start:
+        start.setattr(lanes, "append", _full(lanes.append, unwritten))
+        start.setattr(lanes, "update_record", _full(lanes.update_record, unwritten))
+        code = _resume(lab, lane)
+    out, said = capsys.readouterr()
+    (new,) = set(lanes.records(lab.root)) - {lane}
+    plain.end_supervisor(new, lanes.owned(lab.root, new))  # the fixture ends only what the log names
+    cause = f"its {what} is not logged: [Errno 28] No space left on device"
+    assert (code, out, said) == (0, f"{new}\n", f"steward lane start: {new}: it runs; {cause}\n")
+    assert "lane.refused" not in lab.kinds(new) and lab.status(new) not in lanes.TERMINAL
 
 
 # macOS's vm_stat: 900000 pages free, inactive and speculative, of 16 KiB, are 14062 MiB available

@@ -19,6 +19,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
+
 from steward import __version__ as steward_version
 from steward import orca
 from steward.project import register, registry_path
@@ -55,6 +57,20 @@ NO_ORCA = {"PATH": "", "ORCA_CLI_BIN_DIR": "/nowhere"}
 # A secret-shaped string, and how `log.recordable` opens a reason it withholds from what it did not write.
 GITHUB_TOKEN = "ghp_" + "A1b2" * 9
 WITHHELD = "steward withheld what it did not write, which holds a secret-shaped string (GitHub token): "
+# What a command that needs the vault says with no agent, where steward starts none from the OS keyring as the
+# suite's environment shows no login (conftest); on a Mac the screen's login is whoever runs the suite's, so
+# steward looks into their Keychain, which holds no item for a row's vault
+LOCKED = (
+    "refused: the vault is locked, and steward sees no login of the owner's here to end an agent with (no "
+    "XDG_RUNTIME_DIR, or on macOS a /dev/console that is not theirs), so it starts none from the OS keyring; "
+    "the owner unlocks it with `steward secret unlock` at their own terminal"
+)
+if sys.platform == "darwin":
+    LOCKED = (
+        "refused: the vault is locked, and the OS keyring holds no password for it; the owner unlocks it "
+        "with `steward secret unlock` at their own terminal, or keeps its password there with `steward "
+        "secret remember` at that terminal, so that steward unlocks it with no prompt"
+    )
 # Words of Orca's, git's or the system's shaped as a step of steward's, U+00A0 for their spaces (#322, #356)
 STEP = "x; stop the worker and delete its worktree by hand, then retire the lane again".replace(
     " ", chr(0xA0)
@@ -93,6 +109,14 @@ def folds(directory):
     """Whether the disk of `directory` folds case, as a Mac's does."""
     (directory / "Abc").touch()
     return (directory / "abc").exists()
+
+
+def needs(what, directory=Path("/tmp")):
+    """Skip the row where it can mean nothing, as this system, or the disk of `directory`, lacks `what`."""
+    if what == "paths past 1024 bytes" and os.pathconf(directory, "PC_PATH_MAX") <= 1024:
+        pytest.skip("this system takes no path longer than 1024 bytes")
+    elif what in ("Landlock", "inotify", "SCM_MAX_FD") and sys.platform != "linux":
+        pytest.skip(f"{what} is Linux's")
 
 
 def write_script(path, body):

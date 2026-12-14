@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, TIMEOUT, limited, old_host_id, soon, steward, write_script
+from helpers import CHECKOUT, LOCKED, TIMEOUT, limited, needs, old_host_id, soon, steward, write_script
 from lanefixtures import build
 
 from steward import cli, config, doctor, events, lanes, process, scrub, secret, watch
@@ -34,13 +34,7 @@ from steward.scrub import SecretError
 VALUE = "correct-horse-" + "battery-staple"
 OTHER = "staple-battery-" + "horse-correct"  # the value of the fake vault's second entry, agents/app/db/main
 PASSWORD = "tr0ub4dor-" + "and-three"  # the fake vault's, which the fake keepassxc-cli knows by its hex alone
-# What a command that needs the vault says with no agent, where steward starts none from the OS keyring as the
-# suite's environment shows no login (conftest)
-LOCKED = (
-    "refused: the vault is locked, and steward sees no login of the owner's here to end an agent with (no "
-    "XDG_RUNTIME_DIR, or on macOS a /dev/console that is not theirs), so it starts none from the OS keyring; "
-    "the owner unlocks it with `steward secret unlock` at their own terminal"
-)
+MODE = "stat -f %Lp" if sys.platform == "darwin" else "stat -c %a"  # prints a file's mode in octal
 UNLOCKED = (
     "unlocked: the agent holds the vault until `steward secret lock`, an hour without a request, or the "
     "end of this terminal's session\n"
@@ -156,7 +150,7 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
         f'[ -p "$6" ] || exit 1; cat "$6" > "{tmp_path / "imported.xml"}"; : > "$last";;\n'
         'merge*) [ -e "$last" ] || exit 1;;\n'
         f'db-create*) IFS= read -r again; [ "$again" = "$typed" ] && [ ! -e "$last" ] || exit 1\n'
-        f'[ -e "$4" ] || {{ printf key > "$4"; stat -c %a "$4" > "{tmp_path / "made-mode"}"\n'
+        f'[ -e "$4" ] || {{ printf key > "$4"; {MODE} "$4" > "{tmp_path / "made-mode"}"\n'
         'chmod 400 "$4"; }\n'
         "printf '\\003\\331\\242\\232\\147\\373\\113\\265' > \"$last\"\n"
         f'if [ -e "{tmp_path / "hold"}" ]; then echo $PPID > "{tmp_path / "caller.tmp"}"\n'
@@ -425,11 +419,15 @@ class Terminal:
         return tuple(int(text) if text.isdigit() else text for text in (path.read_text() for path in said))
 
     def close(self):
+        """End the session, as a closed terminal or a logout does; again does nothing."""
+        if self.master is None:
+            return
         self.leader.kill()
-        self.leader.wait()
         with contextlib.suppress(OSError):
             self.shown += os.read(self.master, 65536) if select.select([self.master], [], [], 0)[0] else b""
-        os.close(self.master)
+        os.close(self.master)  # before the wait: on macOS a leader does not end while its output waits unread
+        self.master = None
+        self.leader.wait()
 
 
 @contextlib.contextmanager
@@ -443,9 +441,10 @@ def terminal(project, tmp_path, *args, tty=True, **settings):
 
 def agents(tmp_path):
     """The row's live agents, by the tmp_path in their argv (OWNER's), their leaders aside."""
-    found = (int(entry.name) for entry in Path("/proc").glob("[0-9]*"))
-    shown = {pid: process.command(pid) or "" for pid in found if process.start_time(pid) is not None}
-    return [pid for pid, line in shown.items() if str(tmp_path) in line and "TIOCSCTTY" not in line]
+    listed = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,command="], capture_output=True, check=True)
+    rows = (line.split(None, 1) for line in listed.stdout.decode(errors="replace").splitlines())
+    shown = [row for row in rows if len(row) == 2 and str(tmp_path) in row[1] and "TIOCSCTTY" not in row[1]]
+    return [int(pid) for pid, _ in shown if process.start_time(int(pid)) is not None]
 
 
 @contextlib.contextmanager
@@ -601,8 +600,7 @@ def test_a_lock_a_logout_an_idle_agent_and_a_kill_each_clear_the_vault(vault, pr
             client.sendall(json.dumps({"lock": True}).encode())
             client.close()  # before the agent reads to its end, so it answers no one
         if ending == "logout":
-            session.leader.kill()
-            session.leader.wait()
+            session.close()
         if ending == "killed":
             os.kill(running[0], signal.SIGKILL)
         soon(lambda: not process.alive(*running), "end of the agent")
@@ -640,8 +638,7 @@ def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after
         if connections == "open at the logout":
             client = connected(project)
             client.sendall(json.dumps({**READ, "by": time.monotonic() + secret.WAIT}).encode())
-            session.leader.kill()
-            session.leader.wait()
+            session.close()
             client.shutdown(socket.SHUT_WR)
             assert answered(client) == b""
             soon(lambda: not process.alive(*running), "end of the agent with its session")
@@ -657,8 +654,7 @@ def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after
             )
             client.shutdown(socket.SHUT_WR)
             soon(lambda: vault.read_text().endswith(held), "start of the read")
-            session.leader.kill()
-            session.leader.wait()
+            session.close()
             (tmp_path / "held").write_text("")  # which lets the read end
             assert answered(client) == b""
             soon(lambda: not process.alive(*running), "end of the agent with its session")
@@ -851,7 +847,7 @@ def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
         "come back: unsearchable": f"{back}{searched}. The system said: [Errno 13] Permission denied",
         "come back: another errno": f"{back}. The system said: [Errno 5] Input/output error",
         "send: another errno": "refused: steward cannot send its request to the agent. The system said: "
-        "[Errno 105] No buffer space available",
+        f"[Errno {errno.ENOBUFS}] {os.strerror(errno.ENOBUFS)}",
         "receive: another errno": "refused: steward cannot receive the agent's answer. The system said: "
         "[Errno 5] Input/output error",
     }
@@ -1103,7 +1099,7 @@ def test_a_request_that_fails_is_dropped_and_the_agent_serves_the_next(vault, pr
     configure(project, "keepassxc")
     with unlocked(project, tmp_path) as (_, running):
         client = connected(project)
-        client.sendall(b"[" * 100000)
+        client.sendall(b"[" * 1_000_000)  # within `secret.LIMIT`
         client.shutdown(socket.SHUT_WR)
         assert answered(client) == b""
         assert secret._asked(project, READ, None) == {"values": [VALUE], "files": []}
@@ -1357,9 +1353,9 @@ def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, 
 # The OS keyring's tools, each a fake in the row's `system/`, which a row makes the system's default path, so
 # steward never finds the host's own: `secret-tool` and `gdbus` for Secret Service, `security` for the
 # macOS Keychain. Each logs its argv in `keyring-argv` and its environment in `keyring-env`; what it keeps is
-# in `keyring/`: `stored`, the secret as printf's octal escapes, never its bytes; `item`, the Keychain item's
-# data (the password's hex); `locked` and `unreachable`, a keyring locked or not answering; `reader`, the
-# owner of the environ of the process a lookup gives the password to: 0 for one that is not dumpable.
+# in `keyring/`: `stored`, the secret, never its bytes: as printf's octal escapes, or as its hex for the
+# Keychain; `locked` and `unreachable`, a keyring locked or not answering; `reader`, the owner of the environ
+# of the process a lookup gives the password to, on Linux: 0 for one that is not dumpable.
 SECRET_TOOL = r"""echo "secret-tool $*" >> "@log"; env > "@env"; K="@keyring"
 case "$1" in
 store) od -An -vto1 | xargs printf '\\%s' > "$K/stored";;
@@ -1373,21 +1369,22 @@ GDBUS = r"""echo "gdbus $*" >> "@log"; env > "@env"; K="@keyring"
 p="@ao []"; [ -f "$K/stored" ] && p="[objectpath '/org/freedesktop/secrets/collection/login/1']"
 if [ -f "$K/locked" ]; then echo "(@ao [], $p)"; else echo "($p, @ao [])"; fi"""
 SECURITY = r"""echo "security $*" >> "@log"; env > "@env"; K="@keyring"
+[ -f "$K/unreachable" ] && exit 1
 case "$1" in
 -i) IFS= read -r line; case "$line" in
-    "add-generic-password -U -s steward -a \"@vault\" -w "*) printf %s "${line##* -w }" > "$K/item";;
+    "add-generic-password -U -s steward -a \"@vault\" -w "*) printf %s "${line##* -w }" > "$K/stored";;
     esac;;
-find-generic-password) [ -f "$K/locked" ] && exit 36; [ -f "$K/item" ] || exit 44
-    case "$*" in *" -w") cat "$K/item"; echo;; *) echo 'keychain: "login.keychain-db"';; esac;;
-delete-generic-password) [ -f "$K/item" ] || exit 44; rm "$K/item";;
+find-generic-password) [ -f "$K/locked" ] && exit 36; [ -f "$K/stored" ] || exit 44
+    case "$*" in *" -w") cat "$K/stored"; echo;; *) echo 'keychain: "login.keychain-db"';; esac;;
+delete-generic-password) [ -f "$K/locked" ] && exit 36; [ -f "$K/stored" ] || exit 44; rm "$K/stored";;
 *) exit 2;;
 esac"""
 
 
 def os_keyring(project, tmp_path, *state, password=PASSWORD):
     """The OS keyring's fake tools in the row's `system/`, `state` (`stored`, `locked`, `unreachable`) set in
-    `keyring/`: the folder a row makes the system's default path. `stored` holds `password` as `secret-tool
-    store` would keep it."""
+    `keyring/`: the folder a row makes the system's default path. `stored` holds `password` as this system's
+    fake keeps it."""
     system, kept = tmp_path / "system", tmp_path / "keyring"
     system.mkdir(exist_ok=True)
     kept.mkdir(exist_ok=True)
@@ -1398,7 +1395,9 @@ def os_keyring(project, tmp_path, *state, password=PASSWORD):
             body = body.replace(name, str(value))
         write_script(system / tool, body)
     for name in state:
-        text = "".join(f"\\{byte:03o}" for byte in password.encode()) if name == "stored" else ""
+        mac, held = sys.platform == "darwin", password.encode()
+        text = held.hex() if mac else "".join(f"\\{byte:03o}" for byte in held)
+        text = text if name == "stored" else ""
         (kept / name).write_text(text)
     return system
 
@@ -1409,9 +1408,14 @@ def on_path(monkeypatch, system):
     monkeypatch.setattr(os, "confstr", lambda name: str(system) if name == "CS_PATH" else confstr(name))
 
 
+LOOKS = "security" if sys.platform == "darwin" else "gdbus"  # the tool that looks into the OS keyring
+
+
 def looked(project):
-    """What `gdbus` is given for the look into Secret Service, which reads no secret."""
+    """What LOOKS is given for the look, which reads no secret."""
     vault = project / "vault" / "agents.kdbx"
+    if LOOKS == "security":
+        return f"security find-generic-password -s steward -a {vault}\n"
     return (
         "gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets --method "
         f"org.freedesktop.Secret.Service.SearchItems {{'service': 'steward', 'vault': '{vault}'}}\n"
@@ -1434,6 +1438,8 @@ def test_a_command_that_needs_the_vault_starts_the_agent_from_the_os_keyring_wit
     # caller, until a lock or the end of the owner's login (their runtime directory gone). The password went
     # only through the tools' stdin and stdout: never argv, an environment, a log, an event or any output;
     # and only the agent, not dumpable, read it from the keyring, never the command that started it.
+    if ending == "logout" and LOOKS == "security":
+        pytest.skip("macOS's login is the screen's, which no row ends")
     configure(project, "keepassxc")
     system, runtime = os_keyring(project, tmp_path), tmp_path / "run"
     runtime.mkdir(mode=0o700)
@@ -1447,7 +1453,7 @@ def test_a_command_that_needs_the_vault_starts_the_agent_from_the_os_keyring_wit
     with terminal(project, tmp_path, *argv, tty=False, prompt=False, system=str(system)) as session:
         said = session.done()
     assert said == (0, "", "") and (tmp_path / "got").read_text() == VALUE
-    assert (tmp_path / "keyring" / "reader").read_text() == "0\n"
+    assert LOOKS == "security" or (tmp_path / "keyring" / "reader").read_text() == "0\n"
     [pid] = agents(tmp_path)
     running = pid, process.start_time(pid)
     try:
@@ -1460,12 +1466,14 @@ def test_a_command_that_needs_the_vault_starts_the_agent_from_the_os_keyring_wit
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)
-    gdbus, ls = looked(project), keepassxc(project, "ls", "")
-    attributes = f"service steward vault {project / 'vault' / 'agents.kdbx'}"
-    assert (tmp_path / "keyring-argv").read_text() == (
-        f"{gdbus}secret-tool store --label=steward: the password of {project / 'vault' / 'agents.kdbx'} "
-        f"{attributes}\n{gdbus}{gdbus}secret-tool lookup {attributes}\n"
-    )
+    look, ls = looked(project), keepassxc(project, "ls", "")
+    kept = project / "vault" / "agents.kdbx"
+    attributes = f"service steward vault {kept}"
+    store = f"secret-tool store --label=steward: the password of {kept} {attributes}"
+    read = f"secret-tool lookup {attributes}"
+    if LOOKS == "security":
+        store, read = "security -i", f"{look[:-1]} -w"
+    assert (tmp_path / "keyring-argv").read_text() == f"{look}{store}\n{look}{look}{read}\n"
     show = keepassxc(project, "show", "-s", "-a", "password", "agents/app/api")
     assert vault.read_text() == ls + ls + show + show
     nowhere(tmp_path, *said[1:])
@@ -1489,7 +1497,7 @@ def test_a_command_that_needs_the_vault_starts_the_agent_from_the_os_keyring_wit
         ),
         (
             ("stored", "unreachable"),
-            "steward cannot look into the OS keyring: gdbus could not look for it (exit 1); the owner "
+            f"steward cannot look into the OS keyring: {LOOKS} could not look for it (exit 1); the owner "
             "unlocks it with `steward secret unlock` at their own terminal, or runs this where the OS "
             "keyring answers, as in their desktop session",
             "gdbus",
@@ -1513,7 +1521,7 @@ def test_with_no_agent_and_no_password_from_the_os_keyring_a_read_refuses_naming
     configure(project, "keepassxc")
     system = os_keyring(project, tmp_path, *(state or ()))
     if state is None:
-        for tool in ("secret-tool", "gdbus"):
+        for tool in ("secret-tool", "gdbus", "security"):
             (system / tool).unlink()
     on_path(monkeypatch, system)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
@@ -1610,7 +1618,7 @@ def test_remember_keeps_only_a_password_that_opens_the_vault(vault, project, tmp
     assert (status, out) == (1, "") and err == "steward secret remember: " + {
         "agent markers": owned("steward secret remember", SEEN, "CLAUDECODE"),
         "no terminal": owned("steward secret remember", "stdin is no terminal"),
-        "unreachable": f"refused: gdbus could not look for it (exit 1). The vault: {vault_path}",
+        "unreachable": f"refused: {LOOKS} could not look for it (exit 1). The vault: {vault_path}",
         "wrong password": f"refused: keepassxc-cli could not read it (exit 1). The vault: {vault_path}",
     }[case] + "\n"
     assert not (tmp_path / "keyring" / "stored").exists()
@@ -1886,9 +1894,10 @@ def test_doctor_shows_whether_the_agent_starts_from_the_os_keyring_without_readi
         "OK",
         "on: the OS keyring holds the vault's password, so the agent starts with no prompt",
     )
-    monkeypatch.delenv("XDG_RUNTIME_DIR")
-    assert line() == ("OK", f"off: {secret.NO_LOGIN}")
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    if LOOKS == "gdbus":  # on macOS the login is the screen's
+        monkeypatch.delenv("XDG_RUNTIME_DIR")
+        assert line() == ("OK", f"off: {secret.NO_LOGIN}")
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     (tmp_path / "keyring" / "locked").touch()
     assert line() == (
         "WARN",
@@ -1898,7 +1907,7 @@ def test_doctor_shows_whether_the_agent_starts_from_the_os_keyring_without_readi
     (tmp_path / "keyring" / "unreachable").touch()
     assert line() == (
         "OK",
-        "off: steward cannot look into the OS keyring: gdbus could not look for it (exit 1)",
+        f"off: steward cannot look into the OS keyring: {LOOKS} could not look for it (exit 1)",
     )
     vault_path = project / "vault" / "agents.kdbx"
     vault_path.parent.chmod(0)  # never read as no vault, which would name `create`
@@ -1974,7 +1983,7 @@ def test_only_the_owner_s_uid_reaches_the_agent(vault, project, tmp_path):
         assert stat.S_IMODE(folder.stat().st_mode) == 0o700
         held = (folder / "agent.sock").stat()
         assert stat.S_ISSOCK(held.st_mode) and stat.S_IMODE(held.st_mode) == 0o600
-        for name in ("environ", "mem"):
+        for name in ("environ", "mem") if Path("/proc").is_dir() else ():
             with pytest.raises(PermissionError):
                 (Path("/proc") / str(pid) / name).read_bytes()
     with unlocked(project, tmp_path, uid=os.getuid() + 1):
@@ -2000,8 +2009,9 @@ def test_the_command_runs_in_steward_s_place(vault, tmp_path):
     assert child.returncode == 3
     assert (tmp_path / "got").read_text() == "TERM\n" and int((tmp_path / "pid").read_text()) == child.pid
     assert (tmp_path / "tty").exists()
-    ignored = int((tmp_path / "ignored").read_text(), 16)
-    assert not [number for number in (signal.SIGPIPE, signal.SIGXFSZ) if ignored >> (number - 1) & 1]
+    if sys.platform == "linux":  # macOS's ps tells no ignored signal
+        ignored = int((tmp_path / "ignored").read_text(), 16)
+        assert not [number for number in (signal.SIGPIPE, signal.SIGXFSZ) if ignored >> (number - 1) & 1]
 
 
 @pytest.mark.parametrize(
@@ -2056,6 +2066,8 @@ def test_a_file_binding_is_a_file_of_its_own_that_no_name_reaches(vault, project
     # the descriptor's offset, so the value reads once, as DESIGN states. A leftover of a dead run and a
     # folder named for the run's PID stay as they were, and stop nothing. The exec is faked, so it runs
     # in-process.
+    if not macos and not hasattr(os, "O_TMPFILE"):
+        pytest.skip("this system has no O_TMPFILE")
     folder = project / "local" / "secret"
     (folder / str(os.getpid())).mkdir(mode=0o700, parents=True)
     (folder / str(os.getpid()) / "0").write_text("a dead run's")
@@ -2074,7 +2086,8 @@ def test_a_file_binding_is_a_file_of_its_own_that_no_name_reaches(vault, project
         seen["fd"], seen["inherited"] = descriptor, os.get_inheritable(descriptor)
         seen["read"] = os.read(descriptor, 1 << 16) + opened() + opened()
         seen["T"], seen["mode"] = env["T"], stat.S_IMODE(os.stat(env["K"]).st_mode)
-        seen["where"] = os.readlink(f"/proc/self/fd/{descriptor}")
+        if sys.platform == "linux":  # macOS names the file of no descriptor there
+            seen["where"] = os.readlink(f"/proc/self/fd/{descriptor}")
         seen["named"] = sorted(path.relative_to(folder) for path in folder.rglob("*"))
         os.close(descriptor)
         raise FileNotFoundError(errno.ENOENT, "faked")
@@ -2087,9 +2100,10 @@ def test_a_file_binding_is_a_file_of_its_own_that_no_name_reaches(vault, project
         "steward secret run: refused: the command could not be exec'd (ENOENT). The command: cmd\n",
     )
     assert seen.pop("fd") > 2 and seen.pop("inherited")
-    where = Path(seen.pop("where"))
-    assert where.parent == folder.resolve() and where.name.endswith(" (deleted)")
-    assert where.name.startswith("tmp" if macos else "#")  # which of the two made it
+    if sys.platform == "linux":
+        where = Path(seen.pop("where"))
+        assert where.parent == folder.resolve() and where.name.endswith(" (deleted)")
+        assert where.name.startswith("tmp" if macos else "#")  # which of the two made it
     read = OTHER.encode() * (1 if macos else 3)
     assert seen == {"read": read, "T": VALUE, "mode": 0o600, "named": left}
     assert sorted(path.relative_to(folder) for path in folder.rglob("*")) == left
@@ -2127,6 +2141,7 @@ def test_a_caller_that_may_write_nowhere_gets_its_file_from_the_agent(vault, pro
     # file there and sends it over the socket, and the caller execs the command with it without writing the
     # folder. The command reads the value, beside an `--env` value of another entry, each its own; nothing
     # but the agent's socket and lock stays in the folder.
+    needs("Landlock")
     configure(project, "keepassxc")
     folder = project / "local" / "secret"
     script = f'(: > "{folder / "probe"}") 2>&- || printf "unwritable "; printf "%s " "$T"; cat "$K"'
@@ -2150,6 +2165,7 @@ def test_a_lane_s_own_run_makes_its_file_in_its_temp_dir(vault, project, tmp_pat
     # which holds an owner-side run's files: under a sandbox that lets it write only that dir and what a Codex
     # lane may (state/, local/cache/), the command reads each value, its own. No name is made in the dir at
     # any point, so no end of the run can leave one, even where $TMPDIR is a link (inotify sees each name).
+    needs("inotify")
     lanes.write_record(project, "lane_a", {"backend": "plain", "kind": "author"})
     temp, cache = tmp_path / "lane-tmp", project / "local" / "cache"
     temp.mkdir()
@@ -2210,6 +2226,8 @@ def test_a_run_takes_its_stated_maximum_of_file_bindings_and_the_agent_says_why_
     # send imports nothing then (`socket.send_fds` imports `array` when called, #425). The exec is faked, so
     # it runs in-process.
     configure(project, "keepassxc")
+    if cap > secret.FILES:
+        needs("SCM_MAX_FD")
     monkeypatch.setattr(secret, "FILES", cap)
     seen = []
 
@@ -2229,14 +2247,14 @@ def test_a_run_takes_its_stated_maximum_of_file_bindings_and_the_agent_says_why_
     assert (vault.read_text() == keepassxc(project, "ls", "")) == (count > cap)  # the unlock's check alone
 
 
-@pytest.mark.parametrize("cut", ["Linux", "macOS, faked", "room, faked"])
+@pytest.mark.parametrize("cut", ["Linux", "macOS, faked: EMFILE", "macOS, faked: EMSGSIZE", "room, faked"])
 def test_descriptors_cut_short_name_the_open_file_limit_only_when_it_is_met(
     vault, project, tmp_path, monkeypatch, capfd, cut
 ):
     # The system hands over the agent's descriptors only while the caller has room for them: at its open-file
     # limit some never arrive, which the caller is told by that reason, never to lock and unlock again, and
-    # each one that came is closed. Linux hands over those that fit and sets MSG_CTRUNC; macOS (XNU's
-    # unp_externalize) closes them all and fails the receive with EMSGSIZE, which is faked here. Every
+    # each one that came is closed. Linux hands over those that fit and sets MSG_CTRUNC; macOS closes them all
+    # and fails the receive, with EMFILE on 27.2.1 or EMSGSIZE (XNU's unp_externalize), faked here. Every
     # descriptor below `top` is taken, and the limit leaves room above it for the socket and one file of the
     # two. The limit is named only when steward then meets it: descriptors cut short with room for them all,
     # as a security module that refuses them gives (MSG_CTRUNC faked, the limit left as it is), are refused
@@ -2248,8 +2266,9 @@ def test_descriptors_cut_short_name_the_open_file_limit_only_when_it_is_met(
         chunk, given, flags, address = received(*args)
         for fd in given:
             os.close(fd)
-        if cut == "macOS, faked":
-            raise OSError(errno.EMSGSIZE, os.strerror(errno.EMSGSIZE))
+        if cut.startswith("macOS"):
+            number = getattr(errno, cut.rpartition(" ")[2])
+            raise OSError(number, os.strerror(number))
         return chunk, [], flags | socket.MSG_CTRUNC, address
 
     if cut != "Linux":
@@ -2387,7 +2406,8 @@ def test_no_end_of_a_run_leaves_its_file(vault, project, tmp_path, during, numbe
         with contextlib.suppress(ProcessLookupError):  # the lookup SIGKILLed steward leaves
             os.kill(int(pid.read_text()), signal.SIGKILL)
     else:
-        assert got.read_bytes() == 2 * VALUE.encode()
+        # macOS's open of the path shares the descriptor's offset, so there the value reads once
+        assert got.read_bytes() == (1 if sys.platform == "darwin" else 2) * VALUE.encode()
     assert child.returncode == -number
     assert not list((project / "local" / "secret").iterdir())
     assert VALUE.encode() not in out + err + logged(project)
@@ -2659,12 +2679,17 @@ def test_a_caller_the_agent_s_full_queue_turns_away_tries_again_for_wait_seconds
     with (
         held_vault(project) as folder,
         socket.socket(socket.AF_UNIX) as agent,
-        socket.socket(socket.AF_UNIX) as queued,
+        contextlib.ExitStack() as stack,
     ):
         with secret._within(folder):
             agent.bind(secret.SOCKET)
-            agent.listen(0)  # which the one connection never accepted fills
-            queued.connect(secret.SOCKET)
+            agent.listen(0)  # which one connection never accepted fills, on macOS as many as it lets wait
+            queued = []
+            with contextlib.suppress(BlockingIOError, ConnectionRefusedError):
+                while True:
+                    queued.append(stack.enter_context(socket.socket(socket.AF_UNIX)))
+                    queued[-1].setblocking(False)
+                    queued[-1].connect(secret.SOCKET)
         started = time.monotonic()
         with pytest.raises(Refusal) as refused:
             secret._asked(project, READ, None)
@@ -3141,13 +3166,12 @@ def revealed(project, entry="agents/app/api", *, tty_in=True, tty_out=True):
     command = [CHECKOUT / "bin" / "steward", "secret", "show", entry, "--reveal"]
     try:
         with subprocess.Popen(command, cwd=project, env=os.environ, **pipes) as child:
-            os.close(slave)
             out, err = child.communicate(timeout=TIMEOUT)
         shown = out or b""
-        with contextlib.suppress(OSError):  # EIO once the terminal has nothing more
-            while select.select([master], [], [], 0)[0] and (chunk := os.read(master, 4096)):
-                shown += chunk
+        while select.select([master], [], [], 0)[0] and (chunk := os.read(master, 4096)):
+            shown += chunk
     finally:
+        os.close(slave)  # only now: macOS drops what a terminal holds unread once its last user closes it
         os.close(master)
     return child.returncode, shown, err.decode()
 
@@ -3277,6 +3301,8 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     # C1 in a stored line, as the write path refuses it; one a pattern or a view added since a scan saw the
     # file clean finds. And a file `get --to-file` of this host made while it is there, however long its
     # path, by this host's record, which names it by the path it resolves to.
+    if found == "a long path":
+        needs("paths past 1024 bytes")
     rotate = "rotate that secret, and remove it there"
     why = "which no write of steward's makes"
     if found == "a day file":

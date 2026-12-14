@@ -28,7 +28,7 @@ CHECKOUT = Path(__file__).resolve().parent.parent
 FIXTURES = CHECKOUT / "tests" / "fixtures"
 # The most a steward command a test runs may take unless the row says otherwise: about eight times the slowest
 # whole row in CI (7.7 s), and short enough that a command that hangs fails by name inside CI's 20-minute job,
-# whose suite takes up to about 14 min 30 s on a slow runner, rather than have the job cancelled with no row
+# whose suite takes up to about 15 min on a slow runner, rather than have the job cancelled with no row
 # named (#284, #312, #347, #416, #591).
 TIMEOUT = 60
 # The fake Orca CLI's behaviours: answer the worker-list probe with recorded output, fail it, answer it in a

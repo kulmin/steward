@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 from helpers import ADOPT, CHECKOUT, STEP, TIMEOUT, Cut, on_host, set_memory, soon, steward, write_script
-from lanefixtures import Session, git, orca_lab, plain_lab, trust
+from lanefixtures import Session, git, orca_lab, plain_lab
 
 from steward import (
     blobs,
@@ -616,7 +616,7 @@ def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(
     (project / ".claude" / "settings.local.json").unlink()  # which a running Claude reads once it is there
     dead = {"pid": os.getpid(), "started": "0", "agent": "codex"}
     events.replace(record, json.dumps(dead), top=events.local_dir(project))
-    session = Session(tmp_path / "agents", "claude", project, "--setting-sources=user,local")
+    session = Session(tmp_path / "agents", "claude", project)
     other = Session(tmp_path / "agents", "claude", project)
     try:
         with watch.locked(record.parent / "lanes.lock", top=events.local_dir(project), cause="held"):
@@ -626,7 +626,7 @@ def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(
         assert f"watchers: {', '.join(names)} run for as long as it lives" in said and "kept: the MCP" in said
         soon(lambda: (record.parent / "lanes.json").exists(), "the watcher that waited for its lock")
         assert starts() == [{"agent": "claude", "adopted": True}]
-        assert init.guard_root(project, write=False)[0][0]
+        assert init.guard_root(project, write=False)["claude"][0]
         twin = steward(
             "watch", "lanes", "--parent", str(pid), cwd=project
         )  # armed twice, it waits for no handoff
@@ -719,58 +719,122 @@ def test_adopting_in_a_session_steward_root_started_changes_nothing(project, tmp
         assert code == 0 and f"ready: this {agent} session (pid {session.process.pid}) coordinates " in said
         assert (cache.monitors_dir(project) / watch.ROOT).read_bytes() == record and "kept:" not in said
         assert [event["kind"] for event in logged(project, "root")].count("root.started") == 1
-        session.nest("exec")  # an agent its tool runs is a session of its own, never the root
+        # An agent its tool runs is a session of its own, never the root: also a Claude by its versioned path,
+        # which a session hands its tools
+        versioned = tmp_path / "claude" / "versions" / "2.1.346"
+        versioned.parent.mkdir(parents=True)
+        shutil.copy(session.script, versioned)
+        session.nest("exec", script=None if wrapped else versioned)
         code, said = session.steward("adopt")
         assert code == 1 and said.endswith(f" still runs: {agent}, pid {session.process.pid}\n"), said
     finally:
         session.end()
 
 
-UNFIT = {  # the session's agent, its arguments, its cwd below the root, its environment, what it says
-    "below the root": ("claude", (), "src", {}, "keeps it off the owner: it was not started at the root "),
-    "a lane": ("claude", (), "", {"STEWARD_LANE": "lane_1"}, "the role here is lane "),
-    "no guard": (
-        "codex",
-        (),
-        "",
-        {},
-        "lets the codex coordinator ask the owner interactively. `steward init",
-    ),
-    "late guard": ("codex", (), "", {}, "keeps it off the owner: that changed after it started, and Codex"),
-    "other settings": ("claude", ("--setting-sources", "user"), "", {}, "with --setting-sources user."),
-    "no settings": ("claude", ("--restricted", "--tools", "default"), "", {}, "started with --restricted."),
-    "restricted": ("claude", (), "", {"CLAUDE_CODE_RESTRICTED": "1"}, "with CLAUDE_CODE_RESTRICTED set"),
-    "other folder": ("codex", ("-C", "/"), "", {}, "keeps it off the owner: it was started with -C"),
-    "untrusted": ("codex", (), "", {}, "its config does not trust the root"),
-    "unreadable guard": ("claude", (), "", {}, "cannot be read as claude's settings"),
-    "shared server": ("codex", ("-p", "a b", "--b", "app-server"), "", {}, "tools in a shared app server"),
+UNFIT = {  # the session's cwd below the root, its environment, what it says
+    "below the root": ("src", {}, "keeps it off the owner: it was not started at the root "),
+    "a lane": ("", {"STEWARD_LANE": "lane_1"}, "the role here is lane "),
+    "unreadable guard": ("", {}, "cannot be read as claude's settings"),
 }
 
 
 @pytest.mark.parametrize("cause", UNFIT)
 def test_a_session_that_cannot_coordinate_is_told_why_and_nothing_changes(project, tmp_path, cause):
-    agent, args, below, env, why = UNFIT[cause]
+    below, env, why = UNFIT[cause]
     (project / "src").mkdir(exist_ok=True)
-    guard = project / dispatch.NO_ASK_FILES[agent][0]
-    trust(project, "untrusted" if cause == "untrusted" else "trusted")
-    if cause == "no guard":
-        guard.unlink()
-    elif cause == "unreadable guard":
+    guard = project / dispatch.NO_ASK_FILES["claude"]
+    if cause == "unreadable guard":
         guard.write_text("[")
-    session = Session(tmp_path / "agents", agent, project / below, *args, env=env)
+    held = guard.read_bytes()
+    session = Session(tmp_path / "agents", "claude", project / below, env=env)
     try:
-        if cause == "late guard":  # as `steward init` adds it once adopt refused for want of it
-            soon(lambda: process.begun(session.process.pid) < time.time() - 1, "a second of the session")
-            guard.unlink()
-            init.guard_root(project)
-        held = guard.read_bytes() if guard.exists() else None
         code, said = session.steward("adopt")
     finally:
         session.end()
-    assert code == 1 and said.startswith("steward adopt: ") and why in said, said
+    assert code == 1 and "steward adopt: " in said and why in said, said
     assert not (cache.monitors_dir(project) / watch.ROOT).exists()
     assert "root.started" not in [event["kind"] for event in logged(project, "root")]
-    assert (guard.read_bytes() if guard.exists() else None) == held
+    assert guard.read_bytes() == held
+
+
+@pytest.fixture
+def adopt(project, monkeypatch, capsys):
+    """`steward adopt` by a session of the agent and arguments given, or by none steward sees: its exit status
+    and what it printed. No watcher starts."""
+    session = subprocess.Popen(["sleep", "60"], cwd=project)
+    monkeypatch.setattr(launch, "_arm", lambda *_: [])
+
+    def run(agent, given=""):
+        found = None if given is None else (agent, given, [session.pid])
+        monkeypatch.setattr(environment, "session", lambda: found)
+        code = launch.run_adopt(argparse.Namespace(project=str(project)))
+        said = capsys.readouterr()
+        return code, said.out + said.err
+
+    run.pid = session.pid
+    yield run
+    session.kill()
+    session.wait()
+
+
+@pytest.mark.parametrize(
+    "cause", ["shared server", "no settings", "late settings", "no process and the owner's"]
+)
+def test_a_codex_session_that_cannot_coordinate_is_told_the_one_way_that_works(
+    project, adopt, monkeypatch, cause
+):
+    # #593: whatever keeps it out, one refusal, once the root's file holds what the next session reads; the
+    # owner's own value stays and is named, or the next one would be refused the same.
+    file, set_first = project / ".codex" / "config.toml", ""
+    if cause == "no settings":
+        file.unlink()
+    elif cause.endswith("the owner's"):
+        file.write_text('sandbox_mode = "read-only"\n')
+        set_first = f'set sandbox_mode = "danger-full-access" in {file}, which sets it otherwise, then '
+    elif cause == "late settings":
+        soon(lambda: process.begun(adopt.pid) < time.time() - 1, "a second of the session")
+        file.touch()
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "t")
+    given = {"shared server": "app-server --listen x"}.get(cause, None if set_first else "")
+    code, said = adopt("codex", given)
+    assert code == 1 and said.endswith(
+        f"steward adopt: you are not the coordinator: {set_first}quit this Codex and start"
+        " `codex --no-daemon` at the root, and trust the folder if it asks\n"
+    ), said
+    assert ("has full access to this machine" in said) is (cause == "no settings")
+    assert init.guard_root(project, write=False)["codex"][0] and watch.armed(project) is None
+    assert ('sandbox_mode = "read-only"' in file.read_text()) is bool(set_first)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes in a mode-500 directory")
+def test_a_claude_adoption_needs_nothing_of_codex_s_file_and_says_what_it_writes_there(project, adopt):
+    # #593: that file gives every Codex at the root full access, so it is never written in silence
+    file = project / ".codex" / "config.toml"
+    file.unlink()
+    file.parent.chmod(0o500)
+    try:
+        code, said = adopt("claude")
+        assert code == 0 and said.startswith("adopted: ") and "\nwarning: " in said, said
+        assert f"{file} does not set " in said and "cannot be written" in said, said
+    finally:
+        file.parent.chmod(0o700)
+    code, said = adopt("claude")
+    assert code == 0 and f"\nguard: wrote: {file}, so a codex session at the root " in said, said
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens a mode-000 file")
+@pytest.mark.parametrize("fault", ["no TOML", "adopt's lock"])
+def test_a_session_on_record_is_never_told_that_it_does_not_coordinate(project, adopt, fault):
+    # #593: the skill has a refused session stop coordinating, and runs this after every compaction
+    assert adopt("claude")[0] == 0
+    if fault == "no TOML":
+        (project / "project.toml").write_text("[")
+    else:
+        (cache.monitors_dir(project) / f"{watch.ROOT}.lock").chmod(0)
+    code, said = adopt("claude")
+    assert code == 0 and said.startswith("ready: "), said
+    assert ("\nwarning: " in said) is (fault == "no TOML"), said
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
@@ -784,10 +848,7 @@ def test_a_session_is_found_on_either_system_under_any_name_of_its_home(
     # to (`-ww`), and lsof escapes each byte its locale does not print. Faked here, on no real Mac.
     home = tmp_path / "zoë's b" / ("x" * 80)
     home.mkdir(exist_ok=True)
-    trust(project)
-    # A prompt may name what a session is refused for: Linux alone tells it from an option
-    named = "why do claude --restricted, --setting-sources user and codex -C src --cd src --worktree fail?"
-    session = Session(home, agent, project, *([named] if platform == "linux" else []))
+    session = Session(home, agent, project)
     cut = (
         f'case "$*" in *-ww*) exec {shutil.which("ps")} "$@" ;; esac; {shutil.which("ps")} "$@" | cut -c1-79'
     )
@@ -799,7 +860,7 @@ def test_a_session_is_found_on_either_system_under_any_name_of_its_home(
     monkeypatch.setattr(sys, "platform", platform)
     try:
         found, given, pids = environment.session()
-        launch._fit(project, found, given, pids[0], dict(os.environ))
+        launch._fit(project, found, given, pids[0], [])
         assert (found, pids) == (agent, [session.process.pid])
     finally:
         session.end()

@@ -33,8 +33,9 @@ file. Claude Code has a built-in skill of that name, which only the user may sta
    **Never rebuild state from a compaction summary:** this is the state you work from, and you read the log
    span (`steward log --since <when>`) before you replace what you believed.
 3. **The lease, before you bind the run** (your first `steward lane start` binds it):
-   doctor's `lease` line must be OK, `held by <this host> ... here`. When no machine holds it, take it with
-   `steward lease take`. When another machine holds it, stop: this host coordinates nothing, and only the
+   doctor's `lease` line must be OK, `held by <this host> ... here`. When none ever held it, take it with
+   `steward lease take`; when one released it in a handoff, with `steward resume`, which takes over the lanes it
+   parked. When another machine holds it, stop: this host coordinates nothing, and only the
    owner's explicit OK allows a steal (`steward-portability`).
 4. **Arm the relay,** your one Monitor (never a background shell), at its longest timeout: `steward watch
    relay`. `steward root` or `steward adopt` already runs the watchers detached, each for as long as you
@@ -56,9 +57,8 @@ Codex: arm no watcher yourself. `steward root --agent codex` or `steward adopt` 
 `expectations`, `github`, `tool` and each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries,
 which `steward inbox drain` prints as entries of type `line`, beside the lanes' reports. They run while this
 root runs and are armed again at its next start, so drain as you start, and run `steward adopt` when doctor's
-`watchers` line names one stopped. It refuses in a session whose tools run in Codex's shared app server, which
-outlives the session, and in one that did not read its question guard (missing, changed after it
-started, or in a root its config does not trust): only then does the owner start the root with `steward root --agent codex`. On the plain
+`watchers` line names one stopped. Where it refuses, tell the owner what it says: quit this Codex and start
+`codex --no-daemon` at the root, and trust the folder if it asks. On the plain
 backend nothing wakes a Codex root (DESIGN §2, Known limits). Your project
 facts are the notes in `<root>/memory/`, as a Claude root's memory: `steward root --agent codex` runs
 `steward memory export` before it launches you, which writes them into your home's `AGENTS.md`, so you
@@ -187,7 +187,7 @@ holds, and steward refuses it only in the terminal that coordinates that Run or 
 this terminal coordinates, never knowing whether that one is still open. A kept Run named as one this terminal
 coordinates, which Orca refused all the same, needs no drop: the next pull here (the watcher's, or `steward
 inbox drain` while none runs) logs what it holds once Orca gives it. For any other reason, this process is not
-your terminal: the watchers run where `steward root` started this root, so record an owner request whose step
+your terminal: the watchers run where `steward root` or `steward adopt` armed them, so record an owner request whose step
 is to start the root again with `steward root` from your terminal (a tmux started there will do), and run
 `steward inbox drain` there meanwhile.
 

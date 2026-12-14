@@ -129,7 +129,7 @@ def _init(root: Path, environ: dict[str, str], new: bool) -> int:
     link_memory(root, environ)
     for warning in memory_overrides(root, environ):
         print(log.inert(f"WARN: {warning}"))
-    for guarded, said in guard_root(root):
+    for guarded, said in guard_root(root).values():
         print(log.inert(said if guarded else f"WARN: {said}"))
     # Each repo's clone, where none is here yet, as on a new project's machine, so a lease and a lane find it;
     # after the block that excludes it, and before Orca registers it below (#573)
@@ -465,13 +465,14 @@ def quoted(root: Path) -> str:
     return "".join(words)
 
 
-def guard_root(root: Path, *, write: bool = True) -> list[tuple[bool, str]]:
+def guard_root(root: Path, *, write: bool = True) -> dict[str, tuple[bool, str]]:
     """Each agent's guard against interactive questions at the root (`dispatch.NO_ASK_FILES`), which a
-    coordinator session there reads from its working directory: whether it holds, and a line that says so.
-    One missing is written, beside what the file holds (`dispatch.guarded`), unless doctor only looks
-    (`write`); a file steward cannot read as the agent's stays as it is."""
-    said = []
-    for agent, (name, _) in dispatch.NO_ASK_FILES.items():
+    coordinator session there reads from its working directory, and what else Codex's needs to coordinate
+    (`dispatch.CODEX_ROOT`): whether the file holds it, and a line that says so, one written naming what it
+    gives the agent. What is missing is written, beside what the file holds (`dispatch.guarded`), unless the
+    caller only looks (`write`); a file steward cannot read as the agent's, or write, stays as it is."""
+    found = {}
+    for agent, name in dispatch.NO_ASK_FILES.items():
         path = root / name
         try:
             try:
@@ -479,25 +480,31 @@ def guard_root(root: Path, *, write: bool = True) -> list[tuple[bool, str]]:
             except FileNotFoundError:
                 held = None
             text = dispatch.guarded(agent, held)
+            given = dispatch.codex_set(held) if agent == "codex" else {}
         # a link, no JSON or TOML as the agent reads it, of another shape, or too deep for Python's json
         except (OSError, ValueError, RecursionError) as error:
-            said.append(
-                (False, f"{path} cannot be read as {agent}'s settings ({error}); add its guard by hand")
+            found[agent] = (
+                False,
+                f"{path} cannot be read as {agent}'s settings ({error}); add its guard by hand",
             )
+            continue
+        unset = [key for key, value in given.items() if value is None]
+        lacks = f"does not set {', '.join(unset)}" if unset else "lets Claude ask the owner interactively"
+        if text is None:
+            found[agent] = True, f"ok: {path} holds what a {agent} coordinator needs"
+        elif not write:
+            found[agent] = False, f"{path} {lacks}"
         else:
-            if text is None:
-                said.append(
-                    (True, f"ok: {path} keeps the {agent} coordinator from asking the owner interactively")
-                )
-            elif not write:
-                said.append((False, f"{path} lets the {agent} coordinator ask the owner interactively"))
-            else:
+            try:
                 events.replace(path, text, top=root)
-                done = "wrote" if held is None else "added the guard to"
-                said.append(
-                    (True, f"{done}: {path}, so the {agent} coordinator asks the owner nothing interactively")
-                )
-    return said
+            except OSError as error:
+                again = f"`steward init {quoted(root)}` adds it once it can be"
+                found[agent] = False, f"{path} {lacks}, and cannot be written ({error}): {again}"
+                continue
+            means = [dispatch.CODEX_ROOT[key][1] for key in unset] or ["asks the owner nothing interactively"]
+            done = "wrote" if held is None else f"added {', '.join(unset) or 'the guard'} to"
+            found[agent] = True, f"{done}: {path}, so a {agent} session at the root {', '.join(means)}"
+    return found
 
 
 def claude_memory(root: Path, environ: Mapping[str, str]) -> Path:

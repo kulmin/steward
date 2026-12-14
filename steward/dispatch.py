@@ -67,27 +67,47 @@ OWNER_CODEX_HOME = "STEWARD_OWNER_CODEX_HOME"
 # and Codex 0.166.
 NO_ASK_CLAUDE = {"permissions": {"deny": ["AskUserQuestion"]}}
 NO_ASK_CODEX = "tools.experimental_request_user_input={enabled=false}"  # as Codex's `-c` takes it
-NO_ASK_FILES = {
-    "claude": (".claude/settings.local.json", json.dumps(NO_ASK_CLAUDE, indent=2) + "\n"),
-    "codex": (".codex/config.toml", "[tools]\nexperimental_request_user_input = { enabled = false }\n"),
+NO_ASK_FILES = {"claude": ".claude/settings.local.json", "codex": ".codex/config.toml"}
+# What a `codex` the owner starts at the root takes from that file to coordinate (#593), each key's value and
+# what it means: its question tools off; full access, as `steward root --agent codex` gives too, since its
+# default sandbox hides its process from steward, and a coordinator needs `gh`, git and the host outside the
+# root; and no shared server started by it, which would run its tools and outlive it (codex 0.177.4)
+CODEX_ROOT = {
+    "tools.experimental_request_user_input.enabled": (False, "asks the owner nothing interactively"),
+    "approval_policy": ("never", "asks for no approval"),
+    "sandbox_mode": ("danger-full-access", "has full access to this machine, with no sandbox"),
+    "features.daemon_auto_start": (False, "starts no shared server"),
 }
+
+
+def codex_set(held: bytes | None) -> dict[str, object]:
+    """What the Codex config `held` sets each key of `CODEX_ROOT` to, None where it does not; ValueError when
+    it is no UTF-8 TOML."""
+    import tomllib  # here alone, as every command's start-up imports this module (#441)
+
+    config, found = tomllib.loads((held or b"").decode()), {}
+    for key in CODEX_ROOT:
+        at: object = config
+        for part in key.split("."):
+            at = at.get(part) if isinstance(at, dict) else None
+        found[key] = at
+    return found
 
 
 def guarded(agent: str, held: bytes | None) -> str | None:
     """The agent's guard file (`NO_ASK_FILES`) with its guard, from `held`, what the file holds (None: no
-    file): None when it guards already, else the text with the guard beside what it holds: Claude's deny in
-    its JSON, Codex's setting as a table appended to its TOML, read back, as steward writes no TOML. Claude's
-    is read as Claude reads it (`environment.claude_value`: a BOM, an invalid byte, UTF-16LE, a blank file)
-    and written as its own save writes it (`claude_dumps`), so Claude reads after whatever it read before,
-    the deny added (#578). ValueError when `held` cannot take it: no JSON as Claude reads it, no UTF-8 TOML,
-    another shape, or the tool turned on; RecursionError when it is nested deeper than Python's json reads
-    or writes."""
+    file): None when it lacks nothing, else the text with what it lacks beside what it holds: Claude's deny in
+    its JSON, and in Codex's TOML each key of `CODEX_ROOT` it does not set, so a value of the owner's stays.
+    Steward writes no TOML, so a bare key goes above the first table, one of a table below that table's header
+    or in a table appended, and the text is read back. Claude's is read as Claude reads it
+    (`environment.claude_value`: a BOM, an invalid byte, UTF-16LE, a blank file) and written as its own save
+    writes it (`claude_dumps`), so Claude reads after whatever it read before, the deny added (#578).
+    ValueError when `held` cannot take it: no JSON as Claude reads it, no UTF-8 TOML, another shape, or the
+    tool turned on; RecursionError when it is nested deeper than Python's json reads or writes."""
     from steward import environment  # here, as environment imports this module
 
-    if held is None:
-        return NO_ASK_FILES[agent][1]
     if agent == "claude":
-        found = environment.claude_value(held)
+        found = environment.claude_value(held or b"")
         permissions = found.setdefault("permissions", {}) if isinstance(found, dict) else None
         deny = permissions.setdefault("deny", []) if isinstance(permissions, dict) else None
         if not isinstance(deny, list):
@@ -96,23 +116,25 @@ def guarded(agent: str, held: bytes | None) -> str | None:
             return None
         deny.append("AskUserQuestion")
         return environment.claude_dumps(found) + "\n"
-    text = held.decode()
-    if _codex_guarded(text):
+    given = codex_set(held)
+    if next(iter(given.values())) not in (None, False):
+        raise ValueError("it turns Codex's question tools on")
+    if None not in given.values():
         return None
-    separator = "\n" if text and not text.endswith("\n") else ""
-    added = f"{text}{separator}[tools.experimental_request_user_input]\nenabled = false\n"
-    if not _codex_guarded(added):
-        raise ValueError("it sets Codex's question tools another way, which steward cannot add to")
-    return added
-
-
-def _codex_guarded(text: str) -> bool:
-    """Whether the Codex config `text` turns its question tools off; ValueError when it is no TOML."""
-    import tomllib  # here alone, as every command's start-up imports this module (#441)
-
-    tools = tomllib.loads(text).get("tools")
-    asks = tools.get("experimental_request_user_input") if isinstance(tools, dict) else None
-    return isinstance(asks, dict) and asks.get("enabled") is False
+    text = (held or b"").decode()
+    text += "\n" if text and not text.endswith("\n") else ""
+    for key in (key for key, value in given.items() if value is None):
+        table, _, name = key.rpartition(".")
+        line = f"{name} = {json.dumps(CODEX_ROOT[key][0])}\n"
+        if not table:
+            text = line + text
+        elif header := re.search(rf"(?m)^[ \t]*\[[ \t]*{re.escape(table)}[ \t]*\].*\n", text):
+            text = text[: header.end()] + line + text[header.end() :]
+        else:
+            text += f"[{table}]\n{line}"
+    if None in codex_set(text.encode()).values():
+        raise ValueError("it sets one of its tables another way, which steward cannot add to")
+    return text
 
 
 # githooks(5)'s events, each of which `hook.<event>.enabled=false` turns off whole (git 2.54 and later).

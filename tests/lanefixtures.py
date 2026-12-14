@@ -412,12 +412,6 @@ def orca_lab(project, tmp_path, fake_bin, monkeypatch, made):
     stop(lab)
 
 
-def trust(folder, level="trusted"):
-    """Record `folder` in the config of the test's Codex home, as its trust dialog does."""
-    config = Path(os.environ["HOME"], ".codex", "config.toml")
-    config.write_text(f'[projects.{json.dumps(str(folder), ensure_ascii=False)}]\ntrust_level = "{level}"\n')
-
-
 class Session:
     """An agent's session at `cwd`: a process named as its agent's, which runs each command it is given
     through a shell of its own, as the agent's tool does, until it `end`s. Started by `launcher` (`steward
@@ -445,10 +439,11 @@ class Session:
             said.append(line)
         return int(line.split()[1]), "".join(said)
 
-    def nest(self, *args):
-        """Run an agent of the same name with `args` directly under the session, no shell left between, as
-        `bash -lc '<one command>'` leaves none: it runs each later command until the session ends."""
-        self.process.stdin.write(f"INNER=1 exec {shlex.join([str(self.script), *args])}\n")
+    def nest(self, *args, script=None):
+        """Run an agent of the same name, or `script`, with `args` directly under the session, no shell left
+        between, as `bash -lc '<one command>'` leaves none: it runs each later command until the session
+        ends."""
+        self.process.stdin.write(f"INNER=1 exec {shlex.join([str(script or self.script), *args])}\n")
 
     def end(self):
         self.process.stdin.close()

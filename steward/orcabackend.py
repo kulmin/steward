@@ -182,20 +182,6 @@ def codex_args(
     return [*argv, *(argument for setting in settings for argument in ("-c", setting))]
 
 
-def trusts(environ: Mapping[str, str], given: str, folder: Path) -> bool:
-    """Whether a Codex session started in `folder` with the arguments `given` trusts it, else it loads no
-    `.codex/config.toml` there: by its real path, in a `-c projects={…}` as `codex_args` writes it, else in
-    its home's config (0.177.4). Trust it takes from a repository around the folder counts as none here."""
-    key = os.path.realpath(folder)
-    if levels := re.findall(rf'{re.escape(_string(key))}=\{{trust_level="(\w+)"', given):
-        return levels[-1] == "trusted"
-    file = Path(environ.get("CODEX_HOME") or "~/.codex", "config.toml").expanduser()
-    try:
-        return tomllib.loads(file.read_text())["projects"][key]["trust_level"] == "trusted"
-    except (OSError, ValueError, KeyError, TypeError):  # no such file, no TOML, or no such entry
-        return False
-
-
 def _disabled_tracked(folder: Path, names: set[str]) -> list[str]:
     """The `-c` settings that disable each MCP server the tracked `.codex/config.toml` of `folder` (a lane's
     checkout, or the root) names, which interactive Codex starts in a trusted folder unless each is disabled

@@ -1269,9 +1269,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   them), and written as Claude's own save writes it, as `trust` writes Claude's config (#578), so the deny
   is never added to a file Claude then skips, nor refused on one Claude reads. A file it cannot read as the
   agent's (no JSON as Claude reads it, no UTF-8 TOML, nested deeper than Python's json reads or writes, or of
-  another shape) stays as it is, with a line naming what to add, never a traceback. `steward resume` writes them the same way, as Syncthing
-  carries no dot name, and doctor's `root.guard` line is a WARN, naming `steward init`, while either is
-  missing or does not deny the tool, as on a root made before #448. Each channel was
+  another shape) stays as it is, with a line naming what to add, never a traceback. Codex's also gets what a
+  plain `codex` at the root needs to coordinate (`dispatch.CODEX_ROOT`, #593): `sandbox_mode =
+  "danger-full-access"` and `approval_policy = "never"`, as `steward root --agent codex` passes, since the
+  default sandbox hides the session's process from steward and a coordinator needs `gh`, git and the host
+  outside the root; and `features.daemon_auto_start = false`, so it starts no shared server for its tools. So
+  any Codex in the trusted root has full access and asks for no approval, which each command that writes it
+  says once, in those words. A value the owner set stays, steward never writes the owner's `~/.codex`, and
+  Codex elsewhere and in the clones under `src/` is unchanged. `steward resume`, `steward root` and `steward
+  adopt` write both files the same way, as Syncthing carries no dot name, and doctor's `root.guard` line is a
+  WARN, naming `steward init`, while either lacks any of this, as on a root made before #448. Each channel was
   probed with the agent against a local fake API that records the tools a request offers (Claude Code
   2.1.316 interactive with `--dangerously-skip-permissions`, project, local, worktree and root files and
   both flags; Codex 0.166.0, exec, with the flag and with a trusted and an untrusted project file;
@@ -1959,27 +1966,29 @@ and never repeats an unchanged state:
   beside it. Adopt writes it once, as the last step that can refuse.
   - *Who.* The root is the agent's own process, never the command's shell: the nearest process above the command
     whose command line runs `claude` or `codex` (`environment.session`), by no variable, as a session inherits
-    those. One directly above it counts as the same session only with the same arguments, as npm's `codex` hands
-    the binary its own; with others it is a session whose tool started this one (`codex exec`), which is refused.
+    those; Claude by its versioned path too, which a session hands its tools. One directly above it counts as
+    the same session only with the same arguments, as npm's `codex` hands the binary its own; with others it is a session whose tool started this one (`codex exec`), which is refused.
     Its start time is recorded with its pid, so a dead former root, its pid reused or not, holds nothing up, and
     the new watchers wait for the locks of those it left.
   - *One at a time.* An adoption holds `root.armed.lock` from its first check to its end, and the kernel frees it
-    however that comes. Another waits a minute for it, then refuses, unless its session is on record already.
+    however that comes. Another waits a minute for it, then refuses; a session on record takes none.
     `steward root` waits for none of that. The two share one short lock, of the record's directory, round the
     logged start and the record alone, and round adopt's last look at the record before them (`launch._record`):
     an adoption that finds `steward root`'s record there refuses and logs no start, after which a relay would
     start, and one that wrote first is followed by `steward root`'s record, never written over it.
   - *Before the write,* in this order: it refuses in a lane or outside the root (the write gate); where no agent's
-    process is above it, as in a sandbox that shows none; while another root on record lives; in a Codex session
-    whose tools run in the shared `codex app-server`, which outlives the session and serves others, so nothing
-    could end with it; and in a session that does not read the file its guard is in (`launch._fit`, the one place
-    that says so): one not started at the root, a Claude started with `--restricted` (or its variable) or with
-    `--setting-sources` without `local`, a Codex sent to another folder, one whose config does not trust the
-    root, where it loads no `.codex/config.toml`, and one started before that file last changed, as Codex is only
-    known to read it as it starts. Then Claude's guard is written where it is missing, which a running session
-    takes up: a plain `claude` 2.1.346 in a directory with no `.claude/` asked through AskUserQuestion, and, once
-    the deny was written there as it ran, told that a permission rule denied the tool (2026-12-14). A missing
-    Codex guard, and a file that cannot take one, refuse. Then it takes a lease no machine ever held. It refuses
+    process is above it, as in a sandbox that shows none; while another root on record lives; in a Claude session
+    not started at the root, which reads no guard there; and in a Codex session that runs in the shared `codex
+    app-server`, which outlives the session and serves others, so nothing could end with it, that was not
+    started at the root, or that started before its file there last changed, as Codex is only known to read it as
+    it starts (`launch._fit`). A Codex session gets one refusal whatever the cause (`launch._again`), a hidden
+    process too: quit it and start `codex --no-daemon` at the root, and trust the folder if it asks, once the
+    root's file holds what that one needs; a key the owner set otherwise is named first. `--no-daemon`, as a
+    plain `codex` joins a shared server that already runs, whatever the root's file says (0.177.4).
+    Then what either agent's file lacks is written, and said; Claude's deny is one a running session takes up: a plain `claude` 2.1.346 in a directory with no `.claude/` asked through AskUserQuestion, and, once
+    the deny was written there as it ran, told that a permission rule denied the tool (2026-12-14). A Claude whose
+    own file cannot take its guard is refused; the other agent's file is a warning at most. Then it takes a
+    lease no machine ever held. It refuses
     while another machine holds it or origin cannot say, never steals one, and leaves a released one, naming
     `steward resume`, as a plain take gives up the lanes a handoff parked. Last it logs `root.started` with
     `adopted`, from which a relay starts as from any root's.
@@ -1994,11 +2003,10 @@ and never repeats an unchanged state:
     runs, and starts none while `watch.away` says why, which it prints with what ends that. One that cannot be
     started keeps no other from it. It names what the session keeps from its start: its MCP servers, and for
     Codex that no project notes were loaded. Run again in the root's session it says `ready`, writes nothing to
-    the record, and does the same; an origin that cannot be read is then only named.
-  - The options that keep a session from its guard's file, and the shared server's subcommand, count only as
-    arguments of their own, by the boundaries Linux's `/proc` keeps, never in a prompt's text. Off Linux it reads
-    the processes through `ps`, which gives no boundaries, so there a prompt that names such an option is refused
-    too, and the session's directory through `lsof`, as the rest of steward does; not run on a Mac.
+    the record, and does the same; only another machine's lease refuses it then,
+    and all else is a warning: an origin, a `project.toml` or a guard's file that cannot be read.
+  - Off Linux it reads the processes through `ps`, and the session's directory through `lsof`, as the rest of
+    steward does; not run on a Mac.
 - **The alarm outside the root (#545).** Every watcher lives in or under the root's session, so nothing in
   it notices the session stopping: the #538 audit counted seven such outages in 14.6 days, about 8.6 h, each
   ended only when the owner happened to look. `steward alarm on` places a user timer (systemd units

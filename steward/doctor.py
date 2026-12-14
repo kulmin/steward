@@ -558,11 +558,11 @@ def _sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
 
 
 def _root_guard(root: Path) -> tuple[str, ...]:
-    """Whether a coordinator session at the root, of either agent, is kept from asking the owner
-    interactively (`init.guard_root`, #448): a root made before that holds no guard until init or resume
-    writes it."""
-    if unguarded := [said for guarded, said in guard_root(root, write=False) if not guarded]:
-        return "WARN", f"{'; '.join(unguarded)}; run `steward init {quoted(root)}`, which adds the guard"
+    """Whether the root's own files keep a coordinator session there, of either agent, from asking the owner
+    interactively, and let a Codex coordinate (`init.guard_root`, #448, #593): a root made before that lacks
+    it until init or resume writes it."""
+    if unguarded := [said for guarded, said in guard_root(root, write=False).values() if not guarded]:
+        return "WARN", f"{'; '.join(unguarded)}; run `steward init {quoted(root)}`, which adds that"
     return "OK", "no coordinator session at the root can ask the owner interactively"
 
 

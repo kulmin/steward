@@ -755,20 +755,6 @@ def test_an_adopted_session_takes_only_a_lease_no_machine_held_and_never_steals_
         session.end()
 
 
-def test_the_lease_a_killed_adoption_still_pushes_is_this_machine_s_for_the_next_one(lab, monkeypatch):
-    # #593: a kill -9 of `steward adopt` leaves its git, whose push lands after the next one's read.
-    read = lease.read
-
-    def stale(source, url):
-        if (found := read(source, url)) is None:
-            hold(lab.origin, host(lab.root))
-        return found
-
-    monkeypatch.setattr(lease, "read", stale)
-    held, released = launch._lease(lab.root, config.load(lab.root), dict(os.environ), True)
-    assert held.startswith(f"held by {host(lab.root)} since ") and not released
-
-
 @pytest.mark.parametrize("step", ["lease", "write"])
 def test_a_steward_root_started_during_an_adoption_is_the_root_and_the_log_says_so(
     lab, monkeypatch, capsys, step
@@ -834,7 +820,7 @@ def test_a_session_on_record_stays_the_root_while_origin_is_away_and_arms_nothin
         assert session.steward("adopt")[0] == 0
         lab.origin.rename(lab.tmp / "away")
         code, said = session.steward("adopt")
-        assert code == 0 and said.startswith("ready: ") and "\nlease: not read from origin now: " in said, (
+        assert code == 0 and said.startswith("ready: ") and "\nwarning: the lease was not read: " in said, (
             said
         )
         (lab.tmp / "away").rename(lab.origin)
@@ -843,12 +829,10 @@ def test_a_session_on_record_stays_the_root_while_origin_is_away_and_arms_nothin
         assert steward("lease", "release", cwd=lab.root).returncode == 0
         code, said = session.steward("adopt")
         assert code == 0 and "\nwatchers: none started: this machine does not hold the lease" in said, said
-        (check,) = (
-            check
-            for check in doctor.diagnose(str(lab.root), dict(os.environ), lab.root)["checks"]
-            if check["name"] == "watchers"
-        )
-        assert "this machine does not hold the lease" in check["detail"]
+        report = doctor.diagnose(str(lab.root), dict(os.environ), lab.root)
+        details = {check["name"]: check["detail"] for check in report["checks"]}
+        assert "this machine does not hold the lease" in details["watchers"]
+        assert "take it with `steward resume` after a handoff" in details["lease"]
         with monkeypatch.context() as patched:
             patched.setattr(os, "fork", lambda: pytest.fail("the relay armed what the handoff stopped"))
             watch._rearm(lab.root, dict(os.environ))

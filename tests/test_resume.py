@@ -255,7 +255,7 @@ def test_a_resume_takes_over_a_root_handed_off_on_another_and_runs_again_safely(
     # And each agent's guard at the root, which Syncthing did not carry
     settings = json.loads((lab.taker / ".claude" / "settings.local.json").read_text())
     assert settings["permissions"]["deny"] == ["AskUserQuestion"]
-    assert (lab.taker / ".codex" / "config.toml").read_text() == dispatch.NO_ASK_FILES["codex"][1]
+    assert (lab.taker / ".codex" / "config.toml").read_text() == dispatch.guarded("codex", None)
     # 7: a run of its own, in a new Orca Run, above every clock it got whatever its own says; the old run's
     # end is the handoff's, the one `run.ended`
     (started,) = logged(lab.taker, "run.started")

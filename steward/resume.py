@@ -123,7 +123,7 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
         for warning in init.memory_overrides(root, environ):
             _say(f"WARN: {warning}")
         # Each agent's guard at the root: Syncthing carries no dot name, and a root made before #448 has none
-        for guarded, said in init.guard_root(root):
+        for guarded, said in init.guard_root(root).values():
             _say(said if guarded else f"WARN: {said}")
         _secrets(root, project, environ)
         cache.refresh(root, rebuild=True).close()

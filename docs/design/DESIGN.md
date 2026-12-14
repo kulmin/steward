@@ -128,7 +128,7 @@ native no-waiter loop is the coordinator with no watcher waiting on its Orca mai
 drain`); headless orca-ide 1.4.256 typed it into an idle Codex coordinator in C1. A watcher line does not
 wake an idle Codex, and a plain-backend root has no nudge at all, so nothing wakes it (§2 Known limits;
 §7, Verified vs assumed). C5 (#519) closes the first on Orca: `steward root --agent codex`, in the root's
-Orca terminal, arms `watch lanes`, `expectations`, `github` and each `checks <group>`, never `inbox`, as its
+Orca terminal, arms `watch lanes`, `expectations`, `github`, `tool`, `orca` and each `checks <group>`, never `inbox`, as its
 own children with `--wake`; each logs every line as an inbox entry and sends the root's Run a wake, which
 Orca nudges the root for, and the root drains as for a lane's report (§2, the monitor protocol). Nor does the built-in review serve a Codex gate: run from a plain Codex gate's
 shell tool, `codex exec review` fails in the gate's sandbox, and on Orca it would start without the gate's

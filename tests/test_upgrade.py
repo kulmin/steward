@@ -329,6 +329,7 @@ def screen_reader(host, fake_bin, monkeypatch):
 
 def mac(host, fake_bin, monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("COLUMNS", "60")  # where ps would cut a command line short
     return "only an Orca its .deb package installed on Linux"
 
 
@@ -351,7 +352,8 @@ def test_a_host_that_cannot_move_its_orca_stops_nothing_and_doctor_names_the_ste
     monkeypatch.setattr(orca, "version", lambda environ: OLD)
     assert not host.tick()
     assert "stop " not in host.read("calls") and "install" not in host.read("calls")
-    assert "/claude" in process.command(before) and host.told(host.one) == []
+    assert "/claude" in process.command(before)  # it still runs
+    assert host.told(host.one) == []
     line = host.doctor()
     step = "end it there" if cause is stranger else f"install Orca {orca.PROVEN}"
     assert says in line and step in line

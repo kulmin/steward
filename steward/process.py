@@ -57,7 +57,7 @@ def command(pid: int) -> str | None:
                 return file.read().replace(b"\0", b" ").decode(errors="replace").strip()
         except OSError:
             return None
-    return _ps("-o", "command=", "-p", str(pid)).strip() or None
+    return _ps("-o", "command=", "-ww", "-p", str(pid)).strip() or None  # whole, in a narrow terminal too
 
 
 def inside(top: str) -> list[tuple[int, str]]:

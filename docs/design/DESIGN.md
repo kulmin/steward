@@ -3701,9 +3701,9 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    another device's copy, as only its own matcher knows what its patterns, their order, `#include` and the
    filesystem's case ignore. A lane `--park` has yet to park may log between the listing and the look at the
    file, so this host's own day files, which only grow and which no other host writes, are looked at before
-   the scan too, and the index may hold each at any size and time from the one look to the other (#618);
-   every other file it holds exactly as it is after the listing, as an ignored one saved meanwhile would else
-   pass on another device's copy; and the device
+   the scan too, and the index may hold each at any size from the one look to the other, whatever its time,
+   as a clock may be set back (#618); every other file it holds exactly as it is after the listing, as an
+   ignored one saved meanwhile would else pass on another device's copy; and the device
    `--to` names (by its name or ID), or with no `--to` at least one device that shares the folder, is
    connected, and each device the sync waits for shares the folder back (`/rest/db/completion`'s
    `remoteState` is `valid`).

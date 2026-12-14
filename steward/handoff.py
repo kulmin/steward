@@ -603,12 +603,12 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
     """Syncthing's own word on each file of `areas`, as only it knows what its ignore patterns match: refused
     unless, once it has scanned the project (`scan`), its index holds the file at its size and time here, not
     ignored, nor only another device's copy. A live lane may log meanwhile (#618), so this host's own day
-    files, which only grow and which no other host writes, may be there as they were at any moment from before
-    the scan to after the listing; every other file exactly as it is after it. One listing per area, however
-    many files: of the root itself, its own entries alone."""
+    files, which only grow and which no other host writes, are held to their size alone, any from before the
+    scan to after the listing: it says which state of the file the index holds, and a time may not, as a clock
+    may be set back. One listing per area, however many files: of the root itself, its own entries alone."""
     own = events.log_dir(root) / events.host_id(root, environ, create=False)
     days = (path for files in areas.values() for path in files if path.parent == own)
-    before = {path: _stamp(path) for path in days if events.LOG_FILE.fullmatch(path.name)}
+    before = {path: path.stat().st_size for path in days if events.LOG_FILE.fullmatch(path.name)}
     syncthing.rest(environ, "/rest/db/scan", post=True, **scan)
     try:
         for area, files in areas.items():
@@ -619,11 +619,9 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
             tree = syncthing.rest(environ, "/rest/db/browse", folder=scan["folder"], prefix=prefix, **depth)
             indexed = _indexed(tree)
             for path in sorted(files):
-                held, now = indexed.get(path.relative_to(area).as_posix()), _stamp(path)
-                if held is None or not all(  # its size, then its time, which a clock set back lowers
-                    min(looks) <= at <= max(looks)
-                    for at, *looks in zip(held, before.get(path, now), now, strict=True)
-                ):
+                found, held = path.stat(), indexed.get(path.relative_to(area).as_posix())
+                grown = held and path in before and before[path] <= held[0] <= found.st_size
+                if not grown and held != (found.st_size, found.st_mtime_ns // 10**9):
                     raise Refused(
                         f"the Syncthing folder that holds {root} does not sync {path}, which the next "
                         "machine needs: Syncthing's index has no copy of it as it is here, as an ignore "
@@ -632,12 +630,6 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
                     )
     except syncthing.SHAPE:
         raise syncthing.Unreachable(syncthing.UNREAD) from None
-
-
-def _stamp(path: Path) -> tuple[int, int]:
-    """The file's size and its modification time in whole seconds, as `_indexed` gives an entry's."""
-    found = path.stat()
-    return found.st_size, found.st_mtime_ns // 10**9
 
 
 def _carried(root: Path, project: config.Config) -> dict[Path, list[Path]]:

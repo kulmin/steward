@@ -544,20 +544,20 @@ def listing(lab, syncthing, monkeypatch, area, before, after):
     monkeypatch.setattr(syncthing, "tree", tree)
 
 
-@pytest.mark.parametrize("back", [0, 5])
+@pytest.mark.parametrize("clock", [(1, 2), (-5, -4)])
 def test_a_handoff_passes_its_log_written_before_and_after_syncthing_lists_it(
-    lab, syncthing, monkeypatch, back
+    lab, syncthing, monkeypatch, clock
 ):
-    # As a live lane's supervisor or agent writes it while `--park` checks (#618), on a clock set `back` by
-    # some seconds since the scan too: the index holds the day file neither as it was before the scan nor as
-    # it is after the listing
+    # As a live lane's supervisor or agent writes it while `--park` checks (#618), at each time of `clock` in
+    # seconds from its last write before the scan, on a clock set back since too: the index holds the day file
+    # neither as it was before the scan nor as it is after the listing
     assert cli.main(["note", "a day file in this host's log"]) == 0
     (day,) = (lab.root / "state" / "log" / host(lab.root)).glob("*.jsonl")
-    environ = dict(os.environ)
+    environ, times = dict(os.environ), [day.stat().st_mtime + step for step in clock]
 
     def write():
         lanes.append(lab.root, "lane_2", "lane.heartbeat", {"phase": "one"}, environ, by="lane:lane_2")
-        os.utime(day, (time.time() - back,) * 2)
+        os.utime(day, (times.pop(0),) * 2)
 
     listing(lab, syncthing, monkeypatch, "state", write, write)
     assert cli.main(["handoff"]) == 0

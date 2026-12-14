@@ -13,7 +13,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, ME, ORCA_FAKES, fed_after, steward, write_script
+from helpers import CHECKOUT, ME, NO_ORCA, ORCA_FAKES, fed_after, steward, write_script
 from lanefixtures import GIT_ENV, git
 
 from steward import config, dispatch, doctor, events, init, lease, log, plain, process, project, syncthing
@@ -305,8 +305,7 @@ def test_init_where_the_old_and_new_paths_share_claudes_key_renames_nothing_and_
     assert done.returncode == 0, done.stderr
     assert "moved:" not in done.stdout and (key / "session.jsonl").is_file()
     assert events.same(key / "memory", root / "memory")
-    environ = {**os.environ, "PATH": ""}  # no Orca to ask
-    assert doctor._moved(config.load(root), environ, False)[0][0] == "OK"
+    assert doctor._moved(config.load(root), {**os.environ, **NO_ORCA}, False)[0][0] == "OK"
 
 
 def test_a_move_that_never_came_is_none_and_init_there_only_resumes_syncthing(tmp_path, shared):
@@ -420,7 +419,7 @@ def test_a_case_only_rename_on_a_filesystem_that_folds_case_is_a_move(tmp_path, 
     assert done.returncode == 0, done.stderr
     assert "moved:" not in done.stdout and registered(os.environ) == [root]
     assert (init.claude_memory(root, os.environ).parent / "session.jsonl").is_file()
-    assert doctor._moved(config.load(root), {**os.environ, "PATH": ""}, False) == [
+    assert doctor._moved(config.load(root), {**os.environ, **NO_ORCA}, False) == [
         ("OK", f"{root} moved from {old}; nothing here leads there")
     ]
 

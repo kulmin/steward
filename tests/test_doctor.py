@@ -7,6 +7,7 @@ import re
 import resource
 import shutil
 import subprocess
+import sys
 import time
 import zoneinfo
 from pathlib import Path
@@ -17,6 +18,7 @@ from helpers import (
     FIXTURES,
     GITHUB_TOKEN,
     ME,
+    NO_ORCA,
     ORCA_FAKES,
     STEP,
     WITHHELD,
@@ -100,6 +102,14 @@ def moved(project, reachable, **environ):
     return doctor._moved(load(project), {**os.environ, **environ}, reachable)
 
 
+def orca_path(fake_bin):
+    """The path of the fake Orca CLI steward finds here. Never `orca.cli`'s answer: the rows that expect this
+    are what fails when steward takes one platform's choice on the other."""
+    if sys.platform == "darwin":
+        return os.path.join(os.environ["ORCA_CLI_BIN_DIR"], "orca")
+    return str(fake_bin / "orca-ide")
+
+
 def test_the_moved_line_says_orca_went_unasked_and_init_too(project, fake_bin, tmp_path):
     # Orca's CLI is here and does not answer: the old repos may be there still, so it is never OK.
     old = tmp_path / "gone"
@@ -112,7 +122,7 @@ def test_the_moved_line_says_orca_went_unasked_and_init_too(project, fake_bin, t
         done.returncode == 0
         and f"todo: Orca was not asked, so it may still have a repo of {old}" in done.stdout
     )
-    assert moved(project, False, PATH="")[0][0] == "OK"  # with no Orca here, none to ask
+    assert moved(project, False, **NO_ORCA)[0][0] == "OK"  # none to ask
 
 
 def test_the_moved_line_names_a_registry_it_cannot_read(project, tmp_path):
@@ -144,7 +154,7 @@ def test_doctor_passes_on_a_fresh_project_and_reports_the_environment(project, f
     report = json.loads(result.stdout)
     assert report["project"] == {"root": str(project), "source": "cwd"}
     assert report["orca"] == {
-        "cli": str(fake_bin / "orca-ide"),
+        "cli": orca_path(fake_bin),
         "version": orca.PROVEN,
         "reachable": False,
         "in_terminal": False,
@@ -310,7 +320,7 @@ def test_doctors_orca_line_names_the_installed_orca_and_warns_unless_steward_was
     monkeypatch.setenv("FAKE_ORCA_VERSION", version)
     report = doctor.diagnose(str(project), dict(os.environ), project)
     (line,) = (check for check in report["checks"] if check["name"] == "orca.cli")
-    assert (line["status"], line["detail"]) == (status, f"{fake_bin / 'orca-ide'}{says}")
+    assert (line["status"], line["detail"]) == (status, f"{orca_path(fake_bin)}{says}")
     assert report["orca"]["version"] == (version or None)
 
 

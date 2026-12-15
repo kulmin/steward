@@ -268,7 +268,6 @@ def test_init_off_linux_names_each_process_in_a_moved_root_but_its_own_and_what_
     table = {
         f"-o ppid= -p {shell}": session,
         f"-ww -o command= -p {shell}": "-zsh",
-        f"-o ppid= -p {session}": 1,
         f"-ww -o command= -p {session}": "claude --resume",
         f"-ww -o command= -p {other}": "sleep 60",
     }

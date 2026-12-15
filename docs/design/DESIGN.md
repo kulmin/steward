@@ -3850,12 +3850,13 @@ epoch, and that the owner corrects the cause on this machine.
    Syncthing never carries it and Orca hosts the coordinator in it (`init`'s), then
    clone or fetch every repo at its recorded path, initialise submodules, and run each repo's `setup`. On a
    root that moved (`local/moved-from`, which `handoff --here` writes), each virtualenv at any depth of a
-   clone or of a lane's worktree that was made under the old path (a file in its `bin/` names a path under
-   it: a `#!` line, pip's `#!/bin/sh` trampoline, `activate`) is deleted first, as a setup that makes it
-   again in place (`python3 -m venv .venv`) writes its `pyvenv.cfg` anew but leaves those scripts to fail on
-   an interpreter that is gone (#626); the setup makes it again. Only where the checkout's repo has a setup
-   (a lane's, by its launch record): another is left, with a `todo:` line naming it and the step, to make
-   it again by hand. One it cannot delete refuses, naming why and that the owner deletes it. A
+   clone that was made under the old path (a file in its `bin/` names a path under it: a `#!` line, pip's
+   `#!/bin/sh` trampoline, `activate`) is set aside first, by a rename in its own directory, as a setup that
+   makes it again in place (`python3 -m venv .venv`) writes its `pyvenv.cfg` anew but leaves those scripts to
+   fail on an interpreter that is gone (#626). Once the setup ran, one the setup made again is deleted, and
+   one it did not is put back, with a `todo:` line naming it and the step, to make it again by hand; so is
+   each such one in a lane's worktree, where resume runs no setup. One it cannot delete is named, with why,
+   for the owner to delete. A
    clone goes into a dot-name beside `src/<name>`, which the block excludes, and becomes it whole by a rename
    in that one directory, so one cut off leaves no checkout, which the next run deletes; a link at that
    name, which steward never makes, refuses instead, and so does what the delete could not remove, naming

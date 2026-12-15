@@ -117,9 +117,12 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
         # This machine's own repository, which Syncthing never carries: Orca hosts the root in it
         with init.locked(environ, LOCKED):
             init._repository(root)
-        _envs(root, project)
         for repo in project.repos:
-            _repo(root, repo, environ)
+            with _remade(root, root / "src" / repo.name):
+                _repo(root, repo, environ)
+        for tree in dispatch.worktrees_dir(root).glob("*"):  # a lane's, where resume runs no setup
+            with _remade(root, tree):
+                pass
         _say("code: every repo is cloned or fetched, its submodules initialised and its setup run")
         _written(init.claude_memory(root, environ), stat.S_IFLNK, lambda: init.link_memory(root, environ))
         for warning in init.memory_overrides(root, environ):
@@ -543,16 +546,18 @@ def _arbiter(root: Path, project: config.Config, environ: dict[str, str]) -> tup
     return lease.origin(root, repo)
 
 
-def _envs(root: Path, project: config.Config) -> None:
-    """Step 4, before any setup, after a move (`init.moved_from`): each virtualenv in a clone or a lane's
-    worktree, at any depth, made under the path the root moved from, as a file in its `bin/` names a path
-    under it (a script's `#!` line, pip's `#!/bin/sh` trampoline for a long path or one with a space, the
-    `VIRTUAL_ENV` of `activate`), deleted, as none of its scripts runs here, and a setup that makes it again
-    in its place (`python3 -m venv .venv`) writes its `pyvenv.cfg` anew but leaves each script as it is
-    (#626); the repo's setup makes it again. Only where the checkout's repo has a setup (a lane's, by its
-    launch record): another is left as it is, named with the step. Never one a link below the root leads
-    to. One it cannot delete refuses, naming why and the step."""
+@contextlib.contextmanager
+def _remade(root: Path, checkout: Path) -> Iterator[None]:
+    """Step 4, after a move (`init.moved_from`), around a repo's fetch and setup, or around nothing in a
+    lane's worktree, where resume runs none: each virtualenv in `checkout`, at any depth, made under the path
+    the root moved from, as a file in its `bin/` names a path under it (a script's `#!` line, pip's
+    `#!/bin/sh` trampoline for a long path or one with a space, the `VIRTUAL_ENV` of `activate`), none of
+    whose scripts runs here, while a setup that makes it again in its place (`python3 -m venv .venv`) writes
+    its `pyvenv.cfg` anew but leaves each script as it is (#626). Each is set aside, by a rename in its own
+    directory, while the block runs; then deleted where the block made it again, else put back and named
+    with the step. Never one a link below the root leads to."""
     if (old := init.moved_from(root)) is None:
+        yield
         return
     # A path under `old`, as a whole one: never `/p/` in `/home/u/p/`, a root that moved there from `/p`
     named = re.compile(rb"(?<![^\s!\"'=])" + re.escape(os.fsencode(old)) + rb"/")
@@ -565,34 +570,35 @@ def _envs(root: Path, project: config.Config) -> None:
                         return True
         return False
 
-    setups = {repo.name: repo.setup for repo in project.repos}
-    launches = lanes.records(root)
-    checkouts = {source: setups[source.name] for source in init.clones(project)}
-    for tree in dispatch.worktrees_dir(root).glob("*"):
-        checkouts[tree] = setups.get(launches.get(tree.name, {}).get("repo"))
-    real = events.real(root)
-    for checkout, setup in checkouts.items():
-        if events.real(checkout) != os.path.join(real, checkout.relative_to(root)):
-            continue  # a link below the root, which leads elsewhere: never into it, as `dispatch.delete`
-        found = []
+    found, aside, real = [], {}, events.real(root)
+    if events.real(checkout) == os.path.join(real, checkout.relative_to(root)):  # else a link, as `delete`
         for top, dirs, files in os.walk(checkout):  # follows no link
             if "pyvenv.cfg" in files and top != str(checkout):
                 found.append(Path(top))
                 dirs.clear()  # never into a virtualenv
             dirs[:] = [name for name in dirs if name != ".git"]
+    try:
         for env in sorted(filter(made, found)):
-            if not setup:
+            kept = Path(tempfile.mkdtemp(prefix=f".{env.name}.", dir=env.parent))
+            os.rename(env, kept)
+            aside[env] = kept
+        yield
+    finally:
+        for env, kept in aside.items():
+            stale = f"{env}, a virtualenv made under {old}, where the root was, so its scripts fail here"
+            if not os.path.lexists(env):
+                os.rename(kept, env)
                 _say(
-                    f"todo: {env} is a virtualenv made under {old}, where the root was, so its scripts fail "
-                    "here, and no setup of its repo makes it again; delete it and make it again yourself"
+                    f"todo: {stale}, and no setup resume runs makes it again; delete it and make it again "
+                    "yourself"
                 )
-            elif failed := dispatch.delete(Path(real, env.relative_to(root))):
-                raise Refused(
-                    f"{env} is a virtualenv made under {old}, where the root was, so its scripts fail here, "
-                    f"and resume cannot delete {failed[0]}: {failed[1]}; delete {env} yourself"
+            elif failed := dispatch.delete(Path(real, kept.relative_to(root))):
+                _say(
+                    f"todo: {stale}: its repo's setup made it again, but resume cannot delete {failed[0]}, "
+                    f"in the old one it set aside at {kept}: {failed[1]}; delete {kept} yourself"
                 )
             else:
-                _say(f"removed: {env}, a virtualenv made under {old}; the repo's setup makes it again")
+                _say(f"removed: {stale}; its repo's setup made it again")
 
 
 def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> None:

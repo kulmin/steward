@@ -1,42 +1,44 @@
 {
-  "id": "92e6a466-3c1b-4680-b5db-a62249c56bb4",
+  "id": "966d2eda-084e-4ea4-b3b1-5d3041e007fa",
   "ok": true,
   "result": {
     "terminals": [
       {
-        "handle": "term_672955f4-a705-4f7a-8f85-9943205539d4",
-        "ptyId": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/src/app@@f95f899c",
-        "incarnationId": "06489a02-2a56-4a21-8599-6f1c11c5392c",
+        "handle": "term_e73c18ce-dad4-4500-ac56-bdca100a69cc",
+        "ptyId": "415f7251-d238-455e-a655-43a009d07243::/Projects/project@@baadbdd4",
+        "incarnationId": "5f66115f-2c95-4db9-b0e0-1a1fa94c1799",
         "orphaned": false,
-        "worktreeId": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/src/app",
-        "worktreePath": "/Projects/project/src/app",
+        "worktreeId": "415f7251-d238-455e-a655-43a009d07243::/Projects/project",
+        "worktreePath": "/Projects/project",
         "branch": "refs/heads/main",
-        "tabId": "99291885-225a-4da8-b54b-91ef2ce33985",
-        "leafId": "ef22ca87-f7cf-4547-a1b9-9fa3ba42f723",
-        "title": "coord",
+        "tabId": "fe7b8e0e-fc63-4f6e-9635-bbd3391b9647",
+        "leafId": "5ddbe6a5-4180-4b5b-a266-1d88638e4355",
+        "title": "root",
         "connected": true,
         "writable": true,
-        "lastOutputAt": 1797055419131,
-        "preview": "[user@host app]$ claude",
-        "executionHostId": "local"
+        "lastOutputAt": 1797317728798,
+        "preview": "user@host:/Projects/project$ exec claude",
+        "executionHostId": "local",
+        "verdict": "live"
       },
       {
-        "handle": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
-        "ptyId": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X@@0a198a43",
-        "incarnationId": "02ead43a-a091-4db4-9fa3-4e3460449884",
+        "handle": "term_32a45ae0-9f38-4ea3-a6c0-070b4472a6bc",
+        "ptyId": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XHCDB@@f6b8f5ed",
+        "incarnationId": "ecc64166-758a-44d1-95e8-0f1edd202b54",
         "orphaned": false,
-        "worktreeId": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X",
-        "worktreePath": "/Projects/project/local/worktrees/lane_01X",
-        "branch": "refs/heads/steward/lane_01x",
-        "tabId": "e4134101-fdf2-49bc-9156-f928a4c5140e",
-        "leafId": "f43e3623-4d4e-4712-b61b-88784730b9ce",
-        "title": "lane_01X author app",
+        "worktreeId": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XHCDB",
+        "worktreePath": "/Projects/project/local/worktrees/lane_01XHCDB",
+        "branch": "refs/heads/steward/lane_01xhcdb",
+        "tabId": "0dc59e79-3538-4521-92dc-2ae4d2fc306d",
+        "leafId": "c3ba8dda-c007-40e2-b25a-c454030dc1af",
+        "title": "lane_01XHCDB",
         "connected": true,
         "writable": true,
-        "lastOutputAt": 1797055641568,
-        "preview": "[user@host lane_01X]$ claude\n❯",
+        "lastOutputAt": 1797318269099,
+        "preview": "n check --terminal term_32a45ae0-9f38-4ea3-a6c0-070b4472a6bc`.\nYou have 1 orchestration message. Run `orca orchestration check --terminal term_32a45ae0-9f38-4ea3-a6c0-070b4472a6bc`.\nYou have 1 orchestration message. Run `orca orchestration check --terminal term_32a45ae0-9f38-4ea3-a6c0-070b4472a6bc`.",
         "executionHostId": "local",
-        "agentIdentity": "claude"
+        "agentIdentity": "claude",
+        "verdict": "live"
       }
     ],
     "hostScope": {
@@ -46,13 +48,13 @@
       "omittedHostIds": []
     },
     "topologyRevisions": {
-      "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/src/app": 5,
-      "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X": 5
+      "415f7251-d238-455e-a655-43a009d07243::/Projects/project": 1,
+      "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XHCDB": 10
     },
     "totalCount": 2,
     "truncated": false
   },
   "_meta": {
-    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
   }
 }

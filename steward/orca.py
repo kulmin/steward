@@ -5,8 +5,8 @@ reads Orca's envelope `{"ok": …, "result": …, "error": …}`; an `orchestrat
 as orca-ide (1.4.256 on) otherwise answers a compact view that leaves fields steward reads out
 (`worker-list`'s `dispatchStatus`, `run-current`'s `run`). The readers below take only the fields steward
 uses and name the one that is missing, so `doctor` can check the installed CLI's real output against them
-(the contract). The shapes were recorded from orca-ide 1.4.305 on a scratch serve (`tests/fixtures/orca/`,
-#574), but for `terminal read --screen` and `terminal send --enter`, whose fake answers follow its source, and
+(the contract). The shapes were recorded from orca-ide 1.4.310 on a scratch serve (`tests/fixtures/orca/`,
+#630), but for `terminal read --screen` and `terminal send --enter`, whose fake answers follow its source, and
 `terminal close`, whose answer steward does not read.
 """
 
@@ -44,25 +44,25 @@ INACTIVE = "dispatch_inactive"  # its code for a write a dispatch's state refuse
 # Its code for a caller that no longer holds the Dispatch or Run it names (orca-ide 1.4.305's source)
 FENCED = "consumer_fenced"
 READINESS = "agent_readiness"  # the stage of a start whose agent did not become ready (or was blocked)
-# The state orca-ide 1.4.305 answers a start in whose agent is not ready by `--timeout-ms` (recorded:
-# `worker-start-starting.json`), where 1.4.269 failed it at READINESS: Orca still waits and types the brief
-# once the agent is ready, unless the dispatch is stopped first (`stop_worker`)
+# The state orca-ide 1.4.305 and 1.4.310 answer a start in whose agent is not ready by `--timeout-ms`
+# (recorded: `worker-start-starting.json`), where 1.4.269 failed it at READINESS: Orca still waits and types
+# the brief once the agent is ready, unless the dispatch is stopped first (`stop_worker`)
 STARTING = "starting"
 # How the name of a project's coordinators ends (`_share_heading`): no GitHub repo's name holds a space
 COORDINATOR = " coordinator"
 STALE = "terminal_handle_stale"  # its code for a terminal it forgot (recorded: `terminal-show-stale.json`)
 # How Orca's error starts when git refused its removal of a worktree, which Orca then ran to its end
-# (recorded: `worktree-rm-refused.json`; orca-ide 1.4.305 answers its own failure to delete what git left so)
+# (recorded: `worktree-rm-refused.json`; orca-ide 1.4.310 answers its own failure to delete what git left so)
 REFUSED = "runtime_error: Failed to force delete worktree at "
 # The line Orca types before the brief it pastes into a dispatch's agent, when that agent is Claude or one it
 # does not know (never Codex), and with no other input of its own (orca-ide 1.4.305's source: the dispatch
 # preamble's `leadLine`): a draft that starts with it is a brief Orca never submitted.
 LEAD = "Please carry out this task from my Orca coordinator by following the brief I pasted below."
-# The Orca version steward's suite proved: the answers the fake replays are 1.4.305's recordings from a
-# scratch serve (#574), and the fake models its `check --retry-request`, its re-point and its notice on an
+# The Orca version steward's suite proved: the answers the fake replays are 1.4.310's recordings from a
+# scratch serve (#630), and the fake models its `check --retry-request`, its re-point and its notice on an
 # unanswered question. A re-prove on another version sets it (the steward-coordinator skill, "Orca: re-prove
 # an upgrade"), and doctor's `orca.cli` line warns while the installed Orca is another.
-PROVEN = "1.4.305"
+PROVEN = "1.4.310"
 # Where Orca.app keeps its CLI on macOS, for a process outside its terminals, which set ORCA_CLI_BIN_DIR to it
 APP_BIN = "/Applications/Orca.app/Contents/Resources/bin"
 
@@ -890,7 +890,9 @@ class Asked(NamedTuple):
 def ask(
     environ: Mapping[str, str], question: str, options: list[str], sender: str | None, timeout_ms: int
 ) -> Asked:
-    """Ask the coordinator; Orca stamps the question with the asker's task and dispatch id."""
+    """Ask the coordinator; Orca stamps the question with the asker's task and dispatch id. Orca-ide 1.4.310
+    answers an ask still unanswered when `timeout_ms` runs out `pending`, with no answer (recorded:
+    `ask-pending.json`), where 1.4.305 answered it timed out."""
     args = ["orchestration", "ask", "--question", question, "--timeout-ms", str(timeout_ms)]
     args += [*(["--options", ",".join(options)] if options else []), *(["--from", sender] if sender else [])]
     return _asked(call(environ, *args, timeout=timeout_ms / 1000 + ASK_MARGIN, own=True), "ask")
@@ -898,9 +900,9 @@ def ask(
 
 def resume(environ: Mapping[str, str], ask_id: str, sender: str | None, timeout_ms: int) -> Asked:
     """Wait up to `timeout_ms` for the answer to an earlier ask, which never asks again: its answer, else
-    none, at once on Orca's unread notice on it, which orca-ide 1.4.305 answers in the answer's place and
-    marks read, or once the wait runs out. Orca-ide 1.4.305 refuses a question it closed unanswered (INACTIVE)
-    and an asker that no longer holds its Dispatch (FENCED; its source)."""
+    none, at once on Orca's unread notice on it, which orca-ide 1.4.310 answers with no answer, the notice's
+    text in `notice`, and marks read, or once the wait runs out. Orca-ide 1.4.305 refuses a question it closed
+    unanswered (INACTIVE) and an asker that no longer holds its Dispatch (FENCED; its source)."""
     args = ["orchestration", "ask", "--resume", ask_id, "--timeout-ms", str(timeout_ms)]
     args += ["--from", sender] if sender else []
     return _asked(call(environ, *args, timeout=timeout_ms / 1000 + ASK_MARGIN, own=True), "ask")

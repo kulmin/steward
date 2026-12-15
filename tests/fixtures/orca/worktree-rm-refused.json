@@ -1,11 +1,11 @@
 {
-  "id": "487a3c04-08ad-458d-8bda-aedadfeb0600",
+  "id": "7ffcb767-8f55-4a57-b1a6-fcf5db3cc925",
   "ok": false,
   "error": {
     "code": "runtime_error",
-    "message": "Failed to force delete worktree at /Projects/project/local/worktrees/lane_01X. fatal: validation failed, cannot remove working tree: '/Projects/project/local/worktrees/lane_01X' does not point back to '.git/worktrees/lane_01X'"
+    "message": "Failed to force delete worktree at /Projects/project/local/worktrees/probe_a. fatal: validation failed, cannot remove working tree: '/Projects/project/local/worktrees/probe_a' does not point back to '.git/worktrees/probe_a'"
   },
   "_meta": {
-    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
   }
 }

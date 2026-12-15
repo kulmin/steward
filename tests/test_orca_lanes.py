@@ -2476,6 +2476,7 @@ def test_the_watchers_holder_takes_nothing_and_keeps_its_run_until_a_pull_reads_
             inbox._tick(lab.root, held, 0.05, spare)
 
     monkeypatch.setattr(orca.Spare, "hold", holding)
+    monkeypatch.setattr(orca.Spare, "ready", lambda *_: None)  # the status holder's own row is test_watch's
     monkeypatch.setattr(process, "cancelled", False)  # which the stop below sets
     with watch.WATCHERS["inbox"].owns() as spare:
         woke = orca.check(

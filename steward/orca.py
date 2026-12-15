@@ -987,8 +987,9 @@ def check(
     caller's terminal is that Run's coordinator.
 
     With `spare`, the inbox watcher's, a Run wait with `until` (its long wait, not the rest of an interval)
-    starts a holder halfway (`Spare.hold`), so a waiter holds the Run across the next wait's start (#30).
-    `spare` keeps the holder past this wait's timeout; any other end closes it."""
+    starts a holder halfway (`Spare.hold`), so a waiter holds the Run across the next wait's start (#30),
+    and keeps the status holder from its start on (`Spare.ready`). `spare` keeps the holder past this wait's
+    timeout; any other end ends it (`Spare.release`)."""
     mailbox = ["orchestration", "check", *(["--terminal", terminal] if terminal else [])]
     mailbox += ["--run", run] if run else []
     begun, answer = time.monotonic(), None
@@ -996,9 +997,12 @@ def check(
     def holding() -> bool:  # the coordinator's evidence (`call`) was read for this call, a moment ago
         if (spare.at or 0) < begun <= time.monotonic() - wait / 2:  # none of this wait's yet
             spare.hold(environ, run, wait)
+        spare.ready(environ, run, wait)  # so the status holder it replaced ends within one `every`
         return until()
 
     try:
+        if spare and until:
+            spare.ready(environ, run, wait)
         asked = holding if spare and until else until
         retry = ["--retry-request", request] if request else []
         args = [*mailbox, *(["--peek"] if peek else []), *_waits(wait), *retry]
@@ -1008,7 +1012,7 @@ def check(
         answer = read_messages(result)
     finally:
         if spare and answer != []:
-            spare.close()
+            spare.release()
     return answer
 
 
@@ -1016,30 +1020,78 @@ def _waits(wait: float) -> list[str]:
     return ["--wait", "--timeout-ms", str(max(1, round(wait * 1000)))] if wait else []
 
 
-class Spare(contextlib.ExitStack):
-    """The holder of the inbox watcher's Run, which `steward watch inbox` owns and closes as it ends, and
+# Seconds after which a holder's CLI surely waits on the Run: its start-up took 0.2-0.4 s on a scratch 1.4.310
+STARTED = 3.0
+
+
+class Spare:
+    """The holders of the inbox watcher's Run, which `steward watch inbox` owns and closes as it ends, and
     which a tick whose pull started none closes (`inbox._tick`). Orca types its nudge into the coordinator's
-    terminal for a Run message that lands while no waiter waits on the Run, a peeking one too (orca-ide
-    1.4.310's `deliver`), so only a wait that is there at its arrival keeps the nudge off."""
+    terminal for a Run message that lands while no waiter of its type waits on the Run, a peeking one too,
+    and the message ends at once each wait of its type it finds there (orca-ide 1.4.310's `deliver` and
+    `notifyMessageArrived`). So only a wait that is there at a message's arrival keeps the nudge off, and the
+    holder a batch starts (`hold`) waits only once its CLI has started, 0.2-0.4 s on (#637)."""
 
     at: float | None = None  # when the holder it holds started
     logged = False  # whether the pull logged all of the batch whose arrival started it (`inbox._tick`)
 
+    def __init__(self) -> None:
+        self.holder = contextlib.ExitStack()
+        self.statuses: list[tuple[float, subprocess.Popen, contextlib.ExitStack]] = []  # oldest first
+
     def hold(self, environ: Mapping[str, str], run: str, wait: float) -> None:
         """Hold `run` for up to `wait` seconds with a wait that peeks, which takes nothing, so what wakes it
-        waits unread for the pull's next wait, in place of the holder it held."""
-        self.close()
-        argv = [cli(environ) or _name(environ), "orchestration", "check", "--run", run, "--peek"]
-        argv += [*_waits(wait), "--json"]
-        with contextlib.suppress(OSError, ValueError):  # Popen's: one that cannot start leaves the wait alone
-            self.enter_context(contextlib.suppress(process.Cancelled))  # a stop's: the watcher ends anyway
-            quiet = {name: subprocess.DEVNULL for name in ("stdin", "stdout", "stderr")}
-            self.enter_context(process.group(argv, env=dict(environ), **quiet))
+        waits unread for the pull's next wait, in place of the holder it held; and keep the status holder."""
+        self.release()
+        if _holder(self.holder, environ, run, wait):
             self.at = time.monotonic()
+        self.ready(environ, run, wait)
+
+    def ready(self, environ: Mapping[str, str], run: str, wait: float) -> None:
+        """Keep a holder on `run` that only a `status` ends, which the batch before it leaves waiting: Orca
+        makes a status of the `worker_done` that Orca's brief has a lane's agent send after `lane done`'s own,
+        which lands that CLI's start-up after it (#637). A new one once the one it holds ended or waited half
+        its `wait`; the one it replaces waits on until the new one surely waits (STARTED)."""
+        now, live = time.monotonic(), []
+        for started, child, stack in self.statuses:
+            if child.poll() is None:
+                live.append((started, child, stack))
+            else:  # a status woke it, or it timed out
+                stack.close()
+        if live and now - live[-1][0] >= STARTED:
+            for _, _, stack in live[:-1]:
+                stack.close()
+            live = live[-1:]
+        if not live or now - live[-1][0] >= wait / 2:
+            stack = contextlib.ExitStack()
+            if child := _holder(stack, environ, run, wait, "status"):
+                live.append((now, child, stack))
+        self.statuses = live
+
+    def release(self) -> None:
+        """End the holder (`hold`), keeping the status holder (`ready`)."""
+        self.at, self.logged = None, False
+        self.holder.close()
 
     def close(self) -> None:
-        self.at, self.logged = None, False
-        super().close()
+        self.release()
+        for _, _, stack in self.statuses:
+            stack.close()
+        self.statuses = []
+
+
+def _holder(
+    stack: contextlib.ExitStack, environ: Mapping[str, str], run: str, wait: float, *types: str
+) -> subprocess.Popen | None:
+    """A wait on `run` for up to `wait` seconds that peeks, which only a message of `types` ends (any, with
+    none), entered into `stack`; None when it cannot start."""
+    argv = [cli(environ) or _name(environ), "orchestration", "check", "--run", run, "--peek"]
+    argv += [*(["--types", ",".join(types)] if types else []), *_waits(wait), "--json"]
+    with contextlib.suppress(OSError, ValueError):  # Popen's: one that cannot start leaves the wait alone
+        stack.enter_context(contextlib.suppress(process.Cancelled))  # a stop's: the watcher ends anyway
+        quiet = {name: subprocess.DEVNULL for name in ("stdin", "stdout", "stderr")}
+        return stack.enter_context(process.group(argv, env=dict(environ), **quiet))
+    return None
 
 
 def messages(environ: Mapping[str, str]) -> list[Message]:

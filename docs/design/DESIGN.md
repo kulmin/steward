@@ -1711,11 +1711,19 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   holder held through it, so the batch is asked for again, and the lease read, once an interval. So a Run
   message that lands as the next wait starts, while the pull logs a batch (as it waits for a lane's lock
   that `lane done` holds from its send to its event), or while the tick delivers it, wakes the holder and
-  stays unread for the next wait, which takes it (#30, #634). Any other end of a pull,
-  a tick that starts none, and the watcher's end close it; a Run with a holder left stays kept, and a Run
-  kept with no live lane gets none, so its pulls end with no steward wait on it. A watcher killed outright
-  leaves its holder and its wait running until they time out. What still gets a nudge is under Known
-  limits. A message whose text
+  stays unread for the next wait, which takes it (#30, #634). A message ends at once every wait on the Run
+  that it is of the type of, any wait of no type among them (1.4.310's `notifyMessageArrived`), and the
+  holder a batch starts waits only once its CLI has started, 0.2-0.4 s on. So the watcher keeps a second
+  holder, which only a `status` ends (`--types status`): started before each long wait and at each batch,
+  and replaced once it ended or waited half its span, the one it replaces left waiting until the new one
+  surely waits. Orca's brief has a lane's agent send a `worker_done` of its own after `lane done`'s, often
+  in the same shell command; Orca makes it a `status`, which lands that CLI's start-up after the lane's
+  `worker_done` and finds this holder waiting (#637). It costs one more Orca CLI waiting on the Run, about
+  120 MB through the Electron CLI. Any other end of a pull ends the batch's holder; a tick that starts
+  none, and the watcher's end, end both. A Run with a holder left stays kept, and a Run kept with no live
+  lane gets none, so its pulls end with no steward wait on it. A watcher killed outright leaves its holders
+  and its wait running until they time out. What still gets a nudge is under Known limits. A message whose
+  text
   holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may hold one), is logged as
   that rule withholds it, a list (an ask's options) item by item, so it can never stall the inbox; `lane check` and `lane ask` print it as logged. The sender holds the lane lock from its
   Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and
@@ -1922,13 +1930,19 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     setup that clones the submodule at full depth avoids it.
   - Orca's nudge still reaches the coordinator's terminal in a few windows of `steward watch inbox` (#634,
     #30). Orca (1.4.310's pointer `deliver`) types "You have N orchestration messages" into an idle
-    coordinator for a Run message that lands while no waiter of no type is on the Run. And a message wakes
-    every waiter on the Run at once, the holder too (§2). So these still get a nudge:
-    - a message that lands as the holder of the batch before it starts, which takes its CLI's start-up
-      (0.2-0.3 s on a scratch 1.4.310: two messages 0.25 s apart drew a nudge, 0.4 s apart none);
+    coordinator for a Run message that lands while no waiter of no type, nor of its type, is on the Run.
+    And a message ends each such waiter on the Run at once, the batch's holder too (§2). So these still get
+    a nudge:
+    - a message other than a `status` that lands as the holder of the batch before it starts, which takes
+      its CLI's start-up (0.2-0.4 s on a scratch 1.4.310: 0.2 s through orcad's own CLI, where two messages
+      0.25 s apart drew a nudge and 0.4 s apart none, 0.35 s through the Electron CLI the owner's terminals
+      use); and a `status` that lands so after a batch that held a status, which ended the status holder
+      too. A `status` after any other message finds the status holder (#637). In the server's Orca from
+      2026-12-12 to 2026-12-15, 2 of 315 Run messages other than heartbeats landed within a second of the
+      one before, both a lane's `worker_done` and then the `status` Orca made of its agent's own;
     - one that lands after the holder woke and before the next wait takes what woke it, or once the
       coordinator's agent turns idle in that span, as the pointer then names what woke the holder;
-    - one after a pull that ended in an error or Ended, which leaves no holder.
+    - one after a pull that ended in an error or Ended, which leaves no holder of no type.
     The cost is a stray prompt in the coordinator's session, a turn that finds its mail already delivered;
     the message is never lost, as the watcher still takes and logs it. Only Orca can close these windows: a
     waiter that a delivery does not end, or a Run consumer whose life keeps the pointer off (#30's asks).

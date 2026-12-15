@@ -16,15 +16,17 @@ Orca has not discovered yet (it rescans every 30 s).
 A mailbox's messages are taken as orca-ide 1.4.256 takes them: a `check` answers the oldest 50 unread at most
 and marks them read as it answers (`takeMailboxDelivery`), and `check --wait` waits for one; `check --peek`
 answers the unread messages and marks none read, and with `--wait` it waits, a waiter as any other, until one
-is unread or one arrives; `check --all` answers every message and marks none read. A `worker_done` marks its
-dispatch's unread heartbeats read. A message to the Run is marked `nudged` when no live waiter waits on the
-Run's mailbox, as Orca then wakes the coordinator's terminal for it, and, with FAKE_ORCA_REPOINT, when a take
-that began after it landed takes it that many seconds after it landed (`repointed`). FAKE_ORCA_CHECK_DELAY is
-the seconds a `check` takes to start, as the CLI's start-up, before it reads or waits. A `check
---retry-request <id>` keeps its answer under its caller and id, as orca-ide 1.4.269 does: the same check again
-answers it again, waits with the first while that one waits, and answers `cancelled` with no message once
-the first was killed first; one with other arguments is refused `request_mismatch`, and one whose id
-is no UUID is refused, as Orca refuses it (the code is the fake's own).
+is unread or one arrives; with `--types` it answers and waits for those types alone; `check --all` answers
+every message and marks none read. A `worker_done` marks its dispatch's unread heartbeats read. A message ends
+at once each live wait on its mailbox of no type or of its type, as orca-ide 1.4.310's `notifyMessageArrived`
+does. A message to the Run is marked `nudged` when it ended none, as Orca then wakes the coordinator's
+terminal for it, and, with FAKE_ORCA_REPOINT, when a take that began after it landed takes it that many
+seconds after it landed (`repointed`). FAKE_ORCA_CHECK_DELAY is the seconds a `check` takes to start, as the
+CLI's start-up, before it reads or waits. A `check --retry-request <id>` keeps its answer under its caller
+and id, as orca-ide 1.4.269 does: the same check again answers it again, waits with the first while that one
+waits, and answers `cancelled` with no message once the first was killed first; one with other arguments is
+refused `request_mismatch`, and one whose id is no UUID is refused, as Orca refuses it (the code is the
+fake's own).
 
 FAKE_ORCA_AWAIT names, comma-separated, steps the fake holds until the other side's step reached it, so a row
 orders them by events rather than by a delay: each step waits for the file `await.<step>.<key>` in the state
@@ -186,6 +188,7 @@ def state():
         data.setdefault("labels", {})  # what `worktree set` set of each worktree's row, by its path
         data.setdefault("removing", [])  # the worktrees whose removal has not finished
         data.setdefault("seq", 0)
+        data.setdefault("woken", [])  # the waits a message ended, by pid
         data.setdefault("failedStarts", 0)  # the starts FAKE_ORCA_START_FAILS failed
         try:
             yield data
@@ -250,18 +253,18 @@ def message(data, *, sender, to, kind, subject, body, thread=None, payload=None)
         "read": False,
         "at": time.time(),  # when it landed
     }
+    waiters = data["waiters"].get(to, [])
+    woken = [waiter for waiter in waiters if live(waiter["pid"]) and kind in waiter.get("types", [kind])]
+    waiters[:] = [waiter for waiter in waiters if waiter not in woken]
+    data["woken"].extend(waiter["pid"] for waiter in woken)
     if to.startswith("run:"):
-        entry["nudged"] = not held(data, to)
+        entry["nudged"] = not woken
     data["messages"][entry["id"]] = entry
     return entry
 
 
 def run_of(data, dispatch):
     return data["dispatches"].get(dispatch, {}).get("run", RUN)
-
-
-def held(data, mailbox):
-    return any(live(waiter["pid"]) for waiter in data["waiters"].get(mailbox, []))  # a killed one, nothing
 
 
 def live(pid):
@@ -991,7 +994,8 @@ def reply(args):
 def check(args):
     time.sleep(float(os.environ.get("FAKE_ORCA_CHECK_DELAY", 0)))
     deadline = time.monotonic() + int(args.get("timeout-ms", 0)) / 1000
-    peek, since, begun = "peek" in args, None, None
+    peek, begun, registered = "peek" in args, None, False
+    types = args["types"].split(",") if "types" in args else None
     asked = {key: value for key, value in args.items() if key not in ("retry-request", "json", "full")}
     while True:
         with state() as data:
@@ -1053,12 +1057,15 @@ def check(args):
                 messages = [public(data["messages"][key]) for key in unread]
                 ok({"runId": run, "messages": messages, "count": len(messages), "acknowledged": None})
             unread = [key for key in unread if not data["messages"][key]["read"]][:BATCH]
+            if peek and types:  # only a peek answers the types alone; a take answers the whole batch
+                unread = [key for key in unread if data["messages"][key]["type"] in types]
             waiters = data["waiters"].setdefault(mailbox, [])
             due = time.monotonic() >= deadline and awaited("wait", os.getpid())
-            since = data["seq"] if since is None else since
             begun = time.time() if begun is None else begun
-            if unread or "wait" not in args or due or (peek and data["seq"] > since):
+            woke = registered and os.getpid() in data["woken"]  # a message of its types ended its wait
+            if unread or "wait" not in args or due or (peek and woke):
                 waiters[:] = [waiter for waiter in waiters if waiter["pid"] != os.getpid()]
+                data["woken"] = [pid for pid in data["woken"] if pid != os.getpid()]
                 messages = [public(data["messages"][key]) for key in unread]
                 if peek:  # it marks nothing
                     ok({"runId": run, "messages": messages, "count": len(messages), "acknowledged": None})
@@ -1079,7 +1086,8 @@ def check(args):
             if os.getpid() not in [waiter["pid"] for waiter in waiters]:
                 # When it times out, in wall-clock time, so a test can send while it surely waits.
                 until = time.time() + deadline - time.monotonic()
-                waiters.append({"pid": os.getpid(), "until": until})
+                waiters.append({"pid": os.getpid(), "until": until, **({"types": types} if types else {})})
+                registered = True
         time.sleep(0.02)
 
 

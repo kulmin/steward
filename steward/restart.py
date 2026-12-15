@@ -210,13 +210,14 @@ def _restart_session(root: Path, environ: dict[str, str]) -> None:
 
 def _again(root: Path, record: dict, version: str, environ: dict[str, str]) -> str | None:
     """End the session and all it started but its watchers, each of which ends by itself with its root
-    (`--parent`), and what it relaunched runs on; then start the session again in the root, by `steward root
-    --again` in its terminal, or in a new one when that is gone; where it runs on `version` then. Once that
+    (`--parent`, a Codex root's `--wake`), and what it relaunched runs on; then start the session again in the
+    root, by `steward root --again` in its terminal, or in a new one when that is gone; where it runs on
+    `version` then. Once that
     start ended without, one that starts afresh follows. None, with nothing ended, when a turn began by the
     last step before the end. Refused before the session ends when nothing could start it again, and after
     when no session is seen running on `version`."""
     terminal = _terminal(root, environ)
-    watcher = re.compile(rf" --parent {record['pid']}(?: |$)")
+    watcher = re.compile(rf" --(?:parent|wake) {record['pid']}(?: |$)")  # as `watch.arm` binds them
     below = process.below(record["pid"], lambda pid: bool(watcher.search(process.command(pid) or "")))
     ending = [(record["pid"], record["started"]), *((pid, process.start_time(pid)) for pid in below)]
     if not ((found := _session(record)) and found.idle):  # judged again, as the last step before the end

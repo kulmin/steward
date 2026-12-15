@@ -261,7 +261,7 @@ watcher, and doctor's `orca.cli` line alone names a version gap there.
   `task_started` to `task_complete` or `turn_aborted` (codex-cli 0.177.4). When `<agent> --version` names a
   newer one, the session is between turns and no lane of the project starts, retires or reports (the restart
   lock below), it reads the session again as the last step before the end, then ends the session and every
-  process below it but the root's watchers (`--parent <pid>` on their command line), a Claude root's relay
+  process below it but the root's watchers (`--parent <pid>`, a Codex root's `--wake <pid>`, on their command line), a Claude root's relay
   Monitor among them (SIGTERM, then SIGKILL). The watchers end by themselves with their root, and what one
   relaunched, a lane, runs on. It types `cd <root> && steward root --again <session>` into the terminal the
   session ran in: its Orca terminal (`terminal send`) or tmux pane (`send-keys`), whose shell is back at its

@@ -108,7 +108,8 @@ if root:
     relaunched = "import signal, subprocess, sys; lane = subprocess.Popen(['sleep', '3600']); " + (
         "open(sys.argv[1], 'a').write(f'{lane.pid}\\n'); signal.pause()"
     )
-    watcher = [sys.executable, "-c", relaunched, str(host / "relaunched"), "watch", "lanes", "--parent"]
+    flag = "--parent" if name == "claude" else "--wake"  # as `watch.arm` binds a root's watchers to it
+    watcher = [sys.executable, "-c", relaunched, str(host / "relaunched"), "watch", "lanes", flag]
     with open(host / "watchers", "a") as file:
         file.write(f"{subprocess.Popen([*watcher, str(os.getpid())]).pid}\n")
 child = subprocess.Popen([steward, "watch", "relay"] if name == "claude" else ["sleep", "3600"],

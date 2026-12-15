@@ -2767,6 +2767,45 @@ def test_a_request_on_record_steward_did_not_write_is_none(lab, request_on_recor
     assert (drained.returncode, drained.stderr) == (0, "") and lab.kinds(lane).count("lane.escalation") == 1
 
 
+@pytest.mark.parametrize("taken", ["cut off", "held"])
+def test_a_check_on_record_that_another_cli_asks_is_logged_from_the_runs_history_and_taken_anew(
+    lab, monkeypatch, taken
+):
+    # The watcher's check stays on record: its wait cut off before Orca took anything, or its batch taken and
+    # a lane's worker_done held while the lane's lock is held. Orca's CLI then changes (an upgrade), so Orca
+    # refuses the check on record as asked with other arguments. The next pull logs from the Run's history
+    # what that check took, forgets it and takes under a new id: the lane's report is logged once (#639).
+    monkeypatch.setattr(lanes, "LOCK_WAIT", 0.1)
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "author")
+    dispatched = data_of(lab, lane, "lane.dispatched")
+    ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
+    done = ["orchestration", "send", "--type", "worker_done", "--subject", "s", "--outcome", "succeeded"]
+    if taken == "held":
+        raw(*done, *ids)
+        with lanes.locked(lab.root, lane):
+            inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    else:
+        run = orca._run
+
+        def kept():  # Orca keeps the check under its id
+            return "receipts" in json.loads((lab.orca / "state.json").read_text())
+
+        def cut_off(command, args, environ, timeout, until=None, every=0.0):
+            return run(command, args, environ, timeout, until and kept, 0.05)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(orca, "_run", cut_off)
+            inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+        raw(*done, *ids)
+    record = cache.monitors_dir(lab.root) / orcabackend.REQUEST
+    asked = json.loads(record.read_text())["run_test"]
+    monkeypatch.setenv("FAKE_ORCA_CLI", "another")
+    inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    assert lab.kinds(lane).count("lane.done") == 1
+    assert json.loads(record.read_text()).get("run_test") != asked
+
+
 def test_a_batch_the_watcher_holds_after_one_it_logged_keeps_its_run_until_a_watcher_pull_logs_it(
     lab, monkeypatch
 ):

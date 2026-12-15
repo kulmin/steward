@@ -512,6 +512,9 @@ def start(
                 adopt=adopt,
                 at=redispatched.head if redispatched else None,
             )
+            from steward import restart  # which imports watch, which imports this module
+
+            locks.enter_context(restart.held_off(root))  # never while Orca restarts (#631)
             locks.enter_context(lanes.locked(root, lane))
             with _room(root, project, environ, resumed) as full:
                 if full:
@@ -1734,7 +1737,9 @@ def _retire(
         lanes.append(root, lane, "lane.retired", {"by_hand": True}, environ, by="root")
         return f"retired {lane} (by hand: nothing stopped or removed)"
     backend = BACKENDS[launch["backend"]](root, environ)
-    with lanes.locked(root, lane):
+    from steward import restart  # which imports watch, which imports this module
+
+    with restart.held_off(root), lanes.locked(root, lane):  # never while Orca restarts (#631)
         # As it is now: a start in flight, or another retire, records under this lock.
         launch = lanes.owned(root, lane)
         if launch.get("retired"):

@@ -764,7 +764,7 @@ def test_a_steward_root_started_during_an_adoption_is_the_root_and_the_log_says_
     # as the adoption writes goes after it, so its record is never written over.
     append, take = events.append, launch._lease
     root = threading.Thread(
-        target=launch.run_root, args=[argparse.Namespace(project=str(lab.root), agent="claude")]
+        target=launch.run_root, args=[argparse.Namespace(project=str(lab.root), agent="claude", again=None)]
     )
 
     def leased(*args):

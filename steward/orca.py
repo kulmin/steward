@@ -254,6 +254,18 @@ def version(environ: Mapping[str, str]) -> str | None:
     return (_printed(environ, "--version") or "").strip() or None
 
 
+def running(environ: Mapping[str, str]) -> tuple[int, str] | None:
+    """The process and version of the Orca app that runs, as `status --json` names them (`app.pid`,
+    `runtime.appVersion`; recorded: `status.json`), or None while no app answers with both."""
+    try:
+        shown = _result("status", 0, _printed(environ, "status", "--json") or "", "")
+        pid = _get(shown, "app.pid", int, "status", optional=True)
+        version = _get(shown, "runtime.appVersion", str, "status", optional=True)
+    except OrcaError:
+        return None
+    return (pid, version) if pid and version else None
+
+
 def _printed(environ: Mapping[str, str], *args: str) -> str | None:
     """What a read-only call prints when it exits 0 within the timeout, else None: no CLI, one that did not
     start, failed or hung. `STEWARD_ORCA_TIMEOUT` (seconds) shortens the timeout for tests."""
@@ -821,11 +833,12 @@ def unsent_brief(environ: Mapping[str, str], terminal: str) -> Written | None:
     return Written(draft) if " ".join(draft.split()).startswith(LEAD) else None
 
 
-def press_enter(environ: Mapping[str, str], terminal: str) -> None:
-    """Press Enter in the terminal: `terminal send --enter` with no text writes a carriage return alone
-    (orca-ide 1.4.305's source), which submits what its agent's prompt holds (`unsent_brief`). OrcaError
-    when Orca does not accept it (`send.accepted` false)."""
-    sent = call(environ, "terminal", "send", "--terminal", terminal, "--enter")
+def press_enter(environ: Mapping[str, str], terminal: str, text: str = "") -> None:
+    """Type `text` into the terminal and press Enter: `terminal send --enter` with no text writes a carriage
+    return alone (orca-ide 1.4.305's source), which submits what its agent's prompt holds (`unsent_brief`).
+    OrcaError when Orca does not accept it (`send.accepted` false)."""
+    typed = ["--text", text] if text else []
+    sent = call(environ, "terminal", "send", "--terminal", terminal, *typed, "--enter")
     if not _get(sent, "send.accepted", bool, "terminal send"):
         raise OrcaError("terminal send: Orca did not accept the input")
 

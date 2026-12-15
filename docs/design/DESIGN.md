@@ -244,6 +244,56 @@ whichever project's watcher or resume makes it.
   said once per commit or save and a failed `install` once per merge, never per poll; any other line is said
   again only once HEAD or the cause is another. Silence after a step does not show that it helped.
 
+**Restarts onto an installed update (#631).** Steward never installs or upgrades Orca or an agent harness: the
+OS, a package manager or the tool's own updater does (#586 stays closed). What it does is restart what still
+runs the old version, at a safe point, and carry on. `steward watch restart`, which `steward root` and `steward
+adopt` arm as every other watcher, looks every minute at two targets; a host where no root coordinates has no
+watcher, and doctor's `orca.cli` line alone names a version gap there.
+- **The coordinator's session.** Its record (`local/monitors/root.armed`) holds the conversation it resumes and
+  its agent's home, where its transcript is: `steward root` starts Claude with `--session-id`, and `steward
+  adopt` records what the session names to its tools (`CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`); a Codex
+  root `steward root` started is the newest rollout in its own home. The transcript says which version runs
+  (Claude's entries carry `version`, Codex's `session_meta` its `cli_version`) and whether a turn is on (Claude
+  ends one with a `turn_duration`; Codex's are `task_started` to `task_complete` or `turn_aborted`; claude
+  2.1.347, codex-cli 0.177.4). When `<agent> --version` names a newer one, the session is between turns and
+  no lane of the project starts or retires (the restart lock below), it ends the session and every process
+  below it but itself, a Claude root's relay Monitor among them (SIGTERM, then SIGKILL), and types `cd <its
+  cwd> && steward root --again <session>` into the terminal it ran in: its Orca terminal (`terminal send`) or
+  tmux pane (`send-keys`), whose shell is back at its prompt. Where that terminal is gone, it opens a new Orca
+  terminal at the root, or a tmux session where it ran in none, and the `restart.done` event names where.
+  `--again` resumes the conversation (`claude --resume`, `codex resume`) on the installed harness with a
+  prompt that has it follow the coordinator skill from its Start: `steward adopt`, which says to arm the relay
+  again, doctor, drain, process; the owner is asked nothing. A start that resumes nothing is followed by one
+  that starts afresh. What nothing can start again, no terminal and no tmux, refuses before the session ends.
+  Lanes are never restarted: one on an old harness finishes on it, and the next lane starts on the new one.
+- **Orca's app,** for the whole host, when `orca-ide --version` names a newer Orca than the app that runs
+  (`status --json`: `app.pid`, `runtime.appVersion`). Orca's terminals run in its daemons, in systemd scopes of
+  their own, and outlive the app (seen on the server and on toaster, 2026-12-15), so lanes and coordinators
+  run on and their asks, heartbeats and dones reach the coordinator after it. It waits until every
+  coordinator of every registered project is between turns, no lane starts or retires in any of them, and no
+  live lane of the host has a process among the app's own, which its end would end. On Linux it starts the
+  app by the command line it was started with, in the user manager's environment (`systemctl --user
+  show-environment`), never another process's environ (one started from niri's found no display, 2026-12-15);
+  with no `DISPLAY` or `WAYLAND_DISPLAY` there it refuses before the app ends. On macOS it starts it by `open
+  -g` on the bundle that holds the CLI, as Orca's own `orca open` does. Onto a version other than `PROVEN` it
+  restarts all the same, since the owner installed it: doctor warns as before, and the coordinator gets one
+  `PROVE <version>` line naming it to re-prove.
+- **The restart lock** (`local/monitors/restarting.lock`): a lane start and a lane retire hold it shared from
+  their first step that a restart would break, and wait for a restart that holds it, 5 minutes at most. A
+  restart takes it alone, without waiting: its own root's for the session, every registered root's, in one
+  order, for Orca. A delivery that arrives meanwhile stays pending in the log, and the next root drains it.
+- **Once per version.** Before it ends anything, it records the installed version it tries
+  (`local/monitors/restart.tried`; for Orca any registered root's record counts), so whatever happens, it never
+  tries that version again. Each restart is logged with its from- and to-version (`restart.done`). A failure
+  leaves the old version running when it failed before the end, else says what runs now, and is said once as
+  a `RESTART` line (`restart.failed`); only a newer version is tried again.
+- **Limits.** A transcript's shape is its agent's own: one steward cannot read shows no turn ended, so nothing
+  is restarted, never one in a turn. A root on record from before #631 names no conversation, so its session
+  is restarted only once `steward adopt` ran in it, which records it, as the skill has it do after each
+  compaction. A Codex root on the plain backend arms no watcher (Known limits), so nothing restarts it. Whether
+  `codex resume` writes a new `session_meta` was not seen: where it does not, the next restart names the
+  version the session first ran as its from-version.
+
 **Project resolution.** The coordinator runs in the project root, and lanes, on both backends, in worktrees
 under `<root>/local/worktrees/`. So the tool looks for the project in this order:
 1. `--project`.
@@ -2095,6 +2145,9 @@ and never repeats an unchanged state:
   stderr) and printed by a later drain.
 - `steward watch tool` keeps the tool's checkout at its branch's tip on origin (above, Updating), and prints
   `TOOL <checkout> <why>` once per state when it cannot. It needs no lease, as it changes this host alone.
+- `steward watch restart` restarts the coordinator's session and Orca's app onto the version installed
+  (above, Restarts onto an installed update), and prints `RESTART <orca|claude|codex> <why>` once when it
+  could not, and `PROVE <version> <step>` once when Orca runs a version steward was not proven on.
 - `steward watch expectations` prints `OVERDUE` once when an open expectation passes its due time, and
   `MET` when its lane reports done or its check command (`steward expect add --check`) exits 0; a closed
   one prints nothing more. A check runs as the owner, outside any lane's sandbox, so the watcher runs only

@@ -203,6 +203,19 @@ def above() -> Iterator[int]:
         pid = int(_ps("-o", "ppid=", "-p", str(pid)).strip() or 0)
 
 
+def below(pid: int) -> list[int]:
+    """Each process below process `pid`, its children first, by the parents ps lists: what it started that
+    runs on, its own sessions and groups too."""
+    children: dict[int, list[int]] = {}
+    for line in _ps("-A", "-o", "pid=,ppid=").splitlines():
+        child, parent = map(int, line.split())
+        children.setdefault(parent, []).append(child)
+    found = [pid]
+    for each in found:
+        found += children.get(each, [])
+    return found[1:]
+
+
 def ends(pid: int) -> Callable[[], bool]:
     """A test of whether process `pid`, as it is now, has ended, a kill -9 too: through a pidfd on Linux, a
     kqueue elsewhere, held from now on, so a later process under its reused PID never passes for it, and

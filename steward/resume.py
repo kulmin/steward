@@ -545,16 +545,18 @@ def _arbiter(root: Path, project: config.Config, environ: dict[str, str]) -> tup
 
 
 def _stale(root: Path, checkout: Path) -> bool:
-    """Step 4, after a move (`init.move_record`) from a path neither at nor above the root, with nothing there
-    now or another directory: each virtualenv in `checkout`, at any depth, made under that path, as a file in
-    its `bin/` names a path under it (a script's `#!` line, pip's `#!/bin/sh` trampoline for a long path or
-    one with a space, the `VIRTUAL_ENV` of `activate`), none of whose scripts runs here (#626), named by a
-    `todo:` line with the step; whether there is one. Resume changes none of them (#631). Never one a link
-    below the root leads to."""
-    if (old := init.move_record(root)) is None or events.within(root, old):  # else its scripts run here still
+    """Step 4, after a move (`init.move_record`) from a path that is not the root itself, whatever is there
+    now (nothing, another directory, one above or below the root): each virtualenv in `checkout`, at any
+    depth or at its top, made where `checkout` was before the move, as a file in its `bin/` names a path
+    under it (a script's `#!` line, pip's `#!/bin/sh` trampoline for a long path or one with a space, the
+    `VIRTUAL_ENV` of `activate`), none of whose scripts runs here (#626), named by a `todo:` line with the
+    step; whether there is one. Resume changes none of them (#631). Never one a link below the root leads
+    to."""
+    if (old := init.move_record(root)) is None or events.same(old, root):  # else its scripts run here still
         return False
-    # A path under `old`, as a whole one: never `/p/` in `/home/u/p/`, a root that moved there from `/p`
-    named = re.compile(rb"(?<![^\s!\"'=])" + re.escape(os.fsencode(old)) + rb"/")
+    # A path under where `checkout` was, as a whole one: never `/p/src/app/` in `/home/u/p/src/app/`, a root
+    # that moved there from `/p`, nor `<old>/` in the root's own paths, where `old` is above or below the root
+    named = re.compile(rb"(?<![^\s!\"'=])" + re.escape(os.fsencode(old / checkout.relative_to(root))) + rb"/")
 
     def made(env: Path) -> bool:
         for script in env.glob("bin/*"):
@@ -567,7 +569,7 @@ def _stale(root: Path, checkout: Path) -> bool:
     found = []
     if events.real(checkout) == os.path.join(events.real(root), checkout.relative_to(root)):  # else a link
         for top, dirs, files in dispatch.walk(checkout):  # enters no link, by a stack, so no depth raises
-            if "pyvenv.cfg" in files and top != str(checkout):
+            if "pyvenv.cfg" in files:
                 dirs.clear()  # never into a virtualenv
                 if made(Path(top)):
                     found.append(top)

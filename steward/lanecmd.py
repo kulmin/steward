@@ -497,6 +497,7 @@ def start(
     # with a record and no process yet reads as starting by its lock (`lanes.on_host`).
     with contextlib.ExitStack() as locks:
         try:
+            locks.enter_context(_held_off(root))  # never while a restart runs, from the hand-over on
             if resumed:
                 with _hand_over(root, resumed, repo, url, args.agent_stopped, environ) as adopt:
                     pass  # `adopt` is set before the hand-over's end, which may fail too
@@ -512,9 +513,6 @@ def start(
                 adopt=adopt,
                 at=redispatched.head if redispatched else None,
             )
-            from steward import restart  # which imports watch, which imports this module
-
-            locks.enter_context(restart.held_off(root))  # never while Orca restarts (#631)
             locks.enter_context(lanes.locked(root, lane))
             with _room(root, project, environ, resumed) as full:
                 if full:
@@ -1737,9 +1735,7 @@ def _retire(
         lanes.append(root, lane, "lane.retired", {"by_hand": True}, environ, by="root")
         return f"retired {lane} (by hand: nothing stopped or removed)"
     backend = BACKENDS[launch["backend"]](root, environ)
-    from steward import restart  # which imports watch, which imports this module
-
-    with restart.held_off(root), lanes.locked(root, lane):  # never while Orca restarts (#631)
+    with _held_off(root), lanes.locked(root, lane):  # never while a restart runs
         # As it is now: a start in flight, or another retire, records under this lock.
         launch = lanes.owned(root, lane)
         if launch.get("retired"):
@@ -2458,22 +2454,28 @@ def _github(url: str, slug: str) -> str | None:
 
 
 def done(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    lane = _own_lane(root, environ)
-    data = {"outcome": args.outcome, "body": _body(args.body)}
-    print(log.inert(_backend(root, lane, environ).report(lane, "lane.done", data)))  # Orca's message id
-    return 0
+    return _report(root, environ, "lane.done", {"outcome": args.outcome, "body": _body(args.body)})
 
 
 def heartbeat(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    lane = _own_lane(root, environ)
-    print(log.inert(_backend(root, lane, environ).report(lane, "lane.heartbeat", {"phase": args.phase})))
-    return 0
+    return _report(root, environ, "lane.heartbeat", {"phase": args.phase})
 
 
 def escalate(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    return _report(root, environ, "lane.escalation", {"body": _body(args.body)})
+
+
+def _held_off(root: Path) -> contextlib.AbstractContextManager[None]:
+    """While no restart of the coordinator or Orca runs (`restart.held_off`, #631)."""
+    from steward import restart  # which imports watch, which imports this module
+
+    return restart.held_off(root)
+
+
+def _report(root: Path, environ: dict[str, str], kind: str, data: dict) -> int:
     lane = _own_lane(root, environ)
-    data = {"body": _body(args.body)}
-    print(log.inert(_backend(root, lane, environ).report(lane, "lane.escalation", data)))
+    with _held_off(root):  # so it reaches the Orca that runs after a restart
+        print(log.inert(_backend(root, lane, environ).report(lane, kind, data)))  # Orca's message id
     return 0
 
 
@@ -2487,7 +2489,8 @@ def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         ask_id = args.resume
     else:
         options = [option.strip() for option in (args.options or "").split(",") if option.strip()]
-        ask_id = backend.ask(lane, args.question, options)
+        with _held_off(root):
+            ask_id = backend.ask(lane, args.question, options)
         print(log.inert(ask_id), flush=True)  # before any wait: a kill during the wait never loses the id
     # An agent this steward has no wait for, a newer steward's or a forged start's, waits for no reply here
     agent = state.started.get("agent")

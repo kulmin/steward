@@ -697,9 +697,9 @@ def test_an_adoption_killed_around_its_one_write_leaves_no_root_or_a_whole_one(
     guard.unlink()
     session = Session(tmp_path / "agents", "claude", project)
 
-    def killed(*args):
+    def killed(*args, **known):
         if written:
-            claim(*args)
+            claim(*args, **known)
         raise Cut
 
     try:

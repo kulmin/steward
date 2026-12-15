@@ -44,9 +44,18 @@ PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` p
 RELAY = "relay.cursor"  # the relay's cursor; not `.json`, which names a watcher's file here (`cache`)
 LOW = "lanes.low"  # whether `watch lanes` said LOW and no lane may start since (`_memory`); no `.json` either
 ROOT = "root.armed"  # this host's last root (`claim`), which the watchers run for and a relay re-arms for
-# What that file holds; `adopted`: whether `steward adopt` recorded it, not `steward root`; `session`: the
-# conversation its agent resumes, and `home`: the agent's directory that holds its transcript (`restart`)
-ARMED = {"pid": range(1, 2**31), "started": str, "agent": str, "adopted": bool, "session": str, "home": Path}
+# What that file holds; `adopted`: whether `steward adopt` recorded it, not `steward root`; `home`: the
+# agent's directory that holds its files; for Codex `session`: the conversation it resumes, and `version`: the
+# one `steward root` started (`restart.Session`)
+ARMED = {
+    "pid": range(1, 2**31),
+    "started": str,
+    "agent": str,
+    "adopted": bool,
+    "session": str,
+    "home": Path,
+    "version": str,
+}
 UNHELD = "this machine does not hold the lease: once it does, run `steward adopt`"  # `away`
 RENEWED = "STEWARD_RENEWED"  # names the lock's descriptor to the process a watcher execs (`_Renewal`)
 STARTS = 120  # seconds the tool's new code may take to show that it starts, its wait for a merge among them
@@ -114,16 +123,13 @@ def instances(root: Path) -> list[str]:
     ]
 
 
-def claim(
-    root: Path, agent: str, adopted: int | None = None, session: str | None = None, home: Path | None = None
-) -> dict:
+def claim(root: Path, agent: str, adopted: int | None = None, **known: str | None) -> dict:
     """Record the root the watchers run for (`ROOT`), by its pid and start time, so a reused pid is never it,
     in place of any other, and return the record: this process, which `steward root` execs its agent in, or
     the session `adopted`, for which this is the one write that makes it the root (`launch.run_adopt`); with
-    its `session` and agent's `home`, where known (`ARMED`)."""
+    what is `known` of its conversation (`ARMED`)."""
     pid = adopted or os.getpid()
-    last = {"pid": pid, "started": process.start_time(pid), "agent": agent, "adopted": bool(adopted)}
-    last |= {"session": session, "home": home and str(home)}
+    last = {"pid": pid, "started": process.start_time(pid), "agent": agent, "adopted": bool(adopted), **known}
     events.replace(cache.monitors_dir(root) / ROOT, json.dumps(last), top=events.local_dir(root))
     return last
 
@@ -582,8 +588,13 @@ def relay(root: Path, environ: dict[str, str], interval: float, renewal: _Renewa
 def armed(root: Path) -> dict | None:
     """This host's last root (`claim`), while it runs. None once it ended, and for a session `steward root`
     did not start, as `claude --resume` starts one, until it runs `steward adopt`."""
-    last = events.stored(cache.monitors_dir(root) / ROOT, ARMED, top=events.local_dir(root))
+    last = recorded(root)
     return last if last and process.alive(last["pid"], last["started"]) else None
+
+
+def recorded(root: Path) -> dict | None:
+    """This host's last root (`claim`), whether or not it still runs."""
+    return events.stored(cache.monitors_dir(root) / ROOT, ARMED, top=events.local_dir(root))
 
 
 def claude_root(root: Path) -> dict | None:

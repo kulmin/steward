@@ -35,6 +35,7 @@ from steward import (
     orca,
     orcabackend,
     process,
+    restart,
     syncthing,
     watch,
 )
@@ -182,17 +183,23 @@ def run_root(args: argparse.Namespace) -> int:
             argv = ["claude", *mcp.claude_flags(servers, rendered, tuple(kept), **NO_ASK_CLAUDE)]
             session = args.again or str(uuid.uuid4())
             argv += [("--resume" if args.again else "--session-id"), session, *prompt]
-            given, home = NO_IDE, environment.claude_dir(os.environ)
+            given, known = NO_IDE, {"home": str(environment.claude_dir(os.environ))}
         else:
             argv = orcabackend.codex_args(project, root, servers, rendered, None, None)
             argv += ["resume", args.again, *prompt] if args.again else prompt
-            session, home = args.again or None, orcabackend.codex_home(root, "root")
-            orcabackend.link_login(os.environ, home)
-            export_memory(root)
+            home = own = orcabackend.codex_home(root, "root")
+            if args.again is not None:  # on the home its conversation is in: an adopted session's own
+                home = Path((watch.recorded(root) or {}).get("home") or own)
+            if home == own:
+                orcabackend.link_login(os.environ, home)
+                export_memory(root)
+            known = {"session": args.again or None, "home": str(home)}
+            if args.again:  # the version it resumes on, which the rollout does not name (`restart.Session`)
+                known["version"] = restart.installed("codex", os.environ)
             given, data["agent_mcp"] = orcabackend.codex_env(os.environ, home), orcabackend.CODEX_OWN
             os.chdir(root)
         _guards(root)  # for a session started there without steward's flags
-        _arm("root", project, agent, _record(root, data, os.environ, resumes=(session, home))["pid"])
+        _arm("root", project, agent, _record(root, data, os.environ, known=known)["pid"])
         os.execvpe(argv[0], argv, {**os.environ, **given})
     except log.ERRORS as error:
         print(log.inert(f"steward root: {log.recordable(*parts(error))}"), file=sys.stderr)
@@ -204,26 +211,26 @@ def _record(
     data: dict,
     environ: Mapping[str, str],
     session: list[int] | None = None,
-    resumes: tuple[str | None, Path] | None = None,
+    known: dict | None = None,
 ) -> dict:
     """Log the start of a root, `data`, and put it on record (`watch.claim`): this process, or the `session`
-    adopted, refused first while another root is on record, with the conversation that `resumes` it and the
-    agent's home. One step, under a lock of the record's directory alone, so `steward root` waits for no
-    adoption's lease and no adoption writes over its record."""
+    adopted, refused first while another root is on record, with what is `known` of its conversation. One
+    step, under a lock of the record's directory alone, so `steward root` waits for no adoption's lease and no
+    adoption writes over its record."""
     with watch.flocked(events.beneath(events.local_dir(root), cache.monitors_dir(root), make=True)):
         if session:
             watch.claimed(root, session)
         events.append(root, "root.started", actor="root", data=data, environ=environ)
-        return watch.claim(root, data["agent"], session[0] if session else None, *(resumes or ()))
+        return watch.claim(root, data["agent"], session[0] if session else None, **(known or {}))
 
 
-def _resumes(agent: str, environ: Mapping[str, str]) -> tuple[str | None, Path]:
-    """The conversation the session whose tool runs this resumes, as its agent names it to its tools, and the
-    agent's home, where its transcript is (`restart.session`)."""
+def _resumes(agent: str, environ: Mapping[str, str]) -> dict:
+    """What a restart reads of the session whose tool runs this (`restart.Session`): the agent's home, where
+    its files are, and for Codex the conversation it resumes, as Codex names it to its tools; Claude names the
+    one that runs in its home itself."""
     if agent == "claude":
-        return environ.get("CLAUDE_CODE_SESSION_ID"), environment.claude_dir(environ)
-    home = environ.get("CODEX_HOME") or os.path.join(environ.get("HOME") or os.path.expanduser("~"), ".codex")
-    return environ.get("CODEX_THREAD_ID"), Path(home)
+        return {"home": str(environment.claude_dir(environ))}
+    return {"session": environ.get("CODEX_THREAD_ID"), "home": dispatch.codex_dir(environ)}
 
 
 def _arm(command: str, project: config.Config, agent: str, pid: int) -> list[str]:
@@ -325,9 +332,12 @@ def _adopt(
             raise dispatch.Refusal(
                 *parts(error), f"; lease: {held}" if held and not released else ""
             ) from None
-    elif not last.get("session") and (resumes := _resumes(agent, environ))[0]:
-        with warned("the conversation a restart resumes is not on record"):  # one on record before #631
-            last |= {"session": resumes[0], "home": str(resumes[1])}
+    elif all((resumes := _resumes(agent, environ)).values()) and resumes != {
+        key: last.get(key) for key in resumes
+    }:
+        # Another conversation since, as after Codex's /new, or a root on record before #631
+        with warned("the conversation a restart resumes is not on record"):
+            last |= resumes
             local = events.local_dir(root)
             with watch.flocked(events.beneath(local, cache.monitors_dir(root), make=True)):
                 events.replace(cache.monitors_dir(root) / watch.ROOT, json.dumps(last), top=local)

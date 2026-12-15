@@ -46,6 +46,16 @@ def told():
     return b"\0watch\0restart\0" not in Path(f"/proc/{os.getppid()}/cmdline").read_bytes()
 """
 
+# A file a row waits on or reads while its writer may still write it: each writer writes a temp file of its
+# own and renames it into place, so a reader sees all of it or none, whichever writer ends first (#633's gate
+# round 6).
+WRITE = r"""
+def write(path, text):
+    temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temp.write_text(text)
+    os.replace(temp, path)
+"""
+
 # An agent: `--version` names the one installed now (`UNTOLD`); a session writes its transcript as the
 # version installed as it started, Claude its file of the session its process runs, and records its start. A
 # root runs `steward adopt` first, as the coordinator's skill has it, with the conversation's id where Codex
@@ -96,8 +106,7 @@ def conversation(sid, rows):
 def adopt(sid):
     tools = {"CODEX_THREAD_ID": sid} if name == "codex" else {}
     said = subprocess.run([steward, "adopt"], capture_output=True, text=True, env={**os.environ, **tools})
-    (host / "adopt").write_text(said.stdout + said.stderr)
-    os.replace(host / "adopt", host / f"adopt.{os.getpid()}")
+    write(host / f"adopt.{os.getpid()}", said.stdout + said.stderr)
 
 
 resume = "--resume" if name == "claude" else "resume"
@@ -135,7 +144,7 @@ def another(*_):
     new = str(uuid.uuid4())
     path = conversation(new, [turn[0]])  # a turn begun
     adopt(new)
-    (host / f"cleared.{os.getpid()}").write_text(json.dumps({"agent": name, "path": str(path), "sid": new}))
+    write(host / f"cleared.{os.getpid()}", json.dumps({"agent": name, "path": str(path), "sid": new}))
 
 
 signal.signal(signal.SIGUSR1, another)
@@ -208,7 +217,8 @@ if args[:2] == ["terminal", "create"]:
 answer(error={"code": "unfaked", "message": " ".join(args)})
 """
 
-# Orca's app: it runs the Orca installed as it started, and records that, its command line and environment.
+# Orca's app: it runs the Orca installed as it started, and records its command line and environment, then
+# which Orca it runs, so a status that names it finds that record there.
 # Its daemon's terminal host, which it starts the first time, runs a lane's terminal and outlives it, as
 # Orca's does (#631's live run); a lane, or a root, it runs in its own processes, as before Orca's daemons,
 # ends with it.
@@ -230,9 +240,9 @@ if (host / "app.hosted").exists():
     terminals = os.path.join(os.path.dirname(sys.argv[0]), "orca-terminal-host")
     subprocess.Popen([terminals, (host / "app.hosted").read_text()], start_new_session=True)
     (host / "app.hosted").unlink()
-(host / "app.json").write_text(json.dumps({"pid": os.getpid(), "version": version}))
 with open(host / "apps", "a") as file:
     file.write(json.dumps({"pid": os.getpid(), "argv": sys.argv, "environ": dict(os.environ)}) + "\n")
+write(host / "app.json", json.dumps({"pid": os.getpid(), "version": version}))
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 while True:
     signal.pause()
@@ -306,20 +316,19 @@ class Host(types.SimpleNamespace):
         return self.lines("apps")
 
     def lines(self, name):
+        return [json.loads(line) for line in self.ended(name)]
+
+    def ended(self, name):
+        """The lines of the file `name` their writers ended: one read halfway through its append is none."""
         path = self.dir / name
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return path.read_text().split("\n")[:-1] if path.exists() else []
 
     def installs(self):
         path = self.dir / "installs"
         return path.read_text() if path.exists() else ""
 
     def pids(self, name):
-        path = self.dir / name
-        return (
-            [int(pid) for line in path.read_text().splitlines() for pid in line.split()]
-            if path.exists()
-            else []
-        )
+        return [int(pid) for line in self.ended(name) for pid in line.split()]
 
     @staticmethod
     def row(agent, on):
@@ -352,7 +361,8 @@ def host(tmp_path, fake_bin, monkeypatch):
     directory.mkdir()
     monkeypatch.setenv("FAKE_HOST", str(directory))
     monkeypatch.setenv("STEWARD_CHECKOUT", str(CHECKOUT))
-    fakes = {"claude": UNTOLD + AGENT, "codex": UNTOLD + AGENT, "orca-ide": BEGIN + UNTOLD + ORCA}
+    agent = UNTOLD + WRITE + AGENT
+    fakes = {"claude": agent, "codex": agent, "orca-ide": BEGIN + UNTOLD + ORCA}
     fakes["systemctl"] = BEGIN + SYSTEMCTL
     for name, body in {**fakes, "systemd-run": SYSTEMD_RUN}.items():
         write_script(fake_bin / name, "").write_text(f"#!{sys.executable}\nimport json\n{body}")
@@ -594,13 +604,15 @@ def app_in(tmp_path, host, platform, *args):
     else:
         executable, environ = tmp_path / "opt" / "Orca" / "orca-ide", dict(os.environ)
     executable.parent.mkdir(parents=True, exist_ok=True)
-    write_script(executable, "").write_text(f"#!{sys.executable}\n{APP}")
+    write_script(executable, "").write_text(f"#!{sys.executable}\n{WRITE}\n{APP}")
+    hosted = host.dir / "hosted"
     hosting = (
-        f'cd "$1" && sleep 3600 &\necho $! > "{host.dir}/hosted"\necho $$ $! >> "{host.dir}/hosts"\nwait'
+        f'cd "$1" && sleep 3600 &\necho $! > "{hosted}.$$" && mv "{hosted}.$$" "{hosted}"\n'
+        f'echo $$ $! >> "{host.dir}/hosts"\nwait'
     )
     write_script(executable.parent / "orca-terminal-host", hosting)
     subprocess.Popen([executable, *args], start_new_session=True)
-    soon(lambda: len(host.apps()) == 1, "Orca's app")
+    soon((host.dir / "app.json").exists, "Orca's app")  # its status, which it writes after its record
     return executable, environ
 
 

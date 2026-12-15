@@ -1722,6 +1722,47 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
         assert git("config", "submodule.inner.url", cwd=app / "sub") == "https://github.com/kulmin/inner.git"
 
 
+@pytest.mark.parametrize("deletable", [True, False])
+def test_a_resume_on_a_moved_root_deletes_each_virtualenv_made_at_the_old_path_and_its_setup_makes_it_again(
+    lab, taker, capsys, deletable
+):
+    # The root moved here from `old` (#626), carrying the clone's virtualenv and a parked lane's, whose
+    # scripts name their interpreter at the old path; a lane started since has its own, made here. The setup
+    # makes its venv in place, which writes `pyvenv.cfg` anew, and installs its script only where it is
+    # missing, as pip does: before #626 it ran the old one, whose interpreter is gone (exit 127)
+    old, app = lab.projects / "old", taker / "src" / "app"
+    git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
+    (taker / "local" / init.MOVED).write_text(str(old))
+    parked, live = (dispatch.worktrees_dir(taker) / lane / ".venv" for lane in ("lane_parked", "lane_live"))
+    for env, made in ((app / ".venv", old), (parked, old), (live, taker)):
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(env)], check=True)
+        interpreter = made / env.relative_to(taker) / "bin" / "python3"
+        (env / "bin" / "tool").write_text(f"#!{interpreter}\n")
+        (env / "bin" / "tool").chmod(0o755)
+    tool = '[ -e .venv/bin/tool ] || printf "#!%s/.venv/bin/python3\\n" "$PWD" > .venv/bin/tool'
+    setup = f"{sys.executable} -m venv --without-pip .venv && {{ {tool}; }} && chmod +x .venv/bin/tool"
+    toml(lab, 'setup = ""', f"setup = {json.dumps(setup + ' && .venv/bin/tool')}")
+    if not deletable:  # as a file the owner's `sudo pip` left, in a directory resume cannot write
+        lib = app / ".venv" / "lib"
+        (kept,) = lib.iterdir()
+        lib.chmod(0o555)
+        try:
+            said = resume(capsys, code=1)
+        finally:
+            lib.chmod(0o755)
+        assert said.err == (
+            f"steward resume: {app / '.venv'} is a virtualenv made under {old}, where the root was, so its "
+            f"scripts fail here, and resume cannot delete {kept}: [Errno 13] Permission denied: "
+            f"{kept.name!r}; delete {app / '.venv'} yourself{HELD}{AGAIN}\n"
+        )
+        return
+    said = resume(capsys)
+    for env in (app / ".venv", parked):
+        assert f"removed: {env}, a virtualenv made under {old}; the repo's setup makes it again\n" in said.out
+    assert f"setup: ran repo app's in {app}\n" in said.out
+    assert not parked.exists() and (live / "bin" / "tool").exists()
+
+
 def test_a_resume_makes_each_repository_and_clone_under_inits_lock(lab, taker, capsys, monkeypatch):
     # An init on this host stages the same clone, or the root's repository, under the same name: each of
     # resume's makes holds init's lock, so neither deletes the other's staging nor renames it into place

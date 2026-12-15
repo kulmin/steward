@@ -116,6 +116,7 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
         # This machine's own repository, which Syncthing never carries: Orca hosts the root in it
         with init.locked(environ, LOCKED):
             init._repository(root)
+        _envs(root, project)
         for repo in project.repos:
             _repo(root, repo, environ)
         _say("code: every repo is cloned or fetched, its submodules initialised and its setup run")
@@ -539,6 +540,33 @@ def _arbiter(root: Path, project: config.Config, environ: dict[str, str]) -> tup
     with init.locked(environ, LOCKED):
         init.clone(root, repo)
     return lease.origin(root, repo)
+
+
+def _envs(root: Path, project: config.Config) -> None:
+    """Step 4, before any setup, after a move (`init.moved_from`): each virtualenv at the top of a clone or
+    of a lane's worktree whose scripts name an interpreter under the path the root moved from, deleted, as
+    none of them runs here, and a setup that makes it again in its place (`python3 -m venv .venv`) writes its
+    `pyvenv.cfg` anew but leaves each script as it is (#626); the repo's setup makes it again. One it cannot
+    delete refuses, naming why and the step."""
+    if (old := init.moved_from(root)) is None:
+        return
+
+    def leads(script: Path) -> bool:  # by its `#!` line, which names the real path, as the root is recorded
+        with script.open("rb") as file:
+            line = file.readline(4096)
+        words = line.removeprefix(b"#!").split() if line.startswith(b"#!") else []
+        return bool(words) and Path(os.fsdecode(words[0])).is_relative_to(old)
+
+    checkouts = [*init.clones(project), *dispatch.worktrees_dir(root).glob("*")]
+    for env in sorted(cfg.parent for checkout in checkouts for cfg in checkout.glob("*/pyvenv.cfg")):
+        if not any(leads(script) for script in env.glob("bin/*") if script.is_file()):
+            continue
+        if failed := dispatch.delete(Path(events.real(env.parent), env.name)):
+            raise Refused(
+                f"{env} is a virtualenv made under {old}, where the root was, so its scripts fail here, and "
+                f"resume cannot delete {failed[0]}: {failed[1]}; delete {env} yourself"
+            )
+        _say(f"removed: {env}, a virtualenv made under {old}; the repo's setup makes it again")
 
 
 def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> None:

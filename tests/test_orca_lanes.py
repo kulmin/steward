@@ -1063,17 +1063,22 @@ def test_messages_reach_orca_and_the_lane_as_written_under_an_ascii_locale(lab):
     assert texts == ["Résumé ✓", "naïve ✓"]
 
 
-def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and_logs_any_other(lab):
-    # The start has not recorded its dispatch yet, however long ago it began (Orca's rescan and the agent's
-    # readiness have no bound steward sets): the lane's launch record and lane.started are written, its
-    # dispatch is not, and the start holds the lane's lock.
-    lane = "lane_starting"
-    started = {"lane": lane, "kind": "investigate", "backend": "orca"}
+def starting(lab, lane):
+    """An Orca lane on Run run_test whose start has not recorded its dispatch yet, however long ago it began
+    (Orca's rescan and the agent's readiness have no bound steward sets): its launch record and lane.started
+    are written, its dispatch is not."""
     raw("orchestration", "run-create", "--objective", "steward")
     lanes.state_dir(lab.root).mkdir(parents=True)
     launch = {"backend": "orca", "run": "run_test"}  # as the start records it from `task-create`
     (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps(launch))
+    started = {"lane": lane, "kind": "investigate", "backend": "orca"}
     lanes.append(lab.root, lane, "lane.started", started, os.environ, by="root")
+
+
+def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and_logs_any_other(lab):
+    # The start holds the lane's lock until it records the dispatch.
+    lane = "lane_starting"
+    starting(lab, lane)
     secret = "ghp_" + "A1b2" * 9  # a message holding a secret must not stall the inbox either
     elsewhere = ["--to", "run:run_test", "--type", "status", "--subject", "elsewhere", "--body", secret]
     raw("orchestration", "send", *elsewhere)
@@ -1107,13 +1112,33 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
 
 
+def test_a_watcher_tick_whose_pull_holds_its_batch_rests_its_interval_with_the_batchs_holder_left(lab):
+    # The batch's holder holds the Run into the next tick, which starts at once once the pull logged the batch
+    # (#634). A batch the pull holds, as here while a lane's start has not recorded its dispatch, rests the
+    # interval instead: else each tick replays the batch at once, and reads the lease from origin, for as
+    # long as that start takes.
+    lane, ids = "lane_starting", {"task": "task_x", "dispatch": "dispatch_x", "terminal": "term_x"}
+    starting(lab, lane)
+    raw("orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "s", "--body", "b")
+    environ, hastens = dict(os.environ), watch.WATCHERS["inbox"].hastens
+    with watch.WATCHERS["inbox"].owns() as spare:
+        inbox._tick(lab.root, environ, 0.05, spare)  # a batch logged first, which the next holder forgets
+        assert hastens(spare)
+        sent = ["--task-id", ids["task"], "--dispatch-id", ids["dispatch"], "--from", ids["terminal"]]
+        raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "early", *sent)
+        with lanes.locked(lab.root, lane):  # as its start holds it until it records the dispatch
+            inbox._tick(lab.root, environ, 0.05, spare)
+        assert spare.at is not None and not hastens(spare)
+        lanes.update_record(lab.root, lane, run="run_test", **ids)
+        inbox._tick(lab.root, environ, 0.05, spare)  # which replays the batch and logs it
+        assert hastens(spare)
+    assert lab.kinds(lane).count("lane.escalation") == 1
+
+
 def test_text_from_orca_no_event_can_hold_is_logged_withheld_and_taken(lab):
     # Orca's JSON may hold a lone surrogate: one that stands for a byte is logged escaped, one that stands for
     # none withheld, so the pull takes the message rather than refuse it on every pull (#110).
-    raw("orchestration", "run-create", "--objective", "steward")
-    lanes.state_dir(lab.root).mkdir(parents=True)
-    launch = {"backend": "orca", "run": "run_test"}
-    (lanes.state_dir(lab.root) / "lane_x.launch.json").write_text(json.dumps(launch))
+    starting(lab, "lane_x")
     sent = ["--to", "run:run_test", "--type", "status", "--subject", "s"]
     for body in ("r\udce9sum", "unpaired"):
         raw("orchestration", "send", *sent, "--body", body)
@@ -2409,9 +2434,9 @@ def test_the_watchers_holder_takes_nothing_and_keeps_its_run_until_a_pull_reads_
         state = json.loads((lab.orca / "state.json").read_text())
         return pid in [waiter["pid"] for waiter in state["waiters"].get("run:run_test", [])]
 
-    def holding(self, argv, environ):  # at its pull's halfway
+    def holding(self, environ, run, wait):  # at its pull's halfway
         (pull,) = process._running
-        hold(self, argv, environ)
+        hold(self, environ, run, wait)
         (holder,) = process._running - {pull}
         lab.wait(lambda: waiting(holder.pid), what="the holder's wait")
         holders.append(holder)
@@ -3193,11 +3218,7 @@ def test_a_start_ending_as_the_inbox_probes_its_lock_has_its_message_logged_as_t
     # The inbox found no lane for the message, then the start recorded its dispatch and released its lock
     # before the inbox probed it: the message is the lane's, not an `inbox.message`.
     lane, held, ended = "lane_starting", lanes.held, []
-    raw("orchestration", "run-create", "--objective", "steward")
-    lanes.state_dir(lab.root).mkdir(parents=True)
-    launch = {"backend": "orca", "run": "run_test"}  # as the start records it from `task-create`
-    (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(json.dumps(launch))
-    lanes.append(lab.root, lane, "lane.started", {"lane": lane, "backend": "orca"}, os.environ, by="root")
+    starting(lab, lane)
 
     def start_ended_first(root, lane):
         if not ended:

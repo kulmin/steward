@@ -955,25 +955,21 @@ def check(
     caller's terminal is that Run's coordinator.
 
     With `spare`, the inbox watcher's, a Run wait with `until` (its long wait, not the rest of an interval)
-    starts a holder halfway: a peek, which takes nothing, so what wakes it waits unread for the next wait.
-    Orca nudges the coordinator's terminal at once for a message that lands while no waiter waits on its
-    mailbox, a peeking one too, and 2 s after one that is still unread then (orca-ide 1.4.269), so only a
-    wait that takes a message at its arrival keeps the nudge off. `spare` keeps the holder past this wait's
-    timeout, so a waiter holds the Run across the next wait's start (#30); any other end closes it."""
+    starts a holder halfway (`Spare.hold`), so a waiter holds the Run across the next wait's start (#30).
+    `spare` keeps the holder past this wait's timeout; any other end closes it."""
     mailbox = ["orchestration", "check", *(["--terminal", terminal] if terminal else [])]
     mailbox += ["--run", run] if run else []
-    waits = ["--wait", "--timeout-ms", str(max(1, round(wait * 1000)))] if wait else []
     begun, answer = time.monotonic(), None
 
     def holding() -> bool:  # the coordinator's evidence (`call`) was read for this call, a moment ago
         if (spare.at or 0) < begun <= time.monotonic() - wait / 2:  # none of this wait's yet
-            spare.hold([cli(environ) or _name(environ), *mailbox, "--peek", *waits, "--json"], environ)
+            spare.hold(environ, run, wait)
         return until()
 
     try:
         asked = holding if spare and until else until
         retry = ["--retry-request", request] if request else []
-        args = [*mailbox, *(["--peek"] if peek else []), *waits, *retry]
+        args = [*mailbox, *(["--peek"] if peek else []), *_waits(wait), *retry]
         result = call(
             environ, *args, timeout=CALL_TIMEOUT + wait, until=asked, every=every, own=run is None, pull=True
         )
@@ -984,14 +980,25 @@ def check(
     return answer
 
 
+def _waits(wait: float) -> list[str]:
+    return ["--wait", "--timeout-ms", str(max(1, round(wait * 1000)))] if wait else []
+
+
 class Spare(contextlib.ExitStack):
-    """The holder of the inbox watcher's Run (`check`), which `steward watch inbox` owns and closes as it
-    ends, and which a tick whose pull started none closes (`inbox._tick`)."""
+    """The holder of the inbox watcher's Run, which `steward watch inbox` owns and closes as it ends, and
+    which a tick whose pull started none closes (`inbox._tick`). Orca types its nudge into the coordinator's
+    terminal for a Run message that lands while no waiter waits on the Run, a peeking one too (orca-ide
+    1.4.310's `deliver`), so only a wait that is there at its arrival keeps the nudge off."""
 
     at: float | None = None  # when the holder it holds started
+    logged = False  # whether the pull logged all of the batch whose arrival started it (`inbox._tick`)
 
-    def hold(self, argv: list[str], environ: Mapping[str, str]) -> None:
+    def hold(self, environ: Mapping[str, str], run: str, wait: float) -> None:
+        """Hold `run` for up to `wait` seconds with a wait that peeks, which takes nothing, so what wakes it
+        waits unread for the pull's next wait, in place of the holder it held."""
         self.close()
+        argv = [cli(environ) or _name(environ), "orchestration", "check", "--run", run, "--peek"]
+        argv += [*_waits(wait), "--json"]
         with contextlib.suppress(OSError, ValueError):  # Popen's: one that cannot start leaves the wait alone
             self.enter_context(contextlib.suppress(process.Cancelled))  # a stop's: the watcher ends anyway
             quiet = {name: subprocess.DEVNULL for name in ("stdin", "stdout", "stderr")}
@@ -999,7 +1006,7 @@ class Spare(contextlib.ExitStack):
             self.at = time.monotonic()
 
     def close(self) -> None:
-        self.at = None
+        self.at, self.logged = None, False
         super().close()
 
 

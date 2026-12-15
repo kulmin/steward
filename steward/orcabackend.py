@@ -70,8 +70,7 @@ ORCA_TYPES = {kind: orca_type for orca_type, kind in INBOX_KINDS.items()}
 SUBJECT = 80  # characters of a body's first line that make a message's subject
 DISPATCH_WAIT = 30.0  # seconds a lane command waits for the coordinator to record lane.dispatched
 RELEASED = ("released", "already_released")  # worker-release states in which the agent's terminal is closed
-# Intervals the watcher's pull waits for a batch (120 s at the default, as Orca's): an Orca before 1.4.245
-# leaves its mailbox unheld between two waits (`orca.check`), so the longer each is, the rarer that gap.
+# Intervals the watcher's pull waits for a batch (120 s at the default, as Orca's)
 WAITS = 12
 REQUEST = "inbox.request"  # the pull's check of each Run on record (`OrcaBackend._request`)
 # A check on record as steward writes it: a UUID as `events.uuid4` makes it, and its wait in the milliseconds
@@ -849,12 +848,12 @@ class OrcaBackend(DispatchBackend):
 
         Orca nudges the coordinator's terminal for a message no waiter waits for, so the inbox watcher's pull
         (`interval`, its tick) keeps a waiter there: it waits up to WAITS intervals for each message, with a
-        holder (`orca.check`). Once the log holds an entry no delivery holds (`undelivered`), however it got
-        there, the pull returns on the first batch that holds a message other than a heartbeat; until one
-        comes, it waits on only until one interval after it started, when the watcher's next tick is due,
-        with no holder: a message as the next wait starts after it can get a nudge (DESIGN §2). An entry no
-        Orca message brings (a plain lane's report) ends the long wait at the next interval, so it too is
-        delivered within one."""
+        holder (`orca.check`), and each batch it is handed starts a holder at once, which holds the Run as the
+        batch is logged and into the next tick, which starts at once (`inbox._tick`, #634). Once the log holds
+        an entry no delivery holds (`undelivered`), however it got there, the pull returns on the first batch
+        that holds a message other than a heartbeat; until one comes, it waits on only until one interval
+        after it started, when the watcher's next tick is due. An entry no Orca message brings (a plain lane's
+        report) ends the long wait at the next interval, so it too is delivered within one."""
         due, deadline = False, time.monotonic() + interval
         wait = lanes.LOCK_WAIT if interval else None  # only the watcher's pull (`interval`) holds quietly
         while True:
@@ -879,11 +878,15 @@ class OrcaBackend(DispatchBackend):
             except orca.Ended:  # its id stays on record, so the next pull asks for what it took
                 return None if interval else Marked((f"the check on record did not answer in {every:.1f} s",))
             if messages:
+                if spare:  # what wakes no wait as the batch is logged, nor as the next tick starts (#634)
+                    spare.hold(self.environ, run, interval * WAITS)
                 keep(True)
             for message in messages:
                 if held := self._log(message, wait):
                     return held
             self._requested(run, None)
+            if spare and messages:
+                spare.logged = True
             if not messages:
                 if replay:  # Orca took nothing under it (cut off, or timed out), so wait anew
                     continue

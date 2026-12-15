@@ -84,6 +84,9 @@ class Watcher(NamedTuple):
     # Whether it may leave for the tool's new code (`_Renewal.go`), as nothing it started runs, given what
     # `owns` made and whether it is to leave, so it starts nothing meanwhile.
     rests: Callable[[object, bool], bool] = lambda owned, leaving: True
+    # Whether its next tick starts at once, however soon this one ended, given what `owns` made: which then
+    # waits in its stead (the inbox's holder of its Run, #634). Asked only after a tick that ran clean.
+    hastens: Callable[[object], bool] = lambda owned: False
 
 
 # What a watcher keeps as it goes on with the tool's new code (`_Renewal`), by name, plain values alone: what
@@ -719,16 +722,22 @@ def _watch(
                 print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
             while not done():
                 renewal.go(alone, done, functools.partial(watcher.rests, owned), **monitor, since=since)
-                started = time.monotonic()
-                if not watcher.leased or since is not None:
-                    _attempt(
+                started, ticks = time.monotonic(), not watcher.leased or since is not None
+                # only a tick that ran, and ran clean, may skip its rest: a skipped or failed one rests,
+                # whatever its pull left (#634)
+                hastens = (
+                    ticks
+                    and _attempt(
                         name,
                         lambda: watcher.tick(root, environ, interval, owned, armed),
                         lambda: _emit(root, watcher, actor, group, monitor, file, done, armed),
                     )
+                    and watcher.hastens(owned)
+                )
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(root, file, monitor)
-                _rest(started, interval, done)
+                if not hastens:
+                    _rest(started, interval, done)
                 if watcher.leased and not done():
                     since = _holds(root, name, environ, said, ended is not None, since)
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
@@ -805,10 +814,10 @@ def _cursor(monitor: dict) -> str | None:
     return last if last and events.ID.fullmatch(last) else None
 
 
-def _attempt(name: str, *steps: Callable[[], object]) -> None:
+def _attempt(name: str, *steps: Callable[[], object]) -> bool:
     """Run the steps of a start, a tick or a stop: a failure is one line on stderr and the watcher runs on,
     the next tick trying again; one several steps meet (the refresh each runs, failing on the same file) is
-    one line too."""
+    one line too. Returns whether none failed."""
     failures: dict[str, None] = {}
     for step in steps:
         try:
@@ -824,6 +833,7 @@ def _attempt(name: str, *steps: Callable[[], object]) -> None:
             failures[log.recordable(*dispatch.parts(error))] = None
     for failure in failures:
         print(log.shown(f"steward watch {name}: {failure}"), file=sys.stderr, flush=True)
+    return not failures
 
 
 def _emit(

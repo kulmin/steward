@@ -233,7 +233,7 @@ def _move(root: Path, old: Path, project: config.Config, environ: Mapping[str, s
                 " again"
             )
     try:
-        running = process.inside(events.real(root)) if pairs else []
+        running, launchers = process.inside(events.real(root)) if pairs else ([], [])
     except OSError as error:
         raise ProjectError(
             f"steward cannot tell whether a process works in {root}, as {error}, and a Claude session started"
@@ -241,10 +241,13 @@ def _move(root: Path, old: Path, project: config.Config, environ: Mapping[str, s
             " list work (macOS needs lsof on the PATH), then init again"
         ) from None
     if running:
-        pid, command = running[0]
+        named = " and ".join(f"process {pid} ({command})" for pid, command in running)
+        above = ", ".join(f"{pid} ({command})" for pid, command in launchers) or "none"
         raise ProjectError(
-            f"process {pid} ({command}) works in {root}, and a Claude session started at {old} keeps writing"
-            f" to {pairs[0][0]}, which init moves: end it, then init again"
+            f"{named} {'works' if len(running) == 1 else 'work'} in {root}, and a Claude session started at"
+            f" {old} keeps writing to {pairs[0][0]}, which init moves: end each, then init again (init left"
+            f" out its own process {os.getpid()} and each shell directly above it; the processes it looked at"
+            f" above it, its parent first: {above})"
         )
     for gone, new in pairs:
         os.rename(gone, new)

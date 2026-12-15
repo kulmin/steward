@@ -254,6 +254,37 @@ def test_init_at_a_moved_root_refuses_a_session_that_runs_it_but_never_the_shell
         assert (key / "session.jsonl").is_file() and not gone.exists()
 
 
+def test_init_off_linux_names_each_process_in_a_moved_root_but_its_own_and_what_ran_it(
+    tmp_path, monkeypatch, fake_bin
+):
+    # #627: on a Mac, a Claude session's Bash tool runs init through a shell, all three in the root, beside a
+    # process of another's there. lsof and ps tell it all, faked here, on no real Mac: init names the session
+    # and the other, never itself or the shell, and says what it looked at above itself.
+    root, _, gone, _ = moved_root(tmp_path)
+    shell, session, other = 99991, 99992, 99993
+    at = events.real(root)
+    rows = "".join(f"p{pid}\nfcwd\nn{at}\n" for pid in (os.getpid(), shell, session, other))
+    write_script(fake_bin / "lsof", f"cat <<'ROWS'\n{rows}ROWS")
+    table = {
+        f"-o ppid= -p {shell}": session,
+        f"-ww -o command= -p {shell}": "-zsh",
+        f"-o ppid= -p {session}": 1,
+        f"-ww -o command= -p {session}": "claude --resume",
+        f"-ww -o command= -p {other}": "sleep 60",
+    }
+    cases = "".join(f'"{args}") echo "{said}" ;;\n' for args, said in table.items())
+    write_script(fake_bin / "ps", f'case "$*" in\n{cases}*) exec {shutil.which("ps")} "$@" ;;\nesac')
+    monkeypatch.setattr(os, "getppid", lambda: shell)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(project.ProjectError) as refused:
+        init.init(root, dict(os.environ))
+    said = str(refused.value)
+    named = f"process {session} (claude --resume) and process {other} (sleep 60) work in "
+    assert said.startswith(named), said
+    assert f"its parent first: {shell} (-zsh), {session} (claude --resume))" in said, said
+    assert (gone / "session.jsonl").is_file()
+
+
 def test_init_refuses_with_a_step_when_it_cannot_list_the_processes_in_a_moved_root(tmp_path, monkeypatch):
     root, _, gone, _ = moved_root(tmp_path)
 
@@ -288,7 +319,7 @@ def test_the_process_check_reads_lsof_off_linux_and_never_takes_a_failed_list_fo
     monkeypatch.setattr(process.sys, "platform", "darwin")
     try:
         if lsof == "lists":
-            assert process.inside(str(root)) == [(other.pid, "sleep 60")]
+            assert process.inside(str(root))[0] == [(other.pid, "sleep 60")]
         else:
             with pytest.raises(process.Unlisted):
                 process.inside(str(root))

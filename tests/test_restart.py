@@ -3,7 +3,8 @@ onto the version installed, at a safe point, and steward installs nothing. On a 
 say which session and version run and whether a turn is on, an Orca whose terminals are tmux panes, which
 outlive its app as Orca's daemons do, an app that is a process of its own, a user manager that starts units
 apart from their caller, and a fake of every installer, which must never run. Each tick is the watcher's, run
-here, so the rows order it by events."""
+here, so the rows order it by events: the roots' own restart watchers are told no version (`UNTOLD`), so none
+of theirs restarts anything, however long a row runs."""
 
 import contextlib
 import ctypes
@@ -36,14 +37,22 @@ def begin(flag):
         flag.unlink()
 """
 
-# An agent: `--version` names the one installed now; a session writes its transcript as the version installed
-# as it started, Claude its file of the session its process runs, and records its start. A root runs `steward
-# adopt` first, as the coordinator's skill has it, with the conversation's id where Codex gives its tools one,
-# and records what it said; and has a watcher of its own that relaunched a lane. Then each starts a child of
-# its own: a Claude root the relay, as its Monitor, a Codex one a task, which steward must end with the
-# session. SIGUSR1 starts another conversation in the same process, in a turn, as /clear or /new does.
-# `resume.fails` fails a root's resume, as one that finds no conversation, a second after it began, as a real
-# one loads first; `starts.fail` each start of a root.
+# Whether `--version` names the version installed to its caller: never to a root's own `steward watch
+# restart`, whose ticks would else race the test's on the same host once a row ran past their interval
+# (#633's gate round 4).
+UNTOLD = r"""
+def told():
+    return b"\0watch\0restart\0" not in Path(f"/proc/{os.getppid()}/cmdline").read_bytes()
+"""
+
+# An agent: `--version` names the one installed now (`UNTOLD`); a session writes its transcript as the
+# version installed as it started, Claude its file of the session its process runs, and records its start. A
+# root runs `steward adopt` first, as the coordinator's skill has it, with the conversation's id where Codex
+# gives its tools one, and records what it said; and has a watcher of its own that relaunched a lane. Then
+# each starts a child of its own: a Claude root the relay, as its Monitor, a Codex one a task, which steward
+# must end with the session. SIGUSR1 starts another conversation in the same process, in a turn, as /clear or
+# /new does. `resume.fails` fails a root's resume, as one that finds no conversation, a second after it
+# began, as a real one loads first; `starts.fail` each start of a root.
 AGENT = r"""
 import json, os, signal, subprocess, sys, time, uuid
 from pathlib import Path
@@ -56,7 +65,7 @@ if args[:1] in (["update"], ["install"], ["upgrade"]):
     sys.exit(0)
 runs = (host / f"{name}.installed").read_text().strip()
 if args[:1] == ["--version"]:
-    print(f"{runs} ({name})")
+    print(f"{runs} ({name})" if told() else "")
     sys.exit(0)
 claude_home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 resumed = "--resume" in args or "resume" in args
@@ -134,9 +143,9 @@ while True:
     signal.pause()
 """
 
-# Orca: `--version` names the one installed; `status --json` the app that runs, in its recorded answer (a
-# scratch orca-ide 1.4.309's), or as 1.4.305's source answers while none runs; a terminal is a tmux pane,
-# `term_<n>` for `%<n>`, whose shell gets Orca's variables, as Orca's has. With `orca.goes`, the next
+# Orca: `--version` names the one installed (`UNTOLD`); `status --json` the app that runs, in its recorded
+# answer (a scratch orca-ide 1.4.309's), or as 1.4.305's source answers while none runs; a terminal is a tmux
+# pane, `term_<n>` for `%<n>`, whose shell gets Orca's variables, as Orca's has. With `orca.goes`, the next
 # `terminal show` is the last terminal call it answers, as an Orca that stops answering then.
 ORCA = r"""
 import json, os, subprocess, sys
@@ -158,7 +167,7 @@ def flag(name):
     return args[args.index(name) + 1]
 
 if args == ["--version"]:
-    print((host / "orca.installed").read_text().strip())
+    print((host / "orca.installed").read_text().strip() if told() else "")
     sys.exit(0)
 if args[:1] == ["status"]:
     try:
@@ -292,15 +301,6 @@ class Host(types.SimpleNamespace):
     def apps(self):
         return self.lines("apps")
 
-    def statuses(self):
-        """How often Orca's `status` was asked: once by each tick of a restart watcher."""
-        return [call[:1] for call in self.lines("orca-calls")].count(["status"])
-
-    def ticked(self, ticks):
-        """Wait for `ticks` ticks of the roots' own restart watchers in all, the first of each as `steward
-        root` armed it: its next is a minute on, so each tick that acts here is the test's."""
-        soon(lambda: self.statuses() >= ticks, "first ticks")
-
     def lines(self, name):
         path = self.dir / name
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
@@ -348,7 +348,8 @@ def host(tmp_path, fake_bin, monkeypatch):
     directory.mkdir()
     monkeypatch.setenv("FAKE_HOST", str(directory))
     monkeypatch.setenv("STEWARD_CHECKOUT", str(CHECKOUT))
-    fakes = {"claude": AGENT, "codex": AGENT, "orca-ide": BEGIN + ORCA, "systemctl": BEGIN + SYSTEMCTL}
+    fakes = {"claude": UNTOLD + AGENT, "codex": UNTOLD + AGENT, "orca-ide": BEGIN + UNTOLD + ORCA}
+    fakes["systemctl"] = BEGIN + SYSTEMCTL
     for name, body in {**fakes, "systemd-run": SYSTEMD_RUN}.items():
         write_script(fake_bin / name, "").write_text(f"#!{sys.executable}\nimport json\n{body}")
     for name in INSTALLERS:
@@ -447,7 +448,6 @@ def test_a_coordinator_goes_on_resumed_on_the_harness_installed_once_it_is_betwe
     home = host.dir / "own-claude" if (agent, terminal) == ("claude", "tmux") else None
     environ, pane = root_in(project, agent, terminal, home)
     (old,) = host.roots(1)
-    host.ticked(1)
     record = watch.armed(project)
     assert record["pid"] == old["pid"] and old["runs"] == OLD[agent]
     alone = {**os.environ, "STEWARD_LANE": "x", "CODEX_HOME": str(host.dir / "lane")}
@@ -527,7 +527,6 @@ def test_a_session_that_does_not_resume_starts_afresh_and_one_that_cannot_start_
     monkeypatch.setattr(restart, "ENDS", ((signal.SIGTERM, 1.0), (signal.SIGKILL, 1.0)))  # for that one
     environ, _ = root_in(project, "claude", "tmux")
     host.roots(1)
-    host.ticked(1)
     (kept,) = host.pids("children")
 
     def kill(pid, number):
@@ -558,6 +557,27 @@ def test_a_session_that_does_not_resume_starts_afresh_and_one_that_cannot_start_
     assert "neither the resumed session nor a fresh one ran on 2.1.351" in text and "none runs" in text
 
 
+@pytest.mark.parametrize("remain", ["on", "off"], ids=["dead", "gone"])
+def test_the_command_is_typed_only_into_a_pane_whose_process_runs(project, host, remain):
+    # A pane whose own command was the coordinator, as one a restart started a session for, ends with it:
+    # dead where tmux keeps it (`remain-on-exit`), which takes keys and loses them, else gone. The next
+    # restart's command runs in a new session then, on the tmux server the owner's other sessions keep.
+    tmux("new-session", "-d")
+    pane = tmux("new-session", "-d", "-P", "-F", "#{pane_id}", "sleep 3600")
+    tmux("set-option", "-w", "-t", pane, "remain-on-exit", remain)
+    os.kill(int(tmux("display-message", "-p", "-t", pane, "#{pane_pid}")), signal.SIGTERM)
+
+    def panes():
+        return tmux("list-panes", "-a", "-F", "#{pane_id}#{?pane_dead,:dead,}").split()
+
+    soon(lambda: pane not in panes(), "its end")
+    assert (f"{pane}:dead" in panes()) is (remain == "on")
+    typed = host.dir / "typed"
+    runs = restart._type(project, dict(os.environ), pane, f"touch {shlex.quote(str(typed))}")
+    assert runs != pane
+    soon(typed.exists, "the command's run")
+
+
 def app_in(tmp_path, host, platform, *args):
     """Start Orca's app, installed where `platform` installs it, with `args`; its executable, and the
     environment a watcher reaches its CLI with: on a Mac, the CLI's in the app's bundle (`orca._name`)."""
@@ -565,7 +585,7 @@ def app_in(tmp_path, host, platform, *args):
         bundle = tmp_path / "Applications" / "Orca.app" / "Contents"
         executable, cli = bundle / "MacOS" / "Orca", bundle / "Resources" / "bin" / "orca"
         cli.parent.mkdir(parents=True)
-        write_script(cli, "").write_text(f"#!{sys.executable}\nimport json\n{BEGIN}\n{ORCA}")
+        write_script(cli, "").write_text(f"#!{sys.executable}\nimport json\n{BEGIN}\n{UNTOLD}\n{ORCA}")
         environ = {**os.environ, "ORCA_CLI_COMMAND": str(cli)}
     else:
         executable, environ = tmp_path / "opt" / "Orca" / "orca-ide", dict(os.environ)
@@ -605,7 +625,6 @@ def test_orca_s_app_is_restarted_onto_the_installed_orca_with_its_terminals_kept
     other = initialised(tmp_path / "other", made)
     roots = {each: root_in(each, "claude", "none")[0] for each in (project, other)}
     host.roots(2)
-    host.ticked(2)
     (host.dir / "app.hosted").write_text(str(lane_at(project, tmp_path, "lane_hosted")))
     (host.dir / "app.lane").write_text(str(in_app := lane_at(other, tmp_path, "lane_app")))
     executable, environ = app_in(tmp_path, host, platform, "--disable-features=Vulkan")
@@ -675,7 +694,6 @@ def test_orca_s_app_waits_while_a_coordinator_runs_among_its_own_processes(
     (host.dir / "app.root").write_text(str(project))
     _, environ = app_in(tmp_path, host, "linux")
     host.roots(1)
-    host.ticked(1)
     host.installed("orca", "1.4.400")
     (app,) = host.apps()
     restart._tick(project, environ)
@@ -695,7 +713,6 @@ def test_a_restart_that_cannot_be_made_leaves_the_old_running_says_so_once_and_w
     other = initialised(tmp_path / "other", made)
     environ, _ = root_in(project, "claude", "none")
     host.roots(1)
-    host.ticked(1)
     _, orca_environ = app_in(tmp_path, host, "linux")
     (app,) = host.apps()
     (host.dir / "systemctl.hangs").touch()
@@ -736,15 +753,12 @@ def test_a_restart_that_cannot_be_made_leaves_the_old_running_says_so_once_and_w
 
     # A session in an Orca terminal, which Orca shows as the last step before the end, and then neither
     # shows again nor opens a new one for: whichever watcher tick tries it says so once.
-    statuses = host.statuses()
     monkeypatch.chdir(other)  # its root, where the coordinator calls Orca
     environ, _ = root_in(other, "claude", "orca")
     host.roots(2)
-    host.ticked(statuses + 1)
     host.installed("claude", "2.1.351")
     (host.dir / "orca.goes").touch()
     restart._tick(other, environ)
-    soon(lambda: logged(other, "restart.failed"), "the failure")
     (said,) = logged(other, "restart.failed")
     assert "Orca did not open a terminal for the coordinator: " in said["data"]["text"]
     assert "none runs" in said["data"]["text"] and (host.dir / "orca.gone").exists()

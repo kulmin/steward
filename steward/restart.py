@@ -272,8 +272,9 @@ def _terminal(root: Path, environ: Mapping[str, str]) -> str:
 def _type(root: Path, environ: Mapping[str, str], terminal: str, command: str) -> str:
     """Run `command` in `terminal` (`_terminal`) by typing it there, or in a new terminal of the same kind
     when that one is gone, refuses the keys or there is none; the terminal it runs in, an Orca handle or a
-    tmux pane. A pane in copy mode, which the owner scrolled back, takes keys as its own commands, so it
-    leaves that mode, and any other, first."""
+    tmux pane. A pane whose process ended, which tmux keeps with `remain-on-exit`, takes keys and loses them,
+    so keys go only to a live one; one in copy mode, which the owner scrolled back, takes keys as its own
+    commands, so it leaves that mode, and any other, first."""
     if _in_orca(terminal):
         with contextlib.suppress(orca.OrcaError):
             if orca.terminal_worktree(environ, terminal) is not None:  # its shell, once the agent ended
@@ -284,7 +285,11 @@ def _type(root: Path, environ: Mapping[str, str], terminal: str, command: str) -
         except orca.OrcaError as error:
             raise Refusal("Orca did not open a terminal for the coordinator: ", *parts(error)) from None
     steps = (["copy-mode", "-q"], ["send-keys", "-l", command], ["send-keys", "Enter"])
-    if terminal and all(_tmux(environ, verb, "-t", terminal, *keys).returncode == 0 for verb, *keys in steps):
+    if (
+        terminal
+        and _tmux(environ, "display-message", "-p", "-t", terminal, "#{pane_dead}").stdout.strip() == "0"
+        and all(_tmux(environ, verb, "-t", terminal, *keys).returncode == 0 for verb, *keys in steps)
+    ):
         return terminal
     started = _tmux(environ, "new-session", "-d", "-P", "-F", "#{pane_id}", "-c", str(root), command)
     if started.returncode:

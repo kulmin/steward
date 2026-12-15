@@ -2540,7 +2540,7 @@ def test_only_a_lane_s_own_call_is_made_again_while_orca_cannot_take_it_and_only
     monkeypatch.setattr(orca, "RETRY", 0.1)
     down = lab.tmp / "down"
     down.touch()
-    up = threading.Timer(10.0, down.unlink)  # so a call made again past the gap is answered, not hung
+    up = threading.Timer(TIMEOUT, down.unlink)  # so a call made again past the gap, a hang, is answered
     up.start()
     try:
         for own, verb in ((False, ["repo", "list"]), (True, ["orchestration", "check"])):

@@ -529,6 +529,9 @@ def records(root: Path) -> dict[str, dict]:
     return found
 
 
+GONE = "not there"  # why `on_host` cannot tell a root's lanes when no directory is at its path
+
+
 class OnHost(NamedTuple):
     live: list[tuple[Path, str]]  # each live lane, with its project's root
     untold: dict[Path, str]  # each root whose lanes cannot be told, and why
@@ -552,7 +555,7 @@ def on_host(own: Path, environ: Mapping[str, str]) -> OnHost:
             names = sorted(os.listdir(state_dir(root)))
         except FileNotFoundError:  # it never had a lane, or it moved away
             if not os.path.isdir(root):
-                untold[root] = "not there"
+                untold[root] = GONE
             continue
         except OSError:
             untold[root] = "lanes steward cannot read"

@@ -285,8 +285,9 @@ watcher, and doctor's `orca.cli` line alone names a version gap there.
   asks, heartbeats and dones reach the coordinator after it. It waits until every coordinator of every
   registered project is between turns and starts or retires no lane in any of them, and no coordinator
   or live lane of the host has a process below the app but not below a terminal host, which the app's end
-  would end; while it cannot tell, a project whose lanes cannot be listed among them, it waits. It judges that
-  again as the last step before the end. On Linux it starts the app by the command line it was started with,
+  would end; while it cannot tell, a project whose lanes cannot be listed among them, it waits. A registered
+  path with no directory at it, a project that moved or was removed, it skips, and makes nothing there, so
+  `steward init` at the new path still finds the move. It judges that again as the last step before the end. On Linux it starts the app by the command line it was started with,
   in a user unit of its own (`systemd-run --user`, `KillMode=process`, so the unit's end ends nothing the app
   started): in the user manager's environment as systemd hands it over, never another process's environ (one
   started from niri's found no display, 2026-12-15), and as no child of steward's, so no later restart of a

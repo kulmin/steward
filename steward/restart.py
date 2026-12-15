@@ -337,8 +337,8 @@ def _restart_orca(root: Path, environ: dict[str, str]) -> None:
     version, app = orca.version(environ), orca.running(environ)
     if app is None or not _newer(version, app[1]):
         return
-    try:
-        roots = lanes.host_roots(root, environ)
+    try:  # a root that moved or was removed, whose lock would make its path again, runs no coordinator
+        roots = [each for each in lanes.host_roots(root, environ) if os.path.isdir(each)]
     except ProjectError:  # it cannot tell which coordinators share the app
         return
     if any(_tried(each).get("orca") == version for each in roots):
@@ -372,7 +372,8 @@ def _quiet(roots: list[Path], environ: Mapping[str, str], app: int) -> bool:
     """Whether Orca's app may be restarted now: every coordinator of `roots` (`lanes.host_roots`, the
     caller's first) between turns, and none, nor any live lane of the host, with a process among the app's
     own, which the app's end would end: below the app, but not below Orca's terminal host, which outlives it
-    (`orca.TERMINAL_HOST`); no while it cannot tell."""
+    (`orca.TERMINAL_HOST`); no while it cannot tell, but for a root with no directory at its path, where no
+    coordinator or lane runs."""
     try:
         inside = set(
             process.below(app, lambda pid: bool(orca.TERMINAL_HOST.search(process.command(pid) or "")))
@@ -383,7 +384,7 @@ def _quiet(roots: list[Path], environ: Mapping[str, str], app: int) -> bool:
             ):
                 return False
         told = lanes.on_host(roots[0], environ)
-        if told.untold or told.unread:
+        if told.unread or set(told.untold.values()) - {lanes.GONE}:
             return False
         for root, lane in told.live:
             tree = (lanes.record(root, lane) or {}).get("worktree")

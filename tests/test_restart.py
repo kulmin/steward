@@ -702,17 +702,21 @@ def test_orca_s_app_waits_while_a_coordinator_runs_among_its_own_processes(
     assert not logged(project, "restart.done") and not logged(project, "restart.failed")
 
 
+@pytest.mark.parametrize("moved", [False, True], ids=["new", "moved"])
 def test_orca_s_app_counts_each_project_on_the_host_once_and_the_caller_s_own_always(
-    project, host, tmp_path, made, monkeypatch
+    project, host, tmp_path, made, monkeypatch, moved
 ):
     # The caller's project is not registered, as after a move, and another that is sorts before it, under two
     # names: the caller's lane among the app's own processes holds the restart off, and the other project's
-    # second name is no second lock that the restart can never take beside the first (#633's review).
+    # second name is no second lock that the restart can never take beside the first (#633's review). Where
+    # the registry still names the path the caller's project moved from, the restart makes nothing there, as
+    # `steward init` at the new path reads a path that is there again as one the project never left.
     monkeypatch.chdir(project)
     other = initialised(tmp_path / "other", made)
     (link := tmp_path / "link").symlink_to(other)
+    old = tmp_path / "moved-from"
     registry_path(os.environ).write_text(
-        "".join(f"[[projects]]\nroot = {json.dumps(str(each))}\n" for each in (other, link))
+        "".join(f"[[projects]]\nroot = {json.dumps(str(each))}\n" for each in (other, link, old)[: 2 + moved])
     )
     (host.dir / "app.lane").write_text(str(in_app := lane_at(project, tmp_path, "lane_app")))
     _, environ = app_in(tmp_path, host, "linux")
@@ -727,6 +731,7 @@ def test_orca_s_app_counts_each_project_on_the_host_once_and_the_caller_s_own_al
     restart._tick(project, environ)
     (_, again) = host.apps()
     assert orca.running(environ) == (again["pid"], "1.4.400")
+    assert not os.path.lexists(old)
 
 
 def test_a_restart_that_cannot_be_made_leaves_the_old_running_says_so_once_and_waits_for_a_newer_version(

@@ -1722,6 +1722,91 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
         assert git("config", "submodule.inner.url", cwd=app / "sub") == "https://github.com/kulmin/inner.git"
 
 
+@pytest.mark.parametrize(
+    ("case", "clones", "named"),
+    [  # where the old path is, against the root; where the clone's venvs were made; which venvs resume names
+        ("old path gone", "old", "all"),
+        ("old path holds another directory", "old", "all"),
+        ("made here", "root", "parked"),
+        ("old path a link to the root", "old", "none"),
+        ("root below the old path", "root", "parked"),
+        ("root above the old path", "root", "parked"),
+    ],
+)
+def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and_skips_its_clones_setup(
+    lab, taker, capsys, case, clones, named
+):
+    # The root moved here from `old` (#626), carrying the virtualenvs made there, whose scripts name their
+    # interpreter at the old path: the clone's, where made there, by pip's `#!/bin/sh` trampoline, as for
+    # a path with a space, in `.venv`, a `#!` line in the owner's `docs/.venv` and `activate` alone in
+    # `docs/my api/.venv`, below it, whose line quotes it; a parked lane's, its whole tree, which only
+    # `activate` names, with no `/` after it, as one made `--without-pip` or by uv, and another inside it;
+    # and one outside, which a lane's worktree that is a link and a link in the clone lead to. A lane
+    # started since has its own, made here. The setup makes `.venv` again in place, which leaves its script
+    # as it is, then runs it: before #626 it ended in a bare exit 127. Resume changes no venv and prints no
+    # command: it names each made under the old path, and skips the setup of a clone that holds one; else
+    # it runs it. Where the old path leads to the root, every script made there runs, so it names none.
+    # Where it is above or below the root, a venv made here names a path under it too, and is never named
+    old, app = Path("/", *taker.parts[-2:]), taker / "src" / "app"  # a whole-path suffix of the root
+    if case == "old path a link to the root":
+        (old := lab.tmp / "was").symlink_to(taker)
+    elif case == "old path holds another directory":
+        (old := lab.tmp / "was").mkdir()
+    elif case == "root below the old path":
+        old = taker.parent
+    elif case == "root above the old path":
+        old = taker / "src"
+    clones = old if clones == "old" else taker
+    git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
+    (taker / "local" / init.MOVED).write_text(str(old))
+    parked, live = (dispatch.worktrees_dir(taker) / lane for lane in ("lane_parked", "lane_live"))
+    for lane in (parked, live):
+        lanes.write_record(taker, lane.name, {"backend": "plain", "kind": "author", "repo": "app"})
+    trampoline = "#!/bin/sh\n'''exec' \"{}/bin/python3\" \"$0\" \"$@\"\n' '''\n"
+    stale = (app / ".venv", app / "docs" / ".venv", app / "docs" / "my api" / ".venv", parked, parked / "sub")
+    activate = "VIRTUAL_ENV='{}'\nexport VIRTUAL_ENV\n"
+    for env, made, name, script in (
+        (stale[0], clones, "tool", trampoline),
+        (stale[1], clones, "tool", "#!{}/bin/python3\n"),
+        (stale[2], clones, "activate", activate),
+        (stale[3], old, "activate", activate),
+        (stale[4], old, "tool", "#!{}/bin/python3\n"),
+        (live / ".venv", taker, "tool", "#!{}/bin/python3\n"),
+    ):
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(env)], check=True)
+        (env / "bin" / name).write_text(script.format(made / env.relative_to(taker)))
+        (env / "bin" / name).chmod(0o755)
+    shutil.copytree(stale[3], elsewhere := lab.tmp / "elsewhere" / ".venv", symlinks=True)
+    (dispatch.worktrees_dir(taker) / "lane_link").symlink_to(elsewhere.parent)
+    (app / "linked").symlink_to(elsewhere.parent)
+    lanes.write_record(taker, "lane_link", {"backend": "plain", "kind": "author", "repo": "app"})
+    setup = f"{sys.executable} -m venv --without-pip .venv && .venv/bin/tool"
+    toml(lab, 'setup = ""', f"setup = {json.dumps(setup)}")
+
+    def venvs():  # every file of each, by its bytes, and every link, by where it leads
+        envs = (*stale, live / ".venv", elsewhere)
+        paths = (path for env in envs for path in env.rglob("*") if not path.is_dir() or path.is_symlink())
+        return {path: os.readlink(path) if path.is_symlink() else path.read_bytes() for path in paths}
+
+    before = venvs()
+    said = resume(capsys).out
+    assert [line for line in said.splitlines() if "a virtualenv made under" in line] == [
+        f"todo: {init.quoted(env)}, a virtualenv made under {old}, where the root was, so its scripts fail "
+        "here: make it again, with the repo's setup or by hand"
+        for env in {"all": stale, "parked": stale[3:], "none": ()}[named]
+    ]
+    assert "`" not in said  # no printed line gives a command, as steward prints each in backquotes
+    if named != "all":
+        assert f"setup: ran repo app's in {app}\n" in said
+        return
+    assert (
+        f"setup: skipped repo app's in {app}, as it may run the scripts of a virtualenv named above, whose "
+        "interpreter is gone\n"
+    ) in said
+    assert "its setup run, but for each setup skipped above\n" in said
+    assert venvs() == before
+
+
 def test_a_resume_makes_each_repository_and_clone_under_inits_lock(lab, taker, capsys, monkeypatch):
     # An init on this host stages the same clone, or the root's repository, under the same name: each of
     # resume's makes holds init's lock, so neither deletes the other's staging nor renames it into place
@@ -1876,10 +1961,13 @@ def test_a_resume_moves_a_submodule_only_by_the_update_mode_git_takes(lab, taker
 
 def test_a_resume_walks_a_chain_of_directories_deeper_than_pythons_recursion_limit(lab, taker, capsys):
     # Python 3.11's os.walk, which CI runs, recurses once per level: each walk of resume's goes by a stack, of
-    # the root's synced files and its rules/ (init's), of ~/Projects and of the tool's git directory, which a
-    # lane writes, so none raises
+    # the root's synced files and its rules/ (init's), of ~/Projects, of the tool's git directory, which a
+    # lane writes, and of each clone for a virtualenv made where a moved root was (`_stale`), so none raises
     needs("paths past 1024 bytes")
-    chains = [taker / "rules" / "deep", lab.projects / "elsewhere", lab.tool / ".git" / "deep"]
+    app = taker / "src" / "app"
+    git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
+    (taker / "local" / init.MOVED).write_text(str(lab.tmp / "gone"))
+    chains = [taker / "rules" / "deep", lab.projects / "elsewhere", lab.tool / ".git" / "deep", app / "deep"]
     try:
         for at in chains:
             os.mkdir(at)

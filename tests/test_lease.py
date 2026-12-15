@@ -18,7 +18,7 @@ import types
 import zoneinfo
 
 import pytest
-from helpers import CHECKOUT, limited, on_host, steward, write_script
+from helpers import CHECKOUT, limited, on_host, signal_self, steward, write_script
 from lanefixtures import Session, build, git, hold
 
 from steward import (
@@ -941,7 +941,7 @@ def test_a_leased_watcher_a_root_armed_waits_for_the_lease_holding_its_lock_and_
         except BaseException as error:
             failed.append(error)
         finally:
-            os.kill(os.getpid(), signal.SIGTERM)  # the root's end would do as well
+            signal_self(signal.SIGTERM)  # the root's end would do as well
 
     monkeypatch.setattr(lease, "hold", holding)
     away = lab.tmp / "away"
@@ -1005,10 +1005,10 @@ def test_a_leased_watcher_whose_lease_read_fails_ticks_on_the_hold_it_last_read_
         if len(ticks) == 1 and not renewed:
             lab.origin.rename(lab.tmp / "away")  # offline from here on: every read fails
         if len(ticks) == 3:
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal_self(signal.SIGTERM)
 
     watcher = watch.Watcher("", {}, tick, interval=0.05, leased=True)
-    stuck = threading.Timer(20, os.kill, (os.getpid(), signal.SIGTERM))  # a watcher that skips its ticks
+    stuck = threading.Timer(20, signal_self, (signal.SIGTERM,))  # a watcher that skips its ticks
     assert run_leased(lab, monkeypatch, watcher, stuck) == 0
     assert len(ticks) == 3
     said = capsys.readouterr().err.splitlines()
@@ -1040,7 +1040,7 @@ def test_a_leased_watcher_that_hastens_rests_its_interval_after_a_tick_it_skippe
         while not reads and time.monotonic() < deadline:
             time.sleep(0.02)
         time.sleep(0.5)  # many reads' time, back to back
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal_self(signal.SIGTERM)
 
     monkeypatch.setattr(lease, "hold", counted)
     hastens = watch.Watcher("", {}, tick, interval=60, leased=True, hastens=lambda owned: True)

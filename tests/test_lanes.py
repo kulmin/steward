@@ -39,6 +39,7 @@ from helpers import (
     needs,
     old_host_id,
     set_memory,
+    signal_self,
     skill,
     soon,
     steward,
@@ -5551,7 +5552,7 @@ def test_a_call_ends_on_time_though_a_detached_child_holds_its_output_and_kills_
         deadline = time.monotonic() + 10
         while not member.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        os.kill(os.getpid(), signal.SIGUSR1)
+        signal_self(signal.SIGUSR1)
 
     stopping, handler = threading.Thread(target=stop), signal.getsignal(signal.SIGUSR1)
     began = time.monotonic()

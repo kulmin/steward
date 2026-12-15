@@ -32,6 +32,7 @@ from helpers import (
     needs,
     on_host,
     set_memory,
+    signal_self,
     soon,
     steward,
     write_script,
@@ -496,7 +497,7 @@ def test_a_stop_mid_tick_prints_no_line_and_leaves_it_for_the_next_reader(projec
     def stopping(root):
         refreshes.append(None)
         if len(refreshes) == 2:  # the tick's, after the relay's start read its own
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal_self(signal.SIGTERM)
         return refresh(root)
 
     monkeypatch.setattr(cache, "refresh", stopping)

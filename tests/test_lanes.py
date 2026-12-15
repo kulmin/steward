@@ -2460,7 +2460,7 @@ def test_a_lane_that_launches_its_agent_while_another_start_counts_is_live(tmp_p
     lanes.write_record(tmp_path, "lane_a", {"backend": "plain", "kind": "author", "worktree": str(tmp_path)})
     with contextlib.ExitStack() as start:
         start.enter_context(lanes.locked(tmp_path, "lane_a"))
-        monkeypatch.setattr(process, "inside", lambda tree: start.close() or [])
+        monkeypatch.setattr(process, "inside", lambda tree: start.close() or ([], []))
         assert lanes.on_host(tmp_path, os.environ).live == [(tmp_path, "lane_a")]
 
 

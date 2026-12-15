@@ -101,22 +101,24 @@ def locking(path: Path) -> tuple[int, str] | None:
     return (int(found[1]), said) if said else None
 
 
-def inside(top: str) -> list[tuple[int, str]]:
+def inside(top: str) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
     """Each process of this user's whose working directory is `top` or below it, by identity
-    (`events.within`), by its PID and command line, but this one and the shells that ran it (`_launchers`).
-    Unlisted, or any other OSError, when the list cannot be made, never "none": every process has a working
-    directory, so a list without this one's is no list."""
+    (`events.within`), by its PID and command line, but this one and the shells that ran it; then the
+    processes above this one it looked at to tell those shells (`_launchers`), the same way, so a refusal says
+    what it left out. Unlisted, or any other OSError, when the list cannot be made, never "none": every
+    process has a working directory, so a list without this one's is no list."""
     from steward.events import within  # which imports this module, through project
 
     found = cwds()
     if os.getpid() not in found:
         raise Unlisted("the list of working directories does not hold steward's own")
-    mine = _launchers()
+    launchers = _launchers()
+    mine = {os.getpid(), *(pid for pid, said in launchers if _shell(said))}
     return [
         (pid, command(pid) or "?")
         for pid, cwd in sorted(found.items())
         if pid not in mine and within(cwd, top)
-    ]
+    ], launchers
 
 
 def resident(tops: Iterable[str]) -> dict[str, int]:
@@ -175,16 +177,22 @@ def cwds() -> dict[int, str]:
     return found
 
 
-def _launchers() -> set[int]:
-    """This process and each shell directly above it, which ran it and holds no session of its own, up to the
-    first ancestor that is no shell: never that one or any above it, so a Claude session that runs steward
-    through its Bash tool counts as any other process in the root."""
-    mine = {os.getpid()}
+def _launchers() -> list[tuple[int, str]]:
+    """The processes above this one that it looks at, its parent first, each by PID and command line: each
+    shell directly above it, which ran it and holds no session of its own, then the first ancestor that is no
+    shell, where it stops. Neither that one nor any above it is this one's, so a Claude session that runs
+    steward through its Bash tool counts as any other process in the root."""
+    found = []
     for pid in above():
-        if ((command(pid) or "").split() or [""])[0].rsplit("/", 1)[-1].lstrip("-") not in SHELLS:
+        found.append((pid, command(pid) or "?"))
+        if not _shell(found[-1][1]):
             break
-        mine.add(pid)
-    return mine
+    return found
+
+
+def _shell(said: str) -> bool:
+    """Whether the command line `said` runs a shell, a login shell's leading `-` too."""
+    return said.split()[0].rsplit("/", 1)[-1].lstrip("-") in SHELLS
 
 
 def above() -> Iterator[int]:
@@ -348,7 +356,7 @@ def _marked(pgid: int, started: str | None, marker: str) -> bool:
 
 
 REAP_WAIT = 2.0  # seconds steward waits for a killed group's leader to be reaped
-SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "fish", "tcsh", "csh"})  # by `_launchers`' reading
+SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "fish", "tcsh", "csh"})  # by `_shell`'s reading
 TICK = 0.05  # seconds at most between `Leader.communicate`'s looks for its leader's exit
 
 

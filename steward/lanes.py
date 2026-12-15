@@ -580,7 +580,7 @@ def _lives(root: Path, lane: str) -> bool:
         if launch.get("retired"):
             return False
         tree = launch.get("worktree")
-        return starts or plain.running(launch) or bool(tree and process.inside(tree))
+        return starts or plain.running(launch) or bool(tree and process.inside(tree)[0])
     except (OSError, Refused):  # the processes cannot be listed, or the lock not read
         return True
 

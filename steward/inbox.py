@@ -449,7 +449,9 @@ def _tick(root: Path, environ: dict[str, str], interval: float, spare: orca.Spar
     """Deliver, and say in the log (`inbox.nopull`) why this watcher cannot pull a Run, once per Run and
     remedy until a pull Orca answered leaves it out: Orca's refusal names a new request each time, and doctor
     says why, but a Run whose last lane retired is then kept, with a remedy of its own (#153). The holder of
-    the Run the last tick left (`orca.check`) it closes, unless its own pull started one."""
+    the Run the last tick left (`orca.check`) it closes, unless its own pull started one, which holds the Run
+    until the next tick, which then starts at once (`hastens`): with no rest of its interval, as no waiter
+    would hold the Run through it but that holder, which the first message that lands wakes (#634)."""
     held = spare and spare.at
     try:
         unpulled, remedies, answered = deliver(
@@ -479,4 +481,5 @@ watch.WATCHERS["inbox"] = watch.Watcher(
     lambda *_: contextlib.closing(orca.Spare()),
     leased=True,
     rests=lambda spare, leaving: not (leaving and spare.close()),  # which returns None: its holder is ended
+    hastens=lambda spare: spare.at is not None,  # a holder its pull left: the next pull waits at once (#634)
 )

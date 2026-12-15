@@ -1626,18 +1626,18 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   Orca message brings (a plain lane's report, while the pull is Orca's) ends the long wait at the next
   interval it finds it, so it too is delivered within one. `inbox drain` leaves the pull to the watcher while one runs on this
   host, and to any pull under way. A `--peek` waiter holds off the nudge for a message that lands as it
-  waits, as any waiter does, so halfway through each long wait (the one of up to twelve intervals) the pull
-  starts a holder, the same wait as a `--peek`, whose answer nothing reads and which marks nothing handled,
-  and the watcher keeps it past that wait's timeout: a Run message that lands as the next wait starts
-  (about 0.4 s) wakes the holder and stays unread for that wait, which takes it well within Orca's 2 s
-  (#30). Any other end of a pull, a tick that starts none, and the watcher's end close
-  it; a Run with a holder left stays kept, and a Run kept with no live lane gets none, so its pulls end with
-  no steward wait on it. The wait for the rest of an interval, once the log holds an entry to deliver,
-  starts no holder: it lasts at most one interval, and the pull looks in on a wait once an interval. So a
-  message that lands as the next wait starts after that wait's timeout still gets a nudge, as one does
-  after a pull that ends in an error or Ended, and one between any two waits on an older Orca, which
-  refuses the holder (`waiter_exists`); there the long wait makes it rare.
-  While the pull logs a batch, no waiter waits, so a message that lands then still gets a nudge (#30). A message whose text
+  waits, as any waiter does (orca-ide 1.4.310's pointer `deliver` types nothing while a waiter of no type
+  is on the mailbox). So the pull starts a holder, the same wait as a `--peek` of up to twelve intervals,
+  whose answer nothing reads and which marks nothing handled: halfway through each long wait, and at once
+  on each batch it is handed, before it logs it (#634). The watcher keeps the holder past the wait's
+  timeout and past the tick, and a tick whose pull left one is followed by the next at once, with no rest
+  of its interval. So a Run message that lands as the next wait starts, while the pull logs a batch (as it
+  waits for a lane's lock that `lane done` holds from its send to its event), or while the tick delivers it,
+  wakes the holder and stays unread for the next wait, which takes it (#30, #634). Any other end of a pull,
+  a tick that starts none, and the watcher's end close it; a Run with a holder left stays kept, and a Run
+  kept with no live lane gets none, so its pulls end with no steward wait on it. A watcher killed outright
+  leaves its holder and its wait running until they time out. What still gets a nudge is under Known
+  limits. A message whose text
   holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may hold one), is logged as
   that rule withholds it, a list (an ask's options) item by item, so it can never stall the inbox; `lane check` and `lane ask` print it as logged. The sender holds the lane lock from its
   Orca send to its own event, and the reader takes it before it looks, so no message is logged twice, and
@@ -1842,6 +1842,29 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     merges the commit into the default branch, or deepens the clone (`git -C <path> fetch --unshallow`), or,
     as the refusal says, removes the tree's directory and its git directory by hand, then retires the lane; a
     setup that clones the submodule at full depth avoids it.
+  - Orca's nudge still reaches the coordinator's terminal in a few windows of `steward watch inbox` (#634,
+    #30). Orca (1.4.310's pointer `deliver`) types "You have N orchestration messages" into an idle
+    coordinator for a Run message that lands while no waiter of no type is on the Run. And a message wakes
+    every waiter on the Run at once, the holder too (§2). So these still get a nudge:
+    - a message that lands as the holder of the batch before it starts, which takes its CLI's start-up
+      (0.2-0.3 s on a scratch 1.4.310: two messages 0.25 s apart drew a nudge, 0.4 s apart none);
+    - one that lands after the holder woke and before the next wait takes what woke it, or once the
+      coordinator's agent turns idle in that span, as the pointer then names what woke the holder;
+    - one after a pull that ended in an error or Ended, which leaves no holder;
+    - one between two waits on an Orca before 1.4.245 (`waiter_exists`).
+    The cost is a stray prompt in the coordinator's session, a turn that finds its mail already delivered;
+    the message is never lost, as the watcher still takes and logs it. Only Orca can close these windows: a
+    waiter that a delivery does not end, or a Run consumer whose life keeps the pointer off (#30's asks).
+  - A lane that asks gets Orca's pointer ("You have 1 orchestration message") typed into its terminal for
+    the coordinator's reply. When the coordinator's agent was not in a turn as the question was taken, it
+    also gets one for Orca's notice on the ask ("Your coordinator stopped without answering your
+    question"). Orca types them even once `lane ask --resume` has read that mail (#634; a scratch 1.4.310
+    with stand-in agents, not a real Claude, and none of these notices on the server's Orca in the two days
+    read). Typed while the lane works, the pointer waits as queued input, so the lane takes it once its turn
+    ends, right after `lane done` for its last turn: one short turn that runs a check and finds nothing. The
+    cost is at most one such turn per answered ask; nothing is lost or repeated. Steward cannot keep it off
+    without a waiter on every lane's mailbox, which would also keep off the pointer that wakes an idle lane
+    for its reply. The fix is Orca's: drop the pointer for mail a question's resume already read.
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.

@@ -84,6 +84,9 @@ class Watcher(NamedTuple):
     # Whether it may leave for the tool's new code (`_Renewal.go`), as nothing it started runs, given what
     # `owns` made and whether it is to leave, so it starts nothing meanwhile.
     rests: Callable[[object, bool], bool] = lambda owned, leaving: True
+    # Whether its next tick starts at once, however soon this one ended, given what `owns` made: which then
+    # waits in its stead (the inbox's holder of its Run, #634).
+    hastens: Callable[[object], bool] = lambda owned: False
 
 
 # What a watcher keeps as it goes on with the tool's new code (`_Renewal`), by name, plain values alone: what
@@ -728,7 +731,8 @@ def _watch(
                     )
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(root, file, monitor)
-                _rest(started, interval, done)
+                if not watcher.hastens(owned):
+                    _rest(started, interval, done)
                 if watcher.leased and not done():
                     since = _holds(root, name, environ, said, ended is not None, since)
         except BrokenPipeError:  # the reader is gone: nothing more can be printed

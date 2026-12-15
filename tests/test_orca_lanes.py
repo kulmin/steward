@@ -2409,9 +2409,9 @@ def test_the_watchers_holder_takes_nothing_and_keeps_its_run_until_a_pull_reads_
         state = json.loads((lab.orca / "state.json").read_text())
         return pid in [waiter["pid"] for waiter in state["waiters"].get("run:run_test", [])]
 
-    def holding(self, argv, environ):  # at its pull's halfway
+    def holding(self, environ, run, wait):  # at its pull's halfway
         (pull,) = process._running
-        hold(self, argv, environ)
+        hold(self, environ, run, wait)
         (holder,) = process._running - {pull}
         lab.wait(lambda: waiting(holder.pid), what="the holder's wait")
         holders.append(holder)

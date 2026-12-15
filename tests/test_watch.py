@@ -3345,6 +3345,34 @@ def test_the_watchers_holder_takes_a_run_message_as_its_wait_times_out_until_the
     assert [entry["nudged"] for entry in run_mailbox(lab)] == [False, True]
 
 
+def test_the_orca_inbox_watcher_holds_the_run_from_a_batch_it_takes_until_its_next_tick_waits(orca, watching):
+    # #634: a lane's agent sends a `status` seconds after its `lane done`, and lanes report together, and Orca
+    # types its nudge for a Run message no wait is there for. So the batch the pull takes holds the Run: while
+    # the pull waits for the lane's lock to log it, as `lane done` holds that lock from its send to its event,
+    # and until the next tick waits, at once rather than after the rest of its interval.
+    lab = orca
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    inbox = watching("inbox", lab.root, interval=30)
+    assert inbox.line() == "START inbox -"
+    lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
+    with lanes.locked(lab.root, lane):
+        orca_send(lab, lane, "worker_done", *DONE)
+        lab.wait(lambda: taken(lab) and waiting(lab), what="the worker_done taken as a holder waits")
+        status = ["orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "busy"]
+        subprocess.run(["orca-ide", *status, "--json"], check=True, capture_output=True)
+        data = {"outcome": "succeeded", "body": "found it", "message": run_mailbox(lab)[0]["id"]}
+        lanes.append(lab.root, lane, "lane.done", data, os.environ, by=lanes.actor(lane))
+    assert masked(inbox.line()) == "DELIVERY d_* 1 worker_done"
+    # the bound tells the fix from the bug: the next tick takes the status at once, where it took it only
+    # once the interval (30 s from the tick's start) was over. Not a hang bound: kept below the interval.
+    assert masked(inbox.line(timeout=10)) == "DELIVERY d_* 1 status"
+    assert [(entry["type"], entry["nudged"]) for entry in run_mailbox(lab)] == [
+        ("worker_done", False),
+        ("status", False),
+    ]
+
+
 def test_a_stop_ends_the_orca_inbox_watchers_wait_at_once(orca, watching):
     lab = orca
     lab.set_behaviour("exec sleep 60")
@@ -3380,8 +3408,12 @@ def test_an_orca_inbox_watcher_killed_after_its_import_loses_and_repeats_nothing
     assert [masked(delivered)] == lines
     assert taken(lab)
     assert steward("inbox", "drain", cwd=lab.root).stdout.splitlines()[0] == delivered
+    lab.wait(lambda: waiting(lab), what="the watcher holding the Run after the batch")
     inbox.process.kill()
     inbox.rest()
+    for waiter in waiters(lab):  # killed outright, it leaves its holder and wait to their timeout: end them
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(waiter["pid"], signal.SIGKILL)
 
     rearmed = watching("inbox", lab.root)
     assert rearmed.line().startswith("START inbox ")

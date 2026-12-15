@@ -288,12 +288,15 @@ class Host(types.SimpleNamespace):
         return self.lines("starts")
 
     def roots(self, count):
-        """The starts of the first `count` roots, once each adopted itself."""
+        """The starts of the first `count` roots, once each adopted itself and then listed its child, which
+        no lane started before this lists among them."""
 
         def adopted():
             started = [each for each in self.starts() if each["root"] and not each["failed"]][:count]
-            return len(started) == count and all(
-                (self.dir / f"adopt.{each['pid']}").exists() for each in started
+            return (
+                len(started) == count
+                and all((self.dir / f"adopt.{each['pid']}").exists() for each in started)
+                and len(self.pids("children")) >= count
             )
 
         soon(adopted, "the roots' adoptions")

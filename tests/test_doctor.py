@@ -54,7 +54,7 @@ from steward.dispatch import RESTORE
 from steward.project import register, registry_path
 
 IN_ORCA = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
-FIXTURE_RUN = "run_a4c0d8f625be"  # the Run `run-current.json` names
+FIXTURE_RUN = json.loads((FIXTURES / "orca" / "run-current.json").read_text())["result"]["run"]["id"]
 READS = (  # what doctor says whenever it needs Orca (#233), with what can refuse under the backend in use
     "Orca's own process and the git it runs read files lanes write in a repo's git directory and trees "
     "(a registration's, a tree's .git file, the ref a HEAD names) without steward's bounds: made sparse, "

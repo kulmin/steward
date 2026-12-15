@@ -1,30 +1,30 @@
 {
-  "id": "7e027807-30da-4ac6-b8b5-96c80d88e1fb",
+  "id": "ce6e3f08-b203-4758-bb5a-23ef606549b8",
   "ok": true,
   "result": {
     "task": {
-      "id": "task_ae6e9cecc5e8",
-      "run_id": "run_a4c0d8f625be",
+      "id": "task_9eb1150433f6",
+      "run_id": "run_529a6f87ea6e",
       "parent_id": null,
-      "created_by_terminal_handle": "term_672955f4-a705-4f7a-8f85-9943205539d4",
-      "created_by_pane_key": "99291885-225a-4da8-b54b-91ef2ce33985:ef22ca87-f7cf-4547-a1b9-9fa3ba42f723",
-      "created_by_process_incarnation": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/src/app@@f95f899c:06489a02-2a56-4a21-8599-6f1c11c5392c",
+      "created_by_terminal_handle": "term_e73c18ce-dad4-4500-ac56-bdca100a69cc",
+      "created_by_pane_key": "fe7b8e0e-fc63-4f6e-9635-bbd3391b9647:5ddbe6a5-4180-4b5b-a266-1d88638e4355",
+      "created_by_process_incarnation": "415f7251-d238-455e-a655-43a009d07243::/Projects/project@@baadbdd4:5f66115f-2c95-4db9-b0e0-1a1fa94c1799",
       "created_by_run_generation": 1,
-      "task_title": "steward s5 probe",
-      "display_name": "steward s5 probe",
+      "task_title": "lane_01XVXNC author app",
+      "display_name": "lane_01XVXNC author app",
       "spec": "The brief.",
       "status": "ready",
       "deps": "[]",
       "result": null,
-      "created_at": "2026-12-12 06:03:55",
+      "created_at": "2026-12-15 06:56:28",
       "completed_at": null
     },
     "mutation": {
-      "requestId": "b64de17a-d1f1-46da-828b-054bf3118dfc",
+      "requestId": "90a5d766-9b8a-4d91-99fa-b88d2421fb26",
       "replayed": false
     }
   },
   "_meta": {
-    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
   }
 }

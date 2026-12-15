@@ -541,14 +541,11 @@ def on_host(own: Path, environ: Mapping[str, str]) -> OnHost:
     settled one's that waits for its retire too. By the processes and the lane's lock, which its start holds
     from before its record until its agent runs, never the log: a lane that a reboot or a kill ended stays
     `running` there for good. What steward cannot read, a launch record or the processes, counts as live,
-    never as ended. Each root is judged once, whatever names an earlier steward registered it by."""
-    roots, unread = [own], None
+    never as ended. Each root is judged once (`host_roots`)."""
     try:
-        for root in registered(environ):
-            if not any(events.same(root, kept) for kept in roots):
-                roots.append(root)
+        roots, unread = host_roots(own, environ), None
     except ProjectError as error:
-        unread = log.recordable(*parts(error))
+        roots, unread = [own], log.recordable(*parts(error))
     live, untold = [], {}
     for root in roots:
         try:
@@ -565,6 +562,16 @@ def on_host(own: Path, environ: Mapping[str, str]) -> OnHost:
             if lane != name and NAME.fullmatch(lane) and _lives(root, lane):
                 live.append((root, lane))
     return OnHost(live, untold, unread)
+
+
+def host_roots(own: Path, environ: Mapping[str, str]) -> list[Path]:
+    """Every project root on this host, `own` the caller's first, registered or not, each once whatever names
+    an earlier steward registered it by (`events.same`). ProjectError when the registry cannot be read."""
+    roots = [own]
+    for root in registered(environ):
+        if not any(events.same(root, kept) for kept in roots):
+            roots.append(root)
+    return roots
 
 
 def _lives(root: Path, lane: str) -> bool:

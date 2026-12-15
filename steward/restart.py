@@ -34,7 +34,7 @@ from typing import NamedTuple
 
 from steward import cache, dispatch, events, lanes, orca, plain, process, watch
 from steward.dispatch import Refusal, Refused, Written, parts
-from steward.project import ProjectError, registered
+from steward.project import ProjectError
 
 VERSION = re.compile(r"\d+(?:\.\d+)+")
 TRIED = "restart.tried"  # in `local/monitors/`: the installed version each target was last tried for
@@ -337,14 +337,14 @@ def _restart_orca(root: Path, environ: dict[str, str]) -> None:
     version, app = orca.version(environ), orca.running(environ)
     if app is None or not _newer(version, app[1]):
         return
-    try:  # each in one order, as the watcher of each root takes their locks
-        roots = sorted({root, *(each for each in registered(environ) if not events.same(each, root))})
+    try:
+        roots = lanes.host_roots(root, environ)
     except ProjectError:  # it cannot tell which coordinators share the app
         return
     if any(_tried(each).get("orca") == version for each in roots):
         return
     what = f"Orca's app from {app[1]} onto {version}"
-    with _holding(roots) as alone:
+    with _holding(sorted(roots)) as alone:  # each in one order, as the watcher of each root takes them
         if not alone:
             return
         try:
@@ -369,9 +369,10 @@ def _restart_orca(root: Path, environ: dict[str, str]) -> None:
 
 
 def _quiet(roots: list[Path], environ: Mapping[str, str], app: int) -> bool:
-    """Whether Orca's app may be restarted now: every coordinator of `roots` between turns, and none, nor any
-    live lane of the host, with a process among the app's own, which the app's end would end: below the app,
-    but not below Orca's terminal host, which outlives it (`orca.TERMINAL_HOST`); no while it cannot tell."""
+    """Whether Orca's app may be restarted now: every coordinator of `roots` (`lanes.host_roots`, the
+    caller's first) between turns, and none, nor any live lane of the host, with a process among the app's
+    own, which the app's end would end: below the app, but not below Orca's terminal host, which outlives it
+    (`orca.TERMINAL_HOST`); no while it cannot tell."""
     try:
         inside = set(
             process.below(app, lambda pid: bool(orca.TERMINAL_HOST.search(process.command(pid) or "")))

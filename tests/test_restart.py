@@ -21,6 +21,7 @@ from helpers import CHECKOUT, initialised, soon, steward, write_script
 from lanefixtures import plain_lab
 
 from steward import cache, events, lanes, launch, orca, process, restart, watch
+from steward.project import registry_path
 
 INSTALLERS = ("apt", "apt-get", "dpkg", "snap", "flatpak", "npm", "brew", "curl", "wget", "gh", "pip")
 OLD = {"claude": "2.1.347", "codex": "0.177.4"}
@@ -699,6 +700,33 @@ def test_orca_s_app_waits_while_a_coordinator_runs_among_its_own_processes(
     restart._tick(project, environ)
     assert orca.running(environ) == (app["pid"], orca.PROVEN) and "orca" not in restart._tried(project)
     assert not logged(project, "restart.done") and not logged(project, "restart.failed")
+
+
+def test_orca_s_app_counts_each_project_on_the_host_once_and_the_caller_s_own_always(
+    project, host, tmp_path, made, monkeypatch
+):
+    # The caller's project is not registered, as after a move, and another that is sorts before it, under two
+    # names: the caller's lane among the app's own processes holds the restart off, and the other project's
+    # second name is no second lock that the restart can never take beside the first (#633's review).
+    monkeypatch.chdir(project)
+    other = initialised(tmp_path / "other", made)
+    (link := tmp_path / "link").symlink_to(other)
+    registry_path(os.environ).write_text(
+        "".join(f"[[projects]]\nroot = {json.dumps(str(each))}\n" for each in (other, link))
+    )
+    (host.dir / "app.lane").write_text(str(in_app := lane_at(project, tmp_path, "lane_app")))
+    _, environ = app_in(tmp_path, host, "linux")
+    host.installed("orca", "1.4.400")
+    (app,) = host.apps()
+    restart._tick(project, environ)
+    assert orca.running(environ) == (app["pid"], orca.PROVEN) and "orca" not in restart._tried(project)
+    ((inside, _),) = process.inside(str(in_app))[0]
+    os.kill(inside, signal.SIGTERM)
+    (host.dir / "app.lane").unlink()
+    soon(lambda: process.start_time(inside) is None, "the lane in the app to end")
+    restart._tick(project, environ)
+    (_, again) = host.apps()
+    assert orca.running(environ) == (again["pid"], "1.4.400")
 
 
 def test_a_restart_that_cannot_be_made_leaves_the_old_running_says_so_once_and_waits_for_a_newer_version(

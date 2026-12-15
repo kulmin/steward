@@ -722,8 +722,8 @@ def _watch(
                 print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
             while not done():
                 renewal.go(alone, done, functools.partial(watcher.rests, owned), **monitor, since=since)
-                started = time.monotonic()
-                if not watcher.leased or since is not None:
+                started, ticks = time.monotonic(), not watcher.leased or since is not None
+                if ticks:
                     _attempt(
                         name,
                         lambda: watcher.tick(root, environ, interval, owned, armed),
@@ -731,7 +731,7 @@ def _watch(
                     )
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(root, file, monitor)
-                if not watcher.hastens(owned):
+                if not (ticks and watcher.hastens(owned)):  # a skipped tick rests, whatever its last one left
                     _rest(started, interval, done)
                 if watcher.leased and not done():
                     since = _holds(root, name, environ, said, ended is not None, since)

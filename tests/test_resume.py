@@ -1729,12 +1729,15 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
     # The root moved here from `old` (#626), a whole-path suffix of the new root, carrying the clone's
     # virtualenvs, whose scripts name their interpreter at the old path: pip's `#!/bin/sh` trampoline, as for
     # a path with a space, in `.venv`; a `#!` line in the owner's `docs/.venv`; and `activate` alone in
-    # `docs/api/.venv`, below it. So do a parked lane's, below the top of its tree, and one outside, which a
-    # lane's worktree that is a link leads to; a lane started since has its own, made here. The setup makes
+    # `docs/my api/.venv`, below it, whose step quotes it. So do a parked lane's, below the top of its tree,
+    # and one outside, which a lane's worktree that is a link and a link in the clone lead to; a lane started
+    # since has its own, made here. A chain of directories past the recursion limit, which `os.walk`
+    # recurses through on Python 3.11 (#196), raises nothing. The setup makes
     # `.venv` again in place, which leaves its script as it is, then runs it: before #626 it ended in a bare
     # exit 127. Resume changes no venv: it names each made under the old path, with the step, and skips the
     # setup of a clone that holds one. Where the clone's were made here, it runs that setup; where the old
     # path still reaches the root, as a link left there, every script runs, so it names none
+    needs("paths past 1024 bytes")
     old, app = Path("/", *taker.parts[-2:]), taker / "src" / "app"
     if case == "old path reaches the root":
         (old := lab.tmp / "was").symlink_to(taker)
@@ -1745,7 +1748,12 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
         lanes.write_record(taker, lane.name, {"backend": "plain", "kind": "author", "repo": "app"})
     clones = taker if case == "made here" else old
     trampoline = "#!/bin/sh\n'''exec' \"{}/bin/python3\" \"$0\" \"$@\"\n' '''\n"
-    stale = (app / ".venv", app / "docs" / ".venv", app / "docs" / "api" / ".venv", parked / "api" / ".venv")
+    stale = (
+        app / ".venv",
+        app / "docs" / ".venv",
+        app / "docs" / "my api" / ".venv",
+        parked / "api" / ".venv",
+    )
     for env, made, name, script in (
         (stale[0], clones, "tool", trampoline),
         (stale[1], clones, "tool", "#!{}/bin/python3\n"),
@@ -1758,6 +1766,7 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
         (env / "bin" / name).chmod(0o755)
     shutil.copytree(stale[3], elsewhere := lab.tmp / "elsewhere" / ".venv", symlinks=True)
     (dispatch.worktrees_dir(taker) / "lane_link").symlink_to(elsewhere.parent)
+    (app / "linked").symlink_to(elsewhere.parent)
     lanes.write_record(taker, "lane_link", {"backend": "plain", "kind": "author", "repo": "app"})
     setup = f"{sys.executable} -m venv --without-pip .venv && .venv/bin/tool"
     toml(lab, 'setup = ""', f"setup = {json.dumps(setup)}")
@@ -1767,8 +1776,16 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
         paths = (path for env in envs for path in env.rglob("*") if not path.is_dir() or path.is_symlink())
         return {path: os.readlink(path) if path.is_symlink() else path.read_bytes() for path in paths}
 
+    chain = app
+    for _ in range(sys.getrecursionlimit() + 100):  # one level at a time: `makedirs` recurses too
+        (chain := chain / "d").mkdir()
     before = venvs()
-    said = resume(capsys).out
+    try:
+        said = resume(capsys).out
+    finally:  # bottom up, as pytest's own cleanup recurses on 3.11
+        while chain != app:
+            chain.rmdir()
+            chain = chain.parent
     named = [line for line in said.splitlines() if "a virtualenv made under" in line]
     if case == "old path reaches the root":
         assert not named and f"setup: ran repo app's in {app}\n" in said
@@ -1776,14 +1793,15 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
     then = "then the repo's setup in {}, or for a clone `steward resume` again"
     assert named == [
         f"todo: {env}, a virtualenv made under {old}, where the root was, so its scripts fail here: "
-        f"`python3 -m venv --clear {env}`, " + then.format(app if env.is_relative_to(app) else parked)
+        f"`python3 -m venv --clear {init.quoted(env)}`, "
+        + then.format(app if env.is_relative_to(app) else parked)
         for env in (stale if case == "stale" else stale[3:])
     ]
     if case == "made here":
         assert f"setup: ran repo app's in {app}\n" in said
         return
     assert (
-        f"setup: skipped repo app's in {app}, as it would run the scripts of a virtualenv named above, whose "
+        f"setup: skipped repo app's in {app}, as it may run the scripts of a virtualenv named above, whose "
         "interpreter is gone\n"
     ) in said
     assert "its setup run, but for each setup skipped above\n" in said

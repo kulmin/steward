@@ -565,7 +565,7 @@ def _stale(root: Path, checkout: Path) -> bool:
 
     found = []
     if events.real(checkout) == os.path.join(events.real(root), checkout.relative_to(root)):  # else a link
-        for top, dirs, files in os.walk(checkout):  # follows no link
+        for top, dirs, files in dispatch.walk(checkout):  # enters no link, by a stack, so no depth raises
             if "pyvenv.cfg" in files and top != str(checkout):
                 dirs.clear()  # never into a virtualenv
                 if made(Path(top)):
@@ -574,8 +574,8 @@ def _stale(root: Path, checkout: Path) -> bool:
     for env in sorted(found):
         _say(
             f"todo: {env}, a virtualenv made under {old}, where the root was, so its scripts fail here: "
-            f"`python3 -m venv --clear {env}`, then the repo's setup in {checkout}, or for a clone "
-            "`steward resume` again"
+            f"`python3 -m venv --clear {init.quoted(Path(env))}`, then the repo's setup in {checkout}, "
+            "or for a clone `steward resume` again"
         )
     return bool(found)
 
@@ -609,7 +609,7 @@ def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> bool:
         return True
     if stale:
         _say(
-            f"setup: skipped repo {repo.name}'s in {checkout}, as it would run the scripts of a virtualenv "
+            f"setup: skipped repo {repo.name}'s in {checkout}, as it may run the scripts of a virtualenv "
             "named above, whose interpreter is gone"
         )
         return False

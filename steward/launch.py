@@ -15,7 +15,6 @@ import re
 import sys
 import time
 import unicodedata
-import uuid
 import zoneinfo
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -181,8 +180,7 @@ def run_root(args: argparse.Namespace) -> int:
         prompt = [AGAIN.format(agent=agent)] if args.again is not None else []
         if agent == "claude":
             argv = ["claude", *mcp.claude_flags(servers, rendered, tuple(kept), **NO_ASK_CLAUDE)]
-            session = args.again or str(uuid.uuid4())
-            argv += [("--resume" if args.again else "--session-id"), session, *prompt]
+            argv += ["--resume", args.again, *prompt] if args.again else prompt
             if args.again is not None and (home := (watch.recorded(root) or {}).get("home")):
                 # On the home its conversation is in, which the shell it is typed into may not name: as
                 # `CLAUDE_CONFIG_DIR` but for the default one, where that would move its `.claude.json`
@@ -193,15 +191,12 @@ def run_root(args: argparse.Namespace) -> int:
         else:
             argv = orcabackend.codex_args(project, root, servers, rendered, None, None)
             argv += ["resume", args.again, *prompt] if args.again else prompt
-            home = own = orcabackend.codex_home(root, "root")
-            if args.again is not None:  # on the home its conversation is in: an adopted session's own
-                home = Path((watch.recorded(root) or {}).get("home") or own)
-            if home == own:
-                orcabackend.link_login(os.environ, home)
-                export_memory(root)
-            known = {"session": args.again or None, "home": str(home)}
-            if args.again:  # the version it resumes on, which the rollout does not name (`restart.Session`)
-                known["version"] = restart.installed("codex", os.environ)
+            home = orcabackend.codex_home(root, "root")
+            orcabackend.link_login(os.environ, home)
+            export_memory(root)
+            # The version it runs, which no rollout names (`restart._session`): only such a root is restarted
+            version = restart.installed("codex", os.environ)
+            known = {"session": args.again or None, "home": str(home), "version": version}
             given, data["agent_mcp"] = orcabackend.codex_env(os.environ, home), orcabackend.CODEX_OWN
             os.chdir(root)
         _guards(root)  # for a session started there without steward's flags

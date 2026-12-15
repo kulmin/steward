@@ -256,20 +256,23 @@ watcher, and doctor's `orca.cli` line alone names a version gap there.
   (`local/monitors/root.armed`) holds it, which `steward adopt` writes from `CODEX_THREAD_ID` whenever it
   differs, with the agent's home (`CODEX_HOME`); it is judged only while its rollout is the one its home
   wrote last, so after a /new nothing is until adopt records the new one, and a root that named no thread yet
-  is never judged by a rollout of another. A rollout's `session_meta` names its version, but a resumed one
-  names its first again, so `steward root` records the version of the Codex it starts; its turns run from
-  `task_started` to `task_complete` or `turn_aborted` (codex-cli 0.177.4). When `<agent> --version` names a
-  newer one, the session is between turns and no lane of the project starts, retires or reports (the restart
-  lock below), it reads the session again as the last step before the end, then ends the session and every
-  process below it but the root's watchers (`--parent <pid>`, a Codex root's `--wake <pid>`, on their command line), a Claude root's relay
-  Monitor among them (SIGTERM, then SIGKILL). The watchers end by themselves with their root, and what one
-  relaunched, a lane, runs on. It types `cd <root> && steward root --again <session>` into the terminal the
-  session ran in: its Orca terminal (`terminal send`) or tmux pane (`send-keys`), whose shell is back at its
-  prompt. Where that terminal is gone, it opens a new Orca terminal at the root, or a tmux session where it ran
-  in none, and the `restart.done` event names where. `--again` resumes the conversation (`claude --resume`,
-  `codex resume`) on the installed harness and the agent's home on record (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`),
-  which the shell it is typed into need not name, an adopted Codex's own too, with a
-  prompt that has it follow the coordinator skill from its Start: `steward adopt`, which says to arm the relay
+  is never judged by a rollout of another. Its version is the one `steward root` recorded as it started the
+  Codex that runs, never a rollout's `session_meta`, which names the version the conversation began on, a
+  resumed one's too; its turns run from `task_started` to `task_complete` or `turn_aborted` (codex-cli
+  0.177.4). When `<agent> --version` names a newer one, the session is between turns and the coordinator
+  starts or retires no lane of the project (the restart lock below), it reads the session again as the last
+  step before the end, then ends the session and every process below it but the root's watchers (`--parent
+  <pid>`, a Codex root's `--wake <pid>`, on their command line), a Claude root's relay Monitor among them
+  (SIGTERM, then SIGKILL). The watchers end by themselves with their root, and what one relaunched, a lane,
+  runs on. A process steward may not signal, or one that outlives its SIGKILL, runs on too, and `restart.done`
+  names it; only a root that did not end leaves the session running, as a `RESTART` line. It types `cd
+  <root> && steward root --again <session>` into the terminal the session ran in: its Orca terminal
+  (`terminal send`) or tmux pane (`send-keys`), whose shell is back at its prompt. Where that terminal is
+  gone, it opens a new Orca terminal at the root, or a tmux session where it ran in none, and the
+  `restart.done` event names where. `--again` resumes the conversation (`claude --resume`, `codex resume`) on
+  the installed harness, Claude on the home on record (`CLAUDE_CONFIG_DIR`), which the shell it is typed into
+  need not name, Codex on the root's own (`CODEX_HOME`), with a prompt that has it follow the coordinator
+  skill from its Start: `steward adopt`, which says to arm the relay
   again, doctor, drain, process; the owner is asked nothing. It counts as done once the new root on record
   runs the installed version and has written its transcript since; once that start ended without, one that
   starts afresh follows, and a failure of both is one `RESTART` line. What nothing can start again, no
@@ -280,7 +283,7 @@ watcher, and doctor's `orca.cli` line alone names a version gap there.
   (`orca-terminal-host`), which outlives the app even where the app's daemon started it below the app (seen on
   the server and on toaster, and in #631's live run, 2026-12-15), so lanes and coordinators run on and their
   asks, heartbeats and dones reach the coordinator after it. It waits until every coordinator of every
-  registered project is between turns, no lane starts, retires or reports in any of them, and no coordinator
+  registered project is between turns and starts or retires no lane in any of them, and no coordinator
   or live lane of the host has a process below the app but not below a terminal host, which the app's end
   would end; while it cannot tell, a project whose lanes cannot be listed among them, it waits. It judges that
   again as the last step before the end. On Linux it starts the app by the command line it was started with,
@@ -293,12 +296,15 @@ watcher, and doctor's `orca.cli` line alone names a version gap there.
   -g` on the bundle that holds the CLI, as Orca's own `orca open` does. Onto a version other than `PROVEN` it
   restarts all the same, since the owner installed it: doctor warns as before, and the coordinator gets one
   `PROVE <version>` line naming it to re-prove.
-- **The restart lock** (`local/monitors/restarting.lock`): a lane start, a lane retire and a lane's report
-  (`done`, `heartbeat`, `escalate`, `ask`) hold it shared from their first step that a restart would break, a
-  resumed start's hand-over among them, and wait for a restart that holds it, 5 minutes at most, so a report
-  reaches the Orca that runs after it. A
-  restart takes it alone, without waiting: its own root's for the session, every registered root's, in one
-  order, for Orca. A delivery that arrives meanwhile stays pending in the log, and the next root drains it.
+- **The restart lock** (`local/monitors/restarting.lock`): a lane start and a lane retire, both the
+  coordinator's, hold it shared from their first step that a restart would break, a resumed start's hand-over
+  among them, and wait for a restart that holds it, 5 minutes at most. A restart takes it alone, without
+  waiting: its own root's for the session, every registered root's, in one order, for Orca. A delivery that
+  arrives meanwhile stays pending in the log, and the next root drains it. A lane's own command (`done`,
+  `heartbeat`, `escalate`, `ask`, `check`) holds nothing, as a Codex lane's sandbox cannot open the lock: on
+  the plain backend its report only appends to the log, which no restart breaks, and on the Orca backend a
+  call Orca answers `runtime_unavailable`, as while no app runs, is made again every 2 s for 5 minutes at
+  most, so a report sent in the app's restart reaches the Orca that runs after it.
 - **Once per version.** Before it ends anything, it records the installed version it tries
   (`local/monitors/restart.tried`; for Orca any registered root's record counts), so whatever happens, it never
   tries that version again. Each restart is logged with its from- and to-version (`restart.done`). A failure
@@ -308,8 +314,9 @@ watcher, and doctor's `orca.cli` line alone names a version gap there.
 - **Limits.** A transcript's shape is its agent's own: one steward cannot read shows no turn ended, so nothing
   is restarted, never one in a turn. A Codex root names no thread until `steward adopt` ran in it, which
   records it, as the skill has it do after each compaction; an adopted one on the owner's home is judged only
-  while no other Codex there wrote a rollout since. A Codex root on the plain backend arms no watcher (Known
-  limits), so nothing restarts it.
+  while no other Codex there wrote a rollout since. An adopted Codex, whose version no file of its names, is
+  never restarted: only one `steward root` started is. A Codex root on the plain backend arms no watcher
+  (Known limits), so nothing restarts it.
 
 **Project resolution.** The coordinator runs in the project root, and lanes, on both backends, in worktrees
 under `<root>/local/worktrees/`. So the tool looks for the project in this order:

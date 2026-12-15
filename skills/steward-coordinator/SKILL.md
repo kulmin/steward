@@ -204,7 +204,7 @@ is to start the root again with `steward root` from your terminal (a tmux starte
 `steward inbox drain` there meanwhile.
 
 Orca: `watch restart` also restarts Orca's app onto the Orca installed since it started, for the whole host,
-once every coordinator of every project here is between turns and no lane starts, retires or reports; Orca's terminals
+once every coordinator of every project here is between turns and starts or retires no lane; Orca's terminals
 run in its daemons, so your lanes and this session run on through it. Its `RESTART orca` line says why it
 could not. Never quit or restart Orca yourself for an update.
 

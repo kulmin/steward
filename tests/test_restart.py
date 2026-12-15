@@ -6,6 +6,7 @@ apart from their caller, and a fake of every installer, which must never run. Ea
 here, so the rows order it by events."""
 
 import contextlib
+import ctypes
 import json
 import os
 import shlex
@@ -13,7 +14,6 @@ import signal
 import subprocess
 import sys
 import types
-import uuid
 
 import pytest
 from helpers import CHECKOUT, initialised, soon, steward, write_script
@@ -42,9 +42,10 @@ def begin(flag):
 # and records what it said; and has a watcher of its own that relaunched a lane. Then each starts a child of
 # its own: a Claude root the relay, as its Monitor, a Codex one a task, which steward must end with the
 # session. SIGUSR1 starts another conversation in the same process, in a turn, as /clear or /new does.
-# `resume.fails` fails a root's resume, as one that finds no conversation; `starts.fail` each start of a root.
+# `resume.fails` fails a root's resume, as one that finds no conversation, a second after it began, as a real
+# one loads first; `starts.fail` each start of a root.
 AGENT = r"""
-import json, os, signal, subprocess, sys, uuid
+import json, os, signal, subprocess, sys, time, uuid
 from pathlib import Path
 
 name, args, host = Path(sys.argv[0]).name, sys.argv[1:], Path(os.environ["FAKE_HOST"])
@@ -89,11 +90,11 @@ def adopt(sid):
     os.replace(host / "adopt", host / f"adopt.{os.getpid()}")
 
 
+resume = "--resume" if name == "claude" else "resume"
+sid = args[args.index(resume) + 1] if resume in args else str(uuid.uuid4())
 if name == "claude":
-    sid = args[args.index("--resume" if "--resume" in args else "--session-id") + 1]
     turn = [{"type": "user"}, {"type": "assistant"}, {"type": "system", "subtype": "turn_duration"}]
 else:
-    sid = args[args.index("resume") + 1] if "resume" in args else str(uuid.uuid4())
     turn = [{"type": "event_msg", "payload": {"type": kind}} for kind in ("task_started", "task_complete")]
 path = None if failed else conversation(sid, turn)
 with open(host / "starts", "a") as file:
@@ -102,6 +103,7 @@ with open(host / "starts", "a") as file:
     started |= {"cwd": os.getcwd(), "home": home, "root": root, "failed": failed}
     file.write(json.dumps(started) + "\n")
 if failed:
+    time.sleep(1)
     sys.exit(1)
 steward = os.path.join(os.environ["STEWARD_CHECKOUT"], "bin", "steward")
 if root:
@@ -379,11 +381,10 @@ def ancestors(pid):
         )
 
 
-def root_in(project, agent, terminal, home=None, adopted=False):
+def root_in(project, agent, terminal, home=None):
     """Start the root with `steward root` in `terminal`: an Orca terminal, a tmux pane, or none (a process of
-    the test's); or, `adopted`, the agent itself, which adopts itself as it starts. With `home`, the agent's
-    home for that command alone, which the terminal's shell does not keep. Its environment, as the watchers it
-    arms get it, and the pane it runs in."""
+    the test's). With `home`, the agent's home for that command alone, which the terminal's shell does not
+    keep. Its environment, as the watchers it arms get it, and the pane it runs in."""
     launcher = [str(CHECKOUT / "bin" / "steward"), "root", "--agent", agent]
     if terminal == "none":
         null = subprocess.DEVNULL
@@ -395,7 +396,7 @@ def root_in(project, agent, terminal, home=None, adopted=False):
         "TMUX": tmux("display-message", "-p", "#{socket_path},#{pid},0"),
         "TMUX_PANE": pane,
     }
-    typed = agent if adopted else shlex.join(launcher)
+    typed = shlex.join(launcher)
     if home:
         typed = (
             f"{'CODEX_HOME' if agent == 'codex' else 'CLAUDE_CONFIG_DIR'}={shlex.quote(str(home))} {typed}"
@@ -423,10 +424,10 @@ def logged(project, kind):
         connection.close()
 
 
-# Every root a watcher runs for: Claude's on either backend, Codex's in its Orca terminal (DESIGN §2, Known
-# limits: nothing wakes a Codex root elsewhere, so nothing is armed for it), one `steward root` started and
-# one adopted on a home of its own
-ROOTS = [("claude", "orca"), ("claude", "tmux"), ("claude", "none"), ("codex", "orca"), ("codex", "adopted")]
+# Every root a watcher restarts: Claude's on either backend, Codex's in its Orca terminal (DESIGN §2, Known
+# limits: nothing wakes a Codex root elsewhere, so nothing is armed for it), which `steward root` started, as
+# an adopted one's version no file names
+ROOTS = [("claude", "orca"), ("claude", "tmux"), ("claude", "none"), ("codex", "orca")]
 
 
 @pytest.mark.parametrize(("agent", "terminal"), ROOTS, ids=["-".join(each) for each in ROOTS])
@@ -434,17 +435,16 @@ def test_a_coordinator_goes_on_resumed_on_the_harness_installed_once_it_is_betwe
     project, host, agent, terminal, monkeypatch
 ):
     monkeypatch.chdir(project)  # where a coordinator's watchers run
-    # A root on a home of its own, which the shell it runs in does not name: an adopted Codex, and a Claude
-    # root `steward root` started with `CLAUDE_CONFIG_DIR` for that command alone
-    adopted = terminal == "adopted"
-    home = host.dir / f"own-{agent}" if adopted or (agent, terminal) == ("claude", "tmux") else None
-    environ, pane = root_in(project, agent, "orca" if adopted else terminal, home, adopted)
+    # A root on a home of its own, which the shell it runs in does not name: a Claude root `steward root`
+    # started with `CLAUDE_CONFIG_DIR` for that command alone
+    home = host.dir / "own-claude" if (agent, terminal) == ("claude", "tmux") else None
+    environ, pane = root_in(project, agent, terminal, home)
     (old,) = host.roots(1)
     host.ticked(1)
     record = watch.armed(project)
     assert record["pid"] == old["pid"] and old["runs"] == OLD[agent]
     alone = {**os.environ, "STEWARD_LANE": "x", "CODEX_HOME": str(host.dir / "lane")}
-    lane = subprocess.Popen([host.bin / agent, "--session-id", str(uuid.uuid4())], env=alone, cwd=host.dir)
+    lane = subprocess.Popen([host.bin / agent], env=alone, cwd=host.dir)
     soon(lambda: len(host.starts()) == 2, "the lane's agent")
     message = {"message": "msg_1", "type": "status", "body": "hi"}  # a delivery that arrives meanwhile
     events.append(project, "inbox.message", actor="monitor:inbox", data=message, environ=environ)
@@ -460,7 +460,7 @@ def test_a_coordinator_goes_on_resumed_on_the_harness_installed_once_it_is_betwe
         restart._tick(project, environ)
         assert "session" not in restart._tried(project)
         host.turn(live, on=False)
-    with restart.held_off(project):  # a lane starts, retires or reports
+    with restart.held_off(project):  # the coordinator starts or retires a lane
         restart._tick(project, environ)
         assert len(host.starts()) == 2 and watch.armed(project)["pid"] == old["pid"]
 
@@ -512,20 +512,31 @@ def test_a_session_that_does_not_resume_starts_afresh_and_one_that_cannot_start_
     project, host, monkeypatch
 ):
     # The resumed start ends without running, as one that finds no conversation: a fresh start follows in
-    # its shell. Where that ends too, steward says so once, as a RESTART line.
+    # its shell. Where that ends too, steward says so once, as a RESTART line. A process of the session that
+    # steward may not signal, as a root-owned `sudo` it started, runs on, and the restart names it.
     monkeypatch.chdir(project)
+    monkeypatch.setattr(restart, "ENDS", ((signal.SIGTERM, 1.0), (signal.SIGKILL, 1.0)))  # for that one
     environ, _ = root_in(project, "claude", "tmux")
     host.roots(1)
     host.ticked(1)
+    (kept,) = host.pids("children")
+
+    def kill(pid, number):
+        if pid == kept:
+            raise PermissionError(1, "Operation not permitted")
+        os.kill(pid, number)
+
+    monkeypatch.setattr(restart, "os", types.SimpleNamespace(**{**vars(os), "kill": kill}))
     host.installed("claude", NEW["claude"])
     (host.dir / "resume.fails").touch()
     restart._tick(project, environ)
     _, resumed, fresh = host.starts()
     assert resumed["failed"] and "--resume" in resumed["args"]
-    assert not fresh["failed"] and "--session-id" in fresh["args"] and fresh["runs"] == NEW["claude"]
+    assert not fresh["failed"] and "--resume" not in fresh["args"] and fresh["runs"] == NEW["claude"]
     assert fresh["args"][-1] == launch.AGAIN.format(agent="claude")
     (done,) = logged(project, "restart.done")
     assert ", afresh, as the resumed session ended" in done["data"]["text"]
+    assert f"; its processes {kept} run on, as steward could not end them" in done["data"]["text"]
     host.roots(2)  # the fresh one adopted
 
     host.installed("claude", "2.1.351")
@@ -575,8 +586,8 @@ def test_orca_s_app_is_restarted_onto_the_installed_orca_with_its_terminals_kept
     project, host, tmp_path, made, monkeypatch, platform, onto
 ):
     # The app is restarted onto the Orca installed while every coordinator on the host, of either project, is
-    # between turns, no lane starts, retires or reports, and no lane's process is one of the app's, which its
-    # end would end; lanes whose terminals run in Orca's daemons run on, as the coordinators do. On Linux as
+    # between turns and starts or retires no lane, and no lane's process is one of the app's, which its end
+    # would end; lanes whose terminals run in Orca's daemons run on, as the coordinators do. On Linux as
     # the app was started, in a unit of the user manager's, so in its environment alone and as no child of
     # steward's; on a Mac by `open`, in the background.
     monkeypatch.chdir(project)
@@ -599,28 +610,28 @@ def test_orca_s_app_is_restarted_onto_the_installed_orca_with_its_terminals_kept
 
     before = {each: watch.armed(each)["pid"] for each in roots}
     (theirs,) = (each for each in host.starts() if each["pid"] == before[other])
-    if platform == "linux":  # the other project's coordinator begins a turn as the user manager answers
-        host.begin("systemctl", theirs)
-    else:
-        host.turn(theirs, on=True)
-    restart._tick(project, environ)
-    assert len(host.apps()) == 1
-    host.turn(theirs, on=False)
-    lanes.state_dir(other).chmod(0)  # the other project's lanes cannot be told
-    try:
-        restart._tick(project, environ)
-    finally:
-        lanes.state_dir(other).chmod(0o700)
-    assert len(host.apps()) == 1
     restart._tick(project, environ)  # a lane runs in the app's own processes
     assert len(host.apps()) == 1
-    with restart.held_off(other):  # a lane of the other project starts, retires or reports
+    with restart.held_off(other):  # the other project's coordinator starts or retires a lane
         ((inside, _),) = process.inside(str(in_app))[0]
         os.kill(inside, signal.SIGTERM)
         (host.dir / "app.lane").unlink()
         soon(lambda: process.start_time(inside) is None, "the lane in the app to end")
         restart._tick(project, environ)
         assert len(host.apps()) == 1
+    lanes.state_dir(other).chmod(0)  # the other project's lanes cannot be told
+    try:
+        restart._tick(project, environ)
+    finally:
+        lanes.state_dir(other).chmod(0o700)
+    assert len(host.apps()) == 1
+    if platform == "linux":  # the other project's coordinator begins a turn as the user manager answers
+        host.begin("systemctl", theirs)
+    else:
+        host.turn(theirs, on=True)
+    restart._tick(project, environ)  # that turn alone holds it off
+    assert len(host.apps()) == 1 and "orca" not in restart._tried(project)
+    host.turn(theirs, on=False)
 
     restart._tick(project, environ)
     (_, again) = host.apps()
@@ -657,8 +668,10 @@ def test_orca_s_app_waits_while_a_coordinator_runs_among_its_own_processes(
     host.roots(1)
     host.ticked(1)
     host.installed("orca", "1.4.400")
+    (app,) = host.apps()
     restart._tick(project, environ)
-    assert len(host.apps()) == 1 and not logged(project, "restart.done")
+    assert orca.running(environ) == (app["pid"], orca.PROVEN) and "orca" not in restart._tried(project)
+    assert not logged(project, "restart.done") and not logged(project, "restart.failed")
 
 
 def test_a_restart_that_cannot_be_made_leaves_the_old_running_says_so_once_and_waits_for_a_newer_version(
@@ -732,6 +745,8 @@ def test_only_a_newer_version_in_numbers_is_restarted_onto(installed, running, n
 def test_the_session_judged_is_the_one_its_agent_runs_now(tmp_path):
     # Claude names the session of its process, the next after a /clear; Codex's is the one on record while
     # its rollout is the one written last, so neither a /new nor a rollout no root named is judged as it.
+    # Codex's version is the one `steward root` recorded as it started it: a rollout names the one it began
+    # on, which a Codex resumed on a newer one names again, so an adopted root's is none, never restarted.
     def transcript(path, *rows):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -755,7 +770,7 @@ def test_the_session_judged_is_the_one_its_agent_runs_now(tmp_path):
     transcript(day / "rollout-x-first.jsonl", meta, *idle)
     record = {"agent": "codex", "pid": 7, "home": str(codex), "session": "first"}
     judged = restart._session(record)
-    assert (judged.id, judged.version, judged.idle) == ("first", "0.177.4", True)
+    assert (judged.id, judged.version, judged.idle) == ("first", None, True)
     assert restart._session({**record, "version": "0.178.0"}).version == "0.178.0"  # `steward root` started
     assert restart._session({**record, "session": None}) is None
     transcript(day / "rollout-x-second.jsonl", {**meta, "payload": {"id": "second"}}, idle[0])
@@ -767,32 +782,26 @@ def lab(project, tmp_path, fake_bin, monkeypatch, made):
     yield from plain_lab(project, tmp_path, fake_bin, monkeypatch, made)
 
 
-def test_a_lane_start_report_and_retire_wait_while_a_restart_runs(lab):
+def test_a_lane_start_and_retire_wait_while_a_restart_runs(lab):
     # A restart holds the lock alone, which each holds shared from its first step that a restart would break,
-    # so none runs then, and a report reaches the Orca that runs after it; the restarts above wait for each in
-    # turn (`held_off`).
+    # so none runs then; the restarts above wait for each in turn (`held_off`).
     lane = []
 
     def started():
         return list(lanes.state_dir(lab.root).glob("*.launch.json"))
 
-    def reported():
-        return "lane.heartbeat" in [event["kind"] for event in lab.events()]
-
     def retired():
         return lanes.record(lab.root, lane[0]).get("retired")
 
-    for argv, done, by in [
-        (["lane", "start", "--kind", "author", "--issue", "1", "--spec", "-"], started, False),
-        (["lane", "heartbeat", "--phase", "testing"], reported, True),
-        (["lane", "retire"], retired, False),
+    for argv, done in [
+        (["lane", "start", "--kind", "author", "--issue", "1", "--spec", "-"], started),
+        (["lane", "retire"], retired),
     ]:
         with restart._holding([lab.root]) as alone:
             assert alone
             command = subprocess.Popen(
-                [CHECKOUT / "bin" / "steward", *argv, *([] if by else lane)],
+                [CHECKOUT / "bin" / "steward", *argv, *lane],
                 cwd=lab.root,
-                env={**os.environ, **(lab.lane_env(lane[0]) if by else {})},
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -806,3 +815,73 @@ def test_a_lane_start_report_and_retire_wait_while_a_restart_runs(lab):
         assert command.wait(timeout=60) == 0, command.stderr.read()
         assert done()
         lane = lane or [command.stdout.read().split()[-1]]
+
+
+# A Codex lane's sandbox on Linux, as the permission profile of its launch (`plain.launch_args`) has Codex
+# grant it, by Landlock, as Codex's own: what follows the lab's calls and the call number runs where it writes
+# only what the profile grants, and /dev/null. /tmp, which holds the lab's root as it holds no real root, is
+# not granted, as in the live probe of #633's gate (codex-cli 0.177.4, a root outside /tmp).
+SANDBOX = r"""
+import ctypes, json, os, sys, tomllib
+
+calls, number, *command = sys.argv[1:]
+argv = json.load(open(os.path.join(calls, number + ".json")))["argv"]
+(table,) = (arg.split("=", 1)[1] for arg in argv if arg.startswith("permissions.steward.filesystem="))
+named = {":workspace_roots": os.getcwd(), ":tmpdir": os.environ.get("TMPDIR"), ":slash_tmp": None}
+granted = [
+    named.get(path, path)
+    for path, access in tomllib.loads(f"table = {table}")["table"].items()
+    if access == "write" and named.get(path, path)
+]
+
+
+class Ruleset(ctypes.Structure):
+    _fields_ = [("handled_access_fs", ctypes.c_uint64)]
+
+
+class Beneath(ctypes.Structure):  # packed in the kernel: its 12 bytes at these offsets
+    _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
+
+
+libc = ctypes.CDLL(None, use_errno=True)
+abi = libc.syscall(444, None, 0, 1)  # landlock_create_ruleset's version query
+# Every write: a file's, a removal, a making of each kind, a rename across directories, a truncation
+writes = sum(1 << bit for bit in (1, 4, 5, 6, 7, 8, 9, 10, 11, 12, *[13][: abi >= 2], *[14][: abi >= 3]))
+ruleset = libc.syscall(444, ctypes.byref(Ruleset(writes)), ctypes.sizeof(Ruleset), 0)
+for path, allowed in [*((path, writes) for path in granted), ("/dev/null", writes & (1 << 1 | 1 << 14))]:
+    if os.path.exists(path):
+        descriptor = os.open(path, os.O_PATH)
+        assert libc.syscall(445, ruleset, 1, ctypes.byref(Beneath(allowed, descriptor)), 0) == 0, path
+assert libc.prctl(38, 1, 0, 0, 0) == 0 and libc.syscall(446, ruleset, 0) == 0  # no new privileges; restrict
+os.execvp(command[0], command)
+"""
+
+
+def test_a_plain_codex_lane_reports_from_its_sandbox_while_a_restart_runs(lab):
+    # A lane's report holds nothing a restart takes: a plain Codex lane's sandbox cannot write
+    # `local/monitors`, where the restart lock is, and its report only appends to the log, which no restart
+    # breaks, so it reports from its sandbox, while a restart runs too (#631, #633's gate round 2).
+    if not sys.platform.startswith("linux") or ctypes.CDLL(None).syscall(444, None, 0, 1) < 1:
+        pytest.skip("this kernel has no Landlock, the sandbox Codex runs a lane in on Linux")
+    lab.configure(backend="plain", agent="codex")
+    go, sandbox = lab.tmp / "go", lab.tmp / "sandbox.py"
+    sandbox.write_text(SANDBOX)
+    sandboxed = f"{shlex.quote(sys.executable)} {sandbox} {lab.calls} $1 steward"
+    lab.set_behaviour(
+        f"""
+        while [ ! -e {go} ]; do sleep 0.05; done
+        {sandboxed} lane heartbeat --phase testing
+        {sandboxed} lane ask --question "ok?" --wait 0
+        {sandboxed} lane done --outcome succeeded --body done
+        """
+    )
+    lane = lab.started("--kind", "author")
+    with restart._holding([lab.root]) as alone:
+        assert alone
+        go.touch()
+        lab.wait_kind(lane, "lane.done")
+    assert [kind for kind in lab.kinds(lane) if kind in ("lane.heartbeat", "lane.ask", "lane.done")] == [
+        "lane.heartbeat",
+        "lane.ask",
+        "lane.done",
+    ]

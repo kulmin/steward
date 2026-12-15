@@ -3,16 +3,17 @@ safe point, and carries on (DESIGN §2, "Restarts onto an installed update", #63
 the OS, a package manager or the tool's own updater does that.
 
 Two targets. This root's own session, when `<agent> --version` names a newer harness than the session that
-runs now shows: between two of its turns, and while no lane of the project starts, retires or reports, it
-ends the session and what it started, its watchers aside, then types `steward root --again <session>` into
-the same terminal, or opens a new one when that one is gone, which resumes the conversation in the root on
-the installed harness; once that has ended without running, a fresh start follows. And Orca's app, for the
-whole host, when `--version` names a newer Orca than the app that runs: while every coordinator on the host is
-between turns and no lane starts, retires or reports in any project, it ends the app and starts it as it was
-started, in the desktop session's environment, never as a child of its own. Orca's terminals run in its
-daemons and outlive the app, so lanes and coordinators run on; one with a process among the app's own is
-waited for until it ended. Each counts as done once it is seen running on the installed version. Each target
-is tried once per installed version (`TRIED`); one that fails is said once, as a RESTART line.
+runs now shows: between two of its turns, and while the coordinator starts or retires no lane, it ends the
+session and what it started, its watchers aside, then types `steward root --again <session>` into the same
+terminal, or opens a new one when that one is gone, which resumes the conversation in the root on the
+installed harness; once that has ended without running, a fresh start follows. And Orca's app, for the whole
+host, when `--version` names a newer Orca than the app that runs: while every coordinator on the host is
+between turns and starts or retires no lane, it ends the app and starts it as it was started, in the desktop
+session's environment, never as a child of its own. Orca's terminals run in its daemons and outlive the app,
+so lanes and coordinators run on; one with a process among the app's own is waited for until it ended, and a
+lane's report in the gap waits for the app (`orca.GAP`). Each counts as done once it is seen running on the
+installed version. Each target is tried once per installed version (`TRIED`); one that fails is said once,
+as a RESTART line.
 """
 
 from __future__ import annotations
@@ -50,8 +51,9 @@ APP = re.compile(r"(.+?\.app)/Contents/")  # a Mac app's bundle, from the path o
 
 @contextlib.contextmanager
 def held_off(root: Path) -> Iterator[None]:
-    """Where a lane starts, retires or reports, which a restart would break: no restart begins meanwhile, and
-    one under way is waited for, HELD_WAIT at most, so a report reaches the Orca that runs after it."""
+    """Where the coordinator starts or retires a lane, which a restart would break: no restart begins
+    meanwhile, and one under way is waited for, HELD_WAIT at most. A lane's own command holds nothing, as a
+    Codex lane's sandbox cannot open the lock: its report waits for Orca instead (`orca.GAP`)."""
     with _hold(root, timeout=HELD_WAIT, shared=True) as free:
         if not free:
             raise Refused(f"steward still restarts Orca or the coordinator after {HELD_WAIT:g} s: try again")
@@ -89,9 +91,11 @@ def _newer(installed: str | None, running: str | None) -> bool:
 
 
 def installed(agent: str, environ: Mapping[str, str]) -> str | None:
-    """The version `<agent> --version` names, as the next start runs it, or None when it names none."""
+    """The version `<agent> --version` names, as the next start runs it, or None when it names none. It reads
+    nothing of the terminal `steward root` runs in."""
+    pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE}
     try:
-        with process.group([agent, "--version"], env=dict(environ), stdout=subprocess.PIPE) as child:
+        with process.group([agent, "--version"], env=dict(environ), **pipes) as child:
             said = child.communicate(timeout=30)[0].decode(errors="replace")
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -114,10 +118,10 @@ def _session(record: dict) -> Session | None:
     version that runs, and names the next one there after a /clear (`sessionId`, `version`; claude 2.1.347);
     its transcript is `projects/*/<session>.jsonl`, whose turn ends with a `turn_duration`. Codex names it to
     its tools alone, so it is the one on record (`steward adopt` records it), while its rollout is the one its
-    home wrote last: after a /new, the next one is, until adopt records that. The rollout's `session_meta`
-    names its version, but for the one `steward root` recorded it started on, as a resumed rollout names its
-    first again; its turns are a `task_started` and a `task_complete` or `turn_aborted` (codex-cli
-    0.177.4)."""
+    home wrote last: after a /new, the next one is, until adopt records that. Its version is the one `steward
+    root` recorded as it started the process, or none for one adopted: a rollout names the version it began
+    on, a resumed one too, never the one that runs; its turns are a `task_started` and a `task_complete` or
+    `turn_aborted` (codex-cli 0.177.4)."""
     if not (home := record.get("home")):
         return None
     home = Path(home)
@@ -146,8 +150,6 @@ def _session(record: dict) -> Session | None:
             ends, begins = row.get("subtype") == "turn_duration", row.get("type") in ("user", "assistant")
         else:
             payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
-            if row.get("type") == "session_meta":
-                version = version or payload.get("cli_version")
             kind = payload.get("type") if row.get("type") == "event_msg" else None
             ends, begins = kind in ("task_complete", "turn_aborted"), kind == "task_started"
         if idle is None and (ends or begins):
@@ -212,10 +214,10 @@ def _again(root: Path, record: dict, version: str, environ: dict[str, str]) -> s
     """End the session and all it started but its watchers, each of which ends by itself with its root
     (`--parent`, a Codex root's `--wake`), and what it relaunched runs on; then start the session again in the
     root, by `steward root --again` in its terminal, or in a new one when that is gone; where it runs on
-    `version` then. Once that
-    start ended without, one that starts afresh follows. None, with nothing ended, when a turn began by the
-    last step before the end. Refused before the session ends when nothing could start it again, and after
-    when no session is seen running on `version`."""
+    `version` then, and what of the session runs on, as steward could not end it. Once that start ended
+    without, one that starts afresh follows. None, with nothing ended, when a turn began by the last step
+    before the end. Refused before the session ends when nothing could start it again, with the session
+    running when its root did not end, and after when no session is seen running on `version`."""
     terminal = _terminal(root, environ)
     watcher = re.compile(rf" --(?:parent|wake) {record['pid']}(?: |$)")  # as `watch.arm` binds them
     below = process.below(record["pid"], lambda pid: bool(watcher.search(process.command(pid) or "")))
@@ -223,8 +225,11 @@ def _again(root: Path, record: dict, version: str, environ: dict[str, str]) -> s
     if not ((found := _session(record)) and found.idle):  # judged again, as the last step before the end
         return None
     _try(root, "session", version)
-    if _end(ending):
+    if record["pid"] in (left := _end(ending)):
         raise Refused(f"session {record['pid']} did not end, even killed")
+    kept = (
+        f"; its processes {', '.join(map(str, left))} run on, as steward could not end them" if left else ""
+    )
     launcher = [str(dispatch.CHECKOUT / "bin" / "steward"), "--project", str(root), "root"]
     launcher += ["--agent", record["agent"], "--again"]
     gone = record
@@ -241,7 +246,7 @@ def _again(root: Path, record: dict, version: str, environ: dict[str, str]) -> s
                 if not process.alive(last["pid"], last["started"]):
                     break  # it ended: the next start follows in its shell
                 if (now := _session(last)) and now.version == version and now.written >= since:
-                    return where if again else f"{where}, afresh, as the resumed session ended"
+                    return (where if again else f"{where}, afresh, as the resumed session ended") + kept
             if time.monotonic() >= deadline:
                 raise Refused(f"no session started again was seen running on {version} in {ROOT_WAIT:g} s")
             time.sleep(0.2)
@@ -305,13 +310,14 @@ def _run(argv: list[str], environ: Mapping[str, str]) -> subprocess.CompletedPro
 
 
 def _end(processes: list[tuple[int, str | None]]) -> list[int]:
-    """Ask each process to end, then kill each that has not; those that still run, by PID. A process whose
-    start time is no longer the one given ended already, and is never signalled."""
+    """Ask each process to end, then kill each that has not; those that still run, by PID, one steward may
+    not signal too. A process whose start time is no longer the one given ended already, and is never
+    signalled."""
     left = processes
     for number, wait in ENDS:
         for pid, started in left:
             if process.alive(pid, started):
-                with contextlib.suppress(ProcessLookupError):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.kill(pid, number)
         deadline = time.monotonic() + wait
         while (left := [each for each in left if process.alive(*each)]) and time.monotonic() < deadline:

@@ -54,6 +54,12 @@ STARTING = "starting"
 # How the name of a project's coordinators ends (`_share_heading`): no GitHub repo's name holds a space
 COORDINATOR = " coordinator"
 STALE = "terminal_handle_stale"  # its code for a terminal it forgot (recorded: `terminal-show-stale.json`)
+# Its code for a call its app cannot take now, as while it restarts and no app runs (orca-ide 1.4.310's CLI)
+UNAVAILABLE = "runtime_unavailable"
+# Seconds a lane's own call goes on trying while Orca answers UNAVAILABLE, every RETRY: past the gap of a
+# restart of its app (`restart`: its end, its start and READY_WAIT), so a lane's report reaches the Orca that
+# runs after it, though the lane holds nothing that keeps a restart off (#631)
+GAP, RETRY = 300.0, 2.0
 # How Orca's error starts when git refused its removal of a worktree, which Orca then ran to its end
 # (recorded: `worktree-rm-refused.json`; orca-ide 1.4.305 and 1.4.310 answer their own failure to delete what
 # git left so)
@@ -303,7 +309,8 @@ def call(
     reaches too: it runs only with the evidence that this is the coordinator (`coordinator`, which a `pull`
     of the coordinator's own Run reads without its multiplexer clause), and never without it (#124). That
     evidence is read out of files, so steward's own error there (`log.ERRORS`, out of files, say) is Uncalled
-    too: every caller's handler of an Orca call catches all a call can fail with (#582)."""
+    too: every caller's handler of an Orca call catches all a call can fail with (#582). An `own` call Orca
+    answers it cannot take now (UNAVAILABLE) is made again, for GAP at most."""
     command = cli(environ)
     verb = " ".join(arg for arg in args[:2] if not arg.startswith("-"))
     if not own:
@@ -318,13 +325,20 @@ def call(
     if command is None:
         raise Uncalled(*Marked(("the Orca CLI was not found",)).marked("Its name", Written(_name(environ))))
     full = ["--full"] if args[0] == "orchestration" else []  # Orca's whole record, not its compact view
-    try:
-        code, out, err = _run(command, [*args, *full, "--json"], environ, timeout, until, every)
-    except OrcaError as error:  # it started no child, or steward could not read it
-        raise type(error)(f"{verb}: ", *error.args) from None
-    except subprocess.TimeoutExpired:
-        raise Unanswered(f"{verb} did not answer within {timeout:g} s") from None
-    return _result(verb, code, out, err)
+    deadline = time.monotonic() + GAP
+    while True:
+        try:
+            code, out, err = _run(command, [*args, *full, "--json"], environ, timeout, until, every)
+        except OrcaError as error:  # it started no child, or steward could not read it
+            raise type(error)(f"{verb}: ", *error.args) from None
+        except subprocess.TimeoutExpired:
+            raise Unanswered(f"{verb} did not answer within {timeout:g} s") from None
+        try:
+            return _result(verb, code, out, err)
+        except OrcaError as error:
+            if not own or error.code != UNAVAILABLE or time.monotonic() >= deadline:
+                raise
+        time.sleep(RETRY)
 
 
 def _result(verb: str, code: int, out: str, err: str) -> dict:

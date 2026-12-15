@@ -1500,6 +1500,30 @@ def test_only_the_coordinator_changes_the_owners_orca(lab, monkeypatch):
     assert f"registered in Orca: {lab.root}\nregistered in Orca: {lab.source}\n" in made.stdout
 
 
+def test_an_orca_lane_s_report_while_orca_restarts_reaches_the_orca_after_it(lab):
+    # A lane holds nothing that keeps a restart of Orca's app off (#631): its report, which Orca cannot take
+    # while no app runs, is made again until the app that runs after the restart takes it, once.
+    down = lab.tmp / "down"
+    lab.set_behaviour(
+        f"touch {down}\nFAKE_ORCA_DOWN={down} steward lane heartbeat --phase testing\n"
+        "steward lane done --outcome succeeded --body done\n"
+    )
+    lane = lab.started("--kind", "author", "--issue", "4")
+
+    def heartbeats():
+        return [call for call in orca_calls(lab) if flag(call["argv"], "--type") == "heartbeat"]
+
+    lab.wait(lambda: len(heartbeats()) >= 2, what="the report made again", lane=lane)
+    down.unlink()
+    lab.wait_kind(lane, "lane.done")
+    assert lab.kinds(lane).count("lane.heartbeat") == 1
+    messages = json.loads((lab.orca / "state.json").read_text())["messages"].values()
+    assert [entry["type"] for entry in messages if entry["from_handle"] == heartbeats()[0]["handle"]] == [
+        "heartbeat",
+        "worker_done",
+    ]
+
+
 @pytest.mark.parametrize(
     "text",
     ["[[projects]\n", "[[projects]]\npath = '/x'\n", '[[projects]]\nroot = "/a\\u0000b"\n'],

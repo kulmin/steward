@@ -2474,8 +2474,7 @@ def _held_off(root: Path) -> contextlib.AbstractContextManager[None]:
 
 def _report(root: Path, environ: dict[str, str], kind: str, data: dict) -> int:
     lane = _own_lane(root, environ)
-    with _held_off(root):  # so it reaches the Orca that runs after a restart
-        print(log.inert(_backend(root, lane, environ).report(lane, kind, data)))  # Orca's message id
+    print(log.inert(_backend(root, lane, environ).report(lane, kind, data)))  # Orca's message id
     return 0
 
 
@@ -2489,8 +2488,7 @@ def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         ask_id = args.resume
     else:
         options = [option.strip() for option in (args.options or "").split(",") if option.strip()]
-        with _held_off(root):
-            ask_id = backend.ask(lane, args.question, options)
+        ask_id = backend.ask(lane, args.question, options)
         print(log.inert(ask_id), flush=True)  # before any wait: a kill during the wait never loses the id
     # An agent this steward has no wait for, a newer steward's or a forged start's, waits for no reply here
     agent = state.started.get("agent")

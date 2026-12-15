@@ -2839,8 +2839,9 @@ def waiters(lab):
 
 
 def waiting(lab):
-    """Whether a pull waits on the Run's mailbox for more than another second."""
-    return any(waiter["until"] > time.time() + 1 for waiter in waiters(lab))
+    """How many waits on the Run's mailbox wait for more than another second: after a batch, the pull's and
+    the holder it started (#634)."""
+    return sum(waiter["until"] > time.time() + 1 for waiter in waiters(lab))
 
 
 @pytest.mark.parametrize("backend", ["auto", "plain"], ids=["as-started", "plain-since"])
@@ -2862,7 +2863,7 @@ def test_the_orca_inbox_watcher_holds_the_run_mailbox_so_no_report_wakes_the_coo
     assert inbox.line() == "START inbox -"
     lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
     orca_send(lab, lane, "heartbeat", "--subject", "alive", "--phase", "probing")
-    lab.wait(lambda: taken(lab) and waiting(lab), what="the heartbeat taken as the pull waits again")
+    lab.wait(lambda: taken(lab) and waiting(lab) == 2, what="the heartbeat taken as the pull waits again")
     assert lanes.read(lab.root, lane).phase == "probing"
     orca_send(lab, lane, "worker_done", "--subject", "done", "--body", "found it", "--outcome", "succeeded")
     assert masked(inbox.line()) == "DELIVERY d_* 1 worker_done"  # a heartbeat is no delivery
@@ -3312,7 +3313,7 @@ def test_the_orca_inbox_watcher_holds_the_run_mailbox_while_it_waits_out_the_int
     # the bound tells the fix from the bug: the same pull waits again at once, while a pull that returned
     # waits again only at the next tick, the interval (20 s) after the take. Not a hang bound: kept below
     # the interval, or the bug passes too.
-    soon(lambda: waiting(lab), "wait again in the pull that took it", timeout=10)
+    soon(lambda: waiting(lab) == 2, "wait again in the pull that took it", timeout=10)
     status = ["orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "busy"]
     subprocess.run(["orca-ide", *status, "--json"], check=True, capture_output=True)
     nudged = [(entry["type"], entry["nudged"]) for entry in run_mailbox(lab)]
@@ -3410,10 +3411,7 @@ def test_an_orca_inbox_watcher_killed_after_its_import_loses_and_repeats_nothing
     assert steward("inbox", "drain", cwd=lab.root).stdout.splitlines()[0] == delivered
     # the batch's holder and the next tick's pull, which starts at once, both registered: the kill below then
     # leaves no CLI that the row does not end
-    lab.wait(
-        lambda: sum(waiter["until"] > time.time() + 1 for waiter in waiters(lab)) == 2,
-        what="the batch's holder and the next pull waiting on the Run",
-    )
+    lab.wait(lambda: waiting(lab) == 2, what="the batch's holder and the next pull waiting on the Run")
     inbox.process.kill()
     inbox.rest()
     for waiter in waiters(lab):  # killed outright, it leaves its holder and wait to their timeout: end them

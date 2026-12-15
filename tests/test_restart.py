@@ -98,7 +98,8 @@ else:
 path = None if failed else conversation(sid, turn)
 with open(host / "starts", "a") as file:
     started = {"agent": name, "pid": os.getpid(), "args": args, "runs": runs, "path": str(path), "sid": sid}
-    started |= {"cwd": os.getcwd(), "home": os.environ.get("CODEX_HOME"), "root": root, "failed": failed}
+    home = os.environ.get("CODEX_HOME" if name == "codex" else "CLAUDE_CONFIG_DIR")
+    started |= {"cwd": os.getcwd(), "home": home, "root": root, "failed": failed}
     file.write(json.dumps(started) + "\n")
 if failed:
     sys.exit(1)
@@ -378,10 +379,11 @@ def ancestors(pid):
         )
 
 
-def root_in(project, agent, terminal, adopted=None):
+def root_in(project, agent, terminal, home=None, adopted=False):
     """Start the root with `steward root` in `terminal`: an Orca terminal, a tmux pane, or none (a process of
-    the test's); or, `adopted`, the agent itself in an Orca terminal, its `CODEX_HOME` that, which adopts
-    itself as it starts. Its environment, as the watchers it arms get it, and the pane it runs in."""
+    the test's); or, `adopted`, the agent itself, which adopts itself as it starts. With `home`, the agent's
+    home for that command alone, which the terminal's shell does not keep. Its environment, as the watchers it
+    arms get it, and the pane it runs in."""
     launcher = [str(CHECKOUT / "bin" / "steward"), "root", "--agent", agent]
     if terminal == "none":
         null = subprocess.DEVNULL
@@ -393,7 +395,11 @@ def root_in(project, agent, terminal, adopted=None):
         "TMUX": tmux("display-message", "-p", "#{socket_path},#{pid},0"),
         "TMUX_PANE": pane,
     }
-    typed = f"CODEX_HOME={shlex.quote(str(adopted))} {agent}" if adopted else shlex.join(launcher)
+    typed = agent if adopted else shlex.join(launcher)
+    if home:
+        typed = (
+            f"{'CODEX_HOME' if agent == 'codex' else 'CLAUDE_CONFIG_DIR'}={shlex.quote(str(home))} {typed}"
+        )
     if terminal == "orca":
         shell = (
             "unset TMUX TMUX_PANE; export ORCA_TERMINAL_HANDLE={handle} ORCA_PANE_KEY=key "
@@ -428,8 +434,11 @@ def test_a_coordinator_goes_on_resumed_on_the_harness_installed_once_it_is_betwe
     project, host, agent, terminal, monkeypatch
 ):
     monkeypatch.chdir(project)  # where a coordinator's watchers run
-    adopted = host.dir / "own-codex" if terminal == "adopted" else None
-    environ, pane = root_in(project, agent, "orca" if adopted else terminal, adopted)
+    # A root on a home of its own, which the shell it runs in does not name: an adopted Codex, and a Claude
+    # root `steward root` started with `CLAUDE_CONFIG_DIR` for that command alone
+    adopted = terminal == "adopted"
+    home = host.dir / f"own-{agent}" if adopted or (agent, terminal) == ("claude", "tmux") else None
+    environ, pane = root_in(project, agent, "orca" if adopted else terminal, home, adopted)
     (old,) = host.roots(1)
     host.ticked(1)
     record = watch.armed(project)

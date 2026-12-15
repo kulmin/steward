@@ -267,7 +267,8 @@ watcher, and doctor's `orca.cli` line alone names a version gap there.
   session ran in: its Orca terminal (`terminal send`) or tmux pane (`send-keys`), whose shell is back at its
   prompt. Where that terminal is gone, it opens a new Orca terminal at the root, or a tmux session where it ran
   in none, and the `restart.done` event names where. `--again` resumes the conversation (`claude --resume`,
-  `codex resume`) on the installed harness and the agent's home on record, an adopted Codex's own too, with a
+  `codex resume`) on the installed harness and the agent's home on record (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`),
+  which the shell it is typed into need not name, an adopted Codex's own too, with a
   prompt that has it follow the coordinator skill from its Start: `steward adopt`, which says to arm the relay
   again, doctor, drain, process; the owner is asked nothing. It counts as done once the new root on record
   runs the installed version and has written its transcript since; once that start ended without, one that

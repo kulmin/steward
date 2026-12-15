@@ -183,6 +183,12 @@ def run_root(args: argparse.Namespace) -> int:
             argv = ["claude", *mcp.claude_flags(servers, rendered, tuple(kept), **NO_ASK_CLAUDE)]
             session = args.again or str(uuid.uuid4())
             argv += [("--resume" if args.again else "--session-id"), session, *prompt]
+            if args.again is not None and (home := (watch.recorded(root) or {}).get("home")):
+                # On the home its conversation is in, which the shell it is typed into may not name: as
+                # `CLAUDE_CONFIG_DIR` but for the default one, where that would move its `.claude.json`
+                os.environ.pop("CLAUDE_CONFIG_DIR", None)
+                if Path(home) != environment.claude_dir(os.environ):
+                    os.environ["CLAUDE_CONFIG_DIR"] = home
             given, known = NO_IDE, {"home": str(environment.claude_dir(os.environ))}
         else:
             argv = orcabackend.codex_args(project, root, servers, rendered, None, None)

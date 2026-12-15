@@ -429,7 +429,7 @@ takes descriptors.
   `orca`, the one in `$ORCA_CLI_BIN_DIR`, which Orca's terminals set there, else in `/Applications/Orca.app`,
   #610; never a bare `orca`, which may be another program, on Linux the GNOME screen reader) and
   which Orca it is (`--version`, which answers without a running Orca): OK on the version steward's suite
-  proved (`orca.PROVEN`, orca-ide 1.4.305, re-recorded from a scratch serve, #574), else a WARN naming the
+  proved (`orca.PROVEN`, orca-ide 1.4.310, re-recorded from a scratch serve, #630), else a WARN naming the
   version to re-prove (#546); whether it is
   reachable (a read-only `worker-list` call that answers), and whether this process runs in an
   Orca terminal at this project: `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set, no multiplexer serves it
@@ -1630,9 +1630,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   message as the lane's event, then takes them, and prints the lane's unread replies and messages from the
   log, as the plain backend does, so a kill before it prints leaves them unread there. A message threaded on
   one of the lane's asks is its reply only when `ask --resume` names it that ask's answer: orca-ide 1.4.305
-  threads its own notices on an ask in a reply's shape (that a coordinator with no running agent took the
-  question, which it sends as soon as the inbox watcher takes it; that it was withdrawn; that no one
-  coordinates the Run), answers `ask --resume` with it while it is unread, and leaves the ask open.
+  and 1.4.310 thread their own notices on an ask in a reply's shape (that a coordinator with no running agent
+  took the question, which they send as soon as the inbox watcher takes it; that it was withdrawn; that no one
+  coordinates the Run), answer `ask --resume` with it while it is unread, and leave the ask open.
   Steward's coordinator answers asks from the log, so the notice is false here and written as no event:
   the coordinator's reply still answers the ask. `lane check` resumes each open ask before it writes or
   takes a message, and refuses when Orca cannot tell the reply, so a reply is never logged as a message

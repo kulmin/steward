@@ -1,20 +1,18 @@
 {
-  "id": "3d620435-1b2e-44c3-87ef-d98e2fed8b93",
+  "id": "7173d5cf-f01f-41c0-9b24-b53036525c6e",
   "ok": true,
   "result": {
-    "dispatchId": "ctx_fb8bee6626c6",
-    "state": "released",
-    "processAction": "closed_agent_terminal",
-    "archive": {
-      "source": "transcript",
-      "status": "captured"
-    },
+    "dispatchId": "ctx_3db40d464586",
+    "state": "retained",
+    "reason": "external_terminal",
+    "processAction": "none",
+    "archive": null,
     "mutation": {
-      "requestId": "37ca7124-c2c6-4df7-b5b2-df18d4faf765",
+      "requestId": "3df584d3-5b2f-4b05-9db6-be491b507041",
       "replayed": false
     }
   },
   "_meta": {
-    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
   }
 }

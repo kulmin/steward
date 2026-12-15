@@ -91,16 +91,13 @@ Init finds the old path in `local/moved-from` and, before anything else:
   path, or one saying Orca was not asked.
 
 Orca's CLI cannot remove a repo, so remove each one the `todo:` lines name in Orca's window (Remove Project).
-Resume then keeps the lease and fetches every repo. Around each repo's setup it sets aside each virtualenv, at
-any depth of the clone, that was made under the old path, whose scripts name an interpreter that is gone; a
-setup that makes one in place (`python3 -m venv .venv`) would leave those scripts as they are. It sets one
-aside as `.<name>.moved` beside it. Once the setup completed, one the setup made again it deletes; one it
-cannot delete it names, with why: delete it yourself. One the setup did not make again, or one in a lane's
-worktree, where resume runs no setup, it leaves or puts back and prints a `todo:` line naming it: delete it
-and make it again yourself. Where the setup fails, the old one of a venv it made again stays at
-`.<name>.moved`, named, and so does any a cut-off resume left there; the next resume settles each the same
-way.
-Then it rebuilds the cache, starts a coordinator run and prints `steward now`.
+Resume then keeps the lease and fetches every repo. A virtualenv the move carried, at any depth of a clone or a
+lane's worktree, still names its interpreter at the old path, which is gone, so its scripts fail; a setup that
+makes it again in place (`python3 -m venv .venv`) leaves those scripts as they are. Resume changes no
+virtualenv. It prints a `todo:` line for each one made under the old path, and skips the setup of a clone that
+holds one, saying so. For each, run `python3 -m venv --clear <the venv>`, then the repo's setup, or for a clone
+`steward resume` again. Where the old path still reaches the root, as a link left there, every script still
+runs, and resume names none. Then it rebuilds the cache, starts a coordinator run and prints `steward now`.
 
 A vault password remembered in the OS keyring is keyed by the root's absolute path, so at the new path it no
 longer starts the vault's agent, and lanes read no secret. If this machine had one remembered, remember it

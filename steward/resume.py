@@ -117,13 +117,11 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
         # This machine's own repository, which Syncthing never carries: Orca hosts the root in it
         with init.locked(environ, LOCKED):
             init._repository(root)
-        for repo in project.repos:
-            with _remade(root, root / "src" / repo.name):
-                _repo(root, repo, environ)
+        ran = [_repo(root, repo, environ) for repo in project.repos]
         for tree in dispatch.worktrees_dir(root).glob("*"):  # a lane's, where resume runs no setup
-            for words in _stale(root, tree).values():
-                _say(f"todo: {words}, {_UNMADE}")
-        _say("code: every repo is cloned or fetched, its submodules initialised and its setup run")
+            _stale(root, tree)
+        skipped = "" if all(ran) else ", but for each setup skipped above"
+        _say(f"code: every repo is cloned or fetched, its submodules initialised and its setup run{skipped}")
         _written(init.claude_memory(root, environ), stat.S_IFLNK, lambda: init.link_memory(root, environ))
         for warning in init.memory_overrides(root, environ):
             _say(f"WARN: {warning}")
@@ -546,22 +544,14 @@ def _arbiter(root: Path, project: config.Config, environ: dict[str, str]) -> tup
     return lease.origin(root, repo)
 
 
-_UNMADE = "and no setup resume runs makes it again; delete it and make it again yourself"
-
-
-def _aside(env: Path) -> Path:
-    """Where `_remade` sets the virtualenv `env` aside, one name for it, which every resume looks for."""
-    return env.with_name(f".{env.name}.moved")
-
-
-def _stale(root: Path, checkout: Path) -> dict[Path, str]:
-    """Step 4, after a move (`init.moved_from`): each virtualenv in `checkout`, at any depth, made under the
-    path the root moved from, as a file in its `bin/` names a path under it (a script's `#!` line, pip's
-    `#!/bin/sh` trampoline for a long path or one with a space, the `VIRTUAL_ENV` of `activate`), none of
-    whose scripts runs here (#626): by its place, one set aside (`_aside`) by the place beside it, with the
-    words that name it. Never one a link below the root leads to."""
-    if (old := init.moved_from(root)) is None:
-        return {}
+def _stale(root: Path, checkout: Path) -> bool:
+    """Step 4, after a move (`init.moved_from`) whose old path no longer reaches the root: each virtualenv in
+    `checkout`, at any depth, made under that path, as a file in its `bin/` names a path under it (a script's
+    `#!` line, pip's `#!/bin/sh` trampoline for a long path or one with a space, the `VIRTUAL_ENV` of
+    `activate`), none of whose scripts runs here (#626), named by a `todo:` line with the step; whether there
+    is one. Resume changes none of them (#631). Never one a link below the root leads to."""
+    if (old := init.moved_from(root)) is None or os.path.exists(old):  # else its scripts run there still
+        return False
     # A path under `old`, as a whole one: never `/p/` in `/home/u/p/`, a root that moved there from `/p`
     named = re.compile(rb"(?<![^\s!\"'=])" + re.escape(os.fsencode(old)) + rb"/")
 
@@ -573,66 +563,32 @@ def _stale(root: Path, checkout: Path) -> dict[Path, str]:
                         return True
         return False
 
-    found, real = {}, events.real(root)
-    if events.real(checkout) == os.path.join(real, checkout.relative_to(root)):  # else a link, as `delete`
+    found = []
+    if events.real(checkout) == os.path.join(events.real(root), checkout.relative_to(root)):  # else a link
         for top, dirs, files in os.walk(checkout):  # follows no link
             if "pyvenv.cfg" in files and top != str(checkout):
                 dirs.clear()  # never into a virtualenv
-                if made(env := Path(top)):
-                    if aside := re.fullmatch(r"\.(.+)\.moved", env.name):
-                        env = env.with_name(aside[1])
-                    found[env] = (
-                        f"{env}, a virtualenv made under {old}, where the root was, so its scripts fail here"
-                    )
+                if made(Path(top)):
+                    found.append(top)
             dirs[:] = [name for name in dirs if name != ".git"]
-    return dict(sorted(found.items()))
+    for env in sorted(found):
+        _say(
+            f"todo: {env}, a virtualenv made under {old}, where the root was, so its scripts fail here: "
+            f"`python3 -m venv --clear {env}`, then the repo's setup in {checkout}, or for a clone "
+            "`steward resume` again"
+        )
+    return bool(found)
 
 
-@contextlib.contextmanager
-def _remade(root: Path, checkout: Path) -> Iterator[None]:
-    """Around a repo's fetch and setup, each of its virtualenvs `_stale` finds is set aside (`_aside`), as a
-    setup that makes one again in its place (`python3 -m venv .venv`) writes its `pyvenv.cfg` anew but leaves
-    each script as it is (#626); one a resume cut off set aside stays there. Each is put back where its place
-    is empty; once the block completed, it is named with the step, or else, the setup having made it again,
-    deleted. While the block does not complete, one it made again keeps the old one set aside, which the next
-    resume settles."""
-    stale = _stale(root, checkout)
-    for env in stale:
-        if not os.path.lexists(_aside(env)):
-            os.rename(env, _aside(env))
-    completed = False
-    try:
-        yield
-        completed = True
-    finally:
-        for env, words in stale.items():
-            if not os.path.lexists(kept := _aside(env)):
-                continue  # the setup deleted it itself, as `git clean -xdf`
-            if not os.path.lexists(env):
-                os.rename(kept, env)
-                if completed:
-                    _say(f"todo: {words}, {_UNMADE}")
-            elif not completed:
-                _say(
-                    f"todo: {words}: its repo's setup did not complete, so the old one stays at {kept}, "
-                    "for the next resume to settle"
-                )
-            elif failed := dispatch.delete(Path(events.real(root), kept.relative_to(root))):
-                _say(
-                    f"todo: {words}: its repo's setup made it again, but resume cannot delete {failed[0]}, "
-                    f"in the old one it set aside at {kept}: {failed[1]}; delete {kept} yourself"
-                )
-            else:
-                _say(f"removed: {words}; its repo's setup made it again")
-
-
-def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> None:
+def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> bool:
     """One `[[repos]]` checkout, cloned when it is not here (`init.clone`), else, through steward's own git
     directory for it, its default branch fetched into its remote-tracking ref (`dispatch._fetch`); then its
     submodules initialised and updated but for those the owner keeps as they are (`_submodules`), refused
     first where origin has several URLs, and its `setup` run. Its fetch and submodule updates are bounded by
     the growth of its git directory, which holds its submodules' (`modules/`), and each repository either
-    makes is whole, as the owner's git needs it (`dispatch.git`'s `grows`)."""
+    makes is whole, as the owner's git needs it (`dispatch.git`'s `grows`). False where it skipped the setup,
+    as the checkout holds a virtualenv made under the path the root moved from (`_stale`), whose scripts would
+    end it with a bare exit 127 (#626)."""
     with init.locked(environ, LOCKED):
         checkout = init.clone(root, repo)
     common = dispatch.common_dir(checkout)  # a checkout with no .git refuses
@@ -648,8 +604,15 @@ def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> None:
             "--get-all remote.origin.url` naming the file of each"
         )
     _submodules(root, checkout, common)
+    stale = _stale(root, checkout)
     if not repo.setup:
-        return
+        return True
+    if stale:
+        _say(
+            f"setup: skipped repo {repo.name}'s in {checkout}, as it would run the scripts of a virtualenv "
+            "named above, whose interpreter is gone"
+        )
+        return False
     try:
         with process.group(["sh", "-c", repo.setup], cwd=checkout, stdin=subprocess.DEVNULL) as child:
             code = child.wait(timeout=SETUP_WAIT)
@@ -660,6 +623,7 @@ def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> None:
         failed = Marked((f"repo {repo.name}'s setup {ended} in {checkout}; correct what it said above",))
         raise Refusal(*failed.marked("Its setup", Written(repo.setup)))
     _say(f"setup: ran repo {repo.name}'s in {checkout}")
+    return True
 
 
 def _submodules(root: Path, checkout: Path, common: Path) -> None:

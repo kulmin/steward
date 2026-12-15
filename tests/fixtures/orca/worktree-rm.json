@@ -1,12 +1,12 @@
 {
-  "id": "5d4ed52d-33d6-4eab-8f50-5f51467b588b",
+  "id": "de01445c-c298-4996-a579-38a2b3d06376",
   "ok": true,
   "result": {
     "removed": true,
     "branchDeleted": false,
-    "branchDeleteOutcome": "skipped"
+    "branchDeleteOutcome": "detached"
   },
   "_meta": {
-    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
   }
 }

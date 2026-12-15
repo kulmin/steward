@@ -1,9 +1,8 @@
 """A fake `orca-ide` that replays the recorded output shapes in `fixtures/orca/`: each `orchestration` command
-answers its whole record, as orca-ide 1.4.305 does with `--full`, which steward passes to every one. The
-recordings are 1.4.305's, made on a scratch `orca-ide serve` with its own HOME and data (#574), but for
-`worker-start-failed.json` (an earlier version's, in the shape 1.4.305's source still answers a start that
-fails at a stage) and `worker-release.json` (1.4.269's `released`, in 1.4.305's shape: the release recorded
-there came after a stop, which 1.4.305 answers `already_released`).
+answers its whole record, as orca-ide 1.4.305 and 1.4.310 do with `--full`, which steward passes to every one.
+The recordings are 1.4.310's, made on a scratch `orca-ide serve` with its own HOME and data (#630), but for
+`worker-start-failed.json` (an earlier version's, in the shape 1.4.305's and 1.4.310's source still answer a
+start that fails at a stage).
 
 It keeps the few facts steward reads (worktrees, tasks, dispatches, messages, questions) in a state file and
 answers each command with its recorded fixture, ids and fields replaced. Every invocation is appended to
@@ -48,16 +47,16 @@ Environment: FAKE_ORCA_STATE (its directory), FAKE_ORCA_REPOS (JSON: the paths O
 FAKE_ORCA_CALLS and FAKE_ORCA_BEHAVIOUR (the lab's), FAKE_ORCA_PATH (prepended to the worker's PATH).
 FAKE_ORCA_START_FAILS names, comma-separated, the stage at which each start in turn fails, until as many
 failed: it starts the worker's terminal but answers that it failed at that stage (recorded:
-`worker-start-failed.json`), or, for `agent_readiness`, as orca-ide 1.4.305 answers a start whose agent is not
-ready by `--timeout-ms`, that it is still `starting` (recorded: `worker-start-starting.json`), the brief not
-typed and the dispatch waiting for its agent until `worker-stop` stops it, or with FAKE_ORCA_LATE_AGENT, the
-agent ready just after that answer, the brief typed and the worker running, as Orca goes on; like Orca it
-then answers only by `--timeout-ms`, and hangs without one. Each command answers from the state of the
-dispatch, its worker, question or terminal as orca-ide 1.4.305's handler does, a second or late call too:
-`worker-stop` and `worker-release` as for a worker on a terminal Orca did not open (every steward lane's), a
-stop or a report closing the dispatch's open questions, which `ask --resume` and `reply` then refuse; `reply`
-refuses another answer than the one it holds; a lane's `check` reads only an active dispatch's mailbox; and
-`task-update` refuses while a worker of the task is not settled.
+`worker-start-failed.json`), or, for `agent_readiness`, as orca-ide 1.4.305 and 1.4.310 answer a start whose
+agent is not ready by `--timeout-ms`, that it is still `starting` (recorded: `worker-start-starting.json`),
+the brief not typed and the dispatch waiting for its agent until `worker-stop` stops it, or with
+FAKE_ORCA_LATE_AGENT, the agent ready just after that answer, the brief typed and the worker running, as Orca
+goes on; like Orca it then answers only by `--timeout-ms`, and hangs without one. Each command answers from
+the state of the dispatch, its worker, question or terminal as orca-ide 1.4.305's handler does, a second or
+late call too: `worker-stop` and `worker-release` as for a worker on a terminal Orca did not open (every
+steward lane's), a stop or a report closing the dispatch's open questions, which `ask --resume` and `reply`
+then refuse; `reply` refuses another answer than the one it holds; a lane's `check` reads only an active
+dispatch's mailbox; and `task-update` refuses while a worker of the task is not settled.
 FAKE_ORCA_START_MALFORMED answers ready without `effects`, and FAKE_ORCA_START_UNREADABLE starts the worker
 but answers no JSON, so nothing names its dispatch: text, or with `nested` an array nested deeper than a JSON
 decoder reads.
@@ -87,7 +86,7 @@ next page's `nextCursor` while more follow.
 `terminal list` lists the terminal of each dispatch not closed, as many as its `--limit` (200 by default),
 `truncated` when there are more, as orca-ide 1.4.245 does: the runtime's listing answers `terminals` (a
 summary of each, as `terminal show` answers one), `hostScope`, `topologyRevisions`, `totalCount` and
-`truncated`, as orca-ide 1.4.305 still does (recorded). `terminal
+`truncated`, as orca-ide 1.4.305 and 1.4.310 still do (recorded). `terminal
 show` shows a live terminal's last lines as `preview`, and an `agentWait` while the last of them is Claude
 Code's question to proceed, as Orca shows one it reads from the screen, stamped with when it began.
 FAKE_ORCA_UNSENT has `worker-start` leave the task a draft in the agent's prompt, as orca-ide 1.4.269 did
@@ -702,8 +701,8 @@ def closed(data, dispatch):
 
 def worker_release(args):
     """As orca-ide 1.4.305 releases a worker on a terminal it did not open (`external`): refused
-    `dispatch_inactive` until the worker is settled; then `retained` while that terminal runs, `released` once
-    it is gone, and `already_released` after that."""
+    `dispatch_inactive` until the worker is settled; then `retained` while that terminal runs (1.4.310's,
+    recorded), `released` once it is gone, and `already_released` after that."""
     with state() as data:
         dispatch = data["dispatches"][args["dispatch"]]
         worker = dispatch["worker"]
@@ -711,7 +710,8 @@ def worker_release(args):
             said = f"Dispatch {args['dispatch']} is {worker}; only a settled worker can release."
             said += " Use worker-stop to cancel an active worker."
             refuse("dispatch_inactive", said)
-        result = fixture("worker-release")["result"] | {
+        recorded = fixture("worker-release")["result"]
+        result = {key: value for key, value in recorded.items() if key != "reason"} | {
             "dispatchId": args["dispatch"],
             "processAction": "none",
         }
@@ -944,9 +944,12 @@ def ask(args):
                 notice["read"] = True
                 result = fixture("ask-timed-out")["result"] | {"messageId": question, "threadId": question}
                 ok(result | {"timedOut": False, "notice": notice["body"], "told": asked["told"]})
+        # orca-ide 1.4.305 and 1.4.310 both answer a new ask from a working worker at once, pending, where
+        # this fake waits out its deadline first; only a resume waits in Orca, and times out
         if time.monotonic() >= deadline:
-            result = fixture("ask-timed-out")["result"] | {"messageId": question, "threadId": question}
-            emit({"id": "fake", "ok": True, "result": result}, 1)
+            name, code = ("ask-timed-out", 1) if "resume" in args else ("ask-pending", 0)
+            result = fixture(name)["result"] | {"messageId": question, "threadId": question}
+            emit({"id": "fake", "ok": True, "result": result}, code)
         time.sleep(0.05)
 
 

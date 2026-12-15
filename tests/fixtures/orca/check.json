@@ -1,42 +1,27 @@
 {
-  "id": "6c1e5b6f-5445-4660-ba9e-780876c4fda5",
+  "id": "302ff50e-79b0-407f-b5e3-6470bc6d0dc2",
   "ok": true,
   "result": {
-    "runId": "run_a4c0d8f625be",
-    "deliveryId": "delivery_cdda17e88134",
+    "runId": "run_529a6f87ea6e",
+    "deliveryId": "delivery_0c671a9bd907",
     "messages": [
       {
-        "id": "msg_dfde8330455f",
-        "run_id": "run_a4c0d8f625be",
+        "id": "msg_86448dc6200f",
+        "run_id": "run_529a6f87ea6e",
         "delivery_contract": "current_delivery",
-        "from_handle": "dispatch:ctx_11751101b079",
-        "to_handle": "run:run_a4c0d8f625be",
+        "from_handle": "dispatch:ctx_3db40d464586",
+        "to_handle": "run:run_529a6f87ea6e",
         "subject": "Question",
-        "body": "My task brief for task_ae6e9cecc5e8 arrived as only the placeholder text 'The brief.' with no task content, and check shows no messages. What is the task I should carry out?",
+        "body": "Live check: pick a or b?",
         "type": "question",
         "priority": "normal",
-        "thread_id": "msg_dfde8330455f",
-        "payload": "{\"taskId\":\"task_ae6e9cecc5e8\",\"dispatchId\":\"ctx_11751101b079\",\"question\":\"My task brief for task_ae6e9cecc5e8 arrived as only the placeholder text 'The brief.' with no task content, and check shows no messages. What is the task I should carry out?\",\"options\":[]}",
-        "created_at": "2026-12-12T06:04:46Z",
-        "delivered_at": null
-      },
-      {
-        "id": "msg_2f981de7ba35",
-        "run_id": "run_a4c0d8f625be",
-        "delivery_contract": "current_delivery",
-        "from_handle": "dispatch:ctx_11751101b079",
-        "to_handle": "run:run_a4c0d8f625be",
-        "subject": "Question",
-        "body": "Probe question?",
-        "type": "question",
-        "priority": "normal",
-        "thread_id": "msg_2f981de7ba35",
-        "payload": "{\"taskId\":\"task_ae6e9cecc5e8\",\"dispatchId\":\"ctx_11751101b079\",\"question\":\"Probe question?\",\"options\":[\"a\",\"b\"]}",
-        "created_at": "2026-12-12T06:04:47Z",
+        "thread_id": "msg_86448dc6200f",
+        "payload": "{\"taskId\":\"task_9eb1150433f6\",\"dispatchId\":\"ctx_3db40d464586\",\"question\":\"Live check: pick a or b?\",\"options\":[\"a\",\"b\"]}",
+        "created_at": "2026-12-15T06:56:30Z",
         "delivered_at": null
       }
     ],
-    "count": 2,
+    "count": 1,
     "replayed": false,
     "deliveryAcknowledged": true,
     "acknowledged": null,
@@ -44,11 +29,11 @@
     "cancelled": false,
     "connectionLost": false,
     "mutation": {
-      "requestId": "d17ec569-f035-42ee-8852-b706d19b95a0",
+      "requestId": "91192b9c-fdc3-43d1-acf3-9b85fa83fb0a",
       "replayed": false
     }
   },
   "_meta": {
-    "runtimeId": "06111011-2788-40f5-b39f-8c777fc88457"
+    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
   }
 }

@@ -3,37 +3,47 @@
   "result": {
     "workers": [
       {
-        "dispatchId": "ctx_11751101b079",
-        "taskId": "task_ae6e9cecc5e8",
+        "dispatchId": "ctx_bbe425e84a01",
+        "taskId": "task_3fac8c29c09d",
         "state": "ready",
         "outcome": "in_progress",
-        "liveness": "unverifiable",
-        "terminal": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
+        "liveness": "live",
+        "agent": "claude",
+        "terminal": "term_32a45ae0-9f38-4ea3-a6c0-070b4472a6bc",
         "terminalState": "retained",
-        "workspace": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X",
+        "workspace": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XHCDB",
+        "host": "local"
+      },
+      {
+        "dispatchId": "ctx_0fdf80b3a42d",
+        "taskId": "task_421a54843e2f",
+        "state": "succeeded",
+        "liveness": "unverifiable",
+        "terminal": "term_063a1578-6eef-4fa3-b441-994a1df53649",
+        "terminalState": "retained",
+        "workspace": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01X8SFY",
         "host": "local",
         "attention": [
           "unverifiable"
         ]
       },
       {
-        "dispatchId": "ctx_11751101b079",
-        "taskId": "task_ae6e9cecc5e8",
-        "state": "failed",
+        "dispatchId": "ctx_3db40d464586",
+        "taskId": "task_9eb1150433f6",
+        "state": "succeeded",
         "liveness": "unverifiable",
-        "terminal": "term_6acc3db6-6961-4838-841f-36ca07ac49f2",
+        "terminal": "term_520c6e5b-877f-409d-8228-a19a7b175adb",
         "terminalState": "retained",
-        "workspace": "095a8ff6-421a-439c-9496-2e34c3616d9e::/Projects/project/local/worktrees/lane_01X",
+        "workspace": "d1551092-8a64-447a-b1b6-2f6fbaf99d9e::/Projects/project/local/worktrees/lane_01XVXNC",
         "host": "local",
         "attention": [
-          "failure",
           "unverifiable"
         ]
       }
     ],
     "scope": {
-      "run": "run_a4c0d8f625be",
-      "source": "flag"
+      "run": "run_529a6f87ea6e",
+      "source": "bound"
     }
   }
 }

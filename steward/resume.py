@@ -550,8 +550,8 @@ def _envs(root: Path, project: config.Config) -> None:
     `VIRTUAL_ENV` of `activate`), deleted, as none of its scripts runs here, and a setup that makes it again
     in its place (`python3 -m venv .venv`) writes its `pyvenv.cfg` anew but leaves each script as it is
     (#626); the repo's setup makes it again. Only where the checkout's repo has a setup (a lane's, by its
-    launch record): another is left as it is, named with the step. One it cannot delete refuses, naming why
-    and the step."""
+    launch record): another is left as it is, named with the step. Never one a link below the root leads
+    to. One it cannot delete refuses, naming why and the step."""
     if (old := init.moved_from(root)) is None:
         return
     # A path under `old`, as a whole one: never `/p/` in `/home/u/p/`, a root that moved there from `/p`
@@ -570,7 +570,10 @@ def _envs(root: Path, project: config.Config) -> None:
     checkouts = {source: setups[source.name] for source in init.clones(project)}
     for tree in dispatch.worktrees_dir(root).glob("*"):
         checkouts[tree] = setups.get(launches.get(tree.name, {}).get("repo"))
+    real = events.real(root)
     for checkout, setup in checkouts.items():
+        if events.real(checkout) != os.path.join(real, checkout.relative_to(root)):
+            continue  # a link below the root, which leads elsewhere: never into it, as `dispatch.delete`
         found = []
         for top, dirs, files in os.walk(checkout):  # follows no link
             if "pyvenv.cfg" in files and top != str(checkout):
@@ -583,7 +586,7 @@ def _envs(root: Path, project: config.Config) -> None:
                     f"todo: {env} is a virtualenv made under {old}, where the root was, so its scripts fail "
                     "here, and no setup of its repo makes it again; delete it and make it again yourself"
                 )
-            elif failed := dispatch.delete(Path(events.real(env.parent), env.name)):
+            elif failed := dispatch.delete(Path(real, env.relative_to(root))):
                 raise Refused(
                     f"{env} is a virtualenv made under {old}, where the root was, so its scripts fail here, "
                     f"and resume cannot delete {failed[0]}: {failed[1]}; delete {env} yourself"

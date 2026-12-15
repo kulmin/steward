@@ -1748,6 +1748,10 @@ def test_a_resume_on_a_moved_root_deletes_each_virtualenv_made_at_the_old_path_t
         (env / "bin" / "tool").write_text(script.format(made / env.relative_to(taker) / "bin" / "python3"))
         (env / "bin" / "tool").chmod(0o755)
     stale = (app / ".venv", parked / "api" / ".venv")
+    # A lane's worktree that is a link, to a venv made under the old path elsewhere: never followed
+    shutil.copytree(stale[1], elsewhere := lab.tmp / "elsewhere" / ".venv", symlinks=True)
+    (dispatch.worktrees_dir(taker) / "lane_link").symlink_to(elsewhere.parent)
+    lanes.write_record(taker, "lane_link", {"backend": "plain", "kind": "author", "repo": "app"})
     if case == "no setup":
         said = resume(capsys)
         for env in stale:
@@ -1779,6 +1783,7 @@ def test_a_resume_on_a_moved_root_deletes_each_virtualenv_made_at_the_old_path_t
         assert f"removed: {env}, a virtualenv made under {old}; the repo's setup makes it again\n" in said.out
     assert f"setup: ran repo app's in {app}\n" in said.out
     assert not stale[1].exists() and (live / ".venv" / "bin" / "tool").exists()
+    assert (elsewhere / "bin" / "tool").exists()
 
 
 def test_a_resume_makes_each_repository_and_clone_under_inits_lock(lab, taker, capsys, monkeypatch):

@@ -1563,10 +1563,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `ask --resume <id>` waits up to `--wait`. `lane check` peeks at the worker's mailbox, writes each
   message as the lane's event, then takes them, and prints the lane's unread replies and messages from the
   log, as the plain backend does, so a kill before it prints leaves them unread there. A message threaded on
-  one of the lane's asks is its reply only when `ask --resume` names it that ask's answer: orca-ide 1.4.310
-  threads its own notices on an ask in a reply's shape (that a coordinator with no running agent took the
-  question, which it sends as soon as the inbox watcher takes it; that it was withdrawn; that no one
-  coordinates the Run), answers `ask --resume` with it while it is unread, and leaves the ask open.
+  one of the lane's asks is its reply only when `ask --resume` names it that ask's answer: orca-ide 1.4.305
+  and 1.4.310 thread their own notices on an ask in a reply's shape (that a coordinator with no running agent
+  took the question, which they send as soon as the inbox watcher takes it; that it was withdrawn; that no one
+  coordinates the Run), answer `ask --resume` with it while it is unread, and leave the ask open.
   Steward's coordinator answers asks from the log, so the notice is false here and written as no event:
   the coordinator's reply still answers the ask. `lane check` resumes each open ask before it writes or
   takes a message, and refuses when Orca cannot tell the reply, so a reply is never logged as a message

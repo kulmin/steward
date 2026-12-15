@@ -33,7 +33,9 @@ LISTED = 10000  # terminals a `terminal list` asks for at most, as Orca's own ca
 # Milliseconds Orca may take to make a worker ready, below CALL_TIMEOUT: past it Orca still answers, with the
 # dispatch it made, so steward can fence that dispatch instead of losing track of a starting agent.
 START_TIMEOUT_MS = 90_000
-ASK_TIMEOUT_MS = 100  # the first `ask` returns its message id at once, timed out; `ask --resume` then waits
+# orca-ide 1.4.305 and 1.4.310 both answer a new `ask` from a working worker at once, pending, with its
+# message id; only `ask --resume` waits, and times out
+ASK_TIMEOUT_MS = 100
 # Seconds an `ask` may take beyond its own timeout: the CLI's start and the round trip, never the general
 # timeout, so a hanging Orca cannot hold the ask id past the agent's tool timeout.
 ASK_MARGIN = 10.0
@@ -52,7 +54,8 @@ STARTING = "starting"
 COORDINATOR = " coordinator"
 STALE = "terminal_handle_stale"  # its code for a terminal it forgot (recorded: `terminal-show-stale.json`)
 # How Orca's error starts when git refused its removal of a worktree, which Orca then ran to its end
-# (recorded: `worktree-rm-refused.json`; orca-ide 1.4.310 answers its own failure to delete what git left so)
+# (recorded: `worktree-rm-refused.json`; orca-ide 1.4.305 and 1.4.310 answer their own failure to delete what
+# git left so)
 REFUSED = "runtime_error: Failed to force delete worktree at "
 # The line Orca types before the brief it pastes into a dispatch's agent, when that agent is Claude or one it
 # does not know (never Codex), and with no other input of its own (orca-ide 1.4.305's source: the dispatch
@@ -890,9 +893,9 @@ class Asked(NamedTuple):
 def ask(
     environ: Mapping[str, str], question: str, options: list[str], sender: str | None, timeout_ms: int
 ) -> Asked:
-    """Ask the coordinator; Orca stamps the question with the asker's task and dispatch id. Orca-ide 1.4.310
-    answers an ask still unanswered when `timeout_ms` runs out `pending`, with no answer (recorded:
-    `ask-pending.json`), where 1.4.305 answered it timed out."""
+    """Ask the coordinator; Orca stamps the question with the asker's task and dispatch id. Orca-ide 1.4.305
+    and 1.4.310 both answer a new ask from a working worker at once, `pending`, with no answer (recorded on
+    1.4.310: `ask-pending.json`), without waiting for `timeout_ms`; only a resume waits, and times out."""
     args = ["orchestration", "ask", "--question", question, "--timeout-ms", str(timeout_ms)]
     args += [*(["--options", ",".join(options)] if options else []), *(["--from", sender] if sender else [])]
     return _asked(call(environ, *args, timeout=timeout_ms / 1000 + ASK_MARGIN, own=True), "ask")
@@ -900,9 +903,10 @@ def ask(
 
 def resume(environ: Mapping[str, str], ask_id: str, sender: str | None, timeout_ms: int) -> Asked:
     """Wait up to `timeout_ms` for the answer to an earlier ask, which never asks again: its answer, else
-    none, at once on Orca's unread notice on it, which orca-ide 1.4.310 answers with no answer, the notice's
-    text in `notice`, and marks read, or once the wait runs out. Orca-ide 1.4.305 refuses a question it closed
-    unanswered (INACTIVE) and an asker that no longer holds its Dispatch (FENCED; its source)."""
+    none, at once on Orca's unread notice on it, which orca-ide 1.4.305 and 1.4.310 answer with no answer,
+    the notice's text in `notice`, and mark read, or once the wait runs out. Orca-ide 1.4.305 refuses a
+    question it closed unanswered (INACTIVE) and an asker that no longer holds its Dispatch (FENCED; its
+    source)."""
     args = ["orchestration", "ask", "--resume", ask_id, "--timeout-ms", str(timeout_ms)]
     args += ["--from", sender] if sender else []
     return _asked(call(environ, *args, timeout=timeout_ms / 1000 + ASK_MARGIN, own=True), "ask")

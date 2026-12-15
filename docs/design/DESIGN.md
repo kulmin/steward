@@ -1862,11 +1862,12 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     also gets one for Orca's notice on the ask ("Your coordinator stopped without answering your
     question"). Orca types them even once `lane ask --resume` has read that mail (#634; a scratch 1.4.310
     with stand-in agents, not a real Claude, and none of these notices on the server's Orca in the two days
-    read). Typed while the lane works, the pointer waits as queued input, so the lane takes it once its turn
-    ends, right after `lane done` for its last turn: one short turn that runs a check and finds nothing. The
-    cost is at most one such turn per answered ask; nothing is lost or repeated. Steward cannot keep it off
-    without a waiter on every lane's mailbox, which would also keep off the pointer that wakes an idle lane
-    for its reply. The fix is Orca's: drop the pointer for mail a question's resume already read.
+    read). Typed while a stand-in lane worked, the pointer waited as queued input in its terminal at its
+    Stop, which came right after `lane done` for its last turn. A real agent would likely take it as a new
+    prompt and spend one short turn on a check that finds nothing; no run showed a real agent do so. The
+    likely cost is at most one such turn per answered ask; nothing is lost or repeated. Steward cannot keep
+    it off without a waiter on every lane's mailbox, which would also keep off the pointer that wakes an
+    idle lane for its reply. The fix is Orca's: drop the pointer for mail a question's resume already read.
 
 **Script → subcommand map.** The generic scripts come from the inventory; the FreightClaims-only
 scripts move to the project skill and plugins.

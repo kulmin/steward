@@ -32,6 +32,11 @@ Orca: an untracked `.claude/settings.local.json` or `.codex/config.toml` in your
 steward's, the guard that keeps your agent from asking the owner; git does not see it. Never change or delete
 it. One your repo tracks is the repo's and holds no guard of steward's; you still never ask the owner.
 
+Orca: `steward lane done` is the `worker_done` that Orca's worker brief asks you to send, and `steward lane
+ask`, `escalate` and `heartbeat` are its other sends. Never run `orca` or `orca-ide orchestration send`
+yourself, not even after `lane done`: Orca stores that second send as a `status`, which can type its nudge
+into the coordinator's terminal (#637). Where Orca's brief and this contract differ, this contract wins.
+
 ## Rules
 
 Each rule carries its reason and, where there is one, the owner's words.

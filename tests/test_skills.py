@@ -91,3 +91,12 @@ def test_the_gate_skill_posts_its_verdict_and_leaves_the_worktree_clean(tmp_path
     assert status.stdout == b""
     assert {f"commit_id={HEAD}", "event=COMMENT"} <= set((tmp_path / "argv").read_text().splitlines())
     assert (tmp_path / "body").read_text().startswith(f"Gate verdict for {HEAD}: ")
+
+
+def test_the_lane_contract_makes_lane_done_orcas_worker_done_and_forbids_orcas_own_send():
+    # Orca's worker brief has a lane send a worker_done of its own; sent beside `lane done`'s, Orca stores it
+    # as a status that can type its nudge into the coordinator (#637). Every lane's brief carries it.
+    text = (SKILLS / "steward-lane" / "SKILL.md").read_text()
+    (paragraph,) = [each for each in re.split(r"\n\s*\n", text) if "orchestration send" in each]
+    assert "`steward lane done` is the `worker_done`" in paragraph
+    assert "Never run `orca` or `orca-ide orchestration send`" in paragraph

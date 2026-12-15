@@ -1925,7 +1925,16 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     coordinator for a Run message that lands while no waiter of no type is on the Run. And a message wakes
     every waiter on the Run at once, the holder too (§2). So these still get a nudge:
     - a message that lands as the holder of the batch before it starts, which takes its CLI's start-up
-      (0.2-0.3 s on a scratch 1.4.310: two messages 0.25 s apart drew a nudge, 0.4 s apart none);
+      (0.2-0.3 s on a scratch 1.4.310: two messages 0.25 s apart drew a nudge, 0.4 s apart none). One
+      such is a lane that, against its contract, still sends the `worker_done` Orca's worker brief asks
+      for right after `lane done` (#637): Orca stores it as a `status`, which lands that CLI's start-up
+      after `lane done`'s `worker_done`. Before the contract said `lane done` is that `worker_done`, every
+      lane sent it: in the server's Orca from 2026-12-12 to 2026-12-15, 2 of 315 Run messages other than
+      heartbeats landed within a second of the one before, both such a pair, and 1 of the 7 lane reports
+      after #635 drew a nudge. Only the contract stops that send; no launch setting denies it. Codex takes
+      a command rule only from an execpolicy file, which a lane's Codex home holds none of (`link_login`)
+      and which no probe has shown to hold under its bypass mode, and a deny for Claude lanes alone would
+      hold on one agent only;
     - one that lands after the holder woke and before the next wait takes what woke it, or once the
       coordinator's agent turns idle in that span, as the pointer then names what woke the holder;
     - one after a pull that ended in an error or Ended, which leaves no holder.

@@ -3850,15 +3850,14 @@ epoch, and that the owner corrects the cause on this machine.
    Syncthing never carries it and Orca hosts the coordinator in it (`init`'s), then
    clone or fetch every repo at its recorded path, initialise submodules, and run each repo's `setup`. On a
    root that moved (`local/moved-from`, which `handoff --here` writes) from a path that is not the root
-   itself, even one above or below it, each virtualenv at any depth or at the top of a clone or of a lane's
-   worktree that was made where that checkout was under the old path (a file in its `bin/` names a path
-   under `<old>/<the checkout's path in the root>/`: a `#!` line, pip's `#!/bin/sh` trampoline, `activate`),
-   found following no link, is named by a `todo:` line with the step: `python3 -m venv --clear <it>`, or for
-   one that is the checkout itself, which that would empty, `.git` and all, to make it again by hand; then the
-   repo's setup, or for a clone `steward resume` again. Resume changes none (#631). A setup that makes one
-   again in place (`python3 -m venv .venv`) writes its `pyvenv.cfg` anew but leaves its scripts to fail on an
-   interpreter that is gone (#626), so resume skips the setup of a clone that holds one, and says so, instead
-   of ending in a bare exit 127. A
+   itself, even one above or below it, each virtualenv in a clone or a lane's worktree, at any depth, at its
+   top or inside another, that was made where that checkout was under the old path (a file in its `bin/`
+   names `<old>/<the checkout's path in the root>` as a whole path or one under it: a `#!` line, pip's
+   `#!/bin/sh` trampoline, `activate`), found following no link, is named by a `todo:` line that says its
+   scripts fail and to make it again, with the repo's setup or by hand. It gives no command, and resume
+   changes no virtualenv (#631). A setup that makes one again in place (`python3 -m venv .venv`) writes its
+   `pyvenv.cfg` anew but leaves its scripts to fail on an interpreter that is gone (#626), so resume skips
+   the setup of a clone that holds one, and says so, instead of ending in a bare exit 127. A
    clone goes into a dot-name beside `src/<name>`, which the block excludes, and becomes it whole by a rename
    in that one directory, so one cut off leaves no checkout, which the next run deletes; a link at that
    name, which steward never makes, refuses instead, and so does what the delete could not remove, naming

@@ -1737,16 +1737,16 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
     lab, taker, capsys, case, clones, named
 ):
     # The root moved here from `old` (#626), carrying the virtualenvs made there, whose scripts name their
-    # interpreter at the old path: the clone's, where made there, by pip's `#!/bin/sh` trampoline, as for a
-    # path with a space, in `.venv`, a `#!` line in the owner's `docs/.venv` and `activate` alone in `docs/my
-    # api/.venv`, below it, whose step quotes it; a parked lane's, its whole tree, whose step never clears it,
-    # as that would delete the tree; and one outside, which a lane's worktree that is a link and a link in the
-    # clone lead to. A lane started since has its own, made here. The setup makes `.venv` again in place,
-    # which leaves its script as it is, then runs it: before #626 it ended in a bare exit 127. Resume changes
-    # no venv: it names each made under the old path, with the step, and skips the setup of a clone that holds
-    # one; else it runs it. Where the old path leads to the root, every script made there runs, so it names
-    # none. Where it is above or below the root, a venv made here names a path under it too, and is never
-    # named
+    # interpreter at the old path: the clone's, where made there, by pip's `#!/bin/sh` trampoline, as for
+    # a path with a space, in `.venv`, a `#!` line in the owner's `docs/.venv` and `activate` alone in
+    # `docs/my api/.venv`, below it, whose line quotes it; a parked lane's, its whole tree, which only
+    # `activate` names, with no `/` after it, as one made `--without-pip` or by uv, and another inside it;
+    # and one outside, which a lane's worktree that is a link and a link in the clone lead to. A lane
+    # started since has its own, made here. The setup makes `.venv` again in place, which leaves its script
+    # as it is, then runs it: before #626 it ended in a bare exit 127. Resume changes no venv and prints no
+    # command: it names each made under the old path, and skips the setup of a clone that holds one; else
+    # it runs it. Where the old path leads to the root, every script made there runs, so it names none.
+    # Where it is above or below the root, a venv made here names a path under it too, and is never named
     old, app = Path("/", *taker.parts[-2:]), taker / "src" / "app"  # a whole-path suffix of the root
     if case == "old path a link to the root":
         (old := lab.tmp / "was").symlink_to(taker)
@@ -1763,12 +1763,14 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
     for lane in (parked, live):
         lanes.write_record(taker, lane.name, {"backend": "plain", "kind": "author", "repo": "app"})
     trampoline = "#!/bin/sh\n'''exec' \"{}/bin/python3\" \"$0\" \"$@\"\n' '''\n"
-    stale = (app / ".venv", app / "docs" / ".venv", app / "docs" / "my api" / ".venv", parked)
+    stale = (app / ".venv", app / "docs" / ".venv", app / "docs" / "my api" / ".venv", parked, parked / "sub")
+    activate = "VIRTUAL_ENV='{}'\nexport VIRTUAL_ENV\n"
     for env, made, name, script in (
         (stale[0], clones, "tool", trampoline),
         (stale[1], clones, "tool", "#!{}/bin/python3\n"),
-        (stale[2], clones, "activate", "VIRTUAL_ENV='{}'\nexport VIRTUAL_ENV\n"),
-        (stale[3], old, "tool", "#!{}/bin/python3\n"),
+        (stale[2], clones, "activate", activate),
+        (stale[3], old, "activate", activate),
+        (stale[4], old, "tool", "#!{}/bin/python3\n"),
         (live / ".venv", taker, "tool", "#!{}/bin/python3\n"),
     ):
         subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(env)], check=True)
@@ -1788,14 +1790,12 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
 
     before = venvs()
     said = resume(capsys).out
-    step = {env: f"`python3 -m venv --clear {init.quoted(env)}`" for env in stale}
-    step[parked] = "it is the checkout itself, so never `python3 -m venv --clear` it: make it again by hand"
     assert [line for line in said.splitlines() if "a virtualenv made under" in line] == [
-        f"todo: {env}, a virtualenv made under {old}, where the root was, so its scripts fail here: "
-        f"{step[env]}, then the repo's setup in {parked if env == parked else app}, or for a clone `steward "
-        "resume` again"
+        f"todo: {init.quoted(env)}, a virtualenv made under {old}, where the root was, so its scripts fail "
+        "here: make it again, with the repo's setup or by hand"
         for env in {"all": stale, "parked": stale[3:], "none": ()}[named]
     ]
+    assert "`" not in said  # no printed line gives a command, as steward prints each in backquotes
     if named != "all":
         assert f"setup: ran repo app's in {app}\n" in said
         return

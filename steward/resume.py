@@ -547,16 +547,17 @@ def _arbiter(root: Path, project: config.Config, environ: dict[str, str]) -> tup
 def _stale(root: Path, checkout: Path) -> bool:
     """Step 4, after a move (`init.move_record`) from a path that is not the root itself, whatever is there
     now (nothing, another directory, one above or below the root): each virtualenv in `checkout`, at any
-    depth or at its top, made where `checkout` was before the move, as a file in its `bin/` names a path
-    under it (a script's `#!` line, pip's `#!/bin/sh` trampoline for a long path or one with a space, the
-    `VIRTUAL_ENV` of `activate`), none of whose scripts runs here (#626), named by a `todo:` line with the
-    step, never `--clear` for one that is the checkout itself; whether there is one. Resume changes none of
-    them (#631). Never one a link below the root leads to."""
+    depth, its top or inside another, made where `checkout` was before the move, as a file in its `bin/`
+    names `checkout`'s old path or one under it (a script's `#!` line, pip's `#!/bin/sh` trampoline for a long
+    path or one with a space, the `VIRTUAL_ENV` of `activate`), none of whose scripts runs here (#626), named
+    by a `todo:` line that gives no command; whether there is one. Resume changes none of them (#631). Never
+    one a link below the root leads to."""
     if (old := init.move_record(root)) is None or events.same(old, root):  # else its scripts run here still
         return False
-    # A path under where `checkout` was, as a whole one: never `/p/src/app/` in `/home/u/p/src/app/`, a root
-    # that moved there from `/p`, nor `<old>/` in the root's own paths, where `old` is above or below the root
-    named = re.compile(rb"(?<![^\s!\"'=])" + re.escape(os.fsencode(old / checkout.relative_to(root))) + rb"/")
+    # Where `checkout` was, as a whole path: never `/p/src/app` in `/home/u/p/src/app`, a root that moved
+    # there from `/p`, nor `<old>` in the root's own paths, where `old` is above or below the root
+    was = re.escape(os.fsencode(old / checkout.relative_to(root)))
+    named = re.compile(rb"(?<![^\s!\"'=])" + was + rb"(?![^/\s\"')])")
 
     def made(env: Path) -> bool:
         for script in env.glob("bin/*"):
@@ -569,20 +570,13 @@ def _stale(root: Path, checkout: Path) -> bool:
     found = []
     if events.real(checkout) == os.path.join(events.real(root), checkout.relative_to(root)):  # else a link
         for top, dirs, files in dispatch.walk(checkout):  # enters no link, by a stack, so no depth raises
-            if "pyvenv.cfg" in files:
-                dirs.clear()  # never into a virtualenv
-                if made(Path(top)):
-                    found.append(top)
+            if "pyvenv.cfg" in files and made(Path(top)):
+                found.append(top)
             dirs[:] = [name for name in dirs if name != ".git"]
     for env in sorted(found):
-        step = (  # `--clear` empties the directory, which here is the whole checkout, `.git` and all
-            "it is the checkout itself, so never `python3 -m venv --clear` it: make it again by hand"
-            if env == str(checkout)
-            else f"`python3 -m venv --clear {init.quoted(Path(env))}`"
-        )
         _say(
-            f"todo: {env}, a virtualenv made under {old}, where the root was, so its scripts fail here: "
-            f"{step}, then the repo's setup in {checkout}, or for a clone `steward resume` again"
+            f"todo: {init.quoted(Path(env))}, a virtualenv made under {old}, where the root was, so its "
+            "scripts fail here: make it again, with the repo's setup or by hand"
         )
     return bool(found)
 

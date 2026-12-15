@@ -53,6 +53,9 @@ READINESS = "agent_readiness"  # the stage of a start whose agent did not become
 STARTING = "starting"
 # How the name of a project's coordinators ends (`_share_heading`): no GitHub repo's name holds a space
 COORDINATOR = " coordinator"
+# Its code for a request id it keeps an answer under, asked with other arguments: refused before anything
+# runs (orca-ide 1.4.310's source: its fingerprint covers the params a CLI sends, and another CLI's differ)
+MISMATCH = "request_mismatch"
 STALE = "terminal_handle_stale"  # its code for a terminal it forgot (recorded: `terminal-show-stale.json`)
 # Its code for a call its app cannot take now, as while it restarts and no app runs (orca-ide 1.4.310's CLI)
 UNAVAILABLE = "runtime_unavailable"
@@ -1042,6 +1045,9 @@ class Spare(contextlib.ExitStack):
         super().close()
 
 
-def messages(environ: Mapping[str, str]) -> list[Message]:
-    """Every message of the caller's mailbox, without marking any read."""
-    return read_messages(call(environ, "orchestration", "check", "--all", own=True), "check --all")
+def messages(environ: Mapping[str, str], run: str | None = None) -> list[Message]:
+    """The messages of the caller's mailbox, read or not, newest first (recorded: `check-all.json`), without
+    marking any read; with `run`, that Run's 100 newest (orca-ide 1.4.310's `getRunMailboxHistory`), which
+    Orca gives only to its coordinator (`check`)."""
+    args = ["orchestration", "check", "--all", *(["--run", run] if run else [])]
+    return read_messages(call(environ, *args, own=run is None, pull=True), "check --all")

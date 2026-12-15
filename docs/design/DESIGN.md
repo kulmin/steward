@@ -1674,7 +1674,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   with the first while that one waits, or answers none once it was cut off or timed out, and other
   arguments are refused. So a batch the pull holds, a wait cut off (`until`), and a pull that dies before
   it logged the batch leave the id on record, and the next pull asks again under it, as first asked, and
-  logs what no event records yet. A drain's pull, which never waits, asks a check on record that did not
+  logs what no event records yet. Another CLI (an upgrade, a restart onto another app, #631) asks it with
+  other arguments, as Orca's fingerprint covers the params a CLI sends, which orca-ide 1.4.310 refuses
+  (`request_mismatch`) before it reads anything; its take marked the batch read in the transaction that kept
+  its answer, so the pull takes the Run's history (`check --all`, its 100 newest, read or not), oldest
+  first, as the batch it took: it holds the Run, logs what no event records yet or holds the id on record as
+  for any batch, then forgets the id and takes under a new one (#639). Heartbeats are left out
+  there: a `worker_done` marks its dispatch's heartbeats read, so the history holds ones no pull took, and
+  the next heartbeat says what a lost one would. A drain's pull, which never waits, asks a check on record that did not
   wait again as any check, and one that waits (the watcher's, say) only for as long as a check that does
   not wait takes it, plus 3 s, so a slow CLI start still reaches Orca; a check it cuts off stays on record,
   held. Steward's own

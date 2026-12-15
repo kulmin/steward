@@ -16,15 +16,18 @@ Orca has not discovered yet (it rescans every 30 s).
 A mailbox's messages are taken as orca-ide 1.4.256 takes them: a `check` answers the oldest 50 unread at most
 and marks them read as it answers (`takeMailboxDelivery`), and `check --wait` waits for one; `check --peek`
 answers the unread messages and marks none read, and with `--wait` it waits, a waiter as any other, until one
-is unread or one arrives; `check --all` answers every message and marks none read. A `worker_done` marks its
-dispatch's unread heartbeats read. A message to the Run is marked `nudged` when no live waiter waits on the
-Run's mailbox, as Orca then wakes the coordinator's terminal for it, and, with FAKE_ORCA_REPOINT, when a take
-that began after it landed takes it that many seconds after it landed (`repointed`). FAKE_ORCA_CHECK_DELAY is
-the seconds a `check` takes to start, as the CLI's start-up, before it reads or waits. A `check
+is unread or one arrives; `check --all` answers the 100 newest, read or not, newest first (recorded:
+`check-all.json`; a Run's in orca-ide 1.4.310's `getRunMailboxHistory`), and marks none read. A
+`worker_done` marks its dispatch's unread heartbeats read. A message to the Run is marked `nudged` when no
+live waiter waits on the Run's mailbox, as Orca then wakes the coordinator's terminal for it, and, with
+FAKE_ORCA_REPOINT, when a take that began after it landed takes it that many seconds after it landed
+(`repointed`). FAKE_ORCA_CHECK_DELAY is the seconds a `check` takes to start, as the CLI's start-up, before
+it reads or waits. A `check
 --retry-request <id>` keeps its answer under its caller and id, as orca-ide 1.4.269 does: the same check again
 answers it again, waits with the first while that one waits, and answers `cancelled` with no message once
-the first was killed first; one with other arguments is refused `request_mismatch`, and one whose id
-is no UUID is refused, as Orca refuses it (the code is the fake's own).
+the first was killed first; one with other arguments is refused `request_mismatch`, as is one from another CLI
+(FAKE_ORCA_CLI names the CLI: Orca's fingerprint covers the params a CLI sends, which another's differ in),
+and one whose id is no UUID is refused, as Orca refuses it (the code is the fake's own).
 
 FAKE_ORCA_AWAIT names, comma-separated, steps the fake holds until the other side's step reached it, so a row
 orders them by events rather than by a delay: each step waits for the file `await.<step>.<key>` in the state
@@ -137,6 +140,7 @@ LINKS = {"pr": "linkedPR", "issue": "linkedIssue"}  # `worktree set`'s flags and
 LEAD = "Please carry out this task from my Orca coordinator by following the brief I pasted below."
 PASTE = re.compile("\x1b\\[200~(.*?)\x1b\\[201~", re.S)
 BATCH = 50  # messages in one batch, at most
+HISTORY = 100  # messages `check --all` answers, at most
 
 
 def awaited(step, key):
@@ -993,6 +997,7 @@ def check(args):
     deadline = time.monotonic() + int(args.get("timeout-ms", 0)) / 1000
     peek, since, begun = "peek" in args, None, None
     asked = {key: value for key, value in args.items() if key not in ("retry-request", "json", "full")}
+    asked["cli"] = os.environ.get("FAKE_ORCA_CLI", "")
     while True:
         with state() as data:
             handle = caller(args)
@@ -1049,8 +1054,8 @@ def check(args):
                 ok(fixture("check-empty")["result"] | {"acknowledged": None, "timedOut": False})
             mailbox = f"dispatch:{dispatch}" if dispatch else f"run:{run}"
             unread = [key for key, entry in data["messages"].items() if entry["to_handle"] == mailbox]
-            if "all" in args:  # every message, read or not, and it marks none read
-                messages = [public(data["messages"][key]) for key in unread]
+            if "all" in args:  # the newest messages, read or not, and it marks none read
+                messages = [public(data["messages"][key]) for key in unread[::-1][:HISTORY]]
                 ok({"runId": run, "messages": messages, "count": len(messages), "acknowledged": None})
             unread = [key for key in unread if not data["messages"][key]["read"]][:BATCH]
             waiters = data["waiters"].setdefault(mailbox, [])

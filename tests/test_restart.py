@@ -169,6 +169,13 @@ class Host(types.SimpleNamespace):
     def apps(self):
         return self.lines("apps")
 
+    def ticked(self, roots):
+        """Wait for the first tick of each of `roots`' own restart watcher, which asks Orca's `status` once,
+        as `steward root` armed it: its next is a minute on, so each tick that acts here is the test's."""
+        soon(
+            lambda: [call[:1] for call in self.lines("orca-calls")].count(["status"]) >= roots, "first ticks"
+        )
+
     def spawn(self, argv, **how):
         started = subprocess.Popen(argv, **how)
         with open(self.dir / "children", "a") as file:
@@ -292,6 +299,7 @@ def test_a_coordinator_goes_on_resumed_on_the_harness_installed_once_it_is_betwe
     monkeypatch.chdir(project)  # where a coordinator's watchers run
     environ, pane = root_in(project, agent, terminal)
     soon(lambda: watch.armed(project) and len(host.starts()) == 1, "the root")
+    host.ticked(1)
     (old,) = host.starts()
     record = watch.armed(project)
     assert record["pid"] == old["pid"] and old["runs"] == OLD[agent]
@@ -308,7 +316,7 @@ def test_a_coordinator_goes_on_resumed_on_the_harness_installed_once_it_is_betwe
     host.turn(old, on=False)
     with restart.held_off(project):  # a lane starts or retires
         restart._tick(project, environ)
-    assert len(host.starts()) == 2 and watch.armed(project)["pid"] == old["pid"]
+        assert len(host.starts()) == 2 and watch.armed(project)["pid"] == old["pid"]
 
     restart._tick(project, environ)
     new = host.starts()[-1]
@@ -404,6 +412,7 @@ def test_orca_s_app_is_restarted_onto_the_installed_orca_with_its_terminals_kept
     other = initialised(tmp_path / "other", made)
     roots = {each: root_in(each, "claude", "none")[0] for each in (project, other)}
     soon(lambda: all(watch.armed(each) for each in roots) and len(host.starts()) == 2, "both roots")
+    host.ticked(2)
     (host.dir / "app.hosted").write_text(str(lane_at(project, tmp_path, "lane_hosted")))
     (host.dir / "app.lane").write_text(str(in_app := lane_at(other, tmp_path, "lane_app")))
     executable, environ = app_in(tmp_path, host, platform, "--disable-features=Vulkan")
@@ -422,13 +431,13 @@ def test_orca_s_app_is_restarted_onto_the_installed_orca_with_its_terminals_kept
     host.turn(theirs, on=False)
     restart._tick(project, environ)  # a lane runs in the app's own processes
     assert len(host.apps()) == 1
-    ((inside, _),) = process.inside(str(in_app))[0]
-    os.kill(inside, signal.SIGTERM)
-    (host.dir / "app.lane").unlink()
-    soon(lambda: process.start_time(inside) is None, "the lane in the app to end")
     with restart.held_off(other):  # a lane of the other project starts or retires
+        ((inside, _),) = process.inside(str(in_app))[0]
+        os.kill(inside, signal.SIGTERM)
+        (host.dir / "app.lane").unlink()
+        soon(lambda: process.start_time(inside) is None, "the lane in the app to end")
         restart._tick(project, environ)
-    assert len(host.apps()) == 1
+        assert len(host.apps()) == 1
 
     restart._tick(project, environ)
     (_, again) = host.apps()
@@ -461,6 +470,7 @@ def test_a_restart_that_cannot_be_made_leaves_the_old_running_says_so_once_and_w
     monkeypatch.chdir(project)
     environ, _ = root_in(project, "claude", "none")
     soon(lambda: watch.armed(project) and host.starts(), "the root")
+    host.ticked(1)
     _, orca_environ = app_in(tmp_path, host, "linux")
     (app,) = host.apps()
     host.manager.write_text(f"HOME={os.environ['HOME']}\nFAKE_HOST={host.dir}\n")

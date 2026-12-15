@@ -1720,6 +1720,7 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "  github  stopped  last beat -  pid -\n"  # never ran here
         "  inbox  stopped  last beat -  pid -\n"
         "  lanes  stopped  last beat -  pid -\n"
+        "  restart  stopped  last beat -  pid -\n"
         "  tool  stopped  last beat -  pid -\n"
         "Pins\n"
         f"  {pin}  ship S6 first\n"

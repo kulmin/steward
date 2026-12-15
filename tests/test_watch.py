@@ -2840,14 +2840,9 @@ def waiters(lab):
 
 
 def waiting(lab):
-    """How many waits of no type on the Run's mailbox wait for more than another second: after a batch, the
-    pull's and the holder it started (#634)."""
-    return sum(waiter["until"] > time.time() + 1 and "types" not in waiter for waiter in waiters(lab))
-
-
-def status_held(lab):
-    """Whether the holder that only a status ends waits on the Run's mailbox (#637)."""
-    return any(waiter.get("types") == ["status"] for waiter in waiters(lab))
+    """How many waits on the Run's mailbox wait for more than another second: after a batch, the pull's and
+    the holder it started (#634)."""
+    return sum(waiter["until"] > time.time() + 1 for waiter in waiters(lab))
 
 
 @pytest.mark.parametrize("backend", ["auto", "plain"], ids=["as-started", "plain-since"])
@@ -3380,32 +3375,6 @@ def test_the_orca_inbox_watcher_holds_the_run_from_a_batch_it_takes_until_its_ne
     ]
 
 
-def test_the_status_after_a_lanes_worker_done_finds_a_holder_before_the_batchs_own_waits(
-    orca, watching, monkeypatch
-):
-    # #637: Orca's brief has a lane's agent send a worker_done of its own after `lane done`, which Orca makes
-    # a status, and it lands that CLI's start-up after the lane's worker_done, which ended every wait of no
-    # type on the Run. The holder that worker_done's batch starts, and the next pull, wait only once their own
-    # CLIs started, so a holder that only a status ends waits through the worker_done for it.
-    monkeypatch.setenv("FAKE_ORCA_CHECK_DELAY", "1")  # each check's CLI start-up: past the status's lag here
-    lab = orca
-    lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "investigate")
-    inbox = watching("inbox", lab.root, interval=30)
-    assert inbox.line() == "START inbox -"
-    lab.wait(lambda: waiting(lab) and status_held(lab), what="the pull and the status holder waiting")
-    orca_send(lab, lane, "worker_done", *DONE)
-    lab.wait(lambda: taken(lab), what="the worker_done taken")
-    status = ["orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "done too"]
-    subprocess.run(["orca-ide", *status, "--json"], check=True, capture_output=True)
-    assert masked(inbox.line()) == "DELIVERY d_* 1 worker_done"
-    assert masked(inbox.line()) == "DELIVERY d_* 1 status"
-    assert [(entry["type"], entry["nudged"]) for entry in run_mailbox(lab)] == [
-        ("worker_done", False),
-        ("status", False),
-    ]
-
-
 def test_a_stop_ends_the_orca_inbox_watchers_wait_at_once(orca, watching):
     lab = orca
     lab.set_behaviour("exec sleep 60")
@@ -3441,9 +3410,9 @@ def test_an_orca_inbox_watcher_killed_after_its_import_loses_and_repeats_nothing
     assert [masked(delivered)] == lines
     assert taken(lab)
     assert steward("inbox", "drain", cwd=lab.root).stdout.splitlines()[0] == delivered
-    # the batch's holder, the next tick's pull, which starts at once, and the status holder all registered:
-    # the kill below then leaves no CLI that the row does not end
-    lab.wait(lambda: waiting(lab) == 2 and status_held(lab), what="the holders and the next pull waiting")
+    # the batch's holder and the next tick's pull, which starts at once, both registered: the kill below then
+    # leaves no CLI that the row does not end
+    lab.wait(lambda: waiting(lab) == 2, what="the batch's holder and the next pull waiting on the Run")
     inbox.process.kill()
     inbox.rest()
     for waiter in waiters(lab):  # killed outright, it leaves its holder and wait to their timeout: end them

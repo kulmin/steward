@@ -163,16 +163,13 @@ def _escaped(text: str) -> str:
 
 
 def _rows(path: Path) -> list[dict]:
-    """The JSON objects of a transcript's first line and of its last TAIL bytes, in order."""
+    """The JSON objects of a transcript's last TAIL bytes, in order."""
     with path.open("rb") as file:
-        first = file.readline()
         size = file.seek(0, os.SEEK_END)
-        file.seek(max(len(first), size - TAIL))
-        rest = file.read().split(b"\n")
-    if size - TAIL > len(first):
-        rest = rest[1:]  # cut in the middle
+        file.seek(max(0, size - TAIL))
+        lines = file.read().split(b"\n")
     rows = []
-    for line in [first, *rest]:
+    for line in lines[1:] if size > TAIL else lines:  # the first one cut in the middle
         with contextlib.suppress(ValueError, RecursionError):  # a line cut short, or nested past the decoder
             if isinstance(row := json.loads(line), dict):
                 rows.append(row)
@@ -274,16 +271,20 @@ def _terminal(root: Path, environ: Mapping[str, str]) -> str:
 
 def _type(root: Path, environ: Mapping[str, str], terminal: str, command: str) -> str:
     """Run `command` in `terminal` (`_terminal`) by typing it there, or in a new terminal of the same kind
-    when that one is gone or there is none; the terminal it runs in, an Orca handle or a tmux pane."""
+    when that one is gone, refuses the keys or there is none; the terminal it runs in, an Orca handle or a
+    tmux pane. A pane in copy mode, which the owner scrolled back, takes keys as its own commands, so it
+    leaves that mode, and any other, first."""
     if _in_orca(terminal):
         with contextlib.suppress(orca.OrcaError):
             if orca.terminal_worktree(environ, terminal) is not None:  # its shell, once the agent ended
                 orca.press_enter(environ, terminal, command)
                 return terminal
-        return orca.create_terminal(environ, root, f"{root.name} coordinator", command)
-    if terminal and _tmux(environ, "display-message", "-p", "-t", terminal, "#{pane_id}").returncode == 0:
-        for keys in (["-l", command], ["Enter"]):
-            _tmux(environ, "send-keys", "-t", terminal, *keys)
+        try:
+            return orca.create_terminal(environ, root, f"{root.name} coordinator", command)
+        except orca.OrcaError as error:
+            raise Refusal("Orca did not open a terminal for the coordinator: ", *parts(error)) from None
+    steps = (["copy-mode", "-q"], ["send-keys", "-l", command], ["send-keys", "Enter"])
+    if terminal and all(_tmux(environ, verb, "-t", terminal, *keys).returncode == 0 for verb, *keys in steps):
         return terminal
     started = _tmux(environ, "new-session", "-d", "-P", "-F", "#{pane_id}", "-c", str(root), command)
     if started.returncode:

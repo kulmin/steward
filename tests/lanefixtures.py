@@ -374,9 +374,8 @@ def stop(lab):
                 process.stop_group(
                     event["data"]["pid"], event["data"].get("pid_start"), 1, marker=f"STEWARD_LANE={lane}"
                 )
-    state = (
-        json.loads((lab.tmp / "orca" / "state.json").read_text()) if lab.tmp.joinpath("orca").exists() else {}
-    )
+    path = lab.tmp / "orca" / "state.json"  # none while the fake Orca carried out no command
+    state = json.loads(path.read_text()) if path.exists() else {}
     for worker in [*state.get("dispatches", {}).values(), *state.get("terminals", {}).values()]:
         with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: a group of zombies is EPERM
             os.killpg(worker["pid"], signal.SIGKILL)

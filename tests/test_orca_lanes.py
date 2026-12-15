@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import types
@@ -2530,6 +2531,27 @@ def test_a_call_whose_answer_steward_cannot_read_gives_the_system_s_words_last(t
     told = "".join(orcabackend.said(failed.value).then("; drain again"))
     unread = "orchestration check: steward could not read its answer; drain again"
     assert told == f"{unread}. The system said: [Errno 5] {STEP}"
+
+
+def test_only_a_lane_s_own_call_is_made_again_while_orca_cannot_take_it_and_only_for_a_gap(lab, monkeypatch):
+    # The retry of #631 hides no failure: while Orca cannot take a call, a lane's own call is made again
+    # until GAP and then fails with Orca's code, and the coordinator's fails at once.
+    monkeypatch.setattr(orca, "GAP", 1.0)
+    monkeypatch.setattr(orca, "RETRY", 0.1)
+    down = lab.tmp / "down"
+    down.touch()
+    up = threading.Timer(10.0, down.unlink)  # so a call made again past the gap is answered, not hung
+    up.start()
+    try:
+        for own, verb in ((False, ["repo", "list"]), (True, ["orchestration", "check"])):
+            before = len(orca_calls(lab))
+            with pytest.raises(orca.OrcaError) as failed:
+                orca.call({**os.environ, "FAKE_ORCA_DOWN": str(down)}, *verb, own=own)
+            assert failed.value.code == orca.UNAVAILABLE
+            made = [call for call in orca_calls(lab)[before:] if call["argv"][:2] == verb]
+            assert (len(made) > 1) is own, made
+    finally:
+        up.cancel()
 
 
 def watcher_runs(lab):

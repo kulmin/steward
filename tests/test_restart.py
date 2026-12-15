@@ -136,7 +136,8 @@ while True:
 
 # Orca: `--version` names the one installed; `status --json` the app that runs, in its recorded answer (a
 # scratch orca-ide 1.4.309's), or as 1.4.305's source answers while none runs; a terminal is a tmux pane,
-# `term_<n>` for `%<n>`, whose shell gets Orca's variables, as Orca's has.
+# `term_<n>` for `%<n>`, whose shell gets Orca's variables, as Orca's has. With `orca.goes`, the next
+# `terminal show` is the last terminal call it answers, as an Orca that stops answering then.
 ORCA = r"""
 import json, os, subprocess, sys
 from pathlib import Path
@@ -170,8 +171,12 @@ if args[:1] == ["status"]:
     recorded = json.loads(Path(os.environ["STEWARD_CHECKOUT"], "tests/fixtures/orca/status.json").read_text())
     recorded["result"]["app"]["pid"], recorded["result"]["runtime"]["appVersion"] = app["pid"], app["version"]
     answer(recorded["result"])
+if args[:1] == ["terminal"] and (host / "orca.gone").exists():
+    answer(error={"code": "runtime_unavailable", "message": "Orca is not running"})
 if args[:2] == ["terminal", "show"]:
     begin(host / "turn.at.show")
+    if (host / "orca.goes").exists():
+        os.replace(host / "orca.goes", host / "orca.gone")
     pane = "%" + flag("--terminal").removeprefix("term_")
     shown = tmux("display-message", "-p", "-t", pane, "#{pane_current_path}")
     if shown.returncode:
@@ -287,12 +292,14 @@ class Host(types.SimpleNamespace):
     def apps(self):
         return self.lines("apps")
 
-    def ticked(self, roots):
-        """Wait for the first tick of each of `roots`' own restart watcher, which asks Orca's `status` once,
-        as `steward root` armed it: its next is a minute on, so each tick that acts here is the test's."""
-        soon(
-            lambda: [call[:1] for call in self.lines("orca-calls")].count(["status"]) >= roots, "first ticks"
-        )
+    def statuses(self):
+        """How often Orca's `status` was asked: once by each tick of a restart watcher."""
+        return [call[:1] for call in self.lines("orca-calls")].count(["status"])
+
+    def ticked(self, ticks):
+        """Wait for `ticks` ticks of the roots' own restart watchers in all, the first of each as `steward
+        root` armed it: its next is a minute on, so each tick that acts here is the test's."""
+        soon(lambda: self.statuses() >= ticks, "first ticks")
 
     def lines(self, name):
         path = self.dir / name
@@ -464,6 +471,8 @@ def test_a_coordinator_goes_on_resumed_on_the_harness_installed_once_it_is_betwe
         restart._tick(project, environ)
         assert len(host.starts()) == 2 and watch.armed(project)["pid"] == old["pid"]
 
+    if terminal == "tmux":  # the owner scrolled its pane back, into copy mode, which takes keys as its own
+        tmux("copy-mode", "-t", pane)
     restart._tick(project, environ)
     new = host.starts()[-1]
     assert len(host.starts()) == 3 and new["runs"] == NEW[agent]
@@ -724,6 +733,21 @@ def test_a_restart_that_cannot_be_made_leaves_the_old_running_says_so_once_and_w
     session = [event for event in logged(project, "restart.failed") if event["subject"] == "restart:claude"]
     assert len(session) == 1 and f"the coordinator runs as pid {record['pid']}" in session[0]["data"]["text"]
     assert watch.armed(project)["pid"] == record["pid"] and host.installs() == ""
+
+    # A session in an Orca terminal, which Orca shows as the last step before the end, and then neither
+    # shows again nor opens a new one for: whichever watcher tick tries it says so once.
+    statuses = host.statuses()
+    monkeypatch.chdir(other)  # its root, where the coordinator calls Orca
+    environ, _ = root_in(other, "claude", "orca")
+    host.roots(2)
+    host.ticked(statuses + 1)
+    host.installed("claude", "2.1.351")
+    (host.dir / "orca.goes").touch()
+    restart._tick(other, environ)
+    soon(lambda: logged(other, "restart.failed"), "the failure")
+    (said,) = logged(other, "restart.failed")
+    assert "Orca did not open a terminal for the coordinator: " in said["data"]["text"]
+    assert "none runs" in said["data"]["text"] and (host.dir / "orca.gone").exists()
 
 
 @pytest.mark.parametrize(

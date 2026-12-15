@@ -4215,7 +4215,8 @@ def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_a
     lab.configure(agent="codex", extra=check)
     first = expect(lab, "the gate", "30m")
     quit_flag = lab.tmp / "quit"
-    write_script(fake_bin / "codex", f'while [ ! -e "{quit_flag}" ]; do sleep 0.05; done')
+    session = f'while [ ! -e "{quit_flag}" ]; do sleep 0.05; done'
+    write_script(fake_bin / "codex", f'[ "$1" = --version ] && exit\n{session}')  # as Codex: no session
     armed = [name for name in watch.instances(lab.root) if name != "inbox"]
     assert armed == ["checks prod", "expectations", "github", "lanes", "restart", "tool"]
 

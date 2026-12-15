@@ -91,8 +91,15 @@ Init finds the old path in `local/moved-from` and, before anything else:
   path, or one saying Orca was not asked.
 
 Orca's CLI cannot remove a repo, so remove each one the `todo:` lines name in Orca's window (Remove Project).
-Resume then keeps the lease, fetches every repo, rebuilds the cache, starts a coordinator run and prints
-`steward now`.
+Resume then keeps the lease and fetches every repo. A virtualenv the move carried, in a clone or a lane's
+worktree, still names its interpreter at the old path, which is gone, so its scripts fail; a setup that makes
+it again in place (`python3 -m venv .venv`) leaves those scripts as they are. Resume changes no virtualenv and
+gives no command for one. It prints a `todo:` line for each one made where its clone or worktree was under the
+old path, and skips the setup of a clone that holds one, saying so. Make each again, with the repo's setup or
+by hand. Where the old path still leads to the root, as a link left there, every script made under the root
+still runs, and resume names none. Where the old path is above or below the root, it still names only those
+made before the move, as those made here name the root's own paths. Then it rebuilds the cache, starts a
+coordinator run and prints `steward now`.
 
 A vault password remembered in the OS keyring is keyed by the root's absolute path, so at the new path it no
 longer starts the vault's agent, and lanes read no secret. If this machine had one remembered, remember it

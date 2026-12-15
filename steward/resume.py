@@ -23,6 +23,7 @@ import functools
 import itertools
 import math
 import os
+import re
 import shutil
 import signal
 import stat
@@ -116,9 +117,11 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
         # This machine's own repository, which Syncthing never carries: Orca hosts the root in it
         with init.locked(environ, LOCKED):
             init._repository(root)
-        for repo in project.repos:
-            _repo(root, repo, environ)
-        _say("code: every repo is cloned or fetched, its submodules initialised and its setup run")
+        ran = [_repo(root, repo, environ) for repo in project.repos]
+        for tree in dispatch.worktrees_dir(root).glob("*"):  # a lane's, where resume runs no setup
+            _stale(root, tree)
+        skipped = "" if all(ran) else ", but for each setup skipped above"
+        _say(f"code: every repo is cloned or fetched, its submodules initialised and its setup run{skipped}")
         _written(init.claude_memory(root, environ), stat.S_IFLNK, lambda: init.link_memory(root, environ))
         for warning in init.memory_overrides(root, environ):
             _say(f"WARN: {warning}")
@@ -541,13 +544,52 @@ def _arbiter(root: Path, project: config.Config, environ: dict[str, str]) -> tup
     return lease.origin(root, repo)
 
 
-def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> None:
+def _stale(root: Path, checkout: Path) -> bool:
+    """Step 4, after a move (`init.move_record`) from a path that is not the root itself, whatever is there
+    now (nothing, another directory, one above or below the root): each virtualenv in `checkout`, at any
+    depth, its top or inside another, made where `checkout` was before the move, as a file in its `bin/`
+    names `checkout`'s old path or one under it (a script's `#!` line, pip's `#!/bin/sh` trampoline for a long
+    path or one with a space, the `VIRTUAL_ENV` of `activate`), none of whose scripts runs here (#626), named
+    by a `todo:` line that gives no command; whether there is one. Resume changes none of them (#631). Never
+    one a link below the root leads to."""
+    if (old := init.move_record(root)) is None or events.same(old, root):  # else its scripts run here still
+        return False
+    # Where `checkout` was, as a whole path: never `/p/src/app` in `/home/u/p/src/app`, a root that moved
+    # there from `/p`, nor `<old>` in the root's own paths, where `old` is above or below the root
+    was = re.escape(os.fsencode(old / checkout.relative_to(root)))
+    named = re.compile(rb"(?<![^\s!\"'=])" + was + rb"(?![^/\s\"')])")
+
+    def made(env: Path) -> bool:
+        for script in env.glob("bin/*"):
+            if script.is_file():
+                with script.open("rb") as file:
+                    if named.search(file.read(4096)):
+                        return True
+        return False
+
+    found = []
+    if events.real(checkout) == os.path.join(events.real(root), checkout.relative_to(root)):  # else a link
+        for top, dirs, files in dispatch.walk(checkout):  # enters no link, by a stack, so no depth raises
+            if "pyvenv.cfg" in files and made(Path(top)):
+                found.append(top)
+            dirs[:] = [name for name in dirs if name != ".git"]
+    for env in sorted(found):
+        _say(
+            f"todo: {init.quoted(Path(env))}, a virtualenv made under {old}, where the root was, so its "
+            "scripts fail here: make it again, with the repo's setup or by hand"
+        )
+    return bool(found)
+
+
+def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> bool:
     """One `[[repos]]` checkout, cloned when it is not here (`init.clone`), else, through steward's own git
     directory for it, its default branch fetched into its remote-tracking ref (`dispatch._fetch`); then its
     submodules initialised and updated but for those the owner keeps as they are (`_submodules`), refused
     first where origin has several URLs, and its `setup` run. Its fetch and submodule updates are bounded by
     the growth of its git directory, which holds its submodules' (`modules/`), and each repository either
-    makes is whole, as the owner's git needs it (`dispatch.git`'s `grows`)."""
+    makes is whole, as the owner's git needs it (`dispatch.git`'s `grows`). False where it skipped the setup,
+    as the checkout holds a virtualenv made under the path the root moved from (`_stale`), whose scripts would
+    end it with a bare exit 127 (#626)."""
     with init.locked(environ, LOCKED):
         checkout = init.clone(root, repo)
     common = dispatch.common_dir(checkout)  # a checkout with no .git refuses
@@ -563,8 +605,15 @@ def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> None:
             "--get-all remote.origin.url` naming the file of each"
         )
     _submodules(root, checkout, common)
+    stale = _stale(root, checkout)
     if not repo.setup:
-        return
+        return True
+    if stale:
+        _say(
+            f"setup: skipped repo {repo.name}'s in {checkout}, as it may run the scripts of a virtualenv "
+            "named above, whose interpreter is gone"
+        )
+        return False
     try:
         with process.group(["sh", "-c", repo.setup], cwd=checkout, stdin=subprocess.DEVNULL) as child:
             code = child.wait(timeout=SETUP_WAIT)
@@ -575,6 +624,7 @@ def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> None:
         failed = Marked((f"repo {repo.name}'s setup {ended} in {checkout}; correct what it said above",))
         raise Refusal(*failed.marked("Its setup", Written(repo.setup)))
     _say(f"setup: ran repo {repo.name}'s in {checkout}")
+    return True
 
 
 def _submodules(root: Path, checkout: Path, common: Path) -> None:

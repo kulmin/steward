@@ -545,13 +545,13 @@ def _arbiter(root: Path, project: config.Config, environ: dict[str, str]) -> tup
 
 
 def _stale(root: Path, checkout: Path) -> bool:
-    """Step 4, after a move (`init.move_record`) whose old path no longer reaches the root, with nothing there
+    """Step 4, after a move (`init.move_record`) from a path neither at nor above the root, with nothing there
     now or another directory: each virtualenv in `checkout`, at any depth, made under that path, as a file in
     its `bin/` names a path under it (a script's `#!` line, pip's `#!/bin/sh` trampoline for a long path or
     one with a space, the `VIRTUAL_ENV` of `activate`), none of whose scripts runs here (#626), named by a
     `todo:` line with the step; whether there is one. Resume changes none of them (#631). Never one a link
     below the root leads to."""
-    if (old := init.move_record(root)) is None or events.same(old, root):  # else its scripts run there still
+    if (old := init.move_record(root)) is None or events.within(root, old):  # else its scripts run here still
         return False
     # A path under `old`, as a whole one: never `/p/` in `/home/u/p/`, a root that moved there from `/p`
     named = re.compile(rb"(?<![^\s!\"'=])" + re.escape(os.fsencode(old)) + rb"/")

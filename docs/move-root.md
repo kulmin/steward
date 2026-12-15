@@ -96,8 +96,9 @@ lane's worktree, still names its interpreter at the old path, which is gone, so 
 makes it again in place (`python3 -m venv .venv`) leaves those scripts as they are. Resume changes no
 virtualenv. It prints a `todo:` line for each one made under the old path, and skips the setup of a clone that
 holds one, saying so. For each, run `python3 -m venv --clear <the venv>`, then the repo's setup, or for a clone
-`steward resume` again. Where the old path still reaches the root, as a link left there, every script still
-runs, and resume names none. Then it rebuilds the cache, starts a coordinator run and prints `steward now`.
+`steward resume` again. Where the old path still reaches the root, as a link left there, or holds it below,
+every script made under the root still runs, and resume names none. Then it rebuilds the cache, starts a
+coordinator run and prints `steward now`.
 
 A vault password remembered in the OS keyring is keyed by the root's absolute path, so at the new path it no
 longer starts the vault's agent, and lanes read no secret. If this machine had one remembered, remember it

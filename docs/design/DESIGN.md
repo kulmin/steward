@@ -3849,7 +3849,7 @@ epoch, and that the owner corrects the cause on this machine.
    (§6.3), then make the root's own local repository where it is not here, as
    Syncthing never carries it and Orca hosts the coordinator in it (`init`'s), then
    clone or fetch every repo at its recorded path, initialise submodules, and run each repo's `setup`. On a
-   root that moved (`local/moved-from`, which `handoff --here` writes) from a path that no longer reaches it,
+   root that moved (`local/moved-from`, which `handoff --here` writes) from a path neither at nor above it,
    each virtualenv at any depth of a clone or of a lane's worktree that was made under the old path (a file
    in its `bin/` names a path under it: a `#!` line, pip's `#!/bin/sh` trampoline, `activate`), found
    following no link, is named by a `todo:` line with the step: `python3 -m venv --clear <it>`, then the

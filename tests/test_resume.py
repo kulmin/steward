@@ -1723,7 +1723,14 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
 
 
 @pytest.mark.parametrize(
-    "case", ["stale", "old path holds another directory", "made here", "old path reaches the root"]
+    "case",
+    [
+        "stale",
+        "old path holds another directory",
+        "made here",
+        "old path reaches the root",
+        "root below the old path",
+    ],
 )
 def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and_skips_its_clones_setup(
     lab, taker, capsys, case
@@ -1737,18 +1744,21 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
     # then runs it: before #626 it ended in a bare exit 127. Resume changes no venv: it names each made under
     # the old path, with the step, and skips the setup of a clone that holds one, as where another directory
     # is at the old path now. Where the clone's were made here, it runs that setup; where the old path still
-    # reaches the root, as a link left there, every script runs, so it names none
+    # reaches the root, as a link left there, or holds it below, every script made under the root runs, so it
+    # names none
     old, app = Path("/", *taker.parts[-2:]), taker / "src" / "app"
     if case == "old path reaches the root":
         (old := lab.tmp / "was").symlink_to(taker)
     elif case == "old path holds another directory":
         (old := lab.tmp / "was").mkdir()
+    elif case == "root below the old path":
+        old = taker.parent
     git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
     (taker / "local" / init.MOVED).write_text(str(old))
     parked, live = (dispatch.worktrees_dir(taker) / lane for lane in ("lane_parked", "lane_live"))
     for lane in (parked, live):
         lanes.write_record(taker, lane.name, {"backend": "plain", "kind": "author", "repo": "app"})
-    clones = taker if case == "made here" else old
+    clones = taker if case in ("made here", "root below the old path") else old
     trampoline = "#!/bin/sh\n'''exec' \"{}/bin/python3\" \"$0\" \"$@\"\n' '''\n"
     stale = (
         app / ".venv",
@@ -1781,7 +1791,7 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
     before = venvs()
     said = resume(capsys).out
     named = [line for line in said.splitlines() if "a virtualenv made under" in line]
-    if case == "old path reaches the root":
+    if case in ("old path reaches the root", "root below the old path"):
         assert not named and f"setup: ran repo app's in {app}\n" in said
         return
     then = "then the repo's setup in {}, or for a clone `steward resume` again"

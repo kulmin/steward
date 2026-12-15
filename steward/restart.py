@@ -324,12 +324,15 @@ def _restart_orca(root: Path, environ: dict[str, str]) -> None:
 
 def _quiet(roots: list[Path], environ: Mapping[str, str], app: int) -> bool:
     """Whether Orca's app may be restarted now: every coordinator of `roots` between turns, and no live lane
-    of the host with a process among the app's own, which the app's end would end; no while it cannot tell."""
+    of the host with a process among the app's own, which the app's end would end: below the app, but not
+    below Orca's terminal host, which outlives it (`orca.TERMINAL_HOST`); no while it cannot tell."""
     for root in roots:
         if (record := watch.armed(root)) and not ((found := _session(record)) and found.idle):
             return False
     try:
-        inside = set(process.below(app))
+        inside = set(
+            process.below(app, lambda pid: bool(orca.TERMINAL_HOST.search(process.command(pid) or "")))
+        )
         for root, lane in lanes.on_host(roots[0], environ).live:
             tree = (lanes.record(root, lane) or {}).get("worktree")
             if not tree or inside & {pid for pid, _ in process.inside(tree)[0]}:

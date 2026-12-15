@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -63,6 +64,10 @@ LEAD = "Please carry out this task from my Orca coordinator by following the bri
 # unanswered question. A re-prove on another version sets it (the steward-coordinator skill, "Orca: re-prove
 # an upgrade"), and doctor's `orca.cli` line warns while the installed Orca is another.
 PROVEN = "1.4.305"
+# The process that hosts Orca's terminals apart from its app, by its command line: it outlives the app, which
+# its daemon started it below, with each terminal and what runs there (orca-ide 1.4.309 to 1.4.310, live,
+# 2026-12-15, #631)
+TERMINAL_HOST = re.compile(r"(?:^|/)orca-terminal-host(?: |$)")
 # Where Orca.app keeps its CLI on macOS, for a process outside its terminals, which set ORCA_CLI_BIN_DIR to it
 APP_BIN = "/Applications/Orca.app/Contents/Resources/bin"
 

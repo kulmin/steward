@@ -75,8 +75,9 @@ while True:
     signal.pause()
 """
 
-# Orca: `--version` names the one installed; `status --json` the app that runs, as orca-ide 1.4.305 answers
-# it; a terminal is a tmux pane, `term_<n>` for `%<n>`, whose shell gets Orca's variables, as Orca's has.
+# Orca: `--version` names the one installed; `status --json` the app that runs, in its recorded answer (a
+# scratch orca-ide 1.4.309's), or as 1.4.305's source answers while none runs; a terminal is a tmux pane,
+# `term_<n>` for `%<n>`, whose shell gets Orca's variables, as Orca's has.
 ORCA = r"""
 import json, os, subprocess, sys
 from pathlib import Path
@@ -107,8 +108,9 @@ if args[:1] == ["status"]:
         assert state not in "ZX"
     except (OSError, ValueError, AssertionError):
         answer({"app": {"running": False, "pid": None}, "runtime": {"state": "not_running"}})
-    runtime = {"state": "ready", "reachable": True, "appVersion": app["version"]}
-    answer({"app": {"running": True, "pid": app["pid"]}, "runtime": runtime})
+    recorded = json.loads(Path(os.environ["STEWARD_CHECKOUT"], "tests/fixtures/orca/status.json").read_text())
+    recorded["result"]["app"]["pid"], recorded["result"]["runtime"]["appVersion"] = app["pid"], app["version"]
+    answer(recorded["result"])
 if args[:2] == ["terminal", "show"]:
     pane = "%" + flag("--terminal").removeprefix("term_")
     shown = tmux("display-message", "-p", "-t", pane, "#{pane_current_path}")
@@ -132,6 +134,8 @@ answer(error={"code": "unfaked", "message": " ".join(args)})
 """
 
 # Orca's app: it runs the Orca installed as it started, and records that, its command line and environment.
+# Its daemon's terminal host, which it starts the first time, runs a lane's terminal and outlives it, as
+# Orca's does (#631's live run); a lane it runs in its own processes, as before Orca's daemons, ends with it.
 APP = r"""
 import json, os, signal, subprocess, sys
 from pathlib import Path
@@ -140,8 +144,12 @@ host = Path(os.environ["FAKE_HOST"])
 version = (host / "orca.installed").read_text().strip()
 if (host / "app.fails").exists():
     sys.exit(1)
-if (host / "app.lane").exists():  # a lane whose terminal runs in the app, as before Orca's daemons
+if (host / "app.lane").exists():
     subprocess.Popen(["sleep", "3600"], cwd=(host / "app.lane").read_text())
+if (host / "app.hosted").exists():
+    terminals = os.path.join(os.path.dirname(sys.argv[0]), "orca-terminal-host")
+    subprocess.Popen([terminals, (host / "app.hosted").read_text()], start_new_session=True)
+    (host / "app.hosted").unlink()
 (host / "app.json").write_text(json.dumps({"pid": os.getpid(), "version": version}))
 with open(host / "apps", "a") as file:
     file.write(json.dumps({"pid": os.getpid(), "argv": sys.argv, "environ": dict(os.environ)}) + "\n")
@@ -212,7 +220,11 @@ def host(tmp_path, fake_bin, monkeypatch):
     children = [int(line) for line in path.read_text().splitlines()] if path.exists() else []
     apps = [each["pid"] for each in fake.apps()]
     below = [pid for app in apps for pid in process.below(app)]
-    for pid in [*children, *below, *apps, *(each["pid"] for each in fake.starts())]:
+    path = directory / "hosts"
+    hosts = (
+        [int(pid) for line in path.read_text().splitlines() for pid in line.split()] if path.exists() else []
+    )
+    for pid in [*children, *hosts, *below, *apps, *(each["pid"] for each in fake.starts())]:
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)
 
@@ -359,6 +371,10 @@ def app_in(tmp_path, host, platform, *args):
         executable, environ = tmp_path / "opt" / "Orca" / "orca-ide", dict(os.environ)
     executable.parent.mkdir(parents=True, exist_ok=True)
     write_script(executable, "").write_text(f"#!{sys.executable}\n{APP}")
+    hosting = (
+        f'cd "$1" && sleep 3600 &\necho $! > "{host.dir}/hosted"\necho $$ $! >> "{host.dir}/hosts"\nwait'
+    )
+    write_script(executable.parent / "orca-terminal-host", hosting)
     subprocess.Popen([executable, *args], start_new_session=True)
     soon(lambda: len(host.apps()) == 1, "Orca's app")
     return executable, environ
@@ -388,10 +404,11 @@ def test_orca_s_app_is_restarted_onto_the_installed_orca_with_its_terminals_kept
     other = initialised(tmp_path / "other", made)
     roots = {each: root_in(each, "claude", "none")[0] for each in (project, other)}
     soon(lambda: all(watch.armed(each) for each in roots) and len(host.starts()) == 2, "both roots")
-    tree = lane_at(project, tmp_path, "lane_daemon")
-    daemon = host.spawn(["sleep", "3600"], cwd=tree)  # a lane whose terminal Orca's daemon runs
-    (host.dir / "app.lane").write_text(str(lane_at(other, tmp_path, "lane_app")))
+    (host.dir / "app.hosted").write_text(str(lane_at(project, tmp_path, "lane_hosted")))
+    (host.dir / "app.lane").write_text(str(in_app := lane_at(other, tmp_path, "lane_app")))
     executable, environ = app_in(tmp_path, host, platform, "--disable-features=Vulkan")
+    soon((host.dir / "hosted").exists, "the lane in Orca's terminal host")
+    hosted = int((host.dir / "hosted").read_text())
     if platform == "darwin":
         monkeypatch.setattr(restart, "sys", types.SimpleNamespace(platform="darwin"))
     (app,) = host.apps()
@@ -405,7 +422,7 @@ def test_orca_s_app_is_restarted_onto_the_installed_orca_with_its_terminals_kept
     host.turn(theirs, on=False)
     restart._tick(project, environ)  # a lane runs in the app's own processes
     assert len(host.apps()) == 1
-    (inside,) = process.below(app["pid"])
+    ((inside, _),) = process.inside(str(in_app))[0]
     os.kill(inside, signal.SIGTERM)
     (host.dir / "app.lane").unlink()
     soon(lambda: process.start_time(inside) is None, "the lane in the app to end")
@@ -423,7 +440,7 @@ def test_orca_s_app_is_restarted_onto_the_installed_orca_with_its_terminals_kept
         assert {k: v for k, v in again["environ"].items() if k not in ("LC_CTYPE", "PWD")} == manager
     else:
         assert (host.dir / "opened").read_text().split() == ["-g", str(executable.parents[2])]
-    assert process.alive(daemon.pid, process.start_time(daemon.pid))
+    assert process.start_time(hosted) is not None  # what runs in Orca's terminals runs on
     assert {each: watch.armed(each)["pid"] for each in roots} == before
     (done,) = logged(project, "restart.done")
     assert (done["data"]["from"], done["data"]["to"]) == (old, new)
@@ -433,8 +450,6 @@ def test_orca_s_app_is_restarted_onto_the_installed_orca_with_its_terminals_kept
     restart._tick(project, environ)
     restart._tick(other, roots[other])  # once per version, whichever project's watcher looks
     assert len(host.apps()) == 2 and host.installs() == ""
-    daemon.terminate()
-    daemon.wait()
 
 
 def test_a_restart_that_cannot_be_made_leaves_the_old_running_says_so_once_and_waits_for_a_newer_version(

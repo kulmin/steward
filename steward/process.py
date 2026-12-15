@@ -203,16 +203,16 @@ def above() -> Iterator[int]:
         pid = int(_ps("-o", "ppid=", "-p", str(pid)).strip() or 0)
 
 
-def below(pid: int) -> list[int]:
+def below(pid: int, apart: Callable[[int], bool] = lambda pid: False) -> list[int]:
     """Each process below process `pid`, its children first, by the parents ps lists: what it started that
-    runs on, its own sessions and groups too."""
+    runs on, its own sessions and groups too; but none at or below a process `apart` holds for."""
     children: dict[int, list[int]] = {}
     for line in _ps("-A", "-o", "pid=,ppid=").splitlines():
         child, parent = map(int, line.split())
         children.setdefault(parent, []).append(child)
     found = [pid]
     for each in found:
-        found += children.get(each, [])
+        found += [child for child in children.get(each, []) if not apart(child)]
     return found[1:]
 
 

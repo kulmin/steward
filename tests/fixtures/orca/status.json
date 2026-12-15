@@ -1,0 +1,37 @@
+{
+  "id": "local-status",
+  "ok": true,
+  "result": {
+    "target": {
+      "kind": "local"
+    },
+    "app": {
+      "running": true,
+      "pid": 4242,
+      "desktopWindowStatus": "available"
+    },
+    "runtime": {
+      "state": "ready",
+      "reachable": true,
+      "connectionState": "connected",
+      "runtimeId": "9a953aca-134f-4e53-a5f7-095d2c58a258",
+      "appVersion": "1.4.309",
+      "remoteUpdateSupport": {
+        "installMode": "interactive",
+        "automatic": false,
+        "reason": "manual-service-update-required"
+      },
+      "capabilities": [
+        "emulator.opening-preferences.v1",
+        "emulator.shutdown-active-device.v1",
+        "emulator.shared-workspace-stream.v1"
+      ]
+    },
+    "graph": {
+      "state": "ready"
+    }
+  },
+  "_meta": {
+    "runtimeId": "9a953aca-134f-4e53-a5f7-095d2c58a258"
+  }
+}

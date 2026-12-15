@@ -267,12 +267,13 @@ watcher, and doctor's `orca.cli` line alone names a version gap there.
   that starts afresh. What nothing can start again, no terminal and no tmux, refuses before the session ends.
   Lanes are never restarted: one on an old harness finishes on it, and the next lane starts on the new one.
 - **Orca's app,** for the whole host, when `orca-ide --version` names a newer Orca than the app that runs
-  (`status --json`: `app.pid`, `runtime.appVersion`). Orca's terminals run in its daemons, in systemd scopes of
-  their own, and outlive the app (seen on the server and on toaster, 2026-12-15), so lanes and coordinators
-  run on and their asks, heartbeats and dones reach the coordinator after it. It waits until every
-  coordinator of every registered project is between turns, no lane starts or retires in any of them, and no
-  live lane of the host has a process among the app's own, which its end would end. On Linux it starts the
-  app by the command line it was started with, in the user manager's environment (`systemctl --user
+  (`status --json`: `app.pid`, `runtime.appVersion`). Orca's terminals run in its terminal host
+  (`orca-terminal-host`), which outlives the app even where the app's daemon started it below the app (seen on
+  the server and on toaster, and in #631's live run, 2026-12-15), so lanes and coordinators run on and their
+  asks, heartbeats and dones reach the coordinator after it. It waits until every coordinator of every
+  registered project is between turns, no lane starts or retires in any of them, and no live lane of the
+  host has a process below the app but not below a terminal host, which the app's end would end. On Linux it
+  starts the app by the command line it was started with, in the user manager's environment (`systemctl --user
   show-environment`), never another process's environ (one started from niri's found no display, 2026-12-15);
   with no `DISPLAY` or `WAYLAND_DISPLAY` there it refuses before the app ends. On macOS it starts it by `open
   -g` on the bundle that holds the CLI, as Orca's own `orca open` does. Onto a version other than `PROVEN` it

@@ -11,6 +11,7 @@ import resource
 import select
 import selectors
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -152,6 +153,13 @@ def write_script(path, body):
     path.write_text(f"#!/bin/sh\n{body}\n")
     path.chmod(0o755)
     return path
+
+
+def signal_self(number):
+    """Send the signal `number` to the main thread, whose handler must see it at once, as a stop reaches a
+    process with one thread: pytest-xdist's worker has another, which may take one sent to the process, and
+    the handler runs late then (#602, #641)."""
+    signal.pthread_kill(threading.main_thread().ident, number)
 
 
 def soon(condition, what, timeout=TIMEOUT):

@@ -3851,12 +3851,15 @@ epoch, and that the owner corrects the cause on this machine.
    clone or fetch every repo at its recorded path, initialise submodules, and run each repo's `setup`. On a
    root that moved (`local/moved-from`, which `handoff --here` writes), each virtualenv at any depth of a
    clone that was made under the old path (a file in its `bin/` names a path under it: a `#!` line, pip's
-   `#!/bin/sh` trampoline, `activate`) is set aside first, by a rename in its own directory, as a setup that
-   makes it again in place (`python3 -m venv .venv`) writes its `pyvenv.cfg` anew but leaves those scripts to
-   fail on an interpreter that is gone (#626). Once the setup ran, one the setup made again is deleted, and
-   one it did not is put back, with a `todo:` line naming it and the step, to make it again by hand; so is
-   each such one in a lane's worktree, where resume runs no setup. One it cannot delete is named, with why,
-   for the owner to delete. A
+   `#!/bin/sh` trampoline, `activate`) is set aside first, by a rename to `.<name>.moved` beside it, as a
+   setup that makes it again in place (`python3 -m venv .venv`) writes its `pyvenv.cfg` anew but leaves those
+   scripts to fail on an interpreter that is gone (#626). Once the setup completed, one the setup made again
+   is deleted, and one it did not is put back, with a `todo:` line naming it and the step, to make it again by
+   hand; so is each such one in a lane's worktree, where resume runs no setup, never moved. One it cannot
+   delete is named, with why, for the owner to delete. Where the setup does not complete, each is put back
+   where its place is empty, and one the setup made again keeps its old one at `.<name>.moved`, named; every
+   resume takes one found there, as one cut off leaves it, as set aside already, and settles it the same
+   way. A
    clone goes into a dot-name beside `src/<name>`, which the block excludes, and becomes it whole by a rename
    in that one directory, so one cut off leaves no checkout, which the next run deletes; a link at that
    name, which steward never makes, refuses instead, and so does what the delete could not remove, naming

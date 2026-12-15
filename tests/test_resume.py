@@ -1722,7 +1722,7 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
         assert git("config", "submodule.inner.url", cwd=app / "sub") == "https://github.com/kulmin/inner.git"
 
 
-@pytest.mark.parametrize("case", ["setup", "undeletable", "no setup"])
+@pytest.mark.parametrize("case", ["setup", "undeletable", "no setup", "setup fails", "cut off"])
 def test_a_resume_on_a_moved_root_deletes_each_virtualenv_made_at_the_old_path_that_a_setup_makes_again(
     lab, taker, capsys, case
 ):
@@ -1732,7 +1732,9 @@ def test_a_resume_on_a_moved_root_deletes_each_virtualenv_made_at_the_old_path_t
     # interpreter on their `#!` line, all at the old path; a lane started since has its own, made here. The
     # setup makes `.venv` in place, which writes `pyvenv.cfg` anew, and installs its script only where it is
     # missing, as pip does: before #626 it ran the old one, whose interpreter is gone (exit 127). Only that
-    # one is made again; nothing makes the others, nor any where the repo has no setup, so resume leaves those
+    # one is made again; nothing makes the others, nor any where the repo has no setup, so resume leaves
+    # those. A setup that fails keeps the old one, and a resume cut off after it set the venvs aside leaves
+    # them to the next, which settles them
     old, app = Path("/", *taker.parts[-2:]), taker / "src" / "app"
     git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
     (taker / "local" / init.MOVED).write_text(str(old))
@@ -1758,7 +1760,8 @@ def test_a_resume_on_a_moved_root_deletes_each_virtualenv_made_at_the_old_path_t
     if case != "no setup":
         tool = '[ -e .venv/bin/tool ] || printf "#!%s/.venv/bin/python3\\n" "$PWD" > .venv/bin/tool'
         setup = f"{sys.executable} -m venv --without-pip .venv && {{ {tool}; }} && chmod +x .venv/bin/tool"
-        toml(lab, 'setup = ""', f"setup = {json.dumps(setup + ' && .venv/bin/tool')}")
+        setup += " && .venv/bin/tool" + (" && exit 3" if case == "setup fails" else "")
+        toml(lab, 'setup = ""', f"setup = {json.dumps(setup)}")
     else:
         kept = (app / ".venv", *kept)
     if case == "undeletable":  # as a file the owner's `sudo pip` left, in a directory resume cannot write
@@ -1776,7 +1779,18 @@ def test_a_resume_on_a_moved_root_deletes_each_virtualenv_made_at_the_old_path_t
             f"{aside / 'lib' / python.name}, in the old one it set aside at {aside}: [Errno 13] Permission "
             f"denied: {python.name!r}; delete {aside} yourself\n"
         ) in said.out
+    elif case == "setup fails":
+        said = resume(capsys, code=1)
+        assert (
+            f"todo: {stale.format(app / '.venv')}: its repo's setup did not complete, so the old one stays "
+            f"at {app / '..venv.moved'}, for the next resume to settle\n"
+        ) in said.out
+        assert (app / "..venv.moved" / "bin" / "tool").exists() and (kept[0] / "bin" / "tool").exists()
+        return
     else:
+        if case == "cut off":  # before it put back or deleted what it set aside
+            for env in (app / ".venv", kept[0]):
+                env.rename(env.with_name("..venv.moved"))
         said = resume(capsys)
     for env in kept:
         assert (env / "bin" / "tool").exists()
@@ -1784,8 +1798,9 @@ def test_a_resume_on_a_moved_root_deletes_each_virtualenv_made_at_the_old_path_t
             f"todo: {stale.format(env)}, and no setup resume runs makes it again; delete it and make it "
             "again yourself\n"
         ) in said.out
-    if case == "setup":
+    if case in ("setup", "cut off"):
         assert f"removed: {stale.format(app / '.venv')}; its repo's setup made it again\n" in said.out
+        assert not [*taker.rglob("*.moved")]
     if case != "no setup":
         assert f"setup: ran repo app's in {app}\n" in said.out
     assert str(live) not in said.out and (live / ".venv" / "bin" / "tool").exists()

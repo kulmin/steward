@@ -121,8 +121,8 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
             with _remade(root, root / "src" / repo.name):
                 _repo(root, repo, environ)
         for tree in dispatch.worktrees_dir(root).glob("*"):  # a lane's, where resume runs no setup
-            with _remade(root, tree):
-                pass
+            for words in _stale(root, tree).values():
+                _say(f"todo: {words}, {_UNMADE}")
         _say("code: every repo is cloned or fetched, its submodules initialised and its setup run")
         _written(init.claude_memory(root, environ), stat.S_IFLNK, lambda: init.link_memory(root, environ))
         for warning in init.memory_overrides(root, environ):
@@ -546,19 +546,22 @@ def _arbiter(root: Path, project: config.Config, environ: dict[str, str]) -> tup
     return lease.origin(root, repo)
 
 
-@contextlib.contextmanager
-def _remade(root: Path, checkout: Path) -> Iterator[None]:
-    """Step 4, after a move (`init.moved_from`), around a repo's fetch and setup, or around nothing in a
-    lane's worktree, where resume runs none: each virtualenv in `checkout`, at any depth, made under the path
-    the root moved from, as a file in its `bin/` names a path under it (a script's `#!` line, pip's
+_UNMADE = "and no setup resume runs makes it again; delete it and make it again yourself"
+
+
+def _aside(env: Path) -> Path:
+    """Where `_remade` sets the virtualenv `env` aside, one name for it, which every resume looks for."""
+    return env.with_name(f".{env.name}.moved")
+
+
+def _stale(root: Path, checkout: Path) -> dict[Path, str]:
+    """Step 4, after a move (`init.moved_from`): each virtualenv in `checkout`, at any depth, made under the
+    path the root moved from, as a file in its `bin/` names a path under it (a script's `#!` line, pip's
     `#!/bin/sh` trampoline for a long path or one with a space, the `VIRTUAL_ENV` of `activate`), none of
-    whose scripts runs here, while a setup that makes it again in its place (`python3 -m venv .venv`) writes
-    its `pyvenv.cfg` anew but leaves each script as it is (#626). Each is set aside, by a rename in its own
-    directory, while the block runs; then deleted where the block made it again, else put back and named
-    with the step. Never one a link below the root leads to."""
+    whose scripts runs here (#626): by its place, one set aside (`_aside`) by the place beside it, with the
+    words that name it. Never one a link below the root leads to."""
     if (old := init.moved_from(root)) is None:
-        yield
-        return
+        return {}
     # A path under `old`, as a whole one: never `/p/` in `/home/u/p/`, a root that moved there from `/p`
     named = re.compile(rb"(?<![^\s!\"'=])" + re.escape(os.fsencode(old)) + rb"/")
 
@@ -570,35 +573,57 @@ def _remade(root: Path, checkout: Path) -> Iterator[None]:
                         return True
         return False
 
-    found, aside, real = [], {}, events.real(root)
+    found, real = {}, events.real(root)
     if events.real(checkout) == os.path.join(real, checkout.relative_to(root)):  # else a link, as `delete`
         for top, dirs, files in os.walk(checkout):  # follows no link
             if "pyvenv.cfg" in files and top != str(checkout):
-                found.append(Path(top))
                 dirs.clear()  # never into a virtualenv
+                if made(env := Path(top)):
+                    if aside := re.fullmatch(r"\.(.+)\.moved", env.name):
+                        env = env.with_name(aside[1])
+                    found[env] = (
+                        f"{env}, a virtualenv made under {old}, where the root was, so its scripts fail here"
+                    )
             dirs[:] = [name for name in dirs if name != ".git"]
+    return dict(sorted(found.items()))
+
+
+@contextlib.contextmanager
+def _remade(root: Path, checkout: Path) -> Iterator[None]:
+    """Around a repo's fetch and setup, each of its virtualenvs `_stale` finds is set aside (`_aside`), as a
+    setup that makes one again in its place (`python3 -m venv .venv`) writes its `pyvenv.cfg` anew but leaves
+    each script as it is (#626); one a resume cut off set aside stays there. Each is put back where its place
+    is empty; once the block completed, it is named with the step, or else, the setup having made it again,
+    deleted. While the block does not complete, one it made again keeps the old one set aside, which the next
+    resume settles."""
+    stale = _stale(root, checkout)
+    for env in stale:
+        if not os.path.lexists(_aside(env)):
+            os.rename(env, _aside(env))
+    completed = False
     try:
-        for env in sorted(filter(made, found)):
-            kept = Path(tempfile.mkdtemp(prefix=f".{env.name}.", dir=env.parent))
-            os.rename(env, kept)
-            aside[env] = kept
         yield
+        completed = True
     finally:
-        for env, kept in aside.items():
-            stale = f"{env}, a virtualenv made under {old}, where the root was, so its scripts fail here"
+        for env, words in stale.items():
+            if not os.path.lexists(kept := _aside(env)):
+                continue  # the setup deleted it itself, as `git clean -xdf`
             if not os.path.lexists(env):
                 os.rename(kept, env)
+                if completed:
+                    _say(f"todo: {words}, {_UNMADE}")
+            elif not completed:
                 _say(
-                    f"todo: {stale}, and no setup resume runs makes it again; delete it and make it again "
-                    "yourself"
+                    f"todo: {words}: its repo's setup did not complete, so the old one stays at {kept}, "
+                    "for the next resume to settle"
                 )
-            elif failed := dispatch.delete(Path(real, kept.relative_to(root))):
+            elif failed := dispatch.delete(Path(events.real(root), kept.relative_to(root))):
                 _say(
-                    f"todo: {stale}: its repo's setup made it again, but resume cannot delete {failed[0]}, "
+                    f"todo: {words}: its repo's setup made it again, but resume cannot delete {failed[0]}, "
                     f"in the old one it set aside at {kept}: {failed[1]}; delete {kept} yourself"
                 )
             else:
-                _say(f"removed: {stale}; its repo's setup made it again")
+                _say(f"removed: {words}; its repo's setup made it again")
 
 
 def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> None:

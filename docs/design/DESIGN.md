@@ -1630,10 +1630,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   is on the mailbox). So the pull starts a holder, the same wait as a `--peek` of up to twelve intervals,
   whose answer nothing reads and which marks nothing handled: halfway through each long wait, and at once
   on each batch it is handed, before it logs it (#634). The watcher keeps the holder past the wait's
-  timeout and past the tick, and a tick whose pull left one is followed by the next at once, with no rest
-  of its interval. So a Run message that lands as the next wait starts, while the pull logs a batch (as it
-  waits for a lane's lock that `lane done` holds from its send to its event), or while the tick delivers it,
-  wakes the holder and stays unread for the next wait, which takes it (#30, #634). Any other end of a pull,
+  timeout and past the tick, and a tick whose pull logged all of the batch that started it is followed by
+  the next at once, with no rest of its interval. A tick whose pull holds its batch (such as a lane's
+  message while its start has not recorded the dispatch), or that fails, rests its interval as before, the
+  holder held through it, so the batch is asked for again, and the lease read, once an interval. So a Run
+  message that lands as the next wait starts, while the pull logs a batch (as it waits for a lane's lock
+  that `lane done` holds from its send to its event), or while the tick delivers it, wakes the holder and
+  stays unread for the next wait, which takes it (#30, #634). Any other end of a pull,
   a tick that starts none, and the watcher's end close it; a Run with a holder left stays kept, and a Run
   kept with no live lane gets none, so its pulls end with no steward wait on it. A watcher killed outright
   leaves its holder and its wait running until they time out. What still gets a nudge is under Known
@@ -1850,8 +1853,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
       (0.2-0.3 s on a scratch 1.4.310: two messages 0.25 s apart drew a nudge, 0.4 s apart none);
     - one that lands after the holder woke and before the next wait takes what woke it, or once the
       coordinator's agent turns idle in that span, as the pointer then names what woke the holder;
-    - one after a pull that ended in an error or Ended, which leaves no holder;
-    - one between two waits on an Orca before 1.4.245 (`waiter_exists`).
+    - one after a pull that ended in an error or Ended, which leaves no holder.
     The cost is a stray prompt in the coordinator's session, a turn that finds its mail already delivered;
     the message is never lost, as the watcher still takes and logs it. Only Orca can close these windows: a
     waiter that a delivery does not end, or a Run consumer whose life keeps the pointer off (#30's asks).

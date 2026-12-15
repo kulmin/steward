@@ -70,8 +70,7 @@ ORCA_TYPES = {kind: orca_type for orca_type, kind in INBOX_KINDS.items()}
 SUBJECT = 80  # characters of a body's first line that make a message's subject
 DISPATCH_WAIT = 30.0  # seconds a lane command waits for the coordinator to record lane.dispatched
 RELEASED = ("released", "already_released")  # worker-release states in which the agent's terminal is closed
-# Intervals the watcher's pull waits for a batch (120 s at the default, as Orca's): an Orca before 1.4.245
-# leaves its mailbox unheld between two waits (`orca.check`), so the longer each is, the rarer that gap.
+# Intervals the watcher's pull waits for a batch (120 s at the default, as Orca's)
 WAITS = 12
 REQUEST = "inbox.request"  # the pull's check of each Run on record (`OrcaBackend._request`)
 # A check on record as steward writes it: a UUID as `events.uuid4` makes it, and its wait in the milliseconds
@@ -886,6 +885,8 @@ class OrcaBackend(DispatchBackend):
                 if held := self._log(message, wait):
                     return held
             self._requested(run, None)
+            if spare and messages:
+                spare.logged = True
             if not messages:
                 if replay:  # Orca took nothing under it (cut off, or timed out), so wait anew
                     continue

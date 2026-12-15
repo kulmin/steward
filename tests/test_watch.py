@@ -3408,7 +3408,12 @@ def test_an_orca_inbox_watcher_killed_after_its_import_loses_and_repeats_nothing
     assert [masked(delivered)] == lines
     assert taken(lab)
     assert steward("inbox", "drain", cwd=lab.root).stdout.splitlines()[0] == delivered
-    lab.wait(lambda: waiting(lab), what="the watcher holding the Run after the batch")
+    # the batch's holder and the next tick's pull, which starts at once, both registered: the kill below then
+    # leaves no CLI that the row does not end
+    lab.wait(
+        lambda: sum(waiter["until"] > time.time() + 1 for waiter in waiters(lab)) == 2,
+        what="the batch's holder and the next pull waiting on the Run",
+    )
     inbox.process.kill()
     inbox.rest()
     for waiter in waiters(lab):  # killed outright, it leaves its holder and wait to their timeout: end them

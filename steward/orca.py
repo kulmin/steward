@@ -991,6 +991,7 @@ class Spare(contextlib.ExitStack):
     1.4.310's `deliver`), so only a wait that is there at its arrival keeps the nudge off."""
 
     at: float | None = None  # when the holder it holds started
+    logged = False  # whether the pull logged all of the batch whose arrival started it (`inbox._tick`)
 
     def hold(self, environ: Mapping[str, str], run: str, wait: float) -> None:
         """Hold `run` for up to `wait` seconds with a wait that peeks, which takes nothing, so what wakes it
@@ -1005,7 +1006,7 @@ class Spare(contextlib.ExitStack):
             self.at = time.monotonic()
 
     def close(self) -> None:
-        self.at = None
+        self.at, self.logged = None, False
         super().close()
 
 

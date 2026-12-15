@@ -1022,6 +1022,51 @@ def test_a_leased_watcher_whose_lease_read_fails_ticks_on_the_hold_it_last_read_
     assert "failed" in said[0]
 
 
+@pytest.mark.parametrize("held", [False, True], ids=["skipped", "failed"])
+def test_a_leased_watcher_that_hastens_rests_its_interval_after_a_tick_it_skipped_or_that_failed(
+    lab, monkeypatch, capsys, held
+):
+    # A watcher may start its next tick at once after one that left what waits in its stead (`hastens`, the
+    # inbox's holder of its Run, #634), but not after a tick it skipped, as the lease is not held here, nor
+    # after one that failed: each would read the lease from origin again at once, and fail again, without end.
+    hold(lab.origin, host(lab.root) if held else OTHER)
+    reads, ticks, read = [], [], lease.hold
+
+    def counted(*args):
+        reads.append(None)
+        return read(*args)
+
+    def tick(*_):
+        ticks.append(None)
+        raise ValueError("it fails")
+
+    def stop():
+        deadline = time.monotonic() + 20
+        while not reads and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.5)  # many reads' time, back to back
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(lease, "hold", counted)
+    hastens = watch.Watcher("", {}, tick, interval=60, leased=True, hastens=lambda owned: True)
+    monkeypatch.setitem(watch.WATCHERS, "leased", hastens)
+    monkeypatch.setattr(process, "cancelled", False)  # which the stop sets
+    monkeypatch.chdir(lab.root)
+    action = argparse.Namespace(
+        watcher="leased", group=None, project=None, interval=None, wake=None, parent=os.getpid()
+    )
+    handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+    helper = threading.Thread(target=stop)
+    helper.start()
+    try:
+        assert watch.run(action) == 0
+    finally:
+        helper.join()
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+    assert (len(reads), len(ticks)) == (1, int(held)), capsys.readouterr().err
+
+
 def test_a_leased_watcher_trusts_the_last_read_that_found_the_lease_here_for_held_after_it(
     lab, monkeypatch, capsys
 ):

@@ -1107,6 +1107,32 @@ def test_the_orca_inbox_holds_a_lanes_message_until_its_dispatch_is_recorded_and
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))
 
 
+def test_a_watcher_tick_whose_pull_holds_its_batch_rests_its_interval_with_the_batchs_holder_left(lab):
+    # The batch's holder holds the Run into the next tick, which starts at once once the pull logged the batch
+    # (#634). A batch the pull holds, as here while a lane's start has not recorded its dispatch, rests the
+    # interval instead: else each tick replays the batch at once, and reads the lease from origin, for as
+    # long as that start takes.
+    lane, ids = "lane_starting", {"task": "task_x", "dispatch": "dispatch_x", "terminal": "term_x"}
+    raw("orchestration", "run-create", "--objective", "steward")
+    lanes.state_dir(lab.root).mkdir(parents=True)
+    (lanes.state_dir(lab.root) / f"{lane}.launch.json").write_text(
+        json.dumps({"backend": "orca", "run": "run_test"})
+    )
+    started = {"lane": lane, "kind": "investigate", "backend": "orca"}
+    lanes.append(lab.root, lane, "lane.started", started, os.environ, by="root")
+    sent = ["--task-id", ids["task"], "--dispatch-id", ids["dispatch"], "--from", ids["terminal"]]
+    raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "early", *sent)
+    environ, hastens = dict(os.environ), watch.WATCHERS["inbox"].hastens
+    with watch.WATCHERS["inbox"].owns() as spare:
+        with lanes.locked(lab.root, lane):  # as its start holds it until it records the dispatch
+            inbox._tick(lab.root, environ, 0.05, spare)
+        assert spare.at is not None and not hastens(spare)
+        lanes.update_record(lab.root, lane, run="run_test", **ids)
+        inbox._tick(lab.root, environ, 0.05, spare)  # which replays the batch and logs it
+        assert hastens(spare)
+    assert lab.kinds(lane).count("lane.escalation") == 1
+
+
 def test_text_from_orca_no_event_can_hold_is_logged_withheld_and_taken(lab):
     # Orca's JSON may hold a lone surrogate: one that stands for a byte is logged escaped, one that stands for
     # none withheld, so the pull takes the message rather than refuse it on every pull (#110).

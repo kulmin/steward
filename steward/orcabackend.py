@@ -837,7 +837,7 @@ class OrcaBackend(DispatchBackend):
         `inbox.message` (`_request`). A message it holds, a wait cut off (`orca.Ended`) and a pull that dies
         before it logged the batch leave the id on record, and the next pull asks Orca again under it, which
         answers the same batch, and logs what no event records yet, or, when Orca refuses it as asked with
-        other arguments, logs it from the Run's history and takes anew (`_recover`, #639); a drain's pull,
+        other arguments, logs it from the Run's history as its batch and takes anew (#639); a drain's pull,
         which never waits, asks a check on record that waits only for as long as a check that does not wait
         takes, plus REPLAY_WAIT, so it reaches Orca however slowly the CLI starts, and a check it cuts off
         stays on record, held. A
@@ -882,9 +882,13 @@ class OrcaBackend(DispatchBackend):
             except orca.OrcaError as error:
                 if not (replay and error.code == orca.MISMATCH):
                     raise
-                if held := self._recover(run, keep, wait):
-                    return held
-                continue
+                # Refused as asked with other arguments (another CLI after an upgrade, #639): Orca refuses
+                # before it reads anything, and its take marks a batch read in the transaction that keeps its
+                # answer under the id (orca-ide 1.4.310's `finalizeMailboxDelivery`), so that batch is only in
+                # the Run's history now. Log it as a batch, oldest first; the check is then forgotten, and the
+                # pull takes anew under a new id. A heartbeat is left out: a `worker_done` marks its
+                # dispatch's heartbeats read, so the history holds ones no pull took.
+                messages = [m for m in reversed(orca.messages(self.environ, run)) if m.type != "heartbeat"]
             if messages:
                 if spare:  # what wakes no wait as the batch is logged, nor as the next tick starts (#634)
                     spare.hold(self.environ, run, interval * WAITS)
@@ -904,23 +908,6 @@ class OrcaBackend(DispatchBackend):
             due = due or (bool(interval) and undelivered())
             if due and any(message.type != "heartbeat" for message in messages):
                 return None
-
-    def _recover(self, run: str, keep: Callable[[bool], None], wait: float | None) -> Marked | None:
-        """Log what the check on record may have taken, once Orca refused it as asked with other arguments
-        (`orca.MISMATCH`, as by another CLI after an upgrade), then forget it, so the pull takes anew under a
-        new id; returns why it holds a message, as `_log`, which keeps the check on record. Orca refuses
-        before it reads anything, and its take marks a batch read in the transaction that keeps its answer
-        under the id (orca-ide 1.4.310's `finalizeMailboxDelivery`), so that batch is only in the Run's
-        history now, which steward reads oldest first and logs what no event records yet. A heartbeat is
-        left out: a `worker_done` marks its dispatch's heartbeats read, so the history holds ones no pull
-        took, and the next heartbeat says all one would."""
-        history = [message for message in orca.messages(self.environ, run) if message.type != "heartbeat"]
-        keep(True)
-        for message in reversed(history):
-            if held := self._log(message, wait):
-                return held
-        self._requested(run, None)
-        return None
 
     def _request(self, run: str, wait: float) -> tuple[str, float, bool]:
         """The request id and wait of the pull's next check of `run`, and whether it repeats one on record: a

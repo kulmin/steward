@@ -550,8 +550,8 @@ def _stale(root: Path, checkout: Path) -> bool:
     depth or at its top, made where `checkout` was before the move, as a file in its `bin/` names a path
     under it (a script's `#!` line, pip's `#!/bin/sh` trampoline for a long path or one with a space, the
     `VIRTUAL_ENV` of `activate`), none of whose scripts runs here (#626), named by a `todo:` line with the
-    step; whether there is one. Resume changes none of them (#631). Never one a link below the root leads
-    to."""
+    step, never `--clear` for one that is the checkout itself; whether there is one. Resume changes none of
+    them (#631). Never one a link below the root leads to."""
     if (old := init.move_record(root)) is None or events.same(old, root):  # else its scripts run here still
         return False
     # A path under where `checkout` was, as a whole one: never `/p/src/app/` in `/home/u/p/src/app/`, a root
@@ -575,10 +575,14 @@ def _stale(root: Path, checkout: Path) -> bool:
                     found.append(top)
             dirs[:] = [name for name in dirs if name != ".git"]
     for env in sorted(found):
+        step = (  # `--clear` empties the directory, which here is the whole checkout, `.git` and all
+            "it is the checkout itself, so never `python3 -m venv --clear` it: make it again by hand"
+            if env == str(checkout)
+            else f"`python3 -m venv --clear {init.quoted(Path(env))}`"
+        )
         _say(
             f"todo: {env}, a virtualenv made under {old}, where the root was, so its scripts fail here: "
-            f"`python3 -m venv --clear {init.quoted(Path(env))}`, then the repo's setup in {checkout}, "
-            "or for a clone `steward resume` again"
+            f"{step}, then the repo's setup in {checkout}, or for a clone `steward resume` again"
         )
     return bool(found)
 

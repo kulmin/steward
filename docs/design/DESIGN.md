@@ -3853,7 +3853,8 @@ epoch, and that the owner corrects the cause on this machine.
    itself, even one above or below it, each virtualenv at any depth or at the top of a clone or of a lane's
    worktree that was made where that checkout was under the old path (a file in its `bin/` names a path
    under `<old>/<the checkout's path in the root>/`: a `#!` line, pip's `#!/bin/sh` trampoline, `activate`),
-   found following no link, is named by a `todo:` line with the step: `python3 -m venv --clear <it>`, then the
+   found following no link, is named by a `todo:` line with the step: `python3 -m venv --clear <it>`, or for
+   one that is the checkout itself, which that would empty, `.git` and all, to make it again by hand; then the
    repo's setup, or for a clone `steward resume` again. Resume changes none (#631). A setup that makes one
    again in place (`python3 -m venv .venv`) writes its `pyvenv.cfg` anew but leaves its scripts to fail on an
    interpreter that is gone (#626), so resume skips the setup of a clone that holds one, and says so, instead

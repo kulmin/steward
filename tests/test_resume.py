@@ -1722,7 +1722,9 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
         assert git("config", "submodule.inner.url", cwd=app / "sub") == "https://github.com/kulmin/inner.git"
 
 
-@pytest.mark.parametrize("case", ["stale", "made here", "old path reaches the root"])
+@pytest.mark.parametrize(
+    "case", ["stale", "old path holds another directory", "made here", "old path reaches the root"]
+)
 def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and_skips_its_clones_setup(
     lab, taker, capsys, case
 ):
@@ -1731,16 +1733,16 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
     # a path with a space, in `.venv`; a `#!` line in the owner's `docs/.venv`; and `activate` alone in
     # `docs/my api/.venv`, below it, whose step quotes it. So do a parked lane's, below the top of its tree,
     # and one outside, which a lane's worktree that is a link and a link in the clone lead to; a lane started
-    # since has its own, made here. A chain of directories past the recursion limit, which `os.walk`
-    # recurses through on Python 3.11 (#196), raises nothing. The setup makes
-    # `.venv` again in place, which leaves its script as it is, then runs it: before #626 it ended in a bare
-    # exit 127. Resume changes no venv: it names each made under the old path, with the step, and skips the
-    # setup of a clone that holds one. Where the clone's were made here, it runs that setup; where the old
-    # path still reaches the root, as a link left there, every script runs, so it names none
-    needs("paths past 1024 bytes")
+    # since has its own, made here. The setup makes `.venv` again in place, which leaves its script as it is,
+    # then runs it: before #626 it ended in a bare exit 127. Resume changes no venv: it names each made under
+    # the old path, with the step, and skips the setup of a clone that holds one, as where another directory
+    # is at the old path now. Where the clone's were made here, it runs that setup; where the old path still
+    # reaches the root, as a link left there, every script runs, so it names none
     old, app = Path("/", *taker.parts[-2:]), taker / "src" / "app"
     if case == "old path reaches the root":
         (old := lab.tmp / "was").symlink_to(taker)
+    elif case == "old path holds another directory":
+        (old := lab.tmp / "was").mkdir()
     git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
     (taker / "local" / init.MOVED).write_text(str(old))
     parked, live = (dispatch.worktrees_dir(taker) / lane for lane in ("lane_parked", "lane_live"))
@@ -1776,16 +1778,8 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
         paths = (path for env in envs for path in env.rglob("*") if not path.is_dir() or path.is_symlink())
         return {path: os.readlink(path) if path.is_symlink() else path.read_bytes() for path in paths}
 
-    chain = app
-    for _ in range(sys.getrecursionlimit() + 100):  # one level at a time: `makedirs` recurses too
-        (chain := chain / "d").mkdir()
     before = venvs()
-    try:
-        said = resume(capsys).out
-    finally:  # bottom up, as pytest's own cleanup recurses on 3.11
-        while chain != app:
-            chain.rmdir()
-            chain = chain.parent
+    said = resume(capsys).out
     named = [line for line in said.splitlines() if "a virtualenv made under" in line]
     if case == "old path reaches the root":
         assert not named and f"setup: ran repo app's in {app}\n" in said
@@ -1795,7 +1789,7 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
         f"todo: {env}, a virtualenv made under {old}, where the root was, so its scripts fail here: "
         f"`python3 -m venv --clear {init.quoted(env)}`, "
         + then.format(app if env.is_relative_to(app) else parked)
-        for env in (stale if case == "stale" else stale[3:])
+        for env in (stale[3:] if case == "made here" else stale)
     ]
     if case == "made here":
         assert f"setup: ran repo app's in {app}\n" in said
@@ -1962,10 +1956,13 @@ def test_a_resume_moves_a_submodule_only_by_the_update_mode_git_takes(lab, taker
 
 def test_a_resume_walks_a_chain_of_directories_deeper_than_pythons_recursion_limit(lab, taker, capsys):
     # Python 3.11's os.walk, which CI runs, recurses once per level: each walk of resume's goes by a stack, of
-    # the root's synced files and its rules/ (init's), of ~/Projects and of the tool's git directory, which a
-    # lane writes, so none raises
+    # the root's synced files and its rules/ (init's), of ~/Projects, of the tool's git directory, which a
+    # lane writes, and of each clone for a virtualenv made where a moved root was (`_stale`), so none raises
     needs("paths past 1024 bytes")
-    chains = [taker / "rules" / "deep", lab.projects / "elsewhere", lab.tool / ".git" / "deep"]
+    app = taker / "src" / "app"
+    git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
+    (taker / "local" / init.MOVED).write_text(str(lab.tmp / "gone"))
+    chains = [taker / "rules" / "deep", lab.projects / "elsewhere", lab.tool / ".git" / "deep", app / "deep"]
     try:
         for at in chains:
             os.mkdir(at)

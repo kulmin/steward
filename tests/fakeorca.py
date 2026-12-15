@@ -63,6 +63,8 @@ decoder reads.
 FAKE_ORCA_OVERLAP holds the checks `repo list` and `run-current` open for a second caller (`overlap`).
 FAKE_ORCA_DROPS carries out the command it names (`orchestration run-create`, say), then drops the field of
 its result that follows its `: ` (`run.id`) from its answer, which steward then cannot read.
+FAKE_ORCA_DOWN names a file while which every command answers `runtime_unavailable`, as orca-ide 1.4.310's CLI
+does while no app runs, as in its restart.
 FAKE_ORCA_FAILS fails the command it names (`orchestration worker-stop`, say) with the recorded error,
 saying what follows its `: `, if anything, under a code of its own that steward takes as any failure, or
 under FAKE_ORCA_FAILS_CODE (the recorded code, `dispatch_not_found`, is what `worker-stop` answers for a
@@ -1128,6 +1130,11 @@ def main():
         print(f"orca {' '.join(argv[:2])}: (text output; pass --json for JSON)")
         sys.exit(0)
     args = flags(argv)
+    if os.path.exists(os.environ.get("FAKE_ORCA_DOWN", "")):
+        refuse(
+            "runtime_unavailable",
+            "Orca is not running: the process that last served this profile has exited.",
+        )
     failing, _, says = os.environ.get("FAKE_ORCA_FAILS", "").partition(": ")
     if failing == COMMAND:
         error = fixture("error")

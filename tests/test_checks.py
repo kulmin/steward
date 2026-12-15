@@ -133,7 +133,7 @@ def test_a_check_alerts_once_as_it_fails_and_clears_once_as_it_recovers_across_a
         soon(lambda: runs() >= ran + 3, "three more runs of flip")
         watcher.quiet(0)
 
-    names = "checks g, checks h, expectations, github, inbox, lanes, tool"
+    names = "checks g, checks h, expectations, github, inbox, lanes, restart, tool"
     assert watchers() == f"not running: {names}; {ADOPT}"
     first = watching("checks g", project, interval=0.2, stdin=subprocess.PIPE)
     other = watching("checks h", project, interval=0.2)

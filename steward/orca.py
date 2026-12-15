@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -53,6 +54,12 @@ STARTING = "starting"
 # How the name of a project's coordinators ends (`_share_heading`): no GitHub repo's name holds a space
 COORDINATOR = " coordinator"
 STALE = "terminal_handle_stale"  # its code for a terminal it forgot (recorded: `terminal-show-stale.json`)
+# Its code for a call its app cannot take now, as while it restarts and no app runs (orca-ide 1.4.310's CLI)
+UNAVAILABLE = "runtime_unavailable"
+# Seconds a lane's own call goes on trying while Orca answers UNAVAILABLE, every RETRY: past the gap of a
+# restart of its app (`restart`: its end, its start and READY_WAIT), so a lane's report reaches the Orca that
+# runs after it, though the lane holds nothing that keeps a restart off (#631)
+GAP, RETRY = 300.0, 2.0
 # How Orca's error starts when git refused its removal of a worktree, which Orca then ran to its end
 # (recorded: `worktree-rm-refused.json`; orca-ide 1.4.305 and 1.4.310 answer their own failure to delete what
 # git left so)
@@ -66,6 +73,10 @@ LEAD = "Please carry out this task from my Orca coordinator by following the bri
 # unanswered question. A re-prove on another version sets it (the steward-coordinator skill, "Orca: re-prove
 # an upgrade"), and doctor's `orca.cli` line warns while the installed Orca is another.
 PROVEN = "1.4.310"
+# The process that hosts Orca's terminals apart from its app, by its command line: it outlives the app, which
+# its daemon started it below, with each terminal and what runs there (orca-ide 1.4.309 to 1.4.310, live,
+# 2026-12-15, #631)
+TERMINAL_HOST = re.compile(r"(?:^|/)orca-terminal-host(?: |$)")
 # Where Orca.app keeps its CLI on macOS, for a process outside its terminals, which set ORCA_CLI_BIN_DIR to it
 APP_BIN = "/Applications/Orca.app/Contents/Resources/bin"
 
@@ -257,6 +268,18 @@ def version(environ: Mapping[str, str]) -> str | None:
     return (_printed(environ, "--version") or "").strip() or None
 
 
+def running(environ: Mapping[str, str]) -> tuple[int, str] | None:
+    """The process and version of the Orca app that runs, as `status --json` names them (`app.pid`,
+    `runtime.appVersion`; recorded: `status.json`), or None while no app answers with both."""
+    try:
+        shown = _result("status", 0, _printed(environ, "status", "--json") or "", "")
+        pid = _get(shown, "app.pid", int, "status", optional=True)
+        version = _get(shown, "runtime.appVersion", str, "status", optional=True)
+    except OrcaError:
+        return None
+    return (pid, version) if pid and version else None
+
+
 def _printed(environ: Mapping[str, str], *args: str) -> str | None:
     """What a read-only call prints when it exits 0 within the timeout, else None: no CLI, one that did not
     start, failed or hung. `STEWARD_ORCA_TIMEOUT` (seconds) shortens the timeout for tests."""
@@ -286,7 +309,8 @@ def call(
     reaches too: it runs only with the evidence that this is the coordinator (`coordinator`, which a `pull`
     of the coordinator's own Run reads without its multiplexer clause), and never without it (#124). That
     evidence is read out of files, so steward's own error there (`log.ERRORS`, out of files, say) is Uncalled
-    too: every caller's handler of an Orca call catches all a call can fail with (#582)."""
+    too: every caller's handler of an Orca call catches all a call can fail with (#582). An `own` call Orca
+    answers it cannot take now (UNAVAILABLE) is made again, for GAP at most."""
     command = cli(environ)
     verb = " ".join(arg for arg in args[:2] if not arg.startswith("-"))
     if not own:
@@ -301,13 +325,20 @@ def call(
     if command is None:
         raise Uncalled(*Marked(("the Orca CLI was not found",)).marked("Its name", Written(_name(environ))))
     full = ["--full"] if args[0] == "orchestration" else []  # Orca's whole record, not its compact view
-    try:
-        code, out, err = _run(command, [*args, *full, "--json"], environ, timeout, until, every)
-    except OrcaError as error:  # it started no child, or steward could not read it
-        raise type(error)(f"{verb}: ", *error.args) from None
-    except subprocess.TimeoutExpired:
-        raise Unanswered(f"{verb} did not answer within {timeout:g} s") from None
-    return _result(verb, code, out, err)
+    deadline = time.monotonic() + GAP
+    while True:
+        try:
+            code, out, err = _run(command, [*args, *full, "--json"], environ, timeout, until, every)
+        except OrcaError as error:  # it started no child, or steward could not read it
+            raise type(error)(f"{verb}: ", *error.args) from None
+        except subprocess.TimeoutExpired:
+            raise Unanswered(f"{verb} did not answer within {timeout:g} s") from None
+        try:
+            return _result(verb, code, out, err)
+        except OrcaError as error:
+            if not own or error.code != UNAVAILABLE or time.monotonic() >= deadline:
+                raise
+        time.sleep(RETRY)
 
 
 def _result(verb: str, code: int, out: str, err: str) -> dict:
@@ -824,11 +855,12 @@ def unsent_brief(environ: Mapping[str, str], terminal: str) -> Written | None:
     return Written(draft) if " ".join(draft.split()).startswith(LEAD) else None
 
 
-def press_enter(environ: Mapping[str, str], terminal: str) -> None:
-    """Press Enter in the terminal: `terminal send --enter` with no text writes a carriage return alone
-    (orca-ide 1.4.305's source), which submits what its agent's prompt holds (`unsent_brief`). OrcaError
-    when Orca does not accept it (`send.accepted` false)."""
-    sent = call(environ, "terminal", "send", "--terminal", terminal, "--enter")
+def press_enter(environ: Mapping[str, str], terminal: str, text: str = "") -> None:
+    """Type `text` into the terminal and press Enter: `terminal send --enter` with no text writes a carriage
+    return alone (orca-ide 1.4.305's source), which submits what its agent's prompt holds (`unsent_brief`).
+    OrcaError when Orca does not accept it (`send.accepted` false)."""
+    typed = ["--text", text] if text else []
+    sent = call(environ, "terminal", "send", "--terminal", terminal, *typed, "--enter")
     if not _get(sent, "send.accepted", bool, "terminal send"):
         raise OrcaError("terminal send: Orca did not accept the input")
 

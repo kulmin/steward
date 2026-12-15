@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import types
@@ -1525,6 +1526,30 @@ def test_only_the_coordinator_changes_the_owners_orca(lab, monkeypatch):
     assert f"registered in Orca: {lab.root}\nregistered in Orca: {lab.source}\n" in made.stdout
 
 
+def test_an_orca_lane_s_report_while_orca_restarts_reaches_the_orca_after_it(lab):
+    # A lane holds nothing that keeps a restart of Orca's app off (#631): its report, which Orca cannot take
+    # while no app runs, is made again until the app that runs after the restart takes it, once.
+    down = lab.tmp / "down"
+    lab.set_behaviour(
+        f"touch {down}\nFAKE_ORCA_DOWN={down} steward lane heartbeat --phase testing\n"
+        "steward lane done --outcome succeeded --body done\n"
+    )
+    lane = lab.started("--kind", "author", "--issue", "4")
+
+    def heartbeats():
+        return [call for call in orca_calls(lab) if flag(call["argv"], "--type") == "heartbeat"]
+
+    lab.wait(lambda: len(heartbeats()) >= 2, what="the report made again", lane=lane)
+    down.unlink()
+    lab.wait_kind(lane, "lane.done")
+    assert lab.kinds(lane).count("lane.heartbeat") == 1
+    messages = json.loads((lab.orca / "state.json").read_text())["messages"].values()
+    assert [entry["type"] for entry in messages if entry["from_handle"] == heartbeats()[0]["handle"]] == [
+        "heartbeat",
+        "worker_done",
+    ]
+
+
 @pytest.mark.parametrize(
     "text",
     ["[[projects]\n", "[[projects]]\npath = '/x'\n", '[[projects]]\nroot = "/a\\u0000b"\n'],
@@ -2531,6 +2556,27 @@ def test_a_call_whose_answer_steward_cannot_read_gives_the_system_s_words_last(t
     told = "".join(orcabackend.said(failed.value).then("; drain again"))
     unread = "orchestration check: steward could not read its answer; drain again"
     assert told == f"{unread}. The system said: [Errno 5] {STEP}"
+
+
+def test_only_a_lane_s_own_call_is_made_again_while_orca_cannot_take_it_and_only_for_a_gap(lab, monkeypatch):
+    # The retry of #631 hides no failure: while Orca cannot take a call, a lane's own call is made again
+    # until GAP and then fails with Orca's code, and the coordinator's fails at once.
+    monkeypatch.setattr(orca, "GAP", 1.0)
+    monkeypatch.setattr(orca, "RETRY", 0.1)
+    down = lab.tmp / "down"
+    down.touch()
+    up = threading.Timer(TIMEOUT, down.unlink)  # so a call made again past the gap, a hang, is answered
+    up.start()
+    try:
+        for own, verb in ((False, ["repo", "list"]), (True, ["orchestration", "check"])):
+            before = len(orca_calls(lab))
+            with pytest.raises(orca.OrcaError) as failed:
+                orca.call({**os.environ, "FAKE_ORCA_DOWN": str(down)}, *verb, own=own)
+            assert failed.value.code == orca.UNAVAILABLE
+            made = [call for call in orca_calls(lab)[before:] if call["argv"][:2] == verb]
+            assert (len(made) > 1) is own, made
+    finally:
+        up.cancel()
 
 
 def watcher_runs(lab):
@@ -4212,9 +4258,10 @@ def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_a
     lab.configure(agent="codex", extra=check)
     first = expect(lab, "the gate", "30m")
     quit_flag = lab.tmp / "quit"
-    write_script(fake_bin / "codex", f'while [ ! -e "{quit_flag}" ]; do sleep 0.05; done')
+    session = f'while [ ! -e "{quit_flag}" ]; do sleep 0.05; done'
+    write_script(fake_bin / "codex", f'[ "$1" = --version ] && exit\n{session}')  # as Codex: no session
     armed = [name for name in watch.instances(lab.root) if name != "inbox"]
-    assert armed == ["checks prod", "expectations", "github", "lanes", "tool"]
+    assert armed == ["checks prod", "expectations", "github", "lanes", "restart", "tool"]
 
     def running():  # each watcher a root arms takes its lock in its own time, after or before a wake
         return [name for name in watch.instances(lab.root) if watch.running(lab.root, name)]

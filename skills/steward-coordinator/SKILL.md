@@ -44,7 +44,8 @@ file. Claude Code has a built-in skill of that name, which only the user may sta
    relay`. `steward root` or `steward adopt` already runs the watchers detached, each for as long as you
    run: `inbox`, `expectations`, `lanes`, `github` (the one GitHub poller, for every repo project.toml marks `watch =
    true`), `tool` (which keeps the installed steward at its branch's tip on origin, so never pull it by
-   hand) and `checks <group>` for each group of `[[checks]]`; `github` and `inbox` start once this host
+   hand), `restart` (which restarts this session onto a harness installed since it started, between two of
+   your turns, so never restart it by hand for one) and `checks <group>` for each group of `[[checks]]`; `github` and `inbox` start once this host
    holds the lease. The relay prints each line they write and nothing else, never a `START`, so each
    notification is a line to act on. "the background shell make a monitor please not a background shell"
 5. **Re-arm** the relay when its Monitor ends at the 30-minute cap, or when doctor's `watchers` line says
@@ -57,7 +58,7 @@ file. Claude Code has a built-in skill of that name, which only the user may sta
    them, nothing arms them until the step it names. Never arm a watcher as a Monitor of its own: the relay would print its lines twice.
 
 Codex: arm no watcher yourself. `steward root --agent codex` or `steward adopt` arms `watch lanes`,
-`expectations`, `github`, `tool` and each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries,
+`expectations`, `github`, `tool`, `restart` and each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries,
 which `steward inbox drain` prints as entries of type `line`, beside the lanes' reports. They run while this
 root runs and are armed again at its next start, so drain as you start, and run `steward adopt` when doctor's
 `watchers` line names one stopped. Where it refuses, pass on the whole refusal to the owner: first the step
@@ -107,6 +108,13 @@ Every wake runs the same steps, in one turn:
      its end. Make it there, keeping every commit and change you did not make; the next tick updates it. Until
      then this host runs old code. The line is said again only when the checkout's HEAD, the cause, or the
      commit or code that failed its trial is another, so silence after a step does not show that it helped.
+   - `RESTART <target> <why>` from `watch restart`: steward could not restart this session (`claude`,
+     `codex`) or the app below onto the version installed, and says what runs now. It tries again only for
+     a newer version, so clear the cause it names; a step only the owner can take (a display the user
+     manager lacks) is an owner request. Steward never installs anything, and nor do you. A restart that
+     worked is no line: a session steward restarted starts with its prompt, and follows Start from step 1.
+   - `PROVE <version> <step>` from `watch restart`: the app runs a version steward was not proven on, since
+     steward restarted it onto the one installed: re-prove it, as the paragraph on re-proving says.
    - `UNDELIVERED` from `watch lanes`: no relaunch delivers the message it names any more, for the reason
      in parentheses. Fix that cause, then send the message again with `steward lane send <lane>`, or retire
      the lane.
@@ -195,9 +203,15 @@ your terminal: the watchers run where `steward root` or `steward adopt` armed th
 is to start the root again with `steward root` from your terminal (a tmux started there will do), and run
 `steward inbox drain` there meanwhile.
 
+Orca: `watch restart` also restarts Orca's app onto the Orca installed since it started, for the whole host,
+once every coordinator of every project here is between turns and starts or retires no lane; Orca's terminals
+run in its daemons, so your lanes and this session run on through it. Its `RESTART orca` line says why it
+could not. Never quit or restart Orca yourself for an update.
+
 **Orca: re-prove an upgrade.** Doctor's `orca.cli` line names the installed Orca and warns while it is not the
 version steward was proven on (`PROVEN` in `steward/orca.py`), naming the one to re-prove (an upgrade broke the
-orca backend once, #475). Brief one lane to re-prove it; you run none of it. On a scratch `orca-ide serve` of
+orca backend once, #475); `watch restart`'s `PROVE` line names it once, as it restarts Orca onto it. Brief one
+lane to re-prove it; you run none of it. On a scratch `orca-ide serve` of
 that version, with its own HOME and data (never the owner's Orca), the lane re-records each fixture in
 `tests/fixtures/orca/` that is a recording (not those `tests/fakeorca.py` says follow Orca's source) and fixes
 what the new answers break. Then it runs the live check on its PR's head there: a scratch project's root

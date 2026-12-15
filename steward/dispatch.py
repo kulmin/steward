@@ -432,10 +432,15 @@ def lane_env(environ: Mapping[str, str]) -> dict[str, str]:
 def owner_codex_home(environ: Mapping[str, str]) -> str:
     """The owner's Codex home, absolute, which every steward command finds the same, in the owner's shell or
     in a Codex steward runs on a home of its own: `$STEWARD_OWNER_CODEX_HOME` there (`OWNER_CODEX_HOME`),
-    else `$CODEX_HOME`, else `~/.codex`."""
-    default = os.path.join(environ.get("HOME") or "~", ".codex")
-    owner = environ.get(OWNER_CODEX_HOME) or environ.get("CODEX_HOME") or default
-    return os.path.abspath(os.path.expanduser(owner))
+    else the home Codex runs on (`codex_dir`)."""
+    return os.path.abspath(os.path.expanduser(environ.get(OWNER_CODEX_HOME) or codex_dir(environ)))
+
+
+def codex_dir(environ: Mapping[str, str]) -> str:
+    """The home a Codex run in `environ` keeps its login and sessions in, absolute: `$CODEX_HOME`, else
+    `~/.codex`."""
+    home = environ.get("CODEX_HOME") or os.path.join(environ.get("HOME") or "~", ".codex")
+    return os.path.abspath(os.path.expanduser(home))
 
 
 def worktrees_dir(root: Path) -> Path:

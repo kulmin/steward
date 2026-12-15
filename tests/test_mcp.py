@@ -377,7 +377,8 @@ def test_a_codex_root_starts_on_the_notes_as_they_are_at_each_start(project, fak
     # `steward root --agent codex` exports before it launches, so a note saved between two starts is in the
     # second one's instructions, never only in a stale export.
     seen = tmp_path / "seen"
-    write_script(fake_bin / "codex", f'cat "$CODEX_HOME/AGENTS.md" >> "{seen}"; echo END >> "{seen}"')
+    session = f'cat "$CODEX_HOME/AGENTS.md" >> "{seen}"; echo END >> "{seen}"'
+    write_script(fake_bin / "codex", f'[ "$1" = --version ] && exit\n{session}')  # as Codex: no session
     (project / "memory" / "MEMORY.md").write_text("- [First](first.md)\n")
     (project / "memory" / "first.md").write_text("FIRST FACT\n")
     assert steward("root", "--agent", "codex", cwd=project).returncode == 0

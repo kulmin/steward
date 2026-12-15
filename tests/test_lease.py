@@ -880,6 +880,26 @@ def test_a_leased_watcher_stops_with_the_lease_line_once_this_host_no_longer_hol
     assert re.fullmatch(f"steward watch leased: LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)\n", said)
 
 
+def run_leased(lab, monkeypatch, watcher, stopper):
+    """The exit code of `watcher`, run as the watcher `leased` a root armed until `stopper`, a timer started
+    beside it, stops it with SIGTERM."""
+    monkeypatch.setitem(watch.WATCHERS, "leased", watcher)
+    monkeypatch.setattr(process, "cancelled", False)  # which the stop sets
+    monkeypatch.chdir(lab.root)
+    action = argparse.Namespace(
+        watcher="leased", group=None, project=None, interval=None, wake=None, parent=os.getpid()
+    )
+    handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+    stopper.start()
+    try:
+        return watch.run(action)
+    finally:
+        stopper.cancel()
+        stopper.join()
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+
+
 def test_a_leased_watcher_a_root_armed_waits_for_the_lease_holding_its_lock_and_never_stops_for_it(
     lab, monkeypatch, capsys
 ):
@@ -924,23 +944,10 @@ def test_a_leased_watcher_a_root_armed_waits_for_the_lease_holding_its_lock_and_
             os.kill(os.getpid(), signal.SIGTERM)  # the root's end would do as well
 
     monkeypatch.setattr(lease, "hold", holding)
-    monkeypatch.setitem(watch.WATCHERS, "leased", watch.Watcher("", {}, tick, interval=0.05, leased=True))
-    monkeypatch.setattr(process, "cancelled", False)  # which the stop sets
-    monkeypatch.chdir(lab.root)
     away = lab.tmp / "away"
     lab.origin.rename(away)  # offline: the read fails
-    action = argparse.Namespace(
-        watcher="leased", group=None, project=None, interval=None, wake=None, parent=os.getpid()
-    )
-    handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
-    helper = threading.Thread(target=steps)
-    helper.start()
-    try:
-        assert watch.run(action) == 0
-    finally:
-        helper.join()
-        for number, handler in handlers.items():
-            signal.signal(number, handler)
+    watcher = watch.Watcher("", {}, tick, interval=0.05, leased=True)
+    assert run_leased(lab, monkeypatch, watcher, threading.Timer(0, steps)) == 0
     assert not failed, failed
     assert len(ticks) == 1
     said = capsys.readouterr().err.splitlines()
@@ -1000,21 +1007,9 @@ def test_a_leased_watcher_whose_lease_read_fails_ticks_on_the_hold_it_last_read_
         if len(ticks) == 3:
             os.kill(os.getpid(), signal.SIGTERM)
 
-    monkeypatch.setitem(watch.WATCHERS, "leased", watch.Watcher("", {}, tick, interval=0.05, leased=True))
-    monkeypatch.setattr(process, "cancelled", False)  # which the stop sets
-    monkeypatch.chdir(lab.root)
-    action = argparse.Namespace(
-        watcher="leased", group=None, project=None, interval=None, wake=None, parent=None
-    )
-    handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+    watcher = watch.Watcher("", {}, tick, interval=0.05, leased=True)
     stuck = threading.Timer(20, os.kill, (os.getpid(), signal.SIGTERM))  # a watcher that skips its ticks
-    stuck.start()
-    try:
-        assert watch.run(action) == 0
-    finally:
-        stuck.cancel()
-        for number, handler in handlers.items():
-            signal.signal(number, handler)
+    assert run_leased(lab, monkeypatch, watcher, stuck) == 0
     assert len(ticks) == 3
     said = capsys.readouterr().err.splitlines()
     assert len(said) == 1, said
@@ -1049,21 +1044,7 @@ def test_a_leased_watcher_that_hastens_rests_its_interval_after_a_tick_it_skippe
 
     monkeypatch.setattr(lease, "hold", counted)
     hastens = watch.Watcher("", {}, tick, interval=60, leased=True, hastens=lambda owned: True)
-    monkeypatch.setitem(watch.WATCHERS, "leased", hastens)
-    monkeypatch.setattr(process, "cancelled", False)  # which the stop sets
-    monkeypatch.chdir(lab.root)
-    action = argparse.Namespace(
-        watcher="leased", group=None, project=None, interval=None, wake=None, parent=os.getpid()
-    )
-    handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
-    helper = threading.Thread(target=stop)
-    helper.start()
-    try:
-        assert watch.run(action) == 0
-    finally:
-        helper.join()
-        for number, handler in handlers.items():
-            signal.signal(number, handler)
+    assert run_leased(lab, monkeypatch, hastens, threading.Timer(0, stop)) == 0
     assert (len(reads), len(ticks)) == (1, int(held)), capsys.readouterr().err
 
 

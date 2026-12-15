@@ -23,6 +23,7 @@ import functools
 import itertools
 import math
 import os
+import re
 import shutil
 import signal
 import stat
@@ -543,30 +544,52 @@ def _arbiter(root: Path, project: config.Config, environ: dict[str, str]) -> tup
 
 
 def _envs(root: Path, project: config.Config) -> None:
-    """Step 4, before any setup, after a move (`init.moved_from`): each virtualenv at the top of a clone or
-    of a lane's worktree whose scripts name an interpreter under the path the root moved from, deleted, as
-    none of them runs here, and a setup that makes it again in its place (`python3 -m venv .venv`) writes its
-    `pyvenv.cfg` anew but leaves each script as it is (#626); the repo's setup makes it again. One it cannot
-    delete refuses, naming why and the step."""
+    """Step 4, before any setup, after a move (`init.moved_from`): each virtualenv in a clone or a lane's
+    worktree, at any depth, made under the path the root moved from, as a file in its `bin/` names a path
+    under it (a script's `#!` line, pip's `#!/bin/sh` trampoline for a long path or one with a space, the
+    `VIRTUAL_ENV` of `activate`), deleted, as none of its scripts runs here, and a setup that makes it again
+    in its place (`python3 -m venv .venv`) writes its `pyvenv.cfg` anew but leaves each script as it is
+    (#626); the repo's setup makes it again. Only where the checkout's repo has a setup (a lane's, by its
+    launch record): another is left as it is, named with the step. One it cannot delete refuses, naming why
+    and the step."""
     if (old := init.moved_from(root)) is None:
         return
+    # A path under `old`, as a whole one: never `/p/` in `/home/u/p/`, a root that moved there from `/p`
+    named = re.compile(rb"(?<![^\s!\"'=])" + re.escape(os.fsencode(old)) + rb"/")
 
-    def leads(script: Path) -> bool:  # by its `#!` line, which names the real path, as the root is recorded
-        with script.open("rb") as file:
-            line = file.readline(4096)
-        words = line.removeprefix(b"#!").split() if line.startswith(b"#!") else []
-        return bool(words) and Path(os.fsdecode(words[0])).is_relative_to(old)
+    def made(env: Path) -> bool:
+        for script in env.glob("bin/*"):
+            if script.is_file():
+                with script.open("rb") as file:
+                    if named.search(file.read(4096)):
+                        return True
+        return False
 
-    checkouts = [*init.clones(project), *dispatch.worktrees_dir(root).glob("*")]
-    for env in sorted(cfg.parent for checkout in checkouts for cfg in checkout.glob("*/pyvenv.cfg")):
-        if not any(leads(script) for script in env.glob("bin/*") if script.is_file()):
-            continue
-        if failed := dispatch.delete(Path(events.real(env.parent), env.name)):
-            raise Refused(
-                f"{env} is a virtualenv made under {old}, where the root was, so its scripts fail here, and "
-                f"resume cannot delete {failed[0]}: {failed[1]}; delete {env} yourself"
-            )
-        _say(f"removed: {env}, a virtualenv made under {old}; the repo's setup makes it again")
+    setups = {repo.name: repo.setup for repo in project.repos}
+    launches = lanes.records(root)
+    checkouts = {source: setups[source.name] for source in init.clones(project)}
+    for tree in dispatch.worktrees_dir(root).glob("*"):
+        checkouts[tree] = setups.get(launches.get(tree.name, {}).get("repo"))
+    for checkout, setup in checkouts.items():
+        found = []
+        for top, dirs, files in os.walk(checkout):  # follows no link
+            if "pyvenv.cfg" in files and top != str(checkout):
+                found.append(Path(top))
+                dirs.clear()  # never into a virtualenv
+            dirs[:] = [name for name in dirs if name != ".git"]
+        for env in sorted(filter(made, found)):
+            if not setup:
+                _say(
+                    f"todo: {env} is a virtualenv made under {old}, where the root was, so its scripts fail "
+                    "here, and no setup of its repo makes it again; delete it and make it again yourself"
+                )
+            elif failed := dispatch.delete(Path(events.real(env.parent), env.name)):
+                raise Refused(
+                    f"{env} is a virtualenv made under {old}, where the root was, so its scripts fail here, "
+                    f"and resume cannot delete {failed[0]}: {failed[1]}; delete {env} yourself"
+                )
+            else:
+                _say(f"removed: {env}, a virtualenv made under {old}; the repo's setup makes it again")
 
 
 def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> None:

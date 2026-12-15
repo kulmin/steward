@@ -1722,27 +1722,45 @@ def test_a_resume_clones_or_fetches_each_repo_initialises_its_submodules_and_run
         assert git("config", "submodule.inner.url", cwd=app / "sub") == "https://github.com/kulmin/inner.git"
 
 
-@pytest.mark.parametrize("deletable", [True, False])
-def test_a_resume_on_a_moved_root_deletes_each_virtualenv_made_at_the_old_path_and_its_setup_makes_it_again(
-    lab, taker, capsys, deletable
+@pytest.mark.parametrize("case", ["setup", "undeletable", "no setup"])
+def test_a_resume_on_a_moved_root_deletes_each_virtualenv_made_at_the_old_path_that_a_setup_makes_again(
+    lab, taker, capsys, case
 ):
-    # The root moved here from `old` (#626), carrying the clone's virtualenv and a parked lane's, whose
-    # scripts name their interpreter at the old path; a lane started since has its own, made here. The setup
-    # makes its venv in place, which writes `pyvenv.cfg` anew, and installs its script only where it is
-    # missing, as pip does: before #626 it ran the old one, whose interpreter is gone (exit 127)
-    old, app = lab.projects / "old", taker / "src" / "app"
+    # The root moved here from `old` (#626), carrying the clone's virtualenv, whose script is pip's
+    # `#!/bin/sh` trampoline, as for a path with a space, and a parked lane's, below the top of its tree,
+    # whose script names its interpreter on its `#!` line, both at the old path; a lane started since has its
+    # own, made here. The setup makes its venv in place, which writes `pyvenv.cfg` anew, and installs its
+    # script only where it is missing, as pip does: before #626 it ran the old one, whose interpreter is gone
+    # (exit 127). A repo with no setup has nothing to make its venv again, so resume leaves it
+    old, app = lab.projects / "old root", taker / "src" / "app"
     git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
     (taker / "local" / init.MOVED).write_text(str(old))
-    parked, live = (dispatch.worktrees_dir(taker) / lane / ".venv" for lane in ("lane_parked", "lane_live"))
-    for env, made in ((app / ".venv", old), (parked, old), (live, taker)):
+    parked, live = (dispatch.worktrees_dir(taker) / lane for lane in ("lane_parked", "lane_live"))
+    for lane in (parked, live):
+        lanes.write_record(taker, lane.name, {"backend": "plain", "kind": "author", "repo": "app"})
+    trampoline = "#!/bin/sh\n'''exec' \"{}\" \"$0\" \"$@\"\n' '''\n"
+    for env, made, script in (
+        (app / ".venv", old, trampoline),
+        (parked / "api" / ".venv", old, "#!{}\n"),
+        (live / ".venv", taker, "#!{}\n"),
+    ):
         subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(env)], check=True)
-        interpreter = made / env.relative_to(taker) / "bin" / "python3"
-        (env / "bin" / "tool").write_text(f"#!{interpreter}\n")
+        (env / "bin" / "tool").write_text(script.format(made / env.relative_to(taker) / "bin" / "python3"))
         (env / "bin" / "tool").chmod(0o755)
+    stale = (app / ".venv", parked / "api" / ".venv")
+    if case == "no setup":
+        said = resume(capsys)
+        for env in stale:
+            assert (
+                f"todo: {env} is a virtualenv made under {old}, where the root was, so its scripts fail "
+                "here, and no setup of its repo makes it again; delete it and make it again yourself\n"
+            ) in said.out
+            assert (env / "bin" / "tool").exists()
+        return
     tool = '[ -e .venv/bin/tool ] || printf "#!%s/.venv/bin/python3\\n" "$PWD" > .venv/bin/tool'
     setup = f"{sys.executable} -m venv --without-pip .venv && {{ {tool}; }} && chmod +x .venv/bin/tool"
     toml(lab, 'setup = ""', f"setup = {json.dumps(setup + ' && .venv/bin/tool')}")
-    if not deletable:  # as a file the owner's `sudo pip` left, in a directory resume cannot write
+    if case == "undeletable":  # as a file the owner's `sudo pip` left, in a directory resume cannot write
         lib = app / ".venv" / "lib"
         (kept,) = lib.iterdir()
         lib.chmod(0o555)
@@ -1757,10 +1775,10 @@ def test_a_resume_on_a_moved_root_deletes_each_virtualenv_made_at_the_old_path_a
         )
         return
     said = resume(capsys)
-    for env in (app / ".venv", parked):
+    for env in stale:
         assert f"removed: {env}, a virtualenv made under {old}; the repo's setup makes it again\n" in said.out
     assert f"setup: ran repo app's in {app}\n" in said.out
-    assert not parked.exists() and (live / "bin" / "tool").exists()
+    assert not stale[1].exists() and (live / ".venv" / "bin" / "tool").exists()
 
 
 def test_a_resume_makes_each_repository_and_clone_under_inits_lock(lab, taker, capsys, monkeypatch):

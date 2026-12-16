@@ -2029,7 +2029,9 @@ and never repeats an unchanged state:
   lock's file names: a twin, armed while the first still started, would take over once a handoff stops that.
 - Watchers that act on shared external state (`github`, `inbox`, `checks <group>`) refuse to start without the lease
   (§6.2): each reads it from origin as it starts and then again every 10 seconds at most, or every tick
-  where its ticks are further apart (`github`'s minute), each read in a thread of its own beside its ticks,
+  where its ticks are further apart (`github`'s minute), but once 10 minutes have passed at the latest, so a
+  holder's last read never goes past them with none begun where its ticks hasten (the inbox's while its
+  pulls log mail), each read in a thread of its own beside its ticks,
   which act on the last answer, so a slow or hung read delays no tick, nor a check's timeout or interval
   (#663); a tick it skips beside a read in flight is tried again once that read answers, so an interval
   longer than those 10 minutes acts on a fresh answer; on a host that does not hold it, it refuses with the LEASE line, or stops with it once a read

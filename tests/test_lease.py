@@ -1405,6 +1405,29 @@ def test_a_leased_watcher_skips_its_ticks_once_a_read_in_flight_outlasts_held(mo
         leased.thread.join()
 
 
+def test_a_holder_whose_answer_goes_past_held_begins_a_read_however_long_its_interval(monkeypatch):
+    # A read is begun with a tick, at most once per interval, and the inbox's ticks hasten while its pulls log
+    # mail: with `--interval` past `HELD`, a holder's answer went past `HELD` with no read begun, so it
+    # skipped its tick and rested its whole interval. A read is due once `HELD` has passed (#663).
+    clock, hung = {"now": 0.0}, threading.Event()
+    monkeypatch.setattr(watch, "time", types.SimpleNamespace(monotonic=lambda: clock["now"]))
+
+    def read(since):  # `_holds`: the read as it starts finds the lease here, and the next one hangs
+        if since is None:
+            return clock["now"]
+        hung.wait(TIMEOUT)
+        return since
+
+    leased = watch._Lease(read, None, 2 * watch.HELD)
+    try:
+        clock["now"] = watch.HELD
+        assert leased.renewed() == (None, True)  # a read begun: no `unheld`, and the tick waits for it
+    finally:
+        hung.set()
+        if leased.thread:
+            leased.thread.join()
+
+
 def test_a_lease_known_lost_is_lost_while_the_next_read_is_in_flight():
     # A read may last longer than the reads' period, so one is in flight at nearly every tick. A tick skipped
     # beside it waits for its answer only where that answer may renew one that found the lease here: after

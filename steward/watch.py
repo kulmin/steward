@@ -813,9 +813,11 @@ def _rest(started: float, interval: float, done: Callable[[], bool]) -> None:
 class _Lease:
     """A leased watcher's reads of the lease (`_holds`): one as it starts, then each in a thread of its own,
     never two at once, begun at most once per `INTERVAL`, or per its interval where that is longer (`github`'s
-    minute), so each tick acts on the last answer, by the same `HELD` rule. A slow or hung read (an https ask
-    that waits for its timeout before ssh answers) then never delays a tick, nor what a tick polices: the
-    check runner's, every second, enforces each run's timeout and starts each check that is due (#663)."""
+    minute), but once `HELD` has passed at the latest, so each tick acts on the last answer, by the same
+    `HELD` rule, and a holder's answer never goes past `HELD` with no read begun, where its ticks hasten (the
+    inbox's). A slow or hung read (an https ask that waits for its timeout before ssh answers) then never
+    delays a tick, nor what a tick polices: the check runner's, every second, enforces each run's timeout and
+    starts each check that is due (#663)."""
 
     def __init__(self, read: Callable[[float | None], float | None], since: float | None, every: float):
         self.read, self.every, self.asked = read, every, time.monotonic()
@@ -829,11 +831,11 @@ class _Lease:
         flight may yet renew an answer that found the lease here, as against one that found it gone or a read
         that failed past `HELD`. Whether a read is in flight is taken before the answer, so a read that ends
         between the two is never taken for none. The LEASE line one started by hand read is raised. A read
-        with no thread to be had is a read that failed, tried again `every` later, and `thread` is only ever
-        one that started, which a stop joins."""
+        with no thread to be had is a read that failed, tried again once the next is due, and `thread` is only
+        ever one that started, which a stop joins."""
         if self.refused:
             raise self.refused
-        if not self.reading() and time.monotonic() >= self.asked + self.every:
+        if not self.reading() and time.monotonic() >= self.asked + min(self.every, HELD):
             self.asked = time.monotonic()
             thread = threading.Thread(target=self._read, name="lease read")
             try:

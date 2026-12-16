@@ -822,15 +822,18 @@ def old_agent(project, answer=None):
             served.result()
 
 
-@pytest.mark.parametrize("keyring", ["stored", "missing", "stored, the caller Landlocked"])
+@pytest.mark.parametrize(
+    "keyring", ["stored", "missing", "stored, the caller Landlocked", "stored, no keepassxc-cli"]
+)
 def test_a_command_never_gets_a_raw_error_from_an_agent_older_than_itself(
     vault, project, tmp_path, monkeypatch, keyring
 ):
     # An agent unlocked before #664 runs its old code after an update and refuses a request it does not
     # know with a bare KeyError, stating no protocol. Where the OS keyring starts an agent with no prompt
-    # and the caller may open the vault's lock to start it, the command ends the old one and the one it
-    # starts answers; else it refuses, in one line naming `steward secret lock` or by the lock's cause in a
-    # Codex lane's sandbox (Landlock, which governs no chmod), and the old agent runs on.
+    # and the start's pre-flight passes, the command ends the old one and the one it starts answers; else
+    # it refuses, in one line naming `steward secret lock`, by the lock's cause in a Codex lane's sandbox
+    # (Landlock, which governs no chmod), or naming secrets.keepassxc_cli where it names no executable since
+    # the old agent's unlock, and the old agent runs on.
     configure(project, "keepassxc")
     system = os_keyring(project, tmp_path, *(["stored"] if keyring.startswith("stored") else []))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
@@ -840,6 +843,8 @@ def test_a_command_never_gets_a_raw_error_from_an_agent_older_than_itself(
     script = f'printf %s "$T" > "{tmp_path / "got"}"'
     argv = ["secret", "run", "--env", "T=agents/app/api", "--", "sh", "-c", script]
     with old_agent(project) as took:
+        if keyring.endswith("keepassxc-cli"):
+            located(project, tmp_path / "nowhere")
         with terminal(
             project, tmp_path, *argv, tty=False, prompt=False, system=str(system), **landlocked
         ) as session:
@@ -848,8 +853,10 @@ def test_a_command_never_gets_a_raw_error_from_an_agent_older_than_itself(
     if keyring != "stored":
         local = project / "local"
         unopened = f"; make {local}{RESTORE}. The system said: [Errno 13] Permission denied: "
-        unopened = f"{UNOPENED}{unopened}'{local / 'secret' / secret.LOCK}'"
-        refused = secret.STALE if keyring == "missing" else unopened
+        unopened = f"{secret.UNSTARTED}{unopened}'{local / 'secret' / secret.LOCK}'"
+        untooled = "refused: secrets.keepassxc_cli names no executable keepassxc-cli; correct that path. "
+        untooled = f"{untooled}secrets.keepassxc_cli: {tmp_path / 'nowhere' / 'keepassxc-cli'}"
+        refused = {"missing": secret.STALE, "stored, the caller Landlocked": unopened}.get(keyring, untooled)
         assert said == (1, "", f"steward secret run: {refused}\n") and locks == [False]
         assert not (tmp_path / "got").exists() and not agents(tmp_path)
         return
@@ -859,9 +866,6 @@ def test_a_command_never_gets_a_raw_error_from_an_agent_older_than_itself(
         assert locks == [False, True]
     finally:
         os.kill(pid, signal.SIGKILL)
-
-
-UNOPENED = "steward cannot open the vault's lock to start an agent on this code, so the older one runs on"
 
 
 def test_a_request_the_agent_does_not_know_refuses_by_name(vault, project, tmp_path):

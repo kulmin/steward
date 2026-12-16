@@ -156,6 +156,7 @@ BITS = (
 )
 OWNERS = ": another user owns it; give it back to yours (`chown`), or remove it, and steward makes it anew"
 UNANSWERED = "refused: the agent gave no answer"
+UNSTARTED = "steward cannot take the vault's lock, so it starts no agent"  # the cause of an agent's start
 # What a request and an answer hold, which the agent states in every answer: raised with every change to them,
 # so an agent and a caller of two versions never take each other's words for their own. An agent from before
 # #664 states none, and a version request reaches it as a read without its lane, which it refuses
@@ -1057,39 +1058,63 @@ def _reached(root: Path, environ: dict[str, str]) -> socket.socket:
     try:
         return _connected(root)
     except NoAgent:
-        _remembered(root, environ)
+        _remembered(root, *_startable(root, environ))
     return _connected(root)
 
 
-def _remembered(root: Path, environ: dict[str, str]) -> None:
-    """Start the agent with the vault's password from the OS keyring, with no prompt, for a command that needs
-    the vault and found no agent (#447); else NoAgent, naming both remedies (`_unremembered`). Before any
-    secret is read: the owner's login the agent ends with (`_login`), the keyring's tools (`keyring`) and its
-    look, which reads no secret, then keepassxc-cli, the folder, the vault's lock and unlock's checks of the
-    socket's name, the vault and its key file (#423), so a caller in a Codex lane's sandbox, which may not
-    write the folder, refuses before any read. The password is read only in the agent's own process
-    (`_agent`), whose word this one waits for: a grandchild, so no command steward execs has it as a child to
-    reap. While another holds the vault's lock, an agent starting or an unlock at its prompt, it waits WAIT
-    seconds at most for an agent to listen. Every failure is a refusal with its remedy, so resume's step 5
-    warns: a file planted at the lock's or the socket's name with its own (`events.planted`); a pipe or a
-    fork the system refuses, or a word cut short, with the terminal's unlock."""
+def _startable(root: Path, environ: dict[str, str]) -> tuple[KeePassXC, Path, Callable[[], bool], Keyring]:
+    """The pre-flight of an agent's start from the OS keyring (#447): every step of it that can refuse before
+    the next agent's own process and reads no secret, so a caller that cannot start one refuses before any
+    agent is ended (`_renewed`, #664): /dev/null on a closed descriptor of 0-2 (`_stdio`); the owner's login
+    the agent ends with (`_login`), the keyring's tools (`keyring`) and its look (`_keyed`); keepassxc-cli
+    (`KeePassXC`); the folder (`_folder`); the open of the vault's lock for writing, as the start opens it,
+    never waiting on the flock a live agent holds for its life; an AF_UNIX socket made, never bound; the
+    working directory and the chdir into the folder (`_within`); anything but a socket at the socket's name
+    (`_unplanted`); the vault and its key file (`_openable`, #423). So a caller in a Codex lane's sandbox,
+    which may not write the folder, refuses here by the open's cause under Landlock, which governs no chmod,
+    or by the folder's on a read-only mount. The `KeePassXC`, folder, login and keyring the start
+    (`_remembered`) takes."""
+    _stdio()
     project = config.load(root)
     present, found = _keyed(project, environ)
-    vault, folder, by = KeePassXC(project), _folder(root), time.monotonic() + WAIT
-    cause = "steward cannot take the vault's lock, so it starts no agent"
-    _stdio()
+    vault, folder = KeePassXC(project), _folder(root)
+    try:
+        with (
+            watch.locked(folder / LOCK, top=events.local_dir(root), cause=UNSTARTED, timeout=0),
+            socket.socket(socket.AF_UNIX),
+            _within(folder),
+        ):
+            _unplanted(folder)
+            _openable(vault)
+    except OSError as error:
+        raise _unstarted(error) from None
+    return vault, folder, present, found
+
+
+def _remembered(
+    root: Path, vault: KeePassXC, folder: Path, present: Callable[[], bool], found: Keyring
+) -> None:
+    """Start the agent with the vault's password from the OS keyring, with no prompt, for a command that needs
+    the vault and found no agent (#447), once its pre-flight (`_startable`) passed; else NoAgent, naming both
+    remedies (`_unremembered`). After it come only the hold of the vault's lock, a pipe and two forks, which
+    the system refuses only at a limit it has met, then the agent's own process (`_agent`): the password read
+    from the keyring and checked by keepassxc-cli, and the socket's bind. The password is read only there,
+    in a grandchild whose word this one waits for, so no command steward execs has it as a child to reap.
+    While another holds the vault's lock, an agent starting or an unlock at its prompt, it waits WAIT seconds
+    at most for an agent to listen. Every failure is a refusal with its remedy, so resume's step 5 warns: a
+    file planted at the lock's or the socket's name with its own (`events.planted`); a pipe or a fork the
+    system refuses, or a word cut short, with the terminal's unlock."""
+    by = time.monotonic() + WAIT
     try:
         while True:
             with (
                 watch.locked(
-                    folder / LOCK, top=events.local_dir(root), cause=cause, timeout=watch.PROBED
+                    folder / LOCK, top=events.local_dir(root), cause=UNSTARTED, timeout=watch.PROBED
                 ) as held,
                 socket.socket(socket.AF_UNIX) as listener,
             ):
                 if held:
                     with _within(folder):
-                        _unplanted(folder)
-                        _openable(vault)
                         reading, writing = os.pipe()
                         if not (child := os.fork()):
                             try:
@@ -1113,10 +1138,16 @@ def _remembered(root: Path, environ: dict[str, str]) -> None:
             if time.monotonic() >= by:
                 raise NoAgent(LOCKED)
     except (OSError, ValueError, KeyError) as error:
-        if isinstance(error, OSError) and error.errno is None:  # steward's own, a planted file's (`planted`)
-            raise Refusal(*parts(error)) from None
-        refused = Marked(parts(_unremembered("steward could not start the agent")))
-        raise NoAgent(*refused.marked("The system said", Written(str(error)))) from None
+        raise _unstarted(error) from None
+
+
+def _unstarted(error: Exception) -> Refusal:
+    """A start's failure (`_startable`, `_remembered`) as its refusal: steward's own, a planted file's
+    (`events.planted`), as it is; any other with the system's words and both remedies (`_unremembered`)."""
+    if isinstance(error, OSError) and error.errno is None:
+        return Refusal(*parts(error))
+    refused = Marked(parts(_unremembered("steward could not start the agent")))
+    return NoAgent(*refused.marked("The system said", Written(str(error))))
 
 
 def _keyed(project: Config, environ: dict[str, str]) -> tuple[Callable[[], bool], Keyring]:
@@ -1290,22 +1321,19 @@ def _asked(
 
 def _renewed(root: Path, environ: dict[str, str]) -> None:
     """End the project's agent, which runs older code, and start the next from the OS keyring with no prompt,
-    as one step that only a caller able to do both takes (#664): the keyring's look (`_keyed`), the folder the
-    next starts in (`_folder`) and the open of the vault's lock for writing, as the start opens it, come
-    before the lock, never waiting on the flock the old agent holds for its life. So a caller that may not
-    write that folder, as in a Codex lane's sandbox, refuses by the open's cause (`watch.locked`), as under
-    Landlock, which governs no chmod, or by the folder's, as on a read-only mount, and leaves the agent
-    serving every other lane. The next agent's bind is the one step of the start not tried first (DESIGN
-    §6.5). Else Stale naming `lock`; a start that fails after the lock refuses as `_remembered` does."""
+    as one step that only a caller able to do both takes (#664): the start's pre-flight (`_startable`) comes
+    before the lock, so a caller that cannot start the next, as one in a Codex lane's sandbox or one whose
+    project.toml names no keepassxc-cli, refuses there and leaves the agent serving every other lane. What
+    follows the lock is the next agent's own process (`_remembered`): the password's read and check, which
+    only that process may hold, and the bind of its socket, the one step a pre-flight could try and does not
+    (DESIGN §6.5). Else Stale naming `lock`, where the keyring cannot start one; a start that fails after the
+    lock refuses as `_remembered` does."""
     try:
-        _keyed(config.load(root), environ)
+        startable = _startable(root, environ)
     except NoAgent:
         raise Stale(STALE) from None
-    cause = "steward cannot open the vault's lock to start an agent on this code, so the older one runs on"
-    with watch.locked(_folder(root) / LOCK, top=events.local_dir(root), cause=cause, timeout=0):
-        pass
     _lock(root, None, None)
-    _remembered(root, environ)
+    _remembered(root, *startable)
 
 
 def _answered(
@@ -1462,10 +1490,11 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     if project.secret_backend != "keepassxc":
         raise Refusal("refused: secrets.backend is secret-service, which the desktop session unlocks")
     vault, folder = KeePassXC(project), _folder(root)
-    cause = "steward cannot take the vault's lock, so it starts no agent"
     _stdio()
     with (  # retried as long as a caller's look at it (`_connected`) holds it
-        watch.locked(folder / LOCK, top=events.local_dir(root), cause=cause, timeout=watch.PROBED) as held,
+        watch.locked(
+            folder / LOCK, top=events.local_dir(root), cause=UNSTARTED, timeout=watch.PROBED
+        ) as held,
         socket.socket(socket.AF_UNIX) as listener,
     ):
         if not held:

@@ -3424,17 +3424,20 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     refuses in a bare KeyError's words. A caller whose request an agent of an older protocol refused (one
     from before #664 states none, and refuses an unknown request with a bare KeyError, as `'value'` for #661's
     `set --field url`) never shows that refusal. Ending the old agent and starting the next are one step,
-    which only a caller that can do both takes: where the OS keyring starts an agent with no prompt (below)
-    and the caller can prepare the agent's folder and open the vault's lock there for writing, as the start
-    opens it (never waiting on the flock the old agent holds), which a Codex lane's sandbox may not, it ends
-    the old one as `lock` does, starts one from the keyring and asks again; else the old agent runs on,
-    serving every other caller, and the caller is refused: in one line naming `steward secret lock` without
-    the keyring, by the open's cause under Landlock, which governs no chmod, and by the folder's on a
-    read-only mount. The next agent's bind of its socket is the one step of the start not tried first: only
-    a sandbox that lets a caller write files there but not make a socket refuses it alone, which Codex's
-    does not, as its Landlock grants a writable folder all its rights together; a probe socket would be a
-    second name in the folder, left behind by a kill between its bind and its unlink. A request such an
-    agent answered, which it understood, stands.
+    which only a caller that can do both takes: where the start's pre-flight passes (below: every step of a
+    start from the OS keyring that can refuse before the next agent's own process, the keyring's look,
+    `keepassxc-cli`, the folder and the open of the vault's lock for writing among them, never waiting on the
+    flock the old agent holds), it ends the old one as `lock` does, starts one from the keyring and asks
+    again; else the old agent runs on, serving every other caller, and the caller is refused: in one line
+    naming `steward secret lock` without the keyring, else by the pre-flight's cause, as the open's under a
+    Codex lane's Landlock, which governs no chmod, the folder's on a read-only mount, or
+    `secrets.keepassxc_cli` where it names no executable since the old agent's unlock. After the lock only
+    the next agent's own process remains: the password's read and its check by `keepassxc-cli ls`, which no
+    process but that one may hold the password for, and the bind of its socket. The bind is the one step a
+    pre-flight could try and does not: only a sandbox that lets a caller write files there but not make a
+    socket refuses it alone, which Codex's does not, as its Landlock grants a writable folder all its rights
+    together; a probe socket would be a second name in the folder, left behind by a kill between its bind and
+    its unlink. A request such an agent answered, which it understood, stands.
     `steward watch tool`, while it runs this host's code, looks at the agent at each tick with a version
     request, which reads nothing, logs nothing and leaves the idle hour as it was: an agent whose code (its
     modules' and launcher's mtimes, `watch._code`, as it loaded them) is not this host's now, as after an
@@ -3608,10 +3611,13 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     the keyring's tools (`this host has no OS keyring steward reads`); the look (`the OS keyring holds no
     password for it`, whose remedy is `steward secret remember`; `the OS keyring that holds its password is
     locked`, whose remedy is to unlock it, as logging in does; or `steward cannot look into the OS keyring`
-    with the tool and its exit, never what it said); then `keepassxc-cli`, the folder, the vault's lock and
-    `unlock`'s checks of the socket's name, the vault and its key file, each as for `unlock`. A command whose
-    sandbox may not write `local/secret/`, as a Codex lane's, so refuses at the folder, before any read. Only
-    then is the password read, and only by the agent's own process: a grandchild of the command, so no
+    with the tool and its exit, never what it said); then `keepassxc-cli`, the folder, the open of the vault's
+    lock for writing, a socket made but never bound, and `unlock`'s checks of the socket's name, the vault and
+    its key file, each as for `unlock`. These are the start's pre-flight, one step that ending an agent of
+    older code shares (#664, above), all before the vault's lock is held. A command whose sandbox may not
+    write `local/secret/`, as a Codex lane's, so refuses there, before any read. The hold, a pipe and two
+    forks follow, which the system refuses only at a limit it has met. Only then is the password read, and
+    only by the agent's own process: a grandchild of the command, so no
     command steward execs has it as a child to reap. It hardens itself as `unlock` does, reads the password
     from the keyring tool's stdout, checks it with `ls`, binds and listens, and only then tells the command
     over a pipe that it listens, or its refusal, which the command gives as its own. A password `ls` refuses,

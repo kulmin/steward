@@ -232,8 +232,10 @@ out and the known limit stays as DESIGN states it.
 `orcabackend.codex_args`, at the root whatever the cwd, on `<root>/local/codex/root` as its `CODEX_HOME`,
 whose `auth.json` links the owner's (a file there that is no such link refuses the start): the coordinator's
 set, `NO_SERVERS_CODEX`, the question tools off, the root trusted by `-c projects`, each server the root's
-`.codex/config.toml` names disabled, `plain.codex_model` and `plain.codex_effort`, and
-`--dangerously-bypass-approvals-and-sandbox`, the mode the owner's skipped config sets, stated on the launch.
+`.codex/config.toml` names disabled (#649 later left them on and added the owner's user servers, by a
+profile in that home, as a plain `codex` at the root gets them), `plain.codex_model` and `plain.codex_effort`,
+and `--dangerously-bypass-approvals-and-sandbox`, the mode the owner's skipped config sets, stated on the
+launch.
 `root.started` names the set and `agent_mcp: ["codex_tui"]`. Steward hands it, as each Codex Orca lane, the
 owner's Codex home in `STEWARD_OWNER_CODEX_HOME`, so the commands it runs find the owner's, not its own (#517);
 a login that would chain through a home of steward's or dangle refuses the start.

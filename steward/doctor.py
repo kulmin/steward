@@ -56,7 +56,7 @@ from steward.init import (
     quoted,
     root_git,
 )
-from steward.orcabackend import bypass_unaccepted, said
+from steward.orcabackend import bypass_unaccepted, owner_config, said
 from steward.project import ProjectError, registered, registry_path, resolve, working_dir
 
 # The oldest git steward runs on: `root_git` pins GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM (git 2.32), and
@@ -302,6 +302,14 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("lease", *_lease(config, environ))
     if coordinator:  # what `lane start` refuses past
         check("lanes", *_budget(config, environ))
+    # What a Codex root gets none of, as it says (#649), shown while the root's agent is codex (`_root_agent`)
+    if coordinator and (unread := owner_config(environ)[1]):
+        try:
+            codex = _root_agent(config.root, config.agent)[1] == "codex"
+        except log.ERRORS:  # which root runs is unread, as the `watchers` line says, so the warning stands
+            codex = True
+        if codex:
+            check("codex.owner", "WARN", *unread)
     if coordinator:  # every lane's worktree, and the Orca registrations, which only the coordinator writes
         for missing in _missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)
@@ -429,6 +437,14 @@ def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool)
     return "OK", *pulled, "; this terminal coordinates it, so its pulls read it"
 
 
+def _root_agent(root: Path, agent: str) -> tuple[dict | None, str]:
+    """This host's root on record while it runs (`watch.armed`), and the root's agent: that root's, else
+    `agent`, the one `steward root` starts (`dispatch.agent`), never the caller's, as doctor may run in a
+    plain shell (#582)."""
+    last = watch.armed(root)
+    return last, last["agent"] if last else agent
+
+
 def _watchers(root: Path, agent: str, environ: dict[str, str]) -> tuple[str, ...]:
     """Which of the watchers that wake the coordinator run on this host, by the lock `steward now` reads, all
     of them detached, as `steward root` and `steward adopt` arm them (`watch.arm`), and for a Claude root
@@ -437,12 +453,10 @@ def _watchers(root: Path, agent: str, environ: dict[str, str]) -> tuple[str, ...
     that is to coordinate arms them itself by `steward adopt` (#593). A Claude root's relay arms each that
     stopped as it starts (`watch.claude_root`), so a re-arm of the relay, which the root runs itself, is the
     remedy; a Codex root runs no `inbox` (C1) and no relay, as Orca's nudge wakes it (C5), and arms each that
-    stopped by `steward adopt`. While `watch.away` says why, neither does. The root's agent is that of the
-    root on record, while it runs (`watch.armed`), else `agent`, the one `steward root` starts
-    (`dispatch.agent`), never the caller's: doctor may run in a plain shell (#582)."""
+    stopped by `steward adopt`. While `watch.away` says why, neither does. The root's agent: `_root_agent`."""
     try:
-        last = watch.armed(root)
-        codex = (last["agent"] if last else agent) == "codex"
+        last, runs = _root_agent(root, agent)
+        codex = runs == "codex"
         names = [name for name in watch.instances(root) if not (codex and name == "inbox")]
         stopped = [name for name in names if not watch.running(root, name)]
         relayed = codex or watch.relaying(root)

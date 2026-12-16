@@ -136,7 +136,8 @@ servers past B5 (DESIGN §2 Known limits): B3 did not test dispatch into a pre-l
   server; `lane.started` records the set. Steward marks the worktree trusted in Claude's config first, as
   Orca does for each agent it launches, since Claude reads no trust of the root's for a worktree (DESIGN §7
   item 4). `lane retire` closes the terminal. `steward root` starts Claude or Codex on the coordinator's set,
-  its Claude config in `local/root.mcp.json`, keeping the connectors `[mcp] connectors` lists, and logs
+  its Claude config in `local/root.mcp.json`, keeping the claude.ai connectors project.toml listed (#648
+  later gave the root the owner's own servers and connectors instead), and logs
   `root.started`. `steward secret header` prints a header server's headers through the broker, and `render`
   takes `header` servers. Codex Orca lanes and a Codex root session keep their user config's servers
   (DESIGN §2 Known limits). Nothing ran against a real Claude, Orca or MCP server, and nothing on a Mac.

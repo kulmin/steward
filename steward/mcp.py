@@ -187,27 +187,20 @@ def arguments(project: Config, servers: tuple[Server, ...], agent: str, worktree
     ]
 
 
-def claude_flags(
-    servers: tuple[Server, ...], mcp: list[str], connectors: tuple[str, ...] = (), **settings: object
-) -> list[str]:
-    """Claude's flags that give it `servers`, whose config `mcp` names (`arguments`), and no other (DESIGN §7
-    item 4): `--strict-mcp-config` keeps out every server outside that config, the claude.ai connectors among
-    them, and `--settings` allows those servers alone, a second guard, carrying `settings` too; `--no-chrome`
-    keeps out Claude in Chrome's server, which `~/.claude.json` or the environment can turn on past both. The
-    root session keeps the claude.ai `connectors` the owner lists by URL, which only the `--settings` list
-    then bounds (decision 18). Each entry is as Claude 2.1.322 matches it: a stdio server by name, a remote
-    one by its URL, as a connector by no other, and every remote one by URL alone once one entry is a URL."""
+def claude_flags(servers: tuple[Server, ...], mcp: list[str], **settings: object) -> list[str]:
+    """A lane's Claude flags that give it `servers`, whose config `mcp` names (`arguments`), and no other
+    (DESIGN §7 item 4): `--strict-mcp-config` keeps out every server outside that config, the claude.ai
+    connectors among them, and `--settings` allows those servers alone, a second guard, carrying `settings`
+    too; `--no-chrome` keeps out Claude in Chrome's server, which `~/.claude.json` or the environment can turn
+    on past both. Each entry is as Claude 2.1.322 matches it: a stdio server by name, a remote one by its URL,
+    and every remote one by URL alone once one entry is a URL."""
     entries = [
         {"serverUrl": server.url} if server.transport == "http" else {"serverName": server.name}
         for server in servers
     ]
-    allowed = {
-        "disableClaudeAiConnectors": not connectors,
-        "allowedMcpServers": [*entries, *({"serverUrl": url} for url in connectors)],
-    }
-    strict = [] if connectors else ["--strict-mcp-config"]
+    allowed = {"disableClaudeAiConnectors": True, "allowedMcpServers": entries}
     flags = json.dumps({**allowed, **settings}, separators=(",", ":"))
-    return [*mcp, *strict, "--no-chrome", "--settings", flags]
+    return [*mcp, "--strict-mcp-config", "--no-chrome", "--settings", flags]
 
 
 def _launched(project: Config, server: Server, lane: str | None) -> dict:

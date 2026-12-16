@@ -29,7 +29,7 @@ from pathlib import Path
 from steward import blobs, cache, clock, events, lanecmd, lanes, log, orca, plain, watch
 from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.orcabackend import OrcaBackend, cut, said
-from steward.project import resolve
+from steward.project import resolve, working_dir
 
 TYPES = {"lane.done": "worker_done", "lane.ask": "question", "lane.escalation": "escalation"}
 ENTRY_KINDS = (*TYPES, "inbox.message", "inbox.line")
@@ -73,7 +73,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
-        root = resolve(args.project, environ, Path.cwd()).root
+        root = resolve(args.project, environ, working_dir()).root
         if args.ack:
             connection = cache.refresh(root)
             try:

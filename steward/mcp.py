@@ -18,7 +18,7 @@ from typing import NamedTuple
 from steward import config, events, log
 from steward.config import AGENTS, MCP_ROLES, Config, ConfigError
 from steward.dispatch import CHECKOUT, Refused, escaped, parts, worktrees_dir
-from steward.project import _string, resolve
+from steward.project import _string, resolve, working_dir
 
 CATALOG = CHECKOUT / "catalog" / "mcp.toml"
 STEWARD = CHECKOUT / "bin" / "steward"  # what reads the vault for a server: `secret run`, `secret header`
@@ -268,7 +268,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     try:
-        root = resolve(args.project, os.environ, Path.cwd()).root
+        root = resolve(args.project, os.environ, working_dir()).root
         project = config.load(root)
         if args.action == "list":
             lines = [
@@ -283,7 +283,7 @@ def run(args: argparse.Namespace) -> int:
                 for server in sets(project)[args.role]
             ]
         else:
-            worktree = Path(os.path.abspath(args.worktree))
+            worktree = Path(os.path.abspath(working_dir() / args.worktree))
             if worktree.parent != worktrees_dir(root):
                 raise Refused(f"{worktree} is not a lane's worktree, in {worktrees_dir(root)}")
             servers = rendered(project, args.role, args.agent)

@@ -60,7 +60,7 @@ from steward import config, environment, events, lanes, lease, log, process, wat
 from steward.config import Config, ConfigError
 from steward.dispatch import SCRUBBED_NAMES, Marked, Refusal, Refused, Written, parts, probe
 from steward.events import EventError
-from steward.project import ProjectError, resolve
+from steward.project import ProjectError, resolve, working_dir
 from steward.scrub import SecretError
 
 # What a `keepassxc` read says, before any event and any prompt, when no agent holds the vault
@@ -334,7 +334,7 @@ def _binding(text: str) -> tuple[str, str, str]:
 def run(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
-        root = resolve(args.project, environ, Path.cwd()).root
+        root = resolve(args.project, environ, working_dir()).root
         if args.action == "run":
             _run(root, args, environ)
         actions = {
@@ -566,7 +566,7 @@ def _get(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     removed again when a read refuses."""
     project = config.load(root)
     _allowed(project.agent_prefix, args.entry, "entry")
-    path = os.path.abspath(args.to_file)
+    path = os.path.abspath(working_dir() / args.to_file)
     try:
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
@@ -869,7 +869,7 @@ def _allowed(prefix: str, name: str, what: str) -> None:
 
 def _lane(root: Path, environ: dict[str, str]) -> str | None:
     """The caller's lane by §2's role rule, which the caller's environment and cwd decide."""
-    return environment.role(environ, Path.cwd(), root, lanes.records(root))[1]
+    return environment.role(environ, working_dir(), root, lanes.records(root))[1]
 
 
 def located(name: str, configured: str) -> str | None:

@@ -45,6 +45,11 @@ def load():
                 time.sleep(0.02)
             except OSError:
                 break
+        # From Python 3.15 the standard library imports some modules only at their first use (`lazy import`),
+        # which a refusal at the open-file limit could not do (#425): each import is made at once, as before
+        # (#621)
+        if hasattr(sys, "set_lazy_imports_filter"):
+            sys.set_lazy_imports_filter(lambda *_: False)
         # `__main__` runs a command; the viewer's web stack is no other command's to pay for
         code, skipped = os.path.join(CHECKOUT, "steward"), {"__main__"} | ({"view"} - {*sys.argv})
         for module in pkgutil.iter_modules([code]):  # one that cannot be read is absent

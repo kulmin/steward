@@ -267,14 +267,23 @@ def test_every_command_and_action_declares_who_runs_it():
             1,
             "steward lease show: --project names {project}/nowhere, which has no project.toml",
         ),
+        (
+            "return",
+            "steward.config.load",
+            ["mcp", "render", "--agent", "claude", "--role", "author", "--worktree", "rel"],
+            {},
+            1,
+            "steward mcp render: {project}/rel is not a lane's worktree, in {project}/local/worktrees",
+        ),
     ],
-    ids=["refusal", "usage error", "log", "note", "blob", "cache", "lease"],
+    ids=["refusal", "usage error", "log", "note", "blob", "cache", "lease", "relative path"],
 )
 def test_at_the_open_file_limit_a_refusal_gives_its_own_words(project, event, where, argv, env, code, said):
     # A refusal imports no module and opens no file to word itself, which the open-file limit would refuse
     # too: what it needs is loaded before the command's first step (#425). A fresh `steward` of a command
     # whose module loads no lane command meets the limit once a write is refused, at a usage error, at the
     # step `log` refuses, and at the event `note` writes, which the limit itself refuses; and so does one of
-    # `blob`, `cache` and `lease` as its command starts, whose refusal `log` words.
+    # `blob`, `cache` and `lease` as its command starts, whose refusal `log` words, and one that makes a
+    # relative path absolute after its first step, against the cwd `cli.main` read before it (#621).
     done = limited(event, where, *argv, cwd=project, env=env)
     assert (done.returncode, done.stdout, done.stderr) == (code, "", said.format(project=project) + "\n")

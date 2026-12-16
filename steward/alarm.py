@@ -18,6 +18,7 @@ from xml.parsers.expat import ExpatError
 
 from steward import dispatch, environment, log
 from steward.dispatch import Refused, Written
+from steward.project import working_dir
 
 TIMER = "steward-alarm"  # the systemd units' name, the launchd agent's label
 DOMAIN = f"gui/{os.getuid()}"  # where launchd holds this user's agents
@@ -66,7 +67,7 @@ def run(args: argparse.Namespace) -> int:
         return doctor.run_alarm(args)
     try:
         if args.action in ("on", "off"):
-            role, _, why = environment.role(os.environ, Path.cwd(), None, {})
+            role, _, why = environment.role(os.environ, working_dir(), None, {})
             if role == "lane":
                 raise dispatch.Refusal("refused: the timer is the host's, not a lane's (", *why, ")")
         code, line = {"on": _on, "off": _off, "status": _status, "test": _test}[args.action]()

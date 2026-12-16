@@ -40,7 +40,7 @@ from steward import (
 )
 from steward.config import AGENTS, LANE_KINDS
 from steward.dispatch import NO_ASK_CLAUDE, Refused, parts
-from steward.project import resolve
+from steward.project import resolve, working_dir
 
 # Interactive Claude adds the IDE's MCP server past --strict-mcp-config and allowedMcpServers unless this is
 # falsy, which wins over `--ide`, `autoConnectIde` and the terminal it runs in (claude 2.1.322 bundle)
@@ -135,7 +135,7 @@ def run(args: argparse.Namespace) -> int:
     home (`orcabackend.codex_home`). Only this host's launch record, which no lane writes, says what runs,
     so a lane that runs this gets its own launch and role."""
     try:
-        cwd = Path.cwd()
+        cwd = working_dir()
         root = resolve(args.project, os.environ, cwd).root
         lane = environment.role(os.environ, cwd, root, lanes.records(root))[1]
         record = lanes.record(root, lane) if lane else None
@@ -163,7 +163,7 @@ def run_root(args: argparse.Namespace) -> int:
     records the set, the connector URLs Claude's allowlist admits and the server Codex adds of its own. It
     then arms the root's watchers (`_arm`)."""
     try:
-        root = resolve(args.project, os.environ, Path.cwd()).root
+        root = resolve(args.project, os.environ, working_dir()).root
         project = config.load(root)
         agent = args.agent or project.agent
         kept = list(project.mcp_connectors) if agent == "claude" else []
@@ -268,7 +268,7 @@ def run_adopt(args: argparse.Namespace) -> int:
     environ, lines = dict(os.environ), []
     code = 0
     try:
-        root = resolve(args.project, environ, Path.cwd()).root
+        root = resolve(args.project, environ, working_dir()).root
         if (found := environment.session()) is None:
             if environment.agent(environ) == "codex":  # its sandbox hides it: this says so, never who it is
                 raise _again(root)
@@ -440,7 +440,7 @@ def _kept(root: Path, project: config.Config, agent: str) -> list[str]:
 
 def run_memory(args: argparse.Namespace) -> int:
     try:
-        root = resolve(args.project, os.environ, Path.cwd()).root
+        root = resolve(args.project, os.environ, working_dir()).root
         path, count = export_memory(root)
     except log.ERRORS as error:
         print(log.inert(f"steward memory export: {log.recordable(*parts(error))}"), file=sys.stderr)

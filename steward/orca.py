@@ -27,6 +27,7 @@ from typing import NamedTuple
 
 from steward import environment, events, lanes, log, process
 from steward.dispatch import Marked, Parted, Written, parts
+from steward.project import working_dir
 
 REACH_TIMEOUT = 5.0
 CALL_TIMEOUT = 120.0
@@ -201,7 +202,7 @@ def coordinator(environ: Mapping[str, str], pull: bool = False) -> tuple[Path | 
     if not terminal:
         return None, why
     try:
-        cwd = Path.cwd()
+        cwd = working_dir()
     except FileNotFoundError:
         return None, ("the cwd no longer exists",)
     role, _, reason = environment.role(environ, cwd, root, lanes.records(root))

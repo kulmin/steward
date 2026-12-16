@@ -23,7 +23,7 @@ from pathlib import Path
 
 from steward import clock, events
 from steward.dispatch import Parted, Written
-from steward.project import ProjectError, resolve
+from steward.project import ProjectError, resolve, working_dir
 
 # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt; 3: expectations met,
 # overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status); 5: gates projected;
@@ -543,7 +543,7 @@ def run(args: argparse.Namespace) -> int:
 
     started = time.perf_counter()
     try:
-        root = resolve(args.project, os.environ, Path.cwd()).root
+        root = resolve(args.project, os.environ, working_dir()).root
         connection = refresh(root, rebuild=True)
         count = connection.execute("SELECT count(*) FROM events").fetchone()[0]
         files = connection.execute("SELECT count(*) FROM files").fetchone()[0]

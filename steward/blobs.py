@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 from steward import scrub
-from steward.project import ProjectError, resolve
+from steward.project import ProjectError, resolve, working_dir
 from steward.scrub import SecretError
 
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -254,7 +254,7 @@ def run(args: argparse.Namespace) -> int:
     from steward.log import inert, recordable
 
     try:
-        root = resolve(args.project, os.environ, Path.cwd()).root
+        root = resolve(args.project, os.environ, working_dir()).root
         if args.action == "put":
             content = sys.stdin.buffer.read() if args.file == "-" else Path(args.file).read_bytes()
             print(put(root, content))

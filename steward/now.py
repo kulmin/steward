@@ -30,7 +30,7 @@ from pathlib import Path
 from steward import blobs, cache, clock, config, dispatch, events, lanes, log, plain, watch
 from steward.dispatch import Refused, parts
 from steward.lanes import as_text
-from steward.project import resolve
+from steward.project import resolve, working_dir
 
 LIVE = ("starting", "running", "asked")
 # Where the host says how much memory is available, which the floor is held against (`host_memory`): Linux;
@@ -53,7 +53,7 @@ SHOWN: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("shown"
 def run(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
-        root = resolve(args.project, environ, Path.cwd()).root
+        root = resolve(args.project, environ, working_dir()).root
         zone = zoneinfo.ZoneInfo(config.load(root).timezone)
         connection = cache.refresh(root)
         try:
@@ -305,7 +305,7 @@ def configure_pin(parser: argparse.ArgumentParser) -> None:
 def run_pin(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
-        root = resolve(args.project, environ, Path.cwd()).root
+        root = resolve(args.project, environ, working_dir()).root
         ident = "pin_" + events.ulid(clock.millis(clock.now(environ)))
         data = {"id": ident, "text": " ".join(args.text)}
         # Inline, so a pin too long for one event is refused rather than shown as a blob reference.
@@ -327,7 +327,7 @@ def configure_unpin(parser: argparse.ArgumentParser) -> None:
 def run_unpin(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
-        root = resolve(args.project, environ, Path.cwd()).root
+        root = resolve(args.project, environ, working_dir()).root
         connection = cache.refresh(root)
         try:
             known = connection.execute("SELECT 1 FROM pins WHERE id = ?", (args.id,)).fetchone()

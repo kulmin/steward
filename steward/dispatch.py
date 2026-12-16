@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from steward import events, process
 from steward.config import Config, Repo
-from steward.project import GITHUB_REMOTE, ProjectError, registered
+from steward.project import GITHUB_REMOTE, ProjectError, registered, working_dir
 
 if TYPE_CHECKING:  # which imports this module
     from steward.lanes import Lane
@@ -433,14 +433,16 @@ def owner_codex_home(environ: Mapping[str, str]) -> str:
     """The owner's Codex home, absolute, which every steward command finds the same, in the owner's shell or
     in a Codex steward runs on a home of its own: `$STEWARD_OWNER_CODEX_HOME` there (`OWNER_CODEX_HOME`),
     else the home Codex runs on (`codex_dir`)."""
-    return os.path.abspath(os.path.expanduser(environ.get(OWNER_CODEX_HOME) or codex_dir(environ)))
+    return os.path.abspath(
+        working_dir() / os.path.expanduser(environ.get(OWNER_CODEX_HOME) or codex_dir(environ))
+    )
 
 
 def codex_dir(environ: Mapping[str, str]) -> str:
     """The home a Codex run in `environ` keeps its login and sessions in, absolute: `$CODEX_HOME`, else
     `~/.codex`."""
     home = environ.get("CODEX_HOME") or os.path.join(environ.get("HOME") or "~", ".codex")
-    return os.path.abspath(os.path.expanduser(home))
+    return os.path.abspath(working_dir() / os.path.expanduser(home))
 
 
 def worktrees_dir(root: Path) -> Path:

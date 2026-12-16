@@ -2916,7 +2916,7 @@ MARKERS = ["CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID"]
             "keepassxc",
             ["agents/app/api", "--field", "notes"],
             SHAPED,
-            "refused: keepassxc-cli writes an entry's password or TOTP secret only. The field: notes",
+            "refused: keepassxc-cli writes an entry's password, TOTP secret or URL only. The field: notes",
         ),
         ("keepassxc", ["agents/app/api"], SHAPED, LOCKED),
         ("keepassxc", ["agents/app/api"], "", ONE_LINE),
@@ -3140,6 +3140,36 @@ def test_set_stores_a_totp_secret_as_keepassxc_keeps_it(vault, project, tmp_path
     assert writes == [{"entry": entry, "field": "totp"} for entry in ("agents/app/api", "agents/app/new")]
     assert SEED.encode() not in logged(project) + vault.read_bytes()
     nowhere(tmp_path, done.stdout, done.stderr)
+
+
+def test_set_stores_a_url_that_secret_run_reads_back_by_its_field(vault, project, tmp_path):
+    # The MCP catalog reads a server's URL from its entry's URL field (`<entry>:URL`), so `set --field url`
+    # writes it (#661): as KeePassXC keeps it, in the unprotected attribute `URL`, replacing the old one, by
+    # the import that stores a TOTP secret, so the value reaches no argv. The fake vault then serves it, and
+    # `run` reads it into the command by that field. The entry's TOTP secret is kept.
+    configure(project, "keepassxc")
+    url = "https://dokploy.example/api"
+    old = "<String><Key>URL</Key><Value>https://old.example</Value></String>"
+    old += f'<String><Key>otp</Key><Value ProtectInMemory="True">otpauth://totp/api?secret={SEED}</Value></String>'
+    (tmp_path / "export.xml").write_text(PIPEFUL.replace("<Times>", f"{old}<Times>"))
+    with unlocked(project, tmp_path):
+        done = steward("secret", "set", "agents/app/api", "--field", "url", cwd=project, stdin=f"{url}\n")
+        entry = ET.parse(tmp_path / "imported.xml").find("Root/Group/Group/Group/Entry")
+        strings = [(string.findtext("Key"), string.find("Value")) for string in entry.iter("String")]
+        [stored] = [value for key, value in strings if key == "URL"]
+        given(tmp_path, stored.text)
+        script = f'printf %s "$X" > "{tmp_path / "got"}"'
+        read = steward(
+            "secret", "run", "--env", "X=agents/app/api:URL", "--", "sh", "-c", script, cwd=project
+        )
+    assert [(each.returncode, each.stdout, each.stderr) for each in (done, read)] == [(0, "", "")] * 2
+    assert sorted(key for key, _ in strings) == ["Notes", "Title", "URL", "otp"] and stored.attrib == {}
+    assert (tmp_path / "got").read_text() == url
+    calls = vault.read_text().splitlines()
+    assert calls[2].startswith("keepassxc-cli import ") and url not in vault.read_text()
+    assert f"{calls[-1]}\n" == keepassxc(project, "show", "-s", "-a", "URL", "agents/app/api")
+    written = [event["data"] for event in secret_events(project) if event["kind"] == "secret.write"]
+    assert written == [{"entry": "agents/app/api", "field": "url"}]
 
 
 @pytest.mark.parametrize("backend", ["secret-service", "keepassxc"])

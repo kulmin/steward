@@ -88,6 +88,12 @@ TOTP = "totp"  # the field whose value is an entry's current TOTP code, never it
 # in KeePassXC 2.8 (`Entry::updateTotp`): `otp`, the legacy `TOTP Settings` (an otpauth URI, KeeOTP's form
 # or a period beside `TOTP Seed`) and KeePass 2.x's `TimeOtp-Secret-Base32`. No read hands them out
 SEEDS = ("otp", "totp seed", "totp settings", "timeotp-secret-base32")
+# Each field `set` writes as an attribute through an import (`KeePassXC._attribute`), as keepassxc-cli takes
+# none on stdin and a value never goes in argv: the attribute's key, whether KeePassXC protects it, and each
+# attribute it replaces, matched regardless of case. The URL holds no secret, as KeePassXC publishes it on the
+# desktop path (DESIGN §6.5), but the MCP catalog reads it (#661)
+ATTRIBUTES = {TOTP: ("otp", True, SEEDS), "url": ("URL", False, ("url",))}
+WRITTEN = ("password", *ATTRIBUTES)  # every field `set` writes, so every one the MCP catalog may read (`mcp`)
 VAULT = Path("vault", "agents.kdbx")  # below the root
 UNMADE = (  # what resume and doctor say while `unmade`
     "the project has no vault here yet, so no lane reads a secret; where no other machine has one, the owner "
@@ -244,16 +250,16 @@ def configure(parser: argparse.ArgumentParser) -> None:
     written = actions.add_parser(
         "set",
         parents=[global_options()],
-        help="write an entry's password or TOTP secret, read from stdin alone",
-        description="Write <entry>'s password, or its TOTP secret as KeePassXC keeps it, from stdin: typed "
-        "without echo at a terminal, or piped.",
+        help="write an entry's password, TOTP secret or URL, read from stdin alone",
+        description="Write <entry>'s password, its TOTP secret as KeePassXC keeps it, or its URL, from "
+        "stdin: typed without echo at a terminal, or piped.",
     )
     written.add_argument("entry", type=_entry, metavar="<entry>")
     written.add_argument(
         "--field",
         default="password",
         metavar="<field>",
-        help=f"password, or {TOTP}: an otpauth://totp/ URI or a bare base32 seed",
+        help=f"password; {TOTP}, an otpauth://totp/ URI or a bare base32 seed; or url",
     )
     got = actions.add_parser(
         "get", parents=[global_options()], help="write an entry's password into a new file of mode 600"
@@ -318,10 +324,17 @@ def _entry(text: str) -> str:
     return text
 
 
-def _binding(text: str) -> tuple[str, str, str]:
-    """`NAME=<entry>[:field]` as the variable, the entry and its field: the password unless named."""
-    name, equals, spec = text.partition("=")
+def field_of(spec: str) -> tuple[str, str]:
+    """`<entry>[:field]` as the entry and its field, which follows the last colon: the password unless named.
+    `run`, `header` and the MCP catalog (`mcp`) read a binding by this one grammar."""
     entry, _, field = spec.rpartition(":") if ":" in spec else (spec, "", "password")
+    return entry, field
+
+
+def _binding(text: str) -> tuple[str, str, str]:
+    """`NAME=<entry>[:field]` as the variable, the entry and its field (`field_of`)."""
+    name, equals, spec = text.partition("=")
+    entry, field = field_of(spec)
     if not (name and equals and entry and field):
         raise argparse.ArgumentTypeError("takes NAME=<entry>[:field]")
     try:
@@ -510,11 +523,12 @@ def left(root: Path) -> list[str]:
 
 
 def _set(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    """Make the entry's password, or its TOTP secret (`KeePassXC._totp`), the value on stdin (`_given`),
-    through the agent alone, which writes the `secret.write` event first: keepassxc-cli writes no other field,
-    and writes through Secret Service are unverified (DESIGN §6.5). Every refusal that needs no value comes
-    before stdin is read, a host's that does not hold the lease (§6.2) and a locked vault's too; only the
-    agent's own checks, of the prefix it was unlocked with and of a TOTP secret's form, come after."""
+    """Make the entry's password, or its TOTP secret or URL (`KeePassXC._attribute`), the value on stdin
+    (`_given`), through the agent alone, which writes the `secret.write` event first: steward writes no other
+    field (WRITTEN), and writes through Secret Service are unverified (DESIGN §6.5). Every refusal that needs
+    no value comes before stdin is read, a host's that does not hold the lease (§6.2) and a locked vault's
+    too; only the agent's own checks, of the prefix it was unlocked with and of a TOTP secret's form, come
+    after."""
     project = config.load(root)
     _allowed(project.agent_prefix, args.entry, "entry")
     if project.secret_backend != "keepassxc":
@@ -523,15 +537,15 @@ def _set(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             "unverified"
         )
     field = args.field.lower()
-    if field not in ("password", TOTP):
-        refused = Marked((f"refused: {KeePassXC.name} writes an entry's password or TOTP secret only",))
+    if field not in WRITTEN:
+        refused = Marked((f"refused: {KeePassXC.name} writes an entry's password, TOTP secret or URL only",))
         raise Refusal(*refused.marked("The field", Written(args.field)))
     lease.hold(root, environ)  # only the holder writes the vault: re-read from origin each time
     with _reached(root, environ):  # a locked vault refuses before the value is read
         pass
-    # A TOTP secret goes under its own key, which an agent unlocked before #532 refuses, never writing it as
-    # the password
-    request = {"write": args.entry, ("value" if field == "password" else TOTP): _given()}
+    # A field but the password goes under its own key, which an agent unlocked before it was written (#532,
+    # #661) refuses, never writing it as the password
+    request = {"write": args.entry, ("value" if field == "password" else field): _given()}
     _asked(root, {**request, "lane": _lane(root, environ)}, environ)
     return 0
 
@@ -1669,8 +1683,8 @@ class KeePassXC:
 
     def answer(self, request: dict, live: Callable[[], bool], by: float, held: int | None = None) -> dict:
         """A caller's request: the values of entries' fields, its current TOTP code for the field `totp` and
-        never a TOTP secret (SEEDS), a group's names, modified times and TOTP marks, or an entry's password or
-        TOTP secret written, each logged by name before the read or the write, with the lane the caller
+        never a TOTP secret (SEEDS), a group's names, modified times and TOTP marks, or an entry's field
+        written (WRITTEN), each logged by name before the read or the write, with the lane the caller
         names, each call of it ended by the deadline `by`. No call starts once `live()` fails, as the agent's
         session or idle hour ended: the answer then holds fewer values or no names; `_serve` sends none. A
         read marked `fd` puts its value in a file the agent makes before the event (`_filed`), in a folder no
@@ -1689,16 +1703,17 @@ class KeePassXC:
             names = [[modified, path, *([TOTP] if totp else [])] for path, modified, totp in rows]
             return {"names": [name for name in names if name[1].startswith(f"{group}/")]}
         if "write" in request:
-            entry, field = _text(request["write"]), TOTP if TOTP in request else "password"
-            value = _text(request[TOTP if field == TOTP else "value"])
+            entry = _text(request["write"])
+            field = next((name for name in ATTRIBUTES if name in request), "password")
+            value = _text(request[field if field in ATTRIBUTES else "value"])
             _allowed(self.prefix, entry, "entry")
             value = _stored(entry, value) if field == TOTP else value  # its form refuses before the event
             data = {"entry": entry, "field": field}
             events.append(self.root, "secret.write", actor=lanes.actor(lane), data=data, environ=os.environ)
             if not live():
                 return {}
-            if field == TOTP:
-                self._totp(entry, value, live, by)
+            if field in ATTRIBUTES:
+                self._attribute(entry, field, value, live, by)
             else:
                 self._write(entry, value, live, by)
             return {}
@@ -1755,17 +1770,18 @@ class KeePassXC:
                 why = f"the entry's TOTP secret is malformed: {error}"
         raise Refusal(*Marked((f"refused: {why}",)).marked("The entry", Written(entry)))
 
-    def _totp(self, entry: str, uri: str, live: Callable[[], bool], by: float) -> None:
-        """Make `uri` the entry's TOTP secret as KeePassXC's own setup keeps it: in the protected attribute
-        `otp`, dropping every other attribute that holds a secret (SEEDS): KeePassXC reads the legacy
-        `TOTP Settings` first, and an old secret must not stay beside the new one. keepassxc-cli writes no
-        attribute, so the agent exports the vault as XML, sets it on the entry with a later modified time,
-        imports that into a vault of its own with the same password and key file, and merges that in: the
-        merge takes the newer entry alone, keeping the one it replaces in the entry's history. The export
-        reaches the import through a pipe alone, never a file, whose blocks would keep the whole vault in
-        plain text after its unlink; the imported vault is in a folder of its own beside the socket, removed
-        after. An entry the export lacks refuses: `set` makes one with its password. The import and the
-        merge each start only while `live()` holds, as the export did (`answer`)."""
+    def _attribute(self, entry: str, field: str, value: str, live: Callable[[], bool], by: float) -> None:
+        """Make `value` the entry's `field` as KeePassXC's own setup keeps it (ATTRIBUTES): the URL in `URL`;
+        a TOTP secret, an otpauth URI, in the protected attribute `otp`, dropping every other attribute that
+        holds a secret (SEEDS): KeePassXC reads the legacy `TOTP Settings` first, and an old secret must not
+        stay beside the new one. keepassxc-cli writes no attribute, so the agent exports the vault as XML,
+        sets it on the entry with a later modified time, imports that into a vault of its own with the same
+        password and key file, and merges that in: the merge takes the newer entry alone, keeping the one it
+        replaces in the entry's history. The export reaches the import through a pipe alone, never a file,
+        whose blocks would keep the whole vault in plain text after its unlink; the imported vault is in a
+        folder of its own beside the socket, removed after. An entry the export lacks refuses: `set` makes
+        one with its password. The import and the merge each start only while `live()` holds, as the export
+        did (`answer`)."""
         tree = ET.fromstring(self.call(["export", "-f", "xml"], [], "entry", entry, by))
         *groups, title = entry.split("/")
         nodes = tree.findall("Root/Group")  # the root group, whose name no path holds
@@ -1776,12 +1792,13 @@ class KeePassXC:
         if not found:
             refused = "refused: the vault holds no such entry; `steward secret set` makes it with a password"
             raise Refusal(*Marked((refused,)).marked("The entry", Written(entry)))
+        key, protected, replaced = ATTRIBUTES[field]
         for string in found[0].findall("String"):
-            if (string.findtext("Key") or "").casefold() in SEEDS:
+            if (string.findtext("Key") or "").casefold() in replaced:
                 found[0].remove(string)
         added = ET.SubElement(found[0], "String")
-        ET.SubElement(added, "Key").text = "otp"
-        ET.SubElement(added, "Value", ProtectInMemory="True").text = uri
+        ET.SubElement(added, "Key").text = key
+        ET.SubElement(added, "Value", {"ProtectInMemory": "True"} if protected else {}).text = value
         modified, form = found[0].find("Times/LastModificationTime"), "%Y-%m-%dT%H:%M:%SZ"
         then = datetime.datetime.strptime(modified.text or "", form) + datetime.timedelta(seconds=1)
         modified.text = max(then, datetime.datetime.now(datetime.UTC).replace(tzinfo=None)).strftime(form)
@@ -1798,7 +1815,7 @@ class KeePassXC:
 
             feeder = threading.Thread(target=fed)  # the XML may be more than the pipe holds
             feeder.start()
-            imported = str(Path(made, "totp.kdbx"))
+            imported = str(Path(made, "entry.kdbx"))
             argv = [self.path, "import", "-q", "--set-key-file", str(self.key_file), "-p", f"/dev/fd/{read}"]
             try:
                 if live():  # import reads the password twice, as typed and repeated

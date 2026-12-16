@@ -67,7 +67,10 @@ class Server(NamedTuple):
 
 
 def catalog() -> dict[str, Server]:
-    """The catalog's servers by name, validated, so no set holds one its agent cannot start."""
+    """The catalog's servers by name, validated, so no set holds one its agent cannot start, nor one that
+    reads a vault field no steward command fills (#661)."""
+    from steward import secret  # here: its import of watch reaches this module through each backend
+
     try:
         top = config._Table(CATALOG, "", tomllib.loads(CATALOG.read_text(encoding="utf-8")))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
@@ -89,6 +92,10 @@ def catalog() -> dict[str, Server]:
             raise table.error("auth", f"{auth} is not for a {transport} server")
         if bool(entries) != (auth in ("env", "header")):
             raise table.error("entries", f"are for auth env or header, and auth is {auth}")
+        fields = [secret.field_of(entry)[1] for entry in entries.values()]
+        if unwritten := [field for field in fields if field.casefold() not in secret.WRITTEN]:
+            never = "which `steward secret set` never writes"
+            raise table.error("entries", f"read {', '.join(unwritten)}, {never}")
         agents = table.strings("agents")
         if not agents or not set(agents) <= set(AGENTS):
             raise table.error("agents", f"must name {' or '.join(AGENTS)}")

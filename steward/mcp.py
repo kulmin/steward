@@ -283,7 +283,7 @@ def run(args: argparse.Namespace) -> int:
                 for server in sets(project)[args.role]
             ]
         else:
-            worktree = Path(os.path.abspath(args.worktree))
+            worktree = Path(os.path.abspath(working_dir() / args.worktree))
             if worktree.parent != worktrees_dir(root):
                 raise Refused(f"{worktree} is not a lane's worktree, in {worktrees_dir(root)}")
             servers = rendered(project, args.role, args.agent)

@@ -566,7 +566,7 @@ def _get(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     removed again when a read refuses."""
     project = config.load(root)
     _allowed(project.agent_prefix, args.entry, "entry")
-    path = os.path.abspath(args.to_file)
+    path = os.path.abspath(working_dir() / args.to_file)
     try:
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:

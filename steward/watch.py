@@ -267,7 +267,9 @@ def _interval(text: str) -> float:
 
 
 def run(args: argparse.Namespace) -> int:
-    renewal = _Renewal(os.environ.pop(RENEWED, None), lambda: resolve(args.project, environ, working_dir()))
+    # `ready` foresees the next start, which reads the cwd anew, so it reads it anew too, never this start's
+    # (`working_dir`): a cwd removed since refuses that start (`cli._refusal`), which must not take over.
+    renewal = _Renewal(os.environ.pop(RENEWED, None), lambda: resolve(args.project, environ, Path.cwd()))
     environ, watcher, parent = dict(os.environ), WATCHERS.get(args.watcher), args.wake or args.parent
     if watcher is None and (args.group or parent):
         takes = "takes no group, --wake or --parent"

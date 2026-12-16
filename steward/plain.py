@@ -275,7 +275,10 @@ def socket(record: dict, environ: Mapping[str, str]) -> Path:
         return Path(record["server"])
     root = Path(record["worktree"]).parents[2]
     digest = hashlib.sha256(os.fsencode(os.path.realpath(root))).hexdigest()
-    directory = Path(os.path.realpath(environ.get("TMUX_TMPDIR") or "/tmp"), f"tmux-{os.getuid()}")
+    directory = Path(
+        os.path.realpath(project.working_dir() / (environ.get("TMUX_TMPDIR") or "/tmp")),
+        f"tmux-{os.getuid()}",
+    )
     return directory / ("steward-" + digest[:SOCKET_NAME])
 
 

@@ -56,6 +56,7 @@ from steward import (
 )
 from steward import expect as expect_module
 from steward import orca as orca_module
+from steward import project as project_module
 from steward.clock import Hlc
 from steward.dispatch import RESTORE, Refusal, Written
 from steward.expect import close_lane as expectations_close
@@ -533,6 +534,28 @@ def test_a_relay_starts_after_the_lines_a_codex_root_got_and_before_those_a_clau
     relay = watching("relay", project)
     assert [relay.line(), relay.line()] == lines[1:]
     relay.quiet()
+
+
+def test_a_relay_whose_cwd_was_removed_stays_on_its_code(project, tmp_path, monkeypatch):
+    # A start reads the cwd anew and refuses one that is gone (`cli._refusal`), so the relay goes over to new
+    # code only while its cwd is there, never by the cwd its own start read (`working_dir`): it would die on
+    # the next tool update, and the root lose its Monitor (#621).
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    monkeypatch.setattr(project_module, "CWD", gone)  # as `cli.main` read it
+    monkeypatch.setenv("STEWARD_PROJECT", str(project))
+    gone.rmdir()
+    renewals = []
+    monkeypatch.setattr(
+        watch, "relay", lambda root, environ, interval, renewal: renewals.append(renewal) or 0
+    )
+    action = argparse.Namespace(
+        watcher="relay", group=None, project=None, interval=None, wake=None, parent=None
+    )
+    assert watch.run(action) == 0
+    with pytest.raises(FileNotFoundError):
+        renewals[0].ready()
 
 
 def test_a_claude_root_s_watchers_run_detached_and_its_one_relay_prints_their_lines_and_arms_stopped_ones(

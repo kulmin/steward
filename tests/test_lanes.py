@@ -1868,6 +1868,7 @@ def test_a_plain_lane_launches_with_exactly_its_role_s_mcp_servers_and_records_t
         assert argv[argv.index("--allowedTools") + 1] == "Bash,Read,Edit,Write,Glob,Grep,mcp__dokploy-staging"
         settings = json.loads(argv[argv.index("--settings") + 1])
         assert settings["allowedMcpServers"] == [{"serverName": "dokploy-staging"}]
+        assert "enableAllProjectMcpServers" not in settings  # the root's alone (#648)
         servers = json.loads(Path(argv[argv.index("--mcp-config") + 1]).read_text())["mcpServers"]
     else:
         overrides = [value for value in argv if value.startswith("mcp_servers.")]

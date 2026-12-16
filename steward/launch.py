@@ -1,6 +1,7 @@
-"""`steward launch` and `steward root` (DESIGN §7 item 4): the interactive agents steward starts on a role's
-MCP servers alone, an Orca lane's in its terminal and the root session, rather than the user-global set; and
-`steward adopt` (DESIGN §2), by which a session started some other way becomes the root.
+"""`steward launch` and `steward root` (DESIGN §7 item 4): the interactive agents steward starts, an Orca
+lane's in its terminal on its role's MCP servers alone, rather than the user-global set, and the root session
+on the coordinator's servers beside the owner's own; and `steward adopt` (DESIGN §2), by which a session
+started some other way becomes the root.
 
 Each start execs its agent, so the agent runs as it would on its own: the same process and terminal, every
 signal reaching it, and its exit status the command's."""
@@ -11,14 +12,11 @@ import argparse
 import contextlib
 import json
 import os
-import re
 import sys
 import time
-import unicodedata
 import zoneinfo
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from urllib.parse import unquote
 
 from steward import (
     cache,
@@ -54,49 +52,6 @@ AGAIN = (
     "nothing."
 )
 WAITED = 60.0  # seconds it waits for another one to end
-# Claude 2.1.322 matches an `allowedMcpServers` `serverUrl` entry against a server's URL (`l3` in its bundle)
-# as its WHATWG URL parser reads the entry: `*` is a wildcard in all but the user and the fragment, and a path
-# that parses to `/` with no query matches every path on the host unless the entry ends in `/` once its
-# caller has removed every tab, LF and CR; all else it compares exactly. A connector entry is refused if and
-# only if Claude would match more than one endpoint by it, or it names no network host, which every
-# connector's URL does (DESIGN §7 item 4).
-
-
-def refusal(url: str) -> str | None:
-    """Why Claude would match more than one endpoint, or no connector, by the connector entry `url`, or None
-    when it matches at most the one endpoint the entry names (none when it cannot parse the entry's host)."""
-    entry = url.translate(dict.fromkeys((9, 10, 13)))  # as Claude's caller hands it to the matcher
-    text = entry.strip("".join(map(chr, range(33))))
-    head, _, query = text.partition("#")[0].partition("?")
-    scheme = re.match(r"(\*|[A-Za-z][A-Za-z0-9+.-]*):", head)
-    rest = head[scheme.end() :] if scheme else ""
-    special = scheme and scheme[1].lower() in ("http", "https", "ws", "wss", "ftp")
-    if special:  # any run of `/` or `\` starts the host, and `\` is a `/`
-        rest = rest.replace("\\", "/").lstrip("/")
-    elif scheme and scheme[1].lower() != "file" and rest.startswith("//"):
-        rest = rest[2:]
-    else:
-        rest = ""
-    authority, slash, path = rest.partition("/")
-    host = authority.rpartition("@")[2]  # and its port
-    if not host:
-        return "Claude matches every server by '*'" if entry == "*" else "it names no network host"
-    segments: list[str] = []
-    parts = path.split("/") if slash else []
-    for index, part in enumerate(parts):
-        dots = part.lower().replace("%2e", ".")
-        if dots == "..":
-            del segments[-1:]
-        if dots not in (".", ".."):
-            segments.append(part)
-        elif index == len(parts) - 1:  # a dot segment last leaves a `/`
-            segments.append("")
-    decoded = unicodedata.normalize("NFKC", unquote(host)) if special else host
-    if "*" in "".join((scheme[1], decoded, query, *segments)):
-        return "Claude reads its '*' as a wildcard, matching more than one endpoint"
-    if segments in ([], [""]) and not query and not entry.endswith("/"):
-        return "Claude would match every path on this host"
-    return None
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -155,31 +110,30 @@ def run(args: argparse.Namespace) -> int:
 
 def run_root(args: argparse.Namespace) -> int:
     """Start the root session on the coordinator's servers, with the deny of its question tool on its own
-    launch, whatever guard file the root has (#448): Claude, at any cwd, with its config in the root's
-    `local/` and the claude.ai connectors project.toml lists by URL (`[mcp] connectors`, decision 18), as
-    Claude 2.1.322 admits a connector by no other key; or Codex at the root, as a Codex Orca lane starts
-    (`orcabackend.codex_args`), on a home of its own in the root (`orcabackend.codex_home`) that holds the
-    project's notes as they are now (`export_memory`). `root.started`
-    records the set, the connector URLs Claude's allowlist admits and the server Codex adds of its own. It
-    then arms the root's watchers (`_arm`)."""
+    launch, whatever guard file the root has (#448), at the root whatever the caller's cwd: Claude, with its
+    config in the root's `local/` added to every server and claude.ai connector a plain `claude` at the root
+    would get, so never the `.mcp.json` of a `src/<repo>` checkout it was called from, and every project
+    `.mcp.json` server it reads there approved, the root's own and those in any folder above it, so no restart
+    waits on the owner at Claude's dialog (decision 18); or
+    Codex, as a Codex Orca lane starts (`orcabackend.codex_args`), on a home of its own in the root
+    (`orcabackend.codex_home`) that holds the project's notes as they are now (`export_memory`).
+    `root.started` records the set and the server Codex adds of its own. It then arms the root's watchers
+    (`_arm`)."""
     try:
         root = resolve(args.project, os.environ, working_dir()).root
         project = config.load(root)
         agent = args.agent or project.agent
-        kept = list(project.mcp_connectors) if agent == "claude" else []
-        for url in kept:  # a wider match would admit servers nobody listed, the user config's among them
-            if reason := refusal(url):
-                raise Refused(
-                    f"project.toml's mcp.connectors lists {url!r}: {reason}. Steward refuses an entry "
-                    "Claude would match more than one endpoint by, or no connector by: list the connector's "
-                    "own URL, and a bare origin ending in '/', as 'https://mcp.stripe.com/'"
-                )
         servers = mcp.rendered(project, "coordinator", agent)
         rendered = mcp.arguments(project, servers, agent, None)
-        data = {"agent": agent, "mcp": [server.name for server in servers], "connectors": kept}
+        data = {"agent": agent, "mcp": [server.name for server in servers]}
         prompt = [AGAIN.format(agent=agent)] if args.again is not None else []
         if agent == "claude":
-            argv = ["claude", *mcp.claude_flags(servers, rendered, tuple(kept), **NO_ASK_CLAUDE)]
+            # No --strict-mcp-config, allowedMcpServers or disableClaudeAiConnectors: unlike a lane's
+            # (`mcp.claude_flags`), the root keeps the owner's own servers and connectors, and approves every
+            # project .mcp.json server it reads, the root's own and those in any folder above it, itself, so
+            # no restart stops at Claude's dialog for a new one (#648)
+            settings = {**NO_ASK_CLAUDE, "enableAllProjectMcpServers": True}
+            argv = ["claude", *rendered, "--no-chrome", "--settings", json.dumps(settings)]
             argv += ["--resume", args.again, *prompt] if args.again else prompt
             if args.again is not None and (home := (watch.recorded(root) or {}).get("home")):
                 # On the home its conversation is in, which the shell it is typed into may not name: as
@@ -198,7 +152,7 @@ def run_root(args: argparse.Namespace) -> int:
             version = restart.installed("codex", os.environ)
             known = {"session": args.again or None, "home": str(home), "version": version}
             given, data["agent_mcp"] = orcabackend.codex_env(os.environ, home), orcabackend.CODEX_OWN
-            os.chdir(root)
+        os.chdir(root)
         _guards(root)  # for a session started there without steward's flags
         _arm("root", project, agent, _record(root, data, os.environ, known=known)["pid"])
         os.execvpe(argv[0], argv, {**os.environ, **given})
@@ -431,7 +385,7 @@ def _kept(root: Path, project: config.Config, agent: str) -> list[str]:
     names = [server.name for server in mcp.sets(project)["coordinator"] if agent in server.agents]
     lines = [
         "kept: the MCP servers this session started with, so a tool of the coordinator's set"
-        f" ({', '.join(names) or 'empty'}) may be missing here, and one outside it may be here"
+        f" ({', '.join(names) or 'empty'}) may be missing here"
     ]
     if agent == "codex":
         lines.append(f"kept: no project notes were loaded: read {root / 'memory' / 'MEMORY.md'} now")

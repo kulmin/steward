@@ -1804,16 +1804,6 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     something that types a wake into the root's terminal, as Orca does, which none has built or tested: C5
     built the Orca route alone, whose wake is an Orca message to the root's Run, so `steward root` arms the
     watchers only in the root's Orca terminal, and on plain this limit stands.
-  - A Claude root session started with `[mcp] connectors` runs without `--strict-mcp-config`, and Claude
-    2.1.322 then admits every remote server by its URL alone (§7 item 4). So a server of the owner's user or
-    local config, or of a project `.mcp.json` the owner approved, such as one `src/<repo>` tracks, at the
-    URL of an http server of the root's set or of a listed connector comes in under its own name, with its
-    own headers or auth (B5's live check on #505, item g). As steward refuses a connector entry Claude would
-    match more than one endpoint by (§7 item 4), it reaches no endpoint outside the set, but perhaps with
-    other credentials. No allowlist entry keeps it out, as a `deniedMcpServers` URL entry would deny the
-    set's server too. Remedy: a root that needs no connector lists none, and keeps `--strict-mcp-config`;
-    one that does keeps no server of its own at a URL of the set under another name.
-    Lanes are not affected: each keeps `--strict-mcp-config`.
   - The log does not authenticate messages: a lane that can write it (a Codex lane) can address a
     `lane.message` to any lane, including a Claude one, which reads it at its next `lane check` or
     relaunch. Authenticated delivery is a later decision.
@@ -4111,10 +4101,10 @@ How to handle it flexible?"*
    user-global servers:
    - **Claude Code**: it writes `<worktree>.mcp.json`, next to the worktree and outside the checkout, and
      launches with `--mcp-config <worktree>.mcp.json --strict-mcp-config`. It adds `--settings` carrying
-     `disableClaudeAiConnectors: true` (connectors are off unless the role lists one) and an
+     `disableClaudeAiConnectors: true` and an
      `allowedMcpServers` list equal to the role set, so nothing else can load: a stdio server by name
      (`{"serverName": "<name>"}`), an http one by its URL (`{"serverUrl": "<url>"}`), as Claude 2.1.322
-     matches every remote server by URL alone once one entry is a URL, as the root's connectors are. A plain lane keeps its fixed `--allowedTools` list and gains exactly `mcp__<server>`, that
+     matches every remote server by URL alone once one entry is a URL. A plain lane keeps its fixed `--allowedTools` list and gains exactly `mcp__<server>`, that
      server's tools, for each server of the set, and nothing for any other (#388). `--strict-mcp-config` alone
      already keeps out every server not in `--mcp-config`: user, project and plugin servers and the
      claude.ai connectors (B3, claude 2.1.322); the `--settings` keys are a second guard. Two servers Claude
@@ -4140,37 +4130,31 @@ How to handle it flexible?"*
      `[mcp_servers.*]` table, and `-c mcp_servers.cloudflare.enabled=false` against the plugin's
      `cloudflare` server makes Codex refuse to start (`invalid transport`).
    - **The root session** starts through `steward root` (Claude) or `steward root --agent codex`, which
-     uses the same generator with the coordinator role and execs the agent at the coordinator's cwd. Claude's
-     config is the root's own, `<root>/local/root.mcp.json`, never outside the root, and its servers read
-     the vault as no lane (no `STEWARD_LANE`). It takes `claude_flags` as a lane does, with
-     `CLAUDE_CODE_AUTO_CONNECT_IDE=0` and the deny of its question tool in its `--settings`, but keeps the
-     claude.ai connectors `[mcp] connectors` lists (decision 18), each by its URL, as the account's connector
-     list gives it: Claude 2.1.322 admits a connector by `serverUrl` alone, and blocks one listed by name
-     ("blocked by enterprise policy", B5's live check). The rule: an entry is refused if and only if
-     Claude would match more than one endpoint by it, or it names no network host, which every connector's
-     URL does (`launch.refusal`). Claude's URL matcher (`l3` in the bundle) reads the entry as its WHATWG URL
-     parser does, takes `*` as a wildcard in all but the user and the fragment, and matches every path on
-     the host when the path parses to `/`, there is no query and the entry does not end in `/` once its
-     caller has removed every tab, LF and CR (a bare origin, and with it `?`, `:443`, `#f`, `user@`, a
-     trailing space, a `.` or `..` segment, `%2e` and `\`); all else it compares exactly, scheme, host,
-     port, path and query. So a connector URL is kept whatever its form, Claude Docs'
-     `https://api.anthropic.com/v1/pages/mcp`, GitHub's `https://api.githubcopilot.com/mcp/`, Hugging
-     Face's `https://huggingface.co/mcp?login`, Supabase's
-     `https://mcp.supabase.com/mcp?project_ref=<ref>&read_only=true`, with one exception: a bare origin as
-     its provider writes it (Stripe's `https://mcp.stripe.com`) is refused, and kept only in its one exact
-     form, ending in `/` (`https://mcp.stripe.com/`), which the refusal names. Every other entry refuses the
-     launch, by name and reason, before anything is written. Fuzzed against the matcher run verbatim, after
-     its caller's removal of tabs and newlines, on 475,878 entries (queries, ports, users, case, escapes,
-     dot segments, `\`, tabs and newlines, `*` in every part): steward refused all 138,855 that match more
-     than one endpoint and kept 57,117 of the 76,834 that match one, refusing the 19,717 with no network
-     host (a file URL, an opaque `x:y`); of the 260,189 Claude matches nothing by (an unparsable host or
-     port, a name), it refused 223,201.
-     With any listed it drops `--strict-mcp-config`, which would keep every connector out, sets
-     `disableClaudeAiConnectors` false, and lets the `allowedMcpServers` list, the role's servers and those
-     connectors, bound the set; a remote server of the owner's own config at one of the set's URLs comes in
-     too, under its own name (§2 Known limits). Codex's interactive command takes no
+     uses the same generator with the coordinator role and execs the agent at the root, whatever the cwd it
+     is called from, as a restart's `steward root --again` is too (#648). Claude's config is the root's own,
+     `<root>/local/root.mcp.json`, never outside the root, and its servers read the vault as no lane (no
+     `STEWARD_LANE`). Unlike a lane it takes no `claude_flags`: it gets every server and claude.ai connector
+     a plain `claude` at the root would get, the root's `.mcp.json`, the owner's user and local servers and
+     every connected connector, with the coordinator's set added by `--mcp-config` and no
+     `--strict-mcp-config`, `allowedMcpServers` or `disableClaudeAiConnectors` (decision 18, #648). Claude
+     loads every `.mcp.json` from its cwd up, so a root started in a `src/<repo>` checkout would also get the
+     servers that repo's tracked `.mcp.json` names, which lanes change by PR, beside the vault-reading set
+     and unrecorded; starting at the root keeps them out. It keeps `--no-chrome`,
+     `CLAUDE_CODE_AUTO_CONNECT_IDE=0` and the deny of its question tool in its `--settings`, which also set
+     `enableAllProjectMcpServers: true` (no lane's, nor the owner's user settings): Claude asks before it
+     starts a server of a project's `.mcp.json` that the owner has not approved for that folder, with a
+     dialog that holds the session before it takes its prompt, so an unattended `watch restart` would wait
+     on the owner for a server added since to any `.mcp.json` it reads (gate on 1c09c12; probed on claude
+     2.1.348, where the flag skips that dialog). The flag approves every project `.mcp.json` server Claude
+     reads at the root, the root's own and those in any folder above it, as a plain `claude` there gets
+     once the owner approves them (gate on 878e8d5). The owner's servers there are ones the owner set up.
+     The root was bounded to its set (B5, #505) on the reasoning that bounds a lane, that what an agent reaches is what
+     steward lists, with connectors let in one by one by URL from project.toml. For the coordinator that
+     cost more than it bought: the owner's own servers (a project's `.mcp.json`) never loaded and each
+     connector had to be listed twice, while the coordinator is the owner's own session, not a lane steward
+     confines, and its servers are those the owner set up. So the bound now holds for lanes alone. Codex's interactive command takes no
      `--ignore-user-config`, so a Codex root session starts as a Codex Orca lane does (C3, #516,
-     `orcabackend.codex_args`), at the root whatever the cwd: on `<root>/local/codex/root` as its
+     `orcabackend.codex_args`), at the root as a Claude root is: on `<root>/local/codex/root` as its
      `CODEX_HOME`, which holds none of the user config and whose `auth.json` links the owner's (a file
      there that is no such link refuses the start, as steward neither deletes a login nor runs on a copy)
      and whose `AGENTS.md` holds the project's notes, exported again at each start (§6.4), with
@@ -4182,9 +4166,10 @@ How to handle it flexible?"*
      from that config. On the Orca backend it runs no inbox waiter: Orca's nudge wakes it, and it drains
      (§1, the native no-waiter loop); in the root's Orca terminal `steward root` arms its other watchers,
      whose lines reach it as inbox entries with a wake (§2, the monitor protocol, C5); on plain it says, as
-     it starts, that nothing will wake it (§2 Known limits). `root.started` records the agent, the set and the connector URLs Claude's allowlist admits,
-     whether the account holds a connector at each steward cannot see, and a Codex root's
-     `agent_mcp: ["codex_tui"]`.
+     it starts, that nothing will wake it (§2 Known limits). `root.started` records the agent, the set and a
+     Codex root's `agent_mcp: ["codex_tui"]`; what the owner's own config adds to a Claude root is not
+     recorded. A Codex root has no claude.ai connectors and keeps its isolation, its own `CODEX_HOME`,
+     without the owner's user servers.
    - **Where it plugs into Orca.** `orca-ide orchestration worker-start` takes no per-launch agent arguments
      or environment (verified in `--help`), so steward launches every Orca lane's agent and Orca dispatches
      into it (B3, #387, for Claude; C1, #512, for Codex). `steward lane start` renders the lane's set and records the launch
@@ -4409,8 +4394,8 @@ How to handle it flexible?"*
    - A lane's `lane.started` records `mcp: [names]`, its rendered set, beside its `kind`, the role, so
      `steward lane show` answers what the lane could reach, on either backend, of either agent; a Codex Orca
      lane's also records `agent_mcp: ["codex_tui"]`, the server interactive Codex adds of its own (item 4).
-     Connectors are off for every lane (decision 18), so it records none; `root.started` records the root session's set and `connectors`, the
-     one place the owner may list some, and a Codex root's `agent_mcp`. No config hash is recorded: nothing would read it, and the set's
+     Connectors are off for every lane (decision 18), so it records none; `root.started` records the root
+     session's set and a Codex root's `agent_mcp`. No config hash is recorded: nothing would read it, and the set's
      names are what a reader asks.
    - The MCP set is fixed for the life of a lane. Temporary elevation, such as production read during an
      incident, is an explicit project switch:
@@ -4474,7 +4459,8 @@ How to handle it flexible?"*
 | Codex loads `$CODEX_HOME/AGENTS.md` whole at each start, which `steward memory export` writes for a Codex root (§6.4) | **Verified** (C7, #524, codex-cli 0.167.2, Linux, 2026-11-15; a private HOME and `CODEX_HOME`, mode 700, a local fake Responses API that logged each request, the provider given by `-c`). `codex exec` in a git repo with an `AGENTS.md` of its own, the home's file 102,405 bytes: the first request's user item was `# AGENTS.md instructions for <cwd>`, then `<INSTRUCTIONS>` holding the home's file whole, its first and last line included (not cut at the 32 KiB `project_doc_max_bytes`, which binds project files only), then `--- project-doc ---` and the repo's file. An `AGENTS.override.md` in the home replaced its `AGENTS.md` whole (steward writes none, and the export refuses a home holding one). Interactive `codex` launched as the root launches (`--dangerously-bypass-approvals-and-sandbox`, `-c features.plugins=false`, the `-c projects` trust override) on a home holding only `AGENTS.md`, in a private tmux: both requests of its first turn carried the file. Not run on a Mac |
 | A message Orca nudges for survives the root's agent quitting | **No** (C5's spike): with Codex quit and the terminal's bash at its prompt, Orca still typed its nudge there; bash ran its backticked `orca orchestration check --run <run>` as a command substitution, which took the message (read, its delivery acknowledged) and discarded it ("bash: You: command not found"), and the restarted root never saw it. So a watcher's line is carried by its inbox entry, and the Orca message only wakes |
 | `--retry-request` with a UUID of the caller's own makes a send idempotent | **Yes, not relied on** (C5's spike): a first send with a fresh uuid5 went through, and the same again answered the same message id, one message and one nudge. Its help documents it only for reissuing a request Orca reported, so steward's no-double rests on the entry instead |
-| `allowedMcpServers` keeps a claude.ai connector the root lists by its name (`claude.ai Google Drive`) | **No** (B5's live check, claude 2.1.322, 2026-11-13): an entry by name, display name or tool prefix printed "blocked by enterprise policy"; `{"serverUrl": "https://*.anthropic.com/*"}` admitted the Claude Docs connector and kept the user's servers out. Read in the bundle: once one entry is a `serverUrl`, every remote server is matched by URL alone. So the root lists each connector by its URL. The live recheck on #505 admitted the one exact URL listed, beside the root's servers, and kept the user's other servers out; a server at a URL of the set under another name came in too (§2 Known limits) |
+| `allowedMcpServers` keeps a claude.ai connector the root lists by its name (`claude.ai Google Drive`) | **No** (B5's live check, claude 2.1.322, 2026-11-13): an entry by name, display name or tool prefix printed "blocked by enterprise policy"; `{"serverUrl": "https://*.anthropic.com/*"}` admitted the Claude Docs connector and kept the user's servers out. Read in the bundle: once one entry is a `serverUrl`, every remote server is matched by URL alone. So the root listed each connector by its URL, until #648 dropped the root's allowlist. The live recheck on #505 admitted the one exact URL listed, beside the root's servers, and kept the user's other servers out; a server at a URL of the set under another name came in too |
+| A Claude root started by `steward root` loads the root's `.mcp.json` and the owner's user servers, and a lane's flags load neither | **Verified** (#648, claude 2.1.348, Linux, 2026-12-16; a scratch project, HOME and XDG dirs under a temporary directory, `env -i`, no Orca reachable, a stdio probe server as both the root's `.mcp.json` server and a user server, the project servers approved in the user settings). `claude -p --output-format stream-json` with the exact argv `steward root` built listed both servers connected, from the root and from a folder below it. Started from a `src/<repo>` checkout holding its own `.mcp.json`, with every project server approved, `steward root` ran claude at the root, which listed the same two and not the checkout's; the same argv run in the checkout added it. With the root's old flags and with an author lane's (`orcabackend.launch_args`, run in a worktree holding the same `.mcp.json`) it listed none. claude.ai connectors were not shown: they need the owner's login, which no isolated run has. Not run on a Mac |
 
 ## 8. Rules carry-over
 
@@ -4713,8 +4699,12 @@ owner's ruling of 2026-10-19.
 17. **MCP catalog's first contents:** `cloudflare`, `resend` and `dokploy` (split into staging and production
     entries, production as `prod-write`). `aws-mcp` is dropped because AWS has been retired, and `bluehost` is
     dropped unless the owner says it is still used.
-18. **claude.ai connectors in lanes:** off for every role; on for the coordinator only when the owner lists
-    them.
+18. **claude.ai connectors in lanes:** off for every lane. The coordinator (root) session gets every
+    connector and server a plain `claude` at the root gets, the role's servers on top, and starts at the root
+    whatever the cwd it is called from, so a `src/<repo>` checkout's `.mcp.json` never loads into it (#648).
+    Steward approves every project `.mcp.json` server Claude reads at the root itself, the root's own and
+    those in any folder above it (`enableAllProjectMcpServers` in the root's `--settings` alone), so no
+    restart stops at Claude's dialog for a new one (§7 item 4).
 19. **Production elevation:** root may grant a read-only production elevation for at most one hour during an
     incident, and it is logged. Anything that writes needs the owner's explicit OK.
 20. **Orca or not:** steward detects its environment (`steward doctor`: Orca present and reachable, Claude or

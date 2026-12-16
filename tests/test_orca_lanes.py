@@ -251,6 +251,7 @@ def test_a_claude_orca_lane_runs_on_its_role_s_servers_alone_in_the_permission_m
     assert (
         settings["disableClaudeAiConnectors"] is True
         and settings["permissions"] == dispatch.NO_ASK_CLAUDE["permissions"]
+        and "enableAllProjectMcpServers" not in settings  # the root's alone (#648)
     )
     assert call["env"]["CLAUDE_CODE_AUTO_CONNECT_IDE"] == "0" and call["cwd"] == worktree
     assert call["stdin"] == blobs.get(lab.root, data_of(lab, lane, "lane.started")["brief"]).decode()

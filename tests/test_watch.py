@@ -35,6 +35,7 @@ from helpers import (
     signal_self,
     soon,
     steward,
+    unbound,
     write_script,
 )
 from lanefixtures import Session, git, orca_lab, plain_lab
@@ -626,7 +627,7 @@ def test_a_claude_root_s_watchers_run_detached_and_its_one_relay_prints_their_li
     finally:
         quit_flag.touch()
         assert root.wait(timeout=20) == 0, root.stderr.read().decode()
-    soon(lambda: running() == [], "the watchers to end with their root")
+    unbound(root.pid)
     # Once that root ended, as for a root session `steward root` did not start (`claude --resume`), no relay
     # arms them: only `steward adopt` in the session to coordinate, or a start by `steward root`, does.
     assert doctor() == ("WARN", f"not running: {', '.join(['checks g', *names])}; {ADOPT}")

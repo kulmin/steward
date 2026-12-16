@@ -2,6 +2,7 @@
 compare-and-swap, the events and the `lease` table they project, fencing, and the holder-only checks."""
 
 import argparse
+import contextlib
 import datetime
 import http.client
 import json
@@ -18,7 +19,7 @@ import types
 import zoneinfo
 
 import pytest
-from helpers import CHECKOUT, limited, on_host, signal_self, steward, write_script
+from helpers import CHECKOUT, limited, on_host, signal_self, soon, steward, write_script
 from lanefixtures import Session, build, git, hold
 
 from steward import (
@@ -884,10 +885,16 @@ def run_leased(lab, monkeypatch, watcher, stopper):
     """The exit code of `watcher`, run as the watcher `leased` a root armed until `stopper`, a timer started
     beside it, stops it with SIGTERM."""
     monkeypatch.setitem(watch.WATCHERS, "leased", watcher)
+    return run_armed(lab.root, monkeypatch, "leased", None, stopper)
+
+
+def run_armed(root, monkeypatch, name, group, stopper, interval=None):
+    """The exit code of `steward watch <name> [<group>]` at `root`, run in this process as a root armed it,
+    until `stopper`, a timer started beside it, stops it with SIGTERM."""
     monkeypatch.setattr(process, "cancelled", False)  # which the stop sets
-    monkeypatch.chdir(lab.root)
+    monkeypatch.chdir(root)
     action = argparse.Namespace(
-        watcher="leased", group=None, project=None, interval=None, wake=None, parent=os.getpid()
+        watcher=name, group=group, project=None, interval=interval, wake=None, parent=os.getpid()
     )
     handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
     stopper.start()
@@ -955,6 +962,109 @@ def test_a_leased_watcher_a_root_armed_waits_for_the_lease_holding_its_lock_and_
     assert len(said) == 3 and said[0].startswith("git ls-remote ") and "failed" in said[0], said
     assert said[1].startswith("LEASE: no machine holds it, as origin has no refs/steward/lease: take it")
     assert re.fullmatch(f"LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)", said[2])
+
+
+def declare_check(root, script):
+    """A check `c` of the group `prod` that runs `script` in `root` every second."""
+    write_script(root / "c.sh", script)
+    with (root / "project.toml").open("a") as file:
+        file.write('\n[[checks]]\nname = "c"\ngroup = "prod"\ncommand = ["./c.sh"]\ninterval = 1\n')
+
+
+def check_events(root):
+    """Every check transition the log at `root` holds, of every host: what a relay would print of them."""
+    with contextlib.closing(cache.refresh(root)) as connection:
+        rows = connection.execute(
+            "SELECT host, kind, text FROM events WHERE kind LIKE 'check.%' ORDER BY hlc"
+        )
+        return [tuple(row) for row in rows]
+
+
+def test_only_the_lease_holder_runs_the_checks_so_a_host_that_cannot_reach_the_target_never_alerts(
+    lab, monkeypatch
+):
+    # 2026-12-16 (#663): a host without the lease, whose ssh to the target failed, logged an ALERT every
+    # minute, and the holder, whose check passed, cleared each one, its relay waking the coordinator for each
+    # CLEAR. Only the holder runs the checks now; a runner a root armed elsewhere waits for the lease.
+    monkeypatch.setattr(watch, "KEPT", {})
+    failing = "ssh exit 255: sign_and_send_pubkey: signing failed"
+    declare_check(lab.root, f"echo run >> runs\nif [ -e unreachable ]; then echo '{failing}'; exit 1; fi")
+    other = machine(lab, OTHER)
+    (other / "unreachable").touch()
+    hold(lab.origin, host(lab.root))
+    unheld, read = [], lease.hold
+
+    def counted(*args):
+        try:
+            return read(*args)
+        except lease.Unheld:
+            unheld.append(None)
+            raise
+
+    def stop():
+        with contextlib.suppress(AssertionError):  # asserted below
+            soon(lambda: len(unheld) > 3, "three skipped ticks")
+        signal_self(signal.SIGTERM)
+
+    monkeypatch.setattr(lease, "hold", counted)
+    assert run_armed(other, monkeypatch, "checks", "prod", threading.Timer(0, stop), interval=0.2) == 0
+    assert len(unheld) > 3
+    assert not (other / "runs").exists()  # it never ran there
+    sync(other, lab.root)
+    monkeypatch.setattr(process, "cancelled", False)  # which the stop set
+
+    def ran():  # the holder's runner, whose check passes
+        checks._tick(lab.root, runs.environ, 0.2, runs)
+        return (lab.root / "runs").exists() and not runs.started
+
+    with contextlib.closing(checks.Runs(lab.root, "prod", dict(os.environ))) as runs:
+        soon(ran, "the holder's run")
+    assert check_events(lab.root) == []  # no ALERT from either host, so no CLEAR for the relay to print
+
+
+def test_a_check_runner_that_loses_the_lease_ends_its_runs_unjudged_and_runs_again_once_it_holds_it(
+    lab, monkeypatch
+):
+    # As `github` and `inbox` do, it skips each tick while another host holds the lease; and a run it had in
+    # flight goes on there no longer, nor is it judged, as the holder's runner judges the target now.
+    monkeypatch.setattr(watch, "KEPT", {})
+    declare_check(lab.root, "echo $$ >> runs\n[ $(wc -l < runs) -eq 1 ] && exec sleep 600\necho down; exit 1")
+    hold(lab.origin, host(lab.root))
+    runs, failed = lab.root / "runs", []
+
+    def pids():
+        return [int(line) for line in runs.read_text().split()] if runs.exists() else []
+
+    def gone(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+
+    def steps():
+        try:
+            soon(pids, "the first run")
+            hold(lab.origin, OTHER, epoch=2)  # stolen while it runs
+            soon(lambda: gone(pids()[0]), "the end of the run in flight")
+            assert len(pids()) == 1  # and none started meanwhile
+            hold(lab.origin, host(lab.root), epoch=3)
+            soon(lambda: check_events(lab.root), "the next run's verdict")
+        except BaseException as error:
+            failed.append(error)
+        finally:
+            signal_self(signal.SIGTERM)
+
+    try:
+        assert (
+            run_armed(lab.root, monkeypatch, "checks", "prod", threading.Timer(0, steps), interval=0.2) == 0
+        )
+    finally:
+        for pid in pids():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+    assert not failed, failed
+    assert check_events(lab.root) == [(host(lab.root), "check.alert", "down")]  # the first run: never judged
 
 
 @pytest.mark.parametrize("answers", ["https", "ssh", "ssh-as-https-hangs"])
@@ -1209,7 +1319,7 @@ FENCED_READERS = {
         [],
         ("check.alert", "monitor:checks", {"text": "down"}),
         [],
-        lambda root: read(root, checks.failing),
+        lambda root: read(root, checks.outstanding),
         {},
     ),
     "pr history": (

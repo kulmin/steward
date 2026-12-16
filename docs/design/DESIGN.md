@@ -2027,7 +2027,7 @@ and never repeats an unchanged state:
   be ending a tick, an inbox pull of up to 120 s among them, but ends once its root ends meanwhile, never
   starting (#540). It refuses, after that second, only beside one armed for the same root, whose pid the
   lock's file names: a twin, armed while the first still started, would take over once a handoff stops that.
-- Watchers that act on shared external state (`github`, `inbox`) refuse to start without the lease
+- Watchers that act on shared external state (`github`, `inbox`, `checks <group>`) refuse to start without the lease
   (§6.2): each reads it from origin as it starts and again before each tick, and on a host that does not
   hold it refuses with the LEASE line, or stops with it once this host released the lease or lost it to a
   steal. A read that fails keeps what the last read found for 10 minutes at most, saying why once in its
@@ -2393,8 +2393,14 @@ and never repeats an unchanged state:
   start to the next, 60 by default) and `timeout` (seconds a run may take, 30 by default). A duplicate name,
   two groups that differ in case alone (one runner's files on a case-folding filesystem, as macOS's) or a bad
   value refuses, and an unknown key warns in doctor, as in every other table.
-- `steward watch checks <group>` runs the checks of one group, one runner per group per project on this
-  host: its lock, monitor file and `START` line are named `checks <group>`, which is also how doctor, `now`
+- `steward watch checks <group>` runs the checks of one group, one runner per group per project, on the host
+  that holds the lease alone (§6.2, #663): a host that cannot reach a target, as its ssh agent will not sign
+  or its network times out, would else alert a check the holder finds healthy, and the two would flap, the
+  holder's CLEAR waking the coordinator each time. As `github` and `inbox` do, it refuses to start, or one
+  `steward root` armed skips its ticks, where this host does not hold the lease; as it skips a tick, it
+  ends each run in flight, unjudged, and forgets each outcome it has not written, and the first tick that
+  finds the lease here again starts each check that is due. Its lock, monitor file and `START` line are
+  named `checks <group>`, which is also how doctor, `now`
   and the viewer name it, and its startup refuses a group project.toml declares no check in. A tick (every
   second by default) looks at each run in flight without waiting on it, so a slow or hung check never delays
   another, writes the transition of each run that ended, and then starts each check whose interval has
@@ -2420,9 +2426,11 @@ and never repeats an unchanged state:
   own kill: the kernel had not said it exited just before the runner's kill at a look past its timeout, and
   its status is SIGKILL's. So a late look gives a run more time, never less, and a run that exited unheard
   (a Mac with no kqueue to be had) is judged by its status unless that status is SIGKILL's (the unheard-kill
-  gap). Exit 0 is ok. Any other exit, a timeout or a command that cannot start is
-  failing: every failure to start (no such program, a NUL byte in its argv, no pipe, process or thread to be
-  had) is the check's, recorded `cannot run: <why>`, and never ends the runner. The summary is the first
+  gap). Exit 0 is ok. Exit 2 is unable to check (#663): the check itself could not tell, as its ssh timed
+  out or its agent would not sign, which says nothing of the target's health (grep's and diff's trouble);
+  so is a command that cannot start: every failure to start (no such program, a NUL byte in its argv, no
+  pipe, process or thread to be had) is the check's, recorded `cannot run: <why>`, and never ends the
+  runner. Any other exit, or a timeout, is failing: a target that hangs looks the same as a check that does. The summary is the first
   line of its output that is not blank, after `timed out after <timeout> s: ` for a timeout, or else
   steward's words (`exited with status <n>`, `cannot run: <why>`). Steward keeps only the first 4 KB of a
   run's output, for that line, so a check that floods its output costs the runner no more memory than that,
@@ -2432,9 +2440,10 @@ and never repeats an unchanged state:
   so a first line longer than that leaves steward's words, while one whose line break is the bound's last
   byte is whole. The summary is recorded as every outside text is (`plain.fitted`): withheld when it holds a
   secret-shaped string, and cut to fit one event, with no blob.
-- It prints `ALERT <check> <summary>` when a check goes from ok, or never run, to failing, and
-  `CLEAR <check>` when it recovers; a failure that repeats prints nothing. Each is an event of
-  `monitor:checks` (`check.alert`, `check.clear`, subject `check:<name>`, its `group` in its data, which
+- It prints `ALERT <check> <summary>` when a check goes from ok, never run or unable to check, to failing,
+  `UNCHECKED <check> <summary>` when it goes from any other to unable to check, and `CLEAR <check>` when it
+  is ok again; an outcome that repeats prints nothing. Each is an event of `monitor:checks`
+  (`check.alert`, `check.unable`, `check.clear`, subject `check:<name>`, its `group` in its data, which
   the runner of that group alone prints, every other runner's cursor moving past it unprinted, so a tick
   reads only the lines logged since the last). What a check last was is read from those events, folded in the
   log's order, so a restart writes no transition twice.
@@ -2453,7 +2462,8 @@ and never repeats an unchanged state:
     judged timed out at its timeout and goes unrecorded at the runner's end.
   - The busy-cache gap: when another process holds the cache's lock past that wait (30 s) at the runner's
     end, the runner names each outcome it leaves unwritten on stderr, and those are lost.
-- `steward now` lists, under `Failing checks`, each declared check that is failing now, with its summary
+- `steward now` lists, under `Failing checks`, each declared check that is failing now, and under
+  `Unchecked checks` each that is unable to check now, with its summary
   and since when, from the events alone, so with no runner running. Doctor's `watchers` line names each
   declared group whose runner does not run, beside the other watchers.
 - It runs on macOS as on Linux: process groups end through `os.killpg`, a run's output is read through
@@ -2892,16 +2902,18 @@ layout, over one root synced by its synced parts alone.
   - dispatch;
   - merge;
   - release or tag;
-  - run `steward watch github` (still one GitHub poller across all machines) and `watch inbox`;
+  - run `steward watch github` (still one GitHub poller across all machines), `watch inbox` and
+    `watch checks <group>` (one verdict on each check, #663);
   - change the lease;
   - write `project.toml` or the vault.
 
   Elsewhere, those commands refuse with `LEASE: held by <host> since <time> (epoch N)`, and where no machine
   holds it (no lease yet, or one released) with a LEASE line that says so and names `steward lease take`;
-  a `watch github` or `watch inbox` that `steward root` arms skips its ticks instead, holding its lock (§2).
+  a `watch github`, `watch inbox` or `watch checks <group>` that `steward root` arms skips its ticks instead,
+  holding its lock (§2).
   Read-only commands, the viewer and `secret run` (reads) work everywhere. Since B9 the commands that check
-  are `lane start`, `pr ready` (the merge check), `pr merge`, `watch github` and `watch inbox` (before each
-  tick), `lease take` without `--steal`, `lease release`, `handoff` and `secret set` (#374, the one vault
+  are `lane start`, `pr ready` (the merge check), `pr merge`, `watch github`, `watch inbox` and `watch checks`
+  (before each tick), `lease take` without `--steal`, `lease release`, `handoff` and `secret set` (#374, the one vault
   write), before it reads the value; release and tag commands take the check when they land. `init` is the only command that
   writes `project.toml`, and only into a root that has none, where no repo and so no lease can exist, so it
   holds by construction; a later command that writes it into a root that has one must take the check.

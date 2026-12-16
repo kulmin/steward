@@ -97,6 +97,9 @@ class Watcher(NamedTuple):
     # Whether its next tick starts at once, however soon this one ended, given what `owns` made: which then
     # waits in its stead (the inbox's holder of its Run, #634). Asked only after a tick that ran clean.
     hastens: Callable[[object], bool] = lambda owned: False
+    # What a leased one does with what `owns` made as it skips a tick for the lease (`_holds`): stop what it
+    # started, so none of it goes on beside the holder's (the check runner's runs, #663).
+    unheld: Callable[[object], None] = lambda owned: None
 
 
 # What a watcher keeps as it goes on with the tool's new code (`_Renewal`), by name, plain values alone: what
@@ -758,6 +761,8 @@ def _watch(
                     _rest(started, interval, done)
                 if watcher.leased and not done():
                     since = _holds(root, name, environ, said, ended is not None, since)
+                    if since is None:
+                        watcher.unheld(owned)
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         finally:  # information only: a watcher a signal's default action ends records no stop (`running`)

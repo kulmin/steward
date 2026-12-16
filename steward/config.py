@@ -372,6 +372,7 @@ timezone = "{local_timezone()}"
 # One [[checks]] entry per health check of the project's own, which `steward watch checks <group>` runs:
 # [[checks]]
 # name = "api"                  # the line's subject: ALERT api <the first line of its output>, CLEAR api
+#                               # exit 0: ok; 2: unable to check (UNCHECKED api <that line>); else failing
 # group = "prod"                # the runner that runs it
 # command = ["sh", "checks/api.sh"]  # an argv, run in the project root with stdin closed, never by a shell
 # interval = {DEFAULT_CHECK_INTERVAL}                 # seconds from one start to the next

@@ -992,10 +992,10 @@ def test_a_handoff_refuses_on_a_host_that_does_not_hold_the_lease(lab, syncthing
 
 
 # What the fake agent of a lane `handoff --park` tells does once it reads the message, by the state a row puts
-# it in, then it reports done: it pushes its work to its branch (`late`, once the row lets it go), pushes it
-# only to another branch (`absent`), or pushes its branch and then a commit only to another branch (`behind`)
+# it in, then it reports done: it pushes its work to its branch (`pushed`), pushes it only to another branch
+# (`absent`), or pushes its branch and then a commit only to another branch (`behind`)
 TOLD = {
-    "late": "while [ ! -e {go} ]; do sleep 0.05; done; git push --quiet origin HEAD",
+    "pushed": "git push --quiet origin HEAD",
     "absent": "git push --quiet origin HEAD:refs/heads/elsewhere",
     "behind": "git push --quiet origin HEAD && git commit --quiet --allow-empty -m more && "
     "git push --quiet origin HEAD:refs/heads/elsewhere",
@@ -1006,22 +1006,33 @@ TOLD = {
 def test_a_handoff_parks_each_live_lane_or_refuses_by_name_handing_nothing_off(
     lab, syncthing, monkeypatch, capsys, state
 ):
-    go = lab.tmp / "go"
     lab.set_behaviour(
         "until steward lane check | grep -q 'parks this lane'; do sleep 0.05; done\n"
         "git commit --quiet --allow-empty -m wip\n"
-        f"{TOLD[state].format(go=go)}\n"
+        f"{TOLD[state]}\n"
         "steward lane done --outcome succeeded --body parked\n"
     )
     lane = lab.started("--kind", "author")
     branch = f"steward/{lane.lower()}"
     worktree = Path(lanes.record(lab.root, lane)["worktree"])
-    monkeypatch.setattr(handoff, "PARK_WAIT", 1 if state == "late" else WAIT)
     try:
-        said = refused(capsys, "--park")
+        # Named while it has not reported done
+        assert told(lab, monkeypatch, capsys, lane).startswith(
+            "steward handoff: lanes told to park have not reported done in 0 s; let each finish (`steward "
+            "lane show <lane>`), or retire one that cannot (`steward lane retire <lane>`), then `steward "
+            "handoff --park` again, which waits for them again; `steward handoff` again is safe. The lanes: "
+            f"{lane} ("
+        )
+        # Its done report is in the inbox: a run again refuses there before it parks
+        assert "the inbox: 1 entries are not delivered yet" in refused(capsys, "--park")
         assert unchanged(lab)
-        assert "parked" not in lab.kinds(lane) and worktree.is_dir()
-        if state != "late":  # stopped, its tree kept, as its HEAD is not on its branch
+        assert "lane.parked" not in lab.kinds(lane) and worktree.is_dir()
+        drained(capsys)
+        if state != "pushed":  # once it is drained, a run again stops it, its tree kept, as its HEAD is not
+            # on its branch
+            said = refused(capsys, "--park")
+            assert unchanged(lab)
+            assert "lane.parked" not in lab.kinds(lane) and worktree.is_dir()
             must = f"lane {lane} is stopped, not parked: origin's branch of lane {lane} must hold its HEAD"
             must = f"steward handoff: {must} for a park: "
             assert said.startswith(must)
@@ -1036,22 +1047,7 @@ def test_a_handoff_parks_each_live_lane_or_refuses_by_name_handing_nothing_off(
                 )
                 assert said.endswith(f". The branch: {branch}. Its HEAD: {head}\n")
             return
-        assert said.startswith(
-            "steward handoff: lanes told to park have not reported done in 1 s; let each finish (`steward "
-            "lane show <lane>`), or retire one that cannot (`steward lane retire <lane>`), then `steward "
-            "handoff --park` again, which waits for them again; `steward handoff` again is safe. The lanes: "
-            f"{lane} ("
-        )
-        # Its done report, once it sent it, is in the inbox: a run again refuses there before it parks; once
-        # it is drained, a run again parks it, told once, at its branch's tip on origin
-        go.touch()
-        lab.wait_kind(lane, "lane.done")
-        monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
-        assert "the inbox: 1 entries are not delivered yet" in refused(capsys, "--park")
-        assert "parked" not in lab.kinds(lane) and worktree.is_dir()
-        assert cli.main(["inbox", "drain"]) == 0
-        delivery = capsys.readouterr().out.split()[1]
-        assert cli.main(["inbox", "drain", "--ack", delivery]) == 0
+        # Once it is drained, a run again parks it, told once, at its branch's tip on origin
         assert cli.main(["handoff", "--park"]) == 0
         assert lab.kinds(lane).count("lane.message") == 1
         assert lab.kinds(lane)[-2:] == ["lane.retired", "lane.parked"] and not worktree.exists()
@@ -1217,10 +1213,23 @@ def park(capsys):
     raise AssertionError("handoff --park never finished")
 
 
-# The fake agent of a lane the park cut-off rows park: once root's park message is in its log, never one of
-# its own actor's, and the park waits for it (`{go}`), it commits and pushes its work, writes its report and
-# reports done
+def told(lab, monkeypatch, capsys, lane, *where):
+    """Run `handoff [<where>] --park` with no park wait, which tells the lane and refuses on it as not done
+    yet, then wait for its done report: so no park wait races its start (#651, #658). Returns the refusal."""
+    monkeypatch.setattr(handoff, "PARK_WAIT", 0)
+    assert cli.main(["handoff", *where, "--park"]) == 1
+    said = capsys.readouterr()
+    assert f"lanes: told {lane} to park\n" in said.out
+    assert "lanes told to park have not reported done in 0 s" in said.err
+    lab.wait_kind(lane, "lane.done")
+    return said.err
+
+
+# The fake agent of a lane the park cut-off rows park: it reports it runs, so a row parks it only then and no
+# park wait races its start (#654); once root's park message is in its log, never one of its own actor's, and
+# the park waits for it (`{go}`), it commits and pushes its work, writes its report and reports done
 PARKING = (
+    "steward lane heartbeat --phase working\n"
     "until steward lane show \"$STEWARD_LANE\" | grep -q '  root  lane.message  .*parks this lane'; do "
     "sleep 0.05; done\n"
     "until [ -e {go} ]; do sleep 0.05; done\n"
@@ -1274,6 +1283,7 @@ def test_a_park_cut_off_after_any_of_its_writes_is_finished_once_by_a_run_again(
     lab.set_behaviour(PARKING.format(go=go))
     lane = lab.started("--kind", "author")
     branch, worktree = f"steward/{lane.lower()}", Path(lanes.record(lab.root, lane)["worktree"])
+    lab.wait_kind(lane, "lane.heartbeat")
     monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
     # The lane finishes only once a park waits for it, after it decided whom to tell: so a run again after the
     # tell finds it live
@@ -1363,12 +1373,8 @@ def test_a_park_of_a_lane_whose_record_names_no_repo_asks_the_origin_project_tom
     lab.wait(lambda: (lanes.record(lab.root, lane).get("supervisor") or {}).get("pid"))
     path = lanes.record_path(lab.root, lane)  # as an older steward's names none (#125)
     path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "slug"}))
-    # A first park only tells it; a run again, once it reported done, parks it, so no park wait races its
-    # start (#651)
-    monkeypatch.setattr(handoff, "PARK_WAIT", 0)
     try:
-        assert "have not reported done in 0 s" in refused(capsys, "--park")
-        lab.wait_kind(lane, "lane.done")
+        told(lab, monkeypatch, capsys, lane)
         park(capsys)
         (parked,) = logged(lab, "lane.parked")
         assert parked["data"]["head"] == git("rev-parse", f"steward/{lane.lower()}", cwd=lab.origin)

@@ -2428,8 +2428,9 @@ and never repeats an unchanged state:
   its status is SIGKILL's. So a late look gives a run more time, never less, and a run that exited unheard
   (a Mac with no kqueue to be had) is judged by its status unless that status is SIGKILL's (the unheard-kill
   gap). Exit 0 is ok. Exit 2 is unable to check (#663): the check itself could not tell, as its ssh timed
-  out or its agent would not sign, which says nothing of the target's health (grep's and diff's trouble);
-  so is a command that cannot start: every failure to start (no such program, a NUL byte in its argv, no
+  out or its agent would not sign, which says nothing of the target's health (grep's and diff's trouble).
+  A check is the project's own script, not a Nagios plugin: its exit 2 is unable to check, never a
+  plugin's CRITICAL. A command that cannot start is unable to check too: every failure to start (no such program, a NUL byte in its argv, no
   pipe, process or thread to be had) is the check's, recorded `cannot run: <why>`, and never ends the
   runner. Any other exit, or a timeout, is failing: a target that hangs looks the same as a check that does. The summary is the first
   line of its output that is not blank, after `timed out after <timeout> s: ` for a timeout, or else

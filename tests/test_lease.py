@@ -1337,6 +1337,23 @@ def test_a_leased_watcher_skips_its_ticks_once_a_read_in_flight_outlasts_held(mo
         leased.thread.join()
 
 
+def test_a_lease_read_with_no_thread_to_be_had_is_a_read_that_failed(monkeypatch):
+    # A host out of threads must not end a leased watcher, under an error its stop's join raises over the
+    # first, with no stop recorded: the read failed, so the last answer counts on by the `HELD` rule (#663).
+    clock = {"now": 0.0}
+    monkeypatch.setattr(watch, "time", types.SimpleNamespace(monotonic=lambda: clock["now"]))
+
+    def start(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    leased = watch._Lease(lambda since: clock["now"], None, watch.INTERVAL)
+    clock["now"] = watch.INTERVAL
+    assert leased.renewed() == 0 and leased.thread is None  # nothing a stop's join could meet
+    clock["now"] = watch.HELD
+    assert leased.renewed() is None
+
+
 def test_a_signal_that_lands_while_the_lease_read_starts_a_git_acts_on_the_main_thread(monkeypatch):
     # The lease read starts its gits on a thread of its own (#663). A stop or hangup that lands then must act
     # where `leave` alone can act, on the main thread: held for the read's thread, it raised there, and the

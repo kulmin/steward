@@ -821,13 +821,19 @@ class _Lease:
     def renewed(self) -> float | None:
         """The last answer (`_holds`), once the next read is begun where it is due, and None past `HELD` after
         it, as a read in flight that long has found nothing yet (#548); the LEASE line one started by hand
-        read is raised."""
+        read is raised. A read with no thread to be had is a read that failed, tried again `every` later, and
+        `thread` is only ever one that started, which a stop joins."""
         if self.refused:
             raise self.refused
         if not self.reading() and time.monotonic() >= self.asked + self.every:
             self.asked = time.monotonic()
-            self.thread = threading.Thread(target=self._read, name="lease read")
-            self.thread.start()
+            thread = threading.Thread(target=self._read, name="lease read")
+            try:
+                thread.start()
+            except RuntimeError:  # "can't start new thread"
+                pass
+            else:
+                self.thread = thread
         since = self.since
         return since if since is not None and time.monotonic() < since + HELD else None
 

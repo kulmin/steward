@@ -2031,7 +2031,8 @@ and never repeats an unchanged state:
   (§6.2): each reads it from origin as it starts and then again every 10 seconds at most, or every tick
   where its ticks are further apart (`github`'s minute), each read in a thread of its own beside its ticks,
   which act on the last answer, so a slow or hung read delays no tick, nor a check's timeout or interval
-  (#663); on a host that does not hold it, it refuses with the LEASE line, or stops with it once a read
+  (#663); a tick it skips beside a read in flight is tried again once that read answers, so an interval
+  longer than those 10 minutes acts on a fresh answer; on a host that does not hold it, it refuses with the LEASE line, or stops with it once a read
   finds that this host released the lease or lost it to a steal. A read that fails keeps what the last
   read found for 10 minutes at most, saying why once in its log: a watcher that read the lease here within
   them ticks on through the stall, and one that has not, or read it longer ago, skips the tick (#548), so

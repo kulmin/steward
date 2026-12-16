@@ -772,8 +772,10 @@ def _watch(
                 )
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(root, file, monitor)
-                if not hastens:
-                    _rest(started, interval, done)
+                if not hastens:  # one skipped beside a read in flight is tried again once it answered, so
+                    # an interval past `HELD` acts on that answer and not on one an interval older
+                    waits = not ticks and leased.reading()
+                    _rest(started, interval, lambda waits=waits: done() or (waits and not leased.reading()))
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         finally:  # information only: a watcher a signal's default action ends records no stop (`running`)

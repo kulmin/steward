@@ -1267,6 +1267,32 @@ def test_a_leased_watcher_that_hastens_rests_its_interval_after_a_tick_it_skippe
     assert (len(reads), len(ticks)) == (1, int(held)), capsys.readouterr().err
 
 
+def test_a_leased_watcher_whose_interval_outlasts_held_ticks_on_the_read_begun_with_the_tick_it_skipped(
+    lab, monkeypatch
+):
+    # `--interval` may be longer than `HELD`. As each tick acts on the last answer (#663), the read begun with
+    # a tick was an interval old by the next, so every tick after the first was skipped, however each read
+    # went. A tick skipped beside a read in flight is tried again once that read has answered.
+    ticks = []
+
+    def tick(*_):
+        ticks.append(None)
+        if len(ticks) == 2:
+            signal_self(signal.SIGTERM)
+
+    def read(*_):  # `_holds`: each read finds the lease here, after a while, as one from origin does
+        asked = time.monotonic()
+        time.sleep(0.05)
+        return asked
+
+    monkeypatch.setattr(watch, "HELD", 0.2)
+    monkeypatch.setattr(watch, "_holds", read)
+    watcher = watch.Watcher("", {}, tick, interval=0.3, leased=True)
+    stuck = threading.Timer(5, signal_self, (signal.SIGTERM,))  # a watcher that skips its ticks
+    assert run_leased(lab, monkeypatch, watcher, stuck) == 0
+    assert len(ticks) == 2
+
+
 def test_a_leased_watcher_trusts_the_last_read_that_found_the_lease_here_for_held_after_it(
     lab, monkeypatch, capsys
 ):

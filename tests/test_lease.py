@@ -1311,6 +1311,32 @@ def test_a_leased_watcher_trusts_the_last_read_that_found_the_lease_here_for_hel
     ], lines
 
 
+def test_a_leased_watcher_skips_its_ticks_once_a_read_in_flight_outlasts_held(monkeypatch):
+    # A read may hang from before `HELD` past it, while origin gives no answer. As it reads beside its ticks,
+    # which act on the last answer (#663), that answer counts no longer than `HELD` after the read that found
+    # the lease here, as it would after a read that failed (#548).
+    clock, hung = {"now": 0.0}, threading.Event()
+    monkeypatch.setattr(watch, "time", types.SimpleNamespace(monotonic=lambda: clock["now"]))
+
+    def read(since):  # `_holds`: the read as it starts finds the lease here, and the next one hangs
+        if since is None:
+            return clock["now"]
+        hung.wait(TIMEOUT)
+        return since
+
+    leased = watch._Lease(read, None, watch.INTERVAL)
+    try:
+        clock["now"] = watch.INTERVAL
+        assert leased.renewed() == 0 and leased.reading()  # the next read, begun now
+        clock["now"] = watch.HELD - 1
+        assert leased.renewed() == 0
+        clock["now"] = watch.HELD
+        assert leased.renewed() is None
+    finally:
+        hung.set()
+        leased.thread.join()
+
+
 @pytest.mark.parametrize("kind", ["blob", "tree", "tag"])
 def test_a_lease_ref_at_anything_but_a_commit_refuses_as_no_lease_commit(lab, kind):
     made = hold(lab.origin, OTHER)  # a lease commit, which only the annotated tag points to

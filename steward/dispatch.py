@@ -21,7 +21,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import threading
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -623,20 +622,17 @@ def _changed(top: Path) -> tuple[int, int]:
     return total, newest
 
 
-_STARTING = threading.Lock()  # holds `bounded`, from its set to its restore
-
-
 @contextlib.contextmanager
 def bounded() -> Iterator[bool]:
     """Where every git of steward's starts: within it steward's own soft RLIMIT_DATA is its gits' heap bound
-    (`heap`), which a git started there keeps, as a child keeps every limit of the process that starts it,
-    and however it is left, steward's own is back. A `preexec_fn` would set the bound in the child instead,
-    but makes Python fork the whole of steward and run Python there, where without one it vforks: 2.8 ms of
-    CPU for each git against 0.95 (#416). One lock holds it, so no two starts, on any thread, interleave a
-    set and a restore. It yields whether the bound holds: a host may refuse it, as XNU does, and a git then
-    starts without it (`doctor`); any other failure to set it is the git's failure to be set up, as
-    SubprocessError."""
-    with _STARTING:
+    (`heap`), which a git started there keeps, as a child keeps every limit of the process that starts it, and
+    however it is left, steward's own is back. A `preexec_fn` would set the bound in the child instead, but
+    makes Python fork the whole of steward and run Python there, where without one it vforks: 2.8 ms of CPU
+    for each git against 0.95 (#416). It holds the lock of every start (`process.STARTING`) from its set to
+    its restore, so no other start, on any thread, interleaves them or keeps the bound. It yields whether the
+    bound holds: a host may refuse it, as XNU does, and a git then starts without it (`doctor`); any other
+    failure to set it is the git's failure to be set up, as SubprocessError."""
+    with process.STARTING:
         own = resource.getrlimit(resource.RLIMIT_DATA)
         try:
             resource.setrlimit(resource.RLIMIT_DATA, heap())

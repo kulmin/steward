@@ -18,7 +18,7 @@ from contextlib import closing
 import pytest
 from helpers import ADOPT, CHECKOUT, TIMEOUT, declare, soon, steward, transitions, write_script
 
-from steward import cache, checks, events, process, watch
+from steward import cache, checks, dispatch, events, process, watch
 from steward.plain import CUT, ERROR_BYTES
 
 WAITID = getattr(os, "waitid", None)  # Linux's; macOS's Python has none
@@ -301,6 +301,33 @@ def test_nothing_the_runner_adds_changes_what_a_check_may_do_and_its_output_is_r
         ("check:flood", "check.alert", "flood summary"),
         ("check:held", "check.alert", "exited with status 1"),
         ("check:reopen", "check.alert", "db down"),
+    ]
+
+
+def test_a_check_started_beside_a_git_s_start_never_keeps_the_git_s_heap_bound(project):
+    # The runner reads the lease beside its ticks, and each git of that read starts within its heap bound, set
+    # on steward's own process for that start (`dispatch.bounded`): a check started then would keep it for its
+    # whole run, and one that needs more memory fail (#663). So each start waits for the bound's restore.
+    write_script(project / "limit.sh", "ulimit -d > limit")
+    declare(project, ("limit", "g", "limit.sh", 60, 5))
+    entered, started = threading.Event(), threading.Event()
+
+    def git_start():
+        with dispatch.bounded():
+            entered.set()
+            started.wait(0.5)  # a git's start, which ends once the check has started, or half a second on
+
+    beside = threading.Thread(target=git_start)
+    beside.start()
+    entered.wait(TIMEOUT)
+    with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
+        checks._tick(project, runs.environ, 0.05, runs)  # starts the run
+        started.set()
+        ticks(project, runs, lambda: not runs.started, "the run's end")
+    beside.join()
+    own = resource.getrlimit(resource.RLIMIT_DATA)[0]
+    assert (project / "limit").read_text().split() == [
+        "unlimited" if own == resource.RLIM_INFINITY else str(own // 1024)
     ]
 
 

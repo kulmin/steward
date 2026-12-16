@@ -819,15 +819,17 @@ class _Lease:
         self.refused: Refused | None = None
 
     def renewed(self) -> float | None:
-        """The last answer (`_holds`), once the next read is begun where it is due; the LEASE line one started
-        by hand read is raised."""
+        """The last answer (`_holds`), once the next read is begun where it is due, and None past `HELD` after
+        it, as a read in flight that long has found nothing yet (#548); the LEASE line one started by hand
+        read is raised."""
         if self.refused:
             raise self.refused
         if not self.reading() and time.monotonic() >= self.asked + self.every:
             self.asked = time.monotonic()
             self.thread = threading.Thread(target=self._read, name="lease read")
             self.thread.start()
-        return self.since
+        since = self.since
+        return since if since is not None and time.monotonic() < since + HELD else None
 
     def reading(self) -> bool:
         return self.thread is not None and self.thread.is_alive()

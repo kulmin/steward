@@ -1171,6 +1171,32 @@ def test_a_check_runner_reads_the_lease_on_its_own_clock_so_a_hung_read_delays_n
     assert ticks.count(2) > 1  # it ticks on through the hung read, and no tick reads
 
 
+def test_a_leased_watcher_whose_root_ends_ends_its_lease_read_in_flight_at_once(lab, monkeypatch):
+    # A root's end stops its watchers with no signal, so with no `process.cancel` (#540). Joined to its end,
+    # a lease read whose git hangs kept the check runner's runs unpoliced, and its lock from the next root's
+    # runner, for up to twice `GIT_WAIT`: it ends at once, as at a stop (#663).
+    hold(lab.origin, host(lab.root))
+    reads, ended, read = [], [], lease.hold
+
+    def hanging(*args):  # the read as it starts finds the lease here, and the next one's git hangs
+        reads.append(None)
+        if len(reads) == 1:
+            return read(*args)
+        with process.group(["sleep", "60"]) as child:
+            child.communicate()
+
+    def steps():
+        soon(lambda: len(reads) > 1, "the hung read")
+        ended.append(time.monotonic())
+
+    monkeypatch.setattr(lease, "hold", hanging)
+    monkeypatch.setattr(process, "ends", lambda pid: lambda: bool(ended))
+    watcher = watch.Watcher("", {}, lambda *_: None, interval=0.05, leased=True)
+    monkeypatch.setitem(watch.WATCHERS, "leased", watcher)
+    assert run_armed(lab.root, monkeypatch, "leased", None, threading.Timer(0, steps)) == 0
+    assert time.monotonic() - ended[0] < 10  # not the 60 s of its git
+
+
 @pytest.mark.parametrize("answers", ["https", "ssh", "ssh-as-https-hangs"])
 def test_an_ssh_origin_s_lease_is_read_by_https_and_by_ssh_only_where_https_fails_or_hangs(
     lab, monkeypatch, answers

@@ -780,7 +780,9 @@ def _watch(
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         finally:  # information only: a watcher a signal's default action ends records no stop (`running`)
-            if leased and leased.thread:  # the read in flight, which a stop ends at once, ends first
+            if leased and leased.reading():  # the read in flight ends at once, at its root's end as at a
+                process.cancel()  # stop, so nothing runs unpoliced, nor the next root's watcher waits on it
+            if leased and leased.thread:
                 leased.thread.join()
             record("monitor.stopped")
         return 0

@@ -4172,7 +4172,10 @@ How to handle it flexible?"*
      reaches the owner's home (decision 24) and no table, which may hold a token, shows in argv. An owner's
      server named as one of the set is left out, so the set's wins, as `--mcp-config`'s does for a Claude root;
      Codex merges `-c` overrides into a table of the same name key by key, which would mix the two. A root
-     `.codex/config.toml` that names a server of the set still refuses the start, as a lane's checkout does.
+     `.codex/config.toml` that names a server of the set still refuses the start, as a lane's checkout does,
+     and so does one steward cannot read; the refusals a lane takes only so that a `-c` override can disable
+     each server (a name that is no TOML bare key, keys of both transports) do not apply, as the root
+     disables none.
      The rest of the owner's config (model, features, approvals) is still skipped, and a lane's home holds no
      profile, so no lane gets the owner's servers. Codex 0.177.4 asks nothing before it starts these servers,
      so an unattended restart takes its prompt (Verified, #649). Assumed, not probed: an HTTP server's OAuth

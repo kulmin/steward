@@ -172,13 +172,12 @@ def codex_args(
     project.toml's unless given. A lane's has each server its checkout's tracked `.codex/config.toml` names
     disabled (`_disabled_tracked`); the `root`'s has the servers a plain `codex` there starts (#649): the
     owner's user servers, by the profile in its home (`owner_servers`), and those of its own
-    `.codex/config.toml`, left on, that file refused as a lane's checkout's is, as before (#516)."""
+    `.codex/config.toml`, left on, refused only where one is named as a server of the set."""
     folders = dict.fromkeys((str(folder), os.path.realpath(folder)))
     trusted = ", ".join(f'{_string(each)}={{trust_level="trusted"}}' for each in folders)
-    disabled = _disabled_tracked(folder, {server.name for server in servers})
     settings = [
         NO_ASK_CODEX,
-        *([] if root else disabled),
+        *_disabled_tracked(folder, {server.name for server in servers}, root=root),
         f"projects={{{trusted}}}",
         f"model_reasoning_effort={effort or project.codex_effort}",
     ]
@@ -188,9 +187,9 @@ def codex_args(
     return [*argv, *(argument for setting in settings for argument in ("-c", setting))]
 
 
-def _disabled_tracked(folder: Path, names: set[str]) -> list[str]:
+def _disabled_tracked(folder: Path, names: set[str], *, root: bool = False) -> list[str]:
     """The `-c` settings that disable each MCP server the tracked `.codex/config.toml` of `folder` (a lane's
-    checkout, or the root, which takes its refusals alone: `codex_args`) names, which interactive Codex starts
+    checkout; none for the `root`, which leaves them on: `codex_args`) names, which interactive Codex starts
     in a trusted folder unless each is disabled by name (C1, #512). Each server's table there also gets a
     transport of its own kind, never reached: a `command` for a table with a key only stdio takes, else a
     `url`. On a ChatGPT login Codex reads the `-c` layer's table alone as a server, and `enabled=false` alone
@@ -200,7 +199,14 @@ def _disabled_tracked(folder: Path, names: set[str]) -> list[str]:
     start; for a name no `-c mcp_servers.<name>` reaches, one that is no TOML bare key or holds no table; for
     a table with keys of both transports, which Codex rejects; and for one that names a server of the role's
     set, whose keys it would merge into the role's. A `.codex` the checkout tracks as a link or no directory,
-    or a `config.toml` as a link or no regular file, refuses in the repo's terms, before any read."""
+    or a `config.toml` as a link or no regular file, refuses in the repo's terms, before any read. The root,
+    which disables none, takes only the refusals of a file it cannot read and of a server of the set, in its
+    own terms, so it starts whatever a plain `codex` there starts (#649)."""
+    holder, fix = (
+        ("the root holds", "make the root hold it so")
+        if root
+        else ("the checkout tracks", "make the repo track it so")
+    )
     path = folder / ".codex" / "config.toml"
     for name, shape, kind in (
         (".codex", stat.S_ISDIR, "directory"),
@@ -209,9 +215,9 @@ def _disabled_tracked(folder: Path, names: set[str]) -> list[str]:
         try:
             if not shape(os.lstat(folder / name).st_mode):
                 raise Refused(
-                    f"the checkout tracks {name} as a link or as no {kind}, and steward reads"
-                    " .codex/config.toml, whose MCP servers Codex starts, only as a regular file in a"
-                    " directory, never through a link: make the repo track it so, then start it again"
+                    f"{holder} {name} as a link or as no {kind}, and steward reads .codex/config.toml, whose"
+                    " MCP servers Codex starts, only as a regular file in a directory, never through a link:"
+                    f" {fix}, then start it again"
                 )
         except FileNotFoundError:
             return []
@@ -222,16 +228,22 @@ def _disabled_tracked(folder: Path, names: set[str]) -> list[str]:
     else:
         if not isinstance(held, dict):
             why = ("its mcp_servers is no table",)
-        elif unreached := [
-            name for name in held if not (BARE_KEY.fullmatch(name) and isinstance(held[name], dict))
-        ]:
+        elif not root and (
+            unreached := [
+                name for name in held if not (BARE_KEY.fullmatch(name) and isinstance(held[name], dict))
+            ]
+        ):
             why = ("it names a server no `-c` override can disable: ", Written(repr(unreached[0])))
-        elif mixed := [
-            name for name, table in held.items() if STDIO_KEYS & table.keys() and HTTP_KEYS & table.keys()
-        ]:
+        elif not root and (
+            mixed := [
+                name for name, table in held.items() if STDIO_KEYS & table.keys() and HTTP_KEYS & table.keys()
+            ]
+        ):
             why = ("it names a server with keys of both stdio and HTTP: ", Written(repr(mixed[0])))
         elif shared := sorted(names & set(held)):
             why = (f"it names {', '.join(shared)} of the role's servers, whose settings it would change",)
+        elif root:
+            return []
         else:
             return [
                 f"mcp_servers.{name}.{setting}"
@@ -241,7 +253,7 @@ def _disabled_tracked(folder: Path, names: set[str]) -> list[str]:
                     'command="false"' if STDIO_KEYS & table.keys() else 'url="http://127.0.0.1:9/"',
                 )
             ]
-    raise Refusal("the checkout tracks .codex/config.toml, whose MCP servers Codex starts, and ", *why)
+    raise Refusal(f"{holder} .codex/config.toml, whose MCP servers Codex starts, and ", *why)
 
 
 def codex_home(root: Path, name: str) -> Path:

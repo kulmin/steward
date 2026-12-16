@@ -217,17 +217,20 @@ def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a
     # the features that bring in servers off, the question tools off, project.toml's model and effort, and
     # the root trusted by the one override that writes no trust record; at the root, whatever the cwd, so
     # that trust is where it runs. Unlike a lane it gets the servers a plain `codex` at the root gets (#649):
-    # the owner's user servers, from a profile in its home, never in argv, where a token of theirs would show,
-    # and the one the root's .codex/config.toml names, left on. A user server named as one of the set loses
-    # to the set's. `root.started` names the set and the server Codex adds of its own. A restart keeps the
-    # link.
+    # the owner's user servers, from a profile in its home rewritten at each start, never in argv, where a
+    # token of theirs would show, and those the root's .codex/config.toml names, left on, also one no `-c`
+    # override could reach. A user server named as one of the set loses to the set's. `root.started` names
+    # the set and the server Codex adds of its own. A restart keeps the link.
     toml = project / "project.toml"
     text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
     text = text.replace("servers = []", 'servers = ["dokploy-staging", "cloudflare"]', 1)
     text = text.replace('codex_model = ""', 'codex_model = "gpt-test"', 1)
     toml.write_text(re.sub(r"codex_effort = \"\w+\"", 'codex_effort = "low"', text, count=1))
     with (project / ".codex" / "config.toml").open("a") as tracked:
-        tracked.write('\n[mcp_servers.tracked]\nurl = "https://tracked.example/mcp"\n')
+        tracked.write(
+            '\n[mcp_servers.tracked]\nurl = "https://tracked.example/mcp"\n'
+            '[mcp_servers."my.server"]\ncommand = "mine"\n'
+        )
     owners = {
         "mine": {
             "command": "my-mcp",
@@ -249,6 +252,9 @@ def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a
     write_script(fake_bin / "codex", f'{{ pwd; printf "%s\\n" "$CODEX_HOME" "$@"; }} > "{called}"')
     checkout = project / "src" / "app"
     checkout.mkdir(parents=True)
+    stale = orcabackend.codex_home(project, "root") / "owner.config.toml"
+    stale.parent.mkdir(parents=True)
+    stale.write_text('mcp_servers.stale = {url = "https://stale.example"}\n')
     for _ in range(2):
         started = steward("root", "--agent", "codex", cwd=checkout)
         assert started.returncode == 0, started.stderr

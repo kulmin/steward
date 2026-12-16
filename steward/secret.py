@@ -324,10 +324,17 @@ def _entry(text: str) -> str:
     return text
 
 
-def _binding(text: str) -> tuple[str, str, str]:
-    """`NAME=<entry>[:field]` as the variable, the entry and its field: the password unless named."""
-    name, equals, spec = text.partition("=")
+def field_of(spec: str) -> tuple[str, str]:
+    """`<entry>[:field]` as the entry and its field, which follows the last colon: the password unless named.
+    `run`, `header` and the MCP catalog (`mcp`) read a binding by this one grammar."""
     entry, _, field = spec.rpartition(":") if ":" in spec else (spec, "", "password")
+    return entry, field
+
+
+def _binding(text: str) -> tuple[str, str, str]:
+    """`NAME=<entry>[:field]` as the variable, the entry and its field (`field_of`)."""
+    name, equals, spec = text.partition("=")
+    entry, field = field_of(spec)
     if not (name and equals and entry and field):
         raise argparse.ArgumentTypeError("takes NAME=<entry>[:field]")
     try:

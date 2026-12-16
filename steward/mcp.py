@@ -92,7 +92,7 @@ def catalog() -> dict[str, Server]:
             raise table.error("auth", f"{auth} is not for a {transport} server")
         if bool(entries) != (auth in ("env", "header")):
             raise table.error("entries", f"are for auth env or header, and auth is {auth}")
-        fields = [entry.rpartition(":")[2] for entry in entries.values() if ":" in entry]  # else the password
+        fields = [secret.field_of(entry)[1] for entry in entries.values()]
         if unwritten := [field for field in fields if field.casefold() not in secret.WRITTEN]:
             never = "which `steward secret set` never writes"
             raise table.error("entries", f"read {', '.join(unwritten)}, {never}")

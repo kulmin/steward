@@ -1148,15 +1148,12 @@ class Execed(Exception):
 
 
 def test_a_resume_on_a_fresh_machine_runs_the_tools_own_install_past_its_doctor_s_fail_to_the_end(
-    lab, taker, capfd
+    lab, launcher, taker, capfd
 ):
     # The tool's real `install` (#454): a fresh machine has never installed it for the project, so step 1 runs
-    # it, and the doctor it ends with FAILs here until step 3 takes the lease. Its exit is install's own, so
-    # resume goes on to the end
-    (lab.tool_seed / "install").unlink()
-    (lab.tool_seed / "install").symlink_to(CHECKOUT / "install")
-    git("commit", "--quiet", "-am", "the real install", cwd=lab.tool_seed)
-    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.tool_seed)
+    # it, and the doctor it ends with, on the project root of the tool's checkout (#646), FAILs here until
+    # step 3 takes the lease. Its exit is install's own, so resume goes on to the end
+    pushed(lab, {"install": (CHECKOUT / "install").read_text()}, "the real install")
     git("pull", "--quiet", "--ff-only", cwd=lab.tool)  # the tool as the owner cloned it, so no run again
     said = resume(capfd)
     assert "\nFAIL  lease " in said.out  # the doctor `install` ran, before step 3

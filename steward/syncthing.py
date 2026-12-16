@@ -277,13 +277,26 @@ def projects(environ: Mapping[str, str]) -> Path:
     return Path(environ.get("HOME") or Path.home()) / "Projects"
 
 
+def tool_root(projects: Path) -> Path | None:
+    """The project root of the checkout steward runs from, `<root>/src/<repo>` (decision 22), wherever the
+    home and the layout put it, never a path of its own (#646): one strictly below `projects` even with no
+    project.toml yet, a second machine's waiting for the first sync (#471), or one elsewhere that holds its
+    project.toml, where init would otherwise write one at a guess. None for every other checkout, a lane's
+    tree among them, and for `projects` itself, which holds every project."""
+    root = dispatch.CHECKOUT.parent.parent
+    if dispatch.CHECKOUT.parent.name != "src" or events.same(root, projects):
+        return None
+    return root if events.within(root, projects) or (root / "project.toml").is_file() else None
+
+
 def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path], bytes, bytes]:
     """The project roots under `projects` (`scan`), and what `projects/.stignore` holds and is to hold, with
-    steward's block from them (`stignore`), which init, doctor and resume read: steward's own project's block
-    always, even before it is there, then each project's as its project.toml lists its repos. Refused where
-    `root` is not among them, as no block would exclude what steward makes there; where a project.toml does
+    steward's block from them (`stignore`), which init, doctor and resume read: the block of the project whose
+    `src/` holds the checkout steward runs from, even before its project.toml is there, then each project's as
+    its project.toml lists its repos. Refused where `root` is not among them, as no block would exclude what
+    steward makes there; where a project.toml does
     not load, naming its file and key, as its own commands would refuse it; where a project's `src`,
-    `local` or listed `src/<repo>` is a link (`unlinked`), steward's own project too; where `new`'s root holds
+    `local` or listed `src/<repo>` is a link (`unlinked`), the tool's project too; where `new`'s root holds
     a project or a checkout outside its own `src/`, as each later walk stops at the new root, so `.stignore`
     would lose their lines and what they exclude would sync; and where the block
     excludes a root, as one under a directory a whole-tree line names (a `target`, a `Target` too, as a
@@ -301,10 +314,7 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
             f"{root} is the Syncthing folder that holds every project, so it is none itself; make the "
             "project in a directory under it"
         )
-    named = None
-    if new:  # by its path under `projects`, as the walk names each directory
-        real = Path(events.real(root))
-        named = projects / real.relative_to(next(up for up in real.parents if events.same(up, projects)))
+    named = under(projects, root) if new else None
     roots, others = scan(projects, named)
     if not any(events.same(found, root) for found in roots):
         raise Refused(
@@ -312,7 +322,10 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
             "or node_modules on its way, so no block of .stignore would exclude what steward makes "
             "there; move the project where the scan reaches it"
         )
-    blocks: dict[PurePosixPath, set[str]] = {PurePosixPath("steward"): {"steward"}}
+    blocks: dict[PurePosixPath, set[str]] = {}
+    # The tool's clone syncs by no folder, its root's project.toml there or not (#471); no root outside it
+    if (tool := tool_root(projects)) and events.within(tool, projects):
+        blocks[PurePosixPath(*under(projects, tool).relative_to(projects).parts)] = {dispatch.CHECKOUT.name}
     for found in roots:
         try:
             names = set() if found == named else {repo.name for repo in config.load(found).repos}
@@ -353,6 +366,12 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
             )
             raise Refusal(*excludes.marked("The line", Written(lines[decided[0]])))
     return roots, *stignore(projects / ".stignore", blocks, others)
+
+
+def under(projects: Path, path: Path) -> Path:
+    """`path`, which is below `projects`, by its path under `projects`, as the walk names each directory."""
+    real = Path(events.real(path))
+    return projects / real.relative_to(next(up for up in real.parents if events.same(up, projects)))
 
 
 def unlinked(project: Path, repos: Collection[str]) -> None:

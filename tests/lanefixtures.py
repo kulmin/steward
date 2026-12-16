@@ -17,12 +17,11 @@ import sys
 import time
 from pathlib import Path
 
-from helpers import CHECKOUT, ORCA_FAKES, SAMPLES, TIMEOUT, soon, steward, write_script
+from helpers import CHECKOUT, ORCA_FAKES, SAMPLES, TIMEOUT, steward, unbound, write_script
 
 from steward import cache, dispatch, lanes, lease, plain, process
 
 HAS_TMUX = shutil.which("tmux") is not None
-PS = shutil.which("ps")  # the host's, never a fake a test puts first on PATH
 # How long Lab.wait waits once nothing it waits for runs, and the most it waits on a lane however long the
 # lane runs: twice the 30 s every healthy row met before #279, and short enough that a row whose agent hangs
 # fails inside CI's 20-minute job, whose suite takes up to about 15 min on a slow runner (#312, #347, #591).
@@ -446,15 +445,12 @@ class Session:
         self.process.stdin.write(f"INNER=1 exec {shlex.join([str(script or self.script), *args])}\n")
 
     def end(self):
-        """End the session, then wait for every process bound to it to end: the watchers its `steward adopt`
-        or `steward root` armed (`--parent`, `--wake`), each within a tick of its end, so none is left to the
-        leak check's grace (#653)."""
+        """End the session, then wait for the watchers its `steward adopt` or `steward root` armed
+        (`unbound`)."""
         self.process.stdin.close()
         self.process.wait(timeout=TIMEOUT)
         self.process.stdout.close()
-        bound = re.compile(rf" --(?:parent|wake) {self.process.pid}(?!\S)")
-        listed = [PS, "-A", "-ww", "-o", "args="]
-        soon(lambda: not bound.search(subprocess.check_output(listed, text=True)), "end of its watchers")
+        unbound(self.process.pid)
 
 
 class Watching:

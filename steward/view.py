@@ -27,7 +27,7 @@ from pathlib import Path
 
 from steward import cache, clock, config, events, lanes, log, now, report, watch
 from steward.dispatch import parts
-from steward.project import resolve
+from steward.project import resolve, working_dir
 
 HOST = "127.0.0.1"
 PORT = 8765
@@ -489,7 +489,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
-        root = resolve(args.project, environ, Path.cwd()).root
+        root = resolve(args.project, environ, working_dir()).root
         viewer = Viewer(root, environ, args.port)
     except (*log.ERRORS, ValueError, OverflowError) as error:  # OverflowError: a port beyond 0-65535
         print(log.inert(f"steward view: {log.recordable(*parts(error))}"), file=sys.stderr)

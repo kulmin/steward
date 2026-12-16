@@ -48,7 +48,7 @@ from steward import (
 )
 from steward.dispatch import Marked, Refusal, Written, parts
 from steward.expect import _duration
-from steward.project import resolve
+from steward.project import resolve, working_dir
 
 GH_WAIT = 60  # seconds a gh read may take
 PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that let a PR merge
@@ -199,7 +199,7 @@ def _sha(text: str) -> str:
 
 def run(args: argparse.Namespace) -> int:
     try:
-        root = resolve(args.project, os.environ, Path.cwd()).root
+        root = resolve(args.project, os.environ, working_dir()).root
         repo = lanecmd._repo(config.load(root), args.repo)
         if args.action == "wait":
             outcome, line = _wait(root, repo, args.number, args.head, args.timeout)
@@ -257,7 +257,7 @@ def configure_gate(parser: argparse.ArgumentParser) -> None:
 
 def run_gate(args: argparse.Namespace) -> int:
     try:
-        root = resolve(args.project, os.environ, Path.cwd()).root
+        root = resolve(args.project, os.environ, working_dir()).root
         project = config.load(root)
         repo = lanecmd._repo(project, args.repo)
         if args.action == "record":
@@ -277,7 +277,7 @@ def _record(root: Path, repo: config.Repo, args: argparse.Namespace) -> str:
     is neither root nor the gate lane on the PR that checked out `--head`, as this host's launch record names
     it, and for a head that is not the PR's head on GitHub now."""
     number = args.number
-    role, lane, why = environment.role(os.environ, Path.cwd(), root, lanes.records(root))
+    role, lane, why = environment.role(os.environ, working_dir(), root, lanes.records(root))
     launch = (lane and lanes.record(root, lane)) or {}
     gate = ("gate", number, repo.name, args.head)
     if role != "coordinator" and tuple(map(launch.get, ("kind", "pr", "repo", "checked_out"))) != gate:

@@ -11,13 +11,12 @@ import sys
 import unicodedata
 import zoneinfo
 from collections.abc import Iterator
-from pathlib import Path
 
 from steward import blobs, cache, clock, config, environment, events, lanes, scrub
 from steward.config import ConfigError
 from steward.dispatch import Refused, Written, escaped, parts
 from steward.events import EventError
-from steward.project import ProjectError, resolve
+from steward.project import ProjectError, resolve, working_dir
 from steward.scrub import SecretError
 
 # What a command refuses with, each worded by `recordable`: here, which every command loads before its first
@@ -54,7 +53,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     try:
-        root = resolve(args.project, os.environ, Path.cwd()).root
+        root = resolve(args.project, os.environ, working_dir()).root
         zone = zoneinfo.ZoneInfo(config.load(root).timezone)
         since = parse_since(args.since, clock.now(os.environ), zone) if args.since else None
         connection = cache.refresh(root)
@@ -217,8 +216,8 @@ def configure_note(parser: argparse.ArgumentParser) -> None:
 
 def run_note(args: argparse.Namespace) -> int:
     try:
-        root = resolve(args.project, os.environ, Path.cwd()).root
-        lane = environment.role(os.environ, Path.cwd(), root, lanes.records(root))[1]
+        root = resolve(args.project, os.environ, working_dir()).root
+        lane = environment.role(os.environ, working_dir(), root, lanes.records(root))[1]
         event = events.append(
             root,
             "note",

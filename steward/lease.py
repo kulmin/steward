@@ -28,7 +28,7 @@ from typing import NamedTuple
 from steward import cache, clock, config, dispatch, events, lanes, log, scrub
 from steward.clock import Hlc
 from steward.dispatch import Refusal, Refused, Written, parts
-from steward.project import GITHUB_REMOTE, resolve
+from steward.project import GITHUB_REMOTE, resolve, working_dir
 
 REF = "refs/steward/lease"
 EPOCH = re.compile(r"[1-9][0-9]{0,17}")  # below `events.MAX_EPOCH`
@@ -365,7 +365,7 @@ def run(args: argparse.Namespace) -> int:
         from steward import watch  # noqa: F401 - which imports this module
 
     try:
-        root = resolve(args.project, environ, Path.cwd()).root
+        root = resolve(args.project, environ, working_dir()).root
         project = config.load(root)
         repo = arbiter(project)
         if repo is None:

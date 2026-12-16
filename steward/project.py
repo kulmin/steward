@@ -118,6 +118,15 @@ def _string(text: str) -> str:
     return '"' + re.sub(r"[\x00-\x1f\x7f]", lambda match: f"\\u{ord(match.group()):04x}", escaped) + '"'
 
 
+CWD: Path | None = None  # the cwd `cli.main` read before its command's first step, for that command
+
+
+def working_dir() -> Path:
+    """The cwd: `CWD` while `cli.main` runs a command, else as getcwd reads it now. macOS's getcwd opens a
+    descriptor, which the open-file limit refuses, so a refusal there would word only that (#425, #621)."""
+    return CWD or Path.cwd()
+
+
 def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resolution:
     """The first source that is present decides; a present source that names no project is an error."""
     from steward.events import same  # which imports this module

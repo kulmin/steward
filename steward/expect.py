@@ -40,7 +40,7 @@ from steward import cache, clock, config, events, lanes, log, plain, process, sc
 from steward.config import parse_duration
 from steward.dispatch import Refused, Written, parts
 from steward.lanes import as_text
-from steward.project import resolve
+from steward.project import resolve, working_dir
 
 CHECK_TIMEOUT = 60  # seconds a check command may run
 # Seconds from an open owner request to its first reminder, from that to the second, and between each later
@@ -98,7 +98,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
-        root = resolve(args.project, environ, Path.cwd()).root
+        root = resolve(args.project, environ, working_dir()).root
         return ACTIONS[args.action](root, args, environ)
     except (*log.ERRORS, ValueError) as error:
         print(log.inert(f"steward expect {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
@@ -243,7 +243,7 @@ def configure_owner(parser: argparse.ArgumentParser) -> None:
 def run_owner(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
-        root = resolve(args.project, environ, Path.cwd()).root
+        root = resolve(args.project, environ, working_dir()).root
         with _locked(root):  # never between the watcher's decision of a line and its store, nor its clear
             found = requests(root)
             if args.action == "request":

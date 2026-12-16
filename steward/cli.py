@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import importlib
 import os
@@ -12,9 +13,9 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import __version__, environment, lanes, log, process
+from steward import __version__, environment, lanes, log, process, project
 from steward.dispatch import Refused, Written, parts
-from steward.project import ProjectError, resolve, stored
+from steward.project import ProjectError, resolve, stored, working_dir
 
 READ, WRITE, LANE = "read", "write", "lane"
 
@@ -302,14 +303,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     action = getattr(args, "action", None)
     name = " ".join(filter(None, (args.command, action)))
     access = args.access if isinstance(args.access, str) else args.access[action]
-    try:  # a symlink loop, non-UTF-8 git output or a lane id no file may have refuses on one line
-        refusal = _refusal(args, name, access, os.environ)
-    except (OSError, RuntimeError, ValueError, Refused) as error:
-        refusal = parts(error)
-    if refusal is not None:  # it may name a lane's own text, as its environment says it
-        print(log.inert(f"steward {name}: {log.recordable(*refusal)}"), file=sys.stderr)
-        return 1
-    return args.run(args)
+    # The cwd, read before the command's first step (`working_dir`); one that cannot be read, `_refusal` words
+    with contextlib.suppress(OSError):
+        project.CWD = Path.cwd()
+    try:
+        try:  # a symlink loop, non-UTF-8 git output or a lane id no file may have refuses on one line
+            refusal = _refusal(args, name, access, os.environ)
+        except (OSError, RuntimeError, ValueError, Refused) as error:
+            refusal = parts(error)
+        if refusal is not None:  # it may name a lane's own text, as its environment says it
+            print(log.inert(f"steward {name}: {log.recordable(*refusal)}"), file=sys.stderr)
+            return 1
+        return args.run(args)
+    finally:
+        project.CWD = None  # a later command in this process reads its own
 
 
 def _refusal(
@@ -320,7 +327,7 @@ def _refusal(
     LANE command writes only as a lane of the project, so a scratch demo's fake lane that inherits
     STEWARD_PROJECT never does, and never without a lane under the root's `local/`, where only a lane is."""
     try:
-        cwd = Path.cwd()
+        cwd = working_dir()
     except FileNotFoundError:
         return ("the cwd no longer exists",)
     if access == READ:

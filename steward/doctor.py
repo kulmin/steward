@@ -57,7 +57,7 @@ from steward.init import (
     root_git,
 )
 from steward.orcabackend import bypass_unaccepted, said
-from steward.project import ProjectError, registered, registry_path, resolve
+from steward.project import ProjectError, registered, registry_path, resolve, working_dir
 
 # The oldest git steward runs on: `root_git` pins GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM (git 2.32), and
 # project discovery reads `rev-parse --path-format=absolute` (git 2.31).
@@ -86,7 +86,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    report = diagnose(args.project, dict(os.environ), Path.cwd())
+    report = diagnose(args.project, dict(os.environ), working_dir())
     if args.json:
         print(json.dumps(report, indent=2))
     else:
@@ -101,7 +101,7 @@ def run_alarm(args: argparse.Namespace) -> int:
     down (`_down`), naming it; with `--project`, for that project alone. 1 when one could not be raised."""
     environ = dict(os.environ)
     try:
-        roots = [resolve(args.project, environ, Path.cwd()).root] if args.project else registered(environ)
+        roots = [resolve(args.project, environ, working_dir()).root] if args.project else registered(environ)
     except ProjectError as error:
         print(log.inert(f"steward alarm: {log.recordable(*dispatch.parts(error))}"), file=sys.stderr)
         return 1

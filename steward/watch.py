@@ -31,7 +31,7 @@ from typing import NamedTuple
 from steward import blobs, cache, clock, config, dispatch, events, lanecmd, lanes, log, plain, process
 from steward.dispatch import Denied, Marked, Refusal, Refused, Written, restorable
 from steward.lanes import Lane
-from steward.project import resolve
+from steward.project import resolve, working_dir
 
 ERRORS = (*log.ERRORS, ValueError)
 INTERVAL = 10.0  # seconds between ticks
@@ -267,7 +267,7 @@ def _interval(text: str) -> float:
 
 
 def run(args: argparse.Namespace) -> int:
-    renewal = _Renewal(os.environ.pop(RENEWED, None), lambda: resolve(args.project, environ, Path.cwd()))
+    renewal = _Renewal(os.environ.pop(RENEWED, None), lambda: resolve(args.project, environ, working_dir()))
     environ, watcher, parent = dict(os.environ), WATCHERS.get(args.watcher), args.wake or args.parent
     if watcher is None and (args.group or parent):
         takes = "takes no group, --wake or --parent"
@@ -283,7 +283,7 @@ def run(args: argparse.Namespace) -> int:
     if ended and ended():
         return 0
     try:
-        root = resolve(args.project, environ, Path.cwd()).root
+        root = resolve(args.project, environ, working_dir()).root
         if watcher is None:
             return relay(root, environ, args.interval or RELAYED, renewal)
         interval = args.interval or watcher.interval

@@ -55,7 +55,7 @@ from steward import (
 )
 from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.orcabackend import said
-from steward.project import resolve
+from steward.project import resolve, working_dir
 
 STOP_WAIT = 30.0  # seconds a watcher has to end once handoff asked it to
 SYNC_WAIT = 600.0  # seconds handoff waits for the folder to be in sync toward the devices
@@ -102,7 +102,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
-        root = resolve(args.project, environ, Path.cwd()).root
+        root = resolve(args.project, environ, working_dir()).root
         _handoff(root, args.to, args.park, environ, args.here)
     except Left as error:
         print(log.inert(f"steward handoff: {log.recordable(*parts(error))}"), file=sys.stderr)

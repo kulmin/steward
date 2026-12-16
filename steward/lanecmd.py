@@ -43,7 +43,7 @@ from steward import (
 from steward.config import SLUG, ConfigError, parse_duration
 from steward.dispatch import Marked, Refusal, Refused, Written
 from steward.log import ERRORS, recordable
-from steward.project import GITHUB_REMOTE, registry_path, resolve
+from steward.project import GITHUB_REMOTE, registry_path, resolve, working_dir
 
 # Fields of lane.started that readers use as they are, so they never move to a blob.
 STARTED_INLINE = (
@@ -284,7 +284,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
-        root = resolve(args.project, environ, Path.cwd()).root
+        root = resolve(args.project, environ, working_dir()).root
         return ACTIONS[args.action](root, args, environ)
     except (*ERRORS, ValueError) as error:  # it may name what a lane, git, Orca or the owner wrote
         _say(args.action, *dispatch.parts(error))
@@ -1613,7 +1613,7 @@ def _lane(root: Path, lane: str) -> lanes.Lane:
 
 def _own_lane(root: Path, environ: Mapping[str, str]) -> str:
     """Inside a lane: the lane `environment.role` names."""
-    lane = environment.role(environ, Path.cwd(), root, lanes.records(root))[1]
+    lane = environment.role(environ, working_dir(), root, lanes.records(root))[1]
     if not lane:
         raise Refused("not in a lane: STEWARD_LANE is unset and the cwd is in no lane's worktree")
     return lane

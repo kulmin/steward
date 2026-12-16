@@ -20,7 +20,7 @@ from pathlib import Path
 
 from steward import blobs, cache, config, environment, events, lanes, log, now, plain
 from steward.dispatch import Refusal, Written, parts
-from steward.project import resolve
+from steward.project import resolve, working_dir
 
 KINDS = ("gate", "acceptance", "investigation", "design", "incident", "support", "release", "record")
 MAX_ATTACHMENT = 16 * 2**20  # bytes: the most an attachment, or a section read from a file, may hold
@@ -65,7 +65,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     try:
-        root = resolve(args.project, os.environ, Path.cwd()).root
+        root = resolve(args.project, os.environ, working_dir()).root
         if args.action == "show":
             lines = _show(root, args.id, zoneinfo.ZoneInfo(config.load(root).timezone))
         elif args.action == "list":
@@ -84,7 +84,7 @@ def _write(root: Path, args: argparse.Namespace) -> list[str]:
     """Log the event of `args.action` and return what it prints: a new report's id, else nothing. The
     coordinator writes as root, to any report; a lane appends to and attaches to only a report its own lane
     opened; any other caller is refused, as `gate record` refuses one."""
-    role, lane, why = environment.role(os.environ, Path.cwd(), root, lanes.records(root))
+    role, lane, why = environment.role(os.environ, working_dir(), root, lanes.records(root))
     if not lane and role != "coordinator":
         raise Refusal(
             f"refused: only a lane or the coordinator writes a report, and the caller is {role} (", *why, ")"

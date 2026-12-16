@@ -60,7 +60,7 @@ from steward import (
     watch,
 )
 from steward.dispatch import Marked, Refusal, Refused, Written, parts
-from steward.project import register, registry_path, resolve
+from steward.project import register, registry_path, resolve, working_dir
 
 INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `install` at for the project
 INSTALL_WAIT = 600  # seconds the tool's `install` may take
@@ -92,7 +92,7 @@ def run(args: argparse.Namespace) -> int:
         print("steward resume: usage error: --steal needs --reason <the owner's words>", file=sys.stderr)
         return 2
     try:
-        root = resolve(args.project, environ, Path.cwd()).root
+        root = resolve(args.project, environ, working_dir()).root
         _resume(root, args, environ)
     except watch.ERRORS as error:  # a refusal may quote what git, Orca or Syncthing said
         refusal = Marked(parts(error)).then(AGAIN)

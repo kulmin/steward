@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from helpers import TIMEOUT, write_script
 
-from steward import __version__, config, syncthing
+from steward import __version__, config, dispatch, syncthing
 
 CHECKOUT = Path(__file__).resolve().parent.parent
 LAUNCHER = CHECKOUT / "bin" / "steward"
@@ -171,6 +171,18 @@ def test_install_runs_init_and_doctor_on_the_project_root_its_checkout_is_in(iso
     # Nothing at the path install once fixed, read or written
     assert "Projects/steward" not in result.stdout + result.stderr
     assert not (isolated_env / "Projects" / "steward").exists()
+
+
+def test_a_tool_root_elsewhere_adds_no_line_to_a_project_s_block(tmp_path, monkeypatch):
+    # Steward runs from ~/work/acme's src/ (`[elsewhere]`) as init, doctor or resume acts on ~/Projects/foo
+    tool_root, foo = tmp_path / "work" / "acme", tmp_path / "Projects" / "foo"
+    for root in (tool_root, foo):
+        root.mkdir(parents=True)
+        (root / "project.toml").write_text(config.skeleton())
+    monkeypatch.setattr(dispatch, "CHECKOUT", tool_root / "src" / "steward")
+    block = syncthing.planned(foo.parent, foo)[2].decode()
+    anchored = {line for line in block.splitlines() if line[:1] == "/" and line[:2] != "//"}
+    assert anchored and all(line.startswith("/foo/") for line in anchored)
 
 
 @pytest.mark.parametrize(

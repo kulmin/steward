@@ -3423,15 +3423,18 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     not serve, or a part its kind does not hold, refuses naming them; a part it lacks refuses naming it; none
     refuses in a bare KeyError's words. A caller whose request an agent of an older protocol refused (one
     from before #664 states none, and refuses an unknown request with a bare KeyError, as `'value'` for #661's
-    `set --field url`) never shows that refusal: where the OS keyring starts an agent with no prompt (below),
-    it ends the old one as `lock` does, starts one from the keyring and asks again; else it refuses in one
-    line naming `steward secret lock`, and the old agent runs on. A request such an agent answered, which it
-    understood, stands. `steward watch tool` looks at the agent at each tick with a version request, which
-    reads nothing, logs nothing and leaves the idle hour as it was: an agent whose code (its modules' and
-    launcher's mtimes, `watch._code`, as it loaded them) is not this host's now, as after an install, it
-    ends where the keyring starts the next with no prompt, so the next command starts it on the new code;
-    one only the owner's unlock starts again runs on, and doctor's `secret.agent` line warns of it, naming
-    `steward secret lock`, as it warns when it cannot ask the agent.
+    `set --field url`) never shows that refusal. Ending the old agent and starting the next are one step,
+    which only a caller that can do both takes: where the OS keyring starts an agent with no prompt (below)
+    and the caller can prepare the agent's folder, which a Codex lane's sandbox may not, it ends the old one
+    as `lock` does, starts one from the keyring and asks again; else the old agent runs on, serving every
+    other caller, and the caller is refused: in one line naming `steward secret lock` without the keyring,
+    by the folder's cause without the folder. A request such an agent answered, which it understood, stands.
+    `steward watch tool`, while it runs this host's code, looks at the agent at each tick with a version
+    request, which reads nothing, logs nothing and leaves the idle hour as it was: an agent whose code (its
+    modules' and launcher's mtimes, `watch._code`, as it loaded them) is not this host's now, as after an
+    install, it ends and starts anew on this code by that same step; one only the owner's unlock starts
+    again runs on, and doctor's `secret.agent` line warns of it, naming `steward secret lock`, as it warns
+    when it cannot ask the agent.
   - **It ends** on `steward secret lock`, after an hour without an answered request, and when the session it
     was unlocked in ends. It watches that session's leader, the terminal's shell, so closing the terminal or
     logging out ends it. It checks both at least every 2 seconds while it waits, a connection open too, and

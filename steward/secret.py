@@ -895,18 +895,15 @@ def stale(root: Path) -> bool:
 
 
 def renew(root: Path, environ: dict[str, str]) -> None:
-    """`steward watch tool`'s, at each tick: end the project's agent once it runs other code than this host's
-    (`stale`), as after an update, where the OS keyring starts the next with no prompt (`_keyed`), so the next
-    command that needs the vault starts it on this code. One only the owner's unlock starts again runs on,
-    which doctor's `secret.agent` line warns of (`agent`)."""
+    """`steward watch tool`'s, at each tick while it runs this host's code (`watch.changed`), so it never
+    starts an agent on older code: once the project's agent runs other code than this host's (`stale`), as
+    after an update, end it and start the next on this code from the OS keyring (`_renewed`). One only the
+    owner's unlock starts again runs on, which doctor's `secret.agent` line warns of (`agent`)."""
     project = config.load(root)
-    if project.secret_backend != "keepassxc" or not stale(root):
+    if project.secret_backend != "keepassxc" or watch.changed() is not None or not stale(root):
         return
-    try:
-        _keyed(project, environ)
-    except NoAgent:
-        return
-    _lock(root, None, None)
+    with contextlib.suppress(Stale):
+        _renewed(root, environ)
 
 
 def agent(project: Config) -> tuple[str, ...]:
@@ -1280,19 +1277,30 @@ def _asked(
     root: Path, request: dict, environ: dict[str, str] | None, files: int = 0, held: int | None = None
 ) -> dict:
     """The agent's answer to `request` (`_answered`). An agent that refuses it as one of older code (`Stale`)
-    is ended and started anew from the OS keyring, with the caller's `environ`, where that needs no prompt
-    (`_keyed`), and asked again; else that refusal names `lock`, and it runs on (#664)."""
+    is ended and started anew, with the caller's `environ`, where this caller can do both (`_renewed`), and
+    asked again; else it runs on, and the caller is refused (#664)."""
     try:
         return _answered(root, request, environ, files, held)
     except Stale:
         if environ is None:
             raise
-        try:
-            _keyed(config.load(root), environ)
-        except NoAgent:
-            raise Stale(STALE) from None
-        _lock(root, None, None)
+        _renewed(root, environ)
     return _answered(root, request, environ, files, held)
+
+
+def _renewed(root: Path, environ: dict[str, str]) -> None:
+    """End the project's agent, which runs older code, and start the next from the OS keyring with no prompt,
+    as one step that only a caller able to do both takes (#664): the keyring's look (`_keyed`) and the folder
+    the next starts in (`_folder`) come before the lock, so a caller in a Codex lane's sandbox, which may not
+    write that folder, leaves the agent serving every other lane. Else Stale naming `lock`, or the folder's
+    refusal; a start that fails after the lock refuses as `_remembered` does."""
+    try:
+        _keyed(config.load(root), environ)
+    except NoAgent:
+        raise Stale(STALE) from None
+    _folder(root)
+    _lock(root, None, None)
+    _remembered(root, environ)
 
 
 def _answered(

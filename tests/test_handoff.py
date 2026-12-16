@@ -1363,9 +1363,13 @@ def test_a_park_of_a_lane_whose_record_names_no_repo_asks_the_origin_project_tom
     lab.wait(lambda: (lanes.record(lab.root, lane).get("supervisor") or {}).get("pid"))
     path = lanes.record_path(lab.root, lane)  # as an older steward's names none (#125)
     path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "slug"}))
-    monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
+    # A first park only tells it; a run again, once it reported done, parks it, so no park wait races its
+    # start (#651)
+    monkeypatch.setattr(handoff, "PARK_WAIT", 0)
     try:
-        assert "the inbox: 1 entries are not delivered yet" in refused(capsys, "--park")  # its done report
+        assert "have not reported done in 0 s" in refused(capsys, "--park")
+        lab.wait_kind(lane, "lane.done")
+        park(capsys)
         (parked,) = logged(lab, "lane.parked")
         assert parked["data"]["head"] == git("rev-parse", f"steward/{lane.lower()}", cwd=lab.origin)
     finally:

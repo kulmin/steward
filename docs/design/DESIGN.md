@@ -3416,6 +3416,22 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     deadline cut off, during its call or before its start, was refused with the whole request. It returns
     the values of allowed entries alone, never the password or the key file; a `run --file` value in a file
     it makes in its folder, whose open descriptor it sends with the answer and then closes.
+  - **Its protocol (#664).** An agent runs the code it was started with, whatever an update installs
+    later. Every request but a lock carries steward's request protocol, a number raised with every change to
+    what a request or an answer holds, and every answer states the agent's. A request in another protocol,
+    as from a steward older than the agent, refuses before anything else; a kind of request the agent does
+    not serve, or a part its kind does not hold, refuses naming them; a part it lacks refuses naming it; none
+    refuses in a bare KeyError's words. A caller whose request an agent of an older protocol refused (one
+    from before #664 states none, and refuses an unknown request with a bare KeyError, as `'value'` for #661's
+    `set --field url`) never shows that refusal: where the OS keyring starts an agent with no prompt (below),
+    it ends the old one as `lock` does, starts one from the keyring and asks again; else it refuses in one
+    line naming `steward secret lock`, and the old agent runs on. A request such an agent answered, which it
+    understood, stands. `steward watch tool` looks at the agent at each tick with a version request, which
+    reads nothing, logs nothing and leaves the idle hour as it was: an agent whose code (its modules' and
+    launcher's mtimes, `watch._code`, as it loaded them) is not this host's now, as after an install, it
+    ends where the keyring starts the next with no prompt, so the next command starts it on the new code;
+    one only the owner's unlock starts again runs on, and doctor's `secret.agent` line warns of it, naming
+    `steward secret lock`, as it warns when it cannot ask the agent.
   - **It ends** on `steward secret lock`, after an hour without an answered request, and when the session it
     was unlocked in ends. It watches that session's leader, the terminal's shell, so closing the terminal or
     logging out ends it. It checks both at least every 2 seconds while it waits, a connection open too, and

@@ -156,6 +156,16 @@ BITS = (
 )
 OWNERS = ": another user owns it; give it back to yours (`chown`), or remove it, and steward makes it anew"
 UNANSWERED = "refused: the agent gave no answer"
+# What a request and an answer hold, which the agent states in every answer: raised with every change to them,
+# so an agent and a caller of two versions never take each other's words for their own. An agent from before
+# #664 states none, and a version request reaches it as a read without its lane, which it refuses
+PROTOCOL = 1
+# A request's kind and what it may hold beside it and its lane: any other refuses by name (#664)
+KINDS = {"reads": ("file", "reveal"), "list": (), "write": ("value", *ATTRIBUTES)}
+STALE = (
+    "refused: the vault's agent runs older steward code, which cannot serve this, and the OS keyring cannot "
+    f"start a new one with no prompt; `steward secret lock` ends it, then {UNLOCK}"
+)
 CAUSES = (  # (steps, errnos or None, check, cause and fix, whether the system's words follow)
     (
         ("prepare", "chdir"),
@@ -872,6 +882,50 @@ def autonomy(project: Config, environ: dict[str, str]) -> tuple[str, ...]:
     }[state]
 
 
+def stale(root: Path) -> bool:
+    """Whether the project's agent runs steward code other than this host's now (`watch._code`), by its
+    answer to a version request, which reads nothing, logs nothing and leaves its idle hour as it was: one
+    from before #664 refuses it (`Stale`). False when none answers; any other refusal is raised."""
+    try:
+        return _answered(root, {"version": True}, None)["code"] != watch._code()
+    except NoAgent:
+        return False
+    except Stale:
+        return True
+
+
+def renew(root: Path, environ: dict[str, str]) -> None:
+    """`steward watch tool`'s, at each tick: end the project's agent once it runs other code than this host's
+    (`stale`), as after an update, where the OS keyring starts the next with no prompt (`_keyed`), so the next
+    command that needs the vault starts it on this code. One only the owner's unlock starts again runs on,
+    which doctor's `secret.agent` line warns of (`agent`)."""
+    project = config.load(root)
+    if project.secret_backend != "keepassxc" or not stale(root):
+        return
+    try:
+        _keyed(project, environ)
+    except NoAgent:
+        return
+    _lock(root, None, None)
+
+
+def agent(project: Config) -> tuple[str, ...]:
+    """Doctor's `secret.agent` line: WARN while the project's agent runs other code than this host's
+    (`stale`), naming `steward secret lock`, or when steward cannot ask it."""
+    if project.secret_backend != "keepassxc" or not project.agent_prefix:
+        return "OK", "unused: only keepassxc has an agent, while secrets.agent_prefix is set"
+    try:
+        if not stale(project.root):
+            return "OK", "no agent of the vault runs other steward code than this host's"
+    except Refusal as error:
+        return "WARN", "steward cannot ask the vault's agent which code it runs: ", *parts(error)
+    return (
+        "WARN",
+        f"the vault's agent runs other steward code than this host's, as from before an update; `steward "
+        f"secret lock` ends it, then {UNLOCK}",
+    )
+
+
 def _allowed(prefix: str, name: str, what: str) -> None:
     """Refuse `name` (an entry, or a group with its slash) outside `secrets.agent_prefix`, before any read."""
     if not prefix or not name.startswith(prefix):
@@ -964,6 +1018,10 @@ class NoAgent(Refusal):
     """No agent answers at the socket, and none started from the OS keyring: the vault is locked."""
 
 
+class Stale(Refusal):
+    """The agent refused a request in a protocol older than the caller's (PROTOCOL): it runs older code."""
+
+
 def _connected(root: Path) -> socket.socket:
     """A client connected to the agent's socket; NoAgent when none answers. A connection the system refuses
     while the vault's lock is held finds an agent busy, or an unlock at its prompt over a killed agent's
@@ -1019,17 +1077,7 @@ def _remembered(root: Path, environ: dict[str, str]) -> None:
     warns: a file planted at the lock's or the socket's name with its own (`events.planted`); a pipe or a
     fork the system refuses, or a word cut short, with the terminal's unlock."""
     project = config.load(root)
-    present, found = _login(environ), keyring(project)
-    if present is None:
-        raise _unremembered(NO_LOGIN)
-    if found is None:
-        raise _unremembered(NO_KEYRING)
-    try:
-        state = found.look()
-    except Refusal as error:
-        raise _unremembered(_unreached(error, "look into"), UNREACHED) from None
-    if state != "stored":
-        raise _unremembered(*KEPT[state])
+    present, found = _keyed(project, environ)
     vault, folder, by = KeePassXC(project), _folder(root), time.monotonic() + WAIT
     cause = "steward cannot take the vault's lock, so it starts no agent"
     _stdio()
@@ -1072,6 +1120,24 @@ def _remembered(root: Path, environ: dict[str, str]) -> None:
             raise Refusal(*parts(error)) from None
         refused = Marked(parts(_unremembered("steward could not start the agent")))
         raise NoAgent(*refused.marked("The system said", Written(str(error)))) from None
+
+
+def _keyed(project: Config, environ: dict[str, str]) -> tuple[Callable[[], bool], Keyring]:
+    """The owner's login an agent the OS keyring starts ends with (`_login`) and that keyring, once its look,
+    which reads no secret, finds the vault's password there and unlocked: so an agent starts with no prompt;
+    else NoAgent, naming both remedies (`_unremembered`)."""
+    present, found = _login(environ), keyring(project)
+    if present is None:
+        raise _unremembered(NO_LOGIN)
+    if found is None:
+        raise _unremembered(NO_KEYRING)
+    try:
+        state = found.look()
+    except Refusal as error:
+        raise _unremembered(_unreached(error, "look into"), UNREACHED) from None
+    if state != "stored":
+        raise _unremembered(*KEPT[state])
+    return present, found
 
 
 def _agent(
@@ -1213,17 +1279,36 @@ def _unlinked(folder: Path, step: str) -> None:
 def _asked(
     root: Path, request: dict, environ: dict[str, str] | None, files: int = 0, held: int | None = None
 ) -> dict:
+    """The agent's answer to `request` (`_answered`). An agent that refuses it as one of older code (`Stale`)
+    is ended and started anew from the OS keyring, with the caller's `environ`, where that needs no prompt
+    (`_keyed`), and asked again; else that refusal names `lock`, and it runs on (#664)."""
+    try:
+        return _answered(root, request, environ, files, held)
+    except Stale:
+        if environ is None:
+            raise
+        try:
+            _keyed(config.load(root), environ)
+        except NoAgent:
+            raise Stale(STALE) from None
+        _lock(root, None, None)
+    return _answered(root, request, environ, files, held)
+
+
+def _answered(
+    root: Path, request: dict, environ: dict[str, str] | None, files: int = 0, held: int | None = None
+) -> dict:
     """The agent's answer to `request`, sent with the descriptor `held` of the file `get` made, or its refusal
-    raised; NoAgent when none answers and, with the caller's `environ`, none starts from the OS keyring
-    (`_reached`); a lock's, without, never starts one. Never a prompt. Its `files` holds the descriptors the
-    agent sent with it, closed at exec, which must be `files` regular files that no name on disk reaches: an
-    agent unlocked before #377 sends none."""
+    raised; Stale for one in a protocol older than PROTOCOL; NoAgent when none answers and, with the caller's
+    `environ`, none starts from the OS keyring (`_reached`); a lock's, without, never starts one. Never a
+    prompt. Its `files` holds the descriptors the agent sent with it, closed at exec, which must be `files`
+    regular files that no name on disk reaches: an agent unlocked before #377 sends none."""
     with _connected(root) if environ is None else _reached(root, environ) as client:
         fds = []
         try:
             deadline = time.monotonic() + WAIT  # which the agent works to, so it answers in time (`_serve`)
-            # A lock goes without it: an agent unlocked before #410 ends only on exactly this request
-            sent = request if request == {"lock": True} else {**request, "by": deadline}
+            # A lock goes without them: an agent unlocked before #410 ends only on exactly this request
+            sent = request if request == {"lock": True} else {**request, "by": deadline, "protocol": PROTOCOL}
             step = "send"
             said = json.dumps(sent).encode()
             client.sendall(said[socket.send_fds(client, [said], [held]) if held is not None else 0 :])
@@ -1240,6 +1325,9 @@ def _asked(
         answer = json.loads(said)
     except ValueError:  # it ended, or its send timed out, between the descriptors' first bytes and the rest
         raise Refusal("refused: the agent's answer ended before it was whole") from None
+    spoken = answer.pop("protocol", 0)
+    if "refused" in answer and spoken < PROTOCOL:  # its words may be a bare KeyError's
+        raise Stale(STALE)
     if "refused" in answer:  # its parts, each marked as steward's or not
         raise Refusal(*(Written(text) if written else text for written, text in answer["refused"]))
     held = [os.fstat(fd) for fd in fds]
@@ -1545,7 +1633,8 @@ def _serve(
                         break
                     # Each file's descriptor goes with the answer's first bytes; the agent then closes its own
                     files = answer.pop("files", [])
-                    said, fds = json.dumps(answer).encode(), [file.fileno() for file in files]
+                    said = json.dumps({**answer, "protocol": PROTOCOL}).encode()
+                    fds = [file.fileno() for file in files]
                     connection.settimeout(WATCH)
                     try:
                         sent = socket.send_fds(connection, [said], fds) if fds else 0
@@ -1553,14 +1642,14 @@ def _serve(
                         why = errno.errorcode.get(error.errno, error.errno)
                         refused = f"refused: the agent could not send the files ({why})"
                         answer = {"refused": [(False, refused)]}
-                        said, sent = json.dumps(answer).encode(), 0
+                        said, sent = json.dumps({**answer, "protocol": PROTOCOL}).encode(), 0
                     with contextlib.suppress(OSError):  # a peer that left
                         connection.sendall(said[sent:])
                     for file in files:
                         file.close()
                     if locking:
                         break
-                    if "refused" not in answer:
+                    if "refused" not in answer and "version" not in request:  # a look keeps no agent alive
                         idle = _now() + IDLE
             except Exception:  # dropped: accept's failure, a request not whole in time, too long or malformed
                 continue
@@ -1571,16 +1660,20 @@ def _serve(
         os._exit(0)
 
 
-def _answer(vault: KeePassXC, request: object, live: Callable[[], bool], by: float, held: int | None) -> dict:
-    """The vault's answer to `request`, which came with the descriptor `held`, or its refusal; any other error
-    drops the request (`_serve`)."""
+def _answer(vault: KeePassXC, request: dict, live: Callable[[], bool], by: float, held: int | None) -> dict:
+    """The vault's answer to `request`, which came with the descriptor `held`, or its refusal: first for a
+    protocol other than the agent's (PROTOCOL), as from a steward older than the agent, and naming any part
+    it lacks, never in a bare KeyError's words (#664). A version request's is the code the agent runs
+    (`watch._LOADED`). Any other error drops the request (`_serve`)."""
     try:
+        if request.pop("protocol", None) != PROTOCOL:
+            raise Refusal("refused: this steward is older than the vault's agent; run the installed one")
         if time.monotonic() >= by:  # all but its caller's whole wait went on requests it was queued behind
             raise Refusal(
                 f"refused: {vault.name} was busy with an earlier request until this one's time ran out; it "
                 "may be locked or waiting on a prompt"
             )
-        return vault.answer(request, live, by, held)
+        return {"code": watch._LOADED} if "version" in request else vault.answer(request, live, by, held)
     except (
         Refused,
         EventError,
@@ -1590,7 +1683,12 @@ def _answer(vault: KeePassXC, request: object, live: Callable[[], bool], by: flo
         TypeError,
         subprocess.SubprocessError,
     ) as error:
-        return {"refused": [(isinstance(part, Written), part) for part in parts(error)]}
+        said = parts(error)
+        if isinstance(error, KeyError):
+            said = Marked(("refused: the request lacks a part the agent reads",)).marked(
+                "It lacks", Written(str(error.args[0]))
+            )
+        return {"refused": [(isinstance(part, Written), part) for part in said]}
 
 
 def _peer_uid(connection: socket.socket) -> int:
@@ -1689,7 +1787,13 @@ class KeePassXC:
         session or idle hour ended: the answer then holds fewer values or no names; `_serve` sends none. A
         read marked `fd` puts its value in a file the agent makes before the event (`_filed`), in a folder no
         lane may write, and `_serve` sends its descriptor with the answer: its caller never writes there. The
-        file a `get` made, which the caller sent open on `held`, is recorded after the event (`_recorded`)."""
+        file a `get` made, which the caller sent open on `held`, is recorded after the event (`_recorded`). A
+        request of no kind it serves, or holding what its kind does not (KINDS), refuses by those names."""
+        kind = next((name for name in KINDS if name in request), None)
+        unknown = sorted(map(str, set(request) - {"lane", kind, *KINDS.get(kind, ())}))
+        if kind is None or unknown:
+            refused = Marked(("refused: the vault's agent serves no request of these names",))
+            raise Refusal(*refused.marked("The request names", Written(", ".join(unknown))))
         lane = request["lane"]
         if lane is not None and not lanes.NAME.fullmatch(_text(lane)):
             raise ValueError("a request names no lane")

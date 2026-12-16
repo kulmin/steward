@@ -68,6 +68,7 @@ TOKEN = "ghp_" + "A1b2" * 9
 SHAPED = "ghp_" + "S3cr" * 9
 # The agent's request for the entry the fake vault knows, as `secret run --env T=agents/app/api` sends it
 READ = {"reads": [{"entry": "agents/app/api", "field": "password"}], "lane": None}
+SPOKEN = {"protocol": secret.PROTOCOL}  # what a request a row sends by hand and each answer of the agent hold
 # RFC 6238's SHA1 test key in base32, and agents/app/api's TOTP secret as KeePassXC exports it: an otpauth
 # URI, here with a period that keeps the count at 0 until 2033, so its code is RFC 4226's for count 0
 SEED = base64.b32encode(b"12345678901234567890").decode()
@@ -648,7 +649,7 @@ def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after
             assert not pestered(project, running, TIMEOUT, fed=b" "), "a trickled request kept the agent"
         if connections == "open at the logout":
             client = connected(project)
-            client.sendall(json.dumps({**READ, "by": time.monotonic() + secret.WAIT}).encode())
+            client.sendall(json.dumps({**READ, "by": time.monotonic() + secret.WAIT, **SPOKEN}).encode())
             session.close()
             client.shutdown(socket.SHUT_WR)
             assert answered(client) == b""
@@ -661,7 +662,7 @@ def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after
             client = connected(project)
             reads = [{"entry": entry, "field": "password"} for entry in entries]
             client.sendall(
-                json.dumps({**READ, "reads": reads, "by": time.monotonic() + secret.WAIT}).encode()
+                json.dumps({**READ, "reads": reads, "by": time.monotonic() + secret.WAIT, **SPOKEN}).encode()
             )
             client.shutdown(socket.SHUT_WR)
             soon(lambda: vault.read_text().endswith(held), "start of the read")
@@ -738,6 +739,157 @@ def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(
     else:
         refused = f"refused: steward cannot make {project / 'local' / 'secret'} a folder of mode 700"
         assert (status, capfd.readouterr()) == (1, ("", f"steward secret lock: {refused}{READ_ONLY}\n"))
+
+
+@contextlib.contextmanager
+def old_agent(project):
+    """An agent unlocked before #664, in a thread: it holds the vault's lock and its socket, states no
+    protocol, and refuses every request but a lock as its parser's bare KeyError (`'value'`, as #661's
+    `set --field url` met one); a lock ends it, its socket and lock freed. Yields each request it took."""
+    took, stop, folder = [], threading.Event(), secret._folder(project)
+    lock = os.open(folder / secret.LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    listener = socket.socket(socket.AF_UNIX)
+    with secret._within(folder):
+        listener.bind(secret.SOCKET)
+    listener.listen()
+    listener.settimeout(0.1)
+
+    def serve():
+        try:
+            while not stop.is_set():
+                try:
+                    connection = listener.accept()[0]
+                except TimeoutError:
+                    continue
+                with connection:
+                    took.append(json.loads(secret._received(connection, time.monotonic() + TIMEOUT)[0]))
+                    locking = took[-1] == {"lock": True}
+                    connection.sendall(
+                        json.dumps({} if locking else {"refused": [[False, "'value'"]]}).encode()
+                    )
+                if locking:
+                    return
+        finally:
+            (folder / secret.SOCKET).unlink()
+            listener.close()
+            os.close(lock)
+
+    with ThreadPoolExecutor(1) as pool:
+        served = pool.submit(serve)
+        try:
+            yield took
+        finally:
+            stop.set()
+            served.result()
+
+
+@pytest.mark.parametrize("keyring", ["stored", "missing"])
+def test_a_command_never_gets_a_raw_error_from_an_agent_older_than_itself(
+    vault, project, tmp_path, monkeypatch, keyring
+):
+    # An agent unlocked before #664 runs its old code after an update and refuses a request it does not
+    # know with a bare KeyError, stating no protocol. Where the OS keyring starts an agent with no prompt,
+    # the command ends the old one and the one it starts answers; else it refuses in one line naming
+    # `steward secret lock`, and the old agent runs on.
+    configure(project, "keepassxc")
+    system = os_keyring(project, tmp_path, *(["stored"] if keyring == "stored" else []))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    script = f'printf %s "$T" > "{tmp_path / "got"}"'
+    argv = ["secret", "run", "--env", "T=agents/app/api", "--", "sh", "-c", script]
+    with old_agent(project) as took:
+        with terminal(project, tmp_path, *argv, tty=False, prompt=False, system=str(system)) as session:
+            said = session.done()
+        locks = [request == {"lock": True} for request in took]
+    if keyring == "missing":
+        assert said == (1, "", f"steward secret run: {secret.STALE}\n") and locks == [False]
+        assert not (tmp_path / "got").exists() and not agents(tmp_path)
+        return
+    [pid] = agents(tmp_path)
+    try:
+        assert said == (0, "", "") and (tmp_path / "got").read_text() == VALUE
+        assert locks == [False, True]
+    finally:
+        os.kill(pid, signal.SIGKILL)
+
+
+def test_a_request_the_agent_does_not_know_refuses_by_name(vault, project, tmp_path):
+    # A kind the agent does not serve, a part its kind does not hold and one it lacks each refuse by name,
+    # never as a bare KeyError, before any event and any read; a request in no protocol or another, as from
+    # a steward older than the agent, refuses before all of them. Each refusal states the agent's protocol,
+    # so the caller takes none for an older agent's.
+    configure(project, "keepassxc")
+    unknown = "refused: the vault's agent serves no request of these names. The request names: "
+    requests = [
+        ({"frob": True, "lane": None}, f"{unknown}frob"),
+        ({"write": "agents/app/api", "value": VALUE, "notes": VALUE, "lane": None}, f"{unknown}notes"),
+        (
+            {"reads": [{"entry": "agents/app/api"}], "lane": None},
+            "refused: the request lacks a part the agent reads. It lacks: field",
+        ),
+    ]
+    with unlocked(project, tmp_path):
+        for request, refusal in requests:
+            with pytest.raises(Refusal) as refused:
+                secret._asked(project, request, None)
+            assert type(refused.value) is Refusal and str(refused.value) == refusal
+        client = connected(project)
+        client.sendall(json.dumps({**READ, "by": time.monotonic() + secret.WAIT}).encode())
+        client.shutdown(socket.SHUT_WR)
+        older = "refused: this steward is older than the vault's agent; run the installed one"
+        assert json.loads(answered(client)) == {"refused": [[False, older]], **SPOKEN}
+    assert vault.read_text() == keepassxc(project, "ls", "")
+    assert not any(event["kind"].startswith("secret.") for event in kinds(project))
+
+
+STALE_AGENT = (
+    "the vault's agent runs other steward code than this host's, as from before an update; `steward secret "
+    "lock` ends it, then the owner unlocks it with `steward secret unlock` at their own terminal"
+)
+
+
+@pytest.mark.parametrize(
+    "agent, keyring",
+    [
+        ("before #664", "stored"),
+        ("before #664", "missing"),
+        ("older code", "stored"),
+        ("this code", "stored"),
+    ],
+)
+def test_the_update_path_ends_a_stale_agent_the_os_keyring_restarts_and_doctor_warns_of_any_other(
+    vault, project, tmp_path, monkeypatch, agent, keyring
+):
+    # After an update, `steward watch tool` ends the agent that runs code other than this host's, one from
+    # before #664 included, where the OS keyring starts the next with no prompt, so the next command starts
+    # it on the new code; one only the owner's unlock starts again runs on, and doctor warns of it, naming
+    # `steward secret lock`.
+    configure(project, "keepassxc")
+    on_path(monkeypatch, os_keyring(project, tmp_path, *(["stored"] if keyring == "stored" else [])))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    if agent == "older code":
+        monkeypatch.setattr(watch, "_code", lambda: [0])  # the files this host has now
+
+    def line():
+        report = doctor.diagnose(None, dict(os.environ), project)
+        [found] = [(c["status"], c["detail"]) for c in report["checks"] if c["name"] == "secret.agent"]
+        return found
+
+    current = ("OK", "no agent of the vault runs other steward code than this host's")
+    if agent == "before #664":
+        with old_agent(project) as took:
+            secret.renew(project, dict(os.environ))
+            left = line()
+        locks = [request == {"lock": True} for request in took]
+        if keyring == "stored":
+            assert (locks, left) == ([False, True], current)
+        else:  # renew's look, then doctor's
+            assert (locks, left) == ([False, False], ("WARN", STALE_AGENT))
+        return
+    with unlocked(project, tmp_path) as (_, running):
+        secret.renew(project, dict(os.environ))
+        assert process.alive(*running) == (agent == "this code")
+        assert line() == current
 
 
 def refused_on(monkeypatch, call, path, code):
@@ -2646,11 +2798,11 @@ def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_i
     )
     with unlocked(project, tmp_path, wait=secret.WAIT, margin=2):
         first = connected(project)  # a caller that would lengthen the agent's time
-        first.sendall(json.dumps({**held, "by": time.monotonic() + 1000}).encode())
+        first.sendall(json.dumps({**held, "by": time.monotonic() + 1000, **SPOKEN}).encode())
         first.shutdown(socket.SHUT_WR)
         soon(lambda: vault.read_text().endswith(shown), "start of the first read")
         late = connected(project)  # a caller whose time is up
-        late.sendall(json.dumps({**held, "by": time.monotonic()}).encode())
+        late.sendall(json.dumps({**held, "by": time.monotonic(), **SPOKEN}).encode())
         late.shutdown(socket.SHUT_WR)
         time.sleep(1)
         with pytest.raises(Refusal) as second:
@@ -2664,7 +2816,8 @@ def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_i
                 "refused: keepassxc-cli was busy with an earlier request until this one's time ran out; it "
                 "may be locked or waiting on a prompt",
             ]
-        ]
+        ],
+        **SPOKEN,
     }
     assert vault.read_text().count(shown) == 2
     assert [event["kind"] for event in kinds(project)].count("secret.read") == 2

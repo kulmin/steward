@@ -154,10 +154,11 @@ token), Orca's CLI (§2 says which command), `docker` (cleanup checks),
 `claude` or `codex` and optionally `tmux` (the plain dispatch backend), `secret-tool` or `keepassxc-cli` (§6.5), and Syncthing's local REST API (handoff).
 
 **Fresh machine install, one command.** The repo is `kulmin/steward` (private). Steward is itself a steward
-project, so its checkout sits under its project root like any other code repo (§5):
+project, so its checkout sits under its project root like any other code repo (§5), at `<root>/src/steward`
+wherever that root is (`~/Projects/kulmin/steward` on the owner's hosts, #646):
 
 ```sh
-git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Projects/steward/src/steward/install
+git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward && ~/Projects/kulmin/steward/src/steward/install
 ```
 
 `install` is idempotent and does seven things:
@@ -169,10 +170,16 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
    `~/.codex/config.toml`. It says so once: `codex: reads steward's skills from the links in
    <HOME>/.agents/skills`.
 4. Has `init` (step 5) write steward's block of `~/Projects/.stignore` (§6.3) from every `project.toml`
-   found under `~/Projects`, plus steward's own block, and make `~/Projects` a Syncthing folder of its own
-   (§6.3, #454), before the root's local repository is made and before anything is shared.
-5. Registers projects: `steward init ~/Projects/steward`, plus every other `project.toml` found under
-   `~/Projects`. `init` registers an existing `project.toml` and writes a skeleton only when there is none,
+   found under `~/Projects`, plus the block of the root whose `src/` holds the tool's checkout, so its clone
+   never syncs, even before that root's `project.toml` is there (#646), and make `~/Projects` a Syncthing
+   folder of its own (§6.3, #454), before the root's local repository is made and before anything is shared.
+5. Registers projects: `steward init <root>` on the project root the checkout is in, `<root>/src/<repo>`
+   (decision 22), never a fixed path (#646), plus every other `project.toml` found under `~/Projects`. A
+   `<root>` counts when it holds a `project.toml`, or has none yet and is under `~/Projects`, but is not
+   `~/Projects` itself, which holds every project; a checkout anywhere else (in no `src/`, in the `src/` of a
+   folder outside `~/Projects` with no `project.toml`, or at `~/Projects/src/<repo>`) gets its links and one
+   line, `note: <checkout> is in no project root's src/, so install runs no init or doctor`, in place of
+   steps 4, 5 and 7, so `init` never writes a skeleton at a root `install` only guessed. `init` registers an existing `project.toml` and writes a skeleton only when there is none,
    the root is not under `~/Projects`, **and** no Syncthing folder syncs the directory. A Syncthing folder holds a `.stfolder` marker in the
    directory or an ancestor, and it counts as not syncing the directory only when its `.stignore` provably
    excludes it: a literal `/a/b` line naming the directory or an ancestor, or a literal single-name line
@@ -195,7 +202,7 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
    terminal at the root, when Orca answers, it registers the root as an Orca repo (`repo add`) unless Orca has
    it already (§2).
 6. Prints the remaining per-machine steps: `gh auth login`, vault unlock and key file, Orca install.
-7. Runs `steward doctor --project ~/Projects/steward`, as a report: `install` exits non-zero only when a link
+7. Runs `steward doctor --project <root>` on step 5's root, as a report: `install` exits non-zero only when a link
    is refused (step 1 or 2), never on doctor's verdict, which on a second machine FAILs on `lease` until
    `steward resume`, whose step 1 runs `install`, takes the lease (§6.6, #454).
 
@@ -3047,10 +3054,10 @@ include, so **every whole-tree exclusion comes first and the nested `!` includes
 **/.git
 **/*.db-wal
 **/*.db-shm
-// one block per project.toml found under ~/Projects, the same scan that registers them (steward's block always)
-/steward/.git
-/steward/src/steward
-/steward/local
+// one block per project.toml found under ~/Projects, the same scan that registers them (the tool's root's always)
+/kulmin/steward/.git
+/kulmin/steward/src/steward
+/kulmin/steward/local
 /CargoClaimSolutions/freightclaims/.git
 /CargoClaimSolutions/freightclaims/src/freightclaims-platform
 /CargoClaimSolutions/freightclaims/src/freightclaims-auth
@@ -3082,7 +3089,10 @@ different depths, so the exclusions are anchored per project rather than written
 drop the `src` folders inside the synced reference code. The file is never synced and `projects.toml` is
 machine-local, so `init` (which `install` runs) and `resume` register every `project.toml` found under
 `~/Projects` and regenerate the blocks before anything is cloned (`syncthing.planned`, the one generation both
-write and doctor checks); steward's own block is always written, even before its project exists. The scan that finds them
+write and doctor checks). The block of the root whose `src/` holds the checkout steward runs from,
+`<root>/src/<repo>` strictly below `~/Projects`, is always written, even before that root's `project.toml`
+syncs in, so the tool's clone never syncs wherever its root is (#471, #646); a lane's worktree or a checkout
+outside `~/Projects` adds none. The scan that finds them
 is one walk of `~/Projects` per run, bounded: it enters no project's root and no checkout, nor a `.git` or a
 `node_modules` anywhere, but it does enter a `src/` outside a project, nor Syncthing's own (`.stfolder`, `.stversions`, a conflict copy, a
 `.syncthing.*.tmp`: `syncthing.own`, the one definition the needed set reads too), so a `project.toml` inside a
@@ -4615,7 +4625,7 @@ Memory defects found (to fix during the switch, not now):
 | Phase | What | Exit condition |
 | --- | --- | --- |
 | 0 | This design; the owner decides §10. | Done 2026-10-15: accepted with the recommended defaults. |
-| 1. Core loop | The slices in [`docs/plan/PHASE-1.md`](../plan/PHASE-1.md), smallest useful first: repo skeleton and CI; `doctor` with environment detection; event log, blobs and cache; `lane start/done/ask` on both backends; the inbox, expectations and stall watchers; the first skills (coordinator loop, briefing, gate, merge); the read-only viewer v1. Tests run against fixtures (a fake `orca-ide`, a fake headless agent). Lanes build it in their own worktrees; it is light on RAM. Steward's own state lives in `~/Projects/steward/state/` from the first slice that writes events. | Tests green; `doctor` passes on an empty project; a steward slice ships through `steward lane start` → gate → merge with its worker_done read by `steward watch inbox`, on each backend. |
+| 1. Core loop | The slices in [`docs/plan/PHASE-1.md`](../plan/PHASE-1.md), smallest useful first: repo skeleton and CI; `doctor` with environment detection; event log, blobs and cache; `lane start/done/ask` on both backends; the inbox, expectations and stall watchers; the first skills (coordinator loop, briefing, gate, merge); the read-only viewer v1. Tests run against fixtures (a fake `orca-ide`, a fake headless agent). Lanes build it in their own worktrees; it is light on RAM. Steward's own state lives in its own root's `state/` from the first slice that writes events. | Tests green; `doctor` passes on an empty project; a steward slice ships through `steward lane start` → gate → merge with its worker_done read by `steward watch inbox`, on each backend. |
 | 1b. Portability and safety | The slices in [`docs/plan/PHASE-1B.md`](../plan/PHASE-1B.md): the lease, `handoff` and `resume`, the `secret` group, `steward report`, MCP rendering and `steward launch`, the GitHub watcher, `gate record` (`pregate` is `steward pr ready`, #359), the generic check runner. The FreightClaims check plugins are out of this repository's scope (the owner's rule: never touch FreightClaims), and phase 1b writes no FreightClaims state; where its logs live before its folder change is decided at phase 2, inside a project root, never under `~/.local/share/steward/`. Spikes:<br>• Claude memory through a symlink (answered: linked, #376, and the coordinator's live check found this host's memory resolving through the link into the root; recall on a second machine is phase 4b's)<br>• KeePassXC Secret Service with the existing `secret-tool` attributes (answered by B6, #390: they keep working, given the settings and checks in §6.5)<br>• cache rebuild time on 100k events (answered in phase 1: under 4 s, §3)<br>• `--strict-mcp-config` vs claude.ai connectors (answered by B3, #387: it keeps them out, §7)<br>• Orca dispatch into a pre-launched agent terminal (answered by B3, #387, for Claude: Orca dispatches into it, §7 item 4) | Done 2026-11-12 (#506): every slice merged, B5 last (#505), with tests green and every spike answered. |
 | 2. Import | `steward import freightclaims` reads `~/freightclaims` **read-only**. It is idempotent, keyed by source path + hash, and writes `import` events + blobs:<br>• STATE logs → events<br>• RECEIPTS.md → receipts<br>• reports → reports + blobs<br>• ledger/ → gates and findings<br>• expectations → expectations<br>• worker-specs → lane briefs (matched to dispatch ids through Orca)<br>• the email tracker and support files → cases<br>• owner rulings from memory → decisions | The viewer shows the v1.1.0–v1.1.6 receipts identical to the Markdown; 20 events spot-checked. |
 | 3. Shadow | Watchers run beside today's monitors.<br>• **No second GitHub poller:** in shadow, `watch github` ingests the existing `gh-snapshot.json` instead of calling GitHub.<br>• The inbox stays with today's monitor (one waiter per run). Steward reads with `--peek` and never ACKs.<br>• STATE.md stays authoritative; `steward now` is compared with the STATE head daily. | One release cycle with no drift that matters to root. |
@@ -4668,8 +4678,8 @@ phase 1 / 1b split. Decisions 20 to 23 come from the owner's feedback the same d
 owner's ruling of 2026-10-19.
 
 1. **Name:** `steward` (`steward lane start`, `steward-gate`).
-2. **Where the tool lives:** the private repo `kulmin/steward`, checked out at `~/Projects/steward/src/steward`
-   under its own project root (decision 22).
+2. **Where the tool lives:** the private repo `kulmin/steward`, checked out at `<root>/src/steward` under its
+   own project root (decision 22), wherever that root is (`~/Projects/kulmin/steward` since #646).
 3. **Lease arbiter:** a `refs/steward/lease` ref in each project's ops repo, or its primary repo where it
    has no ops repo, taken by CAS as a fast-forward push, never forced (§6.2). Steward's own project keeps its
    lease ref in `kulmin/steward`.

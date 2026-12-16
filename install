@@ -75,11 +75,13 @@ def main() -> int:
     # The project root this checkout is a clone of, `<root>/src/<repo>` (decision 22), wherever the home and
     # the layout put it, never a path of its own (#646). One with no project.toml yet is a root only under
     # ~/Projects, a second machine's waiting for the first sync; anywhere else init would write one there.
-    src = os.path.dirname(CHECKOUT)
+    # ~/Projects itself holds every project, so it is none.
+    src, projects = os.path.dirname(CHECKOUT), syncthing.projects(os.environ)
     project = os.path.dirname(src)
-    if os.path.basename(src) != "src" or not (
-        os.path.isfile(os.path.join(project, "project.toml"))
-        or events.within(project, syncthing.projects(os.environ))
+    if (
+        os.path.basename(src) != "src"
+        or events.same(project, projects)
+        or not (os.path.isfile(os.path.join(project, "project.toml")) or events.within(project, projects))
     ):
         print(f"note: {CHECKOUT} is in no project root's src/, so install runs no init or doctor")
         return 0

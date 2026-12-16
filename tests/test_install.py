@@ -15,21 +15,23 @@ SKILLS = sorted(os.listdir(CHECKOUT / "skills"))
 
 
 def checkout(at):
-    """Steward's checkout at `at`, as the owner clones it: its own `install`, and this checkout's code. Each
-    test installs from one of its own, never from the checkout the suite runs in, whose project root may be
-    the owner's (#646)."""
+    """Steward's checkout at `at`, as the owner clones it: a copy of this checkout's `install` and code, which
+    runs from there, and its skills. Each test installs from one of its own, never from the checkout the suite
+    runs in, whose project root may be the owner's (#646)."""
     at.mkdir(parents=True)
     shutil.copy2(CHECKOUT / "install", at / "install")
-    for name in ("bin", "skills", "steward"):
-        (at / name).symlink_to(CHECKOUT / name)
+    for name in ("bin", "steward"):
+        shutil.copytree(CHECKOUT / name, at / name, ignore=shutil.ignore_patterns("__pycache__"))
+    (at / "skills").symlink_to(CHECKOUT / "skills")
     return at
 
 
 @pytest.fixture
-def cloned(isolated_env):
-    """The tool's checkout in steward's own project, `~/Projects/kulmin/steward/src/steward`, as on a second
-    machine before the first sync brings the root's project.toml."""
-    return checkout(isolated_env / "Projects" / "kulmin" / "steward" / "src" / "steward")
+def cloned(isolated_env, request):
+    """The tool's checkout in steward's own project, `~/Projects/kulmin/steward/src/steward` (or the root a
+    test names), as on a second machine before the first sync brings the root's project.toml."""
+    root = getattr(request, "param", "kulmin/steward")
+    return checkout(isolated_env / "Projects" / root / "src" / "steward")
 
 
 @pytest.fixture
@@ -42,7 +44,12 @@ def install(at):
     return subprocess.run([at / "install"], capture_output=True, text=True, timeout=TIMEOUT)
 
 
-@pytest.mark.parametrize("existing", [None, "/stale/checkout/bin/steward"], ids=["fresh", "stale-link"])
+@pytest.mark.parametrize(
+    ("existing", "cloned"),
+    [(None, "kulmin/steward"), ("/stale/checkout/bin/steward", "steward")],
+    ids=["fresh", "stale-link-at-the-old-root"],
+    indirect=["cloned"],
+)
 def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, shared, existing, cloned):
     bin_dir = isolated_env / ".local" / "bin"
     if existing:
@@ -76,8 +83,14 @@ def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, shared, e
             assert os.readlink(shared) == str(cloned / "skills" / name)
             assert os.readlink(isolated_env / ".claude" / "skills" / name) == str(shared)
         assert sorted(os.listdir(isolated_env / ".claude" / "skills")) == SKILLS
-        # Its init writes steward's block of ~/Projects/.stignore, which the shared folder reads
-        assert (isolated_env / "Projects" / ".stignore").read_bytes().startswith(syncthing.BEGIN)
+        # Its init writes steward's block of ~/Projects/.stignore, which the shared folder reads, before the
+        # share: it excludes the tool's clone, wherever its root is, and names no other root (#471, #646)
+        ignores = (isolated_env / "Projects" / ".stignore").read_bytes()
+        assert ignores.startswith(syncthing.BEGIN)
+        root = f"/{cloned.parent.parent.relative_to(isolated_env / 'Projects')}"
+        anchored = {line for line in ignores.decode().splitlines() if line[:1] == "/" and line[:2] != "//"}
+        assert {f"{root}/src/steward", f"{root}/local"} <= anchored
+        assert all(line.startswith(f"{root}/") for line in anchored)
     # The link runs the checkout from anywhere, which needs the launcher to resolve its own symlink.
     result = subprocess.run(
         [bin_dir / "steward", "--version"], capture_output=True, text=True, cwd=tmp_path, timeout=TIMEOUT
@@ -161,7 +174,9 @@ def test_install_runs_init_and_doctor_on_the_project_root_its_checkout_is_in(iso
 
 
 @pytest.mark.parametrize(
-    "where", ["Projects/kulmin/steward-copy", "code/src/steward"], ids=["no-src", "src-of-no-root"]
+    "where",
+    ["Projects/kulmin/steward-copy", "code/src/steward", "Projects/src/steward"],
+    ids=["no-src", "src-of-no-root", "src-of-projects"],
 )
 def test_install_outside_any_project_root_links_and_says_so_in_one_line(isolated_env, where):
     at = checkout(isolated_env / where)

@@ -924,13 +924,15 @@ def test_init_clones_nothing_through_a_link_at_src(isolated_env, tmp_path, monke
 
 def test_init_on_a_second_machine_writes_the_stignore_block_before_the_share_then_waits(isolated_env):
     # The Mac before it accepts the share: Syncthing never syncs .stignore, so `install`'s init writes
-    # steward's block first, excluding the tool's clone and each checkout of the owner's whole, and writes no
-    # project.toml of its own, which would compete with the one the share brings (#471)
+    # steward's block first, excluding each checkout of the owner's whole (the tool's clone too, which
+    # test_install shows, as steward runs from it there), and writes no project.toml of its own, which would
+    # compete with the one the share brings (#471)
     projects = isolated_env / "Projects"
     root = projects / "steward"
+    (root / "src").mkdir(parents=True)
     (projects / "reference" / "src" / "legacy" / ".git").mkdir(parents=True)  # a registered project's own
     (projects / "reference" / "project.toml").write_text(config.skeleton())
-    held = (root / "src" / "steward", projects / "FreightCheck", projects / "TheBannonReport" / "src" / "app")
+    held = (projects / "FreightCheck", projects / "TheBannonReport" / "src" / "app")
     for checkout in held:
         (checkout / ".git").mkdir(parents=True)
     result = steward("init", str(root))
@@ -942,16 +944,15 @@ def test_init_on_a_second_machine_writes_the_stignore_block_before_the_share_the
     )
     lines = (projects / ".stignore").read_text().splitlines()
     assert {"/steward/local", "/FreightCheck", "/TheBannonReport/src/app"} <= set(lines)
-    assert lines.count("/steward/src/steward") == 1  # the root's line alone
     assert "/reference/src/legacy" not in lines  # reference code, which syncs without its .git (DESIGN §6.3)
     assert sorted(path.name for path in root.iterdir()) == ["src"] and registered(os.environ) == []
     # A root's own src/ is where its code goes (DESIGN §5), so a checkout there takes no refusal and the block
-    # is written; the walk now reaches steward's clone, whose project's block lists it, so it stays one line
+    # is written
     plain = steward("init", str(projects / "TheBannonReport"))
     assert plain.returncode == 1 and "wait for the first sync" in plain.stderr
     assert plain.stdout == f"written: steward's block of {projects / '.stignore'}\n"
     lines = (projects / ".stignore").read_text().splitlines()
-    assert "/TheBannonReport/local" in lines and lines.count("/steward/src/steward") == 1
+    assert "/TheBannonReport/local" in lines
 
 
 def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(shared, isolated_env):

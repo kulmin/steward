@@ -16,30 +16,12 @@ import types
 from contextlib import closing
 
 import pytest
-from helpers import ADOPT, CHECKOUT, TIMEOUT, soon, steward, write_script
+from helpers import ADOPT, CHECKOUT, TIMEOUT, declare, soon, steward, transitions, write_script
 
 from steward import cache, checks, events, process, watch
 from steward.plain import CUT, ERROR_BYTES
 
 WAITID = getattr(os, "waitid", None)  # Linux's; macOS's Python has none
-
-
-def declare(root, *entries):
-    """Append a `[[checks]]` entry to project.toml for each (name, group, script, interval, timeout)."""
-    with (root / "project.toml").open("a") as file:
-        for name, group, script, interval, timeout in entries:
-            file.write(
-                f'\n[[checks]]\nname = "{name}"\ngroup = "{group}"\ncommand = ["./{script}"]\n'
-                f"interval = {interval}\ntimeout = {timeout}\n"
-            )
-
-
-def transitions(root):
-    with closing(cache.refresh(root)) as connection:
-        rows = connection.execute(
-            "SELECT subject, kind, text FROM events WHERE kind LIKE 'check.%' ORDER BY hlc, host, id"
-        )
-        return [tuple(row) for row in rows]
 
 
 def ticks(root, runs, until, what):

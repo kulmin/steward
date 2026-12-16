@@ -97,8 +97,9 @@ class Watcher(NamedTuple):
     # Whether its next tick starts at once, however soon this one ended, given what `owns` made: which then
     # waits in its stead (the inbox's holder of its Run, #634). Asked only after a tick that ran clean.
     hastens: Callable[[object], bool] = lambda owned: False
-    # What a leased one does with what `owns` made as it skips a tick for the lease (`_holds`): stop what it
-    # started, so none of it goes on beside the holder's (the check runner's runs, #663).
+    # What a leased one does with what `owns` made as it skips a tick for the lease, or stops for it, before
+    # `owns` closes (`_holds`): stop what it started, so none of it goes on, nor is judged, beside the
+    # holder's (the check runner's runs, #663).
     unheld: Callable[[object], None] = lambda owned: None
 
 
@@ -760,7 +761,11 @@ def _watch(
                 if not hastens:
                     _rest(started, interval, done)
                 if watcher.leased and not done():
-                    since = _holds(root, name, environ, said, ended is not None, since)
+                    try:
+                        since = _holds(root, name, environ, said, ended is not None, since)
+                    except Refused:  # the LEASE line of one started by hand, which ends its runs unjudged
+                        watcher.unheld(owned)
+                        raise
                     if since is None:
                         watcher.unheld(owned)
         except BrokenPipeError:  # the reader is gone: nothing more can be printed

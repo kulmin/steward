@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 from steward import __version__ as steward_version
-from steward import orca
+from steward import cache, orca
 from steward.project import register, registry_path
 
 CHECKOUT = Path(__file__).resolve().parent.parent
@@ -154,6 +154,25 @@ def write_script(path, body):
     path.write_text(f"#!/bin/sh\n{body}\n")
     path.chmod(0o755)
     return path
+
+
+def declare(root, *entries):
+    """Append a `[[checks]]` entry to project.toml for each (name, group, script, interval, timeout)."""
+    with (root / "project.toml").open("a") as file:
+        for name, group, script, interval, timeout in entries:
+            file.write(
+                f'\n[[checks]]\nname = "{name}"\ngroup = "{group}"\ncommand = ["./{script}"]\n'
+                f"interval = {interval}\ntimeout = {timeout}\n"
+            )
+
+
+def transitions(root):
+    """Every check transition the log at `root` holds, in its order: what a relay would print of them."""
+    with contextlib.closing(cache.refresh(root)) as connection:
+        rows = connection.execute(
+            "SELECT subject, kind, text FROM events WHERE kind LIKE 'check.%' ORDER BY hlc, host, id"
+        )
+        return [tuple(row) for row in rows]
 
 
 def signal_self(number):

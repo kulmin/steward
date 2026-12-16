@@ -145,9 +145,10 @@ class Runs:
             del self.ended[name]
 
     def unheld(self) -> None:
-        """As the watcher skips a tick, as this host no longer holds the lease: end every run in flight, never
-        judged, and forget every outcome unwritten, so nothing of this host's is judged beside the holder's
-        runs. The next tick that finds the lease here starts each check that is due."""
+        """As the watcher skips a tick, or stops, as this host no longer holds the lease: end every run in
+        flight, never judged, and forget every outcome unwritten, so nothing of this host's is judged beside
+        the holder's runs, nor by `close`. The next tick that finds the lease here starts each check that is
+        due."""
         for name in list(self.started):
             self.end(name, last=True)
         self.ended.clear()

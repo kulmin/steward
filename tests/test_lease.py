@@ -19,7 +19,7 @@ import types
 import zoneinfo
 
 import pytest
-from helpers import CHECKOUT, limited, on_host, signal_self, soon, steward, write_script
+from helpers import CHECKOUT, declare, limited, on_host, signal_self, soon, steward, transitions, write_script
 from lanefixtures import Session, build, git, hold
 
 from steward import (
@@ -967,17 +967,7 @@ def test_a_leased_watcher_a_root_armed_waits_for_the_lease_holding_its_lock_and_
 def declare_check(root, script):
     """A check `c` of the group `prod` that runs `script` in `root` every second."""
     write_script(root / "c.sh", script)
-    with (root / "project.toml").open("a") as file:
-        file.write('\n[[checks]]\nname = "c"\ngroup = "prod"\ncommand = ["./c.sh"]\ninterval = 1\n')
-
-
-def check_events(root):
-    """Every check transition the log at `root` holds, of every host: what a relay would print of them."""
-    with contextlib.closing(cache.refresh(root)) as connection:
-        rows = connection.execute(
-            "SELECT host, kind, text FROM events WHERE kind LIKE 'check.%' ORDER BY hlc"
-        )
-        return [tuple(row) for row in rows]
+    declare(root, ("c", "prod", "c.sh", 1, 60))
 
 
 def test_only_the_lease_holder_runs_the_checks_so_a_host_that_cannot_reach_the_target_never_alerts(
@@ -1019,7 +1009,7 @@ def test_only_the_lease_holder_runs_the_checks_so_a_host_that_cannot_reach_the_t
 
     with contextlib.closing(checks.Runs(lab.root, "prod", dict(os.environ))) as runs:
         soon(ran, "the holder's run")
-    assert check_events(lab.root) == []  # no ALERT from either host, so no CLEAR for the relay to print
+    assert transitions(lab.root) == []  # no ALERT from either host, so no CLEAR for the relay to print
 
 
 def test_a_check_runner_that_loses_the_lease_ends_its_runs_unjudged_and_runs_again_once_it_holds_it(
@@ -1049,7 +1039,7 @@ def test_a_check_runner_that_loses_the_lease_ends_its_runs_unjudged_and_runs_aga
             soon(lambda: gone(pids()[0]), "the end of the run in flight")
             assert len(pids()) == 1  # and none started meanwhile
             hold(lab.origin, host(lab.root), epoch=3)
-            soon(lambda: check_events(lab.root), "the next run's verdict")
+            soon(lambda: transitions(lab.root), "the next run's verdict")
         except BaseException as error:
             failed.append(error)
         finally:
@@ -1064,7 +1054,42 @@ def test_a_check_runner_that_loses_the_lease_ends_its_runs_unjudged_and_runs_aga
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
     assert not failed, failed
-    assert check_events(lab.root) == [(host(lab.root), "check.alert", "down")]  # the first run: never judged
+    assert transitions(lab.root) == [("check:c", "check.alert", "down")]  # the first run: never judged
+
+
+def test_a_check_runner_started_by_hand_that_loses_the_lease_stops_with_nothing_judged(
+    lab, monkeypatch, capsys
+):
+    # One started by hand stops with the LEASE line, as `github` and `inbox` do; a run that exited while
+    # the lease was taken elsewhere, its outcome not yet written, is judged no more at its stop than at a
+    # skipped tick, as the holder's runner judges the target now (#663).
+    monkeypatch.setattr(watch, "KEPT", {})
+    declare_check(lab.root, "echo down; exit 1")
+    hold(lab.origin, host(lab.root))
+    seen, read = [], lease.hold
+
+    class Seen(checks.Runs):
+        def __init__(self, *args):
+            super().__init__(*args)
+            seen.append(self)
+
+    def stolen(*args):
+        if seen and seen[0].started:  # the read after the tick that started the run
+            (run,) = seen[0].started.values()
+            soon(lambda: checks._exited(run.child), "the run's exit")
+            hold(lab.origin, OTHER, epoch=2)
+        return read(*args)
+
+    monkeypatch.setattr(checks, "Runs", Seen)
+    monkeypatch.setattr(lease, "hold", stolen)
+    monkeypatch.chdir(lab.root)
+    action = argparse.Namespace(
+        watcher="checks", group="prod", project=None, interval=None, wake=None, parent=None
+    )
+    assert watch.run(action) == 1
+    said = capsys.readouterr().err
+    assert re.fullmatch(f"steward watch checks: LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)\n", said)
+    assert transitions(lab.root) == []  # not the ALERT of the run that exited
 
 
 @pytest.mark.parametrize("answers", ["https", "ssh", "ssh-as-https-hangs"])

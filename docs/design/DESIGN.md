@@ -2397,11 +2397,10 @@ and never repeats an unchanged state:
   that holds the lease alone (§6.2, #663): a host that cannot reach a target, as its ssh agent will not sign
   or its network times out, would else alert a check the holder finds healthy, and the two would flap, the
   holder's CLEAR waking the coordinator each time. As `github` and `inbox` do, it refuses to start, or one
-  `steward root` armed skips its ticks, where this host does not hold the lease; as it skips a tick, it
-  ends each run in flight, unjudged, and forgets each outcome it has not written, and the first tick that
-  finds the lease here again starts each check that is due. Its lock, monitor file and `START` line are
-  named `checks <group>`, which is also how doctor, `now`
-  and the viewer name it, and its startup refuses a group project.toml declares no check in. A tick (every
+  `steward root` armed skips its ticks, where this host does not hold the lease; as it skips a tick, or
+  stops, for the lease, it ends each run in flight, unjudged, and forgets each outcome it has not written,
+  and the first tick that finds the lease here again starts each check that is due. Its lock, monitor file
+  and `START` line are named `checks <group>`, which is also how doctor, `now` and the viewer name it, and its startup refuses a group project.toml declares no check in. A tick (every
   second by default) looks at each run in flight without waiting on it, so a slow or hung check never delays
   another, writes the transition of each run that ended, and then starts each check whose interval has
   passed since its last start. A run starts in the project root, its stdin closed, as the leader of a

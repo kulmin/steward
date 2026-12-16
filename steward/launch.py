@@ -112,7 +112,8 @@ def run_root(args: argparse.Namespace) -> int:
     """Start the root session on the coordinator's servers, with the deny of its question tool on its own
     launch, whatever guard file the root has (#448), at the root whatever the caller's cwd: Claude, with its
     config in the root's `local/` added to every server and claude.ai connector a plain `claude` at the root
-    would get, so never the `.mcp.json` of a `src/<repo>` checkout it was called from (decision 18); or
+    would get, so never the `.mcp.json` of a `src/<repo>` checkout it was called from, and the root's own
+    `.mcp.json` servers approved, so no restart waits on the owner at Claude's dialog (decision 18); or
     Codex, as a Codex Orca lane starts (`orcabackend.codex_args`), on a home of its own in the root
     (`orcabackend.codex_home`) that holds the project's notes as they are now (`export_memory`).
     `root.started` records the set and the server Codex adds of its own. It then arms the root's watchers
@@ -127,8 +128,10 @@ def run_root(args: argparse.Namespace) -> int:
         prompt = [AGAIN.format(agent=agent)] if args.again is not None else []
         if agent == "claude":
             # No --strict-mcp-config, allowedMcpServers or disableClaudeAiConnectors: unlike a lane's
-            # (`mcp.claude_flags`), the root keeps the owner's own servers and connectors (#648)
-            argv = ["claude", *rendered, "--no-chrome", "--settings", json.dumps(NO_ASK_CLAUDE)]
+            # (`mcp.claude_flags`), the root keeps the owner's own servers and connectors, and approves the
+            # root's .mcp.json servers itself, so no restart stops at Claude's dialog for a new one (#648)
+            settings = {**NO_ASK_CLAUDE, "enableAllProjectMcpServers": True}
+            argv = ["claude", *rendered, "--no-chrome", "--settings", json.dumps(settings)]
             argv += ["--resume", args.again, *prompt] if args.again else prompt
             if args.again is not None and (home := (watch.recorded(root) or {}).get("home")):
                 # On the home its conversation is in, which the shell it is typed into may not name: as

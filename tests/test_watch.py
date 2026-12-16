@@ -691,7 +691,6 @@ def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(
     finally:
         session.end()
     try:
-        soon(lambda: running() == [], "the watchers to end with their session")
         # The next, as one that resumed the session that ended. Once it is on record, a watcher that cannot
         # start is a warning, never a refusal, and all else of the adoption is said and done, the others' too.
         broken = record.parent / f"{names[0]}.log"

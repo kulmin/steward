@@ -44,6 +44,11 @@ def install(at):
     return subprocess.run([at / "install"], capture_output=True, text=True, timeout=TIMEOUT)
 
 
+def anchored(block):
+    """The anchored paths of a `.stignore` block: its lines that start with `/` and are no `//` comment."""
+    return {line for line in block.splitlines() if line[:1] == "/" and line[:2] != "//"}
+
+
 @pytest.mark.parametrize(
     ("existing", "cloned"),
     [(None, "kulmin/steward"), ("/stale/checkout/bin/steward", "steward")],
@@ -88,9 +93,9 @@ def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, shared, e
         ignores = (isolated_env / "Projects" / ".stignore").read_bytes()
         assert ignores.startswith(syncthing.BEGIN)
         root = f"/{cloned.parent.parent.relative_to(isolated_env / 'Projects')}"
-        anchored = {line for line in ignores.decode().splitlines() if line[:1] == "/" and line[:2] != "//"}
-        assert {f"{root}/src/steward", f"{root}/local"} <= anchored
-        assert all(line.startswith(f"{root}/") for line in anchored)
+        paths = anchored(ignores.decode())
+        assert {f"{root}/src/steward", f"{root}/local"} <= paths
+        assert all(line.startswith(f"{root}/") for line in paths)
     # The link runs the checkout from anywhere, which needs the launcher to resolve its own symlink.
     result = subprocess.run(
         [bin_dir / "steward", "--version"], capture_output=True, text=True, cwd=tmp_path, timeout=TIMEOUT
@@ -180,9 +185,8 @@ def test_a_tool_root_elsewhere_adds_no_line_to_a_project_s_block(tmp_path, monke
         root.mkdir(parents=True)
         (root / "project.toml").write_text(config.skeleton())
     monkeypatch.setattr(dispatch, "CHECKOUT", tool_root / "src" / "steward")
-    block = syncthing.planned(foo.parent, foo)[2].decode()
-    anchored = {line for line in block.splitlines() if line[:1] == "/" and line[:2] != "//"}
-    assert anchored and all(line.startswith("/foo/") for line in anchored)
+    paths = anchored(syncthing.planned(foo.parent, foo)[2].decode())
+    assert paths and all(line.startswith("/foo/") for line in paths)
 
 
 @pytest.mark.parametrize(

@@ -56,7 +56,7 @@ from steward.init import (
     quoted,
     root_git,
 )
-from steward.orcabackend import bypass_unaccepted, said
+from steward.orcabackend import bypass_unaccepted, owner_config, said
 from steward.project import ProjectError, registered, registry_path, resolve, working_dir
 
 # The oldest git steward runs on: `root_git` pins GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM (git 2.32), and
@@ -302,6 +302,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         check("lease", *_lease(config, environ))
     if coordinator:  # what `lane start` refuses past
         check("lanes", *_budget(config, environ))
+    # What a Codex root, the agent `steward root` starts (`dispatch.agent`), gets none of, as it says (#649)
+    if coordinator and config.agent == "codex" and (unread := owner_config(environ)[1]):
+        check("codex.owner", "WARN", *unread)
     if coordinator:  # every lane's worktree, and the Orca registrations, which only the coordinator writes
         for missing in _missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)

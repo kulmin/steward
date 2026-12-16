@@ -4171,7 +4171,12 @@ How to handle it flexible?"*
      (`dispatch.owner_codex_home`), as Codex reads them, so it holds what that config holds now, nothing
      reaches the owner's home (decision 24) and no table, which may hold a token, shows in argv. An owner's
      server named as one of the set is left out, so the set's wins, as `--mcp-config`'s does for a Claude root;
-     Codex merges `-c` overrides into a table of the same name key by key, which would mix the two. A root
+     Codex merges `-c` overrides into a table of the same name key by key, which would mix the two. An owner's
+     `config.toml` steward cannot read as TOML, or whose `mcp_servers` is no table, gives an empty profile and
+     never refuses the start: Codex reads forms of TOML 1.1 (an inline table over several lines or with a
+     trailing comma) that Python 3.14's `tomllib` refuses, and the root, whose home that file is not in,
+     starts without the owner's servers, as it did before #649, saying why on stderr, as the coordinator's
+     `steward doctor` does on a `codex.owner` WARN, so none is dropped silently (#648). A root
      `.codex/config.toml` that names a server of the set still refuses the start, as a lane's checkout does,
      and so does one steward cannot read; the refusals a lane takes only so that a `-c` override can disable
      each server (a name that is no TOML bare key, keys of both transports) do not apply, as the root

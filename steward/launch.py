@@ -118,7 +118,7 @@ def run_root(args: argparse.Namespace) -> int:
     Codex, as a Codex Orca lane starts (`orcabackend.codex_args`), on a home of its own in the root
     (`orcabackend.codex_home`) that holds the project's notes as they are now (`export_memory`), but with the
     servers a plain `codex` at the root would get, the owner's user servers (`orcabackend.owner_servers`)
-    and the root's own `.codex/config.toml`'s (#649).
+    and the root's own `.codex/config.toml`'s (#649), saying on stderr why it gets none of the owner's.
     `root.started` records the set and the server Codex adds of its own. It then arms the root's watchers
     (`_arm`)."""
     try:
@@ -149,7 +149,8 @@ def run_root(args: argparse.Namespace) -> int:
             argv += ["resume", args.again, *prompt] if args.again else prompt
             home = orcabackend.codex_home(root, "root")
             orcabackend.link_login(os.environ, home)
-            orcabackend.owner_servers(os.environ, home, set(data["mcp"]))
+            if unread := orcabackend.owner_servers(os.environ, home, set(data["mcp"])):
+                print(log.inert(f"steward root: {log.recordable(*unread)}"), file=sys.stderr)
             export_memory(root)
             # The version it runs, which no rollout names (`restart._session`): only such a root is restarted
             version = restart.installed("codex", os.environ)

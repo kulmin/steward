@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from helpers import CHECKOUT, codex_root_env, steward, write_script
 
-from steward import config, dispatch, events, init, mcp, orcabackend, plain
+from steward import config, dispatch, doctor, events, init, mcp, orcabackend, plain
 from steward.config import AGENTS, ConfigError
 from steward.dispatch import Refused
 
@@ -220,11 +220,14 @@ def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a
     # the owner's user servers, from a profile in its home rewritten at each start, never in argv, where a
     # token of theirs would show, and those the root's .codex/config.toml names, left on, also one no `-c`
     # override could reach. A user server named as one of the set loses to the set's. `root.started` names
-    # the set and the server Codex adds of its own. A restart keeps the link.
+    # the set and the server Codex adds of its own. A restart keeps the link. An owner's config steward cannot
+    # read as TOML, as Codex may read it (TOML 1.1), never stops the root: it starts without those servers
+    # and says why, as doctor does. A root .codex server named as one of the set refuses the start.
     toml = project / "project.toml"
     text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
     text = text.replace("servers = []", 'servers = ["dokploy-staging", "cloudflare"]', 1)
     text = text.replace('codex_model = ""', 'codex_model = "gpt-test"', 1)
+    text = text.replace('agent = "claude"', 'agent = "codex"', 1)
     toml.write_text(re.sub(r"codex_effort = \"\w+\"", 'codex_effort = "low"', text, count=1))
     with (project / ".codex" / "config.toml").open("a") as tracked:
         tracked.write(
@@ -278,6 +281,26 @@ def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a
     assert [event["data"] for event in logged if event["kind"] == "root.started"] == 2 * [
         {**recorded, "agent_mcp": ["codex_tui"]}
     ]
+    unreadable = '[mcp_servers.t]\ncommand = "x"\nenv = { A = "b"\n'
+    login.with_name("config.toml").write_text(unreadable)
+    with pytest.raises(tomllib.TOMLDecodeError) as error:
+        tomllib.loads(unreadable)
+    unread = (
+        f"the owner's Codex config, {login.with_name('config.toml')}, gives a Codex root none of its MCP"
+        f" servers, as steward cannot read it as TOML: {error.value}"
+    )
+    started = steward("root", "--agent", "codex", cwd=checkout)
+    assert started.returncode == 0 and f"steward root: {unread}" in started.stderr.splitlines()
+    assert Path(home, "owner.config.toml").read_text() == ""
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    assert [
+        (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "codex.owner"
+    ] == [("WARN", unread)]
+    with (project / ".codex" / "config.toml").open("a") as tracked:
+        tracked.write('[mcp_servers.dokploy-staging]\nurl = "u"\n')
+    refused = steward("root", "--agent", "codex", cwd=checkout)
+    assert refused.returncode == 1 and "the root holds .codex/config.toml" in refused.stderr
+    assert "dokploy-staging" in refused.stderr
 
 
 def test_the_memory_export_holds_the_index_and_every_note_whole_and_nothing_else(project):

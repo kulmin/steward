@@ -306,28 +306,39 @@ def link_login(environ: Mapping[str, str], home: Path) -> None:
         os.close(descriptor)
 
 
-def owner_servers(environ: Mapping[str, str], home: Path, names: set[str]) -> None:
-    """Write the Codex root's profile (`OWNER`) in its `home` (`codex_home`): each MCP server the owner's
-    user config names (`dispatch.owner_codex_home`), as a plain `codex` reads it, but one named as a server
-    of the coordinator's set, `names`, which wins, as its `--mcp-config` does for a Claude root (#649).
-    Written anew at each start, through no link (`events.replace`), so it holds what that config holds now
-    and nothing reaches the owner's home; in a file, never in argv, as a server's table may hold a token.
-    Refused for a config steward cannot read as TOML, which Codex refuses too."""
+def owner_config(environ: Mapping[str, str]) -> tuple[dict, tuple[str, ...]]:
+    """The MCP servers the owner's user Codex config names (`dispatch.owner_codex_home`), none where it is
+    missing, and why steward gives a Codex root none of them, which is empty unless it cannot read that file
+    as TOML or its mcp_servers is no table. That never refuses the start: the root runs on a home of its own,
+    which that file is not in, and Codex reads forms of TOML 1.1 there (an inline table over several lines or
+    with a trailing comma) that the `tomllib` of Python 3.14 refuses (#649)."""
     path = Path(owner_codex_home(environ), "config.toml")
     try:
         held = tomllib.loads(path.read_text(encoding="utf-8")).get("mcp_servers", {})
     except FileNotFoundError:
-        held = {}
+        return {}, ()
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        raise Refusal(
-            f"steward cannot read the owner's Codex config, {path}, as TOML: ", *parts(error)
-        ) from None
-    if not isinstance(held, dict):
-        raise Refused(f"the owner's Codex config, {path}, holds an mcp_servers that is no table")
+        why: tuple[str, ...] = ("steward cannot read it as TOML: ", *parts(error))
+    else:
+        if isinstance(held, dict):
+            return held, ()
+        why = ("its mcp_servers is no table",)
+    return {}, (f"the owner's Codex config, {path}, gives a Codex root none of its MCP servers, as ", *why)
+
+
+def owner_servers(environ: Mapping[str, str], home: Path, names: set[str]) -> tuple[str, ...]:
+    """Write the Codex root's profile (`OWNER`) in its `home` (`codex_home`): each MCP server the owner's
+    user config names (`owner_config`), as a plain `codex` reads it, but one named as a server of the
+    coordinator's set, `names`, which wins, as its `--mcp-config` does for a Claude root (#649), and return
+    why it holds none, which `steward root` prints. Written anew at each start, through no link
+    (`events.replace`), so it holds what that config holds now and nothing reaches the owner's home; in a
+    file, never in argv, as a server's table may hold a token."""
+    held, unread = owner_config(environ)
     lines = [
         f"mcp_servers.{_string(name)} = {_toml(table)}\n" for name, table in held.items() if name not in names
     ]
     events.replace(home / f"{OWNER}.config.toml", "".join(lines), top=home.parents[1])
+    return unread
 
 
 # The dialog Claude 2.1.346 stops at before its Bypass Permissions warning, by the file and what reading it

@@ -1290,15 +1290,20 @@ def _asked(
 
 def _renewed(root: Path, environ: dict[str, str]) -> None:
     """End the project's agent, which runs older code, and start the next from the OS keyring with no prompt,
-    as one step that only a caller able to do both takes (#664): the keyring's look (`_keyed`) and the folder
-    the next starts in (`_folder`) come before the lock, so a caller in a Codex lane's sandbox, which may not
-    write that folder, leaves the agent serving every other lane. Else Stale naming `lock`, or the folder's
-    refusal; a start that fails after the lock refuses as `_remembered` does."""
+    as one step that only a caller able to do both takes (#664): the keyring's look (`_keyed`), the folder the
+    next starts in (`_folder`) and the open of the vault's lock for writing, as the start opens it, come
+    before the lock, never waiting on the flock the old agent holds for its life. So a caller that may not
+    write that folder, as in a Codex lane's sandbox, refuses by the open's cause (`watch.locked`), as under
+    Landlock, which governs no chmod, or by the folder's, as on a read-only mount, and leaves the agent
+    serving every other lane. The next agent's bind is the one step of the start not tried first (DESIGN
+    §6.5). Else Stale naming `lock`; a start that fails after the lock refuses as `_remembered` does."""
     try:
         _keyed(config.load(root), environ)
     except NoAgent:
         raise Stale(STALE) from None
-    _folder(root)
+    cause = "steward cannot open the vault's lock to start an agent on this code, so the older one runs on"
+    with watch.locked(_folder(root) / LOCK, top=events.local_dir(root), cause=cause, timeout=0):
+        pass
     _lock(root, None, None)
     _remembered(root, environ)
 

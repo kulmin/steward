@@ -3425,10 +3425,16 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     from before #664 states none, and refuses an unknown request with a bare KeyError, as `'value'` for #661's
     `set --field url`) never shows that refusal. Ending the old agent and starting the next are one step,
     which only a caller that can do both takes: where the OS keyring starts an agent with no prompt (below)
-    and the caller can prepare the agent's folder, which a Codex lane's sandbox may not, it ends the old one
-    as `lock` does, starts one from the keyring and asks again; else the old agent runs on, serving every
-    other caller, and the caller is refused: in one line naming `steward secret lock` without the keyring,
-    by the folder's cause without the folder. A request such an agent answered, which it understood, stands.
+    and the caller can prepare the agent's folder and open the vault's lock there for writing, as the start
+    opens it (never waiting on the flock the old agent holds), which a Codex lane's sandbox may not, it ends
+    the old one as `lock` does, starts one from the keyring and asks again; else the old agent runs on,
+    serving every other caller, and the caller is refused: in one line naming `steward secret lock` without
+    the keyring, by the open's cause under Landlock, which governs no chmod, and by the folder's on a
+    read-only mount. The next agent's bind of its socket is the one step of the start not tried first: only
+    a sandbox that lets a caller write files there but not make a socket refuses it alone, which Codex's
+    does not, as its Landlock grants a writable folder all its rights together; a probe socket would be a
+    second name in the folder, left behind by a kill between its bind and its unlink. A request such an
+    agent answered, which it understood, stands.
     `steward watch tool`, while it runs this host's code, looks at the agent at each tick with a version
     request, which reads nothing, logs nothing and leaves the idle hour as it was: an agent whose code (its
     modules' and launcher's mtimes, `watch._code`, as it loaded them) is not this host's now, as after an

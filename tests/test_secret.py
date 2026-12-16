@@ -329,6 +329,23 @@ with open(f"{folder}/exit.tmp", "w") as file:  # renamed whole, so no row reads 
 os.replace(f"{folder}/exit.tmp", f"{folder}/exit")
 signal.pause()
 """
+# A Codex lane's sandbox, as Landlock makes one: the process and all it starts write no file and make or
+# remove nothing (ABI 1's rights but those to run and to read) but beneath the `writable` folders and
+# /dev/null, as Codex's sandbox lets them; and read as before
+LANDLOCK = """
+import ctypes, os, struct, sys
+def landlocked(writable):
+    libc = ctypes.CDLL(None, use_errno=True)
+    rights = 1 << 1 | sum(1 << bit for bit in range(4, 13))
+    ruleset = libc.syscall(444, struct.pack("Q", rights), 8, 0)  # landlock_create_ruleset
+    for folder in ["/dev/null", *writable]:  # landlock_add_rule, PATH_BENEATH
+        granted = rights if os.path.isdir(folder) else 1 << 1  # a file's: to write it
+        beneath = struct.pack("=Qi", granted, os.open(folder, os.O_PATH))
+        if ruleset < 0 or libc.syscall(445, ruleset, 1, beneath, 0):
+            raise OSError(ctypes.get_errno(), "Landlock refused a folder")
+    if ruleset < 0 or libc.prctl(38, 1, 0, 0, 0) or libc.syscall(446, ruleset, 0):  # NO_NEW_PRIVS, restrict
+        raise OSError(ctypes.get_errno(), "Landlock refused the sandbox")
+"""
 # `steward` as bin/steward runs it, with the row's settings: a shorter IDLE, WAIT or MARGIN, another uid for
 # the agent's own, a prompt that fails the row, steward leading a session of its own (no terminal's then),
 # a lock of the caller's held on a descriptor above 2 (as flock(1) holds one), closed descriptors, a working
@@ -336,10 +353,13 @@ signal.pause()
 # send of descriptors that the system refuses with the errno given or that meets the open-file limit, lowered
 # at its call to the descriptors open then, a chdir into the path given that a sandbox's rule refuses
 # (EPERM), a link made at the path given that fails with the errno given, the code this host has
-# (`watch._code`) as given and loaded, or, in place of a command, `secret.renew` as `steward watch tool` runs
-# it at a tick. Its argv holds the row's tmp_path, by which the vault fixture finds an agent.
-OWNER = """
-import getpass, json, os, pathlib, sys
+# (`watch._code`) as given and loaded, a Codex lane's sandbox (LANDLOCK) that lets it write beneath the
+# folders given alone, or, in place of a command, `secret.renew` as `steward watch tool` runs it at a tick.
+# Its argv holds the row's tmp_path, by which the vault fixture finds an agent.
+OWNER = (
+    LANDLOCK
+    + """
+import getpass, json, pathlib
 settings = json.loads(sys.argv.pop(1))
 sys.path.insert(0, settings["checkout"])
 from steward import cli, secret, watch
@@ -394,10 +414,13 @@ if "unlinked" in settings:
 if "code" in settings:
     watch._code = lambda: settings["code"]
     watch._LOADED = settings["code"]
+if "landlocked" in settings:
+    landlocked(settings["landlocked"])
 if settings.get("renew"):
     sys.exit(secret.renew(pathlib.Path.cwd(), dict(os.environ)))
 sys.exit(cli.main(sys.argv[1:]))
 """
+)
 
 
 class Terminal:
@@ -799,25 +822,35 @@ def old_agent(project, answer=None):
             served.result()
 
 
-@pytest.mark.parametrize("keyring", ["stored", "missing"])
+@pytest.mark.parametrize("keyring", ["stored", "missing", "stored, the caller Landlocked"])
 def test_a_command_never_gets_a_raw_error_from_an_agent_older_than_itself(
     vault, project, tmp_path, monkeypatch, keyring
 ):
     # An agent unlocked before #664 runs its old code after an update and refuses a request it does not
-    # know with a bare KeyError, stating no protocol. Where the OS keyring starts an agent with no prompt,
-    # the command ends the old one and the one it starts answers; else it refuses in one line naming
-    # `steward secret lock`, and the old agent runs on.
+    # know with a bare KeyError, stating no protocol. Where the OS keyring starts an agent with no prompt
+    # and the caller may open the vault's lock to start it, the command ends the old one and the one it
+    # starts answers; else it refuses, in one line naming `steward secret lock` or by the lock's cause in a
+    # Codex lane's sandbox (Landlock, which governs no chmod), and the old agent runs on.
     configure(project, "keepassxc")
-    system = os_keyring(project, tmp_path, *(["stored"] if keyring == "stored" else []))
+    system = os_keyring(project, tmp_path, *(["stored"] if keyring.startswith("stored") else []))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    landlocked = {"landlocked": []} if keyring.endswith("Landlocked") else {}
+    if landlocked:
+        needs("Landlock")
     script = f'printf %s "$T" > "{tmp_path / "got"}"'
     argv = ["secret", "run", "--env", "T=agents/app/api", "--", "sh", "-c", script]
     with old_agent(project) as took:
-        with terminal(project, tmp_path, *argv, tty=False, prompt=False, system=str(system)) as session:
+        with terminal(
+            project, tmp_path, *argv, tty=False, prompt=False, system=str(system), **landlocked
+        ) as session:
             said = session.done()
         locks = [request == {"lock": True} for request in took]
-    if keyring == "missing":
-        assert said == (1, "", f"steward secret run: {secret.STALE}\n") and locks == [False]
+    if keyring != "stored":
+        local = project / "local"
+        unopened = f"; make {local}{RESTORE}. The system said: [Errno 13] Permission denied: "
+        unopened = f"{UNOPENED}{unopened}'{local / 'secret' / secret.LOCK}'"
+        refused = secret.STALE if keyring == "missing" else unopened
+        assert said == (1, "", f"steward secret run: {refused}\n") and locks == [False]
         assert not (tmp_path / "got").exists() and not agents(tmp_path)
         return
     [pid] = agents(tmp_path)
@@ -826,6 +859,9 @@ def test_a_command_never_gets_a_raw_error_from_an_agent_older_than_itself(
         assert locks == [False, True]
     finally:
         os.kill(pid, signal.SIGKILL)
+
+
+UNOPENED = "steward cannot open the vault's lock to start an agent on this code, so the older one runs on"
 
 
 def test_a_request_the_agent_does_not_know_refuses_by_name(vault, project, tmp_path):
@@ -2330,23 +2366,13 @@ def test_a_file_binding_is_a_file_of_its_own_that_no_name_reaches(vault, project
     assert VALUE.encode() not in logged(project) and OTHER.encode() not in logged(project)
 
 
-# A Codex lane's sandbox, as Landlock makes one: the process and all it starts write no file and make or
-# remove nothing (ABI 1's rights but those to run and to read) but beneath the folders its first argument
-# names, joined by os.pathsep, and write /dev/null, as Codex's sandbox lets them; and read as before
-SANDBOXED = """
-import ctypes, os, struct, sys
-libc = ctypes.CDLL(None, use_errno=True)
-rights = 1 << 1 | sum(1 << bit for bit in range(4, 13))
-ruleset = libc.syscall(444, struct.pack("Q", rights), 8, 0)  # landlock_create_ruleset
-for folder in ["/dev/null", *filter(None, sys.argv[1].split(os.pathsep))]:  # landlock_add_rule, PATH_BENEATH
-    granted = rights if os.path.isdir(folder) else 1 << 1  # a file's: to write it
-    beneath = struct.pack("=Qi", granted, os.open(folder, os.O_PATH))
-    if ruleset < 0 or libc.syscall(445, ruleset, 1, beneath, 0):
-        raise OSError(ctypes.get_errno(), "Landlock refused a folder")
-if ruleset < 0 or libc.prctl(38, 1, 0, 0, 0) or libc.syscall(446, ruleset, 0):  # NO_NEW_PRIVS, restrict_self
-    raise OSError(ctypes.get_errno(), "Landlock refused the sandbox")
+SANDBOXED = (
+    LANDLOCK
+    + """
+landlocked(filter(None, sys.argv[1].split(os.pathsep)))
 os.execv(sys.argv[2], sys.argv[2:])
 """
+)
 
 
 def sandboxed(*writable):

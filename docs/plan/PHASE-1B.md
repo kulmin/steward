@@ -126,7 +126,8 @@ servers past B5 (DESIGN §2 Known limits): B3 did not test dispatch into a pre-l
 - DESIGN: §2 Known limits; §7 items 4 and 5; decision 18.
 - From B4: `mcp.rendered` and `mcp.arguments` render a role's set for either agent; `render` writes only
   beside a lane's worktree in `local/worktrees/`, so the root session needs its own place for its config,
-  inside the root. B5 lifts `render`'s refusal of `header` servers and records the root's `connectors`.
+  inside the root. B5 lifts `render`'s refusal of `header` servers and records the root's `connectors`
+  (until #648 dropped them).
 - Built (#389): a Claude Orca lane's start records its launch, opens a terminal at its worktree running
   `steward launch --role <kind>`, which execs that launch, and dispatches with `worker-start --terminal`
   once the agent sits at its prompt (a `SessionStart` hook marks it; a prompt that does not come in 60 s
@@ -144,7 +145,8 @@ servers past B5 (DESIGN §2 Known limits): B3 did not test dispatch into a pre-l
 - Live-checked by the coordinator on #505's head (a scratch Orca 1.4.256, claude 2.1.322): a Claude Orca
   lane lists only its role's servers, shows no trust dialog, and is dispatched after its `SessionStart`
   mark; `steward root` keeps exactly its listed connector. One case failed: a root with connectors admits
-  a server at the URL of one of its http servers under another name, now a DESIGN §2 known limit (#506).
+  a server at the URL of one of its http servers under another name, a DESIGN §2 known limit (#506) until
+  #648 gave the root the owner's own servers and connectors and dropped the limit with its allowlist.
 
 ### B6. Spike: KeePassXC as the Secret Service provider
 

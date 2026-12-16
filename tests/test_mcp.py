@@ -166,25 +166,31 @@ def test_an_http_server_s_header_comes_from_steward_secret_header_at_each_connec
     assert shlex.split(helper) == ["cd", "/", "&&", "exec", "env", *named, str(mcp.STEWARD), *header]
 
 
-def test_steward_root_starts_the_coordinator_on_the_owners_servers_and_its_set_from_inside_the_root(
+def test_steward_root_starts_the_coordinator_at_the_root_on_the_owners_servers_and_its_set_from_inside_it(
     project, fake_bin, tmp_path
 ):
-    # #648: the root session gets every server and claude.ai connector a plain `claude` gets, the project's
-    # .mcp.json and the owner's user servers among them, so nothing bounds it to a list: no
+    # #648: the root session gets every server and claude.ai connector a plain `claude` at the root gets, the
+    # project's .mcp.json and the owner's user servers among them, so nothing bounds it to a list: no
     # --strict-mcp-config, allowedMcpServers or disableClaudeAiConnectors, which a lane keeps
-    # (`mcp.claude_flags`). The coordinator's set comes on top, from a config in the root's own local/, never
-    # beside a lane's tree or outside the root, reading the vault as no lane. Claude in Chrome's server, the
-    # IDE's and the question tool stay off. `root.started` records the set.
+    # (`mcp.claude_flags`). It starts at the root, as a restart's `--again` does too, whatever the cwd, so
+    # never on the .mcp.json a repo checkout tracks, which lanes change. The coordinator's set comes on top,
+    # from a config in the root's own local/, never beside a lane's tree or outside the root, reading the
+    # vault as no lane. Claude in Chrome's server, the IDE's and the question tool stay off. `root.started`
+    # records the set.
     toml = project / "project.toml"
     text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
     toml.write_text(text.replace("servers = []", 'servers = ["dokploy-staging", "cloudflare"]', 1))
     argv_file, env_file = tmp_path / "argv", tmp_path / "env"
-    write_script(fake_bin / "claude", f'printf "%s\\n" "$@" > "{argv_file}"; env > "{env_file}"')
-    started = steward("root", "--agent", "claude", cwd=project)
-    assert started.returncode == 0, started.stderr
-    argv = argv_file.read_text().splitlines()
+    write_script(fake_bin / "claude", f'{{ pwd; printf "%s\\n" "$@"; }} > "{argv_file}"; env > "{env_file}"')
+    checkout = project / "src" / "app"
+    checkout.mkdir(parents=True)
+    for again in (["--again", "session-1"], []):
+        started = steward("root", "--agent", "claude", *again, cwd=checkout)
+        assert started.returncode == 0, started.stderr
+        assert Path(argv_file.read_text().splitlines()[0]) == project
+    argv = argv_file.read_text().splitlines()[1:]
     logged = [json.loads(line) for day in events.log_files(project) for line in day.read_text().splitlines()]
-    (event,) = [event for event in logged if event["kind"] == "root.started"]
+    event = [event for event in logged if event["kind"] == "root.started"][-1]
     assert event["data"] == {"agent": "claude", "mcp": ["dokploy-staging", "cloudflare"]}
     path = project / "local" / "root.mcp.json"
     assert argv == [

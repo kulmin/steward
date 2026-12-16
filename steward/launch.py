@@ -110,10 +110,11 @@ def run(args: argparse.Namespace) -> int:
 
 def run_root(args: argparse.Namespace) -> int:
     """Start the root session on the coordinator's servers, with the deny of its question tool on its own
-    launch, whatever guard file the root has (#448): Claude, at any cwd, with its config in the root's
-    `local/` added to every server and claude.ai connector a plain `claude` at the root would get (decision
-    18); or Codex at the root, as a Codex Orca lane starts (`orcabackend.codex_args`), on a home of its own in
-    the root (`orcabackend.codex_home`) that holds the project's notes as they are now (`export_memory`).
+    launch, whatever guard file the root has (#448), at the root whatever the caller's cwd: Claude, with its
+    config in the root's `local/` added to every server and claude.ai connector a plain `claude` at the root
+    would get, so never the `.mcp.json` of a `src/<repo>` checkout it was called from (decision 18); or
+    Codex, as a Codex Orca lane starts (`orcabackend.codex_args`), on a home of its own in the root
+    (`orcabackend.codex_home`) that holds the project's notes as they are now (`export_memory`).
     `root.started` records the set and the server Codex adds of its own. It then arms the root's watchers
     (`_arm`)."""
     try:
@@ -146,7 +147,7 @@ def run_root(args: argparse.Namespace) -> int:
             version = restart.installed("codex", os.environ)
             known = {"session": args.again or None, "home": str(home), "version": version}
             given, data["agent_mcp"] = orcabackend.codex_env(os.environ, home), orcabackend.CODEX_OWN
-            os.chdir(root)
+        os.chdir(root)
         _guards(root)  # for a session started there without steward's flags
         _arm("root", project, agent, _record(root, data, os.environ, known=known)["pid"])
         os.execvpe(argv[0], argv, {**os.environ, **given})

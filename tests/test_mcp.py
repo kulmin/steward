@@ -462,6 +462,16 @@ def test_no_root_launch_can_put_a_question_to_the_owner_whatever_its_guard_files
         assert argv[argv.index(dispatch.NO_ASK_CODEX) - 1] == "-c"
 
 
+def test_a_server_reads_only_vault_fields_that_steward_secret_set_writes(catalogued):
+    # Moving a server into the vault never needs the KeePassXC app (#661): an entry reading a field `secret
+    # set` never writes refuses the catalog, naming the field. The shipped catalog's `URL` loads, as each
+    # render of it shows.
+    text = mcp.CATALOG.read_text().replace('"header-h" }', '"header-h", Other = "header-h:Notes" }')
+    mcp.CATALOG.write_text(text)
+    with pytest.raises(ConfigError, match=r"header-h.entries read Notes, which `steward secret set` never"):
+        mcp.catalog()
+
+
 @pytest.mark.parametrize("agent", AGENTS)
 def test_a_stdio_server_starts_in_the_root_directory_never_in_the_lane_s_worktree(catalogued, agent):
     # The agent starts it outside the lane's sandbox, in its own cwd unless told otherwise: in the worktree,

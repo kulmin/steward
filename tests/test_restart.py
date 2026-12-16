@@ -17,7 +17,7 @@ import sys
 import types
 
 import pytest
-from helpers import CHECKOUT, initialised, soon, steward, write_script
+from helpers import CHECKOUT, initialised, soon, steward, unbound, write_script
 from lanefixtures import plain_lab
 
 from steward import cache, events, lanes, launch, orca, process, restart, watch
@@ -388,6 +388,8 @@ def host(tmp_path, fake_bin, monkeypatch):
     for pid in [*(pid for name in names for pid in fake.pids(name)), *below, *apps, *started]:
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)
+    for pid in started:  # the watchers `steward root` and `steward adopt` armed for each root
+        unbound(pid)
 
 
 def tmux(*args):

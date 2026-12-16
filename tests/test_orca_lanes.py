@@ -33,6 +33,7 @@ from helpers import (
     needs,
     skill,
     steward,
+    unbound,
     write_script,
 )
 from lanefixtures import (
@@ -4336,7 +4337,7 @@ def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_a
     finally:
         quit_flag.touch()
         assert started.wait(timeout=TIMEOUT) == 0, started.stderr.read().decode()
-    lab.wait(lambda: not running(), what="the watchers to end with their root")
+    unbound(started.pid)
     alert, overdue = lines()
     assert alert.startswith("ALERT health ") and overdue.startswith(f"OVERDUE {first} ")
     second = expect(lab, "the merge", "20m")  # overdue while no root runs
@@ -4348,7 +4349,7 @@ def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_a
     finally:
         quit_flag.touch()
         assert again.wait(timeout=TIMEOUT) == 0, again.stderr.read().decode()
-    lab.wait(lambda: not running(), what="the watchers to end with their root")
+    unbound(again.pid)
     overdue = sorted(line.split()[1] for line in lines() if line.startswith("OVERDUE "))
     assert overdue == sorted([first, second])
     drained = steward("inbox", "drain", cwd=lab.root).stdout.splitlines()

@@ -36,6 +36,7 @@ FIXTURES = CHECKOUT / "tests" / "fixtures"
 # whose suite takes up to about 15 min on a slow runner, rather than have the job cancelled with no row
 # named (#284, #312, #347, #416, #591).
 TIMEOUT = 60
+PS = shutil.which("ps")  # the host's, never a fake a test puts first on PATH
 # The fake Orca CLI's behaviours: answer the worker-list probe with recorded output, fail it, answer it in a
 # byte that is not UTF-8, or hang; or be `fakeorca.py`, which keeps state in $FAKE_ORCA_STATE and, as the
 # real CLI (Node) does, reads and writes UTF-8 under any locale. That one is imported, not run as a script,
@@ -171,6 +172,15 @@ def soon(condition, what, timeout=TIMEOUT):
         time.sleep(0.05)
 
 
+def unbound(pid):
+    """Wait until no process is bound to the root `pid`, which has ended: the watchers `steward root` or
+    `steward adopt` armed for it (`--parent`, `--wake`), each of which ends within a tick of its root, so none
+    is left to the leak check's grace (#653, #659)."""
+    bound = re.compile(rf" --(?:parent|wake) {pid}(?!\S)")
+    listed = [PS, "-A", "-ww", "-o", "args="]
+    soon(lambda: not bound.search(subprocess.check_output(listed, text=True)), f"end of {pid}'s watchers")
+
+
 def codex_root_env(root: Path, directory: Path, env=None) -> dict[str, str]:
     """The environment `steward root --agent codex` at `root`, run in `env` (as `steward` takes it), hands its
     Codex: a `codex` of `directory`, first on PATH, records it. With the test's PATH, so a steward command run
@@ -196,22 +206,35 @@ def chained(directory: Path, end: Path) -> Path:
 
 
 def steward(*args, cwd=None, env=None, stdin=None, text=True, timeout=TIMEOUT):
-    """Run the launcher, as a user does; `env` adds to (or overrides) the test's environment (`run`)."""
+    """Run the launcher, as a user does; `env` adds to (or overrides) the test's environment (`run`). A
+    `steward root` returns once the agent it exec'd and the watchers it armed for that agent have ended
+    (`unbound`)."""
     execed = any(tuple(map(str, args[: len(command)])) == command for command in EXECED)
     argv = [CHECKOUT / "bin" / "steward", *args]
-    return run(argv, cwd, {**os.environ, **(env or {})}, stdin, text, timeout, execed)
+    result = run(argv, cwd, {**os.environ, **(env or {})}, stdin, text, timeout, execed)
+    if args[:1] == ("root",):
+        unbound(result.pid)
+    return result
 
 
 def run(argv, cwd, environ, stdin, text, timeout, execed=False):
-    """`subprocess.run(argv, capture_output=True, ...)`'s result, its process forked by the worker's server
-    (`FORKS`) as exec would start it, or run by exec: when `execed`, where the server cannot run
-    (`start_forks`), or when it sets what Python reads only as it starts otherwise than the server started
+    """`subprocess.run(argv, capture_output=True, ...)`'s result, with its process's `pid`, forked by the
+    worker's server (`FORKS`) as exec would start it, or run by exec: when `execed`, where the server cannot
+    run (`start_forks`), or when it sets what Python reads only as it starts otherwise than the server started
     with (`STARTUP`)."""
     if not execed and (control := _server(environ)):
         return _forked(control, argv, cwd, environ, stdin, text, timeout)
-    return subprocess.run(
-        argv, capture_output=True, text=text, cwd=cwd, env=environ, input=stdin, timeout=timeout
-    )
+    given = subprocess.PIPE if stdin is not None else None
+    pipes = {"stdin": given, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    with subprocess.Popen(argv, text=text, cwd=cwd, env=environ, **pipes) as child:
+        try:
+            stdout, stderr = child.communicate(stdin, timeout)
+        except subprocess.TimeoutExpired:  # as run's: kill it, and its wait is the with's
+            child.kill()
+            raise
+    result = subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+    result.pid = child.pid
+    return result
 
 
 # A test worker's fork-server of the launcher (`steward`): one Python that has imported steward and run
@@ -481,7 +504,9 @@ def _forked(control, argv, cwd, environ, stdin, text, timeout):
             each.decode(encoding).replace("\r\n", "\n").replace("\r", "\n") for each in (stdout, stderr)
         )
     returncode = os.waitstatus_to_exitcode(int.from_bytes(status[8:], "little"))
-    return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+    result = subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+    result.pid = int.from_bytes(status[:8], "little")
+    return result
 
 
 # What no template of a repository holds: git's sample hooks, which would be most of the files a row copies

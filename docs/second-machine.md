@@ -6,7 +6,9 @@ This runbook moves the steward project's coordinator from the Linux host to a Ma
 second machine; only step 1 is Mac-specific. The user name and the home may differ between the machines, as
 `/home/<a>` beside `/home/<b>` or the Mac's `/Users/<c>`: steward derives every path it acts on from the
 home of the machine it runs on, and treats a path another machine recorded as history (DESIGN §6.1). Only the
-project's place under the home is the same, `~/Projects/<project>` on each.
+project's place under the home is the same, `~/Projects/<project>` on each. Steward's own project root is
+wherever its project is under `~/Projects`; this runbook uses `~/Projects/kulmin/steward`, its root on the
+owner's hosts (#646), so put yours in its place.
 
 Each command here is checked against steward's code, and `tests/test_skills.py` parses every `steward`
 command line in this file against the CLI, so a renamed command or flag fails the suite. A step marked
@@ -43,8 +45,8 @@ Init refuses before it writes the block for a project under a directory the bloc
 as `target` or `dist`, as that project would never sync. Move it out of that directory.
 
 ```sh
-steward init ~/Projects/steward
-steward doctor --project ~/Projects/steward
+steward init ~/Projects/kulmin/steward
+steward doctor --project ~/Projects/kulmin/steward
 ```
 
 A project that exists on no machine yet starts with `steward init --new`, which writes its skeleton
@@ -81,7 +83,7 @@ A new project has no vault yet. Once `secrets.agent_prefix` in its `project.toml
 terminal will do), as `create` refuses in an agent's:
 
 ```sh
-cd ~/Projects/steward
+cd ~/Projects/kulmin/steward
 steward secret create
 ```
 
@@ -108,8 +110,8 @@ to be made, and resume goes on.
   is.
 - **KeePassXC**: `brew install --cask keepassxc`. Steward finds `keepassxc-cli` inside
   `/Applications/KeePassXC.app`. The vault (`vault/agents.kdbx`) syncs, but its key file never does: copy
-  `~/Projects/steward/local/keys/agents.keyx` from the Linux host by hand, after step 3, to the same path under
-  the Mac's home, mode 600.
+  `~/Projects/kulmin/steward/local/keys/agents.keyx` from the Linux host by hand, after step 3, to the same
+  path under the Mac's home, mode 600.
 - `~/.local/bin` on `PATH` (for zsh, in `~/.zprofile`), where `install` links `steward`.
 
 ## 2. Clear the Mac's `~/Projects`, then give it steward
@@ -127,9 +129,9 @@ stands when init runs, so `~/Projects` is settled first.
    ```
 
    This reads steward's block, which names every root steward found, at any depth, each by its path under
-   `~/Projects`, such as `/steward` and `/clients/acme`. Count too the path a root is about to take.
+   `~/Projects`, such as `/kulmin/steward` and `/clients/acme`. Count too the path a root is about to take.
 2. On the Mac, move out of `~/Projects` every entry at one of those paths, exactly or by case only, whatever
-   it is, a `steward` from before this runbook too:
+   it is, a `kulmin/steward` from before this runbook too:
    - A git checkout of that name is excluded by the Mac's block, whole, so the root never arrives.
    - A plain folder of that name merges into the root, and its files sync to the Linux host.
    - By case only, the Mac's disk holds the two as one entry, where Syncthing brings neither beside the
@@ -150,14 +152,15 @@ stands when init runs, so `~/Projects` is settled first.
 3. Check what else the Mac will send: what is in `~/Projects` and no git checkout, such as a folder of notes,
    syncs to the Linux host. A git checkout at any depth, under a `src/` too, is excluded whole. Move what must
    not leave the Mac out of `~/Projects`.
-4. The tool's checkout (`steward/src/steward`) never syncs, so the Mac clones it:
+4. The tool's checkout (`kulmin/steward/src/steward`) never syncs, so the Mac clones it:
 
    ```sh
-   git clone https://github.com/kulmin/steward.git ~/Projects/steward/src/steward
-   ~/Projects/steward/src/steward/install
+   git clone https://github.com/kulmin/steward.git ~/Projects/kulmin/steward/src/steward
+   ~/Projects/kulmin/steward/src/steward/install
    ```
 
-   `install` links `steward` and the skills, then runs `steward init ~/Projects/steward`. The root has no
+   `install` links `steward` and the skills, then runs `steward init` on the root its checkout is in,
+   `~/Projects/kulmin/steward`. The root has no
    `project.toml` yet, so init writes steward's block of `~/Projects/.stignore` (`written: steward's block of
    …`), which excludes the tool's clone, the root's `local/` and `.git`, and every other git checkout now in the
    Mac's `~/Projects`, at any depth, whole. Then it refuses, saying to wait for the first sync: never run `steward init
@@ -176,9 +179,9 @@ stands when init runs, so `~/Projects` is settled first.
 3. In the Linux host's GUI: Add Remote Device, paste the Mac's ID and name it (`mac` below). On its Sharing
    tab, tick the `Projects` folder. Save.
 4. If anything under the Mac's `~/Projects` was added, renamed or moved since step 2, run
-   `~/Projects/steward/src/steward/install` again now. The block names each checkout as it stood, so a
-   checkout renamed since would be sent whole, and its old line would still keep a root of that name off the
-   Mac.
+   `~/Projects/kulmin/steward/src/steward/install` again now. The block names each checkout as it stood, so
+   a checkout renamed since would be sent whole, and its old line would still keep a root of that name off
+   the Mac.
 5. In the Mac's GUI: accept the Linux device, then accept the `Projects` share, with `~/Projects` as its folder
    path. Syncthing reads the `.stignore` that `install` wrote there.
 6. Wait until both GUIs show the folder Up to Date. On the Linux host, doctor's `sync` line now says OK.
@@ -186,7 +189,7 @@ stands when init runs, so `~/Projects` is settled first.
    never syncs:
 
    ```sh
-   steward init ~/Projects/steward
+   steward init ~/Projects/kulmin/steward
    ```
 
    Init finds the synced `project.toml`, so it writes no new one. It makes `state/log`, `state/blobs` and
@@ -202,7 +205,7 @@ stands when init runs, so `~/Projects` is settled first.
    agent (Terminal.app or an Orca terminal), as `remember` refuses in an agent's:
 
    ```sh
-   cd ~/Projects/steward
+   cd ~/Projects/kulmin/steward
    steward secret remember
    ```
 
@@ -214,7 +217,7 @@ stands when init runs, so `~/Projects` is settled first.
 In the coordinator's terminal at the root:
 
 ```sh
-cd ~/Projects/steward
+cd ~/Projects/kulmin/steward
 steward handoff --park --to mac
 ```
 
@@ -235,11 +238,11 @@ s, until Syncthing reports the folder in sync toward `mac`.
 
 ## 5. Resume on the Mac (unverified on a Mac)
 
-Open Orca and add `~/Projects/steward` as a repository. It is a git repository, since init made one in
-step 3. In an Orca terminal there:
+Open Orca and add `~/Projects/kulmin/steward` as a repository. It is a git repository, since init made one
+in step 3. In an Orca terminal there:
 
 ```sh
-cd ~/Projects/steward
+cd ~/Projects/kulmin/steward
 steward init
 steward resume
 ```

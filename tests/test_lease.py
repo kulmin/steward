@@ -1272,8 +1272,9 @@ def test_a_leased_watcher_whose_interval_outlasts_held_ticks_on_the_read_begun_w
 ):
     # `--interval` may be longer than `HELD`. As each tick acts on the last answer (#663), the read begun with
     # a tick was an interval old by the next, so every tick after the first was skipped, however each read
-    # went. A tick skipped beside a read in flight is tried again once that read has answered.
-    ticks = []
+    # went. A tick skipped beside a read in flight is tried again once that read has answered, and nothing it
+    # started is unheld meanwhile: the check runner's runs would else never be judged.
+    ticks, unheld = [], []
 
     def tick(*_):
         ticks.append(None)
@@ -1287,10 +1288,25 @@ def test_a_leased_watcher_whose_interval_outlasts_held_ticks_on_the_read_begun_w
 
     monkeypatch.setattr(watch, "HELD", 0.2)
     monkeypatch.setattr(watch, "_holds", read)
-    watcher = watch.Watcher("", {}, tick, interval=0.3, leased=True)
+    watcher = watch.Watcher("", {}, tick, interval=0.3, leased=True, unheld=unheld.append)
     stuck = threading.Timer(5, signal_self, (signal.SIGTERM,))  # a watcher that skips its ticks
     assert run_leased(lab, monkeypatch, watcher, stuck) == 0
-    assert len(ticks) == 2
+    assert (len(ticks), unheld) == (2, [])
+
+
+def test_a_leased_watcher_that_never_found_the_lease_here_rests_its_interval_between_skipped_ticks(
+    lab, monkeypatch
+):
+    # A root arms its watchers before it takes the lease (#540), so on a host that does not hold it each one
+    # skips its ticks with no read in flight until its next read is due. It rests its interval after each,
+    # as it waits for no read: spinning, it would load a host the owner runs other projects on (#663).
+    loops = []
+    monkeypatch.setattr(watch, "_holds", lambda *_: None)
+    watcher = watch.Watcher("", {}, lambda *_: None, interval=0.3, leased=True, unheld=loops.append)
+    monkeypatch.setitem(watch.WATCHERS, "leased", watcher)
+    stop = threading.Timer(1, signal_self, (signal.SIGTERM,))
+    assert run_armed(lab.root, monkeypatch, "leased", None, stop, every=10) == 0  # no read due meanwhile
+    assert 1 <= len(loops) < 10  # a rest of 0.3 s each makes 4; one that spins makes thousands
 
 
 def test_a_leased_watcher_trusts_the_last_read_that_found_the_lease_here_for_held_after_it(
@@ -1353,11 +1369,31 @@ def test_a_leased_watcher_skips_its_ticks_once_a_read_in_flight_outlasts_held(mo
     leased = watch._Lease(read, None, watch.INTERVAL)
     try:
         clock["now"] = watch.INTERVAL
-        assert leased.renewed() == 0 and leased.reading()  # the next read, begun now
+        assert leased.renewed() == (0, True)  # the next read, begun now
         clock["now"] = watch.HELD - 1
-        assert leased.renewed() == 0
+        assert leased.renewed() == (0, True)
         clock["now"] = watch.HELD
-        assert leased.renewed() is None
+        assert leased.renewed() == (None, True)
+    finally:
+        hung.set()
+        leased.thread.join()
+
+
+def test_a_lease_known_lost_is_lost_while_the_next_read_is_in_flight():
+    # A read may last longer than the reads' period, so one is in flight at nearly every tick. A tick skipped
+    # beside it waits for its answer only where that answer may renew one that found the lease here: after
+    # one that found it gone, the runs in flight are unheld at once, as no read may judge them now (#663).
+    hung, reads = threading.Event(), []
+
+    def read(since):  # `_holds`: the read as it starts finds the lease elsewhere, and the next one hangs
+        reads.append(since)
+        if len(reads) > 1:
+            hung.wait(TIMEOUT)
+        return None
+
+    leased = watch._Lease(read, None, 0)
+    try:
+        assert leased.renewed() == (None, False) and leased.reading()  # known lost, not pending
     finally:
         hung.set()
         leased.thread.join()
@@ -1375,9 +1411,9 @@ def test_a_lease_read_with_no_thread_to_be_had_is_a_read_that_failed(monkeypatch
     monkeypatch.setattr(threading.Thread, "start", start)
     leased = watch._Lease(lambda since: clock["now"], None, watch.INTERVAL)
     clock["now"] = watch.INTERVAL
-    assert leased.renewed() == 0 and leased.thread is None  # nothing a stop's join could meet
+    assert leased.renewed() == (0, False) and leased.thread is None  # nothing a stop's join could meet
     clock["now"] = watch.HELD
-    assert leased.renewed() is None
+    assert leased.renewed() == (None, False)
 
 
 def test_a_signal_that_lands_while_the_lease_read_starts_a_git_acts_on_the_main_thread(monkeypatch):

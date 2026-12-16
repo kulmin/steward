@@ -98,9 +98,10 @@ class Watcher(NamedTuple):
     # Whether its next tick starts at once, however soon this one ended, given what `owns` made: which then
     # waits in its stead (the inbox's holder of its Run, #634). Asked only after a tick that ran clean.
     hastens: Callable[[object], bool] = lambda owned: False
-    # What a leased one does with what `owns` made as it skips a tick for the lease, or stops for it, before
-    # `owns` closes (`_holds`): stop what it started, so none of it goes on, nor is judged, beside the
-    # holder's (the check runner's runs, #663).
+    # What a leased one does with what `owns` made as it skips a tick for a lease it knows it lost, and no
+    # read in flight may find it here still (`_Lease.renewed`), or stops for it, before `owns` closes
+    # (`_holds`): stop what it started, so none of it goes on, nor is judged, beside the holder's (the check
+    # runner's runs, #663).
     unheld: Callable[[object], None] = lambda owned: None
 
 
@@ -749,14 +750,14 @@ def _watch(
                 print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
             while not done():
                 renewal.go(alone, done, rests, **monitor, since=leased and leased.since)
-                since = None
+                since, pending = None, False
                 if leased:  # before the tick's start, so a read due each interval is begun each interval
                     try:
-                        since = leased.renewed()
+                        since, pending = leased.renewed()
                     except Refused:  # the LEASE line of one started by hand, which ends its runs unjudged
                         watcher.unheld(owned)
                         raise
-                    if since is None:
+                    if since is None and not pending:  # the lease is known lost, not merely read long ago
                         watcher.unheld(owned)
                 started, ticks = time.monotonic(), not leased or since is not None
                 # only a tick that ran, and ran clean, may skip its rest: a skipped or failed one rests,
@@ -774,7 +775,7 @@ def _watch(
                 _save(root, file, monitor)
                 if not hastens:  # one skipped beside a read in flight is tried again once it answered, so
                     # an interval past `HELD` acts on that answer and not on one an interval older
-                    waits = not ticks and leased.reading()
+                    waits = not ticks and pending
                     _rest(started, interval, lambda waits=waits: done() or (waits and not leased.reading()))
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
@@ -820,11 +821,14 @@ class _Lease:
         self.thread: threading.Thread | None = None
         self.refused: Refused | None = None
 
-    def renewed(self) -> float | None:
+    def renewed(self) -> tuple[float | None, bool]:
         """The last answer (`_holds`), once the next read is begun where it is due, and None past `HELD` after
-        it, as a read in flight that long has found nothing yet (#548); the LEASE line one started by hand
-        read is raised. A read with no thread to be had is a read that failed, tried again `every` later, and
-        `thread` is only ever one that started, which a stop joins."""
+        it, as a read in flight that long has found nothing yet (#548); and whether it is pending: a read in
+        flight may yet renew an answer that found the lease here, as against one that found it gone or a read
+        that failed past `HELD`. Whether a read is in flight is taken before the answer, so a read that ends
+        between the two is never taken for none. The LEASE line one started by hand read is raised. A read
+        with no thread to be had is a read that failed, tried again `every` later, and `thread` is only ever
+        one that started, which a stop joins."""
         if self.refused:
             raise self.refused
         if not self.reading() and time.monotonic() >= self.asked + self.every:
@@ -836,8 +840,9 @@ class _Lease:
                 pass
             else:
                 self.thread = thread
-        since = self.since
-        return since if since is not None and time.monotonic() < since + HELD else None
+        reading, since = self.reading(), self.since
+        held = since is not None and time.monotonic() < since + HELD
+        return (since if held else None), reading and since is not None
 
     def reading(self) -> bool:
         return self.thread is not None and self.thread.is_alive()

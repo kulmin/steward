@@ -224,7 +224,7 @@ A project's own health checks run as a steward watcher, each throttled to its ow
   prints the project's active `decision` events (DESIGN §1, item 2), and none exist until `decide` writes
   them and phase 2's import brings in the owner's rulings (DESIGN §9). Until then a project's rules reach
   every author and gate brief as `rules/` snippets (DESIGN §1, item 6), which phase 1 built. The
-  `steward` skill names `steward rules` once it lands.
+  `steward-entry` skill names `steward rules` once it lands.
 - The PHASE-1 "Later" notes that no slice above closes stay there:
   - `watch lanes`' sign of life;
   - authenticated `lane.message` delivery;

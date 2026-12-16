@@ -1,5 +1,5 @@
 ---
-name: steward
+name: steward-entry
 description: Entry point for a steward project - who is root and who is a lane, what authority each has, which skill to load next, how project rules arrive, and how to talk to the owner. Use at session start as the coordinator or a lane of a steward project, and after every compaction.
 ---
 

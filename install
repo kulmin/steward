@@ -45,9 +45,21 @@ def main() -> int:
     # A ~/.claude/skills that resolves to ~/.agents/skills already holds every skill; linking into it would
     # replace each shared link with a link to itself.
     claude_is_shared = os.path.realpath(claude_dir) == os.path.realpath(shared_dir)
-    for name in sorted(os.listdir(os.path.join(CHECKOUT, "skills"))):
+    skills_dir = os.path.join(CHECKOUT, "skills")
+    skills = sorted(os.listdir(skills_dir))
+    # A skill renamed or removed leaves steward's links to its old folder (#643); they go, and nothing else
+    # does. The Claude link first, so a run cut short keeps the shared link that marks both as steward's.
+    for name in sorted(set(os.listdir(shared_dir) if os.path.isdir(shared_dir) else ()) - set(skills)):
+        shared, claude = os.path.join(shared_dir, name), os.path.join(claude_dir, name)
+        if not (os.path.islink(shared) and os.readlink(shared) == os.path.join(skills_dir, name)):
+            continue
+        ours = [claude] if os.path.islink(claude) and os.readlink(claude) == shared else []
+        for stale in (*ours, shared):
+            os.remove(stale)
+            print(f"removed: {stale}")
+    for name in skills:
         shared = os.path.join(shared_dir, name)
-        if not link(os.path.join(CHECKOUT, "skills", name), shared):
+        if not link(os.path.join(skills_dir, name), shared):
             return 1
         if claude_is_shared:
             print(f"ok: {os.path.join(claude_dir, name)} is {shared}")

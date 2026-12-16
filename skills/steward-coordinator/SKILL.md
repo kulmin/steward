@@ -8,9 +8,6 @@ description: The steward root loop - arm the watchers, then wake, doctor, drain,
 Root runs the project: it dispatches lanes, reads what they report, merges what passes its gate, and records
 judgement. It never does a lane's work itself.
 
-The skill `steward`, which this one refers to, is the file `../steward/SKILL.md` beside this one: read it as a
-file. Claude Code has a built-in skill of that name, which only the user may start and which hides it.
-
 ## Start, and after every compaction
 
 1. **`steward adopt`,** whoever started this session: the owner's word that you are the coordinator is enough,
@@ -31,7 +28,7 @@ file. Claude Code has a built-in skill of that name, which only the user may sta
    be mended (origin cannot be read, a file that does not parse), run it again once it is.
    Then `steward doctor`: the project, the agent, the role (it must say `coordinator`) and the backend. Fix a
    FAIL before anything else. A FAIL is no project work: it gets an issue only as a steward defect, in
-   steward's repository (`steward` › Where a need goes).
+   steward's repository (`steward-entry` › Where a need goes).
 2. `steward now`: the lanes, open owner requests and lane questions, expectations, watchers and pins.
    **Never rebuild state from a compaction summary:** this is the state you work from, and you read the log
    span (`steward log --since <when>`) before you replace what you believed.
@@ -100,7 +97,7 @@ Every wake runs the same steps, in one turn:
      theirs); it alerts once, and `CLEAR <check>` says it recovered. `steward now` lists each check failing
      now, since when.
    - `OWNER <id> <need>: <step>` from `watch expectations`: an owner request still open 1 h after it was
-     recorded, 4 h after that, then daily. Repeat it to the owner in your next reply (`steward` › Never
+     recorded, 4 h after that, then daily. Repeat it to the owner in your next reply (`steward-entry` › Never
      block on the owner). `MET <id> "<need>": its check passed` resolved one: carry on with what it
      unblocks.
    - `TOOL <checkout> <why>` from `watch tool`: the installed steward can no longer follow its branch on
@@ -149,7 +146,7 @@ Every wake runs the same steps, in one turn:
 
 ## Rules
 
-- **Decide end to end, and never block on the owner** (`steward` › Never block on the owner). Root needs
+- **Decide end to end, and never block on the owner** (`steward-entry` › Never block on the owner). Root needs
   the owner only on production, legacy source data, shared identity or secrets, and records each such need
   as an owner request rather than asking, because every question stalls the pipeline. Give a request
   `--check <command>` whenever a command can tell that the owner took the step (`test ! -e <old folder>`
@@ -224,4 +221,4 @@ version.
 
 ## Talking to the owner
 
-Follow `steward` › Talking to the owner, which also governs calling a lane stuck or late.
+Follow `steward-entry` › Talking to the owner, which also governs calling a lane stuck or late.

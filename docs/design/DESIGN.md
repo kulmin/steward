@@ -71,7 +71,7 @@ orchestration and orca-cli are today.
 
 | Skill | Purpose | Trigger |
 | --- | --- | --- |
-| `steward` | Entry point and owner-rules digest: who is root, what authority it has, what to load next, how to read project rules (`steward rules`), and where a need goes (an issue only where a PR in that repository would close it). | Session start as root or lane in a steward project; after compaction. |
+| `steward-entry` | Entry point and owner-rules digest: who is root, what authority it has, what to load next, how to read project rules (`steward rules`), and where a need goes (an issue only where a PR in that repository would close it). | Session start as root or lane in a steward project; after compaction. |
 | `steward-coordinator` | The root loop: lease check, bind and fence the run, arm monitors, then wake → drain → process → ACK → dispatch → end turn. Covers decide end to end, token economy, the single-root guard, and never ending a turn with stated intent. | Acting as root. |
 | `steward-dispatch` | Briefing and launching lanes: file the issue first, check for a live lane, brief the property rather than the mechanism, choose the model, one dispatch per new task, an outcome check per instruction. The brief template lives here. | Before any worker-start or instruction to a lane. |
 | `steward-lane` | The worker contract (today's "Worker digest"): checkpoints and inbox, exact-head verification, only tests that pass the test-worth rule (§8), publish immediately, signed non-force pushes, heavy slots, stop what you start, bank evidence as you go, report through `steward report`, use secrets only through `steward secret run`. | Injected into every brief; a lane loads it first. |
@@ -90,7 +90,7 @@ orchestration and orca-cli are today.
 1. One small `project.toml` per project names its repos, CI job names, staging and production commands,
    secret entry names and watchers.
 2. Project owner rulings are `decision` events with scope `project`. `steward rules` prints the active ones
-   with quotes and dates, and the `steward` skill has root and lanes run it at start.
+   with quotes and dates, and the `steward-entry` skill has root and lanes run it at start.
 3. Project facts stay in the agent's project memory, which moves into the project tree so it syncs
    (§6.4). `steward memory export` renders the facts for Codex (decision 5): the notes in `<root>/memory/`,
    whole, in the root's Codex home's `AGENTS.md`, which `steward root --agent codex` writes again before
@@ -162,7 +162,8 @@ git clone git@github.com:kulmin/steward ~/Projects/steward/src/steward && ~/Proj
 
 `install` is idempotent and does seven things:
 1. Links `~/.local/bin/steward`.
-2. Links the skills into `~/.agents/skills` and `~/.claude/skills`.
+2. Links the skills into `~/.agents/skills` and `~/.claude/skills`, and removes its own links to a skill
+   folder the checkout no longer has, so a renamed skill leaves no stale link (#643).
 3. Writes nothing in the owner's Codex home (decision 24): Codex gets the skills only through step 2's links
    in `~/.agents/skills`, and `install` registers no Codex plugin marketplace or plugin, which would write
    `~/.codex/config.toml`. It says so once: `codex: reads steward's skills from the links in
@@ -4496,7 +4497,7 @@ imported as a superseded `decision`, never as skill text.
 by if a specific test is even needed?"
 
 **steward / steward-coordinator**
-- Sort every need before filing (owner, 2026-11-22): `steward` › Where a need goes.
+- Sort every need before filing (owner, 2026-11-22): `steward-entry` › Where a need goes.
 - Root decides end to end and stops only for production, legacy source data, shared identity or
   secrets, because questions stall the pipeline. "you decide everything end to end"
 - Root never authors, reviews or investigates; evidence goes to a lane. Gate independence is the merge
@@ -4513,7 +4514,7 @@ by if a specific test is even needed?"
   - check the clock before calling anything stuck.
 
 **steward-dispatch**
-- File the issue, with a milestone, before a fix lane, in the repository whose PR closes it (`steward` ›
+- File the issue, with a milestone, before a fix lane, in the repository whose PR closes it (`steward-entry` ›
   Where a need goes). "Always file an issue first"
 - Simplify rather than file: fix or delete, and never file against code with no future. "move towards simplification always."
 - A new task is a new dispatch; terminal send only steers a live dispatch. "after worker_done you start new ones, never reuse lanes / workers"

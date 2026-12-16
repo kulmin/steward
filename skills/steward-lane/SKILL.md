@@ -22,7 +22,7 @@ other flags. A question left only in your own output never reaches anyone.
 - When you are blocked and need the coordinator to act, run `steward lane escalate --body "<what you need>"`.
 - **Never ask the owner.** No interactive question, ever: your question goes to the coordinator, and what
   only the owner can give (a secret, a production write, money) goes to it as an escalation naming the
-  owner's exact step, which it records as an owner request (`steward` › Never block on the owner). Go on
+  owner's exact step, which it records as an owner request (`steward-entry` › Never block on the owner). Go on
   with all that does not depend on the answer meanwhile.
 - Finish with exactly one `steward lane done --outcome succeeded --body "<what you did, what you found, what
   is left>"`, or `--outcome failed` when the work is not done. Never encode a failure only in prose, and never
@@ -77,7 +77,7 @@ Each rule carries its reason and, where there is one, the owner's words.
 - **Fix the class, not the instance.** When you fix a defect, find and fix every other place with the same
   cause in the same PR; a gate that finds the next instance costs a whole round.
 - **Issue first.** Every PR links an issue: `Closes #N` only when the PR fully resolves it, otherwise
-  `Refs #N`. An issue goes only where a PR in that repository would close it (`steward` › Where a need
+  `Refs #N`. An issue goes only where a PR in that repository would close it (`steward-entry` › Where a need
   goes). "btw every PR needs to have a linked Issue"
 - **No local paths on GitHub.** Never name a file on your disk in an issue, PR or comment; put the content
   itself in the body (`--body-file -` on stdin, so no file lands in your worktree) instead. "never mention

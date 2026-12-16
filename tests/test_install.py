@@ -60,6 +60,22 @@ def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, shared, e
     assert result.stdout == f"steward {__version__}\n"
 
 
+@pytest.mark.parametrize("whose", ["steward's", "the owner's"])
+def test_install_removes_only_steward_s_links_to_a_renamed_skill(isolated_env, whose):
+    # A host installed before `steward` became `steward-entry` (#643); every update runs install again
+    shared, claude = (isolated_env / d / "skills" for d in (".agents", ".claude"))
+    old = CHECKOUT / "skills" / "steward" if whose == "steward's" else isolated_env / "their" / "steward"
+    for skills_dir, source in ((shared, old), (claude, shared / "steward")):
+        skills_dir.mkdir(parents=True)
+        (skills_dir / "steward").symlink_to(source)
+    assert install().returncode == 0
+    kept = [] if whose == "steward's" else ["steward"]
+    for skills_dir in (shared, claude):
+        assert sorted(os.listdir(skills_dir)) == sorted(SKILLS + kept)
+    if kept:
+        assert [os.readlink(d / "steward") for d in (shared, claude)] == [str(old), str(shared / "steward")]
+
+
 def test_install_leaves_a_placed_alarm_timer(isolated_env, fake_bin):
     # `steward resume` and every update run it plain; `steward alarm` alone sets up the timer (#594)
     calls, units = isolated_env / "calls", isolated_env / ".config" / "systemd" / "user"

@@ -397,8 +397,8 @@ intervals, kill and re-arm.
 **Goal:** the skills a coordinator and its lanes need to run phase 1 with steward (DESIGN §1 and §8).
 
 **Scope:**
-- `skills/steward` (entry point and owner-rules digest), `steward-coordinator` (the loop: arm the watchers,
-  wake → drain → process → ACK → end turn, `doctor` on every wake, `steward now` after compaction, retire
+- `skills/steward-entry` (entry point and owner-rules digest), `steward-coordinator` (the loop: arm the
+  watchers, wake → drain → process → ACK → end turn, `doctor` on every wake, `steward now` after compaction, retire
   in the same turn, one `gh` read per wake until the GitHub watcher lands), `steward-dispatch` (briefing:
   issue first, check for a live lane, brief the property, an outcome check per instruction, model choice,
   production elevation per decision 19, rule snippets described only as the generic mechanism, "follow the

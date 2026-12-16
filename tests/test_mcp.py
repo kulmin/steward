@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from helpers import CHECKOUT, codex_root_env, steward, write_script
 
-from steward import config, dispatch, doctor, events, init, mcp, orcabackend, plain
+from steward import cache, config, dispatch, doctor, events, init, mcp, orcabackend, plain, process, watch
 from steward.config import AGENTS, ConfigError
 from steward.dispatch import Refused
 
@@ -222,12 +222,12 @@ def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a
     # override could reach. A user server named as one of the set loses to the set's. `root.started` names
     # the set and the server Codex adds of its own. A restart keeps the link. An owner's config steward cannot
     # read as TOML, as Codex may read it (TOML 1.1), never stops the root: it starts without those servers
-    # and says why, as doctor does. A root .codex server named as one of the set refuses the start.
+    # and says why, as doctor does while that root runs, though the project's lanes start Claude
+    # (`dispatch.agent`). A root .codex server named as one of the set refuses the start.
     toml = project / "project.toml"
     text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
     text = text.replace("servers = []", 'servers = ["dokploy-staging", "cloudflare"]', 1)
     text = text.replace('codex_model = ""', 'codex_model = "gpt-test"', 1)
-    text = text.replace('agent = "claude"', 'agent = "codex"', 1)
     toml.write_text(re.sub(r"codex_effort = \"\w+\"", 'codex_effort = "low"', text, count=1))
     with (project / ".codex" / "config.toml").open("a") as tracked:
         tracked.write(
@@ -292,6 +292,11 @@ def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a
     started = steward("root", "--agent", "codex", cwd=checkout)
     assert started.returncode == 0 and f"steward root: {unread}" in started.stderr.splitlines()
     assert Path(home, "owner.config.toml").read_text() == ""
+    # The root on record, as if it still ran: the fake codex it exec'd ended at once.
+    running = {**watch.recorded(project), "pid": os.getpid(), "started": process.start_time(os.getpid())}
+    assert running["agent"] == "codex" and config.load(project).agent == "claude"
+    record = cache.monitors_dir(project) / watch.ROOT
+    events.replace(record, json.dumps(running), top=events.local_dir(project))
     report = doctor.diagnose(str(project), dict(os.environ), project)
     assert [
         (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "codex.owner"

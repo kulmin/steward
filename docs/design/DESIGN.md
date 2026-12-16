@@ -4175,12 +4175,13 @@ How to handle it flexible?"*
      `config.toml` steward cannot read as TOML, or whose `mcp_servers` is no table, gives an empty profile and
      never refuses the start: Codex reads forms of TOML 1.1 (an inline table over several lines or with a
      trailing comma) that Python 3.14's `tomllib` refuses, and the root, whose home that file is not in,
-     starts without the owner's servers, as it did before #649, saying why on stderr, as the coordinator's
-     `steward doctor` does on a `codex.owner` WARN, so none is dropped silently (#648). A root
-     `.codex/config.toml` that names a server of the set still refuses the start, as a lane's checkout does,
-     and so does one steward cannot read; the refusals a lane takes only so that a `-c` override can disable
-     each server (a name that is no TOML bare key, keys of both transports) do not apply, as the root
-     disables none.
+     starts without the owner's servers, as it did before #649, saying why on stderr, which Codex's TUI then
+     covers, and on the coordinator's `steward doctor` as a `codex.owner` WARN while the root's agent is
+     codex (the root on record while it runs, else `dispatch.agent`, as for its watchers), so none is
+     dropped silently (#648). A root `.codex/config.toml` that names a server of the set still refuses the
+     start, as a lane's checkout does, and so does one steward cannot read; the refusals a lane takes only so
+     that a `-c` override can disable each server (a name that is no TOML bare key, keys of both transports)
+     do not apply, as the root disables none.
      The rest of the owner's config (model, features, approvals) is still skipped, and a lane's home holds no
      profile, so no lane gets the owner's servers. Codex 0.177.4 asks nothing before it starts these servers,
      so an unattended restart takes its prompt (Verified, #649). Assumed, not probed: an HTTP server's OAuth

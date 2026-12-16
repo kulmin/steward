@@ -319,8 +319,9 @@ def holds(lease: Lease | None, here: str) -> bool:
 def hold(root: Path, environ: dict[str, str], *, reconcile: bool = True) -> Lease | None:
     """The lease this host holds, read from origin now (`current`), or None for a project with no arbiter;
     refused with the LEASE line (Unheld) on any other host: before each dispatch and merge check, as each
-    leased watcher (`watch github`, `inbox`, `checks`) starts and before each of its ticks, before `secret
-    set` reads its value, and in `doctor`, which writes nothing, so it reads origin alone (no `reconcile`).
+    leased watcher (`watch github`, `inbox`, `checks`) starts and then beside its ticks (`watch._Lease`),
+    before `secret set` reads its value, and in `doctor`, which writes nothing, so it reads origin alone (no
+    `reconcile`).
     `init` writes `project.toml` only into a root that has none, so with no repo there and no lease, it needs
     no check; a command that writes it into a root that has one must take this check."""
     project = config.load(root)

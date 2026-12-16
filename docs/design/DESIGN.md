@@ -2028,13 +2028,15 @@ and never repeats an unchanged state:
   starting (#540). It refuses, after that second, only beside one armed for the same root, whose pid the
   lock's file names: a twin, armed while the first still started, would take over once a handoff stops that.
 - Watchers that act on shared external state (`github`, `inbox`, `checks <group>`) refuse to start without the lease
-  (§6.2): each reads it from origin as it starts and again before each tick, and on a host that does not
-  hold it refuses with the LEASE line, or stops with it once this host released the lease or lost it to a
-  steal. A read that fails keeps what the last read found for 10 minutes at most, saying why once in its
-  log: a watcher that read the lease here within them ticks on through the stall, and one that has not, or
-  read it longer ago, skips the tick (#548), so one that lost the lease unseen (a steal or its own release
-  while its reads fail, a change read and then a fetch or log that failed) polls beside the holder's for 10
-  minutes at most. One `steward root` arms
+  (§6.2): each reads it from origin as it starts and then again every 10 seconds at most, or every tick
+  where its ticks are further apart (`github`'s minute), each read in a thread of its own beside its ticks,
+  which act on the last answer, so a slow or hung read delays no tick, nor a check's timeout or interval
+  (#663); on a host that does not hold it, it refuses with the LEASE line, or stops with it once a read
+  finds that this host released the lease or lost it to a steal. A read that fails keeps what the last
+  read found for 10 minutes at most, saying why once in its log: a watcher that read the lease here within
+  them ticks on through the stall, and one that has not, or read it longer ago, skips the tick (#548), so
+  one that lost the lease unseen (a steal or its own release while its reads fail, a change read and then a
+  fetch or log that failed) polls beside the holder's for 10 minutes at most. One `steward root` arms
   (below) never stops for the lease: it holds its lock, so it reads as running, and skips each tick while
   this host does not hold the lease, which the root may take after it starts, saying why once (#540).
   **The phase 1 exception has ended (B9):** phase 1 had no lease and skipped every lease check, so only
@@ -2912,7 +2914,7 @@ layout, over one root synced by its synced parts alone.
   holding its lock (§2).
   Read-only commands, the viewer and `secret run` (reads) work everywhere. Since B9 the commands that check
   are `lane start`, `pr ready` (the merge check), `pr merge`, `watch github`, `watch inbox` and `watch checks`
-  (before each tick), `lease take` without `--steal`, `lease release`, `handoff` and `secret set` (#374, the one vault
+  (as they run, §2), `lease take` without `--steal`, `lease release`, `handoff` and `secret set` (#374, the one vault
   write), before it reads the value; release and tag commands take the check when they land. `init` is the only command that
   writes `project.toml`, and only into a root that has none, where no repo and so no lease can exist, so it
   holds by construction; a later command that writes it into a root that has one must take the check.
@@ -2994,7 +2996,7 @@ layout, over one root synced by its synced parts alone.
       and the epoch the next take counts from, are the highest of the host's last line with a clock in that
       file and the lease events after it, the reconciled one among them, whichever day its clock is on.
   - The holder re-reads the ref (`git ls-remote`, which is cheap and does not use the API rate limit)
-    before each dispatch and merge check, and before each tick of a guarded watcher. Every read asks GitHub
+    before each dispatch and merge check, and beside the ticks of a guarded watcher (§2). Every read asks GitHub
     by https first, as a lane's push reaches it (the owner's credential helper), and by origin's own URL
     only when that fails or gives no answer: an ssh origin whose identities are absent gave no answer for
     60 s (#548), while a host with no https credentials, or whose https asks hang (a credential helper

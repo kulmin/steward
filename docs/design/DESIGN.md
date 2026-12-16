@@ -4144,9 +4144,11 @@ How to handle it flexible?"*
      `enableAllProjectMcpServers: true` (no lane's, nor the owner's user settings): Claude asks before it
      starts a server of a project's `.mcp.json` that the owner has not approved for that folder, with a
      dialog that holds the session before it takes its prompt, so an unattended `watch restart` would wait
-     on the owner for a server added to the root's `.mcp.json` since (gate on 1c09c12; probed on claude
-     2.1.348, where the flag skips that dialog). The owner's servers there are ones the owner set up. The root was
-     bounded to its set (B5, #505) on the reasoning that bounds a lane, that what an agent reaches is what
+     on the owner for a server added since to any `.mcp.json` it reads (gate on 1c09c12; probed on claude
+     2.1.348, where the flag skips that dialog). The flag approves every project `.mcp.json` server Claude
+     reads at the root, the root's own and those in any folder above it, as a plain `claude` there gets
+     once the owner approves them (gate on 878e8d5). The owner's servers there are ones the owner set up.
+     The root was bounded to its set (B5, #505) on the reasoning that bounds a lane, that what an agent reaches is what
      steward lists, with connectors let in one by one by URL from project.toml. For the coordinator that
      cost more than it bought: the owner's own servers (a project's `.mcp.json`) never loaded and each
      connector had to be listed twice, while the coordinator is the owner's own session, not a lane steward
@@ -4700,8 +4702,9 @@ owner's ruling of 2026-10-19.
 18. **claude.ai connectors in lanes:** off for every lane. The coordinator (root) session gets every
     connector and server a plain `claude` at the root gets, the role's servers on top, and starts at the root
     whatever the cwd it is called from, so a `src/<repo>` checkout's `.mcp.json` never loads into it (#648).
-    Steward approves the root's `.mcp.json` servers itself (`enableAllProjectMcpServers` in the root's
-    `--settings` alone), so no restart stops at Claude's dialog for a new one (§7 item 4).
+    Steward approves every project `.mcp.json` server Claude reads at the root itself, the root's own and
+    those in any folder above it (`enableAllProjectMcpServers` in the root's `--settings` alone), so no
+    restart stops at Claude's dialog for a new one (§7 item 4).
 19. **Production elevation:** root may grant a read-only production elevation for at most one hour during an
     incident, and it is logged. Anything that writes needs the owner's explicit OK.
 20. **Orca or not:** steward detects its environment (`steward doctor`: Orca present and reachable, Claude or

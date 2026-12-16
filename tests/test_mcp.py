@@ -175,8 +175,9 @@ def test_steward_root_starts_the_coordinator_at_the_root_on_the_owners_servers_a
     # (`mcp.claude_flags`). It starts at the root, as a restart's `--again` does too, whatever the cwd, so
     # never on the .mcp.json a repo checkout tracks, which lanes change. The coordinator's set comes on top,
     # from a config in the root's own local/, never beside a lane's tree or outside the root, reading the
-    # vault as no lane. Claude in Chrome's server, the IDE's and the question tool stay off. It approves the
-    # root's .mcp.json servers itself, so an unattended restart never stops at Claude's dialog for a new one.
+    # vault as no lane. Claude in Chrome's server, the IDE's and the question tool stay off. It approves every
+    # project .mcp.json server it reads itself, the root's own and those in any folder above it, so an
+    # unattended restart never stops at Claude's dialog for a new one.
     # `root.started` records the set.
     toml = project / "project.toml"
     text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')

@@ -277,6 +277,18 @@ def projects(environ: Mapping[str, str]) -> Path:
     return Path(environ.get("HOME") or Path.home()) / "Projects"
 
 
+def tool_root(projects: Path) -> Path | None:
+    """The project root of the checkout steward runs from, `<root>/src/<repo>` (decision 22), wherever the
+    home and the layout put it, never a path of its own (#646): one strictly below `projects` even with no
+    project.toml yet, a second machine's waiting for the first sync (#471), or one elsewhere that holds its
+    project.toml, where init would otherwise write one at a guess. None for every other checkout, a lane's
+    tree among them, and for `projects` itself, which holds every project."""
+    root = dispatch.CHECKOUT.parent.parent
+    if dispatch.CHECKOUT.parent.name != "src" or events.same(root, projects):
+        return None
+    return root if events.within(root, projects) or (root / "project.toml").is_file() else None
+
+
 def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path], bytes, bytes]:
     """The project roots under `projects` (`scan`), and what `projects/.stignore` holds and is to hold, with
     steward's block from them (`stignore`), which init, doctor and resume read: the block of the project whose
@@ -311,12 +323,9 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
             "there; move the project where the scan reaches it"
         )
     blocks: dict[PurePosixPath, set[str]] = {}
-    # The tool's clone, `<root>/src/<repo>` (decision 22) wherever its root is (#646), syncs by no folder, its
-    # root's project.toml there or not (#471); none in no `src/` strictly below `projects`, as a lane's tree
-    src = dispatch.CHECKOUT.parent
-    if src.name == "src" and events.within(src.parent, projects) and not events.same(src.parent, projects):
-        held = under(projects, src.parent).relative_to(projects)
-        blocks[PurePosixPath(*held.parts)] = {dispatch.CHECKOUT.name}
+    # The tool's clone syncs by no folder, its root's project.toml there or not (#471); no root outside it
+    if (tool := tool_root(projects)) and events.within(tool, projects):
+        blocks[PurePosixPath(*under(projects, tool).relative_to(projects).parts)] = {dispatch.CHECKOUT.name}
     for found in roots:
         try:
             names = set() if found == named else {repo.name for repo in config.load(found).repos}

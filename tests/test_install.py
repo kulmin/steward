@@ -175,7 +175,7 @@ def test_install_runs_init_and_doctor_on_the_project_root_its_checkout_is_in(iso
 
 @pytest.mark.parametrize(
     "where",
-    ["Projects/kulmin/steward-copy", "code/src/steward", "Projects/src/steward"],
+    ["Projects/kulmin/tools/steward", "code/src/steward", "Projects/src/steward"],
     ids=["no-src", "src-of-no-root", "src-of-projects"],
 )
 def test_install_outside_any_project_root_links_and_says_so_in_one_line(isolated_env, where):

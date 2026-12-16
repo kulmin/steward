@@ -14,7 +14,7 @@ CHECKOUT = os.path.dirname(os.path.realpath(__file__))
 STEWARD = os.path.join(CHECKOUT, "bin", "steward")
 sys.path.insert(0, CHECKOUT)
 
-from steward import events, syncthing  # noqa: E402  (this checkout's, past the version check)
+from steward import syncthing  # noqa: E402  (this checkout's, past the version check)
 
 
 def link(source: str, target: str) -> bool:
@@ -72,17 +72,9 @@ def main() -> int:
         print(f"note: {bin_dir} is not on PATH; add it to run steward by name")
     # Nothing goes into the owner's Codex home: a plugin or marketplace writes its config.toml (decision 24)
     print(f"codex: reads steward's skills from the links in {shared_dir}", flush=True)
-    # The project root this checkout is a clone of, `<root>/src/<repo>` (decision 22), wherever the home and
-    # the layout put it, never a path of its own (#646). One with no project.toml yet is a root only under
-    # ~/Projects, a second machine's waiting for the first sync; anywhere else init would write one there.
-    # ~/Projects itself holds every project, so it is none.
-    src, projects = os.path.dirname(CHECKOUT), syncthing.projects(os.environ)
-    project = os.path.dirname(src)
-    if (
-        os.path.basename(src) != "src"
-        or events.same(project, projects)
-        or not (os.path.isfile(os.path.join(project, "project.toml")) or events.within(project, projects))
-    ):
+    # The project root this checkout is a clone of (#646)
+    project = syncthing.tool_root(syncthing.projects(os.environ))
+    if project is None:
         print(f"note: {CHECKOUT} is in no project root's src/, so install runs no init or doctor")
         return 0
     # A refused init is reported, not fatal: on a second machine whose project.toml has yet to sync in, it

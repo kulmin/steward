@@ -4496,7 +4496,7 @@ imported as a superseded `decision`, never as skill text.
 "i wouldnt be surprised if so many of our tests are garbage"; "what are the correct rules to judge a test
 by if a specific test is even needed?"
 
-**steward / steward-coordinator**
+**steward-entry / steward-coordinator**
 - Sort every need before filing (owner, 2026-11-22): `steward-entry` › Where a need goes.
 - Root decides end to end and stops only for production, legacy source data, shared identity or
   secrets, because questions stall the pipeline. "you decide everything end to end"

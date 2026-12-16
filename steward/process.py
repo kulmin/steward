@@ -397,16 +397,19 @@ def group(
     output, or else left it alone (git's credential cache, a daemon that closed that output). After `cancel`,
     whatever the block raised or returned, it raises Cancelled."""
     global _held
-    child, _held = None, []
+    child, main = None, threading.current_thread() is threading.main_thread()  # where `leave` acts
+    if main:
+        _held = []
     try:
         try:
             with starting():
                 child = Leader(argv, start_new_session=True, **options)
             _running.add(child)
         finally:  # a signal that landed while the leader started acts now that `leave` can end it
-            held, _held = _held, None
-            if held:
-                leave(held[0], None)
+            if main:
+                held, _held = _held, None
+                if held:
+                    leave(held[0], None)
         if cancelled:
             raise Cancelled
         yield child
@@ -522,7 +525,8 @@ def _kill(child: Leader) -> None:
 def leave(number: int, frame: object) -> None:
     """`cli.main`'s handler for SIGINT, SIGTERM and SIGHUP: end every group in flight, then go on as without
     it, a Ctrl-C's KeyboardInterrupt or the signal's default action. One that lands while `group` starts a
-    leader is held until the leader is in its hands."""
+    leader on the main thread is held until the leader is in its hands; never one while another thread starts
+    one (a watcher's lease read, #663), as only the main thread may act on it."""
     if _held is not None:
         _held.append(number)
         return
@@ -553,5 +557,5 @@ def catch(handler: Callable[[int, object], None], *numbers: int) -> None:
 
 _running: set[Leader] = set()  # the groups in flight, which `leave` and `cancel` end
 STARTING = threading.Lock()  # held by each start of a group (`group`), and by `dispatch.bounded` throughout
-_held: list[int] | None = None  # while `group` starts a leader, the signals `leave` holds until it can act
+_held: list[int] | None = None  # while `group` starts one on the main thread, the signals `leave` holds
 cancelled = False

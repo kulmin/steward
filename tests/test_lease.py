@@ -1337,6 +1337,39 @@ def test_a_leased_watcher_skips_its_ticks_once_a_read_in_flight_outlasts_held(mo
         leased.thread.join()
 
 
+def test_a_signal_that_lands_while_the_lease_read_starts_a_git_acts_on_the_main_thread(monkeypatch):
+    # The lease read starts its gits on a thread of its own (#663). A stop or hangup that lands then must act
+    # where `leave` alone can act, on the main thread: held for the read's thread, it raised there, and the
+    # read took it for a failed read, so the watcher ran on.
+    handled, raised = threading.Event(), []
+
+    @contextlib.contextmanager
+    def landing():  # the signal lands while the git's leader starts
+        signal_self(signal.SIGINT)
+        handled.wait(TIMEOUT)
+        yield
+
+    def read():
+        try:
+            with process.group(["true"], starting=landing):
+                pass
+        except BaseException as error:
+            raised.append(error)
+
+    monkeypatch.setattr(process, "_running", set())
+    handler = signal.signal(signal.SIGINT, process.leave)
+    reader = threading.Thread(target=read)
+    try:
+        with pytest.raises(KeyboardInterrupt):  # what `leave` makes of a SIGINT, at once
+            reader.start()
+            handled.wait(10)
+    finally:
+        handled.set()
+        reader.join()
+        signal.signal(signal.SIGINT, handler)
+    assert not raised
+
+
 @pytest.mark.parametrize("kind", ["blob", "tree", "tag"])
 def test_a_lease_ref_at_anything_but_a_commit_refuses_as_no_lease_commit(lab, kind):
     made = hold(lab.origin, OTHER)  # a lease commit, which only the annotated tag points to

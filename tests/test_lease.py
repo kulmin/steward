@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import pathlib
+import random
 import re
 import shutil
 import signal
@@ -1379,90 +1380,80 @@ def test_a_leased_watcher_trusts_the_last_read_that_found_the_lease_here_for_hel
     ], lines
 
 
-def test_a_leased_watcher_skips_its_ticks_once_a_read_in_flight_outlasts_held(monkeypatch):
-    # A read may hang from before `HELD` past it, while origin gives no answer. As it reads beside its ticks,
-    # which act on the last answer (#663), that answer counts no longer than `HELD` after the read that found
-    # the lease here, as it would after a read that failed (#548).
-    clock, hung = {"now": 0.0}, threading.Event()
-    monkeypatch.setattr(watch, "time", types.SimpleNamespace(monotonic=lambda: clock["now"]))
+@pytest.mark.parametrize("every", [watch.INTERVAL, 0.6 * watch.HELD, 2 * watch.HELD])
+def test_a_watcher_s_lease_reads_keep_their_invariants_over_random_sequences_of_answers(monkeypatch, every):
+    # Each gate round of #663 found one more sequence of lease reads that broke `_Lease`'s timing. Over fixed
+    # random sequences of answers (found here, found elsewhere, failed, hung, no thread to be had) and tick
+    # times, with a fake clock and threads that answer once it reaches their end, each tick checks:
+    # (a) while the last answer that found the lease here stands, a read is in flight, or begun, once it
+    # lapses `HELD` after the read that gave it; (b) the answer is that one while it is within `HELD`, else
+    # None, so a holder's tick runs and is never unheld while a read found the lease here within `HELD` and
+    # none since found it elsewhere; and it is pending exactly while a read in flight may still renew it, so
+    # a lease known lost is unheld at once; (c) no busy loop: a skipped tick waits on pending only while a
+    # read is in flight, and reads begin at most twice per `HELD` or interval, whichever is shorter.
+    held, now, answering = watch.HELD, [0.0], []
+    monkeypatch.setattr(watch, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
 
-    def read(since):  # `_holds`: the read as it starts finds the lease here, and the next one hangs
-        if since is None:
-            return clock["now"]
-        hung.wait(TIMEOUT)
-        return since
+    class Thread:  # a read that starts at once, or finds no thread to be had, and answers at its end
+        def __init__(self, target, name):
+            self.target, self.alive = target, False
 
-    leased = watch._Lease(read, None, watch.INTERVAL)
-    try:
-        clock["now"] = watch.INTERVAL
-        assert leased.renewed() == (0, True)  # the next read, begun now
-        clock["now"] = watch.HELD - 1
-        assert leased.renewed() == (0, True)
-        clock["now"] = watch.HELD
-        assert leased.renewed() == (None, True)
-    finally:
-        hung.set()
-        leased.thread.join()
+        def start(self):
+            self.outcome = rng.choice(["here", "elsewhere", "failed", "nothread"])
+            if self.outcome == "nothread":
+                raise RuntimeError("can't start new thread")
+            hung = rng.random() < 0.15
+            self.began, self.alive = now[0], True
+            self.end = now[0] + (rng.uniform(held / 2, 2 * held) if hung else rng.uniform(0.1, 30))
+            begun.append(self)
 
+        def is_alive(self):
+            return self.alive
 
-def test_a_holder_whose_answer_goes_past_held_begins_a_read_however_long_its_interval(monkeypatch):
-    # A read is begun with a tick, at most once per interval, and the inbox's ticks hasten while its pulls log
-    # mail: with `--interval` past `HELD`, a holder's answer went past `HELD` with no read begun, so it
-    # skipped its tick and rested its whole interval. A read is due once `HELD` has passed (#663).
-    clock, hung = {"now": 0.0}, threading.Event()
-    monkeypatch.setattr(watch, "time", types.SimpleNamespace(monotonic=lambda: clock["now"]))
+    monkeypatch.setattr(watch, "threading", types.SimpleNamespace(Thread=Thread))
 
-    def read(since):  # `_holds`: the read as it starts finds the lease here, and the next one hangs
-        if since is None:
-            return clock["now"]
-        hung.wait(TIMEOUT)
-        return since
-
-    leased = watch._Lease(read, None, 2 * watch.HELD)
-    try:
-        clock["now"] = watch.HELD
-        assert leased.renewed() == (None, True)  # a read begun: no `unheld`, and the tick waits for it
-    finally:
-        hung.set()
-        if leased.thread:
-            leased.thread.join()
-
-
-def test_a_lease_known_lost_is_lost_while_the_next_read_is_in_flight():
-    # A read may last longer than the reads' period, so one is in flight at nearly every tick. A tick skipped
-    # beside it waits for its answer only where that answer may renew one that found the lease here: after
-    # one that found it gone, the runs in flight are unheld at once, as no read may judge them now (#663).
-    hung, reads = threading.Event(), []
-
-    def read(since):  # `_holds`: the read as it starts finds the lease elsewhere, and the next one hangs
-        reads.append(since)
-        if len(reads) > 1:
-            hung.wait(TIMEOUT)
+    def read(since):  # `_holds`, by the answer drawn for this read
+        outcome, began = answering[0]
+        if outcome == "here":
+            return began
+        if outcome == "failed":
+            return since if since is not None and now[0] < since + held else None
         return None
 
-    leased = watch._Lease(read, None, 0)
-    try:
-        assert leased.renewed() == (None, False) and leased.reading()  # known lost, not pending
-    finally:
-        hung.set()
-        leased.thread.join()
+    def answer(thread):  # and what the answers say: when the read that last found the lease here began
+        nonlocal found
+        now[0], answering[:] = thread.end, [(thread.outcome, thread.began)]
+        thread.target()
+        thread.alive = False
+        if thread.outcome == "here":
+            found = thread.began
+        elif thread.outcome == "elsewhere" or (found is not None and now[0] >= found + held):
+            found = None
 
+    def where():
+        return f"seed {seed}, at {now[0]}, found {found}, reads {[(r.began, r.outcome) for r in begun[-5:]]}"
 
-def test_a_lease_read_with_no_thread_to_be_had_is_a_read_that_failed(monkeypatch):
-    # A host out of threads must not end a leased watcher, under an error its stop's join raises over the
-    # first, with no stop recorded: the read failed, so the last answer counts on by the `HELD` rule (#663).
-    clock = {"now": 0.0}
-    monkeypatch.setattr(watch, "time", types.SimpleNamespace(monotonic=lambda: clock["now"]))
-
-    def start(self):
-        raise RuntimeError("can't start new thread")
-
-    monkeypatch.setattr(threading.Thread, "start", start)
-    leased = watch._Lease(lambda since: clock["now"], None, watch.INTERVAL)
-    clock["now"] = watch.INTERVAL
-    assert leased.renewed() == (0, False) and leased.thread is None  # nothing a stop's join could meet
-    clock["now"] = watch.HELD
-    assert leased.renewed() == (None, False)
+    for seed in range(30):
+        rng, begun, now[0] = random.Random(seed), [], 0.0
+        answering[:] = [(rng.choice(["here", "elsewhere"]), 0.0)]
+        leased = watch._Lease(read, None, every)
+        found = 0.0 if answering[0][0] == "here" else None
+        for _ in range(300):
+            reading = leased.reading()
+            tick = now[0] + rng.choice([rng.uniform(0, every / 4), every, held / 3])
+            if reading and rng.random() < 0.3:
+                tick = leased.thread.end  # a skipped tick, resting until the read in flight answers
+            if reading and leased.thread.end <= tick:
+                answer(leased.thread)
+            now[0] = tick
+            since, pending = leased.renewed()
+            lapsed = found is not None and now[0] >= found + held
+            assert not lapsed or leased.reading() or leased.asked == now[0], f"(a) no read begun: {where()}"
+            assert since == (None if found is None or lapsed else found), f"(b) answer {since}: {where()}"
+            assert pending == (leased.reading() and found is not None), f"(b) pending {pending}: {where()}"
+            assert leased.thread is None or leased.thread in begun, where()  # only one that started is joined
+            if len(begun) >= 3:
+                assert begun[-1].began - begun[-3].began >= min(every, held), f"(c) reads: {where()}"
 
 
 def test_a_signal_that_lands_while_the_lease_read_starts_a_git_acts_on_the_main_thread(monkeypatch):

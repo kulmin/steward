@@ -813,11 +813,12 @@ def _rest(started: float, interval: float, done: Callable[[], bool]) -> None:
 class _Lease:
     """A leased watcher's reads of the lease (`_holds`): one as it starts, then each in a thread of its own,
     never two at once, begun at most once per `INTERVAL`, or per its interval where that is longer (`github`'s
-    minute), but once `HELD` has passed at the latest, so each tick acts on the last answer, by the same
-    `HELD` rule, and a holder's answer never goes past `HELD` with no read begun, where its ticks hasten (the
-    inbox's). A slow or hung read (an https ask that waits for its timeout before ssh answers) then never
-    delays a tick, nor what a tick polices: the check runner's, every second, enforces each run's timeout and
-    starts each check that is due (#663)."""
+    minute), but once the last answer that found the lease here lapses at the latest, `HELD` after the read
+    that gave it, so each tick acts on the last answer, by the same `HELD` rule, and a holder's answer never
+    goes past `HELD` with no read begun, where its ticks hasten (the inbox's), nor after a read that failed.
+    A slow or hung read (an https ask that waits for its timeout before ssh answers) then never delays a
+    tick, nor what a tick polices: the check runner's, every second, enforces each run's timeout and starts
+    each check that is due (#663)."""
 
     def __init__(self, read: Callable[[float | None], float | None], since: float | None, every: float):
         self.read, self.every, self.asked = read, every, time.monotonic()
@@ -835,7 +836,8 @@ class _Lease:
         ever one that started, which a stop joins."""
         if self.refused:
             raise self.refused
-        if not self.reading() and time.monotonic() >= self.asked + min(self.every, HELD):
+        lapses = math.inf if self.since is None else self.since + HELD
+        if not self.reading() and time.monotonic() >= min(self.asked + self.every, lapses):
             self.asked = time.monotonic()
             thread = threading.Thread(target=self._read, name="lease read")
             try:

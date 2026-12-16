@@ -1213,14 +1213,16 @@ def park(capsys):
     raise AssertionError("handoff --park never finished")
 
 
-def told(lab, monkeypatch, capsys, lane):
-    """Run `handoff --park` with no park wait, which tells the lane and refuses on it as not done yet, then
-    wait for its done report: so no park wait races its start (#651). Returns the refusal."""
+def told(lab, monkeypatch, capsys, lane, *where):
+    """Run `handoff [<where>] --park` with no park wait, which tells the lane and refuses on it as not done
+    yet, then wait for its done report: so no park wait races its start (#651, #658). Returns the refusal."""
     monkeypatch.setattr(handoff, "PARK_WAIT", 0)
-    said = refused(capsys, "--park")
-    assert "lanes told to park have not reported done in 0 s" in said
+    assert cli.main(["handoff", *where, "--park"]) == 1
+    said = capsys.readouterr()
+    assert f"lanes: told {lane} to park\n" in said.out
+    assert "lanes told to park have not reported done in 0 s" in said.err
     lab.wait_kind(lane, "lane.done")
-    return said
+    return said.err
 
 
 # The fake agent of a lane the park cut-off rows park: it reports it runs, so a row parks it only then and no

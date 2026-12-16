@@ -51,7 +51,7 @@ from lanefixtures import (
     git,
     stop,
 )
-from test_handoff import FakeSyncthing, drained, linked
+from test_handoff import FakeSyncthing, drained, linked, told
 from test_lease import OTHER, SINCE, commit, host
 
 from steward import (
@@ -347,7 +347,6 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
     link = init.claude_memory(lab.root, os.environ)
     (link / "from-a.md").write_text("a's note\n")  # as Claude on A writes it
     assert memory(lab.root) == [("OK", f"{link} leads to {lab.root / 'memory'}")]
-    monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
     monkeypatch.setattr(handoff, "POLL", 0.05)
     lab.set_behaviour(PARKS)
     lane = lab.started("--kind", "author", "--issue", "396")
@@ -362,17 +361,17 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
         monkeypatch.setenv("ORCA_CLI_BIN_DIR", str(lab.tmp / "Orca.app"))
     other = None
     try:
-        # The lab's machine parks it as it hands off: told, it pushes and reports done, and is parked; the
-        # inbox then holds its done report, which a run again, once that is drained, goes on past
+        # The lab's machine parks it as it hands off: told, it pushes and reports done; the inbox then holds
+        # its done report, which a run again refuses on, and once that is drained, parks it and goes on
+        told(lab, monkeypatch, capsys, lane, "--to", "peer")
         assert cli.main(["handoff", "--to", "peer", "--park"]) == 1
-        said = capsys.readouterr()
-        assert f"lanes: told {lane} to park\n" in said.out
-        assert said.err.startswith("steward handoff: the inbox: ")  # step 3, which the retire's pull reached
-        head = git("rev-parse", branch, cwd=lab.origin)
-        assert f"lanes: parked {lane} at {head}\n" in said.out
+        assert capsys.readouterr().err.startswith("steward handoff: the inbox: ")  # step 3
         drained(capsys)
         assert cli.main(["handoff", "--to", "peer", "--park"]) == 0
-        assert "lanes: every lane is settled and retired, or parked\n" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        head = git("rev-parse", branch, cwd=lab.origin)
+        assert f"lanes: parked {lane} at {head}\n" in out
+        assert "lanes: every lane is settled and retired, or parked\n" in out
         (parked,) = [event for event in logged(lab.root, "lane.parked")]
         (report,) = [event["id"] for event in logged(lab.root, "report.opened")]
         assert parked["data"] == {"head": head, "report": report}
@@ -556,14 +555,15 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
     clone.mkdir(parents=True)
     (clone / "note.md").write_text("the clone's\n")
     assert "/freightclaims/local\n" in (lab.projects / ".stignore").read_text()
-    monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
     lab.set_behaviour(PARKS)
     lane = lab.started("--kind", "author", "--issue", "472")
     branch = f"steward/{lane.lower()}"
     try:
         # Handed off to stay here: the lane parked, with no device to sync to, and the lease kept
         syncthing.connected = False
+        told(lab, monkeypatch, capsys, lane, "--here")
         assert cli.main(["handoff", "--here", "--park"]) == 1  # the inbox holds its done report
+        assert capsys.readouterr().err.startswith("steward handoff: the inbox: ")
         drained(capsys)
         assert cli.main(["handoff", "--here", "--park"]) == 0
         out = capsys.readouterr().out
@@ -2434,7 +2434,7 @@ def launcher(lab):
     return lab.tool / "bin" / "steward"
 
 
-def told(lab):
+def tool_kinds(lab):
     """The kind of each event `watch tool` logged."""
     return [event["kind"] for event in logged(lab.root) if event["actor"] == "monitor:tool"]
 
@@ -2480,7 +2480,7 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     os.utime(edited)  # saved again, no better: said once more
     assert tool.line() == relay.line() == line
     edited.write_text(whole)
-    soon(lambda: told(lab)[-1] == "tool.updated", "the edit undone")
+    soon(lambda: tool_kinds(lab)[-1] == "tool.updated", "the edit undone")
     pushed(lab, {"steward/pr.py": "raise ImportError('broken')\n"})
     line = tool.line()
     assert line.startswith("TOOL steward the steward at the tip of ") and "ImportError: broken" in line
@@ -2512,7 +2512,7 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     assert checks.process.poll() is None
     assert runs.read_text().split() == ["start", "end"]  # and knows that the next is due in a day
     assert len(logged(lab.root, "monitor.started")) == 3 and not logged(lab.root, "monitor.stopped")
-    assert told(lab) == ["monitor.started", "tool.stuck", *["tool.stuck", "tool.updated"] * 2]
+    assert tool_kinds(lab) == ["monitor.started", "tool.stuck", *["tool.stuck", "tool.updated"] * 2]
 
 
 @pytest.mark.parametrize("state", ["detached", "diverged", "dirty", "install", "mode", "revert", "untracked"])
@@ -2679,7 +2679,7 @@ def test_a_merge_whose_write_fails_leaves_each_file_as_it_was_and_arrives_once_w
     finally:
         (lab.tool / "shut").chmod(0o755)
     tick()
-    assert told(lab)[-1] == "tool.updated" and git("rev-parse", "HEAD", cwd=lab.tool) == head
+    assert tool_kinds(lab)[-1] == "tool.updated" and git("rev-parse", "HEAD", cwd=lab.tool) == head
     assert (lab.tool / "more").read_text() == "new\n" and held()[1] == before[1]
 
 
@@ -2687,7 +2687,7 @@ def test_what_fails_for_now_is_said_once_it_has_lasted_and_no_cause_twice_around
     def tick(lasting=3600):
         monkeypatch.setattr(resume_module, "LASTING", lasting)
         resume_module._tick(lab.root, dict(os.environ))
-        return told(lab)
+        return tool_kinds(lab)
 
     pushed(lab, {"bin/steward": "import os\nos.kill(os.getpid(), 9)"})  # a trial cut short: no verdict
     assert tick() == []

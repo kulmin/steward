@@ -228,13 +228,18 @@ def _launched(project: Config, server: Server, lane: str | None) -> dict:
     }
 
 
-def _toml(value: str | list[str] | dict[str, str]) -> str:
-    """`value` as Codex's `-c` reads it, TOML."""
+def _toml(value: object) -> str:
+    """`value`, as `tomllib` reads one, in TOML as Codex's `-c` and a line of its config read it: a table
+    inline, each key quoted, and a date or time as `str` writes it, which TOML reads back."""
     if isinstance(value, str):
         return _string(value)
+    if isinstance(value, bool):
+        return str(value).lower()
     if isinstance(value, list):
-        return f"[{', '.join(map(_string, value))}]"
-    return "{" + ", ".join(f"{key} = {_string(item)}" for key, item in value.items()) + "}"
+        return f"[{', '.join(map(_toml, value))}]"
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{_string(key)} = {_toml(item)}" for key, item in value.items()) + "}"
+    return str(value)
 
 
 def configure(parser: argparse.ArgumentParser) -> None:

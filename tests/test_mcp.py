@@ -208,16 +208,19 @@ def test_steward_root_starts_the_coordinator_at_the_root_on_the_owners_servers_a
     assert "CLAUDE_CODE_AUTO_CONNECT_IDE=0" in env_file.read_text().splitlines()
 
 
-def test_a_codex_root_starts_as_a_codex_orca_lane_at_the_root_on_a_home_of_its_own(
+def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a_plain_codex_gets_there(
     project, fake_bin, tmp_path
 ):
     # C3 (#516): Codex skips the user config that would bring in its servers, model and effort only on a home
     # that holds none of it, so the root runs on one in its own local/, whose login is a link to the owner's,
-    # never a copy that a refresh would sign out. It starts as a Codex Orca lane does: the coordinator's set
-    # alone, the features that bring in servers off, the question tools off, the server the root's tracked
-    # .codex/config.toml names disabled, project.toml's model and effort, and the root trusted by the one
-    # override that writes no trust record; at the root, whatever the cwd, so that trust is where it runs.
-    # `root.started` names the set and the server Codex adds of its own. A restart keeps the link.
+    # never a copy that a refresh would sign out. It starts as a Codex Orca lane does: the coordinator's set,
+    # the features that bring in servers off, the question tools off, project.toml's model and effort, and
+    # the root trusted by the one override that writes no trust record; at the root, whatever the cwd, so
+    # that trust is where it runs. Unlike a lane it gets the servers a plain `codex` at the root gets (#649):
+    # the owner's user servers, from a profile in its home, never in argv, where a token of theirs would show,
+    # and the one the root's .codex/config.toml names, left on. A user server named as one of the set loses
+    # to the set's. `root.started` names the set and the server Codex adds of its own. A restart keeps the
+    # link.
     toml = project / "project.toml"
     text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
     text = text.replace("servers = []", 'servers = ["dokploy-staging", "cloudflare"]', 1)
@@ -225,7 +228,23 @@ def test_a_codex_root_starts_as_a_codex_orca_lane_at_the_root_on_a_home_of_its_o
     toml.write_text(re.sub(r"codex_effort = \"\w+\"", 'codex_effort = "low"', text, count=1))
     with (project / ".codex" / "config.toml").open("a") as tracked:
         tracked.write('\n[mcp_servers.tracked]\nurl = "https://tracked.example/mcp"\n')
+    owners = {
+        "mine": {
+            "command": "my-mcp",
+            "args": ["-v"],
+            "env": {"TOKEN": 't\u00e9 "x"'},
+            "startup_timeout_sec": 2.5,
+        },
+        "my.remote": {"url": "https://mine.example/mcp", "enabled": False, "tools": {"a b": {"n": 1}}},
+    }
     login = Path.home() / ".codex" / "auth.json"
+    login.with_name("config.toml").write_text(
+        'model = "o"\n[mcp_servers.mine]\ncommand = "my-mcp"\nargs = ["-v"]\n'
+        'env = { TOKEN = "t\u00e9 \\"x\\"" }\nstartup_timeout_sec = 2.5\n'
+        '[mcp_servers."my.remote"]\nurl = "https://mine.example/mcp"\nenabled = false\n'
+        '[mcp_servers."my.remote".tools."a b"]\nn = 1\n'
+        '[mcp_servers.dokploy-staging]\nurl = "https://other.example"\n'
+    )
     called = tmp_path / "called"
     write_script(fake_bin / "codex", f'{{ pwd; printf "%s\\n" "$CODEX_HOME" "$@"; }} > "{called}"')
     checkout = project / "src" / "app"
@@ -235,17 +254,18 @@ def test_a_codex_root_starts_as_a_codex_orca_lane_at_the_root_on_a_home_of_its_o
         assert started.returncode == 0, started.stderr
     cwd, home, *argv = called.read_text().splitlines()
     assert Path(cwd) == project and home == str(orcabackend.codex_home(project, "root"))
-    assert sorted(os.listdir(home)) == ["AGENTS.md", "auth.json"]
+    assert sorted(os.listdir(home)) == ["AGENTS.md", "auth.json", "owner.config.toml"]
     assert os.readlink(Path(home, "auth.json")) == str(login)
+    assert tomllib.loads(Path(home, "owner.config.toml").read_text()) == {"mcp_servers": owners}
     assert argv[:7] == ["--dangerously-bypass-approvals-and-sandbox", *plain.NO_SERVERS_CODEX]
+    assert argv[argv.index("-p") + 1] == "owner" and "TOKEN" not in json.dumps(argv)
     assert argv[argv.index("-m") + 1] == "gpt-test"
     given = [value for option, value in itertools.pairwise(argv) if option == "-c"]
     assert dispatch.NO_ASK_CODEX in given and "model_reasoning_effort=low" in given
     trusted = tomllib.loads(next(setting for setting in given if setting.startswith("projects=")))
     assert trusted["projects"][str(project)] == {"trust_level": "trusted"}
     overrides = tomllib.loads("\n".join(setting for setting in given if setting.startswith("mcp_servers.")))
-    assert list(overrides["mcp_servers"]) == ["dokploy-staging", "cloudflare", "tracked"]
-    assert overrides["mcp_servers"]["tracked"] == {"enabled": False, "url": "http://127.0.0.1:9/"}
+    assert list(overrides["mcp_servers"]) == ["dokploy-staging", "cloudflare"]
     assert "STEWARD_LANE" not in json.dumps(overrides)
     logged = [json.loads(line) for day in events.log_files(project) for line in day.read_text().splitlines()]
     recorded = {"agent": "codex", "mcp": ["dokploy-staging", "cloudflare"]}

@@ -56,7 +56,7 @@ from steward.dispatch import (
     worktrees_dir,
 )
 from steward.lanes import Lane
-from steward.mcp import STEWARD, Server, claude_flags
+from steward.mcp import STEWARD, Server, _toml, claude_flags
 from steward.project import _string
 
 # Orca message type → the steward event a lane's message of that type is.
@@ -89,6 +89,7 @@ PROMPT_WAIT = 60.0  # seconds from a Claude lane's terminal's start to its agent
 CLAUDE_STALE = 10.0
 TRUST_WAIT = 20.4
 CODEX_OWN = ["codex_tui"]  # the server interactive Codex adds of its own, which no flag turns off (C1)
+OWNER = "owner"  # the Codex root's profile, `<OWNER>.config.toml` in its home (`owner_servers`)
 READY = "{lane}.ready"  # beside the worktree: the Claude lane's SessionStart hook makes it (`launch_args`)
 # What `_disabled_tracked` reads in a tracked Codex config: a server name `-c mcp_servers.<name>` reaches,
 # and the keys of a server's table that only a stdio server takes, and only an HTTP one (codex-cli 0.167.2)
@@ -160,40 +161,46 @@ def codex_args(
     mcp: list[str],
     model: str | None,
     effort: str | None,
+    *,
+    root: bool = False,
 ) -> list[str]:
     """Interactive Codex's argv in `folder`, a lane's worktree or the root, on a home that holds no user
     config (`codex_home`): the permission mode Orca gives the agents it launches, which the owner's skipped
     config sets too (C1, #512), the features that bring in servers off (`plain.NO_SERVERS_CODEX`), the
     role's servers (`mcp`), the question tools off, `folder` trusted by the one override that skips Codex's
-    trust dialog and writes no trust record, each server the folder's tracked `.codex/config.toml` names
-    disabled (`_disabled_tracked`), and the model and effort the skipped user config would have set,
-    project.toml's unless given."""
+    trust dialog and writes no trust record, and the model and effort the skipped user config would have set,
+    project.toml's unless given. A lane's has each server its checkout's tracked `.codex/config.toml` names
+    disabled (`_disabled_tracked`); the `root`'s has the servers a plain `codex` there starts (#649): the
+    owner's user servers, by the profile in its home (`owner_servers`), and those of its own
+    `.codex/config.toml`, left on, that file refused as a lane's checkout's is, as before (#516)."""
     folders = dict.fromkeys((str(folder), os.path.realpath(folder)))
     trusted = ", ".join(f'{_string(each)}={{trust_level="trusted"}}' for each in folders)
+    disabled = _disabled_tracked(folder, {server.name for server in servers})
     settings = [
         NO_ASK_CODEX,
-        *_disabled_tracked(folder, {server.name for server in servers}),
+        *([] if root else disabled),
         f"projects={{{trusted}}}",
         f"model_reasoning_effort={effort or project.codex_effort}",
     ]
     argv = ["codex", "--dangerously-bypass-approvals-and-sandbox", *plain.NO_SERVERS_CODEX, *mcp]
+    argv += ["-p", OWNER] if root else []
     argv += ["-m", model or project.codex_model] if model or project.codex_model else []
     return [*argv, *(argument for setting in settings for argument in ("-c", setting))]
 
 
 def _disabled_tracked(folder: Path, names: set[str]) -> list[str]:
     """The `-c` settings that disable each MCP server the tracked `.codex/config.toml` of `folder` (a lane's
-    checkout, or the root) names, which interactive Codex starts in a trusted folder unless each is disabled
-    by name (C1, #512). Each server's table there also gets a transport of its own kind, never reached: a
-    `command` for a table with a key only stdio takes, else a `url`. On a ChatGPT login Codex reads the `-c`
-    layer's table alone as a server, and `enabled=false` alone fails its start ("failed to load workspace
-    requirements: invalid data", #515), while a transport beside a key it does not take ("bearer_token_env_var
-    is not supported for stdio") fails on every login. Refused for a file steward cannot read as TOML, or
-    reads only through a link, as it could not tell which servers start; for a name no `-c mcp_servers.<name>`
-    reaches, one that is no TOML bare key or holds no table; for a table with keys of both transports, which
-    Codex rejects; and for one that names a server of the role's set, whose keys it would merge into the
-    role's. A `.codex` the checkout tracks as a link or no directory, or a `config.toml` as a link or no
-    regular file, refuses in the repo's terms, before any read."""
+    checkout, or the root, which takes its refusals alone: `codex_args`) names, which interactive Codex starts
+    in a trusted folder unless each is disabled by name (C1, #512). Each server's table there also gets a
+    transport of its own kind, never reached: a `command` for a table with a key only stdio takes, else a
+    `url`. On a ChatGPT login Codex reads the `-c` layer's table alone as a server, and `enabled=false` alone
+    fails its start ("failed to load workspace requirements: invalid data", #515), while a transport beside a
+    key it does not take ("bearer_token_env_var is not supported for stdio") fails on every login. Refused for
+    a file steward cannot read as TOML, or reads only through a link, as it could not tell which servers
+    start; for a name no `-c mcp_servers.<name>` reaches, one that is no TOML bare key or holds no table; for
+    a table with keys of both transports, which Codex rejects; and for one that names a server of the role's
+    set, whose keys it would merge into the role's. A `.codex` the checkout tracks as a link or no directory,
+    or a `config.toml` as a link or no regular file, refuses in the repo's terms, before any read."""
     path = folder / ".codex" / "config.toml"
     for name, shape, kind in (
         (".codex", stat.S_ISDIR, "directory"),
@@ -285,6 +292,30 @@ def link_login(environ: Mapping[str, str], home: Path) -> None:
             ) from None
     finally:
         os.close(descriptor)
+
+
+def owner_servers(environ: Mapping[str, str], home: Path, names: set[str]) -> None:
+    """Write the Codex root's profile (`OWNER`) in its `home` (`codex_home`): each MCP server the owner's
+    user config names (`dispatch.owner_codex_home`), as a plain `codex` reads it, but one named as a server
+    of the coordinator's set, `names`, which wins, as its `--mcp-config` does for a Claude root (#649).
+    Written anew at each start, through no link (`events.replace`), so it holds what that config holds now
+    and nothing reaches the owner's home; in a file, never in argv, as a server's table may hold a token.
+    Refused for a config steward cannot read as TOML, which Codex refuses too."""
+    path = Path(owner_codex_home(environ), "config.toml")
+    try:
+        held = tomllib.loads(path.read_text(encoding="utf-8")).get("mcp_servers", {})
+    except FileNotFoundError:
+        held = {}
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise Refusal(
+            f"steward cannot read the owner's Codex config, {path}, as TOML: ", *parts(error)
+        ) from None
+    if not isinstance(held, dict):
+        raise Refused(f"the owner's Codex config, {path}, holds an mcp_servers that is no table")
+    lines = [
+        f"mcp_servers.{_string(name)} = {_toml(table)}\n" for name, table in held.items() if name not in names
+    ]
+    events.replace(home / f"{OWNER}.config.toml", "".join(lines), top=home.parents[1])
 
 
 # The dialog Claude 2.1.346 stops at before its Bypass Permissions warning, by the file and what reading it

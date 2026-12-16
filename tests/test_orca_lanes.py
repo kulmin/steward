@@ -793,9 +793,11 @@ def test_a_codex_orca_lane_runs_on_its_role_s_servers_alone_on_a_home_of_its_own
     # role's servers alone, the question tools off on the launch rather than by a guard file in its tree, the
     # worktree trusted by the one override that skips Codex's trust dialog and writes no trust record, and
     # the effort, which needs no model now. It runs on a home of the lane's own in the root, whose login is
-    # a link to the owner's, never a copy, and which holds no user config. Orca dispatches into that terminal
-    # once it names the agent codex at its prompt, and starts no agent of its own.
+    # a link to the owner's, never a copy, and which holds no user config: no server of the owner's, which a
+    # Codex root gets (#649). Orca dispatches into that terminal once it names the agent codex at its prompt,
+    # and starts no agent of its own.
     author_set(lab)
+    Path(os.environ["HOME"], ".codex", "config.toml").write_text('[mcp_servers.mine]\ncommand = "my-mcp"\n')
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author", "--agent", "codex", "--effort", "high")
     call = lab.wait(lambda: lab.call(1), what="the agent", lane=lane)
@@ -803,6 +805,7 @@ def test_a_codex_orca_lane_runs_on_its_role_s_servers_alone_on_a_home_of_its_own
     worktree, home = started["worktree"], orcabackend.codex_home(lab.root, lane)
     assert (started["mcp"], started["agent_mcp"]) == (["dokploy-staging"], ["codex_tui"])
     assert argv[:7] == ["--dangerously-bypass-approvals-and-sandbox", *plain.NO_SERVERS_CODEX]
+    assert "-p" not in argv  # no profile: the owner's servers stay out
     given = settings(argv)
     servers = {setting.split(".")[1] for setting in given if setting.startswith("mcp_servers.")}
     assert servers == {"dokploy-staging"} and dispatch.NO_ASK_CODEX in given

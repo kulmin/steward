@@ -116,7 +116,9 @@ def run_root(args: argparse.Namespace) -> int:
     `.mcp.json` server it reads there approved, the root's own and those in any folder above it, so no restart
     waits on the owner at Claude's dialog (decision 18); or
     Codex, as a Codex Orca lane starts (`orcabackend.codex_args`), on a home of its own in the root
-    (`orcabackend.codex_home`) that holds the project's notes as they are now (`export_memory`).
+    (`orcabackend.codex_home`) that holds the project's notes as they are now (`export_memory`), but with the
+    servers a plain `codex` at the root would get, the owner's user servers (`orcabackend.owner_servers`)
+    and the root's own `.codex/config.toml`'s (#649).
     `root.started` records the set and the server Codex adds of its own. It then arms the root's watchers
     (`_arm`)."""
     try:
@@ -143,10 +145,11 @@ def run_root(args: argparse.Namespace) -> int:
                     os.environ["CLAUDE_CONFIG_DIR"] = home
             given, known = NO_IDE, {"home": str(environment.claude_dir(os.environ))}
         else:
-            argv = orcabackend.codex_args(project, root, servers, rendered, None, None)
+            argv = orcabackend.codex_args(project, root, servers, rendered, None, None, root=True)
             argv += ["resume", args.again, *prompt] if args.again else prompt
             home = orcabackend.codex_home(root, "root")
             orcabackend.link_login(os.environ, home)
+            orcabackend.owner_servers(os.environ, home, set(data["mcp"]))
             export_memory(root)
             # The version it runs, which no rollout names (`restart._session`): only such a root is restarted
             version = restart.installed("codex", os.environ)

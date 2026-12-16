@@ -157,7 +157,8 @@ stands when init runs, so `~/Projects` is settled first.
    ~/Projects/steward/src/steward/install
    ```
 
-   `install` links `steward` and the skills, then runs `steward init ~/Projects/steward`. The root has no
+   `install` links `steward` and the skills, then runs `steward init` on the root its checkout is in,
+   `~/Projects/steward`. The root has no
    `project.toml` yet, so init writes steward's block of `~/Projects/.stignore` (`written: steward's block of
    …`), which excludes the tool's clone, the root's `local/` and `.git`, and every other git checkout now in the
    Mac's `~/Projects`, at any depth, whole. Then it refuses, saying to wait for the first sync: never run `steward init

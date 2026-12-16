@@ -68,6 +68,7 @@ TOKEN = "ghp_" + "A1b2" * 9
 SHAPED = "ghp_" + "S3cr" * 9
 # The agent's request for the entry the fake vault knows, as `secret run --env T=agents/app/api` sends it
 READ = {"reads": [{"entry": "agents/app/api", "field": "password"}], "lane": None}
+SPOKEN = {"protocol": secret.PROTOCOL}  # what a request a row sends by hand and each answer of the agent hold
 # RFC 6238's SHA1 test key in base32, and agents/app/api's TOTP secret as KeePassXC exports it: an otpauth
 # URI, here with a period that keeps the count at 0 until 2033, so its code is RFC 4226's for count 0
 SEED = base64.b32encode(b"12345678901234567890").decode()
@@ -328,19 +329,40 @@ with open(f"{folder}/exit.tmp", "w") as file:  # renamed whole, so no row reads 
 os.replace(f"{folder}/exit.tmp", f"{folder}/exit")
 signal.pause()
 """
+# A Codex lane's sandbox, as Landlock makes one: the process and all it starts write no file and make or
+# remove nothing (ABI 1's rights but those to run and to read) but beneath the `writable` folders and
+# /dev/null, as Codex's sandbox lets them; and read as before
+LANDLOCK = """
+import ctypes, os, struct, sys
+def landlocked(writable):
+    libc = ctypes.CDLL(None, use_errno=True)
+    rights = 1 << 1 | sum(1 << bit for bit in range(4, 13))
+    ruleset = libc.syscall(444, struct.pack("Q", rights), 8, 0)  # landlock_create_ruleset
+    for folder in ["/dev/null", *writable]:  # landlock_add_rule, PATH_BENEATH
+        granted = rights if os.path.isdir(folder) else 1 << 1  # a file's: to write it
+        beneath = struct.pack("=Qi", granted, os.open(folder, os.O_PATH))
+        if ruleset < 0 or libc.syscall(445, ruleset, 1, beneath, 0):
+            raise OSError(ctypes.get_errno(), "Landlock refused a folder")
+    if ruleset < 0 or libc.prctl(38, 1, 0, 0, 0) or libc.syscall(446, ruleset, 0):  # NO_NEW_PRIVS, restrict
+        raise OSError(ctypes.get_errno(), "Landlock refused the sandbox")
+"""
 # `steward` as bin/steward runs it, with the row's settings: a shorter IDLE, WAIT or MARGIN, another uid for
 # the agent's own, a prompt that fails the row, steward leading a session of its own (no terminal's then),
 # a lock of the caller's held on a descriptor above 2 (as flock(1) holds one), closed descriptors, a working
 # directory of the row's, the system's default path (the OS keyring's fakes), a
 # send of descriptors that the system refuses with the errno given or that meets the open-file limit, lowered
 # at its call to the descriptors open then, a chdir into the path given that a sandbox's rule refuses
-# (EPERM), or a link made at the path given that fails with the errno given. Its argv holds the row's
-# tmp_path, by which the vault fixture finds an agent.
-OWNER = """
-import getpass, json, os, sys
+# (EPERM), a link made at the path given that fails with the errno given, the code this host has
+# (`watch._code`) as given and loaded, a Codex lane's sandbox (LANDLOCK) that lets it write beneath the
+# folders given alone, or, in place of a command, `secret.renew` as `steward watch tool` runs it at a tick.
+# Its argv holds the row's tmp_path, by which the vault fixture finds an agent.
+OWNER = (
+    LANDLOCK
+    + """
+import getpass, json, pathlib
 settings = json.loads(sys.argv.pop(1))
 sys.path.insert(0, settings["checkout"])
-from steward import cli, secret
+from steward import cli, secret, watch
 secret.IDLE = settings.get("idle", secret.IDLE)
 secret.WAIT = settings.get("wait", secret.WAIT)
 secret.MARGIN = settings.get("margin", secret.MARGIN)
@@ -389,8 +411,16 @@ if "unlinked" in settings:
             raise OSError(number, os.strerror(number), str(path))
         link(source, path)
     os.link = unlinked
+if "code" in settings:
+    watch._code = lambda: settings["code"]
+    watch._LOADED = settings["code"]
+if "landlocked" in settings:
+    landlocked(settings["landlocked"])
+if settings.get("renew"):
+    sys.exit(secret.renew(pathlib.Path.cwd(), dict(os.environ)))
 sys.exit(cli.main(sys.argv[1:]))
 """
+)
 
 
 class Terminal:
@@ -598,7 +628,8 @@ def test_the_agent_refuses_an_entry_outside_the_prefix_it_was_unlocked_with(
 @pytest.mark.parametrize("ending", ["lock", "a lock its caller left", "logout", "idle", "killed"])
 def test_a_lock_a_logout_an_idle_agent_and_a_kill_each_clear_the_vault(vault, project, tmp_path, ending):
     # `steward secret lock`, the end of the session the owner unlocked in (its leader ended), and IDLE
-    # seconds without a request each end the agent and remove its socket: a read refuses again, as locked.
+    # seconds without a request each end the agent and remove its socket: a read refuses again, as locked. A
+    # version request, which `steward watch tool` sends at each tick, leaves the idle time as it was.
     # A lock whose caller left before its answer, as at a Ctrl-C, ends it too, though that answer's send
     # fails (EPIPE). A killed agent leaves its socket, which refuses every connection, so the vault is locked
     # then too, and the next unlock removes it and starts.
@@ -614,7 +645,14 @@ def test_a_lock_a_logout_an_idle_agent_and_a_kill_each_clear_the_vault(vault, pr
             session.close()
         if ending == "killed":
             os.kill(running[0], signal.SIGKILL)
-        soon(lambda: not process.alive(*running), "end of the agent")
+
+        def ended():
+            if ending == "idle":  # asked its code before each look, more often than its idle time
+                with contextlib.suppress(Refusal):  # unanswered, as taken when its idle time ran out
+                    assert not secret.stale(project)
+            return not process.alive(*running)
+
+        soon(ended, "end of the agent")
         assert (project / "local" / "secret" / "agent.sock").exists() == (ending == "killed")
         done = steward("secret", "run", "--env", "T=agents/app/api", "--", "true", cwd=project)
         assert (done.returncode, done.stderr) == (1, f"steward secret run: {LOCKED}\n")
@@ -648,7 +686,7 @@ def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after
             assert not pestered(project, running, TIMEOUT, fed=b" "), "a trickled request kept the agent"
         if connections == "open at the logout":
             client = connected(project)
-            client.sendall(json.dumps({**READ, "by": time.monotonic() + secret.WAIT}).encode())
+            client.sendall(json.dumps({**READ, "by": time.monotonic() + secret.WAIT, **SPOKEN}).encode())
             session.close()
             client.shutdown(socket.SHUT_WR)
             assert answered(client) == b""
@@ -661,7 +699,7 @@ def test_only_a_whole_request_in_time_keeps_the_agent_and_none_is_answered_after
             client = connected(project)
             reads = [{"entry": entry, "field": "password"} for entry in entries]
             client.sendall(
-                json.dumps({**READ, "reads": reads, "by": time.monotonic() + secret.WAIT}).encode()
+                json.dumps({**READ, "reads": reads, "by": time.monotonic() + secret.WAIT, **SPOKEN}).encode()
             )
             client.shutdown(socket.SHUT_WR)
             soon(lambda: vault.read_text().endswith(held), "start of the read")
@@ -738,6 +776,216 @@ def test_a_lock_ends_an_agent_unlocked_before_requests_carried_a_deadline(
     else:
         refused = f"refused: steward cannot make {project / 'local' / 'secret'} a folder of mode 700"
         assert (status, capfd.readouterr()) == (1, ("", f"steward secret lock: {refused}{READ_ONLY}\n"))
+
+
+@contextlib.contextmanager
+def old_agent(project, answer=None):
+    """An agent unlocked before #664, in a thread: it holds the vault's lock and its socket, states no
+    protocol, and refuses every request but a lock as its parser's bare KeyError (`'value'`, as #661's
+    `set --field url` met one), or gives every such request `answer`; a lock ends it, its socket and lock
+    freed. Yields each request it took."""
+    took, stop, folder = [], threading.Event(), secret._folder(project)
+    lock = os.open(folder / secret.LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    listener = socket.socket(socket.AF_UNIX)
+    with secret._within(folder):
+        listener.bind(secret.SOCKET)
+    listener.listen()
+    listener.settimeout(0.1)
+
+    def serve():
+        try:
+            while not stop.is_set():
+                try:
+                    connection = listener.accept()[0]
+                except TimeoutError:
+                    continue
+                with connection:
+                    took.append(json.loads(secret._received(connection, time.monotonic() + TIMEOUT)[0]))
+                    locking = took[-1] == {"lock": True}
+                    connection.sendall(
+                        json.dumps({} if locking else answer or {"refused": [[False, "'value'"]]}).encode()
+                    )
+                if locking:
+                    return
+        finally:
+            (folder / secret.SOCKET).unlink()
+            listener.close()
+            os.close(lock)
+
+    with ThreadPoolExecutor(1) as pool:
+        served = pool.submit(serve)
+        try:
+            yield took
+        finally:
+            stop.set()
+            served.result()
+
+
+@pytest.mark.parametrize(
+    "keyring", ["stored", "missing", "stored, the caller Landlocked", "stored, no keepassxc-cli"]
+)
+def test_a_command_never_gets_a_raw_error_from_an_agent_older_than_itself(
+    vault, project, tmp_path, monkeypatch, keyring
+):
+    # An agent unlocked before #664 runs its old code after an update and refuses a request it does not
+    # know with a bare KeyError, stating no protocol. Where the OS keyring starts an agent with no prompt
+    # and the start's pre-flight passes, the command ends the old one and the one it starts answers; else
+    # it refuses, in one line naming `steward secret lock`, by the lock's cause in a Codex lane's sandbox
+    # (Landlock, which governs no chmod), or naming secrets.keepassxc_cli where it names no executable since
+    # the old agent's unlock, and the old agent runs on.
+    configure(project, "keepassxc")
+    system = os_keyring(project, tmp_path, *(["stored"] if keyring.startswith("stored") else []))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    landlocked = {"landlocked": []} if keyring.endswith("Landlocked") else {}
+    if landlocked:
+        needs("Landlock")
+    script = f'printf %s "$T" > "{tmp_path / "got"}"'
+    argv = ["secret", "run", "--env", "T=agents/app/api", "--", "sh", "-c", script]
+    with old_agent(project) as took:
+        if keyring.endswith("keepassxc-cli"):
+            located(project, tmp_path / "nowhere")
+        with terminal(
+            project, tmp_path, *argv, tty=False, prompt=False, system=str(system), **landlocked
+        ) as session:
+            said = session.done()
+        locks = [request == {"lock": True} for request in took]
+    if keyring != "stored":
+        local = project / "local"
+        unopened = f"; make {local}{RESTORE}. The system said: [Errno 13] Permission denied: "
+        unopened = f"{secret.UNSTARTED}{unopened}'{local / 'secret' / secret.LOCK}'"
+        untooled = "refused: secrets.keepassxc_cli names no executable keepassxc-cli; correct that path. "
+        untooled = f"{untooled}secrets.keepassxc_cli: {tmp_path / 'nowhere' / 'keepassxc-cli'}"
+        refused = {"missing": secret.STALE, "stored, the caller Landlocked": unopened}.get(keyring, untooled)
+        assert said == (1, "", f"steward secret run: {refused}\n") and locks == [False]
+        assert not (tmp_path / "got").exists() and not agents(tmp_path)
+        return
+    [pid] = agents(tmp_path)
+    try:
+        assert said == (0, "", "") and (tmp_path / "got").read_text() == VALUE
+        assert locks == [False, True]
+    finally:
+        os.kill(pid, signal.SIGKILL)
+
+
+def test_a_request_the_agent_does_not_know_refuses_by_name(vault, project, tmp_path):
+    # A kind the agent does not serve, a part its kind does not hold and one it lacks each refuse by name,
+    # never as a bare KeyError, before any event and any read; a request in no protocol or another, as from
+    # a steward older than the agent, refuses before all of them. Each refusal states the agent's protocol,
+    # so the caller takes none for an older agent's.
+    configure(project, "keepassxc")
+    unknown = "refused: the vault's agent serves no request of these names. The request names: "
+    requests = [
+        ({"frob": True, "lane": None}, f"{unknown}frob"),
+        ({"write": "agents/app/api", "value": VALUE, "notes": VALUE, "lane": None}, f"{unknown}notes"),
+        (
+            {"reads": [{"entry": "agents/app/api"}], "lane": None},
+            "refused: the request lacks a part the agent reads. It lacks: field",
+        ),
+    ]
+    with unlocked(project, tmp_path):
+        for request, refusal in requests:
+            with pytest.raises(Refusal) as refused:
+                secret._asked(project, request, None)
+            assert type(refused.value) is Refusal and str(refused.value) == refusal
+        client = connected(project)
+        client.sendall(json.dumps({**READ, "by": time.monotonic() + secret.WAIT}).encode())
+        client.shutdown(socket.SHUT_WR)
+        assert json.loads(answered(client)) == {"refused": [[False, OLDER]], **SPOKEN}
+    assert vault.read_text() == keepassxc(project, "ls", "")
+    assert not any(event["kind"].startswith("secret.") for event in kinds(project))
+
+
+OLDER = "refused: this steward is older than the vault's agent; run the installed one"
+STALE_AGENT = (
+    "the vault's agent runs other steward code than this host's, as from before an update; `steward secret "
+    "lock` ends it, then the owner unlocks it with `steward secret unlock` at their own terminal"
+)
+
+
+@pytest.mark.parametrize(
+    "agent, keyring",
+    [
+        ("before #664", "stored"),
+        ("before #664", "missing"),
+        ("before #664", "stored, its folder read-only"),
+        ("of a newer protocol", "stored"),
+        ("older code", "stored"),
+        ("this code", "stored"),
+    ],
+)
+def test_the_update_path_ends_a_stale_agent_the_os_keyring_restarts_and_doctor_warns_of_any_other(
+    vault, project, tmp_path, monkeypatch, agent, keyring
+):
+    # After an update, `steward watch tool`, once it runs this host's code, ends the agent that runs code
+    # other than this host's, one from before #664 included, and starts the next on this code from the OS
+    # keyring, as one step that only a caller able to do both takes: one only the owner's unlock starts
+    # again runs on, as does one whose folder the caller cannot prepare (as in a Codex lane's sandbox), for a
+    # command as for the watcher. Doctor warns of each, naming `steward secret lock`, and of an agent it
+    # cannot ask.
+    configure(project, "keepassxc")
+    system = os_keyring(project, tmp_path, *([] if keyring == "missing" else ["stored"]))
+    on_path(monkeypatch, system)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    code = {"code": [0]} if agent == "older code" else {}
+    if code:  # the files this host has now, which this process did not load
+        monkeypatch.setattr(watch, "_code", lambda: [0])
+
+    def renewed():  # by a watcher on this host's code, in a process of its own, which the agent forks from
+        with terminal(
+            project, tmp_path, tty=False, prompt=False, system=str(system), renew=True, **code
+        ) as run:
+            assert run.done() == (0, "", "")
+
+    def line():
+        report = doctor.diagnose(None, dict(os.environ), project)
+        [found] = [(c["status"], c["detail"]) for c in report["checks"] if c["name"] == "secret.agent"]
+        return found
+
+    current = ("OK", "no agent of the vault runs other steward code than this host's")
+    if agent != "older code" and agent != "this code":
+        newer = {"refused": [[False, OLDER]], "protocol": secret.PROTOCOL + 1}
+        with old_agent(project, newer if agent == "of a newer protocol" else None) as took:
+            if keyring.endswith("read-only"):
+                refused_on(monkeypatch, "chmod", project / "local" / "secret", errno.EROFS)
+                environ = dict(os.environ)
+                for caller in (secret.renew, lambda root, environ: secret._asked(root, READ, environ)):
+                    with pytest.raises(Refusal) as refused:
+                        caller(project, environ)
+                    assert str(refused.value).endswith(READ_ONLY)
+            elif agent == "before #664":
+                renewed()
+            left = line()
+        locks = [request == {"lock": True} for request in took]
+        if agent == "of a newer protocol":
+            assert (locks, left) == (
+                [False],
+                ("WARN", f"steward cannot ask the vault's agent which code it runs: {OLDER}"),
+            )
+        elif keyring != "stored":  # the watcher's look, the command's read if any, then doctor's
+            assert (locks, left) == ([False] * (2 + keyring.endswith("read-only")), ("WARN", STALE_AGENT))
+        else:
+            [pid] = agents(tmp_path)
+            try:
+                assert (locks, left) == ([False, True], current)
+                assert secret._asked(project, READ, None) == {"values": [VALUE], "files": []}
+            finally:
+                os.kill(pid, signal.SIGKILL)
+        if keyring != "stored":
+            assert not agents(tmp_path)
+        return
+    with unlocked(project, tmp_path) as (_, running):
+        secret.renew(project, dict(os.environ))  # by a watcher still on the code it loaded before the update
+        assert process.alive(*running)
+        renewed()
+        assert process.alive(*running) == (agent == "this code")
+        [pid] = agents(tmp_path)
+        try:
+            assert line() == current
+            assert secret._asked(project, READ, None) == {"values": [VALUE], "files": []}
+        finally:
+            if pid != running[0]:
+                os.kill(pid, signal.SIGKILL)
 
 
 def refused_on(monkeypatch, call, path, code):
@@ -2122,23 +2370,13 @@ def test_a_file_binding_is_a_file_of_its_own_that_no_name_reaches(vault, project
     assert VALUE.encode() not in logged(project) and OTHER.encode() not in logged(project)
 
 
-# A Codex lane's sandbox, as Landlock makes one: the process and all it starts write no file and make or
-# remove nothing (ABI 1's rights but those to run and to read) but beneath the folders its first argument
-# names, joined by os.pathsep, and write /dev/null, as Codex's sandbox lets them; and read as before
-SANDBOXED = """
-import ctypes, os, struct, sys
-libc = ctypes.CDLL(None, use_errno=True)
-rights = 1 << 1 | sum(1 << bit for bit in range(4, 13))
-ruleset = libc.syscall(444, struct.pack("Q", rights), 8, 0)  # landlock_create_ruleset
-for folder in ["/dev/null", *filter(None, sys.argv[1].split(os.pathsep))]:  # landlock_add_rule, PATH_BENEATH
-    granted = rights if os.path.isdir(folder) else 1 << 1  # a file's: to write it
-    beneath = struct.pack("=Qi", granted, os.open(folder, os.O_PATH))
-    if ruleset < 0 or libc.syscall(445, ruleset, 1, beneath, 0):
-        raise OSError(ctypes.get_errno(), "Landlock refused a folder")
-if ruleset < 0 or libc.prctl(38, 1, 0, 0, 0) or libc.syscall(446, ruleset, 0):  # NO_NEW_PRIVS, restrict_self
-    raise OSError(ctypes.get_errno(), "Landlock refused the sandbox")
+SANDBOXED = (
+    LANDLOCK
+    + """
+landlocked(filter(None, sys.argv[1].split(os.pathsep)))
 os.execv(sys.argv[2], sys.argv[2:])
 """
+)
 
 
 def sandboxed(*writable):
@@ -2646,11 +2884,11 @@ def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_i
     )
     with unlocked(project, tmp_path, wait=secret.WAIT, margin=2):
         first = connected(project)  # a caller that would lengthen the agent's time
-        first.sendall(json.dumps({**held, "by": time.monotonic() + 1000}).encode())
+        first.sendall(json.dumps({**held, "by": time.monotonic() + 1000, **SPOKEN}).encode())
         first.shutdown(socket.SHUT_WR)
         soon(lambda: vault.read_text().endswith(shown), "start of the first read")
         late = connected(project)  # a caller whose time is up
-        late.sendall(json.dumps({**held, "by": time.monotonic()}).encode())
+        late.sendall(json.dumps({**held, "by": time.monotonic(), **SPOKEN}).encode())
         late.shutdown(socket.SHUT_WR)
         time.sleep(1)
         with pytest.raises(Refusal) as second:
@@ -2664,7 +2902,8 @@ def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_i
                 "refused: keepassxc-cli was busy with an earlier request until this one's time ran out; it "
                 "may be locked or waiting on a prompt",
             ]
-        ]
+        ],
+        **SPOKEN,
     }
     assert vault.read_text().count(shown) == 2
     assert [event["kind"] for event in kinds(project)].count("secret.read") == 2

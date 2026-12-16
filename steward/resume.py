@@ -855,7 +855,12 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
     watcher started again says nothing twice. A state is the checkout's HEAD, when its code was written, if
     that was tried, and steward's own words, which name the commit tried on origin: never what git or a trial
     said, which may differ each time. What the next try may find gone, any error but a refusal, is a line on
-    stderr, as any failed tick's, until it has lasted LASTING: then it is said so too, whatever it is."""
+    stderr, as any failed tick's, until it has lasted LASTING: then it is said so too, whatever it is. First,
+    the vault's agent ends once it runs older code, where the OS keyring starts it anew (`secret.renew`)."""
+    try:  # an update's code reaches the vault's agent too (#664)
+        secret.renew(root, environ)
+    except Exception as error:  # which ends no watcher: doctor's `secret.agent` line says what is left
+        watch.say("secret", error, "tool")
     host = events.host_id(root, environ, create=True)
     connection = cache.refresh(root)
     try:

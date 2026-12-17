@@ -63,9 +63,10 @@ Each rule carries its reason and, where there is one, the owner's words.
   CI again and makes the gated head stale. Commits are signed, pushes are never forced, and `--no-verify` is
   never used.
 - **Stop what you start, and only that.** Every process, server or container you start, you stop before
-  `lane done`. Kill only an exact PID you started, after `/proc/<pid>/cmdline` shows it is yours; never by
-  pattern (`pkill -f`) or by parent: every lane runs the same command lines, and a killed parent PID once
-  ended the owner's whole desktop session. Never `rm` a path built from a variable that may be empty
+  `lane done`. Record each PID when you start it, and kill only that exact PID, after
+  `ps -o command= -p <pid>` shows it is still that process (Linux and macOS alike); never by pattern
+  (`pkill -f`) or by parent: every lane runs the same command lines, and a killed parent PID once ended the
+  owner's whole desktop session. Never `rm` a path built from a variable that may be empty
   (`"$dir"/*`): empty, it deletes from the root.
 - **Run only the tests of the code you changed,** naming their files; never a whole suite, a repeat loop or
   a mutation batch locally: the host runs other lanes, and CI runs everything. The project's rules name the
@@ -131,7 +132,8 @@ Every new or changed line must follow DRY and KISS. Check your diff against both
    "one adapter". A seam for a named axis is KISS: the simplest design that survives the next instance.
    "adapters are the way to go"
 6. **One job per unit.** A unit over about 400 lines, or doing two jobs, is split along its jobs, and the PR
-   body names the split.
+   body names the split. A unit the PR creates, or grows past about 400 lines, is split in that PR; one
+   already over it that the PR only touches is not split there, and the PR body names it for a follow-up issue.
 7. **Configuration is read in one place and validated at startup,** so a bad setting fails the start, not a
    user's request. Secrets are loaded once before start from the secret manager, an environment variable of
    the same name overriding one; a missing, invalid or unreachable secret fails the start, and only the
@@ -141,7 +143,7 @@ Every new or changed line must follow DRY and KISS. Check your diff against both
    abbreviations but universal acronyms, and a map is named for what it holds and its key
    (`secretValuesByKey`). A magic value gets a named constant. A comment is short and says why, or what the
    code cannot say; it never restates the code.
-9. **A new library is mature,** widely used, actively maintained by more than one person and not near an
+9. **A new library is mature,** widely used, actively maintained by more than one person and has no
    announced end of life; the PR body says in one line why it qualifies. Anything less becomes our code to
    maintain.
 10. **A user interface speaks the user's language,** never internal or developer terms, and never reveals

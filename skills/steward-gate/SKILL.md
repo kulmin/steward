@@ -38,8 +38,10 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
    detail-level or equivalent, it gets a one-line note in the summary, never a pinning test and never a
    REAL finding.
 4. **Check the diff and PR body** against the lane contract's **Simplicity at the source** section. Every
-   DRY or KISS violation is **REAL** and requires a **CHANGES REQUESTED** verdict. Specify the shared or
-   simpler form the author must use in this PR.
+   violation of it, DRY, KISS or any numbered rule, is **REAL** and requires a **CHANGES REQUESTED** verdict.
+   Specify the shared, simpler or cleaner form the author must use in this PR. For a visible change, judge its
+   before and after screenshots as the owner would: an ugly or out-of-place result is REAL. "What is this
+   ugly piece of garbage?"
 5. **Check the tests the PR adds or touches** against the six test-worth criteria. A new test that fails one
    is REAL (ask for its deletion); an absence guard is REAL wherever the PR touches it.
 6. **Check the project rules appended to your brief**, each one, on the diff.
@@ -86,10 +88,11 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
 
 ## Rules
 
-- **Gates verify, not redo.** On a later round, review the delta since the last gated head and verify that
-  each earlier finding is fixed and no thread is left open (`steward-lane` › Rules); do not repeat checks the
-  last round passed on unchanged code. "Why is
-  pr1847-gate lane retesting the same shit the other idiot passed before"
+- **Gates verify, not redo.** Check that the author's evidence matches the head rather than producing it
+  again, and test by hand only behaviour nobody has tested yet. On a later round, review the delta since the
+  last gated head and verify that each earlier finding is fixed and no thread is left open (`steward-lane` ›
+  Rules); do not repeat checks the last round passed on unchanged code. "Why is pr1847-gate lane retesting
+  the same shit the other idiot passed before"
 - **Read a verdict's evidence and the diff, not its severity.** A coordinator reading a verdict checks that
   its evidence supports it, on the PR or, for a recorded one, in `steward gate show <N> --body`. "gate it up
   to the point where you can merge it theoretically. but don't merge even if ready."

@@ -62,7 +62,16 @@ Each rule carries its reason and, where there is one, the owner's words.
   so the coordinator and the gate see it, and push once per round rather than once per fix: every push starts
   CI again and makes the gated head stale. Commits are signed, pushes are never forced, and `--no-verify` is
   never used.
-- **Stop what you start.** Every process, server or container you start, you stop before `lane done`.
+- **Stop what you start, and only that.** Every process, server or container you start, you stop before
+  `lane done`. Record each PID when you start it, and kill only that exact PID, after
+  `ps -o command= -p <pid>` shows it is still that process (Linux and macOS alike); never by pattern
+  (`pkill -f`) or by parent: every lane runs the same command lines, and a killed parent PID once ended the
+  owner's whole desktop session. Never `rm` a path built from a variable that may be empty
+  (`"$dir"/*`): empty, it deletes from the root.
+- **Run only the tests of the code you changed,** naming their files; never a whole suite, a repeat loop or
+  a mutation batch locally: the host runs other lanes, and CI runs everything. The project's rules name the
+  runner and its limits. "why dont you just run the actual tests for the area you touch and let our test
+  runners handle the rest."
 - **Run scripts from a file.** Write a probe or other script to a file outside your worktree and run that
   file (`sh <file>`), never inline as `sh -c '<script>'`, `bash -c '<script>'` or `eval`, and tell every
   subagent you start the same. Claude Code stops on a shell script it cannot check, such as one that runs
@@ -72,8 +81,11 @@ Each rule carries its reason and, where there is one, the owner's words.
   prints its id, and add commands, outputs and SHAs to it as you produce them, each with
   `steward report append <id>` (the section on stdin) or `steward report attach <id> <file>`, so an
   interrupted lane still leaves its evidence.
-- **Revalidate, never overstate.** Recheck every finding you relay, and never report an outcome more definite
-  than what you know: "CI green" means you read the latest run on the head you name.
+- **Revalidate, never overstate.** Recheck every finding at the exact head before you act on it or relay it,
+  yours, a reviewer's or a relayed one, and never report an outcome more definite than what you know: "CI
+  green" means you read the latest run on the head you name.
+- **Plain words to the owner.** Issue and PR titles, PR bodies and anything the owner or staff read describe
+  what a user sees, never the mechanism or internal terms: they decide from what users meet.
 - **Fix the class, not the instance.** When you fix a defect, find and fix every other place with the same
   cause in the same PR; a gate that finds the next instance costs a whole round.
 - **Issue first.** Every PR links an issue: `Closes #N` only when the PR fully resolves it, otherwise
@@ -95,19 +107,51 @@ Each rule carries its reason and, where there is one, the owner's words.
 Every new or changed line must follow DRY and KISS. Check your diff against both before every push.
 
 - **DRY.** Keep logic, knowledge and text in one place. Reuse or extract what already exists instead of
-  copying it.
+  copying it. A value that must match another is derived from it, never set twice (a link's expiry and its
+  cookie's); each behaviour has one place to configure it, never one per environment or group; a helper a
+  second place needs is generalized and moved to the shared place.
 - **KISS.** Use the simplest design that meets the issue. Omit speculative generality and any layer,
-  option, flag, abstraction or indirection the issue does not need.
+  option, flag, abstraction or indirection the issue does not need. KISS simplifies the code, never the
+  functionality: no feature is dropped to make the code simpler.
 
 1. **Earn its place.** Every new or changed file, class, function and method has a distinct responsibility
    and a real caller now. No speculative helpers, no one-use wrappers that only forward, no defensive
    branches the types already exclude, no options nobody passes.
 2. **No fragment files.** A helper with one consumer lives in that consumer.
-3. **Put code where a reader looks for it.** New code goes into the module's existing sub-folder by concern,
-   under a name that says what it does without repeating the folder; never a new flat file beside dozens of
-   others.
-4. **State the cost.** The PR body states the net lines added and removed and, for each new file, one line
-   saying why it exists.
+3. **Put code where a reader looks for it.** Follow the project's existing layout: new code goes into the
+   module's existing sub-folder by concern (types, constants, errors and utilities in their module's agreed
+   file or folder), under a name that says what it does without repeating the folder; never a new flat file
+   beside dozens of others, nor a folder or barrel the project does not already use.
+4. **One code path per feature; extend the platform, never parallel it.** Change the existing service where
+   needed instead of adding a second one that does the same job. Needing two paths for one feature is an
+   architecture or requirements problem: name it (`steward lane ask`), never work around it.
+5. **Name the axis of change first.** Before writing code, name what will vary (a source, vendor, format or
+   channel); every external system is one, because more follow. Each sits behind one adapter that holds only
+   what is specific to it, shared logic stays in the domain, and names come from the domain: a vendor's name
+   appears only inside its adapter. The PR body says what adding the next instance takes; the answer must be
+   "one adapter". A seam for a named axis is KISS: the simplest design that survives the next instance.
+   "adapters are the way to go"
+6. **One job per unit.** A unit over about 400 lines, or doing two jobs, is split along its jobs, and the PR
+   body names the split. A unit the PR creates, or grows past about 400 lines, is split in that PR; one
+   already over it that the PR only touches is not split there, and the PR body names it for a follow-up issue.
+7. **Configuration is read in one place and validated at startup,** so a bad setting fails the start, not a
+   user's request. Secrets are loaded once before start from the secret manager, an environment variable of
+   the same name overriding one; a missing, invalid or unreachable secret fails the start, and only the
+   overridden secrets' names, never values, are logged. The manager's own credential comes from the
+   environment or the platform identity.
+8. **Names say what to expect without reading the body,** even when they read like a sentence: no
+   abbreviations but universal acronyms, and a map is named for what it holds and its key
+   (`secretValuesByKey`). A magic value gets a named constant. A comment is short and says why, or what the
+   code cannot say; it never restates the code.
+9. **A new library is mature,** widely used, actively maintained by more than one person and has no
+   announced end of life; the PR body says in one line why it qualifies. Anything less becomes our code to
+   maintain.
+10. **A user interface speaks the user's language,** never internal or developer terms, and never reveals
+    internal business logic. A screen shows only what the user's current state needs; the rest sits behind a
+    tooltip, popover or modal, still easy to reach. If a screen seems complex to you, it is: simplify it. A
+    visible change's PR body shows it before and after, in screenshots the gate judges.
+11. **State the cost.** The PR body states the net lines added and removed and, for each new file, one line
+    saying why it exists.
 
 ## Test worth
 

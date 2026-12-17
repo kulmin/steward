@@ -25,6 +25,7 @@ import signal
 import subprocess
 import sys
 import termios
+import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -381,30 +382,34 @@ class Cancelled(BaseException):
 @contextlib.contextmanager
 def group(
     argv: list[str],
-    starting: Callable[[], contextlib.AbstractContextManager] = contextlib.nullcontext,
+    starting: Callable[[], contextlib.AbstractContextManager] = lambda: STARTING,
     **options,
 ) -> Iterator[subprocess.Popen]:
     """Run `argv` (with Popen's `options`) as the leader of a session and process group of its own for the
-    block, started within `starting` alone (`dispatch.bounded`, which sets the limits it keeps). However the
-    block is left (its end, an exception, a signal `leave` takes, `cancel`), the group of a call that never
-    finished (a leader the block has not reaped, or one whose `communicate` has not returned) is SIGKILLed
-    whole and its leader then reaped within REAP_WAIT seconds, never by draining its pipes, which a process
-    that left the group (a transport's `setsid` child) may hold open as long as it lives; `leave` and `cancel`
-    kill it at once, and the block's end reaps it. The group of a call that finished is not signalled here:
-    `Leader.communicate` has killed it whole if anything still held the call's output, or else left it alone
-    (git's credential cache, a daemon that closed that output). After `cancel`, whatever the block raised or
-    returned, it raises Cancelled."""
+    block, started within `starting` alone: `STARTING`, or `dispatch.bounded`, which holds it as it sets the
+    limits a git keeps, so no other start, on any thread, keeps them too (a check's beside a watcher's lease
+    read, #663). However the block is left (its end, an exception, a signal `leave` takes, `cancel`), the
+    group of a call that never finished (a leader the block has not reaped, or one whose `communicate` has not
+    returned) is SIGKILLed whole and its leader then reaped within REAP_WAIT seconds, never by draining its
+    pipes, which a process that left the group (a transport's `setsid` child) may hold open as long as it
+    lives; `leave` and `cancel` kill it at once, and the block's end reaps it. The group of a call that
+    finished is not signalled here: `Leader.communicate` has killed it whole if anything still held the call's
+    output, or else left it alone (git's credential cache, a daemon that closed that output). After `cancel`,
+    whatever the block raised or returned, it raises Cancelled."""
     global _held
-    child, _held = None, []
+    child, main = None, threading.current_thread() is threading.main_thread()  # where `leave` acts
+    if main:
+        _held = []
     try:
         try:
             with starting():
                 child = Leader(argv, start_new_session=True, **options)
             _running.add(child)
         finally:  # a signal that landed while the leader started acts now that `leave` can end it
-            held, _held = _held, None
-            if held:
-                leave(held[0], None)
+            if main:
+                held, _held = _held, None
+                if held:
+                    leave(held[0], None)
         if cancelled:
             raise Cancelled
         yield child
@@ -520,7 +525,8 @@ def _kill(child: Leader) -> None:
 def leave(number: int, frame: object) -> None:
     """`cli.main`'s handler for SIGINT, SIGTERM and SIGHUP: end every group in flight, then go on as without
     it, a Ctrl-C's KeyboardInterrupt or the signal's default action. One that lands while `group` starts a
-    leader is held until the leader is in its hands."""
+    leader on the main thread is held until the leader is in its hands; never one while another thread starts
+    one (a watcher's lease read, #663), as only the main thread may act on it."""
     if _held is not None:
         _held.append(number)
         return
@@ -550,5 +556,6 @@ def catch(handler: Callable[[int, object], None], *numbers: int) -> None:
 
 
 _running: set[Leader] = set()  # the groups in flight, which `leave` and `cancel` end
-_held: list[int] | None = None  # while `group` starts a leader, the signals `leave` holds until it can act
+STARTING = threading.Lock()  # held by each start of a group (`group`), and by `dispatch.bounded` throughout
+_held: list[int] | None = None  # while `group` starts one on the main thread, the signals `leave` holds
 cancelled = False

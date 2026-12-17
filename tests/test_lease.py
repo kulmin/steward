@@ -2,11 +2,13 @@
 compare-and-swap, the events and the `lease` table they project, fencing, and the holder-only checks."""
 
 import argparse
+import contextlib
 import datetime
 import http.client
 import json
 import os
 import pathlib
+import random
 import re
 import shutil
 import signal
@@ -18,7 +20,18 @@ import types
 import zoneinfo
 
 import pytest
-from helpers import CHECKOUT, limited, on_host, signal_self, steward, write_script
+from helpers import (
+    CHECKOUT,
+    TIMEOUT,
+    declare,
+    limited,
+    on_host,
+    signal_self,
+    soon,
+    steward,
+    transitions,
+    write_script,
+)
 from lanefixtures import Session, build, git, hold
 
 from steward import (
@@ -865,12 +878,13 @@ def test_a_leased_watcher_stops_with_the_lease_line_once_this_host_no_longer_hol
     hold(lab.origin, host(lab.root))
     ticks = []
 
-    def tick(*_):
+    def tick(*_):  # it ticks on the last answer until the read that follows finds the lease elsewhere
         ticks.append(None)
-        assert len(ticks) == 1, "it ticked on without the lease"
-        hold(lab.origin, OTHER, epoch=2)  # released here and taken there, or stolen
+        if len(ticks) == 1:
+            hold(lab.origin, OTHER, epoch=2)  # released here and taken there, or stolen
 
     monkeypatch.setitem(watch.WATCHERS, "leased", watch.Watcher("", {}, tick, interval=0.05, leased=True))
+    monkeypatch.setattr(watch, "INTERVAL", 0)  # it reads the lease as often as it ticks
     monkeypatch.chdir(lab.root)
     action = argparse.Namespace(
         watcher="leased", group=None, project=None, interval=None, wake=None, parent=None
@@ -884,10 +898,18 @@ def run_leased(lab, monkeypatch, watcher, stopper):
     """The exit code of `watcher`, run as the watcher `leased` a root armed until `stopper`, a timer started
     beside it, stops it with SIGTERM."""
     monkeypatch.setitem(watch.WATCHERS, "leased", watcher)
+    return run_armed(lab.root, monkeypatch, "leased", None, stopper)
+
+
+def run_armed(root, monkeypatch, name, group, stopper, interval=None, every=0):
+    """The exit code of `steward watch <name> [<group>]` at `root`, run in this process as a root armed it,
+    until `stopper`, a timer started beside it, stops it with SIGTERM. It reads the lease at most `every`
+    seconds (`watch.INTERVAL`), by default as often as it ticks, so a test steps by its ticks."""
     monkeypatch.setattr(process, "cancelled", False)  # which the stop sets
-    monkeypatch.chdir(lab.root)
+    monkeypatch.setattr(watch, "INTERVAL", every)
+    monkeypatch.chdir(root)
     action = argparse.Namespace(
-        watcher="leased", group=None, project=None, interval=None, wake=None, parent=os.getpid()
+        watcher=name, group=group, project=None, interval=interval, wake=None, parent=os.getpid()
     )
     handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
     stopper.start()
@@ -906,7 +928,7 @@ def test_a_leased_watcher_a_root_armed_waits_for_the_lease_holding_its_lock_and_
     # `steward root` arms the watchers before the root takes the lease, and one that stopped comes back only
     # by a re-arm (#540). So one a root armed takes its lock first, which doctor reads as running, and skips
     # each tick while origin cannot be read or this host does not hold the lease, saying why once.
-    reads, ticks, failed = [], [], []
+    reads, ticks, failed, skipped = [], [], [], []
     read = lease.hold
 
     def holding(*args):
@@ -920,16 +942,18 @@ def test_a_leased_watcher_a_root_armed_waits_for_the_lease_holding_its_lock_and_
             raise
         reads.append("held")
 
-    def tick(*_):
-        ticks.append(None)
-        hold(lab.origin, OTHER, epoch=2)  # released here and taken there, or stolen
+    def tick(*_):  # it ticks on the last answer until the read that follows finds the lease elsewhere
+        ticks.append(len(reads))
+        if len(ticks) == 1:
+            hold(lab.origin, OTHER, epoch=2)  # released here and taken there, or stolen
 
     def steps():
         try:
             for done, then in [
                 (lambda: "failed" in reads, lambda: away.rename(lab.origin)),
                 (lambda: "unheld" in reads, lambda: hold(lab.origin, host(lab.root))),
-                (lambda: ticks and reads[-1] == "unheld" and reads.count("unheld") > 1, lambda: None),
+                # the second read since, begun once the first had found it elsewhere: no tick runs on
+                (lambda: ticks and reads[ticks[0] :].count("unheld") > 1, lambda: skipped.append(len(ticks))),
             ]:
                 deadline = time.monotonic() + 20
                 while not done():
@@ -949,12 +973,229 @@ def test_a_leased_watcher_a_root_armed_waits_for_the_lease_holding_its_lock_and_
     watcher = watch.Watcher("", {}, tick, interval=0.05, leased=True)
     assert run_leased(lab, monkeypatch, watcher, threading.Timer(0, steps)) == 0
     assert not failed, failed
-    assert len(ticks) == 1
+    assert [len(ticks)] == skipped
     said = capsys.readouterr().err.splitlines()
     said = [line.removeprefix("steward watch leased: skipped a tick: ") for line in said]
     assert len(said) == 3 and said[0].startswith("git ls-remote ") and "failed" in said[0], said
     assert said[1].startswith("LEASE: no machine holds it, as origin has no refs/steward/lease: take it")
     assert re.fullmatch(f"LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)", said[2])
+
+
+def declare_check(root, script):
+    """A check `c` of the group `prod` that runs `script` in `root` every second."""
+    write_script(root / "c.sh", script)
+    declare(root, ("c", "prod", "c.sh", 1, 60))
+
+
+def test_only_the_lease_holder_runs_the_checks_so_a_host_that_cannot_reach_the_target_never_alerts(
+    lab, monkeypatch
+):
+    # 2026-12-16 (#663): a host without the lease, whose ssh to the target failed, logged an ALERT every
+    # minute, and the holder, whose check passed, cleared each one, its relay waking the coordinator for each
+    # CLEAR. Only the holder runs the checks now; a runner a root armed elsewhere waits for the lease.
+    monkeypatch.setattr(watch, "KEPT", {})
+    failing = "ssh exit 255: sign_and_send_pubkey: signing failed"
+    declare_check(lab.root, f"echo run >> runs\nif [ -e unreachable ]; then echo '{failing}'; exit 1; fi")
+    other = machine(lab, OTHER)
+    (other / "unreachable").touch()
+    hold(lab.origin, host(lab.root))
+    unheld, read = [], lease.hold
+
+    def counted(*args):
+        try:
+            return read(*args)
+        except lease.Unheld:
+            unheld.append(None)
+            raise
+
+    def stop():
+        with contextlib.suppress(AssertionError):  # asserted below
+            soon(lambda: len(unheld) > 3, "three skipped ticks")
+        signal_self(signal.SIGTERM)
+
+    monkeypatch.setattr(lease, "hold", counted)
+    assert run_armed(other, monkeypatch, "checks", "prod", threading.Timer(0, stop), interval=0.2) == 0
+    assert len(unheld) > 3
+    assert not (other / "runs").exists()  # it never ran there
+    sync(other, lab.root)
+    monkeypatch.setattr(process, "cancelled", False)  # which the stop set
+
+    def ran():  # the holder's runner, whose check passes
+        checks._tick(lab.root, runs.environ, 0.2, runs)
+        return (lab.root / "runs").exists() and not runs.started
+
+    with contextlib.closing(checks.Runs(lab.root, "prod", dict(os.environ))) as runs:
+        soon(ran, "the holder's run")
+    assert transitions(lab.root) == []  # no ALERT from either host, so no CLEAR for the relay to print
+
+
+def test_a_check_runner_that_loses_the_lease_ends_its_runs_unjudged_and_runs_again_once_it_holds_it(
+    lab, monkeypatch
+):
+    # As `github` and `inbox` do, it skips each tick while another host holds the lease; and a run it had in
+    # flight goes on there no longer, nor is it judged, as the holder's runner judges the target now.
+    monkeypatch.setattr(watch, "KEPT", {})
+    declare_check(lab.root, "echo $$ >> runs\n[ $(wc -l < runs) -eq 1 ] && exec sleep 600\necho down; exit 1")
+    hold(lab.origin, host(lab.root))
+    runs, failed = lab.root / "runs", []
+
+    def pids():
+        return [int(line) for line in runs.read_text().split()] if runs.exists() else []
+
+    def gone(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+
+    def steps():
+        try:
+            soon(pids, "the first run")
+            hold(lab.origin, OTHER, epoch=2)  # stolen while it runs
+            soon(lambda: gone(pids()[0]), "the end of the run in flight")
+            assert len(pids()) == 1  # and none started meanwhile
+            hold(lab.origin, host(lab.root), epoch=3)
+            soon(lambda: transitions(lab.root), "the next run's verdict")
+        except BaseException as error:
+            failed.append(error)
+        finally:
+            signal_self(signal.SIGTERM)
+
+    try:
+        assert (
+            run_armed(lab.root, monkeypatch, "checks", "prod", threading.Timer(0, steps), interval=0.2) == 0
+        )
+    finally:
+        for pid in pids():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+    assert not failed, failed
+    assert transitions(lab.root) == [("check:c", "check.alert", "down")]  # the first run: never judged
+
+
+def test_a_check_runner_started_by_hand_that_loses_the_lease_stops_with_nothing_judged(
+    lab, monkeypatch, capsys
+):
+    # One started by hand stops with the LEASE line, as `github` and `inbox` do; a run that exited while
+    # the lease was taken elsewhere, its outcome not yet written, is judged no more at its stop than at a
+    # skipped tick, as the holder's runner judges the target now (#663). The read runs beside the ticks, so
+    # the run exits once the tick that took none has rested, and the next tick waits on the read in flight.
+    monkeypatch.setattr(watch, "KEPT", {})
+    monkeypatch.setattr(watch, "INTERVAL", 0)  # it reads the lease as often as it ticks
+    declare_check(lab.root, "until [ -e go ]; do sleep 0.05; done\necho down; exit 1")
+    hold(lab.origin, host(lab.root))
+    seen, readers, read, rest = [], [], lease.hold, watch._rest
+    waiting, taken = threading.Event(), threading.Event()
+
+    class Seen(checks.Runs):
+        def __init__(self, *args):
+            super().__init__(*args)
+            seen.append(self)
+
+    def stolen(*args):
+        if seen and seen[0].started and not taken.is_set():  # a read begun once the run started
+            readers.append(threading.current_thread())
+            waiting.set()
+            taken.wait(TIMEOUT)
+        return read(*args)
+
+    def resting(*args):
+        rest(*args)
+        if waiting.is_set() and not taken.is_set():
+            (lab.root / "go").touch()
+            (run,) = seen[0].started.values()
+            soon(lambda: checks._exited(run.child), "the run's exit")
+            hold(lab.origin, OTHER, epoch=2)
+            taken.set()
+            readers[0].join()
+
+    monkeypatch.setattr(checks, "Runs", Seen)
+    monkeypatch.setattr(lease, "hold", stolen)
+    monkeypatch.setattr(watch, "_rest", resting)
+    monkeypatch.chdir(lab.root)
+    action = argparse.Namespace(
+        watcher="checks", group="prod", project=None, interval=None, wake=None, parent=None
+    )
+    assert watch.run(action) == 1
+    said = capsys.readouterr().err
+    assert re.fullmatch(f"steward watch checks: LEASE: held by {OTHER} since {SINCE} \\(epoch 2\\)\n", said)
+    assert transitions(lab.root) == []  # not the ALERT of the run that exited
+
+
+def test_a_check_runner_reads_the_lease_on_its_own_clock_so_a_hung_read_delays_no_check(lab, monkeypatch):
+    # The runner ticks every second to start each check that is due and end each run past its timeout, while
+    # a read of the lease asks GitHub: about a second, and a minute or more where https hangs (#663). So it
+    # reads at most once per `watch.INTERVAL`, one read at a time, beside its ticks, which act on the last
+    # answer: here it ticks every 0.2 s and reads at most once a second, and its second read hangs.
+    monkeypatch.setattr(watch, "KEPT", {})
+    declare_check(lab.root, "echo run >> runs")
+    hold(lab.origin, host(lab.root))
+    began, ticks, failed, read, tick = [], [], [], lease.hold, watch.WATCHERS["checks"].tick
+    hung = threading.Event()
+
+    def hanging(*args):
+        began.append(time.monotonic())
+        if len(began) == 2:  # as an https ask on a locked keyring does
+            hung.wait(TIMEOUT)
+            raise process.Cancelled  # as its git call does once the stop came
+        return read(*args)
+
+    def counted(*args):
+        ticks.append(len(began))
+        tick(*args)
+
+    def runs():
+        return len((lab.root / "runs").read_text().split()) if (lab.root / "runs").exists() else 0
+
+    def steps():
+        try:
+            soon(lambda: len(began) == 2, "the hung read")
+            ran = runs()
+            write_script(lab.root / "t.sh", "exec sleep 600")
+            declare(lab.root, ("t", "prod", "t.sh", 600, 1))  # started now, past its timeout a second later
+            soon(lambda: runs() >= ran + 2, "two more runs of c, a second apart")
+            timed_out = [("check:t", "check.alert", "timed out after 1 s")]
+            soon(lambda: transitions(lab.root) == timed_out, "t's timeout")
+        except BaseException as error:
+            failed.append(error)
+        finally:
+            signal_self(signal.SIGTERM)
+            hung.set()
+
+    monkeypatch.setattr(lease, "hold", hanging)
+    monkeypatch.setitem(watch.WATCHERS, "checks", watch.WATCHERS["checks"]._replace(tick=counted))
+    stopper = threading.Timer(0, steps)
+    assert run_armed(lab.root, monkeypatch, "checks", "prod", stopper, interval=0.2, every=1) == 0
+    assert not failed, failed
+    assert len(began) == 2 and began[1] - began[0] > 0.9  # once a second at most, and never two at once
+    assert ticks.count(2) > 1  # it ticks on through the hung read, and no tick reads
+
+
+def test_a_leased_watcher_whose_root_ends_ends_its_lease_read_in_flight_at_once(lab, monkeypatch):
+    # A root's end stops its watchers with no signal, so with no `process.cancel` (#540). Joined to its end,
+    # a lease read whose git hangs kept the check runner's runs unpoliced, and its lock from the next root's
+    # runner, for up to twice `GIT_WAIT`: it ends at once, as at a stop (#663).
+    hold(lab.origin, host(lab.root))
+    reads, ended, read = [], [], lease.hold
+
+    def hanging(*args):  # the read as it starts finds the lease here, and the next one's git hangs
+        reads.append(None)
+        if len(reads) == 1:
+            return read(*args)
+        with process.group(["sleep", "60"]) as child:
+            child.communicate()
+
+    def steps():
+        soon(lambda: len(reads) > 1, "the hung read")
+        ended.append(time.monotonic())
+
+    monkeypatch.setattr(lease, "hold", hanging)
+    monkeypatch.setattr(process, "ends", lambda pid: lambda: bool(ended))
+    watcher = watch.Watcher("", {}, lambda *_: None, interval=0.05, leased=True)
+    monkeypatch.setitem(watch.WATCHERS, "leased", watcher)
+    assert run_armed(lab.root, monkeypatch, "leased", None, threading.Timer(0, steps)) == 0
+    assert time.monotonic() - ended[0] < 10  # not the 60 s of its git
 
 
 @pytest.mark.parametrize("answers", ["https", "ssh", "ssh-as-https-hangs"])
@@ -993,24 +1234,29 @@ def test_a_leased_watcher_whose_lease_read_fails_ticks_on_the_hold_it_last_read_
     # the lease here (#548); one that never found it here skips its ticks (the armed watcher's test above).
     # One gone over to new code has the read of the code before, and nothing kept in another shape (#585).
     hold(lab.origin, host(lab.root))
-    ticks = []
+    reads, ticks, read = [], [], lease.hold
     monkeypatch.setattr(watch, "KEPT", {})
     if renewed:
         lab.origin.rename(lab.tmp / "away")
         (lab.tmp / "lock").write_text(repr({"nopull": ["a"], "watcher": {"since": time.monotonic()}}))
         monkeypatch.setenv(watch.RENEWED, str(os.open(lab.tmp / "lock", os.O_RDWR)))
 
-    def tick(*_):
-        ticks.append(None)
-        if len(ticks) == 1 and not renewed:
+    def offline(*args):
+        reads.append(None)
+        if len(reads) == 2 and not renewed:
             lab.origin.rename(lab.tmp / "away")  # offline from here on: every read fails
-        if len(ticks) == 3:
+        return read(*args)
+
+    def tick(*_):
+        ticks.append(len(reads))
+        if len(reads) > 2:  # the third read begun, so two failed, and it ticks on
             signal_self(signal.SIGTERM)
 
+    monkeypatch.setattr(lease, "hold", offline)
     watcher = watch.Watcher("", {}, tick, interval=0.05, leased=True)
     stuck = threading.Timer(20, signal_self, (signal.SIGTERM,))  # a watcher that skips its ticks
     assert run_leased(lab, monkeypatch, watcher, stuck) == 0
-    assert len(ticks) == 3
+    assert ticks[-1] > 2
     said = capsys.readouterr().err.splitlines()
     assert len(said) == 1, said
     assert said[0].startswith("steward watch leased: ticks on the lease it last read: git ls-remote ")
@@ -1048,18 +1294,63 @@ def test_a_leased_watcher_that_hastens_rests_its_interval_after_a_tick_it_skippe
     assert (len(reads), len(ticks)) == (1, int(held)), capsys.readouterr().err
 
 
+def test_a_leased_watcher_whose_interval_outlasts_held_ticks_on_the_read_begun_with_the_tick_it_skipped(
+    lab, monkeypatch
+):
+    # `--interval` may be longer than `HELD`. As each tick acts on the last answer (#663), the read begun with
+    # a tick was an interval old by the next, so every tick after the first was skipped, however each read
+    # went. A tick skipped beside a read in flight is tried again once that read has answered, and nothing it
+    # started is unheld meanwhile: the check runner's runs would else never be judged.
+    ticks, unheld = [], []
+
+    def tick(*_):
+        ticks.append(None)
+        if len(ticks) == 2:
+            signal_self(signal.SIGTERM)
+
+    def read(*_):  # `_holds`: each read finds the lease here, after a while, as one from origin does
+        asked = time.monotonic()
+        time.sleep(0.05)
+        return asked
+
+    monkeypatch.setattr(watch, "HELD", 0.2)
+    monkeypatch.setattr(watch, "_holds", read)
+    watcher = watch.Watcher("", {}, tick, interval=0.3, leased=True, unheld=unheld.append)
+    stuck = threading.Timer(5, signal_self, (signal.SIGTERM,))  # a watcher that skips its ticks
+    assert run_leased(lab, monkeypatch, watcher, stuck) == 0
+    assert (len(ticks), unheld) == (2, [])
+
+
+def test_a_leased_watcher_that_never_found_the_lease_here_rests_its_interval_between_skipped_ticks(
+    lab, monkeypatch
+):
+    # A root arms its watchers before it takes the lease (#540), so on a host that does not hold it each one
+    # skips its ticks with no read in flight until its next read is due. It rests its interval after each,
+    # as it waits for no read: spinning, it would load a host the owner runs other projects on (#663).
+    loops = []
+    monkeypatch.setattr(watch, "_holds", lambda *_: None)
+    watcher = watch.Watcher("", {}, lambda *_: None, interval=0.3, leased=True, unheld=loops.append)
+    monkeypatch.setitem(watch.WATCHERS, "leased", watcher)
+    stop = threading.Timer(1, signal_self, (signal.SIGTERM,))
+    assert run_armed(lab.root, monkeypatch, "leased", None, stop, every=10) == 0  # no read due meanwhile
+    assert 1 <= len(loops) < 10  # a rest of 0.3 s each makes 4; one that spins makes thousands
+
+
 def test_a_leased_watcher_trusts_the_last_read_that_found_the_lease_here_for_held_after_it(
     lab, monkeypatch, capsys
 ):
     # One that lost the lease unseen while its reads fail (a steal, its own release) must not poll beside the
     # holder's for longer than `HELD` after the last read that found the lease here (#548, DESIGN §6.2), and
     # each such read renews it, so one that holds it ticks on through a stall however long it has run. The
-    # watcher's clock moves only as each read takes `took`, so the row is the same on any host.
+    # watcher's clock moves only as each read takes `took`, so the row is the same on any host. A read a stop
+    # cuts short found nothing, so the holder's runs it judges at its end are not unheld (#663).
     hold(lab.origin, host(lab.root))
     clock, read = {"now": 0.0, "took": 0.0}, lease.hold
 
     def timed(*args):
         try:
+            if clock.pop("stop", False):
+                raise process.Cancelled  # what each git call raises once a stop came (`process.cancel`)
             return read(*args)
         finally:
             clock["now"] += clock["took"]
@@ -1075,6 +1366,8 @@ def test_a_leased_watcher_trusts_the_last_read_that_found_the_lease_here_for_hel
     held = watch.HELD
     assert holds(0, 1, None) == 0
     assert holds(held + 1, 1, 0) == held + 1  # a held read renews the trust
+    clock["stop"] = True
+    assert holds(held + 2, 1, held + 1) == held + 1  # a stop cut it short: still held
     lab.origin.rename(lab.tmp / "away")  # offline from here on: every read fails
     assert holds(2 * held - 1, 1, held + 1) == held + 1  # within it: ticks on
     assert holds(2 * held, 0.5, held + 1) == held + 1
@@ -1085,6 +1378,115 @@ def test_a_leased_watcher_trusts_the_last_read_that_found_the_lease_here_for_hel
         "steward watch leased: ticks on the lease it last read",
         "steward watch leased: skipped a tick",
     ], lines
+
+
+@pytest.mark.parametrize("every", [watch.INTERVAL, 0.6 * watch.HELD, 2 * watch.HELD])
+def test_a_watcher_s_lease_reads_keep_their_invariants_over_random_sequences_of_answers(monkeypatch, every):
+    # Each gate round of #663 found one more sequence of lease reads that broke `_Lease`'s timing. Over fixed
+    # random sequences of answers (found here, found elsewhere, failed, hung, no thread to be had) and tick
+    # times, with a fake clock and threads that answer once it reaches their end, each tick checks:
+    # (a) while the last answer that found the lease here stands, a read is in flight, or begun, once it
+    # lapses `HELD` after the read that gave it; (b) the answer is that one while it is within `HELD`, else
+    # None, so a holder's tick runs and is never unheld while a read found the lease here within `HELD` and
+    # none since found it elsewhere; and it is pending exactly while a read in flight may still renew it, so
+    # a lease known lost is unheld at once; (c) no busy loop: a skipped tick waits on pending only while a
+    # read is in flight, and reads begin at most twice per `HELD` or interval, whichever is shorter.
+    held, now, answering = watch.HELD, [0.0], []
+    monkeypatch.setattr(watch, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+
+    class Thread:  # a read that starts at once, or finds no thread to be had, and answers at its end
+        def __init__(self, target, name):
+            self.target, self.alive = target, False
+
+        def start(self):
+            self.outcome = rng.choice(["here", "elsewhere", "failed", "nothread"])
+            if self.outcome == "nothread":
+                raise RuntimeError("can't start new thread")
+            hung = rng.random() < 0.15
+            self.began, self.alive = now[0], True
+            self.end = now[0] + (rng.uniform(held / 2, 2 * held) if hung else rng.uniform(0.1, 30))
+            begun.append(self)
+
+        def is_alive(self):
+            return self.alive
+
+    monkeypatch.setattr(watch, "threading", types.SimpleNamespace(Thread=Thread))
+
+    def read(since):  # `_holds`, by the answer drawn for this read
+        outcome, began = answering[0]
+        if outcome == "here":
+            return began
+        if outcome == "failed":
+            return since if since is not None and now[0] < since + held else None
+        return None
+
+    def answer(thread):  # and what the answers say: when the read that last found the lease here began
+        nonlocal found
+        now[0], answering[:] = thread.end, [(thread.outcome, thread.began)]
+        thread.target()
+        thread.alive = False
+        if thread.outcome == "here":
+            found = thread.began
+        elif thread.outcome == "elsewhere" or (found is not None and now[0] >= found + held):
+            found = None
+
+    def where():
+        return f"seed {seed}, at {now[0]}, found {found}, reads {[(r.began, r.outcome) for r in begun[-5:]]}"
+
+    for seed in range(30):
+        rng, begun, now[0] = random.Random(seed), [], 0.0
+        answering[:] = [(rng.choice(["here", "elsewhere"]), 0.0)]
+        leased = watch._Lease(read, None, every)
+        found = 0.0 if answering[0][0] == "here" else None
+        for _ in range(300):
+            reading = leased.reading()
+            tick = now[0] + rng.choice([rng.uniform(0, every / 4), every, held / 3])
+            if reading and rng.random() < 0.3:
+                tick = leased.thread.end  # a skipped tick, resting until the read in flight answers
+            if reading and leased.thread.end <= tick:
+                answer(leased.thread)
+            now[0] = tick
+            since, pending = leased.renewed()
+            lapsed = found is not None and now[0] >= found + held
+            assert not lapsed or leased.reading() or leased.asked == now[0], f"(a) no read begun: {where()}"
+            assert since == (None if found is None or lapsed else found), f"(b) answer {since}: {where()}"
+            assert pending == (leased.reading() and found is not None), f"(b) pending {pending}: {where()}"
+            assert leased.thread is None or leased.thread in begun, where()  # only one that started is joined
+            if len(begun) >= 3:
+                assert begun[-1].began - begun[-3].began >= min(every, held), f"(c) reads: {where()}"
+
+
+def test_a_signal_that_lands_while_the_lease_read_starts_a_git_acts_on_the_main_thread(monkeypatch):
+    # The lease read starts its gits on a thread of its own (#663). A stop or hangup that lands then must act
+    # where `leave` alone can act, on the main thread: held for the read's thread, it raised there, and the
+    # read took it for a failed read, so the watcher ran on.
+    handled, raised = threading.Event(), []
+
+    @contextlib.contextmanager
+    def landing():  # the signal lands while the git's leader starts
+        signal_self(signal.SIGINT)
+        handled.wait(TIMEOUT)
+        yield
+
+    def read():
+        try:
+            with process.group(["true"], starting=landing):
+                pass
+        except BaseException as error:
+            raised.append(error)
+
+    monkeypatch.setattr(process, "_running", set())
+    handler = signal.signal(signal.SIGINT, process.leave)
+    reader = threading.Thread(target=read)
+    try:
+        with pytest.raises(KeyboardInterrupt):  # what `leave` makes of a SIGINT, at once
+            reader.start()
+            handled.wait(10)
+    finally:
+        handled.set()
+        reader.join()
+        signal.signal(signal.SIGINT, handler)
+    assert not raised
 
 
 @pytest.mark.parametrize("kind", ["blob", "tree", "tag"])
@@ -1209,7 +1611,7 @@ FENCED_READERS = {
         [],
         ("check.alert", "monitor:checks", {"text": "down"}),
         [],
-        lambda root: read(root, checks.failing),
+        lambda root: read(root, checks.outstanding),
         {},
     ),
     "pr history": (

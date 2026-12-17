@@ -1732,6 +1732,8 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "  none\n"
         "Failing checks\n"
         "  none\n"
+        "Unchecked checks\n"
+        "  none\n"
         "Owner requests\n"
         "  none\n"
         "Open lane questions\n"

@@ -14,8 +14,9 @@ repo: install, Syncthing pairing, `steward handoff --park`, then `steward resume
 ## The lease
 
 - **Only the holder** starts lanes, checks and merges PRs (`steward pr ready`, `steward pr merge`) and runs
-  `steward watch github` and `steward watch inbox`. On any other machine they refuse with `LEASE: held by
-  <host> since <time> (epoch N)`, but for the `github` and `inbox` watchers `steward root` or `steward adopt` arms: those hold
+  `steward watch github`, `steward watch inbox` and `steward watch checks <group>`, so one host alone judges
+  each check. On any other machine they refuse with `LEASE: held by <host> since <time> (epoch N)`, but for
+  the `github`, `inbox` and `checks <group>` watchers `steward root` or `steward adopt` arms: those hold
   their locks and skip each tick until this machine holds the lease. Read-only commands (`steward now`,
   `steward log`, the viewer) and `steward secret run` work everywhere.
 - `steward lease show` prints who holds it, as origin has it now; doctor's `lease` line says whether this

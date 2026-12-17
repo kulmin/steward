@@ -42,9 +42,10 @@ judgement. It never does a lane's work itself.
    run: `inbox`, `expectations`, `lanes`, `github` (the one GitHub poller, for every repo project.toml marks `watch =
    true`), `tool` (which keeps the installed steward at its branch's tip on origin, so never pull it by
    hand), `restart` (which restarts this session onto a harness installed since it started, between two of
-   your turns, so never restart it by hand for one) and `checks <group>` for each group of `[[checks]]`; `github` and `inbox` start once this host
-   holds the lease. The relay prints each line they write and nothing else, never a `START`, so each
-   notification is a line to act on. "the background shell make a monitor please not a background shell"
+   your turns, so never restart it by hand for one) and `checks <group>` for each group of `[[checks]]`;
+   `github`, `inbox` and each `checks <group>` act only while this host holds the lease, skipping each tick
+   until then, so only the holder judges a check. The relay prints each line they write and nothing else,
+   never a `START`, so each notification is a line to act on. "the background shell make a monitor please not a background shell"
 5. **Re-arm** the relay when its Monitor ends at the 30-minute cap, or when doctor's `watchers` line says
    no relay runs: run the same Monitor again, one call in that wake. It never refuses, resumes after
    the last line it printed, and prints at most one line twice, with the same subject; skip a subject you
@@ -96,6 +97,12 @@ Every wake runs the same steps, in one turn:
      the summary is the first line it printed. Act on it (an investigate lane, or the owner when it is
      theirs); it alerts once, and `CLEAR <check>` says it recovered. `steward now` lists each check failing
      now, since when.
+   - `UNCHECKED <check> <summary>` from `watch checks`: the check could not tell (it exited 2, as when its
+     ssh timed out or its agent would not sign, or its command cannot start: `cannot run: <why>`), which
+     says nothing of the target. It prints once, `CLEAR <check>` follows once a run is ok again, and
+     `steward now` lists it under `Unchecked checks`, apart from `Failing checks`. One that lasts means the
+     check itself is broken: fix it (its command, its access) in an author lane, or ask the owner for what
+     only they can give, never take it for the target being down.
    - `OWNER <id> <need>: <step>` from `watch expectations`: an owner request still open 1 h after it was
      recorded, 4 h after that, then daily. Repeat it to the owner in your next reply (`steward-entry` › Never
      block on the owner). `MET <id> "<need>": its check passed` resolved one: carry on with what it

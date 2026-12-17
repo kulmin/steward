@@ -4,10 +4,13 @@ Each check of the group starts once its interval has passed since its last start
 each run without waiting on any, so a slow or hung check never delays another. A reader of each run's own
 reads its output for as long as the run lasts, so nothing the runner does between two looks delays a run or
 changes its outcome. A run is bounded by its timeout, after which its whole process group is killed. It
-fails on any exit but 0, or the timeout, and the first line of its output is its summary:
-`ALERT <check> <summary>` when it goes from ok, or never run, to failing, `CLEAR <check>` when it recovers,
-each a `monitor:checks` event. What a check last was is read from those events, so a restart writes no
-transition twice.
+is ok on exit 0, unable to check on exit 2 (`UNABLE`: the check itself could not tell, as its target was out
+of its reach) or when its command cannot start, and failing on any other exit or the timeout; the first line
+of its output is its summary: `ALERT <check> <summary>` when it starts failing, `UNCHECKED <check> <summary>`
+when it starts being unable to check, `CLEAR <check>` when it is ok again, each a `monitor:checks` event.
+What a check last was is read from those events, so a restart writes no transition twice. The runner is
+leased (DESIGN §6.2): only the host that holds the project's lease runs its checks, so a host that cannot
+reach a target never makes a check of it alert, nor flap beside the holder's verdict (#663).
 """
 
 from __future__ import annotations
@@ -29,7 +32,9 @@ from steward import cache, config, events, log, plain, process, watch
 from steward.dispatch import Refusal, Written
 
 SUMMARY_BYTES = 4096  # of a run's output its reader keeps, for its first line; it drops the rest
-TAGS = {"check.alert": "ALERT", "check.clear": "CLEAR"}  # the kind of each event the runner writes → its tag
+UNABLE = 2  # the exit status of a check that could not tell, as grep's and diff's trouble is theirs
+# the kind of each event the runner writes → its tag
+TAGS = {"check.alert": "ALERT", "check.unable": "UNCHECKED", "check.clear": "CLEAR"}
 
 
 class _Reader(threading.Thread):
@@ -92,7 +97,8 @@ class Runs:
             raise Refusal("project.toml declares no check in the group ", Written(group))
         self.root, self.group, self.environ = root, group, environ
         self.started: dict[str, _Run] = {}
-        self.ended: dict[str, tuple[config.Check, tuple | None]] = {}  # each one's check and what it `said`
+        # each one's check, the kind of its outcome (`TAGS`) and what it `said`
+        self.ended: dict[str, tuple[config.Check, str, tuple]] = {}
         self.due: dict[str, float] = watch.KEPT.setdefault("due", {})  # monotonic
         self.leaving = False  # for the tool's new code, so no run starts (`rests`)
 
@@ -123,18 +129,29 @@ class Runs:
         if (ours and last) or (killed and process.cancelled):
             return
         if ours and late:
+            kind = "check.alert"
             said = (f"timed out after {run.check.timeout} s", *((": ", Written(line)) if line else ()))
         elif code == 0:
-            said = None
+            kind, said = "check.clear", ()
         else:
+            kind = "check.unable" if code == UNABLE else "check.alert"
             said = (Written(line),) if line else (f"exited with status {code}",)
-        self.ended[name] = (run.check, said)
+        self.ended[name] = (run.check, kind, said)
 
     def write(self) -> None:
         """Write the transition of each outcome kept, in turn; a busy cache leaves it and the rest kept."""
-        for name, (check, said) in list(self.ended.items()):
-            _judge(self.root, self.environ, self.group, check, said)
+        for name, (check, kind, said) in list(self.ended.items()):
+            _judge(self.root, self.environ, self.group, check, kind, said)
             del self.ended[name]
+
+    def unheld(self) -> None:
+        """As the watcher skips a tick, or stops, as this host no longer holds the lease: end every run in
+        flight, never judged, and forget every outcome unwritten, so nothing of this host's is judged beside
+        the holder's runs, nor by `close`. The next tick that finds the lease here starts each check that is
+        due."""
+        for name in list(self.started):
+            self.end(name, last=True)
+        self.ended.clear()
 
     def close(self) -> None:
         """At the watcher's end, which kills every run in flight: what a busy cache leaves unwritten then is
@@ -183,7 +200,7 @@ def _tick(root: Path, environ: dict[str, str], interval: float, runs: Runs, *_) 
             reader.start()
         except Exception as error:  # the check's: no such program, a NUL byte in its argv, no pipe, process
             stack.close()  # or thread to be had; a stop's Cancelled is no Exception
-            runs.ended[check.name] = (check, ("cannot run: ", Written(str(error))))
+            runs.ended[check.name] = (check, "check.unable", ("cannot run: ", Written(str(error))))
             continue
         runs.started[check.name] = _Run(check, stack, child, reader, time.monotonic())
 
@@ -210,19 +227,21 @@ def _exited(child: process.Leader) -> bool:
         return False
 
 
-def _judge(root: Path, environ: dict[str, str], group: str, check: config.Check, said: tuple | None) -> None:
-    """Write the transition a run of `check` makes, failing for what it `said` or ok for None, against what
-    the events say it last was: ALERT once as it starts failing, CLEAR once as it recovers. A failure is
-    the check's alone, said on stderr, and the next run judges it again."""
+def _judge(
+    root: Path, environ: dict[str, str], group: str, check: config.Check, kind: str, said: tuple
+) -> None:
+    """Write the transition a run of `check` makes to its outcome's `kind`, with what it `said`, against what
+    the events say it last was: ALERT once as it starts failing, UNCHECKED once as it starts being unable to
+    check, CLEAR once as it is ok again. A failure to write is the check's alone, said on stderr, and the
+    next run judges it again."""
     try:
         with closing(cache.refresh(root)) as connection:
-            was_failing = check.name in failing(connection)
-        if (said is None) != was_failing:  # no transition
+            was = outstanding(connection).get(check.name)
+        if kind == (was["kind"] if was else "check.clear"):  # no transition
             return
         data = {"check": check.name, "group": group}
-        if said is not None:
+        if said:
             data["text"] = plain.fitted(*said)  # with no secret, and cut to fit with no blob
-        kind = "check.clear" if said is None else "check.alert"
         events.append(
             root, kind, actor="monitor:checks", subject=f"check:{check.name}", data=data, environ=environ
         )
@@ -232,9 +251,9 @@ def _judge(root: Path, environ: dict[str, str], group: str, check: config.Check,
         watch.say(check.name, error, f"checks {group}")
 
 
-def failing(connection: sqlite3.Connection) -> dict[str, sqlite3.Row]:
-    """Each check failing now, by name, with the ALERT event that said so: its last transition, in the log's
-    order."""
+def outstanding(connection: sqlite3.Connection) -> dict[str, sqlite3.Row]:
+    """Each check failing or unable to check now, by name, with the ALERT or UNCHECKED event that said so:
+    its last transition, in the log's order."""
     rows = connection.execute(
         f"SELECT subject, kind, ts, text FROM events WHERE actor = 'monitor:checks'"
         f" AND kind IN ({','.join('?' * len(TAGS))}) AND NOT {cache.FENCED} ORDER BY hlc, host, id",
@@ -243,31 +262,35 @@ def failing(connection: sqlite3.Connection) -> dict[str, sqlite3.Row]:
     found: dict[str, sqlite3.Row] = {}
     for row in rows:
         name = (row["subject"] or "").removeprefix("check:")
-        if row["kind"] == "check.alert":
-            found[name] = row
-        else:
+        if row["kind"] == "check.clear":
             found.pop(name, None)
+        else:
+            found[name] = row
     return found
 
 
-def view(root: Path, connection: sqlite3.Connection, zone: zoneinfo.ZoneInfo) -> list[str]:
-    """`steward now`'s checks that project.toml declares and that fail now, each with its summary and since
-    when, from the events alone: no runner need run. A summary shows no secret (`log.recordable`)."""
+def view(root: Path, connection: sqlite3.Connection, zone: zoneinfo.ZoneInfo, kind: str) -> list[str]:
+    """`steward now`'s checks that project.toml declares and whose last transition is of `kind`, failing or
+    unable to check, each with its summary and since when, from the events alone: no runner need run. A
+    summary shows no secret (`log.recordable`)."""
     declared = {check.name for check in config.load(root).checks}
     return [
         log.recordable(f"{name}  since {log.local(row['ts'], zone)}: ", Written(row["text"] or ""))
-        for name, row in sorted(failing(connection).items())
-        if name in declared
+        for name, row in sorted(outstanding(connection).items())
+        if name in declared and row["kind"] == kind
     ]
 
 
 watch.WATCHERS["checks"] = watch.Watcher(
-    "ALERT once when a check of the group project.toml declares starts failing, CLEAR once when it recovers; "
-    "each check runs on its own interval",
+    "ALERT once when a check of the group project.toml declares starts failing, UNCHECKED once when it "
+    "starts being unable to check (exit 2), CLEAR once when it is ok again; each check runs on its own "
+    "interval, only where the lease is held",
     TAGS,
     _tick,
     lambda root, group, environ: closing(Runs(root, group, environ)),
     interval=1.0,
     grouped=True,
+    leased=True,
     rests=Runs.rests,
+    unheld=Runs.unheld,
 )

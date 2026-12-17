@@ -16,30 +16,12 @@ import types
 from contextlib import closing
 
 import pytest
-from helpers import ADOPT, CHECKOUT, TIMEOUT, soon, steward, write_script
+from helpers import ADOPT, CHECKOUT, TIMEOUT, declare, soon, steward, transitions, write_script
 
-from steward import cache, checks, events, process, watch
+from steward import cache, checks, dispatch, events, process, watch
 from steward.plain import CUT, ERROR_BYTES
 
 WAITID = getattr(os, "waitid", None)  # Linux's; macOS's Python has none
-
-
-def declare(root, *entries):
-    """Append a `[[checks]]` entry to project.toml for each (name, group, script, interval, timeout)."""
-    with (root / "project.toml").open("a") as file:
-        for name, group, script, interval, timeout in entries:
-            file.write(
-                f'\n[[checks]]\nname = "{name}"\ngroup = "{group}"\ncommand = ["./{script}"]\n'
-                f"interval = {interval}\ntimeout = {timeout}\n"
-            )
-
-
-def transitions(root):
-    with closing(cache.refresh(root)) as connection:
-        rows = connection.execute(
-            "SELECT subject, kind, text FROM events WHERE kind LIKE 'check.%' ORDER BY hlc, host, id"
-        )
-        return [tuple(row) for row in rows]
 
 
 def ticks(root, runs, until, what):
@@ -105,7 +87,9 @@ def tell(request, monkeypatch):
 def test_a_check_alerts_once_as_it_fails_and_clears_once_as_it_recovers_across_a_restart(project, watching):
     # It reads stdin to its end: one inherited from the watcher, a pipe this test holds open, would hang it.
     flip = "echo run >> runs\ncat >/dev/null\n"
-    flip += "if [ -e down ]; then printf '\\n  down: db unreachable\\nmore\\n'; exit 3; fi"
+    flip += "if [ -e down ]; then printf '\\n  down: db unreachable\\nmore\\n'; exit 3; fi\n"
+    # It could not tell (#663): its own ssh timed out, which says nothing of the target's health
+    flip += "if [ -e unreachable ]; then echo 'cannot check: TimeoutExpired'; exit 2; fi"
     write_script(project / "flip.sh", flip)
     write_script(project / "other.sh", "echo other is down; exit 1")
     declare(project, ("flip", "g", "flip.sh", 1, 5), ("other", "h", "other.sh", 1, 5))
@@ -115,8 +99,8 @@ def test_a_check_alerts_once_as_it_fails_and_clears_once_as_it_recovers_across_a
         report = json.loads(steward("doctor", "--json", cwd=project).stdout)
         return next(check["detail"] for check in report["checks"] if check["name"] == "watchers")
 
-    def failing():
-        section = steward("now", cwd=project).stdout.split("Failing checks\n")[1].splitlines()
+    def failing(section="Failing checks"):
+        section = steward("now", cwd=project).stdout.split(f"{section}\n")[1].splitlines()
         shown = itertools.takewhile(lambda line: line.startswith("  "), section)
         return [
             re.fullmatch(r"  (\S+)  since .+?: (.*)", line).groups() for line in shown if line != "  none"
@@ -150,14 +134,21 @@ def test_a_check_alerts_once_as_it_fails_and_clears_once_as_it_recovers_across_a
     again = watching("checks g", project, interval=0.2)
     assert re.fullmatch(r"START checks g [0-9A-Z]{26}", again.line())
     quiet(again)  # it reads what it last said from its events: still failing, so nothing to say
+    (project / "unreachable").touch()  # failing, then unable to check: told apart
     (project / "down").unlink()
-    assert again.line() == "CLEAR flip"
+    assert again.line() == "UNCHECKED flip cannot check: TimeoutExpired"
     assert failing() == [("other", "other is down")]
+    assert failing("Unchecked checks") == [("flip", "cannot check: TimeoutExpired")]
+    quiet(again)  # each further run unable to check says no more
+    (project / "unreachable").unlink()
+    assert again.line() == "CLEAR flip"
+    assert failing("Unchecked checks") == []
     again.stop()
     other.stop()
     said = transitions(project)
     assert [row for row in said if row[0] == "check:flip"] == [
         ("check:flip", "check.alert", "down: db unreachable"),
+        ("check:flip", "check.unable", "cannot check: TimeoutExpired"),
         ("check:flip", "check.clear", None),
     ]
     assert [row for row in said if row[0] == "check:other"] == [
@@ -313,7 +304,36 @@ def test_nothing_the_runner_adds_changes_what_a_check_may_do_and_its_output_is_r
     ]
 
 
-def test_a_check_that_cannot_start_is_failing_with_its_reason_and_never_ends_the_runner(project, watching):
+def test_a_check_started_beside_a_git_s_start_never_keeps_the_git_s_heap_bound(project):
+    # The runner reads the lease beside its ticks, and each git of that read starts within its heap bound, set
+    # on steward's own process for that start (`dispatch.bounded`): a check started then would keep it for its
+    # whole run, and one that needs more memory fail (#663). So each start waits for the bound's restore.
+    write_script(project / "limit.sh", "ulimit -d > limit")
+    declare(project, ("limit", "g", "limit.sh", 60, 5))
+    entered, started = threading.Event(), threading.Event()
+
+    def git_start():
+        with dispatch.bounded():
+            entered.set()
+            started.wait(0.5)  # a git's start, which ends once the check has started, or half a second on
+
+    beside = threading.Thread(target=git_start)
+    beside.start()
+    entered.wait(TIMEOUT)
+    with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
+        checks._tick(project, runs.environ, 0.05, runs)  # starts the run
+        started.set()
+        ticks(project, runs, lambda: not runs.started, "the run's end")
+    beside.join()
+    own = resource.getrlimit(resource.RLIMIT_DATA)[0]
+    assert (project / "limit").read_text().split() == [
+        "unlimited" if own == resource.RLIM_INFINITY else str(own // 1024)
+    ]
+
+
+def test_a_check_that_cannot_start_is_unable_to_check_with_its_reason_and_never_ends_the_runner(
+    project, watching
+):
     write_script(project / "down.sh", "echo down; exit 1")
     declare(project, ("down", "g", "down.sh", 60, 5), ("unopened", "h", "down.sh", 60, 5))
     # a runner whose own hard limit on a file's size is 1 MiB, as under systemd's LimitFSIZE
@@ -344,7 +364,7 @@ def test_a_check_that_cannot_start_is_failing_with_its_reason_and_never_ends_the
         checks._tick(project, dict(os.environ), 0.05, runs)  # which writes it
     assert transitions(project) == [
         ("check:down", "check.alert", "down"),
-        ("check:unopened", "check.alert", "cannot run: [Errno 24] Too many open files"),
+        ("check:unopened", "check.unable", "cannot run: [Errno 24] Too many open files"),
     ]
 
 
@@ -444,7 +464,7 @@ def test_a_check_is_judged_by_its_own_exit_while_the_runner_waits_on_the_cache(p
     assert (project / "said").exists()
 
 
-def test_a_summary_shows_no_secret_fits_one_event_and_a_check_that_cannot_run_alerts(project):
+def test_a_summary_shows_no_secret_fits_one_event_and_a_check_that_cannot_run_is_unable_to_check(project):
     token = "ghp_" + "a1B2" * 9
     write_script(project / "leak.sh", f"echo 'login failed for {token}'; exit 1")
     write_script(project / "long.sh", "printf '%03000d\\n' 0; exit 1")
@@ -468,6 +488,7 @@ def test_a_summary_shows_no_secret_fits_one_event_and_a_check_that_cannot_run_al
     with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
         ticks(project, runs, lambda: not runs.started, "every run's end")
     said = {subject: text for subject, _, text in transitions(project)}
+    kinds = {subject: kind for subject, kind, _ in transitions(project)}
     assert said.keys() == {
         "check:leak",
         "check:long",
@@ -484,6 +505,7 @@ def test_a_summary_shows_no_secret_fits_one_event_and_a_check_that_cannot_run_al
     assert "PRIVATE" not in said["check:split"] and "withheld" in said["check:split"]
     assert len(said["check:long"].encode()) <= ERROR_BYTES and CUT in said["check:long"]
     assert said["check:missing"].startswith("cannot run: ") and "missing.sh" in said["check:missing"]
+    assert kinds.pop("check:missing") == "check.unable" and set(kinds.values()) == {"check.alert"}
 
 
 @pytest.mark.parametrize("stop", ["in-a-tick", "between-ticks", "none"])

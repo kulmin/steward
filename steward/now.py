@@ -148,7 +148,8 @@ def sections(
         "Parked, to re-dispatch": parked,
         "Unfinished starts": unfinished,
         "Open PRs": pr.view(root, connection, now),
-        "Failing checks": checks.view(root, connection, zone),
+        "Failing checks": checks.view(root, connection, zone, "check.alert"),
+        "Unchecked checks": checks.view(root, connection, zone, "check.unable"),
         "Owner requests": [
             f"{each['id']}  since {log.local(each['at'], zone)}: {each['need']}; why: {each['why']}; "
             f"step: {each['step']}"

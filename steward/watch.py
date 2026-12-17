@@ -23,6 +23,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
@@ -97,6 +98,11 @@ class Watcher(NamedTuple):
     # Whether its next tick starts at once, however soon this one ended, given what `owns` made: which then
     # waits in its stead (the inbox's holder of its Run, #634). Asked only after a tick that ran clean.
     hastens: Callable[[object], bool] = lambda owned: False
+    # What a leased one does with what `owns` made as it skips a tick for a lease it knows it lost, and no
+    # read in flight may find it here still (`_Lease.renewed`), or stops for it, before `owns` closes
+    # (`_holds`): stop what it started, so none of it goes on, nor is judged, beside the holder's (the check
+    # runner's runs, #663).
+    unheld: Callable[[object], None] = lambda owned: None
 
 
 # What a watcher keeps as it goes on with the tool's new code (`_Renewal`), by name, plain values alone: what
@@ -706,9 +712,10 @@ def _watch(
         os.pwrite(alone, str(parent).encode(), 0)
         said: list[str] = []  # the line said for the last read of the lease that failed or refused (`_holds`)
         kept = renewal.own  # from the code before
-        since = kept.get("since")
+        leased = None
         if watcher.leased:
-            since = _holds(root, name, environ, said, ended is not None, since)
+            read = functools.partial(_holds, root, name, environ, said, ended is not None)
+            leased = _Lease(read, kept.get("since"), max(interval, INTERVAL))
         file, actor = directory / f"{name}.json", f"monitor:{kind}"
         host = kept.get("host") or events.host_id(root, environ, create=True)
         # none yet, or one written by hand
@@ -735,12 +742,24 @@ def _watch(
         def done() -> bool:
             return stopped() or bool(ended and ended())
 
+        def rests(leaving: bool) -> bool:  # and never goes over to new code while it reads the lease
+            return not (leased and leased.reading()) and watcher.rests(owned, leaving)
+
         try:
             if renewal.handed is None:
                 print(log.shown(f"START {name} {monitor['last_event'] or '-'}"), flush=True)
             while not done():
-                renewal.go(alone, done, functools.partial(watcher.rests, owned), **monitor, since=since)
-                started, ticks = time.monotonic(), not watcher.leased or since is not None
+                renewal.go(alone, done, rests, **monitor, since=leased and leased.since)
+                since, pending = None, False
+                if leased:  # before the tick's start, so a read due each interval is begun each interval
+                    try:
+                        since, pending = leased.renewed()
+                    except Refused:  # the LEASE line of one started by hand, which ends its runs unjudged
+                        watcher.unheld(owned)
+                        raise
+                    if since is None and not pending:  # the lease is known lost, not merely read long ago
+                        watcher.unheld(owned)
+                started, ticks = time.monotonic(), not leased or since is not None
                 # only a tick that ran, and ran clean, may skip its rest: a skipped or failed one rests,
                 # whatever its pull left (#634)
                 hastens = (
@@ -754,13 +773,17 @@ def _watch(
                 )
                 monitor["last_beat"] = clock.iso(clock.now(environ))
                 _save(root, file, monitor)
-                if not hastens:
-                    _rest(started, interval, done)
-                if watcher.leased and not done():
-                    since = _holds(root, name, environ, said, ended is not None, since)
+                if not hastens:  # one skipped beside a read in flight is tried again once it answered, so
+                    # an interval past `HELD` acts on that answer and not on one an interval older
+                    waits = not ticks and pending
+                    _rest(started, interval, lambda waits=waits: done() or (waits and not leased.reading()))
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         finally:  # information only: a watcher a signal's default action ends records no stop (`running`)
+            if leased and leased.reading():  # the read in flight ends at once, at its root's end as at a
+                process.cancel()  # stop, so nothing runs unpoliced, nor the next root's watcher waits on it
+            if leased and leased.thread:
+                leased.thread.join()
             record("monitor.stopped")
         return 0
 
@@ -787,18 +810,69 @@ def _rest(started: float, interval: float, done: Callable[[], bool]) -> None:
         time.sleep(min(0.1, interval))
 
 
+class _Lease:
+    """A leased watcher's reads of the lease (`_holds`): one as it starts, then each in a thread of its own,
+    never two at once, begun at most once per `INTERVAL`, or per its interval where that is longer (`github`'s
+    minute), but once the last answer that found the lease here lapses at the latest, `HELD` after the read
+    that gave it, so each tick acts on the last answer, by the same `HELD` rule, and a holder's answer never
+    goes past `HELD` with no read begun, where its ticks hasten (the inbox's), nor after a read that failed.
+    A slow or hung read (an https ask that waits for its timeout before ssh answers) then never delays a
+    tick, nor what a tick polices: the check runner's, every second, enforces each run's timeout and starts
+    each check that is due (#663)."""
+
+    def __init__(self, read: Callable[[float | None], float | None], since: float | None, every: float):
+        self.read, self.every, self.asked = read, every, time.monotonic()
+        self.since = read(since)
+        self.thread: threading.Thread | None = None
+        self.refused: Refused | None = None
+
+    def renewed(self) -> tuple[float | None, bool]:
+        """The last answer (`_holds`), once the next read is begun where it is due, and None past `HELD` after
+        it, as a read in flight that long has found nothing yet (#548); and whether it is pending: a read in
+        flight may yet renew an answer that found the lease here, as against one that found it gone or a read
+        that failed past `HELD`. Whether a read is in flight is taken before the answer, so a read that ends
+        between the two is never taken for none. The LEASE line one started by hand read is raised. A read
+        with no thread to be had is a read that failed, tried again once the next is due, and `thread` is only
+        ever one that started, which a stop joins."""
+        if self.refused:
+            raise self.refused
+        lapses = math.inf if self.since is None else self.since + HELD
+        if not self.reading() and time.monotonic() >= min(self.asked + self.every, lapses):
+            self.asked = time.monotonic()
+            thread = threading.Thread(target=self._read, name="lease read")
+            try:
+                thread.start()
+            except RuntimeError:  # "can't start new thread"
+                pass
+            else:
+                self.thread = thread
+        reading, since = self.reading(), self.since
+        held = since is not None and time.monotonic() < since + HELD
+        return (since if held else None), reading and since is not None
+
+    def reading(self) -> bool:
+        return self.thread is not None and self.thread.is_alive()
+
+    def _read(self) -> None:
+        try:
+            self.since = self.read(self.since)
+        except Refused as error:
+            self.refused = error
+
+
 def _holds(
     root: Path, name: str, environ: dict[str, str], said: list[str], armed: bool, since: float | None
 ) -> float | None:
     """When (`time.monotonic`) the read that last found the lease held here began, or None to skip the tick:
-    read from origin as a leased watcher starts and again before each tick. On a host that does not hold it,
-    one started by hand refuses, or stops, with the LEASE line (`lease.Unheld`), so it never polls beside the
-    holder's (DESIGN §6.2), while one a root `armed` skips the tick and waits for it, as no one would start it
-    again before the root's restart (#540). A read that fails keeps `since` for `HELD` after it, so a watcher
-    that holds the lease does its own work on through a stall (#548), while one that lost it unseen (a steal,
-    its own release, a change read and then a fetch or log that failed) polls beside the holder's no longer;
-    past it, or before any read found the lease here, it skips the tick. Each line, a failure and whether it
-    ticks on or skips, is said on stderr once, until a read succeeds (`said`)."""
+    read from origin as a leased watcher starts and again on its own clock (`_Lease`). On a host that does
+    not hold it, one started by hand refuses, or stops, with the LEASE line (`lease.Unheld`), so it polls
+    beside the holder's no longer than until that read (DESIGN §6.2), while one a root `armed` skips the tick
+    and waits for it, as no one would start it again before the root's restart (#540). A read that fails
+    keeps `since` for `HELD` after it, so a watcher that holds the lease does its own work on through a stall
+    (#548), while one that lost it unseen (a steal, its own release, a change read and then a fetch or log
+    that failed) polls beside the holder's no longer; past it, or before any read found the lease here, it
+    skips the tick. A read a stop cuts short keeps `since` too, as it found nothing. Each line, a failure and
+    whether it ticks on or skips, is said on stderr once, until a read succeeds (`said`)."""
     from steward import lease  # which imports the cache, which imports this module
 
     asked = time.monotonic()
@@ -808,8 +882,8 @@ def _holds(
         if not armed:
             raise
         since, failure = None, log.recordable(*dispatch.parts(error))
-    except process.Cancelled:  # the watcher stops
-        return None
+    except process.Cancelled:  # the watcher stops, which says nothing of the lease: no run of its is unheld
+        return since
     except ERRORS as error:
         failure = log.recordable(*dispatch.parts(error))
         since = since if since is not None and time.monotonic() < since + HELD else None

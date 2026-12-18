@@ -322,6 +322,8 @@ def start(
 ) -> int:
     """`lane start`; or, `redispatched`, the lane `lane redispatch` starts in place of a parked one, which it
     records on that lane."""
+    from steward import init  # which imports watch, which imports this module
+
     project = config.load(root)
     if args.kind == "gate" and (args.pr is None or args.head is None):
         raise UsageError("a gate needs both --pr and --head, so it reviews an exact head")
@@ -391,6 +393,7 @@ def start(
     # Dispatch: re-read from origin each time, once the source's own refusals are past, before anything
     # changes or a Run is bound.
     lease.hold(root, environ)
+    init.ensure_blocked(root, project, environ)
     # The lane slots and the host's memory, their lock and the cache the slots are counted from, before
     # anything is made or a resumed lane is stopped, which frees what the resume takes; counted again as the
     # launch record takes this lane's (below), which a start that took the last meanwhile refuses

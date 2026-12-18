@@ -1068,6 +1068,27 @@ def worktree_of(lab, lane):
     return next(event["data"]["worktree"] for event in lab.events(lane) if event["kind"] == "lane.started")
 
 
+@pytest.mark.parametrize("project", ["home/Projects/app"], indirect=True)
+def test_a_lane_starts_only_once_the_synced_folder_excludes_what_steward_makes_in_its_root(lab):
+    # The root synced in a moment ago, before `steward watch sync` saw it (#669)
+    projects, path = lab.root.parent, lab.root.parent / ".stignore"
+    (projects / ".stfolder").mkdir()
+    path.unlink(missing_ok=True)
+    lab.started("--kind", "investigate")
+    assert b"\n/app/src/app\n/app/src/.app.clone\n/app/local\n" in path.read_bytes()
+    # Another project's broken project.toml keeps the block from being written: it stops no lane of a root
+    # whose lines are there, and refuses one whose lines are not, before anything is made
+    (projects / "other").mkdir()
+    (projects / "other" / "project.toml").write_text("[[repos]\n")
+    lab.started("--kind", "investigate")
+    path.unlink()
+    made = sorted((lab.root / "local" / "worktrees").iterdir())
+    refused = lab.start("--kind", "investigate")
+    assert refused.returncode == 1
+    assert f"steward cannot read the repos of {projects / 'other' / 'project.toml'}: " in refused.stderr
+    assert sorted((lab.root / "local" / "worktrees").iterdir()) == made and not path.exists()
+
+
 def test_a_refused_start_leaves_only_its_branch_which_the_next_start_reuses(lab, monkeypatch):
     lab.configure(backend="plain")
     tmux_gone(lab, monkeypatch)

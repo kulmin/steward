@@ -15,10 +15,10 @@ import string
 import sys
 import time
 from collections.abc import Callable, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TypeVar
 
-from steward import config, dispatch, environment, events, log, orca, process, syncthing, watch
+from steward import cache, config, dispatch, environment, events, log, orca, plain, process, syncthing, watch
 from steward.config import ConfigError
 from steward.dispatch import Denied, Marked, Refusal, Refused, Written, restorable
 from steward.project import ProjectError, register, registered, registry_path, unregister, utf8
@@ -92,10 +92,11 @@ def _init(root: Path, environ: dict[str, str], new: bool) -> int:
         # one that syncs in, with steward's block of ~/Projects/.stignore written before it accepts the
         # share, as Syncthing never syncs that file (#471). Each refusal of the root's sync comes first.
         projects = syncthing.projects(environ)
-        plan = syncthing.planned(projects, root, new=True) if events.within(root, projects) else None
-        if not new and (plan or syncthing.synced(root)):
-            if plan:
-                _blocked(projects, *plan[1:])
+        if under := events.within(root, projects):
+            syncthing.planned(projects, root, new=True)
+        if not new and (under or syncthing.synced(root)):
+            if under:
+                _blocked(projects, root, environ, new=True)
             raise ProjectError(
                 f"{root} has no project.toml yet; wait for the first sync instead of writing a second one,"
                 f" or, for a project on no other machine yet, run `steward init --new {quoted(root)}`"
@@ -264,31 +265,60 @@ def _move(root: Path, old: Path, project: config.Config, environ: Mapping[str, s
 
 
 def _synced(root: Path, environ: Mapping[str, str]) -> None:
-    """Steward's part of the root's sync (DESIGN §6.3), for a root under ~/Projects: every other project there
-    registered, and steward's block of `~/Projects/.stignore` written anew where it differs
-    (`syncthing.planned`), before any share, then ~/Projects made a Syncthing folder of its own where it is
+    """Steward's part of the root's sync (DESIGN §6.3), for a root under ~/Projects: steward's block of
+    `~/Projects/.stignore` written anew where it differs (`block`), before any share, and every other project
+    there registered, then ~/Projects made a Syncthing folder of its own where it is
     none and the root then syncs correctly (`syncthing.share`), against the file as written. A root elsewhere
     is synced by nothing of steward's, as doctor's `sync` line says."""
     projects = syncthing.projects(environ)
     if not events.within(root, projects):
         return
-    roots, kept, text = syncthing.planned(projects, root)
+    roots, text = _blocked(projects, root, environ)
     for found in roots:
         if not events.same(found, root) and register(found, environ):
             print(log.inert(f"registered: {found}"))
-    _blocked(projects, kept, text)
     print(log.inert(log.recordable(*syncthing.share(projects, root, (roots, text, text), environ))))
 
 
-def _blocked(projects: Path, kept: bytes, text: bytes) -> None:
-    """Write `projects/.stignore` as `text`, with steward's block anew (`syncthing.planned`), unless it holds
-    that already (`kept`), and say which."""
+def _blocked(
+    projects: Path, root: Path, environ: Mapping[str, str], *, new: bool = False
+) -> tuple[list[Path], bytes]:
+    """`block`, said; the project roots under `projects` and what its `.stignore` holds now."""
+    roots, kept, text = block(projects, root, environ, new=new)
     path = projects / ".stignore"
     if kept == text:
         print(log.inert(f"ok: steward's block of {path} is as steward writes it"))
     else:
-        events.replace(path, text, top=projects)
         print(log.inert(f"written: steward's block of {path}"))
+    return roots, text
+
+
+def block(
+    projects: Path, root: Path | None, environ: Mapping[str, str], *, new: bool = False
+) -> tuple[list[Path], bytes, bytes]:
+    """Write steward's block of `projects/.stignore` anew where it differs from what the projects there need
+    now, and return that plan (`syncthing.planned`). Its one writer, for init, resume, a lane's start and
+    `steward watch sync`: this host's lock is held from the scan to the write, so none of them, of any root,
+    puts back a block another has brought up to date since (#669). It is taken inside init's own (`locked`),
+    never around it."""
+    registry, path = registry_path(environ), projects / ".stignore"
+    cause = f"steward cannot take the lock of its block of {path}, so it does not write it"
+    with watch.locked(registry.with_name("stignore.lock"), top=registry.parent, cause=cause):
+        plan = _, kept, text = syncthing.planned(projects, root, new=new)
+        if kept != text:
+            _written(path, stat.S_IFREG, lambda: events.replace(path, text, top=projects))
+    return plan
+
+
+def ensure_blocked(root: Path, project: config.Config, environ: Mapping[str, str]) -> None:
+    """Before a lane starts: steward's block written (`block`) unless `~/Projects/.stignore` already excludes
+    what steward makes in the root, so a project that synced in a moment ago, before `steward watch sync` saw
+    it, sends no lane's worktree. One that is excluded starts with no scan, so another project's broken
+    project.toml, which keeps the block from being written, stops no lane of this one."""
+    projects = syncthing.projects(environ)
+    own = syncthing.blocked({PurePosixPath(): {repo.name for repo in project.repos}})
+    if events.within(root, projects) and any(syncthing.synced(root / path) for path in own):
+        block(projects, root, environ)
 
 
 def _resume_sync(root: Path, environ: Mapping[str, str]) -> None:
@@ -644,3 +674,45 @@ def _written(path: Path, kind: int, write: Callable[[], T]) -> T:
         if not restorable(error):
             refusal = refusal.then("; correct what the system says")
         raise Refusal(*refusal) from None
+
+
+# `steward watch sync`: init's block alone, again and again, while a root coordinates here (#669).
+
+
+def _tick(root: Path, environ: dict[str, str], *_) -> None:
+    """Bring steward's block of this machine's `~/Projects/.stignore` up to date (`block`), and say in the log
+    why it cannot be (`sync.stuck`), once per cause until it is again (`sync.written`): by the log, so a
+    watcher started again says nothing twice. For a root elsewhere, only where the file holds a block of
+    steward's already, as no one set up the sync there otherwise."""
+    projects = syncthing.projects(environ)
+    path, why = projects / ".stignore", None
+    try:
+        under = events.within(root, projects)
+        if not under and syncthing.BEGIN not in syncthing.held(path):
+            return
+        _, kept, text = block(projects, root if under else None, environ)
+    except watch.ERRORS as error:
+        why = plain.fitted(
+            f"steward cannot bring its block of {path} up to date, so what a project new here keeps on this "
+            "machine alone may sync; clear the cause, and steward writes it by itself. The cause: ",
+            *dispatch.parts(error),
+        )
+    host = events.host_id(root, environ, create=True)
+    with contextlib.closing(cache.refresh(root)) as connection:
+        rows = cache.query(connection, kind="sync", host=host, actor="monitor:sync")
+    stuck = itertools.takewhile(lambda row: row["kind"] == "sync.stuck", reversed(rows))
+    told = {row["text"] for row in stuck}
+    if why in told or (why is None and kept == text and not told):
+        return
+    kind = "sync.stuck" if why else "sync.written"
+    data = {"text": why or f"steward's block of {path} is up to date"}
+    events.append(root, kind, actor="monitor:sync", subject="sync:.stignore", data=data, environ=environ)
+
+
+watch.WATCHERS["sync"] = watch.Watcher(
+    "SYNC once when steward cannot bring its block of this machine's ~/Projects/.stignore up to date, with "
+    "the cause; else it does as a project there appears, changes its repos or goes away",
+    {"sync.stuck": "SYNC"},
+    _tick,
+    interval=60.0,
+)

@@ -13,10 +13,34 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, ME, NO_ORCA, ORCA_FAKES, fed_after, folds, steward, write_script
+from helpers import (
+    CHECKOUT,
+    ME,
+    NO_ORCA,
+    ORCA_FAKES,
+    fed_after,
+    folds,
+    initialised,
+    soon,
+    steward,
+    write_script,
+)
 from lanefixtures import DEEP, GIT_ENV, git
 
-from steward import config, dispatch, doctor, events, init, lease, log, plain, process, project, syncthing
+from steward import (
+    cache,
+    config,
+    dispatch,
+    doctor,
+    events,
+    init,
+    lease,
+    log,
+    plain,
+    process,
+    project,
+    syncthing,
+)
 from steward.project import registered
 
 
@@ -1376,3 +1400,157 @@ def test_init_prints_a_refusal_of_orcas_withheld_with_its_own_words(tmp_path, fa
     withheld = "steward withheld what it did not write, which holds a secret-shaped string (Google API key)"
     assert result.returncode == 1 and key not in result.stdout + result.stderr
     assert result.stderr.startswith(f"steward init: {withheld}: repo add"), result.stderr
+
+
+# `steward watch sync` (#669): the block alone, kept up to date while a root coordinates here.
+
+
+def synced_in(root, *repos):
+    """A project.toml listing `repos` at `root`, as Syncthing brings one another machine wrote."""
+    root.mkdir(parents=True, exist_ok=True)
+    tables = [f'[[repos]]\nname = "{name}"\nslug = "o/{name}"\n' for name in repos]
+    (root / "project.toml").write_text("\n".join(tables))
+
+
+def ours(projects):
+    """The lines of each project's and checkout's own in `.stignore`, the owner's `/mine` aside."""
+    lines = (projects / ".stignore").read_text(errors="replace").splitlines()
+    return [line for line in lines if line.startswith("/") and not line.startswith(("//", "/mine"))]
+
+
+def block_of(name, *repos):
+    """The lines steward's block holds for the project `name` that lists `repos`."""
+    clones = [f"/{name}/src/{each}" for repo in repos for each in (repo, f".{repo}.clone")]
+    return [f"/{name}/.git", f"/{name}/.git.partial", *clones, f"/{name}/local"]
+
+
+def sync_events(root):
+    """The kind of each event `watch sync` logged of the block."""
+    with contextlib.closing(cache.refresh(root)) as connection:
+        return [row["kind"] for row in cache.query(connection, kind="sync")]
+
+
+def test_the_sync_watcher_follows_each_project_that_appears_changes_its_repos_or_goes_away(
+    isolated_env, made, watching
+):
+    projects = isolated_env / "Projects"
+    root, other, path = initialised(projects / "app", made), projects / "other", projects / ".stignore"
+    path.write_bytes(b"/mine/above\n")
+    watcher = watching("sync", root)
+    assert watcher.line() == "START sync -"
+    soon(lambda: ours(projects) == block_of("app"), "the root's own lines")
+    with path.open("ab") as file:
+        file.write(b"/mine/\xff below")  # no line break at its end
+    synced_in(other, "web")
+    soon(lambda: ours(projects) == block_of("app") + block_of("other", "web"), "the new project's lines")
+    synced_in(other, "api", "web")
+    soon(lambda: ours(projects) == block_of("app") + block_of("other", "api", "web"), "the new repo's lines")
+    # Deleted on another machine: Syncthing leaves what it ignores, whose line stays while it is here
+    (other / "local" / "cache").mkdir(parents=True)
+    (other / "project.toml").unlink()
+    soon(lambda: ours(projects) == [*block_of("app"), "/other/local"], "what is left of it excluded still")
+    shutil.rmtree(other)
+    soon(lambda: ours(projects) == block_of("app"), "the lines of the project that went away gone")
+    # Nothing changed since: the file is not written again, and nobody is told of what steward did itself
+    soon(lambda: sync_events(root).count("sync.written") == 5, "the last write's event")
+    before = path.stat()
+    watcher.quiet()
+    assert (path.stat().st_ino, path.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    held = path.read_bytes()
+    assert held.endswith(syncthing.END + b"\n/mine/above\n/mine/\xff below")
+    assert sync_events(root) == ["sync.written"] * 5
+
+
+@pytest.mark.parametrize("cause", ["project.toml", "link", "markers"])
+def test_the_sync_watcher_says_once_why_it_cannot_write_the_block_until_it_can_again(
+    isolated_env, made, watching, cause
+):
+    projects = isolated_env / "Projects"
+    root, other, path = initialised(projects / "app", made), projects / "other", projects / ".stignore"
+    synced_in(other, "web")
+    init.block(projects, root, os.environ)
+    good = path.read_bytes()
+
+    def stop_it():
+        if cause == "project.toml":
+            (other / "project.toml").write_text("[[repos]\n")
+        elif cause == "link":
+            (other / "local").symlink_to(isolated_env)
+        else:
+            path.write_bytes(good.replace(syncthing.END + b"\n", b""))
+        return path.read_bytes()
+
+    said = {
+        "project.toml": f"steward cannot read the repos of {other / 'project.toml'}: ",
+        "link": f"{other / 'local'} is a link, and steward's block of .stignore excludes it by that path "
+        "alone, so what it leads to would sync by its own; replace the link with a directory",
+        "markers": f"{path} holds 1 begin and 0 end lines of steward's block, where it keeps one of each, in "
+        "that order; remove the stray marker lines",
+    }[cause]
+    broken = stop_it()
+    for start in ("the first", "one armed again"):
+        watcher = watching("sync", root)
+        assert watcher.line().startswith("START sync ")
+        if start == "the first":
+            line = watcher.line()
+            assert line.startswith(f"SYNC .stignore steward cannot bring its block of {path} up to date")
+            assert f"The cause: {said}" in line
+        watcher.quiet()
+        assert path.read_bytes() == broken  # left as it is
+        if start == "the first":
+            watcher.stop()
+    if cause == "project.toml":
+        synced_in(other, "web")
+    elif cause == "link":
+        (other / "local").unlink()
+    else:
+        path.unlink()
+    soon(lambda: sync_events(root) == ["sync.stuck", "sync.written"], "the block up to date again")
+    assert path.read_bytes() == good
+    stop_it()  # another time, so said again
+    assert said in watcher.line()
+
+
+def test_the_sync_watcher_of_a_root_elsewhere_keeps_only_a_block_steward_wrote(tmp_path, made, isolated_env):
+    root, projects = initialised(tmp_path / "project", made), isolated_env / "Projects"
+    path = projects / ".stignore"
+    synced_in(projects / "other", "web")
+    init._tick(root, dict(os.environ))
+    assert not path.exists()
+    path.write_bytes(b"/mine\n")
+    init._tick(root, dict(os.environ))
+    assert path.read_bytes() == b"/mine\n" and sync_events(root) == []
+    path.write_bytes(syncthing.BEGIN + b"\n" + syncthing.END + b"\n/mine\n")
+    init._tick(root, dict(os.environ))
+    assert ours(projects) == block_of("other", "web") and path.read_bytes().endswith(b"\n/mine\n")
+
+
+def test_a_write_of_the_block_never_puts_back_one_another_coordinator_brought_up_to_date(
+    isolated_env, made, monkeypatch
+):
+    # The first has planned its block when a project appears, which the second, of another root, writes
+    projects = isolated_env / "Projects"
+    root, other = initialised(projects / "app", made), projects / "other"
+    synced_in(other)
+    planned, go, plan = threading.Event(), threading.Event(), syncthing.planned
+
+    def slow(*args, **kwargs):
+        found = plan(*args, **kwargs)
+        if threading.current_thread() is first:
+            planned.set()
+            assert go.wait(20)
+        return found
+
+    monkeypatch.setattr(syncthing, "planned", slow)
+    first, second = (
+        threading.Thread(target=init.block, args=(projects, each, os.environ)) for each in (root, other)
+    )
+    first.start()
+    assert planned.wait(20)
+    synced_in(projects / "third", "web")
+    second.start()
+    second.join(0.5)  # where nothing holds it, its write is done by now, and the first's would undo it
+    go.set()
+    for thread in (first, second):
+        thread.join(20)
+    assert ours(projects) == block_of("app") + block_of("other") + block_of("third", "web")

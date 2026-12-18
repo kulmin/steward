@@ -1014,7 +1014,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   user owns, whose `chown` clears its EPERM too; a step after git's warning reads no errno. The words come
   marked from where they arise: an Orca call's error holds the system's behind `The system said:` and
   what `ORCA_*` say behind `Why:` or `Its name:`, a held batch's dispatch id, which its worker chose, sits
-  behind `The dispatch:`. Every lock steward takes or probes, under `local/` or the registry's `init.lock`,
+  behind `The dispatch:`. Every lock steward takes or probes, under `local/` or beside the registry,
   goes through `watch.locked` or `watch.held`, each of which requires steward's cause, so each refuses in
   that one form, and so does the cache's directory (`cache.Unreachable`); what an Orca call's `until`, a
   check of steward's own, raises passes as it is, for that check's own form.
@@ -2215,6 +2215,8 @@ and never repeats an unchanged state:
   stderr) and printed by a later drain.
 - `steward watch tool` keeps the tool's checkout at its branch's tip on origin (above, Updating), and prints
   `TOOL <checkout> <why>` once per state when it cannot. It needs no lease, as it changes this host alone.
+- `steward watch sync` keeps steward's block of this machine's `~/Projects/.stignore` up to date (§6.3), and
+  prints `SYNC .stignore <why>` once per cause when it cannot. It needs no lease, as it changes this host alone.
 - `steward watch restart` restarts the coordinator's session and Orca's app onto the version installed
   (above, Restarts onto an installed update), and prints `RESTART <orca|claude|codex> <why>` once when it
   could not, and `PROVE <version> <step>` once when Orca runs a version steward was not proven on.
@@ -3074,7 +3076,8 @@ include, so **every whole-tree exclusion comes first and the nested `!` includes
 /CargoClaimSolutions/freightclaims/src/.github
 /CargoClaimSolutions/freightclaims/src/ops
 /CargoClaimSolutions/freightclaims/local
-// every git checkout under ~/Projects outside a project, at any depth, whole
+// every git checkout under ~/Projects outside a project, at any depth, whole, and the `local` a project that
+// went away left here
 /<other checkout>
 // steward: its block ends; every line outside the block is the owner's, kept as it is
 // 2. nested includes LAST: the owner's own lines, if any
@@ -3098,8 +3101,24 @@ and the SQLite cache, which a sync would tear or carry to a machine where they m
 different depths, so the exclusions are anchored per project rather than written as depth wildcards: a bare `**/src` would also
 drop the `src` folders inside the synced reference code. The file is never synced and `projects.toml` is
 machine-local, so `init` (which `install` runs) and `resume` register every `project.toml` found under
-`~/Projects` and regenerate the blocks before anything is cloned (`syncthing.planned`, the one generation both
-write and doctor checks). The block of the root whose `src/` holds the checkout steward runs from,
+`~/Projects` and regenerate the blocks before anything is cloned (`syncthing.planned`, the one generation all
+write, by `init.block`, and doctor checks).
+
+**Kept up to date (#669).** A project made on one machine syncs to the others, whose own `.stignore` does not
+list it yet. So `steward watch sync`, which every root arms whether or not its host holds the lease, brings the
+block up to date every minute as a project appears, changes its repos or goes away, and writes nothing while it
+is. `lane start` does so itself where the file does not already exclude what steward makes in the root
+(`init.ensure_blocked`), as `init` and `resume` do before they clone, so no lane and no clone waits on that minute. A
+start whose lines are there goes on whatever keeps the block from being written. `init.block` is the one
+writer, under one lock of this host's (`stignore.lock` beside the registry) from the scan to the write, so no
+coordinator puts back a block another has just renewed. Where it cannot be written (a `project.toml` that does
+not load, a linked folder, marker lines out of their pair), the log holds why (`sync.stuck`), said as one `SYNC`
+line per cause until the block is up to date again (`sync.written`). A root outside `~/Projects` keeps up a
+block that is there and starts none. A project deleted on another machine leaves its `local/` here, as
+Syncthing deletes nothing it ignores: its line stays until that is gone, so it never syncs back. A machine on
+which no root runs has no watcher: its block is as the last `init`, `resume` or `lane start` there left it.
+
+The block of the root whose `src/` holds the checkout steward runs from,
 `<root>/src/<repo>` strictly below `~/Projects`, is always written, even before that root's `project.toml`
 syncs in, so the tool's clone never syncs wherever its root is (#471, #646); a lane's worktree or a checkout
 outside `~/Projects` adds none. The scan that finds them
@@ -4816,7 +4835,7 @@ owner's ruling of 2026-10-19.
     Nothing of steward lives outside the root: the agent key file is at `<root>/local/keys/` (§6.5), and the
     host id at `<root>/local/host-id` (§3), whose old file beside the registry is read only to adopt it. The named exceptions are the registry
     (`~/.config/steward/projects.toml`, a machine's index of roots that holds no project data) with the
-    `init.lock` beside it that guards it, whose directory lane starts lock (§2), and the files other tools read where they look for them
+    `init.lock` beside it that guards it and the `stignore.lock` that guards steward's block (§6.3), whose directory lane starts lock (§2), and the files other tools read where they look for them
     (`~/.local/bin/steward`, the skill links, Claude's memory link, `~/Projects/.stignore`, a user service
     unit, the alarm's launchd agent and, while `steward alarm on` runs, its test's (#594), the tmux socket `steward-<hash>` in tmux's directory of a lane started before #449, §2), and the one
     record steward writes into another tool's own file: a Claude Orca lane's worktree marked trusted in

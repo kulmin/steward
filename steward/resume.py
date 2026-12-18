@@ -507,14 +507,14 @@ def _vouch(root: Path, previous: lease.Lease | None) -> None:
 def _projects(root: Path, environ: dict[str, str]) -> None:
     """Step 4's first part, made before step 1, as §6.3 has it before anything is cloned: every project under
     ~/Projects registered and steward's block of `~/Projects/.stignore` written anew from them
-    (`syncthing.planned`), so what resume makes after it, `local/` and each clone, its staging name too, is
+    (`init.block`), so what resume makes after it, `local/` and each clone, its staging name too, is
     excluded from the synced folder before it is there: Syncthing reads `.stignore` again before each scan, on
     Linux and macOS alike. Refused first, as `planned` refuses, and unless the root syncs correctly through
     ~/Projects (`syncthing.unsynced`, by the reason and fix init and doctor give), as no other folder reads
     that `.stignore`; then where the folder that holds it is paused or sends nothing (`handoff._folder`).
     Each `[[repos]]` checkout is then cloned or fetched in step 4 (`_repo`)."""
     projects = syncthing.projects(environ)
-    plan = roots, _, text = syncthing.planned(projects, root)
+    plan = roots, *_ = syncthing.planned(projects, root)
     try:
         folders = syncthing.rest(environ, "/rest/config/folders")
         index = syncthing.indexed(environ, projects, folders)
@@ -527,8 +527,7 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
     for found in [*roots, root]:
         if _written(registry_path(environ), stat.S_IFREG, functools.partial(register, found, environ)):
             _say(f"registered: {found}")
-    path = projects / ".stignore"
-    _written(path, stat.S_IFREG, lambda: events.replace(path, text, top=projects))
+    init.block(projects, root, environ)
     _say(f"projects: {len(roots)} under {projects} registered, and steward's block of .stignore written")
 
 

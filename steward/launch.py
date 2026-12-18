@@ -229,7 +229,7 @@ def run_adopt(args: argparse.Namespace) -> int:
         root = resolve(args.project, environ, working_dir()).root
         if (found := environment.session()) is None:
             if environment.agent(environ) == "codex":  # its sandbox hides it: this says so, never who it is
-                raise _again(root)
+                raise _again(root, "this shell sees no Codex process above it, as in a sandbox that hides it")
             raise Refused(
                 "no Claude or Codex process runs this command, as far as this shell sees, so there is no"
                 " session to adopt: the session that is to coordinate runs it itself, outside any sandbox"
@@ -329,32 +329,48 @@ def _fit(root: Path, agent: str, given: str, pid: int) -> None:
     """Refuse the `agent` session of process `pid`, with the arguments `given`, unless it can be the root of
     `root`: one not started there reads no guard of the root's. Codex reads its file only as it starts, so one
     that started before what it needs was there is refused too, and one whose tools run in a shared server,
-    which outlives it and serves others, so no watcher could end with it: each as `_again` says."""
-    at, name = process.cwds().get(pid), dispatch.NO_ASK_FILES[agent]
+    which outlives it and serves others, so no watcher could end with it. Each refusal names what did not
+    hold."""
+    at, file = process.cwds().get(pid), root / dispatch.NO_ASK_FILES[agent]
     here = at is not None and events.same(at, root)
+    where = (
+        ("this shell cannot read which folder it runs in, as in a sandbox",)
+        if at is None
+        else ("it runs in ", dispatch.Written(at), ", not at the root")
+    )
     if agent == "codex":
-        ready = (
-            here and given.split()[:1] != ["app-server"] and init.guard_root(root, write=False)["codex"][0]
-        )
-        if not ready or (root / name).stat().st_ctime > process.begun(pid):
-            raise _again(root)
+        if given.split()[:1] == ["app-server"]:  # first, as `pid`, so `at` too, is then the server's
+            raise _again(root, "its tools run in a shared `codex app-server`, which outlives it")
+        if not here:
+            raise _again(root, *where)
+        if not init.guard_root(root, write=False)["codex"][0]:
+            raise _again(root, f"steward did not find in {file} all that a Codex coordinator reads there")
+        if (late := file.stat().st_ctime - process.begun(pid)) > 0:
+            raise _again(
+                root,
+                f"by this machine's clock, the last change of {file} is {late:.2f} s or more later than this"
+                " Codex's start, and Codex is only known to read it as it starts",
+            )
     elif not here:
         raise dispatch.Refusal(
-            f"this claude session does not read {root / name}, whose guard keeps it off the owner: it was not"
-            " started at the root but in ",
-            dispatch.Written(at or "a directory steward cannot read"),
+            f"this claude session is not known to read {file}, whose guard keeps it off the owner: ",
+            *where,
             ". Start it again at the root, or with `steward root`",
         )
 
 
-def _again(root: Path) -> Refused:
-    """The one refusal of a Codex session, whatever keeps it from coordinating, once its file holds what
-    steward can add (`_guards`): first each step that mends what the next one's still lacks."""
+def _again(root: Path, *why: str) -> dispatch.Refusal:
+    """The refusal of a Codex session, which says `why` it cannot coordinate, then the one step whatever the
+    cause, once its file holds what steward can add (`_guards`): first each step that mends what the next
+    one's still lacks."""
     _guards(root)
     guarded, said = init.guard_root(root, write=False)["codex"]
-    return Refused(
-        f"{'' if guarded else f'{said}. Then '}quit this Codex and start `codex --no-daemon` at the root, and"
-        " trust the folder if it asks"
+    return dispatch.Refusal(
+        "this codex session cannot coordinate: ",
+        *why,
+        "; ",
+        dispatch.Written("" if guarded else f"{said}. Then "),
+        "quit this Codex and start `codex --no-daemon` at the root, and trust the folder if it asks",
     )
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
+import functools
 import itertools
 import json
 import os
@@ -18,7 +19,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import TypeVar
 
-from steward import cache, config, dispatch, environment, events, log, orca, plain, process, syncthing, watch
+from steward import config, dispatch, environment, events, log, orca, plain, process, syncthing, watch
 from steward.config import ConfigError
 from steward.dispatch import Denied, Marked, Refusal, Refused, Written, restorable
 from steward.project import ProjectError, register, registered, registry_path, unregister, utf8
@@ -93,7 +94,7 @@ def _init(root: Path, environ: dict[str, str], new: bool) -> int:
         # share, as Syncthing never syncs that file (#471). Each refusal of the root's sync comes first.
         projects = syncthing.projects(environ)
         if under := events.within(root, projects):
-            syncthing.planned(projects, root, new=True)
+            syncthing.planned(projects, root, new=True, prune=True)
         if not new and (under or syncthing.synced(root)):
             if under:
                 _blocked(projects, root, environ, new=True)
@@ -224,7 +225,7 @@ def _move(root: Path, old: Path, project: config.Config, environ: Mapping[str, s
     move out of ~/Projects too, so a move that cannot finish changes nothing."""
     projects = syncthing.projects(environ)
     if events.within(old, projects) or events.within(root, projects):
-        syncthing.planned(projects, root)
+        syncthing.planned(projects, root, prune=True)
     pairs = claude_dirs(old, root, project, environ)
     for gone, new in pairs:
         if os.path.lexists(new):
@@ -283,41 +284,62 @@ def _synced(root: Path, environ: Mapping[str, str]) -> None:
 def _blocked(
     projects: Path, root: Path, environ: Mapping[str, str], *, new: bool = False
 ) -> tuple[list[Path], bytes]:
-    """`block`, said; the project roots under `projects` and what its `.stignore` holds now."""
-    roots, kept, text = block(projects, root, environ, new=new)
+    """`block`, its stale lines dropped (`prune`), said with each; the project roots under `projects` and what
+    its `.stignore` holds now."""
+    roots, kept, text = block(projects, root, environ, new=new, prune=True)
     path = projects / ".stignore"
     if kept == text:
         print(log.inert(f"ok: steward's block of {path} is as steward writes it"))
     else:
         print(log.inert(f"written: steward's block of {path}"))
+    now = syncthing.exclusions(text)
+    for line in syncthing.exclusions(kept):
+        if line not in now:
+            print(log.inert(f"dropped from steward's block: {line}"))
     return roots, text
 
 
 def block(
-    projects: Path, root: Path | None, environ: Mapping[str, str], *, new: bool = False
+    projects: Path,
+    root: Path | None,
+    environ: Mapping[str, str],
+    *,
+    new: bool = False,
+    prune: bool = False,
 ) -> tuple[list[Path], bytes, bytes]:
-    """Write steward's block of `projects/.stignore` anew where it differs from what the projects there need
-    now, and return that plan (`syncthing.planned`). Its one writer, for init, resume, a lane's start and
-    `steward watch sync`: this host's lock is held from the scan to the write, so none of them, of any root,
-    puts back a block another has brought up to date since (#669). It is taken inside init's own (`locked`),
-    never around it."""
+    """Add to steward's block of `projects/.stignore` each line the projects there need now and it lacks, and
+    return that plan (`syncthing.planned`). Its one writer, for init, which alone drops lines too (`prune`),
+    resume, a lane's start and `steward watch sync`: this host's lock is held from the scan to the write, so
+    none of them, of any root, puts back a block another has brought up to date since (#669). What no lock of
+    steward's binds, an editor or Syncthing's GUI, may save the file meanwhile, so it is read again right
+    before the write, and planned anew where it differs. The lock is taken inside init's own (`locked`), never
+    around it."""
     registry, path = registry_path(environ), projects / ".stignore"
     cause = f"steward cannot take the lock of its block of {path}, so it does not write it"
     with watch.locked(registry.with_name("stignore.lock"), top=registry.parent, cause=cause):
-        plan = _, kept, text = syncthing.planned(projects, root, new=new)
-        if kept != text:
-            _written(path, stat.S_IFREG, lambda: events.replace(path, text, top=projects))
-    return plan
+        while True:
+            plan = _, kept, text = syncthing.planned(projects, root, new=new, prune=prune)
+            if kept == text:
+                return plan
+            if syncthing.held(path) == kept:
+                _written(path, stat.S_IFREG, functools.partial(events.replace, path, text, top=projects))
+                return plan
 
 
 def ensure_blocked(root: Path, project: config.Config, environ: Mapping[str, str]) -> None:
     """Before a lane starts: steward's block written (`block`) unless `~/Projects/.stignore` already excludes
-    what steward makes in the root, so a project that synced in a moment ago, before `steward watch sync` saw
-    it, sends no lane's worktree. One that is excluded starts with no scan, so another project's broken
-    project.toml, which keeps the block from being written, stops no lane of this one."""
+    what steward makes in the root, as its first matching line decides each path, so a project that synced in
+    a moment ago, before `steward watch sync` saw it, sends no lane's worktree. One whose lines are there
+    starts with no scan, so another project's broken project.toml, which keeps the block from being written,
+    stops no lane of this one; one the block excludes whole refuses there."""
     projects = syncthing.projects(environ)
-    own = syncthing.blocked({PurePosixPath(): {repo.name for repo in project.repos}})
-    if events.within(root, projects) and any(syncthing.synced(root / path) for path in own):
+    if not events.within(root, projects):
+        return
+    text = syncthing.held(projects / ".stignore")
+    at = PurePosixPath(*syncthing.under(projects, root).relative_to(projects).parts)
+    own = syncthing.blocked({at: {repo.name for repo in project.repos}})
+    whole = syncthing.ignored(syncthing.exclusions(text), at.parts)
+    if whole or not all(syncthing.ignored(syncthing.patterns(text), path.parts) for path in own):
         block(projects, root, environ)
 
 
@@ -681,37 +703,39 @@ def _written(path: Path, kind: int, write: Callable[[], T]) -> T:
 
 def _tick(root: Path, environ: dict[str, str], *_) -> None:
     """Bring steward's block of this machine's `~/Projects/.stignore` up to date (`block`), and say in the log
-    why it cannot be (`sync.stuck`), once per cause until it is again (`sync.written`): by the log, so a
-    watcher started again says nothing twice. For a root elsewhere, only where the file holds a block of
-    steward's already, as no one set up the sync there otherwise."""
-    projects = syncthing.projects(environ)
-    path, why = projects / ".stignore", None
+    why it cannot be (`sync.stuck`), once per cause, steward's own words (`watch.told`), until it is again
+    (`sync.written`). For a root elsewhere, only where the file holds a block of steward's already, as no one
+    set up the sync there otherwise, or it was told, as a step may be to remove the block whole."""
+    projects, told = syncthing.projects(environ), watch.told(root, environ, "sync")
+    path = projects / ".stignore"
     try:
         under = events.within(root, projects)
-        if not under and syncthing.BEGIN not in syncthing.held(path):
+        if not (under or told or syncthing.BEGIN in syncthing.held(path)):
             return
         _, kept, text = block(projects, root if under else None, environ)
     except watch.ERRORS as error:
-        why = plain.fitted(
-            f"steward cannot bring its block of {path} up to date, so what a project new here keeps on this "
-            "machine alone may sync; clear the cause, and steward writes it by itself. The cause: ",
-            *dispatch.parts(error),
+        why = Marked(
+            (
+                f"steward cannot bring its block of {path} up to date, so what a project new here keeps on "
+                "this machine alone may sync; clear the cause, and steward writes it by itself. The cause: ",
+                *dispatch.parts(error),
+            )
         )
-    host = events.host_id(root, environ, create=True)
-    with contextlib.closing(cache.refresh(root)) as connection:
-        rows = cache.query(connection, kind="sync", host=host, actor="monitor:sync")
-    stuck = itertools.takewhile(lambda row: row["kind"] == "sync.stuck", reversed(rows))
-    told = {row["text"] for row in stuck}
-    if why in told or (why is None and kept == text and not told):
-        return
-    kind = "sync.stuck" if why else "sync.written"
-    data = {"text": why or f"steward's block of {path} is up to date"}
-    events.append(root, kind, actor="monitor:sync", subject="sync:.stignore", data=data, environ=environ)
+        cause = plain.fitted(*why.split()[0])
+        if cause in told:
+            return
+        kind, data = "sync.stuck", {"cause": cause, "text": plain.fitted(*why)}
+    else:
+        if kept == text and not told:
+            return
+        kind, data = "sync.written", {"text": f"steward's block of {path} is up to date"}
+    who = {"actor": "monitor:sync", "subject": "sync:.stignore"}
+    events.append(root, kind, **who, data=data, environ=environ, inline=("cause",))
 
 
 watch.WATCHERS["sync"] = watch.Watcher(
     "SYNC once when steward cannot bring its block of this machine's ~/Projects/.stignore up to date, with "
-    "the cause; else it does as a project there appears, changes its repos or goes away",
+    "the cause; else it adds the lines of each project that appears there or lists a new repo",
     {"sync.stuck": "SYNC"},
     _tick,
     interval=60.0,

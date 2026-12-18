@@ -127,14 +127,19 @@ def own(name: str) -> bool:
     )
 
 
-def ignores(blocks: Mapping[PurePosixPath, Collection[str]], others: Collection[PurePosixPath]) -> str:
+def ignores(
+    blocks: Mapping[PurePosixPath, Collection[str]],
+    others: Collection[PurePosixPath],
+    before: Collection[str] = (),
+) -> str:
     """Steward's block of `~/Projects/.stignore`, as §6.3 generates it from `excluded`'s rules, which init and
     resume write between its marker lines (`stignore`): the whole-tree exclusions first,
     every `.git` among them, then each project's block (`blocks`: its path under ~/Projects and the names of
     its repos), its root's `.git` and the name it is made in, its listed clones under `src/`, each beside the
-    name it is made in, and its `local`, then each other checkout under ~/Projects whole, and each `local` a
-    project that went away left (`others`). It has no `!` include, so nothing comes back into what an
-    exclusion drops. Each name is written literally, each character Syncthing reads as a pattern's escaped."""
+    name it is made in, and its `local`, then each other checkout under ~/Projects whole (`others`), then
+    what else the block held `before`, line by line (`planned`). It has no `!` include, so nothing comes back
+    into what an exclusion drops. Each name is written literally, each character Syncthing reads as a
+    pattern's escaped."""
     lines = [
         "// 1. whole-tree exclusions, all before any `!` line",
         *(f"(?d)**/{name}" for name in TREE),
@@ -144,6 +149,11 @@ def ignores(blocks: Mapping[PurePosixPath, Collection[str]], others: Collection[
     ]
     lines += map(_literal, blocked(blocks))
     lines += ["// 3. each other git checkout under ~/Projects, whole", *map(_literal, sorted(others))]
+    if kept := [line for line in before if line not in lines]:
+        lines += [
+            "// 4. what steward excluded before; `steward init` drops what is gone from this disk",
+            *kept,
+        ]
     return "\n".join(lines) + "\n"
 
 
@@ -172,12 +182,15 @@ def _literal(path: PurePosixPath) -> str:
     return "".join(f"\\{char}" if char in WILDCARDS else char for char in anchored)
 
 
-def scan(projects: Path, new: Path | None = None) -> tuple[list[Path], list[Path]]:
+def scan(
+    projects: Path, new: Path | None = None, kept: Collection[Path] = ()
+) -> tuple[list[Path], list[Path]]:
     """The project roots under `projects` (each directory that holds a project.toml) and the other git
     checkouts there (each that holds a `.git` and no project.toml), at any depth, under a `src/` too, by one
     walk, bounded: it enters neither, since a project's root holds its own (§5) and a checkout is excluded
     whole, nor a `.git` or a `node_modules` anywhere (`STOPS`), nor Syncthing's own (`own`), whose
-    `.stversions` keeps old copies of projects. A directory steward cannot list refuses
+    `.stversions` keeps old copies of projects, nor a path in `kept`, which the block excludes whole: what is
+    there is no project, a checkout that became one included. A directory steward cannot list refuses
     (`dispatch.unlooked`), and so does a project or a checkout with a line break in a name of its path under
     `projects`, an ancestor's too, as no `.stignore` line can hold one. `new`, a path under `projects` init is
     about to make a root, is one where the walk reaches it: there already, or, below the deepest directory
@@ -187,9 +200,14 @@ def scan(projects: Path, new: Path | None = None) -> tuple[list[Path], list[Path
     roots, others, deepest = [], [], projects
     for top, directories, files in dispatch.walk(projects, onerror=dispatch.unlooked):
         at = Path(top)
-        root = "project.toml" in files and dispatch.probe(stat.S_ISREG, at / "project.toml")
-        if at != new and (root or (".git" in (*directories, *files) and at != projects)):
-            (roots if root else others).append(at)
+        out = at in kept
+        root = not out and "project.toml" in files and dispatch.probe(stat.S_ISREG, at / "project.toml")
+        checkout = ".git" in (*directories, *files) and at != projects
+        if at != new and (root or checkout or out):
+            if root:
+                roots.append(at)
+            elif checkout:
+                others.append(at)
             directories[:] = []
             continue
         if at == new:
@@ -213,26 +231,28 @@ def scan(projects: Path, new: Path | None = None) -> tuple[list[Path], list[Path
 
 
 def stignore(
-    path: Path, blocks: Mapping[PurePosixPath, Collection[str]], others: list[PurePosixPath]
-) -> tuple[bytes, bytes]:
-    """What `~/Projects/.stignore` holds (`path`), and what it is with steward's block (`ignores` of `blocks`
-    and `others`) between its marker lines (`BEGIN`, `END`) anew, every other line the owner's, kept byte for
-    byte (DESIGN §6.3): a file without the markers keeps all it holds, after the block,
-    so the block's exclusions come before any `!` line of the owner's. Markers out of their one pair refuse,
-    naming the fix; so does anything there but a file. Before it is returned, the whole file it will be is
-    read as Syncthing's first match reads it (`decides`) against one probe of each exclusion §6.3
+    path: Path,
+    kept: bytes,
+    blocks: Mapping[PurePosixPath, Collection[str]],
+    others: list[PurePosixPath],
+    before: list[str],
+) -> bytes:
+    """What `~/Projects/.stignore` (`path`), which holds `kept`, is with steward's block (`ignores` of
+    `blocks`, `others` and `before`) between its marker lines (`BEGIN`, `END`) anew, every other line the
+    owner's, kept byte for byte (DESIGN §6.3): a file without the markers keeps all it holds, after the
+    block, so the block's exclusions come before any `!` line of the owner's. Markers out of their one pair
+    refuse, naming the fix; so does anything there but a file. Before it is returned, the whole file it will
+    be is read as Syncthing's first match reads it (`decides`) against one probe of each exclusion §6.3
     requires: each whole-tree name wherever it is, each name with a whole-tree suffix as a class, which only
-    a line that excludes every such name proves (`suffix`), each project's block (`blocked`) and each
-    other checkout, each with all below it. A probe the file does not provably ignore refuses, naming the
-    line that decides it, an owner's above the block, as the block ignores each probe; or, where none
-    does, the checkout whose name no line can hold, as Syncthing reads each line without the spaces at its
-    ends."""
-    kept = held(path)
+    a line that excludes every such name proves (`suffix`), each project's block (`blocked`) and each other
+    checkout, each with all below it. A probe the file does not provably ignore refuses, naming the line that
+    decides it, an owner's above the block, as the block ignores each probe; or, where none does, the
+    checkout whose name no line can hold, as Syncthing reads each line without the spaces at its ends."""
     lines = kept.splitlines(keepends=True)
     begins, ends = (
         [n for n, line in enumerate(lines) if line.rstrip(b"\r\n") == marker] for marker in (BEGIN, END)
     )
-    block = ignores(blocks, others).encode(errors="surrogateescape")
+    block = ignores(blocks, others, before).encode(errors="surrogateescape")
     ours = b"".join((BEGIN, b"\n", block, END, b"\n"))
     if not begins and not ends:
         text = ours + kept
@@ -244,7 +264,7 @@ def stignore(
             "one of each, in that order; remove the stray marker lines, or the block whole with its markers, "
             "and steward writes it anew"
         )
-    read = [line.decode(errors="surrogateescape") for line in text.split(b"\n")]
+    read = patterns(text)
     probes = [
         *((str(path.parent / each), each.parts, False, False) for each in [*blocked(blocks), *others]),
         *((f"each {name} under {path.parent}", (name,), True, False) for name in (".git", *TREE)),
@@ -258,12 +278,12 @@ def stignore(
                 f"no line of {path} can exclude {what}, as Syncthing reads each line without the spaces at "
                 "its ends; rename it so no space ends its name"
             )
-        before = (
+        above = (
             f"{path} line {decided[0] + 1}, above steward's block, may let {what} back into the sync, as "
             "Syncthing's first matching line decides; move that line below the block"
         )
-        raise Refusal(*Marked((before,)).marked("The line", Written(read[decided[0]].strip())))
-    return kept, text
+        raise Refusal(*Marked((above,)).marked("The line", Written(read[decided[0]].strip())))
+    return text
 
 
 def held(path: Path) -> bytes:
@@ -276,6 +296,19 @@ def held(path: Path) -> bytes:
     except OSError as error:
         dispatch.unlooked(error)
         return b""
+
+
+def patterns(text: bytes) -> list[str]:
+    """The lines of `text`, a `.stignore`'s, as Syncthing splits them: at each line feed alone, where
+    `str.splitlines` also splits at characters a name may hold, such as U+2028."""
+    return text.decode(errors="surrogateescape").split("\n")
+
+
+def exclusions(text: bytes) -> list[str]:
+    """The lines of steward's block in `text`, a `.stignore`'s, that may exclude something: all but its
+    comments, the empty ones and an include, which steward never writes."""
+    lines = [line.strip() for line in patterns(text.partition(BEGIN)[2].partition(END)[0])]
+    return [line for line in lines if line and not line.startswith("//") and not _strip_prefixes(line)[1]]
 
 
 def projects(environ: Mapping[str, str]) -> Path:
@@ -295,22 +328,29 @@ def tool_root(projects: Path) -> Path | None:
     return root if events.within(root, projects) or (root / "project.toml").is_file() else None
 
 
-def planned(projects: Path, root: Path | None, *, new: bool = False) -> tuple[list[Path], bytes, bytes]:
+def planned(
+    projects: Path, root: Path | None, *, new: bool = False, prune: bool = False
+) -> tuple[list[Path], bytes, bytes]:
     """The project roots under `projects` (`scan`), and what `projects/.stignore` holds and is to hold, with
     steward's block from them (`stignore`), which init, doctor and resume read (`root` None for a watcher
     whose own root is not under `projects`, `init._tick`): the block of the project whose `src/` holds the
-    checkout steward runs from, even before its project.toml is there, then each project's as its project.toml
-    lists its repos, then what a project that went away left here (`_left`). Refused where `root` is not among
-    them, as no block would exclude what steward makes there; where a project.toml does not load, naming its
-    file and key, as its own commands would refuse it; where a project's `src`, `local` or listed `src/<repo>`
-    is a link (`unlinked`), the tool's project too; where `new`'s root holds a project or a checkout outside
-    its own `src/`, as each later walk stops at the new root, so `.stignore` would lose their lines and what
-    they exclude would sync; and where the block excludes a root, as one under a directory a whole-tree line
-    names (a `target`, a `Target` too, as a macOS peer reads every line ignoring case), naming the move, so
-    steward never writes a block that keeps a project it registers on this machine. Refused, too, where `root`
-    is `projects` itself, which holds every project. With `new`, `root` is one init is about to write the
-    skeleton project.toml in, a project that lists no repo, so each refusal comes before init writes anything
-    in the folder."""
+    checkout steward runs from, even before its project.toml is there, then each project's as its
+    project.toml lists its repos, then each line the block held before, as a project.toml away, cut or of
+    fewer repos tells nothing of what is still on this disk, and a lost line syncs it (#669). So a project
+    the block lists never becomes a checkout excluded whole, and what lies in a path the block excludes is no
+    project to it, a leftover lane's worktree or a checkout that became a project. With `prune`, init's, run
+    by a person, the lines of paths gone from this disk go, and so does the one that excludes `root` whole, a
+    checkout it was. Refused where `root` is not among them, as no block would exclude what steward makes
+    there; where a project.toml does not load, naming its file and key, as its own commands would refuse it;
+    where a project's `src`, `local` or listed `src/<repo>` is a link (`unlinked`), the tool's project too;
+    where `new`'s root holds a project or a checkout outside its own `src/`, as each later walk stops at the
+    new root, so `.stignore` would lose their lines and what they exclude would sync; and where the block
+    excludes a root, as one under a directory a whole-tree line names (a `target`, a `Target` too, as a macOS
+    peer reads every line ignoring case), or `root` by a line it held before, naming the move or init, so
+    steward never writes a block that keeps a project it registers on this machine. Refused, too, where
+    `root` is `projects` itself, which holds every project. With `new`, `root` is one init is about to write
+    the skeleton project.toml in, a project that lists no repo, so each refusal comes before init writes
+    anything in the folder."""
     if root is not None and not events.within(root, projects):
         raise Refused(
             f"{root} is not under {projects}, the Syncthing folder steward sets up (DESIGN §6.1), so it "
@@ -321,8 +361,16 @@ def planned(projects: Path, root: Path | None, *, new: bool = False) -> tuple[li
             f"{root} is the Syncthing folder that holds every project, so it is none itself; make the "
             "project in a directory under it"
         )
-    named = under(projects, root) if new else None
-    roots, others = scan(projects, named)
+    path, here = projects / ".stignore", root and under(projects, root)
+    kept = held(path)
+    before = exclusions(kept)
+    if prune:
+        whole = folded(_literal(PurePosixPath(*here.relative_to(projects).parts)))
+        before = [line for line in before if folded(line) != whole and _there(projects, line)]
+    if here:
+        _carried(path, here, [line for line in before if line.startswith("/")])
+    named = here if new else None
+    roots, others = scan(projects, named, {projects / at for line in before if (at := _named(line))})
     if root is not None and not any(events.same(found, root) for found in roots):
         raise Refused(
             f"steward's scan of {projects} does not reach {root}, as it enters no project, checkout, .git "
@@ -345,60 +393,76 @@ def planned(projects: Path, root: Path | None, *, new: bool = False) -> tuple[li
         unlinked(projects / at, names)
     listed = set(blocked(blocks))  # a clone a project lists has its line there, `steward`'s before it syncs
     others = [
-        path for other in others if (path := PurePosixPath(*other.relative_to(projects).parts)) not in listed
+        at
+        for other in others
+        if (at := PurePosixPath(*other.relative_to(projects).parts)) not in listed
+        and _literal(at / ".git") not in before
     ]
     if named is not None:
         new_root = PurePosixPath(*named.relative_to(projects).parts)
         for what, paths in (("project", sorted(blocks)), ("git checkout", others)):
-            if held := next((path for path in paths if new_root in path.parents), None):
+            if inside := next((at for at in paths if new_root in at.parents), None):
                 raise Refused(
-                    f"{named} holds the {what} {projects / held}, and steward's scan of {projects} stops "
+                    f"{named} holds the {what} {projects / inside}, and steward's scan of {projects} stops "
                     "at a project, so with one around it .stignore would lose its lines and what they "
                     "exclude would sync; make the new project elsewhere"
                 )
-    whole = {*listed, *others}
-    others += [path for path in _left(projects) if whole.isdisjoint((path, *path.parents))]
     lines = ignores(blocks, others).split("\n")  # the block alone, which has no include
     for found in roots:
-        names = found.relative_to(projects).parts
-        if (decided := decides(lines, names, fold=True)) is not None:  # the directory it names, on the way
-            out = next(
-                projects.joinpath(*names[:n])
-                for n in range(1, len(names) + 1)
-                if decides(lines, names[:n], fold=True)
-            )
-            excludes = Marked(
-                (
-                    f"steward's block of {projects / '.stignore'} excludes {out}, so the project {found} "
-                    f"there would sync to no other machine; move the project out of {out}",
-                )
-            )
-            raise Refusal(*excludes.marked("The line", Written(lines[decided[0]])))
-    return roots, *stignore(projects / ".stignore", blocks, others)
+        _carried(path, found, lines, fold=True)
+    return roots, kept, stignore(path, kept, blocks, others, before)
 
 
-def _left(projects: Path) -> list[PurePosixPath]:
-    """Each project's `local` that steward's block in `projects/.stignore` excludes and is on this disk still,
-    relative to `projects`: a project deleted on another machine leaves it here, as Syncthing deletes nothing
-    it ignores, and it would sync to every machine once its line went with the project's (#669)."""
-    block = held(projects / ".stignore").partition(BEGIN)[2].partition(END)[0]
-    lines = block.decode(errors="surrogateescape").splitlines()
-    paths = [
-        [_unescaped(name) for name in line[1:].split("/")]
-        for line in lines
-        if line.startswith("/") and line.endswith("/local")
-    ]
-    return [
-        path
-        for names in paths
-        if None not in names and os.path.lexists(projects / (path := PurePosixPath(*names)))
-    ]
+def _carried(path: Path, root: Path, lines: list[str], fold: bool = False) -> None:
+    """Refused where a line of steward's block of the `.stignore` at `path` excludes the project `root`: one
+    of `lines`, each read as `(?i)` with `fold` (`decides`). Without, they are those the block held before,
+    and the one that names the root itself is of a checkout that was there, which init drops."""
+    names = root.relative_to(path.parent).parts
+    if (decided := decides(lines, names, fold=fold)) is None:
+        return
+    out = next(  # the directory it names, on the way
+        path.parent.joinpath(*names[:n])
+        for n in range(1, len(names) + 1)
+        if decides(lines, names[:n], fold=fold)
+    )
+    step = f"move the project out of {out}"
+    if out == root and not fold:
+        step = f"run `steward init` at {root}, which writes the project's own lines in place of that one"
+    excludes = Marked(
+        (
+            f"steward's block of {path} excludes {out}, so the project {root} there would sync to no other "
+            f"machine; {step}",
+        )
+    )
+    raise Refusal(*excludes.marked("The line", Written(lines[decided[0]])))
+
+
+def _named(line: str) -> PurePosixPath | None:
+    """The one path under ~/Projects that `line`, of steward's block, excludes; None for any other pattern."""
+    names = [_unescaped(name) for name in line[1:].split("/")] if line.startswith("/") else [None]
+    return None if None in names else PurePosixPath(*names)
+
+
+def _there(projects: Path, line: str) -> bool:
+    """Whether `line` excludes one path (`_named`) and it is on this disk. A look that fails refuses, but
+    where a file is now in place of a directory on the way."""
+    if (at := _named(line)) is None:
+        return False
+    try:
+        os.lstat(projects / at)
+    except NotADirectoryError:
+        return False
+    except OSError as error:
+        dispatch.unlooked(error)
+        return False
+    return True
 
 
 def under(projects: Path, path: Path) -> Path:
-    """`path`, which is below `projects`, by its path under `projects`, as the walk names each directory."""
+    """`path`, which is `projects` or below it, by its path under `projects`, as the walk names each
+    directory."""
     real = Path(events.real(path))
-    return projects / real.relative_to(next(up for up in real.parents if events.same(up, projects)))
+    return projects / real.relative_to(next(up for up in (real, *real.parents) if events.same(up, projects)))
 
 
 def unlinked(project: Path, repos: Collection[str]) -> None:
@@ -820,7 +884,7 @@ def synced(path: Path) -> bool:
 def _ignored(folder: Path, parts: tuple[str, ...]) -> bool:
     try:
         # Through a link, as Syncthing reads it; one under `local/` a lane may have made, so never blocking
-        lines = events.contents(folder / ".stignore", follow=True).decode().splitlines()
+        lines = events.contents(folder / ".stignore", follow=True).decode().split("\n")
     except (OSError, UnicodeDecodeError):
         return False
     excluded = False
@@ -864,6 +928,11 @@ def decides(
         elif _excludes(pattern, parts, fold or case, anywhere, suffix):
             return at, True
     return None
+
+
+def ignored(lines: list[str], parts: tuple[str, ...]) -> bool:
+    """Whether the line of `lines` that `decides` `parts` provably ignores it."""
+    return (decided := decides(lines, parts)) is not None and decided[1]
 
 
 def _strip_prefixes(pattern: str) -> tuple[str, bool, bool]:

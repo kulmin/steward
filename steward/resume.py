@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import functools
-import itertools
 import math
 import os
 import re
@@ -860,14 +859,7 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
         secret.renew(root, environ)
     except Exception as error:  # which ends no watcher: doctor's `secret.agent` line says what is left
         watch.say("secret", error, "tool")
-    host = events.host_id(root, environ, create=True)
-    connection = cache.refresh(root)
-    try:
-        rows = cache.query(connection, kind="tool", host=host, actor="monitor:tool")
-    finally:
-        connection.close()
-    since = itertools.takewhile(lambda row: row["kind"] == "tool.stuck", reversed(rows))
-    told = {lanes.event_data(row).get("cause") for row in since}
+    told = watch.told(root, environ, "tool")
     written = 0
     try:
         said, changed, installs = _tool(root, output=2)  # stdout holds only the watcher's lines

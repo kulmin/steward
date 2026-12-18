@@ -15,6 +15,7 @@ import contextlib
 import datetime
 import fcntl
 import functools
+import itertools
 import json
 import math
 import os
@@ -111,6 +112,16 @@ KEPT: dict[str, dict] = {}
 # The unstamped wait of each lane `watch lanes` said PROMPT for: its sign of life, its key
 _UNSTAMPED: dict[str, tuple[str, str]] = KEPT.setdefault("unstamped", {})
 WATCHERS: dict[str, Watcher] = {}  # each watcher's module registers it (`names`); `lanes` is below
+
+
+def told(root: Path, environ: Mapping[str, str], name: str) -> set[str]:
+    """The cause of each `<name>.stuck` this host's watcher `name` logged since it last worked, as any other
+    event of its own says it did: by the log, so a watcher started again says nothing twice."""
+    host = events.host_id(root, environ, create=True)
+    with contextlib.closing(cache.refresh(root)) as connection:
+        rows = cache.query(connection, kind=name, host=host, actor=f"monitor:{name}")
+    since = itertools.takewhile(lambda row: row["kind"] == f"{name}.stuck", reversed(rows))
+    return {lanes.event_data(row).get("cause") for row in since}
 
 
 def names() -> list[str]:

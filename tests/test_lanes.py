@@ -1077,7 +1077,10 @@ def test_a_lane_starts_only_once_the_synced_folder_excludes_what_steward_makes_i
     lab.started("--kind", "investigate")
     assert b"\n/app/src/app\n/app/src/.app.clone\n/app/local\n" in path.read_bytes()
     # Another project's broken project.toml keeps the block from being written: it stops no lane of a root
-    # whose lines are there, and refuses one whose lines are not, before anything is made
+    # whose lines are there, whatever follows them, and refuses one whose lines are not, before anything is
+    # made
+    with path.open("ab") as file:
+        file.write(b"!keep.md\n#include more\n/mine/\xff\n")
     (projects / "other").mkdir()
     (projects / "other" / "project.toml").write_text("[[repos]\n")
     lab.started("--kind", "investigate")

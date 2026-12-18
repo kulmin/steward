@@ -41,8 +41,8 @@ judgement. It never does a lane's work itself.
    relay`. `steward root` or `steward adopt` already runs the watchers detached, each for as long as you
    run: `inbox`, `expectations`, `lanes`, `github` (the one GitHub poller, for every repo project.toml marks `watch =
    true`), `tool` (which keeps the installed steward at its branch's tip on origin, so never pull it by
-   hand), `sync` (which keeps steward's block of this machine's `~/Projects/.stignore` up to date as projects
-   sync in, change or go, so never run `steward init` for that), `restart` (which restarts this session onto a harness installed since it started, between two of
+   hand), `sync` (which adds to steward's block of this machine's `~/Projects/.stignore` what a project that
+   syncs in or lists a new repo needs, so never run `steward init` for that), `restart` (which restarts this session onto a harness installed since it started, between two of
    your turns, so never restart it by hand for one) and `checks <group>` for each group of `[[checks]]`;
    `github`, `inbox` and each `checks <group>` act only while this host holds the lease, skipping each tick
    until then, so only the holder judges a check. The relay prints each line they write and nothing else,
@@ -115,8 +115,9 @@ Every wake runs the same steps, in one turn:
      commit or code that failed its trial is another, so silence after a step does not show that it helped.
    - `SYNC .stignore <why>` from `watch sync`: steward cannot bring its block of this machine's
      `~/Projects/.stignore` up to date, so what a project new here keeps on this machine alone may sync. Clear
-     the cause it names (a `project.toml` that does not load, a linked folder, stray marker lines), in another
-     project through its coordinator; the watcher then writes the block by itself.
+     the cause it names (a `project.toml` that does not load, a linked folder, stray marker lines, a line that
+     excludes this root whole, which `steward init` there drops), in another project through its coordinator;
+     the watcher then writes the block by itself.
    - `RESTART <target> <why>` from `watch restart`: steward could not restart this session (`claude`,
      `codex`) or the app below onto the version installed, and says what runs now. It tries again only for
      a newer version, so clear the cause it names; a step only the owner can take (a display the user

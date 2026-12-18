@@ -180,8 +180,8 @@ stands when init runs, so `~/Projects` is settled first.
    tab, tick the `Projects` folder. Save.
 4. If anything under the Mac's `~/Projects` was added, renamed or moved since step 2, run
    `~/Projects/kulmin/steward/src/steward/install` again now. The block names each checkout as it stood, so
-   a checkout renamed since would be sent whole, and its old line would still keep a root of that name off
-   the Mac.
+   a checkout renamed since would be sent whole, and its old line, which only `install` or `steward init`
+   drops, would still keep a root of that name off the Mac.
 5. In the Mac's GUI: accept the Linux device, then accept the `Projects` share, with `~/Projects` as its folder
    path. Syncthing reads the `.stignore` that `install` wrote there.
 6. Wait until both GUIs show the folder Up to Date. On the Linux host, doctor's `sync` line now says OK.

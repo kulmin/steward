@@ -974,7 +974,9 @@ def test_init_on_a_second_machine_writes_the_stignore_block_before_the_share_the
     # is written
     plain = steward("init", str(projects / "TheBannonReport"))
     assert plain.returncode == 1 and "wait for the first sync" in plain.stderr
-    assert plain.stdout == f"written: steward's block of {projects / '.stignore'}\n"
+    gone = [f"dropped from steward's block: /steward/{name}" for name in (".git", ".git.partial", "local")]
+    written = f"written: steward's block of {projects / '.stignore'}"
+    assert plain.stdout.splitlines() == [written, *gone]  # init alone drops lines, of paths not on this disk
     lines = (projects / ".stignore").read_text().splitlines()
     assert "/TheBannonReport/local" in lines
 
@@ -1414,7 +1416,7 @@ def synced_in(root, *repos):
 
 def ours(projects):
     """The lines of each project's and checkout's own in `.stignore`, the owner's `/mine` aside."""
-    lines = (projects / ".stignore").read_text(errors="replace").splitlines()
+    lines = (projects / ".stignore").read_text(errors="replace").split("\n")
     return [line for line in lines if line.startswith("/") and not line.startswith(("//", "/mine"))]
 
 
@@ -1430,7 +1432,7 @@ def sync_events(root):
         return [row["kind"] for row in cache.query(connection, kind="sync")]
 
 
-def test_the_sync_watcher_follows_each_project_that_appears_changes_its_repos_or_goes_away(
+def test_the_sync_watcher_adds_the_lines_of_each_project_that_appears_or_lists_a_repo_and_drops_none(
     isolated_env, made, watching
 ):
     projects = isolated_env / "Projects"
@@ -1445,20 +1447,116 @@ def test_the_sync_watcher_follows_each_project_that_appears_changes_its_repos_or
     soon(lambda: ours(projects) == block_of("app") + block_of("other", "web"), "the new project's lines")
     synced_in(other, "api", "web")
     soon(lambda: ours(projects) == block_of("app") + block_of("other", "api", "web"), "the new repo's lines")
-    # Deleted on another machine: Syncthing leaves what it ignores, whose line stays while it is here
-    (other / "local" / "cache").mkdir(parents=True)
+    # Deleted on another machine: Syncthing leaves what it ignores, a lane's worktree with a project.toml of
+    # its own too, which is no project and keeps no other's lines out
+    synced_in(other / "local" / "worktrees" / "lane", "web")
     (other / "project.toml").unlink()
-    soon(lambda: ours(projects) == [*block_of("app"), "/other/local"], "what is left of it excluded still")
+    synced_in(projects / "third")
+    left = block_of("other", "api", "web")
+    soon(lambda: ours(projects) == block_of("app") + block_of("third") + left, "the third project's lines")
     shutil.rmtree(other)
-    soon(lambda: ours(projects) == block_of("app"), "the lines of the project that went away gone")
-    # Nothing changed since: the file is not written again, and nobody is told of what steward did itself
-    soon(lambda: sync_events(root).count("sync.written") == 5, "the last write's event")
+    # Nothing to add since: the file is not written again, and nobody is told of what steward did itself
+    soon(lambda: sync_events(root).count("sync.written") == 4, "the last write's event")
     before = path.stat()
     watcher.quiet()
     assert (path.stat().st_ino, path.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
     held = path.read_bytes()
     assert held.endswith(syncthing.END + b"\n/mine/above\n/mine/\xff below")
-    assert sync_events(root) == ["sync.written"] * 5
+    assert sync_events(root) == ["sync.written"] * 4
+    init.block(projects, root, os.environ, prune=True)  # as `steward init` does, run by a person
+    assert ours(projects) == block_of("app") + block_of("third")
+
+
+@pytest.mark.parametrize(
+    ("name", "toml"),
+    [
+        ("other", None),
+        ("ot\u2028her", None),
+        ("other", ""),
+        ("other", '[[repos]]\nname = "api"\nslug = "o/api"\n'),
+    ],
+    ids=["away", "away-a-line-separator-in-its-name", "empty", "cut-or-a-repo-delisted"],
+)
+def test_no_unattended_write_takes_away_or_widens_a_line_by_what_a_project_toml_says_for_now(
+    isolated_env, made, name, toml
+):
+    projects = isolated_env / "Projects"
+    root, other = initialised(projects / "app", made), projects / name
+    synced_in(other, "api", "web")
+    (other / ".git").mkdir()  # as init makes it, which a checkout that is no project has too
+    init.block(projects, root, os.environ)
+    lines = block_of("app") + block_of(name, "api", "web")
+    assert ours(projects) == lines
+    if toml is None:
+        (other / "project.toml").unlink()
+    else:
+        (other / "project.toml").write_text(toml)
+    init.block(projects, root, os.environ)
+    assert sorted(ours(projects)) == sorted(lines)
+    synced_in(other, "new")  # made anew at its path, or whole again: nothing keeps it from syncing in
+    init.block(projects, root, os.environ)
+    assert sorted(ours(projects)) == sorted({*lines, *block_of(name, "new")})
+
+
+def test_a_checkout_that_became_a_project_keeps_no_other_out_and_only_its_own_init_drops_its_line(
+    isolated_env, made, shared, capsys
+):
+    projects = isolated_env / "Projects"
+    root, checkout = initialised(projects / "app", made), projects / "acme" / "local"
+    (checkout / ".git").mkdir(parents=True)
+    init.block(projects, root, os.environ)
+    assert ours(projects) == [*block_of("app"), "/acme/local"]
+    (checkout / ".git").rmdir()
+    synced_in(checkout)
+    synced_in(projects / "third")
+    init.block(projects, root, os.environ)
+    assert ours(projects) == [*block_of("app"), *block_of("third"), "/acme/local"]
+    init.block(projects, root, os.environ, prune=True)  # another root's init leaves it too
+    assert ours(projects) == [*block_of("app"), *block_of("third"), "/acme/local"]
+    for start in (
+        lambda: init.block(projects, checkout, os.environ),
+        lambda: init.ensure_blocked(checkout, config.load(checkout), os.environ),
+    ):
+        with pytest.raises(dispatch.Refusal) as refused:
+            start()
+        assert log.recordable(*refused.value.args) == (
+            f"steward's block of {projects / '.stignore'} excludes {checkout}, so the project {checkout} "
+            f"there would sync to no other machine; run `steward init` at {checkout}, which writes the "
+            "project's own lines in place of that one. The line: /acme/local"
+        )
+    assert init.init(checkout, dict(os.environ)) == 0
+    assert "dropped from steward's block: /acme/local" in capsys.readouterr().out.splitlines()
+    assert ours(projects) == block_of("acme/local") + block_of("app") + block_of("third")
+
+
+def test_a_save_of_the_stignore_while_steward_plans_its_block_is_kept(isolated_env, made, monkeypatch):
+    projects = isolated_env / "Projects"
+    root, path, plan = initialised(projects / "app", made), projects / ".stignore", syncthing.planned
+    saves = [b"/mine/second\n", b"/mine/first\n"]
+
+    def saved_after(*args, **kwargs):
+        found = plan(*args, **kwargs)
+        if saves:
+            path.write_bytes(saves.pop())
+        return found
+
+    monkeypatch.setattr(syncthing, "planned", saved_after)
+    init.block(projects, root, os.environ)
+    assert ours(projects) == block_of("app") and path.read_bytes().endswith(b"\n/mine/second\n")
+
+
+def test_the_sync_watcher_says_once_that_it_cannot_write_in_the_folder(isolated_env, made):
+    # The system names the staging file, by another name each time
+    projects = isolated_env / "Projects"
+    root = initialised(projects / "app", made)
+    (projects / ".stignore").unlink(missing_ok=True)
+    projects.chmod(0o555)
+    try:
+        for _ in range(2):
+            init._tick(root, dict(os.environ))
+    finally:
+        projects.chmod(0o755)
+    assert sync_events(root) == ["sync.stuck"]
 
 
 @pytest.mark.parametrize("cause", ["project.toml", "link", "markers"])
@@ -1523,6 +1621,13 @@ def test_the_sync_watcher_of_a_root_elsewhere_keeps_only_a_block_steward_wrote(t
     path.write_bytes(syncthing.BEGIN + b"\n" + syncthing.END + b"\n/mine\n")
     init._tick(root, dict(os.environ))
     assert ours(projects) == block_of("other", "web") and path.read_bytes().endswith(b"\n/mine\n")
+    # Told of a stray marker line, its coordinator takes the step that removes the block whole
+    path.write_bytes(syncthing.BEGIN + b"\n/mine\n")
+    init._tick(root, dict(os.environ))
+    path.write_bytes(b"/mine\n")
+    init._tick(root, dict(os.environ))
+    assert ours(projects) == block_of("other", "web") and path.read_bytes().endswith(b"\n/mine\n")
+    assert sync_events(root) == ["sync.written", "sync.stuck", "sync.written"]
 
 
 def test_a_write_of_the_block_never_puts_back_one_another_coordinator_brought_up_to_date(

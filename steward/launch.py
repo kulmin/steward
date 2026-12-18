@@ -333,23 +333,28 @@ def _fit(root: Path, agent: str, given: str, pid: int) -> None:
     hold."""
     at, file = process.cwds().get(pid), root / dispatch.NO_ASK_FILES[agent]
     here = at is not None and events.same(at, root)
-    elsewhere = (
-        "it was not started at the root but in ",
-        dispatch.Written(at or "a directory steward cannot read"),
+    where = (
+        ("this shell cannot read which folder it runs in, as in a sandbox",)
+        if at is None
+        else ("it runs in ", dispatch.Written(at), ", not at the root")
     )
     if agent == "codex":
-        if not here:
-            raise _again(root, *elsewhere)
-        if given.split()[:1] == ["app-server"]:
+        if given.split()[:1] == ["app-server"]:  # first, as `pid`, so `at` too, is then the server's
             raise _again(root, "its tools run in a shared `codex app-server`, which outlives it")
+        if not here:
+            raise _again(root, *where)
         if not init.guard_root(root, write=False)["codex"][0]:
-            raise _again(root, f"{file} did not hold all that a Codex coordinator reads there as it starts")
+            raise _again(root, f"steward did not find in {file} all that a Codex coordinator reads there")
         if (late := file.stat().st_ctime - process.begun(pid)) > 0:
-            raise _again(root, f"{file} changed {late:.2f} s or more after this Codex read it at its start")
+            raise _again(
+                root,
+                f"by this machine's clock, the last change of {file} is {late:.2f} s or more later than this"
+                " Codex's start, and Codex is only known to read it as it starts",
+            )
     elif not here:
         raise dispatch.Refusal(
-            f"this claude session does not read {file}, whose guard keeps it off the owner: ",
-            *elsewhere,
+            f"this claude session is not known to read {file}, whose guard keeps it off the owner: ",
+            *where,
             ". Start it again at the root, or with `steward root`",
         )
 

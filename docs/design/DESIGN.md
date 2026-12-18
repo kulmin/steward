@@ -2124,12 +2124,13 @@ and never repeats an unchanged state:
     start, and one that wrote first is followed by `steward root`'s record, never written over it.
   - *Before the write,* in this order: it refuses in a lane or outside the root (the write gate); where no agent's
     process is above it, as in a sandbox that shows none; while another root on record lives; in a Claude session
-    not started at the root, which reads no guard there; and in a Codex session that runs in the shared `codex
-    app-server`, which outlives the session and serves others, so nothing could end with it, that was not
-    started at the root, or that started before its file there last changed, as Codex is only known to read it as
-    it starts (`launch._fit`). Its refusal names which of these it was, a hidden process too, then one step
-    whatever the cause (`launch._again`): quit it and start `codex --no-daemon` at the root, and trust the folder
-    if it asks, once the root's file holds what that one needs; a key the owner set otherwise is named first.
+    that does not run at the root, or whose folder steward cannot read, as it is not known to read the guard
+    there; and in a Codex session that runs in the shared `codex app-server`, which outlives the session and
+    serves others, so nothing could end with it, that does not run at the root either, or that started before
+    its file there last changed, as Codex is only known to read it as it starts (`launch._fit`). Its refusal
+    names which of these it was, a hidden process too, then one step whatever the cause (`launch._again`): quit
+    it and start `codex --no-daemon` at the root, and trust the folder if it asks, once the root's file holds
+    what that one needs; a key the owner set otherwise is named first.
     `--no-daemon`, as a plain `codex` joins a shared server that already runs, whatever the root's file says (0.177.4).
     Then what either agent's file lacks is written, and said; Claude's deny is one a running session takes up: a plain `claude` 2.1.346 in a directory with no `.claude/` asked through AskUserQuestion, and, once
     the deny was written there as it ran, told that a permission rule denied the tool (2026-12-14). A Claude whose

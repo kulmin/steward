@@ -530,7 +530,7 @@ def _syncing(
     scan, folder = _folder(root, environ)
     folder_id = scan["folder"]
     try:
-        _held(root, scan, environ, _carried(root, project))
+        _held(root, scan, environ, _carried(root, project, environ))
         peers = _peers(environ, folder)
         if to is not None:
             peers = {device: peer for device, peer in peers.items() if to in (device, peer[0])}
@@ -632,12 +632,15 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
         raise syncthing.Unreachable(syncthing.UNREAD) from None
 
 
-def _carried(root: Path, project: config.Config) -> dict[Path, list[Path]]:
+def _carried(root: Path, project: config.Config, environ: dict[str, str]) -> dict[Path, list[Path]]:
     """What of the root the next machine needs, by top-level area (the root itself for its own files): each
-    regular file `syncthing.needed` names, so a file steward starts to sync is needed with no change here."""
+    regular file `syncthing.needed` names, so a file steward starts to sync is needed with no change here, but
+    below what steward's block keeps here all the same (`syncthing.unlisted`)."""
     repos, areas = {repo.name for repo in project.repos}, {}
+    out = syncthing.unlisted(root, environ)
     for path, relative in walk(root, repos):
-        if syncthing.needed(relative, repos) and dispatch.probe(stat.S_ISREG, path, follow=False):
+        needs = syncthing.needed(relative, repos) and out.isdisjoint((relative, *relative.parents))
+        if needs and dispatch.probe(stat.S_ISREG, path, follow=False):
             areas.setdefault(root / relative.parts[0] if len(relative.parts) > 1 else root, []).append(path)
     return areas
 

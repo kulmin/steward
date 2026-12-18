@@ -539,7 +539,8 @@ def _root_repo(root: Path) -> tuple[str, ...]:
 
 def _sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     """Why the root syncs to no other machine, each reason as a line's parts; none when it does (DESIGN §6.3):
-    `~/Projects/.stignore` must hold steward's block as steward writes it now (`syncthing.planned`), the root
+    `~/Projects/.stignore` must hold each line of steward's block as init writes it now (`syncthing.planned`;
+    one more, as of a clone that is gone, costs nothing), the root
     must sync correctly through ~/Projects (`syncthing.unsynced`, the predicate init and resume decide by
     too), and then the Syncthing folder that holds it (`handoff._folder`, which also refuses one paused or
     sending nothing) must be shared with another device (`handoff._peers`). Each fix is named;
@@ -547,14 +548,15 @@ def _sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     projects, init = syncthing.projects(environ), f"run `steward init {quoted(root)}`"
     found: list[tuple[str, ...]] = []
     try:
-        plan = syncthing.planned(projects, root)
-        if plan[1] != plan[2]:
-            found.append(
-                (f"{projects / '.stignore'} lacks steward's block as steward writes it now; {init}",)
-            )
+        path = projects / ".stignore"
+        roots, kept, text = syncthing.planned(projects, root)
+        if set(syncthing.block(path, text)) <= set(syncthing.block(path, kept) or ()):
+            text = kept  # what the root syncs by: init would change nothing, or drop a line it has no use for
+        else:
+            found.append((f"{path} lacks steward's block as steward writes it now; {init}",))
         folders = syncthing.rest(environ, "/rest/config/folders")
         index = syncthing.indexed(environ, projects, folders)
-        reasons = syncthing.unsynced(projects, root, plan, folders, index, init)
+        reasons = syncthing.unsynced(projects, root, (roots, kept, text), folders, index, init)
         found += reasons
         if not reasons:  # so the folder that holds the root is ~/Projects
             folder = handoff._folder(root, environ)[1]

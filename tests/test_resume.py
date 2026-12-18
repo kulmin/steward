@@ -75,7 +75,7 @@ from steward import (
     watch,
 )
 from steward import resume as resume_module
-from steward.syncthing import BEGIN, END, TREE, ignores
+from steward.syncthing import BEGIN, END, OTHERS, TREE, ignores
 
 TAKER = "taker"  # the second machine's host id
 AGAIN = "; `steward resume` again is safe"
@@ -2026,7 +2026,19 @@ def test_a_resume_refuses_a_line_break_in_any_name_of_a_projects_path(lab, taker
 
 @pytest.mark.parametrize(
     "state",
-    ["owners", "broken", "twice", "reversed", "included", "nested", "suffix", "checkout", "spaced", "below"],
+    [
+        "owners",
+        "broken",
+        "twice",
+        "reversed",
+        "included",
+        "nested",
+        "suffix",
+        "checkout",
+        "spaced",
+        "below",
+        "whole",
+    ],
 )
 def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line_of_the_owners(
     lab, taker, capsys, state
@@ -2039,10 +2051,21 @@ def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line
         resume(capsys)
         first = path.read_bytes()
         assert first.startswith(begin) and first.endswith(end + owners) and b"\n/project/local\n" in first
-        # A run again writes the block anew where it is, and the owner's lines around it as they are
-        path.write_bytes(b"/mine\n" + first.replace(b"/project/local\n", b"") + b"\n/last\n")
+        # A run again adds the line the block lacks, after the projects' others, and keeps every byte there is
+        held, heading = first.replace(b"/project/local\n", b""), OTHERS.encode()
+        path.write_bytes(b"/mine\n" + held + b"\n/last\n")
         resume(capsys)
-        assert path.read_bytes() == b"/mine\n" + first + b"\n/last\n"
+        added = held.replace(heading, b"/project/local\n" + heading)
+        assert path.read_bytes() == b"/mine\n" + added + b"\n/last\n"
+        return
+    if (
+        state == "whole"
+    ):  # the root was a checkout, which init excluded whole: only a person's init drops that
+        path.write_bytes(begin + OTHERS.encode() + b"\n/project\n" + end)
+        assert resume(capsys, code=1).err == (
+            f"steward resume: {path} line 3 excludes {lab.projects}/project from the sync, so it stays on "
+            f"this machine; run `steward init` at the root{AGAIN}. The line: /project\n"
+        )
         return
     pair = begin + b"/old\n" + end
     if state == "below":  # the owner's lines below the block are Syncthing's after it: none is checked
@@ -2114,8 +2137,9 @@ def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line
     counts = {"broken": "1 begin and 0", "twice": "2 begin and 2", "reversed": "1 begin and 1"}[state]
     assert said == (
         f"steward resume: {path} holds {counts} end lines of steward's block, where it keeps one of each, in "
-        "that order; remove the stray marker lines, or the block whole with its markers, and steward writes "
-        f"it anew{AGAIN}\n"
+        "that order; repair those lines alone and keep every other: remove a stray one, or put back a "
+        f"missing one, `{BEGIN.decode()}` before the block's first line, `{END.decode()}` after its last"
+        f"{AGAIN}\n"
     )
     assert path.read_bytes() == written
 

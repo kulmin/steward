@@ -103,6 +103,22 @@ def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, shared, e
     assert result.stdout == f"steward {__version__}\n"
 
 
+def test_install_takes_no_line_from_steward_s_block_and_a_person_s_init_does(isolated_env, cloned):
+    # `steward watch tool` and resume run install, with nobody there, while a clone may be moved aside (#669)
+    path = isolated_env / "Projects" / ".stignore"
+    install(cloned)
+    gone, heading = b"/app/src/web\n", syncthing.OTHERS.encode() + b"\n"
+    path.write_bytes(path.read_bytes().replace(heading, gone + heading))
+    held = path.read_bytes()
+    assert gone in held
+    install(cloned)
+    assert path.read_bytes() == held
+    run = [cloned / "bin" / "steward", "init", cloned.parent.parent]
+    result = subprocess.run(run, capture_output=True, text=True, timeout=TIMEOUT)
+    assert "dropped from steward's block: /app/src/web\n" in result.stdout
+    assert path.read_bytes() == held.replace(gone, b"")
+
+
 @pytest.mark.parametrize("whose", ["steward's", "the owner's"])
 def test_install_removes_only_steward_s_links_to_a_renamed_skill(isolated_env, whose, unrooted):
     # A host installed before `steward` became `steward-entry` (#643); every update runs install again

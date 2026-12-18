@@ -114,10 +114,11 @@ Every wake runs the same steps, in one turn:
      then this host runs old code. The line is said again only when the checkout's HEAD, the cause, or the
      commit or code that failed its trial is another, so silence after a step does not show that it helped.
    - `SYNC .stignore <why>` from `watch sync`: steward cannot bring its block of this machine's
-     `~/Projects/.stignore` up to date, so what a project new here keeps on this machine alone may sync. Clear
-     the cause it names (a linked folder; a marker line of the block missing or stray, where you repair that
-     line alone and keep every other; a line above the block), in another project through its coordinator; the
-     watcher then writes the block by itself.
+     `~/Projects/.stignore` up to date for the place it names, so what is new there may sync; every other
+     project has its lines. Clear the cause (a linked folder; a folder steward cannot list; a project.toml
+     that does not load; a line above the block), in another project through its coordinator; the watcher then
+     writes the block by itself. A marker line of the block missing or stray stops every project's lines:
+     repair that line alone and keep every other.
    - `RESTART <target> <why>` from `watch restart`: steward could not restart this session (`claude`,
      `codex`) or the app below onto the version installed, and says what runs now. It tries again only for
      a newer version, so clear the cause it names; a step only the owner can take (a display the user

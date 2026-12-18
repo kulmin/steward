@@ -756,19 +756,21 @@ def test_a_handoff_refuses_before_any_change_on_a_folder_that_would_not_carry_th
 
 
 @pytest.mark.parametrize("project", ["home/Projects/app"], indirect=True)
-def test_a_handoff_asks_nothing_of_code_that_steward_s_block_keeps_here_though_no_list_names_it(
+def test_a_handoff_asks_nothing_of_a_delisted_clone_and_all_of_other_code_that_the_block_keeps_here(
     lab, syncthing, capsys
 ):
-    # A clone taken off the list, and reference code that was a checkout before the project was (#669)
-    for name in ("web", "ref"):
-        (lab.root / "src" / name).mkdir()
+    # A clone taken off the list, whose line stays, and reference code that a line keeps here: it was a
+    # checkout before the project was, or a project in it has one of its own (#669)
+    for name in ("web", "ref", "ref/example/local"):
+        (lab.root / "src" / name).mkdir(parents=True)
         (lab.root / "src" / name / "main.c").write_text("int x;\n")
         syncthing.files[f"home/Projects/app/src/{name}"] = "ignored"
-    path, lines = lab.root.parent / ".stignore", [BEGIN.decode(), "/app/src/web", OTHERS, END.decode()]
-    path.write_text("\n".join(lines))
-    assert f"does not sync {lab.root}/src/ref/main.c, which the next machine needs" in refused(capsys)
-    lines.insert(-1, "/app/src/ref")
-    path.write_text("\n".join(lines))
+    own = ["/app/src/web", "/app/src/ref/example/local"]
+    lines = [BEGIN.decode(), *own, OTHERS, "/app/src/ref", END.decode()]
+    (lab.root.parent / ".stignore").write_text("\n".join(lines))
+    for needed in ("ref/example/local/main.c", "ref/main.c"):
+        assert f"does not sync {lab.root}/src/{needed}, which the next machine needs" in refused(capsys)
+        (lab.root / "src" / needed).unlink()
     assert cli.main(["handoff", "--to", "peer"]) == 0
 
 

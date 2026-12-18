@@ -2038,6 +2038,7 @@ def test_a_resume_refuses_a_line_break_in_any_name_of_a_projects_path(lab, taker
         "spaced",
         "below",
         "whole",
+        "shut",
     ],
 )
 def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line_of_the_owners(
@@ -2066,6 +2067,19 @@ def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line
             f"steward resume: {path} line 3 excludes {lab.projects}/project from the sync, so it stays on "
             f"this machine; run `steward init` at the root{AGAIN}. The line: /project\n"
         )
+        return
+    if state == "shut":  # a folder steward cannot list, in a checkout made since, stops no project's lines
+        if os.geteuid() == 0:
+            pytest.skip("root lists every directory")
+        path.write_bytes(begin + end)
+        (lab.projects / "new" / ".git").mkdir(parents=True)
+        (lab.projects / "new" / "data").mkdir(mode=0)
+        said = resume(capsys).out
+        assert (
+            f"left out of steward's block of .stignore: steward cannot look at {lab.projects}/new/data"
+            in said
+        )
+        assert b"\n/project/local\n" in path.read_bytes()
         return
     pair = begin + b"/old\n" + end
     if state == "below":  # the owner's lines below the block are Syncthing's after it: none is checked

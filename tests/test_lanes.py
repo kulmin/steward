@@ -1076,20 +1076,25 @@ def test_a_lane_starts_only_once_the_synced_folder_excludes_what_steward_makes_i
     path.unlink(missing_ok=True)
     lab.started("--kind", "investigate")
     assert b"\n/app/src/app\n/app/src/.app.clone\n/app/local\n" in path.read_bytes()
-    # Another project's broken project.toml keeps the block from being written: it stops no lane of a root
-    # whose lines are there, whatever follows them, and refuses one whose lines are not, before anything is
-    # made
+    # Another project's link and another's broken project.toml stop no lane of this root, whatever follows the
+    # block, nor where there is none yet; a fault of its own does, before anything is made
     with path.open("ab") as file:
         file.write(b"!keep.md\n#include more\n/mine/\xff\n")
-    (projects / "other").mkdir()
-    (projects / "other" / "project.toml").write_text("[[repos]\n")
+    for name, text in (("linked", ""), ("broken", "[[repos]\n")):
+        (projects / name).mkdir()
+        (projects / name / "project.toml").write_text(text)
+    (projects / "linked" / "local").symlink_to(projects)
     lab.started("--kind", "investigate")
     path.unlink()
+    lab.started("--kind", "investigate")
+    written = path.read_bytes()
+    assert b"\n/app/src/app\n/app/src/.app.clone\n/app/local\n" in written and b"/linked/" not in written
+    path.write_bytes(b"!/app/local\n" + written)
     made = sorted((lab.root / "local" / "worktrees").iterdir())
     refused = lab.start("--kind", "investigate")
     assert refused.returncode == 1
-    assert f"steward cannot read the repos of {projects / 'other' / 'project.toml'}: " in refused.stderr
-    assert sorted((lab.root / "local" / "worktrees").iterdir()) == made and not path.exists()
+    assert f"may let {lab.root / 'local'} back into the sync" in refused.stderr
+    assert sorted((lab.root / "local" / "worktrees").iterdir()) == made
 
 
 def test_a_refused_start_leaves_only_its_branch_which_the_next_start_reuses(lab, monkeypatch):

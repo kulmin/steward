@@ -396,8 +396,9 @@ def start(
     # A root that synced in a moment ago, before `steward watch sync` saw it, sends no lane's worktree (#669)
     projects = syncthing.projects(environ)
     if events.within(root, projects):
-        repos = {repo.name for repo in project.repos}
-        init.block(projects, environ, functools.partial(syncthing.added, projects, root, repos))
+        faults, *_ = init.block(projects, environ, functools.partial(syncthing.added, projects, root))
+        if fault := next((fault for place, fault in faults.items() if events.same(place, root)), None):
+            raise fault  # any other project's stops no lane of this one: `steward watch sync` tells it
     # The lane slots and the host's memory, their lock and the cache the slots are counted from, before
     # anything is made or a resumed lane is stopped, which frees what the resume takes; counted again as the
     # launch record takes this lane's (below), which a start that took the last meanwhile refuses

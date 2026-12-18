@@ -514,7 +514,7 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
     Each `[[repos]]` checkout is then cloned or fetched in step 4 (`_repo`)."""
     projects = syncthing.projects(environ)
     roots, *_ = syncthing.planned(projects, root)
-    plan = roots, *syncthing.added(projects, root)
+    plan = roots, *syncthing.added(projects, root)[1:]
     try:
         folders = syncthing.rest(environ, "/rest/config/folders")
         index = syncthing.indexed(environ, projects, folders)
@@ -527,8 +527,10 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
     for found in [*roots, root]:
         if _written(registry_path(environ), stat.S_IFREG, functools.partial(register, found, environ)):
             _say(f"registered: {found}")
-    init.block(projects, environ, functools.partial(syncthing.added, projects, root))
+    faults, *_ = init.block(projects, environ, functools.partial(syncthing.added, projects, root))
     _say(f"projects: {len(roots)} under {projects} registered, and steward's block of .stignore written")
+    for fault in faults.values():
+        _say(log.recordable(init.LEFT_OUT, *dispatch.parts(fault)))
 
 
 def _arbiter(root: Path, project: config.Config, environ: dict[str, str]) -> tuple[Path, str] | None:

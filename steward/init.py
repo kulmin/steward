@@ -29,6 +29,7 @@ LAYOUT = ("state/log", "state/blobs", "rules")
 # local/, archive/, drop/) is no config, so the root's repository has none of them.
 GITIGNORE = "/*\n!/.gitignore\n!/project.toml\n!/rules/\n"
 COMMIT = "steward init"
+LEFT_OUT = "WARN: left out of steward's block of .stignore: "  # before why, as `init` and `resume` say it
 # The machine's attributes and ignore files, which git reads at their default paths even with no config file.
 UNSHARED = ("-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null")
 # The folder `link_memory` moves a machine's own notes aside into, by host id and UTC date; doctor finds it.
@@ -99,9 +100,9 @@ def _init(root: Path, environ: dict[str, str], new: bool, unattended: bool) -> i
         # one that syncs in, with steward's block of ~/Projects/.stignore written before it accepts the
         # share, as Syncthing never syncs that file (#471). Each refusal of the root's sync comes first.
         projects = syncthing.projects(environ)
-        if (under := events.within(root, projects)) and new:
+        if under := events.within(root, projects):
             syncthing.planned(projects, root, new=True)
-        elif under:
+        if under and not new:
             _blocked(projects, root, environ, unattended, new=True)
         if not new and (under or syncthing.synced(root)):
             raise ProjectError(
@@ -291,11 +292,11 @@ def _synced(root: Path, environ: Mapping[str, str], unattended: bool) -> None:
 def _blocked(
     projects: Path, root: Path, environ: Mapping[str, str], unattended: bool, *, new: bool = False
 ) -> bytes:
-    """Write steward's block of `projects/.stignore` (`block`), `unattended` what it lacks, else anew, each
-    line that drops said, and return what the file then holds."""
+    """Write steward's block of `projects/.stignore` (`block`), `unattended` what it lacks, each place left
+    out said with why, else anew, each line that drops said, and return what the file then holds."""
     plan = syncthing.added if unattended else syncthing.planned
     path = projects / ".stignore"
-    kept, text = block(projects, environ, functools.partial(plan, projects, root, new=new))
+    found, kept, text = block(projects, environ, functools.partial(plan, projects, root, new=new))
     if kept == text:
         print(log.inert(f"ok: steward's block of {path} is as steward writes it"))
     else:
@@ -304,24 +305,27 @@ def _blocked(
     for line in syncthing.block(path, kept) or ():
         if line and line not in now and not line.startswith("//"):
             print(log.inert(f"dropped from steward's block: {line}"))
+    for fault in found.values() if unattended else ():
+        print(log.inert(log.recordable(LEFT_OUT, *dispatch.parts(fault))))
     return text
 
 
-def block(projects: Path, environ: Mapping[str, str], plan: Callable[[], tuple]) -> tuple[bytes, bytes]:
+def block(projects: Path, environ: Mapping[str, str], plan: Callable[[], tuple[T, bytes, bytes]]) -> tuple:
     """Write `projects/.stignore` by `plan` (`syncthing.added`, or a person's init's `planned`), which ends in
-    what it holds and is to hold, where the two differ, and return them. Its one writer, under this host's
-    lock from the plan to the write, so none puts back a block another has brought up to date since (#669). No
-    lock of steward's binds an editor or Syncthing's GUI, so the file is read again right before the write,
-    and planned anew where it was saved meanwhile. Taken inside init's lock (`locked`), never around it."""
+    what it holds and is to hold, where the two differ, and return the plan written. Its one writer, under
+    this host's lock from the plan to the write, so none puts back a block another has brought up to date
+    since (#669). No lock of steward's binds an editor or Syncthing's GUI, so the file is read again right
+    before the write, and planned anew where it was saved meanwhile. Taken inside init's lock (`locked`),
+    never around it."""
     registry, path = registry_path(environ), projects / ".stignore"
     cause = f"steward cannot take the lock of its block of {path}, so it does not write it"
     with watch.locked(registry.with_name("stignore.lock"), top=registry.parent, cause=cause):
-        *_, kept, text = plan()
+        found, kept, text = plan()
         while kept != text and syncthing.held(path) != kept:
-            *_, kept, text = plan()
+            found, kept, text = plan()
         if kept != text:
             _written(path, stat.S_IFREG, functools.partial(events.replace, path, text, top=projects))
-    return kept, text
+    return found, kept, text
 
 
 def _resume_sync(root: Path, environ: Mapping[str, str]) -> None:
@@ -684,16 +688,22 @@ def _written(path: Path, kind: int, write: Callable[[], T]) -> T:
 
 def _tick(root: Path, environ: dict[str, str], *_) -> None:
     """Add to steward's block of this machine's `~/Projects/.stignore` what the projects there need and it
-    lacks (`syncthing.added`), and say in the log why that cannot be (`sync.stuck`), once per cause, steward's
-    own words (`watch.told`), until it is again (`sync.written`). For a root elsewhere, only where the file
-    holds steward's marker lines, as no one set up the sync there otherwise."""
+    lacks (`syncthing.added`), and say in the log why that cannot be, for all or for a place it left out
+    (`sync.stuck`), once per cause, steward's own words (`watch.told`), until nothing is left out
+    (`sync.written`). For a root elsewhere, only where the file holds steward's marker lines, as no one set up
+    the sync there otherwise."""
     projects, told = syncthing.projects(environ), watch.told(root, environ, "sync")
     path = projects / ".stignore"
     try:
         if not events.within(root, projects) and syncthing.block(path, syncthing.held(path)) is None:
             return
-        kept, text = block(projects, environ, functools.partial(syncthing.added, projects, root))
+        faults, kept, text = block(projects, environ, functools.partial(syncthing.added, projects, root))
+        causes = [*faults.values()]
     except watch.ERRORS as error:
+        causes = [error]
+    if not causes and (kept != text or told):
+        _say(root, environ, "sync.written", text=f"steward's block of {path} is up to date")
+    for error in causes:
         why = Marked(
             (
                 f"steward cannot bring its block of {path} up to date, so what a project new here keeps on "
@@ -702,13 +712,13 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
             )
         )
         cause = plain.fitted(*why.split()[0])
-        if cause in told:
-            return
-        kind, data = "sync.stuck", {"cause": cause, "text": plain.fitted(*why)}
-    else:
-        if kept == text and not told:
-            return
-        kind, data = "sync.written", {"text": f"steward's block of {path} is up to date"}
+        if cause not in told:
+            told.add(cause)
+            _say(root, environ, "sync.stuck", cause=cause, text=plain.fitted(*why))
+
+
+def _say(root: Path, environ: dict[str, str], kind: str, **data: str) -> None:
+    """Log `kind` of steward's block, as the watcher."""
     who = {"actor": "monitor:sync", "subject": "sync:.stignore"}
     events.append(root, kind, **who, data=data, environ=environ, inline=("cause",))
 

@@ -932,6 +932,11 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
         "synced",
         "no block",
         "a stale block",
+        "a line of a clone that is gone",
+        "a line that keeps the vault from coming here",
+        "a checkout's line in a project",
+        "a line in the block that lets files out",
+        "a line in the block that keeps the log here",
         "an owner's line excludes it",
         "an owner's line without the block",
         "no folder",
@@ -968,6 +973,19 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         (projects / ".stignore").unlink()
     elif case == "a stale block":  # a repo added since, whose clone the block does not exclude yet
         (project / "project.toml").write_text('[[repos]]\nname = "app"\nslug = "o/app"\n')
+    elif "a line" in case or "a checkout's line" in case:  # one more than init writes, in its block
+        line = {
+            "a line of a clone that is gone": "/my project/src/web",
+            "a line that keeps the vault from coming here": "/my project/vault",
+            "a checkout's line in a project": "/my project/src/ref",
+            "a line in the block that lets files out": "!/my project/src/ref/dist",
+            "a line in the block that keeps the log here": "/my project/state/log",
+        }[case]
+        (root / "src" / "ref").mkdir(parents=True)
+        heading, text = syncthing.OTHERS + "\n", (projects / ".stignore").read_text()
+        after = f"{heading}{line}\n" if "checkout" in case else f"{line}\n{heading}"
+        (projects / ".stignore").write_text(text.replace(heading, after))
+        last = (projects / ".stignore").read_text().splitlines().index(line) + 1
     elif case == "an owner's line excludes it":  # below steward's block, which keeps it as it is
         with (projects / ".stignore").open("a") as file:
             file.write("// the owner's own\n/my project/memory\n")
@@ -1029,6 +1047,13 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
     nowhere = {
         "no block": [lacks],
         "a stale block": [lacks],
+        "a line that keeps the vault from coming here": [
+            f"{projects / '.stignore'} line {last} excludes {project / 'vault'} from the sync, so it stays "
+            f"on this machine; {run}. The line: /my project/vault"
+        ],
+        "a checkout's line in a project": [lacks],
+        "a line in the block that lets files out": [lacks],
+        "a line in the block that keeps the log here": [lacks],
         "an owner's line excludes it": [
             f"{projects / '.stignore'} line {last} excludes {project / 'memory'} from the sync, so it stays "
             "on this machine; remove that line. The line: /my project/memory"

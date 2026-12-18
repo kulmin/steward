@@ -816,16 +816,23 @@ def adopt(project, monkeypatch, capsys):
     session.wait()
 
 
+UNFIT_CODEX = {  # what the refusal says of each cause, as a pattern
+    "elsewhere": "it was not started at the root but in /",
+    "shared server": "its tools run in a shared `codex app-server`, which outlives it",
+    "no settings": r"/\S+/config\.toml did not hold all that a Codex coordinator reads there as it starts",
+    "late settings": r"/\S+/config\.toml changed \d+\.\d\d s or more after this Codex read it at its start",
+    "no process and the owner's": "this shell sees no Codex process above it, as in a sandbox that hides it",
+    "no process, unwritable": "this shell sees no Codex process above it, as in a sandbox that hides it",
+}
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes in a mode-500 directory")
-@pytest.mark.parametrize(
-    "cause",
-    ["shared server", "no settings", "late settings", "no process and the owner's", "no process, unwritable"],
-)
-def test_a_codex_session_that_cannot_coordinate_is_told_the_one_way_that_works(
+@pytest.mark.parametrize("cause", UNFIT_CODEX)
+def test_a_codex_session_that_cannot_coordinate_is_told_why_and_the_one_way_that_works(
     project, adopt, monkeypatch, cause
 ):
-    # #593: whatever keeps it out, one refusal, once the root's file holds what the next session reads; first
-    # comes the step that mends what it still lacks, or the next one would be refused the same.
+    # #593, #671: what keeps it out, then one step whatever that is, once the root's file holds what the next
+    # session reads; first comes the step that mends what it still lacks, or the next one is refused too.
     file, first = project / ".codex" / "config.toml", ""
     if cause == "no settings":
         file.unlink()
@@ -843,15 +850,18 @@ def test_a_codex_session_that_cannot_coordinate_is_told_the_one_way_that_works(
     elif cause == "late settings":
         soon(lambda: process.begun(adopt.pid) < time.time() - 1, "a second of the session")
         file.touch()
+    elif cause == "elsewhere":
+        monkeypatch.setattr(process, "cwds", lambda: {adopt.pid: "/"})
     monkeypatch.delenv("CLAUDECODE", raising=False)
     monkeypatch.setenv("CODEX_THREAD_ID", "t")
     given = {"shared server": "app-server --listen x"}.get(cause, None if first else "")
     code, said = adopt("codex", given)
     file.parent.chmod(0o700)
-    assert code == 1 and said.endswith(
-        f"steward adopt: you are not the coordinator: {first}quit this Codex and start"
-        " `codex --no-daemon` at the root, and trust the folder if it asks\n"
-    ), said
+    step = (
+        f"{first}quit this Codex and start `codex --no-daemon` at the root, and trust the folder if it asks\n"
+    )
+    refusal = "steward adopt: you are not the coordinator: this codex session cannot coordinate: "
+    assert code == 1 and re.search(f"{refusal}{UNFIT_CODEX[cause]}; {re.escape(step)}$", said), said
     assert ("has full access to this machine" in said) is (cause == "no settings")
     assert init.guard_root(project, write=False)["codex"][0] is not bool(first)
     assert watch.armed(project) is None
@@ -913,8 +923,10 @@ def test_a_session_is_found_on_either_system_under_any_name_of_its_home(
     home = tmp_path / "zoë's b" / ("x" * 80)
     home.mkdir(exist_ok=True)
     session = Session(home, agent, project)
-    # A start as macOS cuts it, as Linux's ps reckons one from the boot, up to a second off
-    began = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime())
+    # A start as macOS cuts it, as Linux's ps reckons one from the boot, up to a second off: in the second the
+    # root's file was written, by that file's own time, so a clock set back since never decides the row (#671)
+    wrote = (project / dispatch.NO_ASK_FILES["codex"]).stat().st_ctime
+    began = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(wrote))
     ps = shutil.which("ps")
     cut = f'case "$*" in *lstart=*) echo "{began}"; exit;; *-ww*) exec {ps} "$@" ;; esac\n'
     cut += f'{ps} "$@" | cut -c1-79'

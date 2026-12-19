@@ -1495,7 +1495,8 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
     # Whatever a project.toml or a .git says for now, what is on this disk may be more (#669). `was` is a
     # checkout init excluded whole, `acme` the folder a .git or a project appears in around others, for some
     # seeds around the root that writes, `data` one steward cannot list at times. A person's init runs in
-    # between, once what it refuses is cleared. Some seeds start with no block, and any may lose it.
+    # between, once what it refuses is cleared. Some seeds start with no block, and any may lose it. The owner
+    # writes `!` lines above the block at times, each for a path the block names.
     pick, projects = random.Random(seed), isolated_env / "Projects"
     acme, path = projects / "acme", projects / ".stignore"
     root = initialised((acme if seed % 2 else projects) / "app", made)
@@ -1548,7 +1549,15 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
         for name in ("local", "src/lib"):
             put(at / "src" / "ref" / "example" / name)
 
+    def let_in(at):  # by a line for the place, or a folder above it, if the block names one, else its own
+        text, name = path.read_bytes(), syncthing._literal(at.relative_to(projects))
+        block = syncthing.block(path, text) or ()
+        whole = [line for line in block if f"{name}/".startswith(f"{line}/")]
+        if named := whole or [line for line in block if line.startswith(f"{name}/")]:
+            path.write_bytes(f"!{pick.choice(named)}\n".encode() + text)
+
     def person_s_init(_):
+        path.write_bytes(re.sub(rb"(?m)^!.*\n", b"", path.read_bytes()))
         put(data)
         (acme / "project.toml").unlink(missing_ok=True)
         if root.is_relative_to(acme):
@@ -1604,6 +1613,7 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
         "a link in it": lambda at: put(at / pick.choice(["src", "local"]), link=elsewhere),
         "its links gone": lambda at: [link.unlink() for link in links(at)],
         "a folder steward cannot list": lambda at: put(data, shut=os.access(data, os.R_OK)),
+        "an owner's line above the block for a path it names": let_in,
         "a save of the owner's": lambda at: path.write_bytes(path.read_bytes() + b"/mine/below\n"),
         "a person's init": person_s_init,
     }
@@ -1641,18 +1651,24 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
         looked = {*places, root} - unseen
         fault = {at for at in looked if (at / "project.toml").exists() and (repos(at) is None or links(at))}
         fault |= ({data} if shut else set()) | ({root} & unseen)
-        assert {at for at in fault if not out(at.relative_to(projects).parts)} <= set(faults) <= fault, said
         needs = {}  # the lines of each other project whose project.toml loads
         for at in {toml.parent for toml in projects.rglob("project.toml")} - fault - unseen:
             if (names := repos(at)) is not None:
                 needs[at] = block_of(at.relative_to(projects), *names)
+        # So is each project a line of the owner's lets back in, and no project but by such a line
+        back = {at for at in needs if not all(out(Path(each).parts[1:]) for each in needs[at])}
+        told = {at for at in fault if not out(at.relative_to(projects).parts)} | (back & looked)
+        assert told <= set(faults) <= fault | back, said
+        lets = [Path(f"{projects}{each[1:]}") for each in after if each.startswith("!")]
+        for at in back & looked:
+            pairs = [(let, Path(f"{projects}{each}")) for let in lets for each in needs[at]]
+            assert any(a.is_relative_to(b) or b.is_relative_to(a) for a, b in pairs), (at, said)
         if first:  # whole, so it names each checkout too, none of them around the root
             assert not out(root.relative_to(projects).parts), said
         else:
             assert set(new) <= {each for found in needs.values() for each in found}, said  # no other kind
             assert len(new) == len(set(new)), said
-        for at in looked & set(needs):
-            assert all(out(Path(each).parts[1:]) for each in needs[at]), (at, said)
+        for at in (looked & set(needs)) - back:
             if not out(at.relative_to(projects).parts):  # else a line of the whole keeps its clones here
                 listed.update(each for each in needs[at] if "/src/" in each)
 
@@ -1798,6 +1814,11 @@ def test_an_unattended_write_says_nothing_of_its_own_root_where_a_line_excludes_
     path.write_text("\n".join(lines))
     faults, kept, text = unattended(root, projects)
     assert not faults and kept == text
+    # But a line of the owner's above the block lets it back in, so it would leak
+    path.write_text("\n".join(["!/acme", *lines]))
+    faults, kept, text = unattended(root, projects)
+    assert list(faults) == [root] and kept == text
+    assert f"{path} line 1, above steward's block, may let {root / '.git'} back" in str(faults[root])
 
 
 @pytest.mark.parametrize("cause", ["a folder steward cannot list", "a name no line can hold"])

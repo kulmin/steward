@@ -3119,7 +3119,8 @@ project whose `project.toml` loads: its root's `.git` and `.git.partial`, each l
 `src/.<repo>.clone`, and `local`. Every byte of the file stays. A `project.toml` that is away, cut or lists
 fewer repos says nothing of what is still on this disk, and Syncthing deletes nothing it ignores, so a line
 lost there would sync an `.env`. Such a write names no other checkout, so a `.git` above, in or below a project
-changes nothing: its scan goes on past one, and enters only what the block does not exclude. A project's own line
+changes nothing: its scan goes on past one, and passes by only a path of the block that the whole file provably
+ignores, as a line above the block may let one back in. A project's own line
 goes above the other checkouts' even where one of those is the same, as a person's `init` may drop that one.
 The one exception is a file that holds neither marker line: it has nothing to lose, so it gets its first block
 whole, the other checkouts too, as a second machine needs before it accepts the share. No later write of these
@@ -3181,7 +3182,8 @@ link to exclude where it leads. What a project's root syncs is one definition in
 steward (`syncthing.excluded`: the whole-tree exclusions and the project's block), which this generation
 writes as lines and `handoff` checks Syncthing against (§6.6 step 6); a clone in `src/` that the block excludes
 as the project's own though no `[[repos]]` entry names it now (a delisted repo's) does not sync either, so
-`handoff` asks nothing of it (`syncthing.unlisted`), but it does ask for other code a line keeps here, as of a
+`handoff` asks nothing of it (`syncthing.unlisted`) unless a line above the block lets it back in, but it does
+ask for other code a line keeps here, as of a
 checkout excluded whole before the project was. It compares each name as Syncthing's
 matcher does (`syncthing.folded`, which `synced`'s reading of a `.stignore` uses too): case-insensitively on
 macOS, where Syncthing's patterns always are, else only for a `(?i)` pattern, so a reference code's `Dist/`

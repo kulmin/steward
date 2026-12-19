@@ -355,15 +355,25 @@ def _paths(lines: Iterable[str]) -> list[PurePosixPath]:
     return [PurePosixPath(*names) for each in anchored if None not in (names := [*map(_unescaped, each)])]
 
 
+def _kept_out(text: bytes, paths: Iterable[PurePosixPath]) -> list[PurePosixPath]:
+    """Those of `paths`, which steward's block in `text`, a `.stignore`'s, names, that the whole file provably
+    ignores (`decides`), as a line above the block may let one back into the sync."""
+    lines = _lines(text)
+    return [at for at in paths if (decided := decides(lines, at.parts)) is not None and decided[1]]
+
+
 def unlisted(root: Path, environ: Mapping[str, str]) -> set[PurePosixPath]:
     """The clones under the root's `src/` that steward's block excludes as the root's own, relative to the
     root, whatever its project.toml lists now: a delisted repo's does not sync, so the next machine needs none
-    of it. Any other code there it needs, though a line of the block keeps it here (`current`)."""
+    of it. Any other code there it needs, though a line of the block keeps it here (`current`), and a clone
+    that a line above the block lets back into the sync (`_kept_out`)."""
     top = projects(environ)
     if not events.within(root, top):
         return set()
     at, path = PurePosixPath(*under(top, root).relative_to(top).parts), top / ".stignore"
-    return {each.relative_to(at) for each in _listed(path, held(path)) if each.parent == at / "src"}
+    text = held(path)
+    clones = [each for each in _listed(path, text) if each.parent == at / "src"]
+    return {each.relative_to(at) for each in _kept_out(text, clones)}
 
 
 def projects(environ: Mapping[str, str]) -> Path:
@@ -478,7 +488,8 @@ def added(projects: Path, root: Path, *, new: bool = False) -> tuple[dict[Path, 
     path, faults = projects / ".stignore", {}
     kept = held(path)
     has = block(path, kept)
-    out, left = _paths(has or ()), None if has is None else faults  # a first block waits for each cause
+    out = _kept_out(kept, _paths(has or ()))
+    left = None if has is None else faults  # a first block waits for each cause
     named = under(projects, root) if new else None
     roots, others = scan(projects, named, out, left)
     known = any(events.within(root, at) for at in (*faults, *map(projects.joinpath, out)))

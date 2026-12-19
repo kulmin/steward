@@ -767,10 +767,15 @@ def test_a_handoff_asks_nothing_of_a_delisted_clone_and_all_of_other_code_that_t
         syncthing.files[f"home/Projects/app/src/{name}"] = "ignored"
     own = ["/app/src/web", "/app/src/ref/example/local"]
     lines = [BEGIN.decode(), *own, OTHERS, "/app/src/ref", END.decode()]
-    (lab.root.parent / ".stignore").write_text("\n".join(lines))
+    stignore = lab.root.parent / ".stignore"
+    stignore.write_text("\n".join(lines))
     for needed in ("ref/example/local/main.c", "ref/main.c"):
         assert f"does not sync {lab.root}/src/{needed}, which the next machine needs" in refused(capsys)
         (lab.root / "src" / needed).unlink()
+    # Nor is the clone kept here where a line of the owner's above the block lets it back into the sync
+    stignore.write_text("\n".join(["!/app/src/web", *lines]))
+    assert f"does not sync {lab.root}/src/web/main.c, which the next machine needs" in refused(capsys)
+    stignore.write_text("\n".join(lines))
     assert cli.main(["handoff", "--to", "peer"]) == 0
 
 

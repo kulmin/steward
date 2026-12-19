@@ -1238,11 +1238,12 @@ def test_init_refuses_a_root_its_own_stignore_block_excludes_naming_the_move(iso
         ("Projects\n", False),
         ("/Projects/steward/state\n", True),
         ("/Proj*\n", True),
-        ("/Projects\n!/Projects/steward/memory\n", True),
-        ("/Projects\n!*.md\n", True),
-        ("/Projects\n(?i)!/projects/steward/project.toml\n", True),
-        ("/Projects\n# caf\xe9\n", True),
+        ("!/Projects/steward/memory\n/Projects\n", True),
+        ("!*.md\n/Projects\n", True),
+        ("(?i)!/projects/steward/project.toml\n/Projects\n", True),
+        ("// caf\xe9\n/Projects\n", False),
         ("#include more\n/Projects\n", True),
+        ("/Projects\n#include more\n", False),
     ],
     ids=[
         "no-stignore",
@@ -1254,16 +1255,35 @@ def test_init_refuses_a_root_its_own_stignore_block_excludes_naming_the_move(iso
         "include-reaches-back",
         "unanchored-include",
         "include-after-a-prefix",
-        "undecodable",
+        "undecodable-comment",
         "include-file-unread",
+        "include-file-below",
     ],
 )
 def test_synced_unless_the_stignore_provably_excludes_the_path(tmp_path, stignore, synced):
     (tmp_path / ".stfolder").mkdir()
     if stignore is not None:
-        # Latin-1 leaves ASCII as is and makes the `undecodable` case invalid UTF-8.
+        # Latin-1 leaves ASCII as is and makes the `undecodable-comment` case invalid UTF-8.
         (tmp_path / ".stignore").write_text(stignore, encoding="latin-1")
     assert syncthing.synced(tmp_path / "Projects" / "steward") is synced
+
+
+@pytest.mark.parametrize("line", ["!/", "!/app/local", "!local", "!/app"])
+def test_an_owners_line_lets_local_files_sync_above_stewards_block_and_not_below_it(isolated_env, line):
+    # Steward tells the owner to move such a line below the block, so there it draws no warning (#674)
+    projects = isolated_env / "Projects"
+    root = projects / "app"
+    root.mkdir(parents=True)
+    (root / "project.toml").write_text("")
+    (projects / ".stfolder").mkdir()
+    block = syncthing.planned(projects, root)[2].decode()
+    for stignore, local, git_directory in (
+        (f"{line}\n{block}", True, line != "!/app/local"),
+        (f"{block}\n{line}\n", False, False),
+    ):
+        (projects / ".stignore").write_text(stignore)
+        assert syncthing.synced(root / "local") is local, stignore
+        assert syncthing.synced(root / ".git") is git_directory, stignore
 
 
 def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp_path, fake_bin, monkeypatch):
@@ -1890,6 +1910,7 @@ def test_a_first_block_waits_for_every_checkout_and_the_cause_is_told_once(isola
 def test_a_save_of_the_stignore_while_steward_plans_its_block_is_kept(isolated_env, made, monkeypatch):
     projects = isolated_env / "Projects"
     root, path, plan = initialised(projects / "app", made), projects / ".stignore", syncthing.added
+    path.unlink(missing_ok=True)  # the block of the `init` that made the root, where this test is its first
     saves = [b"/mine/second\n", b"/mine/first\n"]
 
     def saved_after(*args, **kwargs):

@@ -1022,39 +1022,23 @@ def _paused(environ: Mapping[str, str], folder: str, on: bool) -> None:
 
 
 def synced(path: Path) -> bool:
-    """True unless every Syncthing folder holding `path` provably ignores it.
-
-    A folder's root holds a `.stfolder` marker. Proof is deliberately narrow: a literal `/a/b` line naming
-    `path` or one of its ancestors, or a literal single-name line matching one of its components, and no `!`
-    include that could reach back into it. Anything this reader cannot prove (wildcards, `#include`) counts
-    as synced, so a doubtful path is treated as one that may already have a `project.toml` on its way.
-    """
-    for folder in (path, *path.parents):
-        if (folder / ".stfolder").exists() and not _ignored(folder, path.relative_to(folder).parts):
-            return True
-    return False
+    """True unless every Syncthing folder holding `path` provably ignores it (`_ignored`), so a doubtful path
+    is treated as one that may already have a `project.toml` on its way. A folder's root holds a
+    `.stfolder` marker."""
+    return any(
+        (folder / ".stfolder").exists() and not _ignored(folder, path.relative_to(folder).parts)
+        for folder in (path, *path.parents)
+    )
 
 
 def _ignored(folder: Path, parts: tuple[str, ...]) -> bool:
+    """Whether the `.stignore` of `folder` provably ignores `parts` (`decides`); never one it cannot read."""
     try:
         # Through a link, as Syncthing reads it; one under `local/` a lane may have made, so never blocking
-        lines = events.contents(folder / ".stignore", follow=True).decode().splitlines()
-    except (OSError, UnicodeDecodeError):
+        lines = _lines(events.contents(folder / ".stignore", follow=True))
+    except OSError:
         return False
-    excluded = False
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("//"):
-            continue
-        if line.startswith("#include"):
-            return False
-        pattern, include, fold = _strip_prefixes(line)
-        if include:
-            if _may_reach(pattern, parts, fold):
-                return False
-        elif _excludes(pattern, parts, fold):
-            excluded = True
-    return excluded
+    return (decides(lines, parts) or (0, False))[1]
 
 
 def decides(
@@ -1066,9 +1050,8 @@ def decides(
     as a macOS peer reads it), by its index, as Syncthing's first matching pattern decides a path, and
     whether it provably ignores it: an exclusion that matches it or an ancestor whatever the path
     (`_excludes`) does; an include that could reach it, or an `#include`, which this reader does not follow,
-    makes it unprovable, so it counts as synced. None where no line decides it:
-    synced. The same patterns `synced` reads, by the rule Syncthing applies, where `synced` asks for more: no
-    include at all that could reach the path."""
+    makes it unprovable, so it counts as synced. None where no line decides it: synced. The one rule for
+    whether a `.stignore` lets a path sync."""
     for at, line in enumerate(lines):
         line = line.strip()
         if not line or line.startswith("//"):

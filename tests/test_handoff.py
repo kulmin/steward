@@ -1022,7 +1022,7 @@ def test_syncthing_matches_each_name_in_the_case_its_platform_does(tmp_path, mon
     greek = "".join(map(chr, (0x3BF, 0x3B4, 0x3BF, 0x3C3)))  # its last a sigma, never final in Go
     for stignore, name, out in (
         ("/projects\n", "Projects", not mac),
-        ("/Projects\n!/projects/steward\n", "Projects", mac),
+        ("!/projects/steward\n/Projects\n", "Projects", mac),
         (f"/{greek}\n", greek.upper(), not mac),
     ):
         (tmp_path / ".stignore").write_text(stignore, encoding="utf-8")

@@ -262,11 +262,13 @@ def stignore(
     block there, or `ours` (`ignores`), with one for each of those (`others`), in its place, between its
     marker lines (`_marks`), every other line the owner's, kept byte for byte (DESIGN §6.3): a file without
     the markers keeps all it holds, after the block, so the block's exclusions come before any `!` line of the
-    owner's. With `ours` it refuses for the first reason the whole file it will be does not provably ignore
-    all the block excludes (`_unproven`)."""
+    owner's, but for its `#escape=` line and those above it, as Syncthing refuses the whole file with one
+    below a pattern. With `ours` it refuses for the first reason the whole file it will be does not provably
+    ignore all the block excludes (`_unproven`)."""
     lines = _lines(kept)
     if (marks := _marks(path, lines)) is None:
-        lines[:0], marks = [BEGIN.decode(), END.decode()], (0, 1)
+        first = 0 if (escape := _escape(lines)) is None else escape + 1
+        lines[first:first], marks = [BEGIN.decode(), END.decode()], (first, first + 1)
     inner = ours.removesuffix("\n").split("\n") if ours else lines[marks[0] + 1 : marks[1]]
     has = [line.strip(SPACES) for line in inner]
     at = has.index(OTHERS) if OTHERS in has else len(has)
@@ -291,17 +293,19 @@ def _unproven(path: Path, lines: list[str], paths: Iterable, whole: bool = True)
         probes += [(f"each *{tail} file under {path.parent}", (tail,), True, True) for tail in SUFFIXES]
     for what, *probe in probes:
         while not (decided := decides(lines, *probe) or (end, False))[1]:
-            if (at := decided[0]) >= end:  # the block's own line is no match
+            at = decided[0]
+            line = lines[at].strip(SPACES)
+            if at >= end and not line.startswith(ESCAPE):  # the block's own line is no match
                 spaced = "as Syncthing reads each line without the spaces at its ends; rename it so no space"
                 yield None, Refused(f"no line of {path} can exclude {what}, {spaced} ends its name")
                 break
-            line, where = lines[at].strip(SPACES), "above" if at < begin else "in"
+            where = "above" if at < begin else "in" if at < end else "below"
             how = "as Syncthing's first matching line decides; move that line below the block"
             if line.startswith(ESCAPE):
                 how = (
-                    "as Syncthing then reads each line after it, steward's block too, with another escape "
-                    "character; take that line out and escape with a backslash, as Syncthing refuses the "
-                    "whole file with an `#escape=` line below a pattern"
+                    "as Syncthing reads each line, steward's block too, with the escape character it sets, "
+                    "and refuses the whole file where it stands below a pattern; take that line out and "
+                    "escape with a backslash"
                 )
             before = (
                 f"{path} line {at + 1}, {where} steward's block, may let {what} back into the sync, {how}"
@@ -1078,8 +1082,9 @@ def decides(
     its index, as Syncthing's first matching pattern decides a path, and whether it provably ignores it: an
     exclusion that matches it or an ancestor whatever the path (`_excludes`) does; an include that could reach
     it, or an `#include` or `#escape=` (`DIRECTIVES`), which this reader does not follow, makes it unprovable,
-    so it counts as synced. None where no line decides it: synced. The one rule for whether a `.stignore` lets
-    a path sync."""
+    so it counts as synced, an `#escape=` wherever it stands (`_escape`). None where no line decides it:
+    synced. The one rule for whether a `.stignore` lets a path sync."""
+    escape = _escape(lines)
     for at, line in enumerate(lines):
         line = line.strip(SPACES)
         if not line or line.startswith("//"):
@@ -1091,8 +1096,14 @@ def decides(
             if anywhere or _may_reach(pattern, parts, fold or case):
                 return at, False
         elif _excludes(pattern, parts, fold or case, anywhere, suffix, below):
-            return at, True
+            return (at, True) if escape is None else (escape, False)
     return None
+
+
+def _escape(lines: list[str]) -> int | None:
+    """The index of the first `#escape=` line of `lines`, a `.stignore`'s, if any: Syncthing reads each line
+    by the escape character it sets, and refuses the whole file where it stands below a pattern."""
+    return next((at for at, line in enumerate(lines) if line.strip(SPACES).startswith(ESCAPE)), None)
 
 
 def _strip_prefixes(pattern: str) -> tuple[str, bool, bool]:

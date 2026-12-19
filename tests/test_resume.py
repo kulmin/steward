@@ -2028,6 +2028,7 @@ def test_a_resume_refuses_a_line_break_in_any_name_of_a_projects_path(lab, taker
     "state",
     [
         "owners",
+        "escaped",
         "broken",
         "twice",
         "reversed",
@@ -2088,6 +2089,17 @@ def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line
         path.write_bytes(pair + b"#include more.stignore\n!/project/**\n")
         resume(capsys)
         assert b"\n/odd\\[1\\]/local\n" in path.read_bytes()
+        return
+    if state == "escaped":  # the block would go below the line, which Syncthing needs before every pattern
+        written = b"#escape=|\n" + owners
+        path.write_bytes(written)
+        assert resume(capsys, code=1).err == (
+            f"steward resume: {path} line 1, above steward's block, may let {lab.projects}/project/.git back "
+            "into the sync, as Syncthing reads each line, steward's block too, with the escape character it "
+            "sets, and refuses the whole file where it stands below a pattern; take that line out and escape "
+            f"with a backslash{AGAIN}. The line: #escape=|\n"
+        )
+        assert path.read_bytes() == written
         return
     if state == "included":  # an owner's include above the block, which Syncthing's first match lets decide
         written = b"// mine\n(?i)!/PROJECT/local\n" + pair

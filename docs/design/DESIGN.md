@@ -3157,9 +3157,9 @@ whole-tree line a newer steward adds.
 the plan to the write, so no coordinator puts back a block another has just renewed. No lock of steward's binds
 an editor or Syncthing's GUI, so it reads the file again right before the write, and plans anew where it
 differs. Where the watcher leaves a place out, finds such a line of the owner's or cannot write at all, the log holds why (`sync.stuck`), said as
-one `SYNC` line per cause while that cause stands. One that is gone is logged too (`sync.cleared`), so it is
-said again when it comes back, whatever else still stands; a fault of the whole file, which ends the look at
-all else, clears no other cause.
+one `SYNC` line per cause while that cause stands. Each told cause that a tick does not find is logged too
+(`sync.cleared`), so it is said again when it comes back, whatever else still stands. The one cost: a cause that
+another fault hid for a while, as a missing marker line hides all others, is said once more when it is seen again.
 
 The block of the root whose `src/` holds the checkout steward runs from,
 `<root>/src/<repo>` strictly below `~/Projects`, is always written, even before that root's `project.toml`

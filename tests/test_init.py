@@ -1836,23 +1836,36 @@ def test_a_first_block_waits_for_every_checkout_and_the_cause_is_told_once(isola
     if cause == "a folder steward cannot list" and os.geteuid() == 0:
         pytest.skip("root lists every directory")
     projects = isolated_env / "Projects"
-    root, path, data = initialised(projects / "app", made), projects / ".stignore", projects / "data"
+    root, path = initialised(projects / "app", made), projects / ".stignore"
+    data, other = projects / "data", projects / "other"
     path.unlink(missing_ok=True)
+
+    def fault(folder, there):
+        if cause == "a folder steward cannot list":
+            put(folder, shut=there)
+        else:
+            names = ("repo", "repo ") if there else ("repo ", "repo")
+            (folder / names[0]).rename(folder / names[1])
+
     put(data / "repo" / ".git")
-    if cause == "a folder steward cannot list":
-        put(data, shut=True)
-    else:
-        (data / "repo").rename(data / "repo ")
+    put(other / "repo" / ".git")
+    fault(data, True)
+    said = ["sync.stuck"]
     for _ in range(2):
         init._tick(root, dict(os.environ))
-        assert not path.exists() and sync_events(root) == ["sync.stuck"]
-    if cause == "a folder steward cannot list":
-        put(data)
-    else:
-        (data / "repo ").rename(data / "repo")
+        assert not path.exists() and sync_events(root) == said
+    # One that went away as another came is told again when it comes back
+    for gone, come in ((data, other), (other, data)):
+        fault(gone, False)
+        fault(come, True)
+        said += ["sync.cleared", "sync.stuck"]
+        for _ in range(2):
+            init._tick(root, dict(os.environ))
+            assert not path.exists() and sync_events(root) == said
+    fault(data, False)
     init._tick(root, dict(os.environ))
-    assert ours(projects) == [*block_of("app"), "/data/repo"]
-    assert sync_events(root) == ["sync.stuck", "sync.cleared", "sync.written"]
+    assert ours(projects) == [*block_of("app"), "/data/repo", "/other/repo"]
+    assert sync_events(root) == [*said, "sync.cleared", "sync.written"]
 
 
 def test_a_save_of_the_stignore_while_steward_plans_its_block_is_kept(isolated_env, made, monkeypatch):

@@ -690,9 +690,9 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
     """Add to steward's block of this machine's `~/Projects/.stignore` what the projects there need and it
     lacks (`syncthing.added`), and say in the log why that cannot be, for all, for a place it left out or for
     an owner's line: each cause (`sync.stuck`) that did not stand at the last tick (`watch.told`), and each
-    that is gone since (`sync.cleared`), so one that comes back is said again whatever else stands. For a
-    root elsewhere, only where the file holds steward's marker lines, as no one set up the sync there
-    otherwise."""
+    of that tick's that this one does not find (`sync.cleared`), so one that comes back is said again whatever
+    else stands, and one that another fault hid is said once more when it is seen again. For a root elsewhere,
+    only where the file holds steward's marker lines, as no one set up the sync there otherwise."""
     projects, told = syncthing.projects(environ), watch.told(root, environ, "sync")
     path, causes = projects / ".stignore", {}
     faults, kept, text = {}, b"", b""
@@ -707,8 +707,7 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
         # An owner's line is told by itself, as its number moves with the lines above it
         cause = plain.fitted(*([dispatch.Written(place)] if isinstance(place, str) else why.split()[0]))
         causes.setdefault(cause, plain.fitted(*why))
-    # A fault of the whole file ends the look at all else, so it says of no other cause that it is gone
-    for cause in () if path in faults else told - causes.keys():
+    for cause in told - causes.keys():
         _say(root, environ, "sync.cleared", cause=cause)
     for cause, why in causes.items():
         if cause not in told:

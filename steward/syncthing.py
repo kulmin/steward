@@ -1064,8 +1064,8 @@ def synced(path: Path, below: bool = False, step: str = "exclude it in that fold
 def _ignore_step(folder: Path, parts: tuple[str, ...], below: bool, step: str) -> str:
     """The step that makes the `.stignore` of `folder` provably ignore `parts` (`decides`), "" where it does:
     `step`, the caller's exclusion, as for one it cannot read, but where `#include` and `#escape=` lines
-    (`DIRECTIVES`) are all that keep it unproven, so the same lines without them would pass, the step that
-    clears each of those lines."""
+    (`DIRECTIVES`) keep it unproven, the step that clears each of those lines, then `step` where no other line
+    decides it."""
     path = folder / ".stignore"
     try:
         # Through a link, as Syncthing reads it; one under `local/` a lane may have made, so never blocking
@@ -1083,7 +1083,7 @@ def _ignore_step(folder: Path, parts: tuple[str, ...], below: bool, step: str) -
         unproven = f"{path} line {at + 1} is an `{name}` line, so steward cannot prove what that file ignores"
         steps.append(f"{unproven}, {why}; {clears}")
         lines[at] = ""
-    return "; ".join(steps) if decided else step
+    return "; ".join(steps if decided else [*steps, step])
 
 
 def _proven(lines: list[str], parts: tuple[str, ...], below: bool) -> bool:

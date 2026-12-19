@@ -963,7 +963,7 @@ UNLOADED = {
         "the home folder, with an #escape= line below",
         "the home folder, with an #escape= line above",
         "the home folder, with an #escape= line alone",
-        "the home folder, with an #include line above",
+        "the home folder, with an #include and an #escape= line above",
         "the home folder beside ~/Projects",
         "a folder inside ~/Projects",
         "no other device",
@@ -1032,7 +1032,7 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
                 "an #escape= line below": "/Projects\n#escape=|\n",
                 "an #escape= line above": "#escape=|\n/Projects\n",
                 "an #escape= line alone": "#escape=|\n",
-                "an #include line above": "#include more\n/Projects\n",
+                "an #include and an #escape= line above": "#include more\n#escape=|\n/Projects\n",
             }
             (isolated_env / ".stignore").write_text(directed[case.split(", with ")[1]])
     elif case == "the home folder beside ~/Projects":  # it syncs ~/Projects too, past steward's block (#454)
@@ -1091,6 +1091,18 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         ", and a case-insensitive disk, as a Mac's, holds the two as one entry, where Syncthing brings "
         "neither beside the other and reports a case conflict; "
     )
+    # The step for each line of the home folder's .stignore steward cannot prove past, after its number
+    stignore = isolated_env / ".stignore"
+    escaped = (
+        "is an `#escape=` line, so steward cannot prove what that file ignores, as Syncthing reads each line "
+        "with the escape character it sets, and refuses the whole file where it stands below a pattern; take "
+        "that line out and escape with a backslash"
+    )
+    included = (
+        "is an `#include` line, so steward cannot prove what that file ignores, as Syncthing reads the lines "
+        "of the file it names in its place, and steward does not follow it; put the lines of its file in "
+        "place of that line"
+    )
     nowhere = {
         "no block": [lacks],
         "a stale block": [lacks],
@@ -1123,30 +1135,27 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
             ]
             for case, name in [
                 ("the home folder", "projects"),
-                ("the home folder, with an #escape= line alone", "projects"),  # the line to add, not that one
                 ("the home folder beside ~/Projects", "home"),
             ]
         },
         **{
-            f"the home folder, with an #escape= line {where}": [
+            f"the home folder, with {lines}": [
                 f"Syncthing folder projects at {isolated_env} may sync {projects}, and reads no "
-                f"{projects / '.stignore'}, so it would send what steward's block excludes; "
-                f"{isolated_env / '.stignore'} line {at} is an `#escape=` line, so steward cannot prove "
-                "what that file ignores, as Syncthing reads each line with the escape character it sets, and "
-                "refuses the whole file where it stands below a pattern; take that line out and escape with "
-                f"a backslash (steward changes no folder of yours), then {run}, which makes {projects} a "
-                "folder of its own"
+                f"{projects / '.stignore'}, so it would send what steward's block excludes; {step} (steward "
+                f"changes no folder of yours), then {run}, which makes {projects} a folder of its own"
             ]
-            for where, at in (("below", 2), ("above", 1))
+            for lines, step in {
+                "an #escape= line below": f"{stignore} line 2 {escaped}",
+                "an #escape= line above": f"{stignore} line 1 {escaped}",
+                # Each line's step, then the line to add
+                "an #escape= line alone": (
+                    f"{stignore} line 1 {escaped}; add the line /Projects to {stignore}"
+                ),
+                "an #include and an #escape= line above": (
+                    f"{stignore} line 1 {included}; {stignore} line 2 {escaped}"
+                ),
+            }.items()
         },
-        "the home folder, with an #include line above": [
-            f"Syncthing folder projects at {isolated_env} may sync {projects}, and reads no "
-            f"{projects / '.stignore'}, so it would send what steward's block excludes; "
-            f"{isolated_env / '.stignore'} line 1 is an `#include` line, so steward cannot prove what that "
-            "file ignores, as Syncthing reads the lines of the file it names in its place, and steward does "
-            "not follow it; put the lines of its file in place of that line (steward changes no folder of "
-            f"yours), then {run}, which makes {projects} a folder of its own"
-        ],
         "a folder inside ~/Projects": [
             f"Syncthing folder inside at {root} lies inside {projects}, so it never reads "
             f"{projects / '.stignore'}; remove it in Syncthing's GUI (steward changes no folder of yours, "

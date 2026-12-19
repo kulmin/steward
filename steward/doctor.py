@@ -31,7 +31,9 @@ from steward import (
     log,
     now,
     orca,
+    orcabackend,
     plain,
+    process,
     scrub,
     secret,
     syncthing,
@@ -316,6 +318,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("lane.worktree", "FAIL", missing)
         for left in _agent_leftovers(config.root, launches, environ):
             check("lane.tmp", "WARN", *left)
+        for left in _unlive_folders(config.root):
+            check("lane.folder", "WARN", *left)
         why = plain.unlistenable(plain.server(config.root))
         if why and chosen == "plain" and plain.tmux(environ):  # what `plain.spawn` refuses
             check("tmux.server", "FAIL", why, "; until then, `lane start` refuses")
@@ -836,7 +840,16 @@ def _missing_worktrees(launches: dict[str, dict]) -> list[str]:
     """Each lane this host launched and has not retired whose worktree is gone, so a loss surfaces before the
     lane escalates. The launch record names the worktree, as for every owner-side action. A start that has
     launched no agent yet (`launched`, absent from an older steward's record) records its worktree before
-    making it, and has no work there to lose, nor has one a removal of steward's took (`removing`)."""
+    making it, and has no work there to lose, nor has one a removal of steward's took (`removing`). One
+    steward cannot look up may still be there, so it is not called missing."""
+
+    def gone(worktree: str) -> bool:
+        try:
+            os.stat(worktree)
+        except OSError as error:
+            return isinstance(error, (FileNotFoundError, NotADirectoryError))
+        return False
+
     return [
         f"{lane}'s worktree {launch['worktree']} is missing, and with it any work no remote has; "
         f"once that is accounted for, run `steward lane retire {lane}`"
@@ -845,7 +858,7 @@ def _missing_worktrees(launches: dict[str, dict]) -> list[str]:
         and launch.get("launched", True)
         and not launch.get("retired")
         and not launch.get("removing")
-        and not Path(launch["worktree"]).exists()
+        and gone(launch["worktree"])
     ]
 
 
@@ -890,6 +903,68 @@ def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, s
                 for path in held
                 if os.path.lexists(path)
             ]
+    return found
+
+
+def _unlive_folders(root: Path) -> list[tuple[str, ...]]:
+    """Each folder in `local/worktrees/` of no live lane, with what it takes on disk and the step that frees
+    it (#687): a settled or stopped lane's, whose retire removes it once its work is pushed or says what it
+    keeps; or any other, whose work steward cannot tell, as no git of steward's runs in a tree a lane wrote
+    (`lane_git`), a retired lane's too: its retire left nothing there, so the folder was made again after it.
+    Never one a process works in (its working directory) or whose lane's lock is held, as a start holds it
+    until its agent works there (`lanes._lives`), nor a link. A tree Orca moved aside to delete is its lane's,
+    by its name and identity together (`orcabackend.restored`), only when no other lane's record has both, as
+    a filesystem may give a freed inode to another lane's tree. The records are read after the folders are
+    listed: a start writes its record before it makes its tree, so a lane starting meanwhile is never taken
+    for unrecorded."""
+    try:
+        folders = sorted(
+            Path(entry.path)
+            for entry in os.scandir(dispatch.worktrees_dir(root))
+            if entry.is_dir(follow_symlinks=False)
+        )
+        with contextlib.closing(cache.refresh(root)) as connection:
+            statuses = dict(connection.execute("SELECT id, status FROM lanes").fetchall())
+        launches = lanes.records(root)
+    except FileNotFoundError:
+        return []
+    except log.ERRORS as error:  # a `local/` or cache this user cannot read, say
+        return [dispatch.parts(error)]
+    found: list[tuple[str, ...]] = []
+    for folder in folders:
+        identity = orcabackend._identity(folder)
+        owners = [
+            lane
+            for lane, launch in launches.items()
+            if identity
+            and launch.get("identity") == identity
+            and orcabackend.moved_aside(Path(launch["worktree"]), folder.name)
+        ]
+        lane = owners[0] if len(owners) == 1 else folder.name  # `.orca-trash` names no lane
+        try:  # what steward cannot read counts as live, as in `lanes._lives`
+            if (lanes.NAME.fullmatch(lane) and lanes.held(root, lane)) or process.inside(str(folder))[0]:
+                continue
+        except (OSError, dispatch.Refused):
+            continue
+        launch, status = launches.get(lane), statuses.get(lane)
+        if launch and not launch.get("retired"):
+            if status in lanes.TERMINAL:
+                said = (
+                    f"{lane} is {status}, and its worktree {folder} takes {dispatch.disk_use(folder)}; run "
+                )
+                step = (
+                    f"`steward lane retire {lane}`, which removes it once its work is pushed, or says why not"
+                )
+                found.append((said, step))
+            continue
+        if status is None or status in lanes.TERMINAL:  # one with no readable record may still run
+            said = (
+                f"a folder in {folder.parent} that no launch record on this host names takes "
+                f"{dispatch.disk_use(folder)}; steward cannot tell whether it holds work, so remove it only "
+                "once its commits and changes are known to be saved, checked from its source repository and "
+                "never by git inside the folder: " + dispatch.removal(["the folder named below"])
+            )
+            found.append(Marked((said,)).marked("The folder", Written(folder.name)))
     return found
 
 

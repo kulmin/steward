@@ -356,7 +356,7 @@ def _park(root: Path, live: list[str], environ: dict[str, str]) -> None:
         try:
             lanecmd._retire(root, lane, False, environ, park=True)
         except lanecmd.Kept as kept:
-            stopped = (f"lane {lane} is stopped, not parked: ", *parts(kept))
+            stopped = (f"lane {lane} is stopped, not parked{kept.held}: ", *parts(kept))
             raise Refusal(
                 *Marked(stopped).then("; once that is cleared, `steward handoff --park` parks it")
             ) from None

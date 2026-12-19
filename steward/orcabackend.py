@@ -1404,6 +1404,11 @@ def _identity(path: Path) -> str | None:
 UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 
 
+def moved_aside(tree: Path, name: str) -> bool:
+    """Whether `name` is one orca-ide 1.4.305 gives `tree` as it moves it aside to delete it (`restored`)."""
+    return bool(re.fullmatch(rf"\.orca-trash-{UUID}|{re.escape(tree.name)}-orca-restored-{UUID}", name, re.I))
+
+
 def restored(tree: Path, identity: str | None) -> tuple[str, ...] | None:
     """Move the lane's tree, its directory `identity` (`_identity`), back to its path when an Orca removal
     moved it aside and left it: orca-ide 1.4.305 renames a tree whose `.git` git's removal left to
@@ -1415,11 +1420,10 @@ def restored(tree: Path, identity: str | None) -> tuple[str, ...] | None:
     cause, where it is behind its marker (#574)."""
     if identity is None:
         return None
-    moved = re.compile(rf"\.orca-trash-{UUID}|{re.escape(tree.name)}-orca-restored-{UUID}", re.I)
     found = None
     try:
         with os.scandir(tree.parent) as entries:
-            named = [Path(entry.path) for entry in entries if moved.fullmatch(entry.name)]
+            named = [Path(entry.path) for entry in entries if moved_aside(tree, entry.name)]
         found = next((path for path in named if _identity(path) == identity), None)
         if found is not None:
             os.rename(found, tree)

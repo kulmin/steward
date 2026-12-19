@@ -207,6 +207,7 @@ DEEP_FIX = (
 # what stays: a removal by name, as Orca's, may have deleted through it already (#269), and steward's own
 # looks may read through one swapped in before they find it, but delete nothing through one (#277).
 FOUND = ", and steward deletes nothing through it"
+SIZE_UNITS = ("bytes", "KiB", "MiB", "GiB", "TiB")  # `disk_use`, each 1024 of the one before
 HIDDEN = ", so it may hide a link, and steward touches nothing through one"
 # What clears a refusal of a path steward cannot read or search for a permission bit, which a lane may take
 # off what it writes (`git_dirs`), said after the directory it names (`Denied`): the owner's bits back,
@@ -1872,6 +1873,18 @@ def walk(
         stack.extend(os.path.join(at, name) for name in reversed(names) if name in entered)
 
 
+def disk_use(top: Path) -> str:
+    """What the directory `top` and all in it take on disk, readably (`3.1 GiB`), entering no link (`walk`):
+    what a retire keeps of a lane's folder and doctor finds left (#687). What cannot be read counts as 0."""
+    total = 0
+    for at, names, files in walk(top):
+        for name in (*names, *files):
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(at, name)).st_blocks * 512
+    power = min(len(SIZE_UNITS) - 1, (total.bit_length() - 1) // 10) if total else 0
+    return f"{total} bytes" if power == 0 else f"{total / 1024**power:.1f} {SIZE_UNITS[power]}"
+
+
 def directories(
     top: str,
     most: int | None = None,
@@ -2008,6 +2021,21 @@ def directories(
         for each in (fd, above):
             if each is not None:
                 os.close(each)
+
+
+def removal(paths: Iterable[object]) -> str:
+    """The words, never a command, that remove `paths` and all they hold, whichever of them is still there:
+    once no directory above them is a link, the check `followed` makes, their own directories made readable,
+    writable and searchable, which a deletion alone cannot always remove, and a link among them, a path itself
+    too, deleted alone. No command: every one that deletes follows a link on the path it is given. The paths
+    are the launch record's real ones (`resolved`), never a lane's, or words that point at one a lane named,
+    which goes behind a marker (`Marked`). A retire's refusal to remove a tree and doctor's step for a lane's
+    leftover folder both say this, so the owner meets one wording (#687)."""
+    return (
+        f"check that no directory above {', '.join(map(str, paths))}, from / down, is a link, then make the "
+        "directories in each readable, writable and searchable by you (u+rwx) and delete it with all it "
+        "holds, a link alone, never what it points to"
+    )
 
 
 def resolved(launch: dict) -> list[Path]:

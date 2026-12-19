@@ -2198,7 +2198,7 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     # what steward left there is none.
     (worktree / "notes").write_text("the owner's\n")
     again = steward("lane", "retire", lane, cwd=lab.root)
-    held = f"not retired: the worktree {worktree} holds work; "
+    held = f"its worktree kept ({dispatch.disk_use(worktree)}): the worktree {worktree} holds work; "
     assert again.returncode == 1 and held in again.stderr and worktree.is_dir()
     assert "the work there (uncommitted changes); " in again.stderr
     (worktree / "notes").unlink()

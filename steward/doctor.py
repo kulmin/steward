@@ -908,7 +908,8 @@ def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, s
 
 def _unlive_folders(root: Path) -> list[tuple[str, ...]]:
     """Each folder in `local/worktrees/` of no live lane, with what it takes on disk and the step that frees
-    it (#687): a settled or stopped lane's, whose retire removes it once its work is pushed or says what it
+    it (#687): a settled or stopped lane's, or one the log calls running that steward's own liveness test
+    finds nothing of (`lanes._lives`, #694), whose retire removes it once its work is pushed or says what it
     keeps; or any other, whose work steward cannot tell, as no git of steward's runs in a tree a lane wrote
     (`lane_git`), a retired lane's too: its retire left nothing there, so the folder was made again after it.
     Never one a process works in (its working directory) or whose lane's lock is held, as a start holds it
@@ -949,13 +950,14 @@ def _unlive_folders(root: Path) -> list[tuple[str, ...]]:
         launch, status = launches.get(lane), statuses.get(lane)
         if launch and not launch.get("retired"):
             if status in lanes.TERMINAL:
-                said = (
-                    f"{lane} is {status}, and its worktree {folder} takes {dispatch.disk_use(folder)}; run "
-                )
-                step = (
-                    f"`steward lane retire {lane}`, which removes it once its work is pushed, or says why not"
-                )
-                found.append((said, step))
+                state = f"is {status}"
+            elif status in ("starting", "running") and not lanes._lives(root, lane):  # a reboot or kill, say
+                state = f"is {status} by the log, but nothing of it runs (no lock, supervisor or process)"
+            else:
+                continue
+            said = f"{lane} {state}, and its worktree {folder} takes {dispatch.disk_use(folder)}; run "
+            step = f"`steward lane retire {lane}`, which removes it once its work is pushed, or says why not"
+            found.append((said, step))
             continue
         if status is None or status in lanes.TERMINAL:  # one with no readable record may still run
             said = (

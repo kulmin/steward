@@ -964,6 +964,7 @@ UNLOADED = {
         "the home folder, with an #escape= line above",
         "the home folder, with an #escape= line alone",
         "the home folder, with an #include and an #escape= line above",
+        "the home folder, with a ! line above",
         "the home folder beside ~/Projects",
         "a folder inside ~/Projects",
         "no other device",
@@ -1033,6 +1034,7 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
                 "an #escape= line above": "#escape=|\n/Projects\n",
                 "an #escape= line alone": "#escape=|\n",
                 "an #include and an #escape= line above": "#include more\n#escape=|\n/Projects\n",
+                "a ! line above": "!/Projects/steward\n/Projects\n",
             }
             (isolated_env / ".stignore").write_text(directed[case.split(", with ")[1]])
     elif case == "the home folder beside ~/Projects":  # it syncs ~/Projects too, past steward's block (#454)
@@ -1103,6 +1105,11 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         "of the file it names in its place, and steward does not follow it; put the lines of its file in "
         "place of that line"
     )
+    reincluded = (
+        "is a `!` line, so steward cannot prove what that file ignores, as Syncthing's first matching line "
+        "decides, and it may bring back what a line below it excludes; put it below every line that "
+        f"excludes {projects}, or narrow it so it cannot reach there"
+    )
     nowhere = {
         "no block": [lacks],
         "a stale block": [lacks],
@@ -1154,6 +1161,7 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
                 "an #include and an #escape= line above": (
                     f"{stignore} line 1 {included}; {stignore} line 2 {escaped}"
                 ),
+                "a ! line above": f"{stignore} line 1 {reincluded}",  # not the line it has already
             }.items()
         },
         "a folder inside ~/Projects": [

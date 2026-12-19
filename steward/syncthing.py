@@ -79,6 +79,9 @@ UNESCAPE = "take that line out and escape with a backslash"
 # Why an `#include` line keeps steward from proving what follows it, and the step that clears it
 INCLUDED = "as Syncthing reads the lines of the file it names in its place, and steward does not follow it"
 INLINE = "put the lines of its file in place of that line"
+# Why a `!` line keeps steward from proving what a line below it excludes, and the step that clears it
+REINCLUDED = "as Syncthing's first matching line decides, and it may bring back what a line below it excludes"
+NARROW = "put it below every line that excludes {}, or narrow it so it cannot reach there"
 
 
 def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
@@ -1063,8 +1066,8 @@ def synced(path: Path, below: bool = False, step: str = "exclude it in that fold
 
 def _ignore_step(folder: Path, parts: tuple[str, ...], below: bool, step: str) -> str:
     """The step that makes the `.stignore` of `folder` provably ignore `parts` (`decides`), "" where it does:
-    `step`, the caller's exclusion, as for one it cannot read, but where `#include` and `#escape=` lines
-    (`DIRECTIVES`) keep it unproven, the step that clears each of those lines, then `step` where no other line
+    `step`, the caller's exclusion, as for one it cannot read, but where `#include`, `#escape=` (`DIRECTIVES`)
+    and `!` lines keep it unproven, the step that clears each of those lines, then `step` where no other line
     decides it."""
     path = folder / ".stignore"
     try:
@@ -1075,12 +1078,13 @@ def _ignore_step(folder: Path, parts: tuple[str, ...], below: bool, step: str) -
     steps = []
     while (decided := decides(lines, parts, below=below)) and not decided[1]:
         at, line = decided[0], lines[decided[0]]
-        if not line.strip(SPACES).startswith(DIRECTIVES):
-            return step
-        name, why, clears = ("#escape=", f"as Syncthing reads each line {ESCAPED}", UNESCAPE)
-        if not _escaping(line):
-            name, why, clears = INCLUDE, INCLUDED, INLINE
-        unproven = f"{path} line {at + 1} is an `{name}` line, so steward cannot prove what that file ignores"
+        if _escaping(line):
+            name, why, clears = "an `#escape=`", f"as Syncthing reads each line {ESCAPED}", UNESCAPE
+        elif line.strip(SPACES).startswith(INCLUDE):
+            name, why, clears = f"an `{INCLUDE}`", INCLUDED, INLINE
+        else:  # the one other line `decides` leaves unproven
+            name, why, clears = "a `!`", REINCLUDED, NARROW.format(folder.joinpath(*parts))
+        unproven = f"{path} line {at + 1} is {name} line, so steward cannot prove what that file ignores"
         steps.append(f"{unproven}, {why}; {clears}")
         lines[at] = ""
     return "; ".join(steps if decided else [*steps, step])

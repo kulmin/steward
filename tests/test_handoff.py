@@ -652,6 +652,8 @@ def test_a_handoff_here_refuses_for_each_line_that_keeps_files_here_by_the_path_
         "//clients/Caf\u00e9/src/ref",
         "/clients/Caf\u00e9",
         "/clients/Caf\u00e9/src/ref//",  # an empty name, which no path has
+        "**//clients/Caf\u00e9/src/ref",  # an empty name after the `**/`
+        "/**//clients/Caf\u00e9/src/ref",
     ]
     untold = [BEGIN.decode(), "**/.git", *ours[:-1], OTHERS, END.decode(), *wherever, *elsewhere, *nothing]
     named = [  # what each names is here, until it is moved away

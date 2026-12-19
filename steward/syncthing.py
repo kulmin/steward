@@ -70,7 +70,8 @@ PAUSED = "sync-paused"  # in `local/`: the folders `pause` paused for a move of 
 UNREAD = "Syncthing answers in a shape steward does not read"
 # The lines that change how Syncthing reads the rest, which steward does not follow: a file read in, and the
 # escape character for each line after it, steward's block too
-DIRECTIVES = ("#include", "#escape")
+ESCAPE = "#escape"  # its line sets the escape character
+DIRECTIVES = ("#include", ESCAPE)
 
 
 def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
@@ -296,7 +297,7 @@ def _unproven(path: Path, lines: list[str], paths: Iterable, whole: bool = True)
                 break
             line, where = lines[at].strip(SPACES), "above" if at < begin else "in"
             how = "as Syncthing's first matching line decides; move that line below the block"
-            if line.startswith("#escape"):
+            if line.startswith(ESCAPE):
                 how = (
                     "as Syncthing then reads each line after it, steward's block too, with another escape "
                     "character; take that line out and escape with a backslash, as Syncthing refuses the "
@@ -387,7 +388,7 @@ def _listed(path: Path, text: bytes) -> list[PurePosixPath]:
 
 def _paths(lines: Iterable[str]) -> list[PurePosixPath]:
     """The path under ~/Projects each of `lines`, of steward's block, excludes; none of any other pattern."""
-    anchored = (line[1:].split("/") for line in lines if line[:1] == "/" and line[1:2] not in ("/", ""))
+    anchored = (each for line in lines if line[:1] == "/" and (each := _names(line)) is not None)
     return [PurePosixPath(*names) for each in anchored if None not in (names := [*map(_unescaped, each)])]
 
 
@@ -446,7 +447,7 @@ def _names_in(line: str, at: tuple[str, ...]) -> PurePosixPath | None:
     pattern, include, fold = _strip_prefixes(unicodedata.normalize("NFC", line))
     if pattern.startswith(DIRECTIVES):
         return PurePosixPath()
-    if include or pattern.startswith("//"):
+    if include or _names(pattern) is None:
         return None
     floating = re.sub(r"^/?(\*\*/)+", "", pattern)
     if (each_name := _names(floating)) is None:
@@ -1111,12 +1112,14 @@ def _excludes(
     pattern at every depth, with or without its `**/`, as one literal name among them (never for a `suffix`
     class, of which it names one member), or `*` and a literal suffix of one, as steward's whole-tree lines
     are. An anchored one with a slash at its end matches what is below the path it names, never that path, so
-    `parts` only with `below`; a second slash at either end is an empty name, which no path has. A literal's
-    escaped characters are themselves (`_unescaped`); any other wildcard is never proven."""
+    `parts` only with `below`, and none with an empty name (`_names`). A literal's escaped characters are
+    themselves (`_unescaped`); any other wildcard is never proven."""
     names = tuple(folded(part, fold) for part in parts)
     pattern = folded(pattern, fold)
     if pattern.startswith("/"):
-        literal = tuple(map(_unescaped, pattern[1:].removesuffix("/").split("/")))
+        if (each_name := _names(pattern)) is None:
+            return False
+        literal = tuple(map(_unescaped, each_name))
         if pattern.endswith("/") and not below:
             names = names[:-1]  # it matches `parts` only by an ancestor
         return not anywhere and None not in literal and names[: len(literal)] == literal

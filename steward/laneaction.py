@@ -10,8 +10,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import config, dispatch, lanes, log, orcabackend, plain
-from steward.dispatch import Marked, Refused, Written
 from steward.log import recordable
+from steward.refusals import Marked, Refused, Written
 
 
 class UsageError(ValueError):

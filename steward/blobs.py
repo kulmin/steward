@@ -14,6 +14,7 @@ from pathlib import Path
 
 from steward import scrub
 from steward.project import ProjectError, resolve, working_dir
+from steward.refusals import parts, restorable
 from steward.scrub import SecretError
 
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -214,11 +215,9 @@ def _refused(store: Path, sha: str) -> BlobError:
 
 def _unusable(path: Path, error: OSError, *, directory: bool = False) -> BlobError:
     """The refusal of `path` in the store, a `directory` or a file, which steward cannot open, make, read or
-    write for `error`. Refused where access given back clears it (`dispatch.restorable`), its remedy names
+    write for `error`. Refused where access given back clears it (`refusals.restorable`), its remedy names
     what steward needs: to read and make files in a directory, to read a file, to make it in the directory it
     is in, and to reach that one."""
-    from steward.dispatch import restorable  # which imports this module
-
     remedy = (
         f"give steward's user {'read, write and search' if directory else 'read'} access to it, read, write"
         " and search access to the directory it is in, and search access to every directory above that"
@@ -250,7 +249,6 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    from steward.dispatch import parts
     from steward.log import inert, recordable
 
     try:

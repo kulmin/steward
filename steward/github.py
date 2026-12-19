@@ -8,7 +8,7 @@ import subprocess
 from contextlib import suppress
 
 from steward import process
-from steward.dispatch import Marked, Refusal, Written
+from steward.refusals import Marked, Refusal, Written
 
 GH_WAIT = 60  # seconds a gh read may take
 

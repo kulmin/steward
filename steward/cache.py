@@ -22,8 +22,8 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from steward import clock, events, locks
-from steward.dispatch import Parted, Written
 from steward.project import ProjectError, resolve, working_dir
+from steward.refusals import Parted, Written, parts
 
 # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt; 3: expectations met,
 # overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status); 5: gates projected;
@@ -536,7 +536,6 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    from steward.dispatch import parts
     from steward.log import inert, recordable
 
     started = time.perf_counter()

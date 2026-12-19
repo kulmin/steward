@@ -18,7 +18,7 @@ from helpers import CHECKOUT, Cut, logged, needs, soon, steward, write_script
 from lanefixtures import Session
 
 from steward import adopt as adopt_module
-from steward import arming, cache, dispatch, environment, events, init, launch, locks, process, watch
+from steward import arming, cache, environment, events, init, launch, locks, noask, process, watch
 
 
 def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(project, watching, tmp_path):
@@ -169,7 +169,7 @@ UNFIT = {  # the session's cwd below the root, its environment, what it says
 def test_a_session_that_cannot_coordinate_is_told_why_and_nothing_changes(project, tmp_path, cause):
     below, env, why = UNFIT[cause]
     (project / "src").mkdir(exist_ok=True)
-    guard = project / dispatch.NO_ASK_FILES["claude"]
+    guard = project / noask.NO_ASK_FILES["claude"]
     if cause == "unreadable guard":
         guard.write_text("[")
     held = guard.read_bytes()
@@ -317,7 +317,7 @@ def test_a_session_is_found_on_either_system_under_any_name_of_its_home(
     session = Session(home, agent, project)
     # A start as macOS cuts it, as Linux's ps reckons one from the boot, up to a second off: in the second the
     # root's file was written, by that file's own time, so a clock set back since never decides the row (#671)
-    wrote = (project / dispatch.NO_ASK_FILES["codex"]).stat().st_ctime
+    wrote = (project / noask.NO_ASK_FILES["codex"]).stat().st_ctime
     began = time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(wrote))
     ps = shutil.which("ps")
     cut = f'case "$*" in *lstart=*) echo "{began}"; exit;; *-ww*) exec {ps} "$@" ;; esac\n'

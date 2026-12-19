@@ -12,8 +12,8 @@ import xml.etree.ElementTree as ElementTree
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import dispatch
-from steward.dispatch import Marked, Refusal, Written
+from steward import filesystem
+from steward.refusals import Marked, Refusal, Written
 
 TIMEOUT = 5.0  # seconds a REST call may take, so a Syncthing that hangs never hangs steward
 # The REST calls that walk the folder, a scan its files and the others its whole index (Syncthing v2 took 12 s
@@ -40,7 +40,7 @@ def config_file(environ: Mapping[str, str]) -> Path | None:
     cleaned as Go's `filepath.Join` cleans it, lexically (`os.path.normpath`), so a `..` drops the name before
     it whether that is there or a link, and looked at by lstat, as Syncthing does, so a link to nothing is the
     one found, and reading it refuses. Only one not there is passed by: one steward cannot look at refuses
-    (`dispatch.unlooked`), so an older config.xml beyond it is never asked in its place (DESIGN §6.6)."""
+    (`filesystem.unlooked`), so an older config.xml beyond it is never asked in its place (DESIGN §6.6)."""
     home = Path(environ.get("HOME") or Path.home())
     if sys.platform == "darwin":
         found = [home / "Library" / "Application Support" / "Syncthing"]
@@ -53,7 +53,7 @@ def config_file(environ: Mapping[str, str]) -> Path | None:
         try:
             file.lstat()
         except OSError as error:
-            dispatch.unlooked(error, Unreachable)
+            filesystem.unlooked(error, Unreachable)
             continue
         return file
     return None

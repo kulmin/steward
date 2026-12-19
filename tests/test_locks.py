@@ -7,11 +7,11 @@ import pytest
 from helpers import steward, write_script
 
 from steward import cache, events, inbox, init, lanes, watch, watchcmd
-from steward.dispatch import RESTORE, Refusal
 from steward.expect import close_lane as expectations_close
 from steward.orca import call as orca_call
 from steward.orca import ensure_run
 from steward.project import registry_path
+from steward.refusals import RESTORE, Refusal
 
 PULLS = "steward cannot take the inbox's pull lock, so it pulls no Orca mailbox"
 CACHE = "steward cannot reach its cache"

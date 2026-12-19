@@ -33,11 +33,11 @@ from lanefixtures import DEEP, GIT_ENV, git
 from steward import (
     cache,
     config,
-    dispatch,
     doctor,
     doctorcoordinator,
     doctorsetup,
     events,
+    gitrun,
     ignorefile,
     init,
     lease,
@@ -46,6 +46,7 @@ from steward import (
     plain,
     process,
     project,
+    refusals,
     repositories,
     syncblock,
     syncplan,
@@ -658,7 +659,7 @@ def test_no_config_turns_on_detached_maintenance_in_stewards_git_or_a_lanes(tmp_
     monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'maintenance.auto'='true'")
     for name, value in {"COUNT": "1", "KEY_0": "maintenance.auto", "VALUE_0": "true"}.items():
         monkeypatch.setenv(f"GIT_CONFIG_{name}", value)  # as Orca's terminals export GIT_CONFIG_COUNT
-    assert dispatch.git("config", "maintenance.auto", cwd=repo) == "false"
+    assert gitrun.git("config", "maintenance.auto", cwd=repo) == "false"
     assert repositories.root_git(repo, "config", "maintenance.auto") == "false"
     agent = plain.agent_env(tmp_path, "lane_1", os.environ)
     assert subprocess.check_output(["git", "config", "maintenance.auto"], cwd=repo, env=agent) == b"false\n"
@@ -1240,7 +1241,7 @@ def test_init_refuses_a_root_its_own_stignore_block_excludes_naming_the_move(iso
     # never names one of its lines (#454)
     projects = isolated_env / "Projects"
     root, out = projects / "work" / "Target" / "proj", projects / "work" / "Target"
-    with pytest.raises(dispatch.Refusal) as refused:
+    with pytest.raises(refusals.Refusal) as refused:
         init.init(root, dict(os.environ))
     assert log.recordable(*refused.value.args) == (
         f"steward's block of {projects / '.stignore'} excludes {out}, so the project {root} there would sync "
@@ -1653,7 +1654,7 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
             try:
                 syncplan.planned(healthy, healthy / "app")
                 return found
-            except dispatch.Refusal as error:
+            except refusals.Refusal as error:
                 found.append(str(error.args[-1]))
                 file.write_text(file.read_text().replace(f"{found[-1]}\n", "", 1) + f"\n{found[-1]}\n")
 
@@ -1731,7 +1732,7 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
         shut = not ends and not os.access(data, os.R_OK)
         try:
             faults, *_ = unattended(root, projects)
-        except dispatch.Refused as error:  # a first block, which waits for all it must hold
+        except refusals.Refused as error:  # a first block, which waits for all it must hold
             assert first and (shut or root in unseen) and lines() == before, (error, said)
             continue
         assert not (first and (shut or root in unseen)), said
@@ -1902,7 +1903,7 @@ def test_an_unattended_write_tells_why_its_own_root_gets_no_lines_and_hides_it_b
         (root / "project.toml").unlink()
     try:
         if first:  # it waits, as it alone would name each checkout, the one around the root too
-            with pytest.raises(dispatch.Refused, match=re.escape(why)):
+            with pytest.raises(refusals.Refused, match=re.escape(why)):
                 unattended(root, projects)
             assert not path.exists()
             return

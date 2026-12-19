@@ -13,9 +13,21 @@ import urllib.parse
 from collections.abc import Collection, Mapping
 from pathlib import Path
 
-from steward import config, dispatch, events, ignorefile, log, memory, process, syncplan, syncrules, syncthing
-from steward.dispatch import Marked, Refusal, Refused, Written
+from steward import (
+    config,
+    events,
+    filesystem,
+    ignorefile,
+    log,
+    memory,
+    process,
+    refusals,
+    syncplan,
+    syncrules,
+    syncthing,
+)
 from steward.project import ProjectError, registered, unregister
+from steward.refusals import Marked, Refusal, Refused, Written
 
 PAUSED = "sync-paused"  # in `local/`: the folders `pause` paused for a move of the root, an ID per line
 MOVED = "moved-from"  # in `local/`: the path the root was at as `handoff --here` handed it off to move
@@ -85,7 +97,7 @@ def pause(root: Path, environ: Mapping[str, str], *, check: bool = False) -> lis
         raise syncthing.Unreachable(syncthing.UNREAD) from None
     except syncthing.Unreachable as error:
         cannot = Marked(("steward cannot pause Syncthing, which would send the moved root's own files: ",))
-        raise Refusal(*cannot.then(*dispatch.parts(error)).then("; start Syncthing, then hand off")) from None
+        raise Refusal(*cannot.then(*refusals.parts(error)).then("; start Syncthing, then hand off")) from None
     return held
 
 
@@ -198,10 +210,10 @@ def claude_dirs(
 
 
 def own_gits(root: Path, old: Path) -> list[Path]:
-    """Steward's own git directories of the clones (`dispatch.own_common`) whose links lead into `old`."""
+    """Steward's own git directories of the clones (`owngit.own_common`) whose links lead into `old`."""
     found = []
     for own in sorted((events.local_dir(root) / "git").glob("*")):
-        with contextlib.suppress(OSError):  # not one of steward's: `dispatch.planted` names it
+        with contextlib.suppress(OSError):  # not one of steward's: `linkcheck.planted` names it
             if Path(os.readlink(own / "objects")).is_relative_to(old):
                 found.append(own)
     return found
@@ -253,7 +265,7 @@ def finish(root: Path, old: Path, project: config.Config, environ: Mapping[str, 
     if unregister(old, environ):
         print(log.inert(f"unregistered: {old}"))
     for own in own_gits(root, old):
-        if failed := dispatch.delete(Path(events.real(own))):
+        if failed := filesystem.delete(Path(events.real(own))):
             raise ProjectError(f"{own} leads into {old}, and init cannot delete {failed[0]}: {failed[1]}")
         print(log.inert(f"removed: {own}, which led into {old}; steward makes it again"))
 
@@ -281,7 +293,7 @@ def resume_sync(root: Path, environ: Mapping[str, str]) -> None:
         said = (
             "todo: Syncthing folders stay paused for the move; start Syncthing, then run `steward init`: ",
         )
-        print(log.inert(log.recordable(*said, *dispatch.parts(error))))
+        print(log.inert(log.recordable(*said, *refusals.parts(error))))
         return
     for folder in resumed:
         try:
@@ -292,4 +304,4 @@ def resume_sync(root: Path, environ: Mapping[str, str]) -> None:
                 "the root's old name as another device's; once Syncthing's GUI shows that folder Up to Date, "
                 "run `steward resume`: ",
             )
-            print(log.inert(log.recordable(*said, *dispatch.parts(error))))
+            print(log.inert(log.recordable(*said, *refusals.parts(error))))

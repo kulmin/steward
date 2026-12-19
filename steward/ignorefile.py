@@ -14,7 +14,7 @@ import unicodedata
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
-from steward import dispatch, events
+from steward import events, filesystem
 
 WILDCARDS = frozenset("*?[]{}\\")
 # What Syncthing trims off a line, by Go's `TrimSpace`: what `str.strip` does but U+001C to U+001F
@@ -58,12 +58,12 @@ def paths(lines: Iterable[str]) -> list[PurePosixPath]:
 def held(path: Path) -> bytes:
     """What the `.stignore` at `path` holds: nothing where none is. Anything there but a file refuses, and so
     does any other look that fails."""
-    if (other := dispatch.other(path, stat.S_IFREG)) is not None:
+    if (other := filesystem.other(path, stat.S_IFREG)) is not None:
         raise other
     try:
         return events.contents(path)
     except OSError as error:
-        dispatch.unlooked(error)
+        filesystem.unlooked(error)
         return b""
 
 

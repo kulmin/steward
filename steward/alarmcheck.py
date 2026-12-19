@@ -13,7 +13,7 @@ import time
 import zoneinfo
 from pathlib import Path
 
-from steward import alarm, cache, clock, dispatch, events, lease, log, watch
+from steward import alarm, cache, clock, events, lease, log, refusals, watch
 from steward.config import load
 from steward.inbox import unacknowledged
 from steward.project import ProjectError, registered, resolve, working_dir
@@ -37,7 +37,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         roots = [resolve(args.project, environ, working_dir()).root] if args.project else registered(environ)
     except ProjectError as error:
-        print(log.inert(f"steward alarm: {log.recordable(*dispatch.parts(error))}"), file=sys.stderr)
+        print(log.inert(f"steward alarm: {log.recordable(*refusals.parts(error))}"), file=sys.stderr)
         return 1
     code = 0
     for root in roots:
@@ -45,7 +45,7 @@ def run(args: argparse.Namespace) -> int:
             why = _down(root, environ)
         except watch.ERRORS as error:  # a root moved away, or one it cannot read: the others are still told
             print(
-                log.inert(f"steward alarm: {root}: {log.recordable(*dispatch.parts(error))}"), file=sys.stderr
+                log.inert(f"steward alarm: {root}: {log.recordable(*refusals.parts(error))}"), file=sys.stderr
             )
             continue
         if why:
@@ -53,8 +53,8 @@ def run(args: argparse.Namespace) -> int:
             print(log.inert(f"DOWN {body}"), flush=True)
             try:
                 alarm.notify(f"steward: {root.name}'s coordinator looks down", body)
-            except dispatch.Refused as error:
-                print(log.inert(f"steward alarm: {log.recordable(*dispatch.parts(error))}"), file=sys.stderr)
+            except refusals.Refused as error:
+                print(log.inert(f"steward alarm: {log.recordable(*refusals.parts(error))}"), file=sys.stderr)
                 code = 1
     return code
 
@@ -91,7 +91,7 @@ def _read(root: Path, environ: dict[str, str]) -> tuple[list, str | None] | None
         lease.hold(root, environ, reconcile=False)
     except lease.Unheld:
         return None
-    except dispatch.Refused:  # origin cannot be read (offline, no credentials here): the log's lease decides
+    except refusals.Refused:  # origin cannot be read (offline, no credentials here): the log's lease decides
         offline = True
     connection = cache.refresh(root)
     try:

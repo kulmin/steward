@@ -11,8 +11,8 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
-from steward import changes, dispatch, gitdirs, github, laneaction
-from steward.dispatch import Marked, Refused, Written
+from steward import changes, dispatch, gitdirs, gitfetch, github, laneaction, lanetree, owngit, refusals
+from steward.refusals import Marked, Refused, Written
 
 # The files of a checked-out submodule's git directory that hold its commits (`submodule_work`), read for
 # every object id in them, a reflog's old ones too: HEAD and the pseudo-refs a clean tree keeps
@@ -39,7 +39,7 @@ def work(
     git cannot read it, its work, each as a refusal's parts in steward's words: uncommitted changes
     (`changes.CHANGES`, refused first while git cannot see all of the tree, `changes.changed`), what its git
     directory holds beyond a clean tree's (`gitdirs.unclean`), the commits on HEAD that
-    origin, GitHub's repo `slug`, holds at none of its refs (`dispatch.unpushed`), with HEAD, those that only
+    origin, GitHub's repo `slug`, holds at none of its refs (`owngit.unpushed`), with HEAD, those that only
     refs and reflogs private to the tree hold, and each of those git cannot check (`could_not_check`); and,
     apart, what git said of each it cannot, which a lane's files can make say anything (a line it writes in
     the shared repository's `shallow`), for `by_hand` to quote after its step. Read through the launch
@@ -51,7 +51,7 @@ def work(
     said: list[tuple[str, ...]] = []
     url = None  # one steward cannot ask by counts below, as commits it could not check
     with contextlib.suppress(Refused):
-        url = dispatch.origin_url(source, slug)
+        url = gitfetch.origin_url(source, slug)
     try:
         work.extend(changes.changed(source, launch, url, subs))
     except changes.Unseen:
@@ -82,33 +82,33 @@ def work(
         # What origin holds at any ref, a fork PR's head at refs/pull/<n>/head too, asked of origin itself: a
         # lane may write any remote-tracking ref, and the shared config that names origin's URL and rewrites
         # it (#122). So steward asks GitHub's `slug` by its own URL (`origin_url`), through its own common
-        # directory (`dispatch.source_git`), where no lane's rewrite of it applies (`dispatch.git`). The
+        # directory (`owngit.source_git`), where no lane's rewrite of it applies (`gitrun.git`). The
         # owner's global and system config applies, each `includeIf` of theirs matching as in the repository,
         # save `"hasconfig:remote.*.url:"`, which git before 2.36 never matches, and git 2.36 or newer matches
         # on the remote URLs that config sets and, on a call that may reach origin, the URL steward asks
         # origin by (`origin_url`), never one the repository's config sets.
-        url = url or dispatch.origin_url(source, slug)
-        listed = dispatch.source_git(source, "ls-remote", url, remote=url).split("\n")
+        url = url or gitfetch.origin_url(source, slug)
+        listed = owngit.source_git(source, "ls-remote", url, remote=url).split("\n")
         # Its tips go on stdin, which holds as many as origin has. A tip never fetched here is left out
         # (`--ignore-missing`), and never fetched now, whatever promisor a lane configured (`lane_git`): a
         # commit only such a tip holds counts as not pushed, so the tree is kept.
         tips = sorted({line.partition("\t")[0] for line in listed if line})
-        head = dispatch.lane_git(source, launch, "rev-parse", "HEAD")
+        head = owngit.lane_git(source, launch, "rev-parse", "HEAD")
         # What still holds a commit once the tree is gone, steward's own git in the owner's checkout reads: a
         # shared ref or the checkout's own, by its tip, and a shared reflog or the checkout's HEAD's. A symref
         # holds nothing, as a lane may point one, or a chain of them, into a tree's own refs or HEAD, where it
         # dangles once they go; one into a shared ref holds as that ref. So each tip is read once, a symref's
         # left out, and a symref's tip is that of the ref its chain ends at (`%(symref)`) only when that is a
         # shared one. Only tips are counted, never a ref by its name, a resumed lane's branch neither
-        # (`dispatch.unpushed`): of HEAD's commits, what neither that branch nor origin holds is not pushed.
-        refs = dispatch.source_git(source, "for-each-ref", "--format=%(refname) %(symref) %(objectname)")
+        # (`owngit.unpushed`): of HEAD's commits, what neither that branch nor origin holds is not pushed.
+        refs = owngit.source_git(source, "for-each-ref", "--format=%(refname) %(symref) %(objectname)")
         rows = [line.split(" ") for line in refs.split("\n") if line]
         shared = {name: tip for name, symref, tip in rows if not symref}
         links = {name: shared.get(symref, "") for name, symref, _ in rows if symref}
-        _, *held = dispatch.unpushed(launch, shared | links)
+        _, *held = owngit.unpushed(launch, shared | links)
         pushed = [*held, *(f"^{tip}" for tip in tips)]
         counted = ["rev-list", "--count", "--ignore-missing", "--stdin"]
-        unpushed = int(dispatch.source_git(source, *counted, stdin="\n".join([head, *pushed])))
+        unpushed = int(owngit.source_git(source, *counted, stdin="\n".join([head, *pushed])))
         # Refs private to the tree hold commits too, and go with it: refs/worktree/*, refs/bisect/*,
         # refs/rewritten/* and the tree's reflogs, HEAD's too (#328). The lane's git names every commit a ref
         # or reflog it reads holds, the shared ones with them, and whatever it warns of, a broken ref say,
@@ -118,10 +118,10 @@ def work(
         # the tree; an object no commit is, as the tree AUTO_MERGE names, is none to count. A commit only a
         # shared reflog holds survives the retire, but expires there as git's gc expires reflogs.
         reads = ["rev-list", "--no-walk", "--single-worktree", "--all", "--reflog"]
-        named = dispatch.lane_git(source, launch, *reads, quiet=True).split()
+        named = owngit.lane_git(source, launch, *reads, quiet=True).split()
         kept = [*named, *own, f"^{head}", *pushed, *(f"^{tip}" for tip in shared.values())]
         reflogs = [*counted, "--single-worktree", "--not", "--reflog"]
-        private = int(dispatch.source_git(source, *reflogs, stdin="\n".join(kept)))
+        private = int(owngit.source_git(source, *reflogs, stdin="\n".join(kept)))
     except Refused as error:
         unchecked, quoted = could_not_check("commits steward could not check", error)
         return None, [*work, unchecked], [*said, quoted]
@@ -143,7 +143,7 @@ def submodule_work(
     on none of its branches or tags, asked of GitHub by steward's own URL (`origin_url`), so a commit on none
     of them, the one the tree records too, counts; and each it cannot check. Each branch tip GitHub lists that
     the clone lacks, as its branches gain commits after the lane's setup cloned it, is fetched first, bounded
-    by progress (`dispatch.git`'s `grows`), so what it holds counts as pushed; a tag tip never is, as a
+    by progress (`gitrun.git`'s `grows`), so what it holds counts as pushed; a tag tip never is, as a
     shallow clone lacks its history, which may be long, and one whose commit the clone holds subtracts all
     the same, the tag itself held or not. In a shallow clone, whose cut history no tip reaches there, each
     counted commit no other counted one descends from, until one is not, counts as pushed with the commits
@@ -189,19 +189,19 @@ def submodule_work(
         )
     else:
         try:
-            url = dispatch.origin_url(source, sub.slug)
+            url = gitfetch.origin_url(source, sub.slug)
             # Its branches and tags, what "on its remote" means, never a PR's head or merge, which a repo of
             # many PRs holds by the thousand; only the branch tips are fetched, and a tag subtracts only when
             # its commit is in the store; in a shallow clone, a commit subtracts by GitHub's word too (below)
             heads = ("ls-remote", "--heads", "--tags", Written(url))
-            listed = dispatch.source_git(source, *heads, remote=url).split("\n")
+            listed = owngit.source_git(source, *heads, remote=url).split("\n")
             refs = [line.partition("\t") for line in listed if line]
             tips = sorted({oid for oid, _, _ in refs})
             branches = sorted({oid for oid, _, name in refs if name.startswith("refs/heads/")})
             walk = ("rev-list", "--ignore-missing", "--exclude=refs/remotes/*", "--all", "--stdin")
             revisions = "\n".join(["HEAD", *sorted(ids), *(f"^{tip}" for tip in tips)])
             with changes.scratch_common(source, gitdir) as common:
-                lane = functools.partial(dispatch.lane_git, source, sub.launch, common=common)
+                lane = functools.partial(owngit.lane_git, source, sub.launch, common=common)
                 # By id, so no ref and no FETCH_HEAD is written, into the scratch's own store, bounded by its
                 # growth, so a long fetch that progresses ends; no git runs in the submodule's git directory
                 # for the refs of the store it borrows, which would read its config
@@ -255,7 +255,7 @@ def could_not_check(what: str, error: Exception) -> tuple[tuple[str, ...], tuple
     write (`Written`); and apart, the rest, from that marker on, or that part on behind `Git said`, what git
     said, which a lane's files can make say anything, for a refusal to quote only after its whole step
     (`by_hand`, #314)."""
-    parts = dispatch.parts(error)
+    parts = refusals.parts(error)
     own, quoted = Marked(parts).split()
     if not quoted:
         cut = next((at for at, part in enumerate(parts) if isinstance(part, Written)), len(parts))
@@ -275,5 +275,5 @@ def by_hand(launch: dict, work: list[tuple[str, ...]], said: list[tuple[str, ...
         work, ", "
     ).split()  # a submodule's work, its path behind a marker of its own
     named = ("its removal deletes the work there (", *own, "); ") if work else ()
-    step = f"keep what you need; {dispatch.removal(dispatch.resolved(launch))}; then retire the lane"
+    step = f"keep what you need; {lanetree.removal(dispatch.resolved(launch))}; then retire the lane"
     return Marked((*named, step, *marked, *laneaction.joined(said)))

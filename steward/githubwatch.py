@@ -16,8 +16,8 @@ from contextlib import closing
 from pathlib import Path
 
 from steward import cache, ci, clock, config, events, github, lanes, log, plain, renewal, watch
-from steward.dispatch import Marked, Refusal, Written, parts
 from steward.gate import latest_on, verdict_reviews, verdicts_of
+from steward.refusals import Marked, Refusal, Written, parts
 
 LIMITED = re.compile(r"rate limit", re.IGNORECASE)  # gh's words for GitHub's primary and secondary limits
 BACKOFF = 3600.0  # the most seconds the watcher waits after a rate-limited answer

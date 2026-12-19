@@ -24,8 +24,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 from steward import cache, clock, events, locks, log
-from steward.dispatch import TMP_NAMES, Refusal, Refused, Written, parts
+from steward.dispatch import TMP_NAMES
 from steward.project import ProjectError, registered
+from steward.refusals import Refusal, Refused, Written, parts
 
 TERMINAL = ("done", "failed", "stopped", "retired", "parked")
 # Kinds only the agent itself writes: one of them after a relaunch shows it read what the relaunch delivered.

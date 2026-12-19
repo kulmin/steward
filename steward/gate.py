@@ -30,8 +30,8 @@ from steward import (
     now,
     scrub,
 )
-from steward.dispatch import Marked, Refusal, Written, parts
 from steward.project import resolve, working_dir
+from steward.refusals import Marked, Refusal, Written, parts
 
 VERDICTS = ("clean", "changes-requested")  # what `gate record` records: a review's CLEAN or CHANGES REQUESTED
 # Gated heads in a row with changes requested, after which no gate starts until an audit of the whole PR

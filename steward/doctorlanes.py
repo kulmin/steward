@@ -8,8 +8,20 @@ import contextlib
 import os
 from pathlib import Path
 
-from steward import cache, dispatch, lanes, log, orcabackend, plain, process
-from steward.dispatch import Marked, Written
+from steward import (
+    agenttmp,
+    cache,
+    dispatch,
+    filesystem,
+    lanes,
+    lanetree,
+    log,
+    orcabackend,
+    plain,
+    process,
+    refusals,
+)
+from steward.refusals import Marked, Written
 
 
 def missing_worktrees(launches: dict[str, dict]) -> list[str]:
@@ -44,8 +56,8 @@ def agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, st
     (`plain.TMP_MOST`) or could not make it, or a steward before #427 started it, with what it uses instead
     once a spawn recorded that; and
     each lane this host retired, or stopped once a removal of steward's took its worktree (`removing`), whose
-    agent's temporary directory (`dispatch.agent_tmp`) or a scratchpad of its sessions'
-    (`dispatch.scratchpads`) is still there, as a retire before #427 or #589 or one that could not delete all
+    agent's temporary directory (`agenttmp.agent_tmp`) or a scratchpad of its sessions'
+    (`agenttmp.scratchpads`) is still there, as a retire before #427 or #589 or one that could not delete all
     of it left it, with the retire that removes it, or why steward cannot tell."""
     found: list[tuple[str, ...]] = []
     for lane, launch in launches.items():
@@ -64,10 +76,10 @@ def agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, st
             said = f"{lane}'s agent has no temporary directory inside the root, as {why}: "
             found.append((said, f"it uses its default{uses}"))
         state = "retired" if launch.get("retired") else "stopped, its worktree removed"
-        for tmp in dispatch.agent_tmp(launch, environ) if gone else ():
+        for tmp in agenttmp.agent_tmp(launch, environ) if gone else ():
             try:
-                held = [*dispatch.scratchpads(tmp, environ), tmp]
-            except dispatch.Refusal as refused:
+                held = [*agenttmp.scratchpads(tmp, environ), tmp]
+            except refusals.Refusal as refused:
                 if not os.path.lexists(tmp):  # else the retire named below says it, unless it can clear it
                     found.append((f"{lane} is {state}, but ", *refused.args))
                 held = [tmp]
@@ -105,7 +117,7 @@ def unlive_folders(root: Path) -> list[tuple[str, ...]]:
     except FileNotFoundError:
         return []
     except log.ERRORS as error:  # a `local/` or cache this user cannot read, say
-        return [dispatch.parts(error)]
+        return [refusals.parts(error)]
     found: list[tuple[str, ...]] = []
     for folder in folders:
         owners = orcabackend.owners(launches, folder)
@@ -113,7 +125,7 @@ def unlive_folders(root: Path) -> list[tuple[str, ...]]:
         try:  # what steward cannot read counts as live, as in `lanes._lives`
             if (lanes.NAME.fullmatch(lane) and lanes.held(root, lane)) or process.inside(str(folder))[0]:
                 continue
-        except (OSError, dispatch.Refused):
+        except (OSError, refusals.Refused):
             continue
         launch, status = launches.get(lane), statuses.get(lane)
         if launch and not launch.get("retired"):
@@ -123,7 +135,7 @@ def unlive_folders(root: Path) -> list[tuple[str, ...]]:
                 state = f"is {status} by the log, but nothing of it runs (no lock, supervisor or process)"
             else:
                 continue
-            said = f"{lane} {state}, and its worktree {folder} takes {dispatch.disk_use(folder)}; run "
+            said = f"{lane} {state}, and its worktree {folder} takes {filesystem.disk_use(folder)}; run "
             step = f"`steward lane retire {lane}`, which removes it once its work is pushed, or says why not"
             found.append((said, step))
             continue
@@ -134,9 +146,9 @@ def unlive_folders(root: Path) -> list[tuple[str, ...]]:
             )
             said = (
                 f"a folder in {folder.parent} that {named} on this host takes "
-                f"{dispatch.disk_use(folder)}; steward cannot tell whether it holds work, so remove it only "
-                "once its commits and changes are known to be saved, checked from its source repository and "
-                "never by git inside the folder: " + dispatch.removal(["the folder named below"])
+                f"{filesystem.disk_use(folder)}; steward cannot tell whether it holds work, so remove it "
+                "only once its commits and changes are known to be saved, checked from its source repository "
+                "and never by git inside the folder: " + lanetree.removal(["the folder named below"])
             )
             found.append(Marked((said,)).marked("The folder", Written(folder.name)))
     return found

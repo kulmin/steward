@@ -14,13 +14,14 @@ from pathlib import Path
 
 from steward import (
     config,
-    dispatch,
     events,
     ignorefile,
     log,
     memory,
     move,
+    noask,
     orca,
+    refusals,
     repositories,
     syncblock,
     syncplan,
@@ -28,8 +29,8 @@ from steward import (
     syncshare,
 )
 from steward.config import ConfigError
-from steward.dispatch import Marked, Written
 from steward.project import ProjectError, register, registered, utf8
+from steward.refusals import Marked, Written
 
 LAYOUT = ("state/log", "state/blobs", "rules")
 LEFT_OUT = "WARN: left out of steward's block of .stignore: "  # before why, as `init` and `resume` say it
@@ -57,8 +58,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = utf8(Path(args.project))  # as `cli` resolved it
         return init(root, dict(os.environ), new=args.new, unattended=args.unattended)
-    except (ConfigError, ProjectError, OSError, events.EventError, dispatch.Refused, orca.OrcaError) as error:
-        print(log.inert(f"steward init: {log.recordable(*dispatch.parts(error))}"), file=sys.stderr)
+    except (ConfigError, ProjectError, OSError, events.EventError, refusals.Refused, orca.OrcaError) as error:
+        print(log.inert(f"steward init: {log.recordable(*refusals.parts(error))}"), file=sys.stderr)
         return 1
 
 
@@ -203,7 +204,7 @@ def _blocked(
         now = f", which is still on this disk and syncs from now on; to keep it here, {keep}" if syncs else ""
         print(log.inert(f"dropped from steward's block: {line}{now}"))
     for fault in found.values() if unattended else ():
-        print(log.inert(log.recordable(LEFT_OUT, *dispatch.parts(fault))))
+        print(log.inert(log.recordable(LEFT_OUT, *refusals.parts(fault))))
     return text
 
 
@@ -231,13 +232,13 @@ def quoted(root: Path) -> str:
 
 
 def guard_root(root: Path, *, write: bool = True) -> dict[str, tuple[bool, str]]:
-    """Each agent's guard against interactive questions at the root (`dispatch.NO_ASK_FILES`), which a
+    """Each agent's guard against interactive questions at the root (`noask.NO_ASK_FILES`), which a
     coordinator session there reads from its working directory, and what else Codex's needs to coordinate
-    (`dispatch.CODEX_ROOT`): whether the file holds it all, and a line that says so, or what was written and
+    (`noask.CODEX_ROOT`): whether the file holds it all, and a line that says so, or what was written and
     gives the agent, then each step that mends the rest. What nothing sets is written, beside what the file
-    holds (`dispatch.guarded`), unless the caller only looks (`write`); all else in it stays as it is."""
+    holds (`noask.guarded`), unless the caller only looks (`write`); all else in it stays as it is."""
     found, init = {}, f"run `steward init {quoted(root)}` from a normal shell"
-    for agent, name in dispatch.NO_ASK_FILES.items():
+    for agent, name in noask.NO_ASK_FILES.items():
         path, text, did, steps = root / name, None, [], []
         lacks: dict[str, str | None] = {}  # none named of a file steward cannot read
         try:
@@ -245,8 +246,8 @@ def guard_root(root: Path, *, write: bool = True) -> dict[str, tuple[bool, str]]
                 held = events.contents(path, whose="owner", top=root)
             except FileNotFoundError:
                 held = None
-            text = dispatch.guarded(agent, held)
-            lacks = dispatch.codex_lacks(held) if agent == "codex" else {}
+            text = noask.guarded(agent, held)
+            lacks = noask.codex_lacks(held) if agent == "codex" else {}
         # a link, no JSON or TOML as the agent reads it, of another shape, or too deep for Python's json
         except (OSError, ValueError, RecursionError) as error:
             steps.append(f"{path} cannot be read as {agent}'s settings ({error}): mend it, then {init}")
@@ -257,7 +258,7 @@ def guard_root(root: Path, *, write: bool = True) -> dict[str, tuple[bool, str]]
             try:
                 if write:
                     events.replace(path, text, top=root)
-                    means = [dispatch.CODEX_ROOT[key][1] for key in unset]
+                    means = [noask.CODEX_ROOT[key][1] for key in unset]
                     gives = ", ".join(means) or "asks the owner nothing interactively"
                     done = "wrote" if held is None else f"added {', '.join(unset) or 'the guard'} to"
                     did.append(f"{done}: {path}, so a {agent} session at the root {gives}")
@@ -271,7 +272,7 @@ def guard_root(root: Path, *, write: bool = True) -> dict[str, tuple[bool, str]]
             (f"set by hand in {path}", False),  # steward cannot add to the file
         ):
             needs = [
-                f"{key} = {json.dumps(dispatch.CODEX_ROOT[key][0])}{f' in place of its {by}' if by else ''}"
+                f"{key} = {json.dumps(noask.CODEX_ROOT[key][0])}{f' in place of its {by}' if by else ''}"
                 for key, by in lacks.items()
                 if bool(by) is owned
             ]

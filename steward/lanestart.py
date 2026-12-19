@@ -13,31 +13,39 @@ import sys
 from pathlib import Path
 
 from steward import (
+    agenttmp,
+    bitcheck,
     blobs,
     clock,
     config,
-    dispatch,
     environment,
     events,
+    gitfetch,
+    gitrun,
     laneaction,
+    lanebrief,
     laneremove,
     laneretire,
     lanes,
+    lanetree,
     lease,
+    linkcheck,
     mcp,
     orca,
     orcabackend,
+    owngit,
     park,
     plain,
+    refusals,
     restart,
     scrub,
     startchecks,
     syncplan,
 )
 from steward.config import parse_duration
-from steward.dispatch import Refusal, Refused, Written
 from steward.gate import breaker
 from steward.log import ERRORS
+from steward.refusals import Refusal, Refused, Written
 
 # Fields of lane.started that readers use as they are, so they never move to a blob.
 STARTED_INLINE = (
@@ -65,7 +73,7 @@ def start(
     project = config.load(root)
     if args.kind == "gate" and (args.pr is None or args.head is None):
         raise laneaction.UsageError("a gate needs both --pr and --head, so it reviews an exact head")
-    if args.head is not None and not dispatch.SHA.fullmatch(args.head):
+    if args.head is not None and not gitrun.SHA.fullmatch(args.head):
         raise laneaction.UsageError(f"--head must be a full commit SHA, not {args.head!r}")
     if args.head is not None and args.kind != "gate":
         raise laneaction.UsageError("--head is for gates; an author with --pr checks out the PR's branch")
@@ -80,8 +88,8 @@ def start(
             "--agent-stopped is for --resume: it says the resumed lane's agent is stopped"
         )
     for option, value in (("--model", args.model), ("--effort", args.effort)):
-        if value is not None and dispatch.escaped(value) != value:  # lane.started holds it, which is UTF-8
-            raise laneaction.UsageError(f"{option} {dispatch.escaped(value)} is not UTF-8")
+        if value is not None and refusals.escaped(value) != value:  # lane.started holds it, which is UTF-8
+            raise laneaction.UsageError(f"{option} {refusals.escaped(value)} is not UTF-8")
     try:
         due = parse_duration(args.due) if args.due else project.due[args.kind]
     except ValueError as error:
@@ -96,7 +104,7 @@ def start(
         )
     if not spec.strip():
         raise Refused("the brief (--spec) is empty")
-    rules = dispatch.snippets(project, args.kind)
+    rules = lanebrief.snippets(project, args.kind)
     for text in [spec, *(text for _, text in rules)]:
         scrub.check(text)
     # What the agent is given holds no control character, which Orca's worker start fails on with no word of
@@ -115,20 +123,20 @@ def start(
     if reason := startchecks.uncarried("the project root", str(project.root)):
         raise Refused(reason)
     source = root / "src" / repo.name
-    dispatch.repository(source)
+    owngit.repository(source)
     # A resume's gits, this one first, read the shared store, where a lane may take bits off what git reads:
     # refused before them with the owner's bits back, which keep the lane, once no link is there (#104); and
     # again once the lane is stopped (`laneretire.hand_over`), as its agent may take them off as it stops.
-    if args.resume and (cause := dispatch.planted(source) or dispatch.unreadable_store(source)):
+    if args.resume and (cause := linkcheck.planted(source) or bitcheck.unreadable_store(source)):
         raise Refusal(*cause)
     try:
         # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
-        url = dispatch.origin_url(source, repo.slug)
+        url = gitfetch.origin_url(source, repo.slug)
         # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal
         # makes nothing. A gate checks out the PR's head detached.
-        pr = dispatch.pr_branch(source, url, args.pr) if args.kind != "gate" and args.pr is not None else None
+        pr = gitfetch.pr_branch(source, url, args.pr) if args.kind != "gate" and args.pr is not None else None
         startchecks.check_names(source, repo, args, pr)
-    except dispatch.Failed as error:  # steward's own refusals pass as they are
+    except gitrun.Failed as error:  # steward's own refusals pass as they are
         raise Refusal(*startchecks.denied(source, error)) from None
     if args.kind == "gate":  # read from GitHub and the log, before anything changes
         breaker(root, repo, args.pr)
@@ -189,7 +197,7 @@ def start(
     # cannot remove, a plain `lane retire` can. `launched`: whether an agent may have run there (`start`);
     # `checked_out`: the commit the start checks out, which is no one's work while none has; `source`: the
     # source checkout's real path, which every git of steward's on the lane's repository runs in or against
-    # (`dispatch.followed`), so an owner's link there a lane re-points later is never followed;
+    # (`linkcheck.followed`), so an owner's link there a lane re-points later is never followed;
     # `redispatching`: the parked lane a redispatch starts it in place of, which a redispatch run again after
     # this start was cut off before it used the vouch finds (`redispatch.redispatch`).
     launch = {
@@ -218,7 +226,7 @@ def start(
                     root, lane, backend, laneremove.completed(root, lane, record), record["checked_out"]
                 )
         except ERRORS as failed:  # the disk is full, say: named as what is left, never in place of `error`
-            left = [dispatch.parts(failed)]
+            left = [refusals.parts(failed)]
         if adopt:
             then = f", or in lane {lane} where its agent committed since: `steward now` lists both"
             if not record.get("launched"):
@@ -239,7 +247,7 @@ def start(
         except ERRORS as failed:
             kept = f"; its record may hold a slot until `steward lane retire {lane}`" if record else ""
             laneaction.say(
-                args.action, "its refusal is not all logged: ", *dispatch.parts(failed), kept, lane=lane
+                args.action, "its refusal is not all logged: ", *refusals.parts(failed), kept, lane=lane
             )
         return 1
 
@@ -252,7 +260,7 @@ def start(
             if resumed:
                 with laneretire.hand_over(root, resumed, repo, url, args.agent_stopped, environ) as adopt:
                     pass  # `adopt` is set before the hand-over's end, which may fail too
-            target = dispatch.resolve_target(
+            target = gitfetch.resolve_target(
                 source,
                 repo,
                 url,
@@ -273,18 +281,16 @@ def start(
                     lanes.write_record(root, lane, launch | checkout)
                 except OSError as error:
                     raise Refusal(
-                        "the launch record could not be written: ", *dispatch.parts(error)
+                        "the launch record could not be written: ", *refusals.parts(error)
                     ) from None
             worktree = backend.prepare(lane, source, target)
             # Owner-side git in the lane's tree reads this, never the `.git` pointer the lane may flip
             # (lane_git). Recorded as git made the tree, so every removal names the tree's repo.
-            own = {"GIT_COMMON_DIR": str(dispatch.own_common(source))}
-            if cause := dispatch.planted(source):
+            own = {"GIT_COMMON_DIR": str(owngit.own_common(source))}
+            if cause := linkcheck.planted(source):
                 raise Refusal(*cause)
             gitdir = Path(
-                dispatch.git(
-                    "rev-parse", "--absolute-git-dir", cwd=worktree, env=own, errors="surrogateescape"
-                )
+                gitrun.git("rev-parse", "--absolute-git-dir", cwd=worktree, env=own, errors="surrogateescape")
             )
             # The agent's temporary directories, which a retire deletes (DESIGN §2): a plain lane's own, in
             # the root, made anew, where it is short enough (`plain.TMP_MOST`), else, never refused, what its
@@ -293,7 +299,7 @@ def start(
             # `worker-start` passes no environment, Claude Code's own (`agent_tmp`).
             tmp, mine = None, plain.own_tmp(root, lane)
             if chosen != "plain":
-                tmp = list(map(str, dispatch.agent_tmp(lanes.owned(root, lane), environ)))
+                tmp = list(map(str, agenttmp.agent_tmp(lanes.owned(root, lane), environ)))
             elif len(os.fsencode(os.path.realpath(mine))) <= plain.TMP_MOST:
                 with contextlib.suppress(OSError):
                     descriptor = events.beneath(events.local_dir(root), mine.parent, make=True)
@@ -325,9 +331,9 @@ def start(
                     mcp=rendered,
                     model=args.model,
                     effort=args.effort,
-                    git_dirs=dispatch.git_dirs(gitdir),
+                    git_dirs=lanetree.git_dirs(gitdir),
                 )
-            preamble = dispatch.preamble(
+            preamble = lanebrief.preamble(
                 project,
                 lane,
                 args.kind,
@@ -341,8 +347,8 @@ def start(
             # A redispatched lane's brief is the parked one's after one redispatch preamble, and its
             # lane.started records that brief alone, so a lane parked again gets one preamble too
             redone = (redispatched.preamble,) if redispatched else ()
-            parts = (preamble, dispatch.contract(args.kind), *redone, spec, *(text for _, text in rules))
-            brief = blobs.put(root, dispatch.compose(*parts).encode())
+            parts = (preamble, lanebrief.contract(args.kind), *redone, spec, *(text for _, text in rules))
+            brief = blobs.put(root, lanebrief.compose(*parts).encode())
             due_at = clock.iso(clock.now(environ) + datetime.timedelta(seconds=due))
             # Named by their hash and stored by the append once the event fits, so a refused one leaves none
             # of them behind (#379).
@@ -402,7 +408,7 @@ def start(
         # The agent runs: what fails from here on is no refusal, which would log its lane failed
         if unlogged:
             laneaction.say(
-                args.action, "it runs; its supervisor is not logged: ", *dispatch.parts(unlogged), lane=lane
+                args.action, "it runs; its supervisor is not logged: ", *refusals.parts(unlogged), lane=lane
             )
         try:
             if resumed:  # its commits are on this lane's branch now, so `lane retire` may remove its worktree
@@ -414,7 +420,7 @@ def start(
             lanes.append(root, lane, "expect.added", expectation, environ, by="root")
         except ERRORS as error:
             laneaction.say(
-                args.action, "it runs; its expectation is not logged: ", *dispatch.parts(error), lane=lane
+                args.action, "it runs; its expectation is not logged: ", *refusals.parts(error), lane=lane
             )
     print(lane)
     return 0

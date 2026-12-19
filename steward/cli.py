@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from steward import __version__, environment, lanes, log, process, project
-from steward.dispatch import Refused, Written, parts
 from steward.project import ProjectError, resolve, stored, working_dir
+from steward.refusals import Refused, Written, parts
 
 READ, WRITE, LANE = "read", "write", "lane"
 

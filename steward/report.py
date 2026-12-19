@@ -19,8 +19,8 @@ from contextlib import closing
 from pathlib import Path
 
 from steward import blobs, cache, config, environment, events, lanes, log, now, plain
-from steward.dispatch import Refusal, Written, parts
 from steward.project import resolve, working_dir
+from steward.refusals import Refusal, Written, parts
 
 KINDS = ("gate", "acceptance", "investigation", "design", "incident", "support", "release", "record")
 MAX_ATTACHMENT = 16 * 2**20  # bytes: the most an attachment, or a section read from a file, may hold

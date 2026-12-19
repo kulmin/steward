@@ -15,15 +15,15 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import dispatch, events, laneaction
-from steward.dispatch import Marked, Refusal
+from steward import dispatch, events, filesystem, gitrun, laneaction, linkcheck, noask, owngit
+from steward.refusals import Marked, Refusal
 
 # A tree's uncommitted changes but what its index stages (`changed`), read without a submodule's git, which
 # reads what a lane wrote (a checked-out submodule is checked apart, `submodules.checked_out`), against an
 # index of HEAD's tree: what differs from HEAD or is new, whatever `status.showUntrackedFiles` says, and each
 # ignored file or directory a pattern matches, listed apart (`!!`), for `changed` to ask what rule ignores it.
 # It reads the same whatever ignore setting a lane writes in `.gitmodules` or its git config, which steward's
-# git never reads (`dispatch.own_common`); the ignore files a lane can write, `changed` counts past.
+# git never reads (`owngit.own_common`); the ignore files a lane can write, `changed` counts past.
 CHANGES = (
     "status",
     "--porcelain",
@@ -65,12 +65,12 @@ def scratch_common(source: Path, store: Path | None = None) -> Iterator[Path]:
     (`lanework.submodule_work`); and an `info/attributes` that unsets `ident`, the one conversion by which git
     takes other text for HEAD's (`$Id: … $` for `$Id$`), so no attribute the tree or HEAD sets hides an edit
     there."""
-    own = dispatch.own_common(source)
+    own = owngit.own_common(source)
     os.close(events.beneath(events.local_dir(source.parent.parent), own.parent))
     with tempfile.TemporaryDirectory(prefix=".index.", dir=own.parent) as scratch:
         common = Path(scratch, "common")
         (common / "info").mkdir(parents=True)
-        for name in ("config", *dispatch.LINKED.split()):
+        for name in ("config", *linkcheck.LINKED.split()):
             if name == "objects" and store is not None:
                 (common / "borrowed").symlink_to(store / name)
                 (common / name / "info").mkdir(parents=True)
@@ -93,14 +93,14 @@ def changed(
     no rule keeps out, as the rule that decides each says (`check-ignore`): only one in a `.gitignore` of
     HEAD's the tree holds byte for byte, or in the owner's own excludes file, where git finds it, outside what
     a lane writes, that ignores the file (no `!` rule) keeps it out, so one in a `.gitignore` HEAD lacks, in
-    the repository's `info/exclude` (which steward's own git directory links to, `dispatch.LINKED`) or in an
+    the repository's `info/exclude` (which steward's own git directory links to, `linkcheck.LINKED`) or in an
     excludes file a lane can write counts; and entries named `.git`, which git never looks into, a directory
     in place of the tree's git link too, unless such a rule ignores them, found by a walk that counts what it
     could not read.
     Refused (`Unseen`) while git cannot see all of the tree, whatever the reason, before any other check can
     answer, so a staged change never answers first and sends the owner to a step that deletes what git cannot
     see (#310). Run once `submodules.checked_out` found every directory and file of the tree readable by the
-    owner (`dispatch.unreadable`), of which git only warns, listing nothing in a directory it cannot open. So
+    owner (`bitcheck.unreadable`), of which git only warns, listing nothing in a directory it cannot open. So
     here whatever `git status` warns of (`quiet`), such as a path past PATH_MAX, a chain deeper than its open
     files reach, a ref named HEAD or an excludes file it cannot read: quoted whole, in git's words, with no
     path steward reads out of them, which a name a lane chose can make say anything, after a step that only
@@ -121,7 +121,7 @@ def changed(
     with scratch_common(source, Path(sub.launch["gitdir"]) if sub else None) as common:
         scratch = common.parent
         # Each git with its paths read as the names they are.
-        lane = functools.partial(dispatch.lane_git, source, checked, errors="surrogateescape", common=common)
+        lane = functools.partial(owngit.lane_git, source, checked, errors="surrogateescape", common=common)
         head, listed, gone = os.path.join(scratch, "index"), "", not Path(inside).is_dir()
         # All of HEAD's trees, which `ls-tree` reads too. A revision ends with `--`, so a top-level entry
         # named HEAD (`head` where names fold) never makes git refuse it as ambiguous.
@@ -141,7 +141,7 @@ def changed(
             )
 
         kept: list[tuple[str, Callable[[bytes], bool]]] = []
-        if launch.get("guard") and not sub and free(name := dispatch.NO_ASK_FILES[launch["agent"]]):
+        if launch.get("guard") and not sub and free(name := noask.NO_ASK_FILES[launch["agent"]]):
             kept.append((name, launch["guard"].encode().__eq__))
         if not sub and free(CLAUDE_LOCK):
             kept.append((CLAUDE_LOCK, _claude_lock))
@@ -161,7 +161,7 @@ def changed(
                 lane(*tracked, "--ignore-submodules=all", index=fetching, remote=url)
             try:
                 listed = lane(*CHANGES, *spec, index=head, quiet=True)
-            except dispatch.Warned as warned:
+            except gitrun.Warned as warned:
                 cause = (
                     f"git cannot see all of the worktree {worktree}, so it may hide work there; clear what "
                     "git says (make a part it cannot read readable by you, or move what you need out of a "
@@ -191,7 +191,7 @@ def changed(
         # walk read all of the tree, which steward's own limits can cut short.
         dotted, top, unread = [], False, False
         links = {f"{each.path}/.git" for each in subs}
-        for at, _, listing, error, _ in dispatch.directories(inside, None, dispatch.DEEPEST):
+        for at, _, listing, error, _ in filesystem.directories(inside, None, linkcheck.DEEPEST):
             unread = unread or error is not None
             for entry in listing:
                 if entry.name.lower() == ".git":
@@ -218,9 +218,9 @@ def changed(
             and match[2] not in changed
         }
         hashed = lane("hash-object", "--no-filters", "--", *rules).split() if rules else []
-        # Of the owner's global or system config, as the tree's git reads it (`dispatch.settings`), never
+        # Of the owner's global or system config, as the tree's git reads it (`owngit.settings`), never
         # the repository's config, which a lane may write
-        owners = dispatch.settings(
+        owners = owngit.settings(
             source.parent.parent, Path(inside), r"^core\.excludesfile$", kind="path", run=lane
         )
         configured = (owners[-1][1] or "") if owners else ""

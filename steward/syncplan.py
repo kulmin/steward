@@ -17,17 +17,19 @@ from steward import (
     config,
     dispatch,
     events,
+    filesystem,
     ignorefile,
     locks,
     plain,
+    refusals,
     repositories,
     syncblock,
     syncrules,
     watch,
 )
 from steward.config import ConfigError
-from steward.dispatch import Marked, Refusal, Refused, Written
 from steward.project import registry_path
+from steward.refusals import Marked, Refusal, Refused, Written
 
 STOPS = frozenset({".git", "node_modules"})  # what the scan of ~/Projects never enters
 T = TypeVar("T")
@@ -57,7 +59,7 @@ def scan(
     whole, nor a `.git` or a `node_modules` anywhere (`STOPS`), nor Syncthing's own (`syncrules.own`), whose
     `.stversions` keeps old copies of projects, nor a path `out` of the sync already, such as the `local` of a
     project that is gone, with a lane's worktree. A directory steward cannot list refuses
-    (`dispatch.unlooked`), and so does a project or a checkout with a line break in a name of its path under
+    (`filesystem.unlooked`), and so does a project or a checkout with a line break in a name of its path under
     `projects`, an ancestor's too, as no `.stignore` line can hold one. With `faults` each is left out alone
     (`_left_out`), and a checkout is neither listed nor an end to the walk, so a project in one is found.
     `new`, a path under `projects` init is about to make a root, is one where the walk reaches it: there
@@ -67,12 +69,12 @@ def scan(
 
     def unlisted(error: OSError) -> None:
         with _left_out(faults, Path(error.filename)):
-            dispatch.unlooked(error)
+            filesystem.unlooked(error)
 
-    for top, directories, files in dispatch.walk(projects, onerror=unlisted):
+    for top, directories, files in filesystem.walk(projects, onerror=unlisted):
         at, root = Path(top), None
         with _left_out(faults, at):
-            root = "project.toml" in files and dispatch.probe(stat.S_ISREG, at / "project.toml")
+            root = "project.toml" in files and filesystem.probe(stat.S_ISREG, at / "project.toml")
         if root is None:
             directories[:] = []
             continue
@@ -207,7 +209,7 @@ def _stays(projects: Path, here: Path, at: PurePosixPath) -> bool:
     if not os.path.lexists(projects / at) or here.is_relative_to(projects / at):
         return False
     owners = {up for up in at.parents if at in syncrules.blocked({up: [at.name]})}
-    inside = {up for up in at.parents if dispatch.probe(stat.S_ISREG, projects / up / "project.toml")}
+    inside = {up for up in at.parents if filesystem.probe(stat.S_ISREG, projects / up / "project.toml")}
     return bool(owners) and inside <= owners
 
 
@@ -267,7 +269,7 @@ def _blocks(
                 names = set() if found == named else {repo.name for repo in config.load(found).repos}
             except ConfigError as error:
                 raise Refusal(
-                    f"steward cannot read the repos of {found / 'project.toml'}: ", *dispatch.parts(error)
+                    f"steward cannot read the repos of {found / 'project.toml'}: ", *refusals.parts(error)
                 ) from None
             blocks.setdefault(PurePosixPath(*found.relative_to(projects).parts), set()).update(names)
     # a clone a project lists has its line there, `steward`'s before it syncs
@@ -281,7 +283,7 @@ def unlinked(project: Path, repos: Collection[str]) -> None:
     steward's block of `.stignore` excludes each by its path (DESIGN §6.3), and Syncthing follows no link, so
     what the link leads to syncs by its own path, where it is in the folder, which no line excludes."""
     for path in (project / "src", project / "local", *(project / "src" / name for name in sorted(repos))):
-        if dispatch.probe(stat.S_ISLNK, path, follow=False):
+        if filesystem.probe(stat.S_ISLNK, path, follow=False):
             raise Refused(
                 f"{path} is a link, and steward's block of .stignore excludes it by that path alone, so what "
                 "it leads to would sync by its own; replace the link with a directory, what it leads to "
@@ -351,9 +353,9 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
         faults = {path: error}
     for place, error in faults.items():
         lead = f"steward cannot keep all out of the sync that its block of {path} should; clear the cause: "
-        why = Marked((lead, *dispatch.parts(error)))
+        why = Marked((lead, *refusals.parts(error)))
         # An owner's line is told by itself, as its number moves with the lines above it
-        cause = plain.fitted(*([dispatch.Written(place)] if isinstance(place, str) else why.split()[0]))
+        cause = plain.fitted(*([refusals.Written(place)] if isinstance(place, str) else why.split()[0]))
         causes.setdefault(cause, plain.fitted(*why))
     for cause in told - causes.keys():
         _say(root, environ, "sync.cleared", cause=cause)

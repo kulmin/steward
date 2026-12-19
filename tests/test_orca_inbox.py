@@ -12,7 +12,7 @@ from helpers import STEP, logged, steward
 from lanefixtures import DONE, OTHER, fake_orca, orca_send, run_mailbox, taken
 
 from steward import inbox, lanecmd, lanes
-from steward.dispatch import Refusal, Written
+from steward.refusals import Refusal, Written
 
 
 @pytest.mark.parametrize(

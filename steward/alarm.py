@@ -16,9 +16,9 @@ import time
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
-from steward import dispatch, environment, log
-from steward.dispatch import Refused, Written
+from steward import dispatch, environment, log, refusals
 from steward.project import working_dir
+from steward.refusals import Refused, Written
 
 TIMER = "steward-alarm"  # the systemd units' name, the launchd agent's label
 DOMAIN = f"gui/{os.getuid()}"  # where launchd holds this user's agents
@@ -69,10 +69,10 @@ def run(args: argparse.Namespace) -> int:
         if args.action in ("on", "off"):
             role, _, why = environment.role(os.environ, working_dir(), None, {})
             if role == "lane":
-                raise dispatch.Refusal("refused: the timer is the host's, not a lane's (", *why, ")")
+                raise refusals.Refusal("refused: the timer is the host's, not a lane's (", *why, ")")
         code, line = {"on": _on, "off": _off, "status": _status, "test": _test}[args.action]()
     except (OSError, Refused) as error:
-        said = log.recordable(*dispatch.parts(error))
+        said = log.recordable(*refusals.parts(error))
         print(log.inert(f"steward alarm {args.action}: {said}"), file=sys.stderr)
         return 1
     print(log.inert(log.recordable(Written(line))))

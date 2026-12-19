@@ -11,7 +11,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 
 from steward import events, ignorefile, syncrules
-from steward.dispatch import Marked, Refusal, Refused, Written
+from steward.refusals import Marked, Refusal, Refused, Written
 
 # The lines around steward's block in ~/Projects/.stignore (DESIGN §6.3); each line outside is the owner's
 BEGIN = b"// steward: its block begins; steward writes it anew from each project.toml under ~/Projects"

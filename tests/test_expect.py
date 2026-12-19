@@ -14,9 +14,9 @@ from helpers import LATER, REMINDER, T0, expect, forge, logged, owner_request, p
 from steward import cache, events, inbox, lanes, locks, relay, watch
 from steward import expect as expect_module
 from steward import orca as orca_module
-from steward.dispatch import Written
 from steward.expect import tick as expectations_tick
 from steward.plain import CUT, fitted
+from steward.refusals import Written
 
 
 def test_expectations_are_overdue_once_met_by_a_check_or_a_lane_and_silent_once_closed(project, watching):

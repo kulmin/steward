@@ -11,8 +11,8 @@ import zlib
 from collections.abc import Iterable
 from pathlib import Path
 
-from steward import dispatch
-from steward.dispatch import Refusal
+from steward import filesystem, linkcheck, owngit
+from steward.refusals import Refusal
 
 # What git and steward leave in a clean tree's git directory on either ref format, by path below it, probed
 # on both with every git feature that writes there, run to its end (#334): an allowlist, as none of it holds
@@ -58,7 +58,7 @@ def unclean(source: Path, launch: dict) -> tuple[set[str], set[str]]:
     apart, the object ids the tree's own refs and their reflogs name there, and in a reftable those of every
     log record, one under a name not the tree's own too, which git never reads back, for `lanework.work` to
     count. An allowlist at every depth, as a list of the states known to hold work misses the next, and a name
-    on it admits nothing below it: each file the walk finds (`dispatch.directories`), whatever it holds,
+    on it admits nothing below it: each file the walk finds (`filesystem.directories`), whatever it holds,
     unless it is a clean tree's (`CLEAN`) or what the repository's ref format reads there of the tree's own
     refs (`OWN_REF`), so `refs`, `logs` and `reftable` admit only that; and on reftable each ref the tables
     hold, MERGE_AUTOSTASH or a name git lists for no command (`WIP_STASH`) too, unless `OWN_REF`. Each own ref
@@ -67,7 +67,7 @@ def unclean(source: Path, launch: dict) -> tuple[set[str], set[str]]:
     count as work."""
     gitdir = launch["gitdir"]
     files = {path for path in files_below(gitdir) if not CLEAN.fullmatch(path)}
-    storage = dispatch.lane_git(
+    storage = owngit.lane_git(
         source, launch, "config", "--local", "--get", "extensions.refstorage", ok=(0, 1)
     ).strip()
     if storage in ("", "files"):  # a ref, or its reflog, as a file below `logs`
@@ -98,10 +98,10 @@ def unclean(source: Path, launch: dict) -> tuple[set[str], set[str]]:
 
 def files_below(gitdir: str | Path) -> set[str]:
     """Each file below the git directory `gitdir`, by its path there, found by a walk that follows no link and
-    stops at steward's bounds (`dispatch.directories`); empty directories hold none. Any error raises."""
+    stops at steward's bounds (`filesystem.directories`); empty directories hold none. Any error raises."""
     files = set()
-    for at, _, entries, error, _ in dispatch.directories(
-        str(gitdir), dispatch.GIT_DIR_ENTRIES, dispatch.DEEPEST
+    for at, _, entries, error, _ in filesystem.directories(
+        str(gitdir), linkcheck.GIT_DIR_ENTRIES, linkcheck.DEEPEST
     ):
         if error:
             raise error

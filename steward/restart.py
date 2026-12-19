@@ -33,8 +33,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from steward import arming, cache, dispatch, events, lanes, locks, orca, plain, process, watch
-from steward.dispatch import Refusal, Refused, Written, parts
 from steward.project import ProjectError
+from steward.refusals import Refusal, Refused, Written, parts
 
 VERSION = re.compile(r"\d+(?:\.\d+)+")
 TRIED = "restart.tried"  # in `local/monitors/`: the installed version each target was last tried for

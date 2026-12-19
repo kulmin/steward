@@ -26,15 +26,19 @@ from steward import (
     dispatch,
     events,
     expect,
+    filesystem,
     handoff,
     inbox,
     laneaction,
     laneremove,
     lanes,
     lease,
+    linkcheck,
     locks,
     orca,
+    owngit,
     process,
+    refusals,
     resume,
     secret,
     watch,
@@ -256,7 +260,7 @@ def test_a_handoff_refuses_a_checkout_with_no_repository_naming_it(lab, syncthin
         shutil.rmtree(lab.source / ".git")
         (lab.source / ".git").symlink_to(lab.tmp / "gone")
         assert refused(capsys) == (
-            f"steward handoff: {lab.source / '.git'} is a link{dispatch.FOUND}; `steward handoff` again is "
+            f"steward handoff: {lab.source / '.git'} is a link{linkcheck.FOUND}; `steward handoff` again is "
             "safe\n"
         )
         return
@@ -267,7 +271,7 @@ def test_a_handoff_refuses_a_checkout_with_no_repository_naming_it(lab, syncthin
     if copy == "other repo":
         lab.configure(extra='\n[[repos]]\nname = "other"\nslug = "kulmin/app"\n')
         git("clone", "--quiet", "https://github.com/kulmin/app.git", str(checkout), cwd=lab.tmp)
-        dispatch.own_common(checkout)
+        owngit.own_common(checkout)
     if copy != "elsewhere":
         shutil.rmtree(checkout / ".git")
     assert refused(capsys) == (
@@ -709,7 +713,7 @@ def test_a_handoff_here_with_no_running_folder_records_none(lab, syncthing):
 
 def test_a_handoff_here_pauses_nothing_when_a_later_step_refuses(lab, syncthing, monkeypatch, capsys):
     def unlocked(*args):
-        raise dispatch.Refused("the vault's agent stays unlocked")
+        raise refusals.Refused("the vault's agent stays unlocked")
 
     monkeypatch.setattr(handoff.secret, "_lock", unlocked)
     assert "the vault's agent stays unlocked" in refused(capsys, "--here")
@@ -1141,7 +1145,9 @@ def test_a_handoff_parks_each_live_lane_or_refuses_by_name_handing_nothing_off(
             said = refused(capsys, "--park")
             assert unchanged(lab)
             assert "lane.parked" not in lab.kinds(lane) and worktree.is_dir()
-            must = f"lane {lane} is stopped, not parked, its worktree kept ({dispatch.disk_use(worktree)}): "
+            must = (
+                f"lane {lane} is stopped, not parked, its worktree kept ({filesystem.disk_use(worktree)}): "
+            )
             must = f"steward handoff: {must}origin's branch of lane {lane} must hold its HEAD for a park: "
             assert said.startswith(must)
             assert lab.kinds(lane)[-1] == "lane.stopped"
@@ -1530,7 +1536,7 @@ def test_a_park_refuses_a_lane_it_cannot_tell_or_whose_head_it_cannot_read(
         if state == "untellable":
 
             def unsent(backend, lane, body):
-                raise dispatch.Refused("tmux cannot reach it")
+                raise refusals.Refused("tmux cannot reach it")
 
             monkeypatch.setattr(laneaction.BACKENDS["plain"], "send", unsent)
         else:  # told by an earlier run, it reported done, which the coordinator drained, an ack that leaves

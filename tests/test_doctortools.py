@@ -10,8 +10,8 @@ from doctorfixtures import FIXTURE_RUN, blocked, in_orca, orca_path
 from helpers import FIXTURES, ORCA_FAKES, STEP, needs, write_script
 from lanefixtures import git
 
-from steward import dispatch, doctor, events, orca
-from steward.dispatch import RESTORE
+from steward import doctor, events, gitrun, orca
+from steward.refusals import RESTORE
 
 # Doctor's own project root, in place of conftest's
 project = doctorfixtures.project
@@ -51,7 +51,7 @@ def test_doctor_says_which_bound_holds_the_heap_of_stewards_gits(project, monkey
             real(which, limits)
 
         monkeypatch.setattr(resource, "setrlimit", xnu)
-    assert dispatch.git("--version", cwd=Path("/")).startswith("git version ")
+    assert gitrun.git("--version", cwd=Path("/")).startswith("git version ")
     checks = {
         check["name"]: check for check in doctor.diagnose(str(project), dict(os.environ), project)["checks"]
     }

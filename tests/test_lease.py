@@ -43,17 +43,18 @@ from steward import (
     checks,
     clock,
     config,
-    dispatch,
     doctor,
     environment,
     events,
     expect,
     githubwatch,
+    gitrun,
     handoff,
     inbox,
     launch,
     lease,
     log,
+    owngit,
     process,
     relay,
     renewal,
@@ -278,17 +279,17 @@ def test_a_lease_change_whose_event_would_refuse_never_reaches_origin(lab):
 def test_a_take_whose_push_errors_once_origin_took_it_has_won_and_is_logged_once(
     lab, monkeypatch, capsys, stacked
 ):
-    real = dispatch.source_git
+    real = owngit.source_git
 
     def dropped(source, *args, **options):  # the connection drops once origin has updated the ref
         done = real(source, *args, **options)
         if args[0] == "push":
             if stacked:  # and another machine steals before the read-back
                 hold(lab.origin, OTHER, epoch=2, parent=git("rev-parse", lease.REF, cwd=lab.origin))
-            raise dispatch.Failed("git push failed")
+            raise gitrun.Failed("git push failed")
         return done
 
-    monkeypatch.setattr(dispatch, "source_git", dropped)
+    monkeypatch.setattr(owngit, "source_git", dropped)
     monkeypatch.chdir(lab.root)
     action = argparse.Namespace(action="take", steal=False, reason="", project=None)
     assert lease.run(action) == 0, capsys.readouterr().err
@@ -299,7 +300,7 @@ def test_a_take_whose_push_errors_once_origin_took_it_has_won_and_is_logged_once
 def test_a_change_a_read_logged_while_its_push_was_in_flight_is_not_logged_again(lab, monkeypatch, capsys):
     # The push runs with the log's lock free: so another process's read of this host's, once origin took the
     # change and while its push is still in flight, logs it at once, and the push then logs it no more.
-    real, shown = dispatch.source_git, []
+    real, shown = owngit.source_git, []
 
     def read_meanwhile(source, *args, **options):
         done = real(source, *args, **options)
@@ -307,7 +308,7 @@ def test_a_change_a_read_logged_while_its_push_was_in_flight_is_not_logged_again
             shown.append(steward("lease", "show", cwd=lab.root).stdout)
         return done
 
-    monkeypatch.setattr(dispatch, "source_git", read_meanwhile)
+    monkeypatch.setattr(owngit, "source_git", read_meanwhile)
     monkeypatch.chdir(lab.root)
     action = argparse.Namespace(action="take", steal=False, reason="", project=None)
     assert lease.run(action) == 0, capsys.readouterr().err
@@ -423,7 +424,7 @@ def test_this_host_s_event_after_its_change_took_its_clock_sorts_after_the_chang
         crashed(lab, monkeypatch, second=5, steal=steal)
         pin()
     else:
-        real = dispatch.source_git
+        real = owngit.source_git
 
         def pin_meanwhile(source, *args, **options):
             if args[0] == "push":
@@ -431,7 +432,7 @@ def test_this_host_s_event_after_its_change_took_its_clock_sorts_after_the_chang
             return real(source, *args, **options)
 
         with monkeypatch.context() as patch:
-            patch.setattr(dispatch, "source_git", pin_meanwhile)
+            patch.setattr(owngit, "source_git", pin_meanwhile)
             patch.setenv("STEWARD_CLOCK", "2026-11-01T00:00:05Z")
             patch.chdir(lab.root)
             assert lease.run(argparse.Namespace(action="take", steal=steal, reason="dead", project=None)) == 0
@@ -465,7 +466,7 @@ def test_this_host_s_events_after_it_saw_another_host_s_higher_lease_on_origin_a
         assert steward("lease", "take", cwd=winner, env=at(5)).returncode == 0
         assert steward("lease", "show", cwd=lab.root, env=at(5)).returncode == 0
     else:
-        real, raced = dispatch.source_git, []
+        real, raced = owngit.source_git, []
         stealing = () if seen == "lost take" else ("--steal", "--reason", "x")
 
         def race(source, *args, **options):  # the winner's change lands first, or right after this host's
@@ -475,7 +476,7 @@ def test_this_host_s_events_after_it_saw_another_host_s_higher_lease_on_origin_a
                 real(source, *args, **options)
             raced.append(steward("lease", "take", *stealing, cwd=winner, env=at(5)))
             if seen == "won stacked":
-                raise dispatch.Failed("git push failed")
+                raise gitrun.Failed("git push failed")
             return real(source, *args, **options)
 
         action = argparse.Namespace(
@@ -485,7 +486,7 @@ def test_this_host_s_events_after_it_saw_another_host_s_higher_lease_on_origin_a
             project=None,
         )
         with monkeypatch.context() as patch:
-            patch.setattr(dispatch, "source_git", race)
+            patch.setattr(owngit, "source_git", race)
             patch.setenv("STEWARD_CLOCK", "2026-11-01T00:00:05Z")
             patch.chdir(lab.root)
             assert lease.run(action) == (0 if seen == "won stacked" else 1)
@@ -604,7 +605,7 @@ def test_a_change_another_process_of_this_host_logged_first_is_not_logged_again(
 
 def messages_read(lab, monkeypatch):
     """How many lease commits' messages one `lease show` reads."""
-    real, read = dispatch.source_git, []
+    real, read = owngit.source_git, []
 
     def counted(source, *args, **options):
         done = real(source, *args, **options)
@@ -612,7 +613,7 @@ def messages_read(lab, monkeypatch):
         return done
 
     with monkeypatch.context() as patch:
-        patch.setattr(dispatch, "source_git", counted)
+        patch.setattr(owngit, "source_git", counted)
         patch.chdir(lab.root)
         assert lease.run(argparse.Namespace(action="show", project=None)) == 0
     return sum(read)
@@ -1228,7 +1229,7 @@ def test_an_ssh_origin_s_lease_is_read_by_https_and_by_ssh_only_where_https_fail
             "https://github.com/kulmin/app.git",
             cwd=lab.tmp,
         )
-    monkeypatch.setattr(dispatch, "GIT_WAIT", 3 if answers == "ssh-as-https-hangs" else 10)
+    monkeypatch.setattr(gitrun, "GIT_WAIT", 3 if answers == "ssh-as-https-hangs" else 10)
     assert lease.hold(lab.root, dict(os.environ)).host == host(lab.root)
 
 

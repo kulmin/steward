@@ -25,10 +25,23 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import cache, clock, config, dispatch, events, expect, lanes, locks, log, scrub
+from steward import (
+    cache,
+    clock,
+    config,
+    events,
+    expect,
+    gitfetch,
+    gitrun,
+    lanes,
+    locks,
+    log,
+    owngit,
+    scrub,
+)
 from steward.clock import Hlc
-from steward.dispatch import Refusal, Refused, Written, parts
 from steward.project import GITHUB_REMOTE, resolve, working_dir
+from steward.refusals import Refusal, Refused, Written, parts
 
 REF = "refs/steward/lease"
 EPOCH = re.compile(r"[1-9][0-9]{0,17}")  # below `events.MAX_EPOCH`
@@ -90,9 +103,9 @@ def arbiter(project: config.Config) -> config.Repo | None:
 
 
 def origin(root: Path, repo: config.Repo) -> tuple[Path, str]:
-    """The repo's checkout and origin's URL, which is GitHub's repo of the slug (`dispatch.origin_url`)."""
+    """The repo's checkout and origin's URL, which is GitHub's repo of the slug (`gitfetch.origin_url`)."""
     source = root / "src" / repo.name
-    return source, dispatch.origin_url(source, repo.slug)
+    return source, gitfetch.origin_url(source, repo.slug)
 
 
 def read(source: Path, url: str) -> Lease | None:
@@ -102,23 +115,23 @@ def read(source: Path, url: str) -> Lease | None:
     no answer, so an ssh origin whose identities are absent never holds a read until `GIT_WAIT` (#548), while
     a host with no https credentials, or whose https asks hang (a credential helper waiting on a locked
     keyring), still reads by ssh. Where both routes hang, a read refuses after twice `GIT_WAIT`."""
-    https = dispatch.https_url(GITHUB_REMOTE.fullmatch(url).group(1))
+    https = gitfetch.https_url(GITHUB_REMOTE.fullmatch(url).group(1))
     try:
-        listed = dispatch.source_git(source, "ls-remote", https, REF, remote=https)
+        listed = owngit.source_git(source, "ls-remote", https, REF, remote=https)
         url = https
     except Refusal:
         if url == https:
             raise
-        listed = dispatch.source_git(source, "ls-remote", url, REF, remote=url)
+        listed = owngit.source_git(source, "ls-remote", url, REF, remote=url)
     sha = next((line.split("\t")[0] for line in listed.split("\n") if line.endswith(f"\t{REF}")), None)
     if sha is None:
         return None
-    if not dispatch.SHA.fullmatch(sha):
+    if not gitrun.SHA.fullmatch(sha):
         raise Refusal(f"LEASE: origin's {REF} names no commit: ", Written(sha))
     unlike = Refusal(f"LEASE: origin's {REF} is at {sha}, which is no lease commit steward wrote")
-    if dispatch.source_git(source, "cat-file", "-t", sha, check=False) != "commit":
-        dispatch.source_git(source, *dispatch.FETCH, url, REF, remote=url, registrations=True)
-        if dispatch.source_git(source, "cat-file", "-t", sha) != "commit":  # a blob, a tree or a tag
+    if owngit.source_git(source, "cat-file", "-t", sha, check=False) != "commit":
+        owngit.source_git(source, *gitfetch.FETCH, url, REF, remote=url, registrations=True)
+        if owngit.source_git(source, "cat-file", "-t", sha) != "commit":  # a blob, a tree or a tag
             raise unlike
     lease = _commit(source, sha)
     if lease is None:
@@ -128,7 +141,7 @@ def read(source: Path, url: str) -> Lease | None:
 
 def _commit(source: Path, sha: str) -> Lease | None:
     """The commit `sha` of the checkout, as `_parsed` reads it."""
-    return _parsed(sha, dispatch.source_git(source, "cat-file", "commit", sha).partition("\n\n")[2])
+    return _parsed(sha, owngit.source_git(source, "cat-file", "commit", sha).partition("\n\n")[2])
 
 
 def _parsed(sha: str, message: str) -> Lease | None:
@@ -228,7 +241,7 @@ def _own(source: Path, tip: Lease, here: str) -> Iterator[tuple[Lease | None, st
     `grep.patternType` or `i18n.*` of the owner's changes what is matched or read."""
     skip, count = 0, 1
     while True:
-        listed = dispatch.source_git(
+        listed = owngit.source_git(
             source,
             "log",
             "-z",
@@ -542,7 +555,7 @@ def _push(
     other way its event goes unwritten, the next read logs it (`current`)."""
     message = new.message()
     scrub.check(message)  # origin keeps it
-    tree = dispatch.source_git(source, "mktree")  # the empty tree
+    tree = owngit.source_git(source, "mktree")  # the empty tree
     # No `encoding` header of the owner's `i18n.commitEncoding`: every reader takes the message as UTF-8
     settings = (
         "-c",
@@ -553,19 +566,17 @@ def _push(
         "i18n.commitEncoding=UTF-8",
     )
     after = ("-p", parent.commit) if parent else ()
-    commit = dispatch.source_git(
-        source, *settings, "commit-tree", "--no-gpg-sign", *after, tree, stdin=message
-    )
+    commit = owngit.source_git(source, *settings, "commit-tree", "--no-gpg-sign", *after, tree, stdin=message)
     push = ("push", "--quiet", "--no-signed", "--recurse-submodules=no")
     try:
-        dispatch.source_git(source, *push, url, f"{commit}:{REF}", remote=url)
-    except dispatch.Failed:
+        owngit.source_git(source, *push, url, f"{commit}:{REF}", remote=url)
+    except gitrun.Failed:
         now = read(source, url)
         _seen(root, now, new.host, environ)
         # Won also when another change is stacked on it already (a steal right after it landed)
         if (
             now is not None
-            and dispatch.source_git(source, "merge-base", commit, now.commit, check=False) == commit
+            and owngit.source_git(source, "merge-base", commit, now.commit, check=False) == commit
         ):
             return
         if now is not None and now.commit != (parent.commit if parent else None):

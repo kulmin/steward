@@ -840,7 +840,16 @@ def _missing_worktrees(launches: dict[str, dict]) -> list[str]:
     """Each lane this host launched and has not retired whose worktree is gone, so a loss surfaces before the
     lane escalates. The launch record names the worktree, as for every owner-side action. A start that has
     launched no agent yet (`launched`, absent from an older steward's record) records its worktree before
-    making it, and has no work there to lose, nor has one a removal of steward's took (`removing`)."""
+    making it, and has no work there to lose, nor has one a removal of steward's took (`removing`). One
+    steward cannot look up may still be there, so it is not called missing."""
+
+    def gone(worktree: str) -> bool:
+        try:
+            os.stat(worktree)
+        except OSError as error:
+            return isinstance(error, (FileNotFoundError, NotADirectoryError))
+        return False
+
     return [
         f"{lane}'s worktree {launch['worktree']} is missing, and with it any work no remote has; "
         f"once that is accounted for, run `steward lane retire {lane}`"
@@ -849,7 +858,7 @@ def _missing_worktrees(launches: dict[str, dict]) -> list[str]:
         and launch.get("launched", True)
         and not launch.get("retired")
         and not launch.get("removing")
-        and not Path(launch["worktree"]).exists()
+        and gone(launch["worktree"])
     ]
 
 

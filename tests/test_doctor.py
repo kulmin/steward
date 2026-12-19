@@ -1002,10 +1002,12 @@ def test_doctor_never_names_a_folder_a_process_works_in_or_whose_lanes_lock_is_h
     # an older steward's settled lane whose agent still works there, a folder no record names with a process
     # in it, a retired lane's with one, a stopped lane's whose resume holds its lock, and any while steward
     # cannot list the processes. A project with no lane folder yet, as `init` leaves it, gets no line; one
-    # whose folder of lane folders steward cannot read gets that said.
+    # whose folder of lane folders steward cannot read gets that said, and no lane's worktree called missing.
     def folder_lines():
         report = doctor.diagnose(str(project), dict(os.environ), project)
-        return [check["detail"] for check in report["checks"] if check["name"] == "lane.folder"]
+        return [
+            check["detail"] for check in report["checks"] if check["name"] in ("lane.folder", "lane.worktree")
+        ]
 
     worktrees = dispatch.worktrees_dir(project)
     assert not worktrees.exists()

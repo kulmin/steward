@@ -3241,6 +3241,7 @@ def test_a_retire_as_orca_still_removes_the_tree_ends_only_once_it_is_gone(tmp_p
     trash = tree.with_name(".orca-trash-0f5a3c1e-8d2b-4e6f-9a7c-1b3d5e7f9a0c")
     gitdir, identity = tmp_path / "gone", orcabackend._identity(tree)
     launch = {"worktree": str(tree), "resolved": str(tree), "gitdir": str(gitdir), "identity": identity}
+    lanes.write_record(tmp_path, "lane_x", {"backend": "orca", **launch})
     remove, restored = orcabackend.remove_worktree, orcabackend.restored
     moves = ["aside", "back"] if move == "back once steward found none" else ["aside"]  # Orca's, in order
 

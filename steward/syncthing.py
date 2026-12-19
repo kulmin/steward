@@ -205,9 +205,7 @@ def scan(
     (`_left_out`), and a checkout is neither listed nor an end to the walk, so a project in one is found.
     `new`, a path under `projects` init is about to make a root, is one where the walk reaches it: there
     already, or, below the deepest directory on its way the walk enters, not there yet, with no name the walk
-    would not enter. The walk enters `new`, so what is below it is found (`planned` refuses it), but for its
-    own `src/`, the place of a project's code (§5), where a checkout syncs as the reference code it is once
-    the root exists (§6.3)."""
+    would not enter. The walk enters `new`, so what is below it is found (`planned` refuses it)."""
     roots, others, deepest = [], [], projects
 
     def unlisted(error: OSError) -> None:
@@ -227,7 +225,6 @@ def scan(
             continue
         if at == new:
             roots.append(at)
-            directories[:] = [n for n in directories if n != "src"]
         directories[:] = sorted(n for n in directories if n not in STOPS and not own(n))
         directories[:] = [n for n in directories if PurePosixPath(at.relative_to(projects), n) not in out]
         if new is not None and new.is_relative_to(at):
@@ -359,6 +356,18 @@ def current(path: Path, kept: bytes, text: bytes) -> bool:
     return now <= has <= now | gone
 
 
+def dropped(path: Path, kept: bytes, text: bytes) -> Iterator[tuple[str, bool]]:
+    """Each line of steward's block in `kept`, what the `.stignore` at `path` held, that the one in `text`
+    lacks, and whether its path is still on this disk and syncs by `text`: never that of a checkout which
+    became a project, as that is to sync."""
+    now, lines, top = block(path, text), _lines(text), path.parent
+    for line in block(path, kept) or ():
+        if line and line not in now and not line.startswith("//"):
+            here = [at for at in _paths([line]) if os.path.lexists(top / at)]
+            code = [at for at in here if not os.path.lexists(top / at / "project.toml")]
+            yield line, any(not (decides(lines, at.parts) or (0, False))[1] for at in code)
+
+
 def _listed(path: Path, text: bytes) -> list[PurePosixPath]:
     """The paths the block in `text`, the `.stignore`'s at `path`, excludes for projects (`blocked`): those
     above the other checkouts' (`OTHERS`)."""
@@ -385,6 +394,44 @@ def unlisted(root: Path, environ: Mapping[str, str]) -> set[PurePosixPath]:
     return {each.relative_to(at) for each in clones if (decides(_lines(text), each.parts) or (0, False))[1]}
 
 
+def stranded(root: Path, repos: Collection[str], environ: Mapping[str, str]) -> None:
+    """Refused, before `root`, which lists `repos`, moves on this machine (`handoff --here`), for each line of
+    `~/Projects/.stignore`, the owner's too, that names a path in the root (`_names_in`) which is here and
+    which steward's own rules would not exclude at the new path (`excluded`), as a delisted repo's clone: the
+    line stays at the old path, so the files would sync."""
+    top = projects(environ)
+    if not events.within(root, top):
+        return
+    at, path, found = under(top, root).relative_to(top).parts, top / ".stignore", []
+    for number, line in enumerate(map(str.strip, _lines(held(path))), 1):
+        named = _names_in(line, at)
+        if named and os.path.lexists(root / named) and not excluded(named, repos):
+            found.append(f"{number}: {line}")
+    if found:
+        stays = (
+            f"lines of {path} keep files of {root} on this machine by its path, and no init writes them for "
+            f"the new one, so the files would sync; move what each names out of {top}, or list a repo taken "
+            "off project.toml there again, and take out each such line of yours"
+        )
+        raise Refusal(*Marked((stays,)).marked("The lines", Written(", ".join(found))))
+
+
+def _names_in(line: str, at: tuple[str, ...]) -> PurePosixPath | None:
+    """The path below `at` that `line`, a `.stignore`'s, excludes by the names of `at` before it, up to its
+    first wildcard, as steward does not tell what one matches (a wildcard for a name of `at` is taken to match
+    it, and a `(?i)` line for one throughout). None for a line that excludes nothing there by those names."""
+    pattern, include, fold = _strip_prefixes(unicodedata.normalize("NFC", line))
+    if include or pattern.startswith(("//", "#include")):
+        return None
+    names = [_unescaped(folded(name, fold)) for name in pattern.removeprefix("**/").strip("/").split("/")]
+    on_the_way = [folded(unicodedata.normalize("NFC", name), fold) for name in at]
+    for first in range(1 if pattern.startswith("/") else len(at)):  # one with no `/` first, at any depth
+        above, below = names[: len(at) - first], names[len(at) - first :]
+        if below and all(n in (None, each) for n, each in zip(above, on_the_way[first:], strict=True)):
+            return PurePosixPath(*itertools.takewhile(lambda name: name is not None and not fold, below))
+    return None
+
+
 def projects(environ: Mapping[str, str]) -> Path:
     """`~/Projects`, the Syncthing folder that holds every project (DESIGN §6.1)."""
     return Path(environ.get("HOME") or Path.home()) / "Projects"
@@ -405,12 +452,13 @@ def tool_root(projects: Path) -> Path | None:
 def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path], bytes, bytes]:
     """The project roots under `projects` (`scan`), and what `projects/.stignore` holds and is to hold, with
     steward's block from them anew (`stignore`), as a person's init writes it and doctor checks it. A path of
-    a project's own that the block had stays while it is on this disk, whatever a project.toml says now, so no
-    delisted clone syncs, nor the `local` of a project that is gone (`_stays`, #669). Refused where `root` is
-    not among them, as no block would exclude what steward makes there; where a project.toml does not load,
-    naming its file and key, as its own commands would refuse it; where a project's `src`, `local` or listed
-    `src/<repo>` is a link (`unlinked`), the tool's project too; where `new`'s root holds a project or a
-    checkout outside its own `src/`, as each later walk stops at the new root, so `.stignore` would lose their
+    a project's own that the block had stays while it is on this disk at that path, whatever a project.toml
+    says now, so no delisted clone syncs there, nor the `local` of a project that is gone (`_stays`, #669); a
+    root's move takes both from that path, so `handoff --here` refuses before it (`stranded`). Refused where
+    `root` is not among them, as no block would exclude what steward makes there; where a project.toml does
+    not load, naming its file and key, as its own commands would refuse it; where a project's `src`, `local`
+    or listed `src/<repo>` is a link (`unlinked`), the tool's project too; where `new`'s root holds a project
+    or a checkout, its `src/` too, as each later walk stops at the new root, so `.stignore` would lose their
     lines and what they exclude would sync; and where the block excludes a root, as one under a directory a
     whole-tree line names (a `target`, a `Target` too, as a macOS peer reads every line ignoring case), naming
     the move, so steward never writes a block that keeps a project it registers on this machine. Refused, too,
@@ -438,12 +486,20 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
         unlinked(projects / at, names)
     if named is not None:
         new_root = PurePosixPath(*named.relative_to(projects).parts)
-        for what, paths in (("project", sorted(blocks)), ("git checkout", others)):
+        listing = (
+            f"for a project on no other machine yet, have each checkout that must not sync at {named / 'src'}"
+            f"/<name>, write {named / 'project.toml'} with a `[[repos]]` entry for each, then run `steward "
+            "init` there without `--new`; else move the checkout out"
+        )
+        for what, paths, step in (
+            ("project", sorted(blocks), "make the new project elsewhere"),
+            ("git checkout", others, listing),
+        ):
             if inside := next((path for path in paths if new_root in path.parents), None):
                 raise Refused(
                     f"{named} holds the {what} {projects / inside}, and steward's scan of {projects} stops "
                     "at a project, so with one around it .stignore would lose its lines and what they "
-                    "exclude would sync; make the new project elsewhere"
+                    f"exclude would sync; {step}"
                 )
     ours = ignores(blocks, others)
     lines = ours.split("\n")  # the block alone, which has no include

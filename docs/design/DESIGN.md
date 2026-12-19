@@ -186,8 +186,8 @@ git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward &&
    matching one of its path components, with no `!` include that could reach back in and no `#include`.
    Under `~/Projects`, or inside a synced folder, with no `project.toml` yet, plain `init` refuses and says to
    wait for the first sync, so a second machine never creates a competing `project.toml` (phase 4b);
-   `install` reports the refusal and goes on. Under `~/Projects` it first writes steward's block of its
-   `.stignore` (step 4), so a second machine has its block before it accepts the share: Syncthing never
+   `install` reports the refusal and goes on. Under `~/Projects` it first writes
+   steward's block of its `.stignore` (step 4), but around a checkout or a project (§6.3), so a second machine has its block before it accepts the share: Syncthing never
    syncs `.stignore`, and a `~/Projects` without one would send each of its checkouts whole (#471). The refusal names the one step that starts a project on no other machine yet: `steward init --new
    <root>`, which writes the skeleton there, synced or not, and does all the rest of `init`; it refuses a root
    that has a `project.toml` already, naming plain `init`, so it never writes over one (#465). Before `init`
@@ -2846,10 +2846,10 @@ change is ON HOLD):
      - `knowledgebase` and the ops repo → `…/freightclaims/src/`;
      - `~/legacy-prod-dump` → `local/dumps/`, keeping mode 700.
   3. Before any Claude session runs in `freightclaims/`, **rename the Claude memory directory** to the new
-     path-derived slug in `~/.claude/projects/`. Then `steward init --new` there (its skeleton
-     `project.toml`, as no other machine has the project yet, its local repository and its Orca
-     project) moves it into `freightclaims/memory/` and links its path there (§6.4). Re-register each `src/`
-     checkout as its own Orca repo, re-point the Codex project trust entries and verify recall.
+     path-derived slug in `~/.claude/projects/`. Then write its `project.toml`, listing each repo in `src/` that
+     must not sync, and only then run plain `steward init` there, never `--new`, which refuses around checkouts
+     (§6.3). It makes the root's local repository and its Orca project, moves the memory directory into
+     `freightclaims/memory/` and links its path there (§6.4). Re-register each `src/` checkout as its own Orca repo, re-point the Codex project trust entries and verify recall.
   4. Keep `/Projects` excluded from the existing home folder so the two never overlap; `steward init`
      writes `~/Projects/.stignore` and makes `~/Projects` its own Syncthing folder (§6.3).
   5. Turn `~/freightclaims` into `archive/`: import its text, keep binaries as files, delete nothing.
@@ -3148,10 +3148,21 @@ It keeps a line of a project's own (one of the forms above) while its path is on
 `project.toml` says now, and its
 scan enters no such path, so a lane's worktree left in a gone project's `local/` is no project. It keeps none
 that would hide what syncs: the root's own path or one above it, nor one in a project but as that project's own,
-as of a `project.toml` in its reference code, which a write took for a project while the one around it was away. It alone
+as of a `project.toml` in its reference code, which a write took for a project while the one around it was away. A
+dropped line whose path is still on this disk and now syncs, as of a checkout around which a project that does not
+list it synced in, says so, with the step that keeps it here; that of a checkout that became a project does not, as a
+project is to sync. It alone
 excludes a checkout made since, whole, and alone makes one excluded whole a project's: until then that
 project's `resume` refuses and doctor's `sync` line FAILs, each naming `steward init`. It alone brings a
 whole-tree line a newer steward adds.
+
+**A line names one path, so what moves away from it syncs.** `steward init --new`, and plain `init` where it
+waits for a `project.toml`, refuse around a project or a checkout, in the new root's `src/` too, before they
+write anything: the step is a `project.toml` that lists each checkout, written first, then plain `init`. And
+`handoff --here` refuses before a root moves on this machine (`syncthing.stranded`, `docs/move-root.md`) for
+each line of the file, the owner's too, that names a path in the root which is here and which
+`syncthing.excluded` would not exclude at the new path: a delisted repo's clone, or what an owner's line keeps
+here. It reads a line up to its first wildcard, as steward does not tell what one matches.
 
 `init.block` is the one writer of both, under one lock of this host's (`stignore.lock` beside the registry) from
 the plan to the write, so no coordinator puts back a block another has just renewed. No lock of steward's binds
@@ -3177,7 +3188,7 @@ hold it. A second machine clones the tool and runs `install` before it accepts t
 which excludes that clone and each of its own checkouts, is there first (`docs/second-machine.md`, step 2,
 #471). A git checkout under `~/Projects` that is not a registered project (another repo the owner
 keeps there) gets its own exclusion too: the generator excludes every directory outside a registered project, at any depth and under a
-`src/` too, that holds a `.git` and no `project.toml`; the root `init` is about to make counts as registered for its own `src/`, where §5 moves a project's code. Inside a registered project, whose block excludes only its root `.git` and the `.git.partial` that `init`
+`src/` too, that holds a `.git` and no `project.toml`. Inside a registered project, whose block excludes only its root `.git` and the `.git.partial` that `init`
 makes it in, its listed `src/<repo>` clones, each with the dot-name `src/.<repo>.clone` it is cloned in, and `local`, the whole-tree `**/.git` excludes the `.git` of each other nested
 checkout at any depth (`src/legacy/*/.git`, `src/knowledgebase/.git`), with no walk of the reference code,
 so it still syncs without its `.git`, as `syncthing.excluded` has it. Each line excludes a path by its name

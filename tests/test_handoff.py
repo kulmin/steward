@@ -634,6 +634,26 @@ def test_a_handoff_here_refuses_before_any_change_when_it_cannot_pause_syncthing
     assert unchanged(lab) and not (lab.root / "local" / "moved-from").exists()
 
 
+@pytest.mark.parametrize("project", ["home/Projects/app"], indirect=True)
+def test_a_handoff_here_refuses_for_each_line_that_keeps_files_here_by_the_path_the_root_moves_from(
+    lab, syncthing, capsys
+):
+    # A clone of a repo taken off the list, which init kept excluded, and what the owner keeps here by lines
+    # of their own: no init writes a line for either at the new path, so after the move they would sync
+    stignore, src = lab.root.parent / ".stignore", lab.root / "src"
+    for name in ("web", "scratch", "data"):
+        (src / name).mkdir(parents=True)
+    lines = [BEGIN.decode(), "**/.git", "/app/.git", "/app/local", "/app/src/gone", "/app/src/web", OTHERS]
+    mine = ["app/src/scratch", "/a*/src/data/*.csv", "**/notes", "/other/src/web", "!/app/src/web/x"]
+    stignore.write_text("\n".join([*lines, END.decode(), *mine]))
+    said = refused(capsys, "--here", "--park")
+    assert ". The lines: 6: /app/src/web, 9: app/src/scratch, 10: /a*/src/data/*.csv\n" in said
+    assert unchanged(lab) and not syncthing.patched and paused(lab.root) == []
+    for name in ("web", "scratch", "data"):
+        (src / name).rename(lab.tmp / name)
+    assert cli.main(["handoff", "--here"]) == 0
+
+
 def test_a_handoff_here_records_each_folder_before_it_pauses_any(lab, syncthing, monkeypatch, capsys):
     # Syncthing fails part way: what it did pause is on record, so init resumes it.
     (lab.tmp / "theirs").mkdir()

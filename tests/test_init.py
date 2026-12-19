@@ -973,17 +973,10 @@ def test_init_on_a_second_machine_writes_the_stignore_block_before_the_share_the
     assert {"/steward/local", "/FreightCheck", "/TheBannonReport/src/app"} <= set(lines)
     assert "/reference/src/legacy" not in lines  # reference code, which syncs without its .git (DESIGN §6.3)
     assert sorted(path.name for path in root.iterdir()) == ["src"] and registered(os.environ) == []
-    # A root's own src/ is where its code goes (DESIGN §5), so a checkout there takes no refusal and the block
-    # is written
+    # With `--new` forgotten in a folder that holds its checkouts, it drops no line of theirs
     plain = steward("init", str(projects / "TheBannonReport"))
-    assert plain.returncode == 1 and "wait for the first sync" in plain.stderr
-    # It says each line it drops: of paths not on this disk, and of the checkout that is the root's own now
-    gone = ("steward/.git", "steward/.git.partial", "steward/local", "TheBannonReport/src/app")
-    written = f"written: steward's block of {projects / '.stignore'}"
-    dropped = [f"dropped from steward's block: /{name}" for name in gone]
-    assert plain.stdout.splitlines() == [written, *dropped]
-    lines = (projects / ".stignore").read_text().splitlines()
-    assert "/TheBannonReport/local" in lines
+    assert plain.returncode == 1 and f"holds the git checkout {held[1]}" in plain.stderr
+    assert plain.stdout == "" and (projects / ".stignore").read_text().splitlines() == lines
 
 
 def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(shared, isolated_env):
@@ -1005,10 +998,18 @@ def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(s
     nested = projects / "clients" / "src" / "acme"  # the scan finds a root under a src/ of no project
     assert steward("init", "--new", str(nested)).returncode == 0
     assert b"\n/clients/src/acme/local\n" in (projects / ".stignore").read_bytes()
-    moved = projects / "migrated"  # DESIGN §5's migration: the checkouts move into src/, then init --new
+    # Around checkouts in its src/, as in DESIGN §5's migration, `--new` refuses, and by the step it names
+    # each listed one stays excluded
+    moved = projects / "migrated"
     (moved / "src" / "app" / ".git").mkdir(parents=True)
-    accepted = steward("init", "--new", str(moved))
-    assert accepted.returncode == 0, accepted.stderr
+    assert steward("init", str(root)).returncode == 0
+    around = steward("init", "--new", str(moved))
+    step = f"write {moved / 'project.toml'} with a `[[repos]]` entry for each, then run `steward init` there"
+    assert around.returncode == 1 and step in around.stderr
+    assert "/migrated/src/app" in ours(projects) and not (moved / "project.toml").exists()
+    synced_in(moved, "app")
+    assert "dropped" not in steward("init", str(moved)).stdout
+    assert set(block_of("migrated", "app")) <= set(ours(projects))
     # Once it has a project.toml, it is no new project: `--new` refuses, naming plain init, which finishes it
     again = steward("init", "--new", str(root))
     assert again.returncode == 1
@@ -1027,6 +1028,7 @@ def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(s
         ("", "{root} is the Syncthing folder that holds every project, so it is none itself", ""),
         ("claims", "{projects}/acme/src is a link", ""),
         ("clients", "{root} holds the project {root}/acme", "acme/project.toml"),
+        ("clients", "{root} holds the project {root}/src/acme", "src/acme/project.toml"),
         ("clients", "{root} holds the git checkout {root}/deep/app", "deep/app/.git/HEAD"),
     ],
 )
@@ -1695,8 +1697,12 @@ def test_a_person_s_init_keeps_each_line_of_a_project_s_own_whose_path_is_on_thi
     path.write_bytes(QUOTED)
     assert init.init(root, dict(os.environ)) == 0
     assert ours(projects) == [*block_of("app"), *block_of("other", "api", "web"), "/acme/local", "/gone"]
-    # A repo is delisted while its clone is here, another's clone is gone with it; a checkout is gone, and one
-    # became a project, which a write no person ran leaves excluded whole; a new one is excluded by init alone
+    # A repo is delisted while its clone is here, another's clone is gone with it; a checkout is gone, one
+    # became a project, which a write no person ran leaves excluded whole, and around one a project synced in
+    # that does not list it; a new one is excluded by init alone
+    (projects / "late" / "src" / "old" / ".git").mkdir(parents=True)
+    assert init.init(root, dict(os.environ)) == 0
+    synced_in(projects / "late")
     synced_in(other)
     for at in (other / "src" / "api", projects / "gone", checkout / ".git"):
         shutil.rmtree(at)
@@ -1705,22 +1711,30 @@ def test_a_person_s_init_keeps_each_line_of_a_project_s_own_whose_path_is_on_thi
     unattended(root)
     assert "/acme/local" in ours(projects) and "/new" not in ours(projects)
     capsys.readouterr()
+    # An unattended one finds nothing to add, and says that it looked for no new checkout
+    assert init.init(root, dict(os.environ), unattended=True) == 0
+    assert "is as steward writes it" not in (said := capsys.readouterr().out)
+    assert f"`steward init {root}` adds each other checkout" in said and "/new" not in ours(projects)
     assert init.init(root, dict(os.environ)) == 0
-    kept = ["/other/src/web"]
-    assert ours(projects) == [*block_of("acme/local"), *block_of("app"), *block_of("other"), *kept, "/new"]
+    kept, late = ["/other/src/web"], block_of("late")
+    planned = [*block_of("acme/local"), *block_of("app"), *late, *block_of("other"), *kept, "/new"]
+    assert ours(projects) == planned
     dropped = ["/other/src/api", "/other/src/.api.clone", "/other/src/.web.clone", "/acme/local", "/gone"]
     said = [line for line in capsys.readouterr().out.splitlines() if line.startswith("dropped ")]
+    syncs = said.pop()  # the one whose files are still here and no project: it syncs, as reference code
     assert said == [f"dropped from steward's block: {line}" for line in dropped]
+    assert syncs.startswith("dropped from steward's block: /late/src/old, which is still on this disk and ")
+    assert f"to keep it here, move it out of {projects}, or" in syncs
     # A project that is gone leaves its local/, with a lane's worktree that is no project, and an ordinary
     # checkout in its place is excluded whole, as any
     synced_in(other / "local" / "worktrees" / "lane", "web")
     (other / "project.toml").unlink()
     assert init.init(root, dict(os.environ)) == 0
     left = ["/other/local", "/other/src/web"]
-    assert ours(projects) == [*block_of("acme/local"), *block_of("app"), *left, "/new"]
+    assert ours(projects) == [*block_of("acme/local"), *block_of("app"), *late, *left, "/new"]
     (other / ".git").mkdir()
     assert init.init(root, dict(os.environ)) == 0
-    assert ours(projects) == [*block_of("acme/local"), *block_of("app"), *left, "/new", "/other"]
+    assert ours(projects) == [*block_of("acme/local"), *block_of("app"), *late, *left, "/new", "/other"]
     assert path.read_bytes().endswith(syncthing.END + b"\n" + QUOTED)
 
 

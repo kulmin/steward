@@ -201,8 +201,9 @@ def _checks(
     staying: bool,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Every check, in DESIGN §6.6's order, of every lane but those `parking`; but the sync's, when the
-    project is `staying` on this machine, as nothing need reach another: then only that Syncthing can be
-    paused for the move (`syncthing.pause`)."""
+    project is `staying` on this machine, as nothing need reach another: then only that no line of
+    `.stignore` keeps files of the root here by its old path alone (`syncthing.stranded`), and that
+    Syncthing can be paused for the move (`syncthing.pause`)."""
     _lanes(root, parking)
     _code(root, project)
     _inbox(root)
@@ -210,6 +211,7 @@ def _checks(
     _vault(root)
     if not staying:
         return _syncing(root, project, to, environ)
+    syncthing.stranded(root, {repo.name for repo in project.repos}, environ)
     syncthing.pause(root, environ, check=True)
     return {}, {}
 

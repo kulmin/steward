@@ -297,14 +297,17 @@ def _blocked(
     plan = syncthing.added if unattended else syncthing.planned
     path = projects / ".stignore"
     found, kept, text = block(projects, environ, functools.partial(plan, projects, root, new=new))
-    if kept == text:
-        print(log.inert(f"ok: steward's block of {path} is as steward writes it"))
-    else:
+    if kept != text:
         print(log.inert(f"written: steward's block of {path}"))
-    now = syncthing.block(path, text)
-    for line in syncthing.block(path, kept) or ():
-        if line and line not in now and not line.startswith("//"):
-            print(log.inert(f"dropped from steward's block: {line}"))
+    elif unattended:  # which checked the projects' own lines alone
+        own = f"ok: no project's line to add to steward's block of {path}"
+        print(log.inert(f"{own}; `steward init {quoted(root)}` adds each other checkout made since"))
+    else:
+        print(log.inert(f"ok: steward's block of {path} is as steward writes it"))
+    for line, syncs in syncthing.dropped(path, kept, text):
+        keep = f"move it out of {projects}, or, where it is a project's src/<name>, list it there as a repo"
+        now = f", which is still on this disk and syncs from now on; to keep it here, {keep}" if syncs else ""
+        print(log.inert(f"dropped from steward's block: {line}{now}"))
     for fault in found.values() if unattended else ():
         print(log.inert(log.recordable(LEFT_OUT, *dispatch.parts(fault))))
     return text

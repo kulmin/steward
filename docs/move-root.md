@@ -31,8 +31,13 @@ the lane, on one that has settled but is not retired (`steward lane retire <lane
 machine does not hold the lease. When the inbox holds the
 done reports of the lanes it parked, it refuses until you drain it (`steward inbox drain`, then `--ack` each
 delivery), and then runs again safely. Unlike a handoff to another machine, it needs no Syncthing device and
-waits for none, and this machine keeps the lease. It stops the watchers, locks the vault's agent, and records
-the root's path in `local/moved-from`, so that init at the new path finds what still leads to the old one.
+waits for none, and this machine keeps the lease. It also refuses, before it changes anything, while a line of
+`~/Projects/.stignore` keeps files in the root here that nothing would exclude at the new path: the clone of a
+repo you took off `project.toml`, or a path in the root that a line of yours names. The line stays at the old
+path, so after the move the files would sync. It names each such line. Move what each names out of
+`~/Projects`, or list the repo again, and take out each such line of yours. Once every check passes, it stops
+the watchers, locks the vault's agent, and records the root's path in `local/moved-from`, so that init at the
+new path finds what still leads to the old one.
 
 It also pauses every Syncthing folder on this machine and notes which, so that `steward init` resumes those
 alone; one you paused stays paused. Steward's block of `.stignore` names the old path, so while a folder runs,

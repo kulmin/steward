@@ -56,6 +56,11 @@ A project that exists on no machine yet starts with `steward init --new`, which 
 steward init --new ~/Projects/acme
 ```
 
+In a folder that holds git checkouts already, `--new` refuses, as a checkout syncs whole once a project that
+does not list it is around it. Have each checkout that must not sync at `src/<name>`, write `project.toml`
+yourself with a `[[repos]]` entry (its `name` and `slug`) for each, then run `steward init` there without
+`--new`. A checkout in the folder that `project.toml` does not list syncs as reference code, without its `.git`.
+
 Then list its repos in `project.toml`, a `[[repos]]` entry each; the origin of its ops repo, else of its
 primary one (`role = "ops"` or `"primary"`), holds the project's lease. Run init again: it clones each listed
 repo that has no clone yet into `src/<repo>`, from GitHub at its slug, and leaves one already there as it is,
@@ -163,8 +168,9 @@ stands when init runs, so `~/Projects` is settled first.
    `~/Projects/kulmin/steward`. The root has no
    `project.toml` yet, so init writes steward's block of `~/Projects/.stignore` (`written: steward's block of
    …`), which excludes the tool's clone, the root's `local/` and `.git`, and every other git checkout now in the
-   Mac's `~/Projects`, at any depth, whole. Then it refuses, saying to wait for the first sync: never run `steward init
-   --new` here. The doctor run that ends `install` FAILs, as the project has not arrived. These are a report:
+   Mac's `~/Projects`, at any depth, whole. Where the Mac has a block already, as from an earlier try, it adds
+   only the projects' own lines, and step 3.4 excludes the checkouts made since. Then it refuses, saying to
+   wait for the first sync: never run `steward init --new` here. The doctor run that ends `install` FAILs, as the project has not arrived. These are a report:
    `install` exits 0 once its links are made.
 
 ## 3. Pair the machines in Syncthing (the owner, once)
@@ -178,11 +184,11 @@ stands when init runs, so `~/Projects` is settled first.
 2. In the Mac's GUI: Actions, Show ID. Copy the device ID.
 3. In the Linux host's GUI: Add Remote Device, paste the Mac's ID and name it (`mac` below). On its Sharing
    tab, tick the `Projects` folder. Save.
-4. If anything under the Mac's `~/Projects` was added, renamed or moved since step 2, run
-   `~/.local/bin/steward init ~/Projects/kulmin/steward` now, not `install`, which only adds the projects' own
-   lines to a block that is there. The block names each checkout as it stood, so a checkout renamed since
-   would be sent whole, and its old line would still keep a root of that name off the Mac. Init writes the
-   block anew, prints each line it drops, then refuses, saying to wait for the first sync, as in step 2.
+4. On the Mac, always run `~/.local/bin/steward init ~/Projects/kulmin/steward` now, not `install`, which only
+   adds the projects' own lines to a block that is there. The block names each checkout as it stood when it was
+   written, so a checkout made or renamed since would be sent whole, and an old line would still keep a root of
+   that name off the Mac. Init writes the block anew, prints each line it drops, then refuses, saying to wait
+   for the first sync, as in step 2.
 5. In the Mac's GUI: accept the Linux device, then accept the `Projects` share, with `~/Projects` as its folder
    path. Syncthing reads the `.stignore` that `install` wrote there.
 6. Wait until both GUIs show the folder Up to Date. On the Linux host, doctor's `sync` line now says OK.

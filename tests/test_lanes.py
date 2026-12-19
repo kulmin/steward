@@ -8667,6 +8667,13 @@ def test_a_group_no_process_is_listed_in_is_ended_at_an_eperm_of_macos_never_of_
             raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
         killpg(group, number)
 
+    # Each read steward identifies the group by, in order, which pytest prints beside a failure: the Linux row
+    # once found the group unidentified (#684), from a read no rerun showed again
+    for name in ("start_time", "command", "_members"):
+        read = getattr(process, name)
+        monkeypatch.setattr(
+            process, name, lambda *args, read=read: print(read.__name__, *args, said := read(*args)) or said
+        )
     started = {"via": "background", "pid": leader.pid, "pid_start": process.start_time(leader.pid)}
     monkeypatch.setattr(os, "killpg", eperm)
     try:

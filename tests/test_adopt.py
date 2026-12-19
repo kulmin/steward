@@ -335,7 +335,7 @@ def test_a_session_is_found_on_either_system_under_any_name_of_its_home(
         seen = environment.session()
         # #681: once on CI none was found, with no clock read yet; say whether the session still ran, and what
         # each process above showed
-        assert seen, (session.process.poll(), [(pid, process.command(pid)) for pid in process.above()])
+        assert seen, str((session.process.poll(), [(pid, process.command(pid)) for pid in process.above()]))
         found, given, pids = seen
         adopt_module._fit(project, found, given, pids[0])
         assert (found, pids) == (agent, [session.process.pid])

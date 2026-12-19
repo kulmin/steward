@@ -186,6 +186,8 @@ git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward &&
    `/a/b/`, excludes what is below `b` and not `b` itself, as Syncthing reads it), or a literal single-name line
    matching one of its path components, with no `!` include that could reach back in, no `#include` above it
    and no `#escape=` anywhere in the file, as Syncthing's first matching line decides (`syncthing.decides`, the one rule for every such answer).
+   Every step that answer leads to (exclude the path, add `/Projects`, wait for the first sync) names that file's `#escape=` line instead
+   where it has one, to take out and escape with a backslash, as no exclusion makes such a file provable (`syncthing._ignore_step`).
    Under `~/Projects`, or inside a synced folder, with no `project.toml` yet, plain `init` refuses and says to
    wait for the first sync, so a second machine never creates a competing `project.toml` (phase 4b);
    `install` reports the refusal and goes on. Under `~/Projects` it first writes
@@ -3237,8 +3239,8 @@ all decide by, each reason with the one fix that clears it, in the same words:
 - no folder lies inside `~/Projects`, as one the owner made for a single project: it never reads
   `~/Projects/.stignore`, so the owner removes it in Syncthing's GUI, even beside a `~/Projects` folder;
 - no folder around `~/Projects` (the home folder) may sync it, by `synced`'s proof: it would send what the
-  block excludes to its own peers, so the owner adds `/Projects` to that folder's `.stignore`, even beside a
-  `~/Projects` folder;
+  block excludes to its own peers, so the owner adds `/Projects` to that folder's `.stignore` (or takes out its
+  `#escape=` line), even beside a `~/Projects` folder;
 - `~/Projects` is a folder, which `init` makes;
 - no line of `~/Projects/.stignore`, the owner's below the block too, provably excludes the root or its
   `project.toml`, `rules/`, `state/`, `memory/` or `vault/`, as Syncthing's first matching line decides

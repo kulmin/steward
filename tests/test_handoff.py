@@ -620,7 +620,7 @@ def test_a_handoff_here_pauses_each_running_folder_and_init_resumes_only_those(l
         assert paused(lab.root) == ["projects"]
     assert syncthing.folders[0]["paused"] is True
     syncthing.folders[0]["path"] = str(lab.tmp / "theirs")  # one that holds not the root: nothing to guard
-    assert unpause(lab.root, os.environ) == (["projects"], [])
+    assert unpause(lab.root, os.environ) == (["projects"], {})
     assert syncthing.folders[0]["paused"] is False and theirs["paused"] is True
     assert paused(lab.root) == []
 
@@ -1043,7 +1043,7 @@ def test_syncthing_matches_each_name_in_the_case_its_platform_does(tmp_path, mon
         (f"/{greek}\n", greek.upper(), not mac),
     ):
         (tmp_path / ".stignore").write_text(stignore, encoding="utf-8")
-        assert synced(tmp_path / name / "steward") is out, stignore
+        assert bool(synced(tmp_path / name / "steward")) is out, stignore
 
 
 def test_a_handoff_whose_release_fails_runs_again_writing_each_event_once(lab, syncthing, capsys):

@@ -72,6 +72,11 @@ UNREAD = "Syncthing answers in a shape steward does not read"
 # escape character for each line after it, steward's block too
 ESCAPE = "#escape"  # its line sets the escape character
 DIRECTIVES = ("#include", ESCAPE)
+# Why an `#escape=` line keeps steward from proving what a `.stignore` ignores, and the step that clears it
+UNESCAPE = (
+    "with the escape character it sets, and refuses the whole file where it stands below a pattern; take "
+    "that line out and escape with a backslash"
+)
 
 
 def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
@@ -302,11 +307,7 @@ def _unproven(path: Path, lines: list[str], paths: Iterable, whole: bool = True)
             where = "above" if at < begin else "in" if at < end else "below"
             how = "as Syncthing's first matching line decides; move that line below the block"
             if line.startswith(ESCAPE):
-                how = (
-                    "as Syncthing reads each line, steward's block too, with the escape character it sets, "
-                    "and refuses the whole file where it stands below a pattern; take that line out and "
-                    "escape with a backslash"
-                )
+                how = f"as Syncthing reads each line, steward's block too, {UNESCAPE}"
             before = (
                 f"{path} line {at + 1}, {where} steward's block, may let {what} back into the sync, {how}"
             )
@@ -783,9 +784,9 @@ def unsynced(
     the fix that clears it; none when it does: the one predicate init (`share`), doctor and resume decide by,
     from `folders`, Syncthing's as its config lists them, `index`, the names at the top of the folder's index
     (`indexed`), and `plan`, `planned`'s. It syncs correctly when no
-    folder lies inside `projects`, as one there never reads `projects/.stignore`; none around it may sync it
-    (`_ignored`), as that one sends what the block excludes to its own peers; `projects` is a folder of its
-    own, which `init`, the caller's `steward init`, makes; no line of `.stignore` as steward writes it
+    folder lies inside `projects`, as one there never reads `projects/.stignore`; none around it may sync
+    it (`_ignore_step`), as that one sends what the block excludes to its own peers; `projects` is a folder of
+    its own, which `init`, the caller's `steward init`, makes; no line of `.stignore` as steward writes it
     provably excludes the root or an area of it the next machine needs (`SYNCED`), as Syncthing's first
     matching line decides (`decides`). That line, named by its number in the file on disk, is the owner's, or
     steward's of a checkout that became the project, which `init` drops. Nor may a name on this disk differ
@@ -807,17 +808,17 @@ def unsynced(
                     f"yours, and its files stay on disk), {then}",
                 )
             )
-        elif (up := next((up for up in real.parents if events.same(up, top)), None)) and not _ignored(
-            up, real.relative_to(up).parts, below=True
-        ):
-            line = _literal(PurePosixPath(*real.relative_to(up).parts))
-            found.append(
-                (
-                    f"Syncthing folder {each['id']} at {top} may sync {projects}, and reads no "
-                    f"{projects / '.stignore'}, so it would send what steward's block excludes; add the "
-                    f"line {line} to {top / '.stignore'} (steward changes no folder of yours), {then}",
+        elif up := next((up for up in real.parents if events.same(up, top)), None):
+            parts = real.relative_to(up).parts
+            add = f"add the line {_literal(PurePosixPath(*parts))} to {top / '.stignore'}"
+            if step := _ignore_step(up, parts, True, add):
+                found.append(
+                    (
+                        f"Syncthing folder {each['id']} at {top} may sync {projects}, and reads no "
+                        f"{projects / '.stignore'}, so it would send what steward's block excludes; {step} "
+                        f"(steward changes no folder of yours), {then}",
+                    )
                 )
-            )
     if not found and not any(events.same(top, projects) for top, _ in tops):
         found.append(
             (f"{projects} is no Syncthing folder, so none reads its .stignore; {init}, which makes it one",)
@@ -992,20 +993,21 @@ def _moving(root: Path, environ: Mapping[str, str]) -> Path | None:
     return next((at for at in others if not events.same(at, root) and paused(at)), None)
 
 
-def unpause(root: Path, environ: Mapping[str, str]) -> tuple[list[str], list[str]]:
+def unpause(root: Path, environ: Mapping[str, str]) -> tuple[list[str], dict[str, str]]:
     """Resume each folder `pause` paused and is paused still, once `.stignore` names the root's path as it is
     now, but one that would send what steward excludes of the root (`_exposes`), which stays paused and
-    recorded: those it resumed, and those it kept. A folder removed since needs nothing."""
+    recorded: those it resumed, and those it kept, each with the step that clears it. A folder removed since
+    needs nothing."""
     held = paused(root)
     if not held:
-        return [], []
+        return [], {}
     try:
         folders = [
             each
             for each in rest(environ, "/rest/config/folders")
             if str(each["id"]) in held and each["paused"]
         ]
-        kept = [str(each["id"]) for each in folders if _exposes(each, root, environ)]
+        kept = {str(each["id"]): step for each in folders if (step := _exposes(each, root, environ))}
     except SHAPE:
         raise Unreachable(UNREAD) from None
     resumed = [str(each["id"]) for each in folders if str(each["id"]) not in kept]
@@ -1019,17 +1021,15 @@ def unpause(root: Path, environ: Mapping[str, str]) -> tuple[list[str], list[str
     return resumed, kept
 
 
-def _exposes(folder: dict, root: Path, environ: Mapping[str, str]) -> bool:
-    """Whether the Syncthing `folder` (as its config lists it) would send what steward excludes of `root`: it
-    holds the root, is not ~/Projects, the one folder whose `.stignore` init writes the root's block in, and
-    does not provably ignore the root."""
+def _exposes(folder: dict, root: Path, environ: Mapping[str, str]) -> str:
+    """The step that keeps the Syncthing `folder` (as its config lists it) from sending what steward excludes
+    of `root`, "" where it would not: it holds the root, is not ~/Projects, the one folder whose `.stignore`
+    init writes the root's block in, and does not provably ignore the root (`_ignore_step`)."""
     at, top = Path(events.real(root)), Path(folder["path"]).expanduser()
     up = next((up for up in (at, *at.parents) if events.same(up, top)), None)
-    return (
-        up is not None
-        and not events.same(top, projects(environ))
-        and not _ignored(up, at.relative_to(up).parts, below=True)
-    )
+    if up is None or events.same(top, projects(environ)):
+        return ""
+    return _ignore_step(up, at.relative_to(up).parts, True, "add a line excluding the root to its .stignore")
 
 
 def _paused(environ: Mapping[str, str], folder: str, on: bool) -> None:
@@ -1042,24 +1042,32 @@ def _paused(environ: Mapping[str, str], folder: str, on: bool) -> None:
     )
 
 
-def synced(path: Path, below: bool = False) -> bool:
-    """True unless every Syncthing folder holding `path` provably ignores it, or with `below` all below it
-    (`_ignored`), so a doubtful path is treated as one that may already have a `project.toml` on its way. A
-    folder's root holds a `.stfolder` marker."""
-    return any(
-        (folder / ".stfolder").exists() and not _ignored(folder, path.relative_to(folder).parts, below)
-        for folder in (path, *path.parents)
-    )
+def synced(path: Path, below: bool = False, step: str = "exclude it in that folder's .stignore") -> str:
+    """The step that clears the first Syncthing folder holding `path` that may sync it, or with `below` all
+    below it (`_ignore_step`, with `step`); "" where each provably ignores it, so a doubtful path is treated
+    as one that may already have a `project.toml` on its way. A folder's root holds a `.stfolder` marker."""
+    for folder in (path, *path.parents):
+        if (folder / ".stfolder").exists() and (
+            found := _ignore_step(folder, path.relative_to(folder).parts, below, step)
+        ):
+            return found
+    return ""
 
 
-def _ignored(folder: Path, parts: tuple[str, ...], below: bool) -> bool:
-    """Whether the `.stignore` of `folder` provably ignores `parts` (`_proven`); never one it cannot read."""
+def _ignore_step(folder: Path, parts: tuple[str, ...], below: bool, step: str) -> str:
+    """The step that makes the `.stignore` of `folder` provably ignore `parts` (`_proven`), "" where it does:
+    `step`, the caller's exclusion, as for one it cannot read, but where it holds an `#escape=` line, the
+    step that clears that line, as no exclusion makes a file with one provable (`decides`)."""
+    path = folder / ".stignore"
     try:
         # Through a link, as Syncthing reads it; one under `local/` a lane may have made, so never blocking
-        lines = _lines(events.contents(folder / ".stignore", follow=True))
+        lines = _lines(events.contents(path, follow=True))
     except OSError:
-        return False
-    return _proven(lines, parts, below)
+        return step
+    if (at := _escape(lines)) is not None:
+        escape = f"{path} line {at + 1} is an `#escape=` line, so steward cannot prove what that file ignores"
+        return f"{escape}, as Syncthing reads each line {UNESCAPE}"
+    return "" if _proven(lines, parts, below) else step
 
 
 def _proven(lines: list[str], parts: tuple[str, ...], below: bool) -> bool:

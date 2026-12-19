@@ -960,6 +960,8 @@ UNLOADED = {
         "an owner's line without the block",
         "no folder",
         "the home folder",
+        "the home folder, with an #escape= line below",
+        "the home folder, with an #escape= line above",
         "the home folder beside ~/Projects",
         "a folder inside ~/Projects",
         "no other device",
@@ -1021,10 +1023,11 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         last = 2
     elif case == "no folder":
         shared.folders.clear()
-    elif (
-        case == "the home folder"
-    ):  # one around ~/Projects holds the root, which reads no ~/Projects/.stignore
-        shared.folders[0]["path"] = str(isolated_env)
+    elif case.startswith("the home folder") and "beside" not in case:  # one around ~/Projects holds the root
+        shared.folders[0]["path"] = str(isolated_env)  # which reads no ~/Projects/.stignore
+        if "#escape=" in case:  # its line excluding ~/Projects, which then proves nothing
+            escaped = "/Projects\n#escape=|\n" if case.endswith("below") else "#escape=|\n/Projects\n"
+            (isolated_env / ".stignore").write_text(escaped)
     elif case == "the home folder beside ~/Projects":  # it syncs ~/Projects too, past steward's block (#454)
         shared.folders.append({**shared.folders[0], "id": "home", "path": str(isolated_env)})
     elif case == "a folder inside ~/Projects":  # the deepest holds the root, beside ~/Projects
@@ -1109,6 +1112,18 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
                 f"{run}, which makes {projects} a folder of its own"
             ]
             for case, name in [("the home folder", "projects"), ("the home folder beside ~/Projects", "home")]
+        },
+        **{
+            f"the home folder, with an #escape= line {where}": [
+                f"Syncthing folder projects at {isolated_env} may sync {projects}, and reads no "
+                f"{projects / '.stignore'}, so it would send what steward's block excludes; "
+                f"{isolated_env / '.stignore'} line {at} is an `#escape=` line, so steward cannot prove "
+                "what that file ignores, as Syncthing reads each line with the escape character it sets, and "
+                "refuses the whole file where it stands below a pattern; take that line out and escape with "
+                f"a backslash (steward changes no folder of yours), then {run}, which makes {projects} a "
+                "folder of its own"
+            ]
+            for where, at in (("below", 2), ("above", 1))
         },
         "a folder inside ~/Projects": [
             f"Syncthing folder inside at {root} lies inside {projects}, so it never reads "

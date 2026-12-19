@@ -561,9 +561,10 @@ takes descriptors.
   why by what its start recorded (`tmp_own`): the root too deep for one, a directory it could not make, or a
   start before #427, which tried none; and what the agent uses instead, once a spawn recorded it.
 - **Lane folders** (`lane.folder`): the coordinator's `doctor` warns about each folder in `local/worktrees/`
-  of no live lane, with what it takes on disk and the step that frees it (#687): never one a process works in
-  or whose lane's lock is held, nor a link; a tree Orca moved aside is its lane's. A retire that keeps a tree
-  says what it takes too.
+  of no live lane, with what it takes on disk and the step that frees it (#687), a lane the log still calls
+  running included, by steward's own liveness test, never the log (#694): never one a process works in or
+  whose lane's lock is held, nor a link; a tree Orca moved aside is its lane's. A retire that keeps a tree says
+  what it takes too.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
   when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and

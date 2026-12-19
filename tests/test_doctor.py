@@ -873,9 +873,10 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
     # its retire removes, a tree Orca moved aside to delete too, when one lane's record alone has it; or any
     # other, a retired lane's too, as its retire left nothing there, whose name a lane may have chosen, and
     # whose work steward cannot tell, so no step removes it before that work is known saved: neither an
-    # uncommitted file nor a detached commit no remote has, which `git status` there does not show. Never a
-    # live lane's, one whose record an older steward wrote too, one starting while doctor lists the folders
-    # (its record written, then its tree), and never through a link.
+    # uncommitted file nor a detached commit no remote has, which `git status` there does not show. A lane the
+    # log still calls running, which a reboot or a kill ended (no lock, supervisor or process), is named with
+    # its retire too (#694). Never a running lane whose record an older steward wrote, one starting while
+    # doctor lists the folders (its record written, then its tree), and never through a link.
     worktrees = dispatch.worktrees_dir(project)
     uuid = f"{'0' * 8}-{'0' * 4}-{'0' * 4}-{'0' * 4}-{'0' * 12}"
     trash, restored = f".orca-trash-{uuid}", f"lane_01E-orca-restored-{uuid}"
@@ -925,6 +926,8 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
     work = git("rev-parse", "HEAD", cwd=detached)
     assert not git("status", "--short", cwd=detached)
     settled = {"outcome": "succeeded", "body": "ok"}
+    beat = {"phase": "x"}
+    lanes.append(project, "lane_01A", "lane.heartbeat", beat, os.environ, by=lanes.actor("lane_01A"))
     lanes.append(project, "lane_01D", "lane.done", settled, os.environ, by=lanes.actor("lane_01D"))
     for lane in ("lane_01S", *orca_lanes):
         lanes.append(project, lane, "lane.stopped", {"reason": "kept"}, os.environ, by="root")
@@ -981,9 +984,11 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         "writable and searchable by you (u+rwx) and delete it with all it holds, a link alone, never what it "
         "points to. The folder: {lane}"
     )
+    ended = "running by the log, but nothing of it runs (no lock, supervisor or process)"
     assert warned == [
         ("WARN", settled.format(lane="lane_01T", status="stopped", folder=worktrees / trash)),
         ("WARN", unrecorded.format(size="3.0 MiB", lane=shared_trash)),
+        ("WARN", settled.format(lane="lane_01A", status=ended, folder=worktrees / "lane_01A")),
         ("WARN", unrecorded.format(size="3.0 MiB", lane="lane_01C")),
         ("WARN", settled.format(lane="lane_01D", status="done", folder=worktrees / "lane_01D")),
         ("WARN", settled.format(lane="lane_01E", status="stopped", folder=worktrees / restored)),
@@ -1001,8 +1006,10 @@ def test_doctor_never_names_a_folder_a_process_works_in_or_whose_lanes_lock_is_h
     # #687: whatever the log or a record says, a folder something still runs in is never named for removal:
     # an older steward's settled lane whose agent still works there, a folder no record names with a process
     # in it, a retired lane's with one, a stopped lane's whose resume holds its lock, and any while steward
-    # cannot list the processes. A project with no lane folder yet, as `init` leaves it, gets no line; one
-    # whose folder of lane folders steward cannot read gets that said, and no lane's worktree called missing.
+    # cannot list the processes. Nor, #694, a lane the log calls running while its lock is held or its
+    # supervisor runs, which is named once neither is. A project with no lane folder yet, as `init` leaves
+    # it, gets no line; one whose folder of lane folders steward cannot read gets that said, and no lane's
+    # worktree called missing.
     def folder_lines():
         report = doctor.diagnose(str(project), dict(os.environ), project)
         return [
@@ -1012,31 +1019,39 @@ def test_doctor_never_names_a_folder_a_process_works_in_or_whose_lanes_lock_is_h
     worktrees = dispatch.worktrees_dir(project)
     assert not worktrees.exists()
     assert folder_lines() == []
-    for lane in ("lane_01P", "lane_01Q", "lane_01R", "lane_01U"):
+    for lane in ("lane_01P", "lane_01Q", "lane_01R", "lane_01U", "lane_01A", "lane_01V"):
         (worktrees / lane).mkdir(parents=True)
     older = {"agent": "claude", "argv": ["claude"], "worktree": str(worktrees / "lane_01P")}
     lanes.write_record(project, "lane_01P", older)
-    for lane in ("lane_01R", "lane_01U"):
+    for lane in ("lane_01R", "lane_01U", "lane_01A", "lane_01V"):
         lanes.write_record(project, lane, {"backend": "plain", "worktree": str(worktrees / lane)})
-    for lane in ("lane_01P", "lane_01R", "lane_01U"):
+    for lane in ("lane_01P", "lane_01R", "lane_01U", "lane_01A", "lane_01V"):
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root")
+    for lane in ("lane_01A", "lane_01V"):
+        lanes.append(project, lane, "lane.heartbeat", {"phase": "x"}, os.environ, by=lanes.actor(lane))
     settled = {"outcome": "succeeded", "body": "ok"}
     lanes.append(project, "lane_01P", "lane.done", settled, os.environ, by=lanes.actor("lane_01P"))
     lanes.update_record(project, "lane_01R", retired=True)
     lanes.append(project, "lane_01R", "lane.retired", {}, os.environ, by="root")
     lanes.append(project, "lane_01U", "lane.stopped", {"reason": "kept"}, os.environ, by="root")
+    supervisor = subprocess.Popen(["sleep", "60"])
     workers = [
         subprocess.Popen(["sleep", "60"], cwd=worktrees / lane)
         for lane in ("lane_01P", "lane_01Q", "lane_01R")
     ]
     try:
-        with lanes.locked(project, "lane_01U"):
+        lanes.update_record(project, "lane_01V", supervisor=plain._identified(supervisor.pid))
+        with lanes.locked(project, "lane_01U"), lanes.locked(project, "lane_01A"):
             assert folder_lines() == []
-    finally:
         for worker in workers:
             worker.kill()
             worker.wait()
-    assert len(folder_lines()) == 4
+        assert [line.split()[0] for line in folder_lines() if "by the log" in line] == ["lane_01A"]
+    finally:
+        for worker in (*workers, supervisor):
+            worker.kill()
+            worker.wait()
+    assert len(folder_lines()) == 6
 
     def unlisted(top):
         raise doctor.process.Unlisted("ps failed")

@@ -962,6 +962,7 @@ UNLOADED = {
         "the home folder",
         "the home folder, with an #escape= line below",
         "the home folder, with an #escape= line above",
+        "the home folder, with an #escape= line alone",
         "the home folder beside ~/Projects",
         "a folder inside ~/Projects",
         "no other device",
@@ -1025,9 +1026,13 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         shared.folders.clear()
     elif case.startswith("the home folder") and "beside" not in case:  # one around ~/Projects holds the root
         shared.folders[0]["path"] = str(isolated_env)  # which reads no ~/Projects/.stignore
-        if "#escape=" in case:  # its line excluding ~/Projects, which then proves nothing
-            escaped = "/Projects\n#escape=|\n" if case.endswith("below") else "#escape=|\n/Projects\n"
-            (isolated_env / ".stignore").write_text(escaped)
+        if "#escape=" in case:  # its line excluding ~/Projects, which then proves nothing, or none at all
+            escaped = {
+                "below": "/Projects\n#escape=|\n",
+                "above": "#escape=|\n/Projects\n",
+                "alone": "#escape=|\n",
+            }
+            (isolated_env / ".stignore").write_text(escaped[case.rsplit(" ", 1)[1]])
     elif case == "the home folder beside ~/Projects":  # it syncs ~/Projects too, past steward's block (#454)
         shared.folders.append({**shared.folders[0], "id": "home", "path": str(isolated_env)})
     elif case == "a folder inside ~/Projects":  # the deepest holds the root, beside ~/Projects
@@ -1111,7 +1116,11 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
                 f"line /Projects to {isolated_env / '.stignore'} (steward changes no folder of yours), then "
                 f"{run}, which makes {projects} a folder of its own"
             ]
-            for case, name in [("the home folder", "projects"), ("the home folder beside ~/Projects", "home")]
+            for case, name in [
+                ("the home folder", "projects"),
+                ("the home folder, with an #escape= line alone", "projects"),  # the line to add, not that one
+                ("the home folder beside ~/Projects", "home"),
+            ]
         },
         **{
             f"the home folder, with an #escape= line {where}": [

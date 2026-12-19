@@ -1056,18 +1056,21 @@ def synced(path: Path, below: bool = False, step: str = "exclude it in that fold
 
 def _ignore_step(folder: Path, parts: tuple[str, ...], below: bool, step: str) -> str:
     """The step that makes the `.stignore` of `folder` provably ignore `parts` (`_proven`), "" where it does:
-    `step`, the caller's exclusion, as for one it cannot read, but where it holds an `#escape=` line, the
-    step that clears that line, as no exclusion makes a file with one provable (`decides`)."""
+    `step`, the caller's exclusion, as for one it cannot read, but where an `#escape=` line is all that keeps
+    it unproven, so the same lines without it would pass, the step that clears that line (`decides`)."""
     path = folder / ".stignore"
     try:
         # Through a link, as Syncthing reads it; one under `local/` a lane may have made, so never blocking
         lines = _lines(events.contents(path, follow=True))
     except OSError:
         return step
-    if (at := _escape(lines)) is not None:
-        escape = f"{path} line {at + 1} is an `#escape=` line, so steward cannot prove what that file ignores"
-        return f"{escape}, as Syncthing reads each line {UNESCAPE}"
-    return "" if _proven(lines, parts, below) else step
+    if _proven(lines, parts, below):
+        return ""
+    unescaped = ["" if line.strip(SPACES).startswith(ESCAPE) else line for line in lines]
+    if (at := _escape(lines)) is None or not _proven(unescaped, parts, below):
+        return step
+    escape = f"{path} line {at + 1} is an `#escape=` line, so steward cannot prove what that file ignores"
+    return f"{escape}, as Syncthing reads each line {UNESCAPE}"
 
 
 def _proven(lines: list[str], parts: tuple[str, ...], below: bool) -> bool:

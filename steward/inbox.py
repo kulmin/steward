@@ -394,7 +394,7 @@ def _deliveries(
 
 def unacknowledged(root: Path, connection: sqlite3.Connection) -> str | None:
     """When the oldest entry no acknowledged delivery holds was logged, delivered yet or not: what the
-    coordinator has still to process (`doctor.alarm`)."""
+    coordinator has still to process (`alarmcheck`)."""
     pending = {key for data, _ in _deliveries(root, connection, pending=True) for key in data["entries"]}
     acked = {key for data, _ in _deliveries(root, connection, pending=False) for key in data["entries"]}
     return min((row["ts"] for row in _entries(connection) if row["id"] not in acked - pending), default=None)

@@ -37,6 +37,7 @@ from lanefixtures import Session, build, git, hold
 from steward import (
     adopt,
     alarm,
+    alarmcheck,
     arming,
     cache,
     checks,
@@ -1733,7 +1734,7 @@ def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_c
     )
     if "offline" in state:
         lab.origin.rename(lab.tmp / "away")
-    first = clock.now(os.environ) + datetime.timedelta(seconds=doctor.DOWN + 60)
+    first = clock.now(os.environ) + datetime.timedelta(seconds=alarmcheck.DOWN + 60)
     minutes = {"set back": (0, -25, -20, -15)}.get(state, (0, 5, 10, 15))  # each run's wall clock
     runs = [first + datetime.timedelta(minutes=each) for each in minutes]
     awake = {"slept": (0, 3, 8, 13)}.get(state, (0, 5, 10, 15))  # each run's monotonic clock, in minutes
@@ -1762,7 +1763,7 @@ def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_c
             lab.root, "inbox.acked", actor="root", data={"deliveries": [delivery]}, environ=dict(os.environ)
         )
 
-    stale = first - datetime.timedelta(seconds=doctor.DOWN + 60)
+    stale = first - datetime.timedelta(seconds=alarmcheck.DOWN + 60)
     beat("lanes", stale, stale)
     if inboxed:  # logged now, so DOWN and a minute before the first run
         entry = events.append(
@@ -1803,7 +1804,7 @@ def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_c
             beat("inbox", run, first + datetime.timedelta(minutes=1))
         monkeypatch.setenv("STEWARD_CLOCK", clock.iso(run))
         elapsed[0] = awake[index] * 60
-        assert doctor.run_alarm(argparse.Namespace(project=None)) == 0
+        assert alarmcheck.run(argparse.Namespace(project=None)) == 0
         out, err = capsys.readouterr()
         assert err.startswith(f"steward alarm: {lab.tmp / 'gone'}: ")  # a root moved away, named and passed
         assert out == (f"DOWN {body}\n" if index in ALARMS[state] else "")
@@ -1820,5 +1821,5 @@ def test_the_alarm_notifies_the_desktop_where_this_host_leases_a_project_whose_c
     assert calls == [*notify, title, body] * len(ALARMS[state])
     if state == "stopped":  # #594: a notification that cannot show fails the timer's run
         write_script(lab.bin / "notify-send", "echo 'no service' >&2; exit 1")
-        assert doctor.run_alarm(argparse.Namespace(project=None)) == 1
+        assert alarmcheck.run(argparse.Namespace(project=None)) == 1
         assert "steward alarm: notify-send: no service; it shows only in" in capsys.readouterr().err

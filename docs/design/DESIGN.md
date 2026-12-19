@@ -2127,8 +2127,8 @@ and never repeats an unchanged state:
     that does not run at the root, or whose folder steward cannot read, as it is not known to read the guard
     there; and in a Codex session that runs in the shared `codex app-server`, which outlives the session and
     serves others, so nothing could end with it, that does not run at the root either, or that started before
-    its file there last changed, as Codex is only known to read it as it starts (`launch._fit`). Its refusal
-    names which of these it was, a hidden process too, then one step whatever the cause (`launch._again`): quit
+    its file there last changed, as Codex is only known to read it as it starts (`adopt._fit`). Its refusal
+    names which of these it was, a hidden process too, then one step whatever the cause (`adopt._again`): quit
     it and start `codex --no-daemon` at the root, and trust the folder if it asks, once the root's file holds
     what that one needs; a key the owner set otherwise is named first.
     `--no-daemon`, as a plain `codex` joins a shared server that already runs, whatever the root's file says (0.177.4).

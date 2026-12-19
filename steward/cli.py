@@ -188,18 +188,15 @@ COMMANDS: list[Command] = [
         "adopt",
         "make the agent session that runs this the coordinator, as one `steward root` started: check that it"
         " may be, then arm what is missing",
-        "launch",
+        "adopt",
         WRITE,
         configure=None,
-        run="run_adopt",
     ),
     Command(  # WRITE: it writes the Codex root's home, in the root's local/
         "memory",
         "write the project's notes where a Codex root loads them",
-        "launch",
+        "memory",
         {"export": WRITE},
-        configure="configure_memory",
-        run="run_memory",
     ),
     Command(  # LANE: a lane writes its own reports, root any
         "report",

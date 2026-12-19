@@ -512,3 +512,11 @@ class Watching:
     def stop(self):
         self.process.send_signal(signal.SIGTERM)
         assert self.process.wait(timeout=20) == 0, self.process.stderr.read().decode()
+
+
+def fake_orca(lab):
+    return json.loads((lab.orca / "state.json").read_text())
+
+
+def data_of(lab, lane, kind):
+    return next(event["data"] for event in lab.events(lane) if event["kind"] == kind)

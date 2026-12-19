@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import cache, clock, config, dispatch, events, lanes, locks, log, scrub
+from steward import cache, clock, config, dispatch, events, expect, lanes, locks, log, scrub
 from steward.clock import Hlc
 from steward.dispatch import Refusal, Refused, Written, parts
 from steward.project import GITHUB_REMOTE, resolve, working_dir
@@ -140,8 +140,6 @@ def _parsed(sha: str, message: str) -> Lease | None:
         return None
     if hlc is not None and Hlc.parse(hlc) is None:
         return None
-    from steward import expect  # which imports what imports this module
-
     parked, requests = (
         tuple(tuple(entry.split(":")) for entry in fields.get(key, "").split())
         for key in ("parked", "requests")
@@ -464,8 +462,6 @@ def release(
     """Release `lease`, the one this host holds as origin has it now (`current`): `lease release` and
     `handoff`, which releases the epoch its `handoff` event carries, vouching for the lanes it `parked`; each
     carries this host's open owner requests (`expect.carry`)."""
-    from steward import expect  # which imports what imports this module
-
     released = clock.iso(clock.now(environ))
     new = lease._replace(
         commit="", released_at=released, hlc=None, parked=parked, requests=expect.carry(root)

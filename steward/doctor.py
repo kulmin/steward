@@ -30,6 +30,7 @@ from steward import (
     ignorefile,
     lanecmd,
     lanes,
+    lease,
     log,
     move,
     now,
@@ -149,8 +150,6 @@ def _read(root: Path, environ: dict[str, str]) -> tuple[list, str | None] | None
     """The watchers of `root` (their start and last beat) and when its oldest unacknowledged inbox entry was
     logged, or None where the alarm does not check it: only where this host holds the lease, or no repo
     arbitrates one, as the holder's own timer speaks for the others."""
-    from steward import lease  # which imports the cache, which imports what imports this module
-
     offline = False
     try:
         lease.hold(root, environ, reconcile=False)
@@ -698,8 +697,6 @@ def _ahead(root: Path, environ: dict[str, str]) -> tuple[str, ...] | None:
 def _lease(config: Config, environ: dict[str, str]) -> tuple[str, ...]:
     """Whether this host holds the lease, as origin has it now: FAIL when it is missing, released or held
     elsewhere, as the holder-only commands then refuse."""
-    from steward import lease  # which imports the cache, which imports what imports this module
-
     try:
         held = lease.hold(config.root, environ, reconcile=False)
     except lease.Unheld as error:

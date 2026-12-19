@@ -4716,10 +4716,10 @@ by if a specific test is even needed?"
   survivor gets a one-line note in the gate summary, never a pinning test and never a REAL finding.
   Each mutant runs once, on its rows alone, under the lane rule on local test runs; a batch or a loop is a
   request in the verdict, not a local run.
-- Fix every new REAL finding at any severity; a pre-existing one (it fails the same on the base) gets its own issue and PR instead (owner, 2026-12-19). A THEORETICAL finding gets a reply and is resolved. Only the owner defers. "every valid finding from now on, we have no time pressure anymore"
+- Fix every new REAL finding at any severity; a pre-existing one (`steward-gate` step 7: the same input fails the same way on the base branch, and the PR neither makes it worse nor relies on it) gets its own issue and PR instead (owner, 2026-12-19). A THEORETICAL finding gets a reply and is resolved. Only the owner defers. "every valid finding from now on, we have no time pressure anymore"
 - Reply, then resolve, every thread; recount with pagination before merging. "comment on ALL review threads and always keep them resolved"
 - Read a verdict's evidence and the diff, not its severity. "gate it up to the point where you can merge it theoretically. but don't merge even if ready."
-- Circuit breaker: after 3 gated heads in a row with changes requested, `lane start --kind gate` refuses until a consolidated audit (an investigate lane on the PR) reports done.
+- Circuit breaker: after 3 gated heads in a row with changes requested, `lane start --kind gate` refuses until a consolidated audit (an investigate lane on the PR) started after them reports done.
 - Never change live behaviour by backfill; new settings default to today's behaviour. "nothing about confirmation should change."
 - Record a verdict with `steward gate record` when GitHub refuses the review twice, and, as well as posting the review, on a head that already holds a recorded verdict, since only a later recorded `clean` lifts a recorded `changes-requested`. "migrate back to github for code-review ... and restore the old workflow"
 

@@ -981,7 +981,7 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         "which removes it once its work is pushed, or says why not"
     )
     unrecorded = (
-        f"a folder in {worktrees} that no launch record on this host names takes {{size}}; steward cannot "
+        f"a folder in {worktrees} that {{named}} on this host takes {{size}}; steward cannot "
         "tell whether it holds work, so remove it only once its commits and changes are known to be saved, "
         "checked from its source repository and never by git inside the folder: check that no directory "
         "above the folder named below, from / down, is a link, then make the directories in each readable, "
@@ -989,18 +989,19 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         "points to. The folder: {lane}"
     )
     ended = "running by the log, but nothing of it runs (no lock, supervisor or process)"
+    nobody, twice = "no launch record names", "the launch records of lane_01V, lane_01W all name"
     assert warned == [
         ("WARN", settled.format(lane="lane_01T", status="stopped", folder=worktrees / trash)),
-        ("WARN", unrecorded.format(size="3.0 MiB", lane=shared_trash)),
+        ("WARN", unrecorded.format(named=twice, size="3.0 MiB", lane=shared_trash)),
         ("WARN", settled.format(lane="lane_01A", status=ended, folder=worktrees / "lane_01A")),
-        ("WARN", unrecorded.format(size="3.0 MiB", lane="lane_01C")),
+        ("WARN", unrecorded.format(named=nobody, size="3.0 MiB", lane="lane_01C")),
         ("WARN", settled.format(lane="lane_01D", status="done", folder=worktrees / "lane_01D")),
         ("WARN", settled.format(lane="lane_01E", status="stopped", folder=worktrees / restored)),
-        ("WARN", unrecorded.format(size=dispatch.disk_use(detached), lane="lane_01G")),
-        ("WARN", unrecorded.format(size="3.0 MiB", lane="lane_01R")),
+        ("WARN", unrecorded.format(named=nobody, size=dispatch.disk_use(detached), lane="lane_01G")),
+        ("WARN", unrecorded.format(named=nobody, size="3.0 MiB", lane="lane_01R")),
         ("WARN", settled.format(lane="lane_01S", status="stopped", folder=worktrees / "lane_01S")),
-        ("WARN", unrecorded.format(size="3.0 MiB", lane="lane_01X")),
-        ("WARN", unrecorded.format(size="0 bytes", lane="lane_01Y")),
+        ("WARN", unrecorded.format(named=nobody, size="3.0 MiB", lane="lane_01X")),
+        ("WARN", unrecorded.format(named=nobody, size="0 bytes", lane="lane_01Y")),
     ]
     assert git("rev-parse", "HEAD", cwd=detached) == work
     assert (worktrees / "lane_01X" / "pytest-basetemp").stat().st_size == 3 << 20

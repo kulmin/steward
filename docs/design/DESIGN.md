@@ -186,10 +186,13 @@ git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward &&
    `/a/b/`, excludes what is below `b` and not `b` itself, as Syncthing reads it), or a literal single-name line
    matching one of its path components, with no `!` include that could reach back in, no `#include` above it
    and no `#escape=` anywhere in the file, as Syncthing's first matching line decides (`syncthing.decides`, the one rule for every such answer).
-   Every step that answer leads to (exclude the path, add `/Projects`, wait for the first sync) names that file's `#include`, `#escape=`
-   and `!` lines instead where those lines are all that keep the path unproven, as no exclusion added below them makes such a file provable:
-   an `#include` line, to put the lines of its file in its place, an `#escape=` line, to take out and escape with a backslash, and a `!`
-   line, to put below every line that excludes the path or narrow so it cannot reach there (`syncthing._ignore_step`).
+   Every step that answer leads to (exclude the path, add `/Projects`, wait for the first sync) names that file's `#include` and `#escape=`
+   lines instead where those lines are all that keep the path unproven, as no exclusion added below them makes such a file provable:
+   an `#include` line, to put the lines of its file in its place, and an `#escape=` line, to take out and escape with a backslash. A step
+   that keeps the path out (exclude it, add `/Projects`) names a `!` line that brings it back the same way, to put below every line that
+   excludes the path or narrow so it cannot reach there, which stops what it brings back from syncing through that folder, and comes first
+   where the file has no such exclusion yet, so the line it adds stands above the `!` line once that is moved; init's wait for the first
+   sync stays as it is, as there such a line syncs the project on purpose (`syncthing._ignore_step`).
    Under `~/Projects`, or inside a synced folder, with no `project.toml` yet, plain `init` refuses and says to
    wait for the first sync, so a second machine never creates a competing `project.toml` (phase 4b);
    `install` reports the refusal and goes on. Under `~/Projects` it first writes

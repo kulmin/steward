@@ -113,9 +113,28 @@ _UNSTAMPED: dict[str, tuple[str, str]] = KEPT.setdefault("unstamped", {})
 WATCHERS: dict[str, Watcher] = {}  # each watcher's module registers it (`names`); `lanes` is below
 
 
+def told(root: Path, environ: Mapping[str, str], name: str) -> set[str]:
+    """The cause of each `<name>.stuck` this host's watcher `name` logged that still stands: no
+    `<name>.cleared` since names it, and no other event of its own, each of which says it works again, came
+    since: by the log, so a watcher started again says nothing twice."""
+    host = events.host_id(root, environ, create=True)
+    with contextlib.closing(cache.refresh(root)) as connection:
+        rows = cache.query(connection, kind=name, host=host, actor=f"monitor:{name}")
+    causes = set()
+    for row in rows:
+        cause = lanes.event_data(row).get("cause")
+        if row["kind"] == f"{name}.stuck":
+            causes.add(cause)
+        elif row["kind"] == f"{name}.cleared":
+            causes.discard(cause)
+        else:
+            causes.clear()
+    return causes
+
+
 def names() -> list[str]:
     """Every watcher's name, sorted: the ones `steward watch` takes."""
-    from steward import checks, expect, inbox, pr, restart, resume  # noqa: F401 - register theirs, import this
+    from steward import checks, expect, inbox, init, pr, restart, resume  # noqa: F401 - register theirs, import this
 
     return sorted(WATCHERS)
 
@@ -238,12 +257,12 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "group", nargs="?", help="the group of checks `checks` runs, as project.toml names it"
     )
+    own = [f"{name}: {WATCHERS[name].interval:g}" for name in every if WATCHERS[name].interval != INTERVAL]
     parser.add_argument(
         "--interval",
         type=_interval,
         metavar="<s>",
-        help=f"seconds between ticks (github: {WATCHERS['github'].interval:g}; checks: "
-        f"{WATCHERS['checks'].interval:g}; tool: {WATCHERS['tool'].interval:g}; the others: {INTERVAL:g})",
+        help=f"seconds between ticks ({'; '.join(own)}; the others: {INTERVAL:g})",
     )
     armed = parser.add_mutually_exclusive_group()
     armed.add_argument(

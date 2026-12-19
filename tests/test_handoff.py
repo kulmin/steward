@@ -38,7 +38,20 @@ from steward import (
     watch,
 )
 from steward.project import register
-from steward.syncthing import PAUSED, Unreachable, _paused, copied, excluded, paused, rest, synced, unpause
+from steward.syncthing import (
+    BEGIN,
+    END,
+    OTHERS,
+    PAUSED,
+    Unreachable,
+    _paused,
+    copied,
+    excluded,
+    paused,
+    rest,
+    synced,
+    unpause,
+)
 
 
 @pytest.fixture
@@ -621,6 +634,45 @@ def test_a_handoff_here_refuses_before_any_change_when_it_cannot_pause_syncthing
     assert unchanged(lab) and not (lab.root / "local" / "moved-from").exists()
 
 
+@pytest.mark.parametrize("project", ["home/Projects/clients/Cafe\u0301"], indirect=True)
+def test_a_handoff_here_refuses_for_each_line_that_keeps_files_here_by_the_path_the_root_moves_from(
+    lab, syncthing, capsys
+):
+    # A clone of a repo taken off the list, which init kept excluded, and what the owner keeps here by lines
+    # of their own: no init writes a line for either at the new path, so after the move they would sync. The
+    # root, two deep, and a directory in a composed one have decomposed names, which Syncthing matches too
+    stignore, src, kept = lab.root.parent.parent / ".stignore", lab.root / "src", lab.tmp / "kept"
+    for name in ("web", "data", "caf\u00e9/re\u0301sume\u0301", "ref/x"):
+        (src / name).mkdir(parents=True)
+    ours = [f"/clients/Cafe\u0301/{name}" for name in (".git", "local", "src/app", "src/gone", "src/web")]
+    wherever = ["**/notes", "/**/ref", "ref", "ref/**"]  # each matches at the new path too
+    elsewhere = ["/Caf\u00e9/src/ref", "/other/Caf\u00e9/src/ref", "/other/**/ref"]
+    nothing = ["!/clients/Caf\u00e9/src/ref/x", "//clients/Caf\u00e9/src/ref", "/clients/Caf\u00e9"]
+    untold = [BEGIN.decode(), "**/.git", *ours[:-1], OTHERS, END.decode(), *wherever, *elsewhere, *nothing]
+    named = [  # what each names is here, until it is moved away
+        ours[-1],
+        "clients/Cafe\u0301/src/data",
+        "Caf\u00e9/src/caf\u00e9",
+        "**/Caf\u00e9/src/caf\u00e9/r\u00e9sum\u00e9",
+        "/cl*/Caf\u00e9/src/data/*.csv",
+        "/clients/Caf\u00e9/src/data/**",
+    ]
+    any_path = ["/clients/**/ref", "/cli**/ref", "(?i)/CLIENTS/CAF\u00c9/src/none", "#include .mine"]
+    stignore.write_text("\n".join([*untold, *named, *any_path]))
+    said = refused(capsys, "--here", "--park")
+    told = [f"{number}: {line}" for number, line in enumerate([*named, *any_path], len(untold) + 1)]
+    assert f". The lines: {', '.join(told)}\n" in said
+    assert "put the lines of its file in place of an `#include`" in said
+    others = f"it may keep other files under {stignore.parent} too, in other projects or in none"
+    assert f"{others}, at any depth, so write lines for all of those first" in said
+    assert unchanged(lab) and not syncthing.patched and paused(lab.root) == []
+    kept.mkdir()
+    for name in ("web", "data", "caf\u00e9"):
+        (src / name).rename(kept / name)
+    stignore.write_text("\n".join([*untold, *named]))
+    assert cli.main(["handoff", "--here"]) == 0
+
+
 def test_a_handoff_here_records_each_folder_before_it_pauses_any(lab, syncthing, monkeypatch, capsys):
     # Syncthing fails part way: what it did pause is on record, so init resumes it.
     (lab.tmp / "theirs").mkdir()
@@ -740,6 +792,30 @@ def test_a_handoff_refuses_before_any_change_on_a_folder_that_would_not_carry_th
     if folder == "notSharing":
         assert said.endswith(". Its state: notSharing\n")
     assert unchanged(lab) and len(syncthing.asked("/rest/db/scan")) <= 1  # never the sync's own
+
+
+@pytest.mark.parametrize("project", ["home/Projects/app"], indirect=True)
+def test_a_handoff_asks_nothing_of_a_delisted_clone_and_all_of_other_code_that_the_block_keeps_here(
+    lab, syncthing, capsys
+):
+    # A clone taken off the list, whose line stays, and reference code that a line keeps here: it was a
+    # checkout before the project was, or a project in it has one of its own (#669)
+    for name in ("web", "ref", "ref/example/local"):
+        (lab.root / "src" / name).mkdir(parents=True)
+        (lab.root / "src" / name / "main.c").write_text("int x;\n")
+        syncthing.files[f"home/Projects/app/src/{name}"] = "ignored"
+    own = ["/app/src/web", "/app/src/ref/example/local"]
+    lines = [BEGIN.decode(), *own, OTHERS, "/app/src/ref", END.decode()]
+    stignore = lab.root.parent / ".stignore"
+    stignore.write_text("\n".join(lines))
+    for needed in ("ref/example/local/main.c", "ref/main.c"):
+        assert f"does not sync {lab.root}/src/{needed}, which the next machine needs" in refused(capsys)
+        (lab.root / "src" / needed).unlink()
+    # Nor is the clone kept here where a line of the owner's above the block lets it back into the sync
+    stignore.write_text("\n".join(["!/app/src/web", *lines]))
+    assert f"does not sync {lab.root}/src/web/main.c, which the next machine needs" in refused(capsys)
+    stignore.write_text("\n".join(lines))
+    assert cli.main(["handoff", "--to", "peer"]) == 0
 
 
 @pytest.mark.folding

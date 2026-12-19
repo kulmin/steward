@@ -68,6 +68,7 @@ from steward import (
 )
 from steward.events import CACHE_REMEDY, REMEDY, fits, log_files
 from steward.project import ProjectError, register, registry_path, remote_slug
+from steward.syncthing import BEGIN, END, OTHERS
 
 APP = "https://github.com/kulmin/app.git"  # origin's URL, as `dispatch.origin_url` gives it
 CODEX = shutil.which("codex")  # the real one, found before the fixtures put the fake first on PATH
@@ -1066,6 +1067,55 @@ def test_status_runs_on_a_heartbeat_and_the_exit_shown_is_the_exited_status_own(
 
 def worktree_of(lab, lane):
     return next(event["data"]["worktree"] for event in lab.events(lane) if event["kind"] == "lane.started")
+
+
+@pytest.mark.parametrize("project", ["home/Projects/café"], indirect=True)
+def test_a_lane_starts_only_once_the_synced_folder_excludes_what_steward_makes_in_its_root(lab):
+    # The root synced in a moment ago, before `steward watch sync` saw it (#669)
+    projects, path = lab.root.parent, lab.root.parent / ".stignore"
+    (projects / ".stfolder").mkdir()
+    path.unlink(missing_ok=True)
+    own = "\n/café/src/app\n/café/src/.app.clone\n/café/local\n".encode()
+    lab.started("--kind", "investigate")
+    assert own in path.read_bytes()
+    # Another project's link and another's broken project.toml stop no lane of this root, whatever follows the
+    # block, nor where there is none yet; a fault of its own does, before anything is made
+    with path.open("ab") as file:
+        file.write(b"!keep.md\n#include more\n/mine/\xff\n")
+    for name, text in (("linked", ""), ("broken", "[[repos]\n")):
+        (projects / name).mkdir()
+        (projects / name / "project.toml").write_text(text)
+    (projects / "linked" / "local").symlink_to(projects)
+    lab.started("--kind", "investigate")
+    path.unlink()
+    lab.started("--kind", "investigate")
+    written = path.read_bytes()
+    assert own in written and b"/linked/" not in written
+    made = sorted((lab.root / "local" / "worktrees").iterdir())
+    path.write_bytes("!/café/local\n".encode() + written)
+    refused = lab.start("--kind", "investigate")
+    assert refused.returncode == 1
+    assert f"may let {lab.root / 'local'} back into the sync" in refused.stderr
+    # So does any line that may let in what it makes, also where the block names the root whole; no other does
+    whole = b"\n".join([BEGIN, OTHERS.encode(), "/café".encode(), END, b""])
+    at = "!/café"
+    for line in (at, f"{at}/**", f"{at}/local", f"{at}/src/app", "!/cafe\u0301", "!/", "!café", "!local"):
+        path.write_bytes(f"{line}\n".encode() + whole)
+        refused = lab.start("--kind", "investigate")
+        assert refused.returncode == 1 and "into the sync, as Syncthing's first matching" in refused.stderr
+        assert refused.stderr.endswith(f"The line: {line}\n")
+    assert sorted((lab.root / "local" / "worktrees").iterdir()) == made
+    for block in (whole, written):
+        path.write_bytes("!/café/notes\n!/linked\n".encode() + block)
+        lab.started("--kind", "investigate")
+    made = sorted((lab.root / "local" / "worktrees").iterdir())
+    path.write_bytes(written)
+    if os.geteuid():  # a folder above it that steward cannot list, where its project.toml may list more now
+        projects.chmod(0o311)
+        refused = lab.start("--kind", "investigate")
+        projects.chmod(0o755)
+        assert refused.returncode == 1 and f"steward cannot look at {projects} (" in refused.stderr
+    assert sorted((lab.root / "local" / "worktrees").iterdir()) == made
 
 
 def test_a_refused_start_leaves_only_its_branch_which_the_next_start_reuses(lab, monkeypatch):

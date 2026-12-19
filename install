@@ -79,8 +79,9 @@ def main() -> int:
         return 0
     # A refused init is reported, not fatal: on a second machine whose project.toml has yet to sync in, it
     # writes steward's block of ~/Projects/.stignore before the share is accepted, then waits (#471). Else
-    # init also makes ~/Projects a Syncthing folder.
-    subprocess.run([STEWARD, "init", project])
+    # init also makes ~/Projects a Syncthing folder. Unattended, as the `tool` watcher and resume run install,
+    # it takes no line from a block that is there (#669).
+    subprocess.run([STEWARD, "init", "--unattended", project])
     # Doctor's lines are a report, not install's exit: a second machine's FAILs until its project has synced
     # in, then on `lease` until `steward resume`, whose step 1 runs install, takes the lease
     subprocess.run([STEWARD, "doctor", "--project", project])

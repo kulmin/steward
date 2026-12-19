@@ -41,7 +41,8 @@ judgement. It never does a lane's work itself.
    relay`. `steward root` or `steward adopt` already runs the watchers detached, each for as long as you
    run: `inbox`, `expectations`, `lanes`, `github` (the one GitHub poller, for every repo project.toml marks `watch =
    true`), `tool` (which keeps the installed steward at its branch's tip on origin, so never pull it by
-   hand), `restart` (which restarts this session onto a harness installed since it started, between two of
+   hand), `sync` (which adds to steward's block of this machine's `~/Projects/.stignore` what a project that
+   syncs in or lists a new repo needs, so never run `steward init` for that), `restart` (which restarts this session onto a harness installed since it started, between two of
    your turns, so never restart it by hand for one) and `checks <group>` for each group of `[[checks]]`;
    `github`, `inbox` and each `checks <group>` act only while this host holds the lease, skipping each tick
    until then, so only the holder judges a check. The relay prints each line they write and nothing else,
@@ -56,7 +57,7 @@ judgement. It never does a lane's work itself.
    them, nothing arms them until the step it names. Never arm a watcher as a Monitor of its own: the relay would print its lines twice.
 
 Codex: arm no watcher yourself. `steward root --agent codex` or `steward adopt` arms `watch lanes`,
-`expectations`, `github`, `tool`, `restart` and each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries,
+`expectations`, `github`, `tool`, `sync`, `restart` and each `checks <group>` for you, never `watch inbox`: each delivers its lines as inbox entries,
 which `steward inbox drain` prints as entries of type `line`, beside the lanes' reports. They run while this
 root runs and are armed again at its next start, so drain as you start, and run `steward adopt` when doctor's
 `watchers` line names one stopped. Where it refuses, pass on the whole refusal to the owner: first the step
@@ -112,6 +113,14 @@ Every wake runs the same steps, in one turn:
      its end. Make it there, keeping every commit and change you did not make; the next tick updates it. Until
      then this host runs old code. The line is said again only when the checkout's HEAD, the cause, or the
      commit or code that failed its trial is another, so silence after a step does not show that it helped.
+   - `SYNC .stignore <why>` from `watch sync`: steward's block of this machine's `~/Projects/.stignore` cannot
+     keep out of the sync all it should, for the place or the line it names; every other
+     project has its lines, but where the file has no block yet, whose first one may wait for that place.
+     Clear the cause (a linked folder; a folder steward cannot list; a project.toml that does not load; a line
+     above the block that may let something back in, which goes below it; a project around your root), in
+     another project through its coordinator; the watcher
+     then writes the block by itself. A marker line of the block missing or stray stops every project's lines:
+     repair that line alone and keep every other.
    - `RESTART <target> <why>` from `watch restart`: steward could not restart this session (`claude`,
      `codex`) or the app below onto the version installed, and says what runs now. It tries again only for
      a newer version, so clear the cause it names; a step only the owner can take (a display the user

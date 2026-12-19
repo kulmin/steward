@@ -186,8 +186,8 @@ git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward &&
    matching one of its path components, with no `!` include that could reach back in and no `#include`.
    Under `~/Projects`, or inside a synced folder, with no `project.toml` yet, plain `init` refuses and says to
    wait for the first sync, so a second machine never creates a competing `project.toml` (phase 4b);
-   `install` reports the refusal and goes on. Under `~/Projects` it first writes steward's block of its
-   `.stignore` (step 4), so a second machine has its block before it accepts the share: Syncthing never
+   `install` reports the refusal and goes on. Under `~/Projects` it first writes
+   steward's block of its `.stignore` (step 4), but around a checkout or a project (§6.3), so a second machine has its block before it accepts the share: Syncthing never
    syncs `.stignore`, and a `~/Projects` without one would send each of its checkouts whole (#471). The refusal names the one step that starts a project on no other machine yet: `steward init --new
    <root>`, which writes the skeleton there, synced or not, and does all the rest of `init`; it refuses a root
    that has a `project.toml` already, naming plain `init`, so it never writes over one (#465). Before `init`
@@ -1014,7 +1014,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   user owns, whose `chown` clears its EPERM too; a step after git's warning reads no errno. The words come
   marked from where they arise: an Orca call's error holds the system's behind `The system said:` and
   what `ORCA_*` say behind `Why:` or `Its name:`, a held batch's dispatch id, which its worker chose, sits
-  behind `The dispatch:`. Every lock steward takes or probes, under `local/` or the registry's `init.lock`,
+  behind `The dispatch:`. Every lock steward takes or probes, under `local/` or beside the registry,
   goes through `watch.locked` or `watch.held`, each of which requires steward's cause, so each refuses in
   that one form, and so does the cache's directory (`cache.Unreachable`); what an Orca call's `until`, a
   check of steward's own, raises passes as it is, for that check's own form.
@@ -2216,6 +2216,8 @@ and never repeats an unchanged state:
   stderr) and printed by a later drain.
 - `steward watch tool` keeps the tool's checkout at its branch's tip on origin (above, Updating), and prints
   `TOOL <checkout> <why>` once per state when it cannot. It needs no lease, as it changes this host alone.
+- `steward watch sync` adds to steward's block of this machine's `~/Projects/.stignore` what a project new
+  there needs (§6.3), and prints `SYNC .stignore <why>` once per cause when it cannot. It needs no lease, as it changes this host alone.
 - `steward watch restart` restarts the coordinator's session and Orca's app onto the version installed
   (above, Restarts onto an installed update), and prints `RESTART <orca|claude|codex> <why>` once when it
   could not, and `PROVE <version> <step>` once when Orca runs a version steward was not proven on.
@@ -2844,10 +2846,10 @@ change is ON HOLD):
      - `knowledgebase` and the ops repo → `…/freightclaims/src/`;
      - `~/legacy-prod-dump` → `local/dumps/`, keeping mode 700.
   3. Before any Claude session runs in `freightclaims/`, **rename the Claude memory directory** to the new
-     path-derived slug in `~/.claude/projects/`. Then `steward init --new` there (its skeleton
-     `project.toml`, as no other machine has the project yet, its local repository and its Orca
-     project) moves it into `freightclaims/memory/` and links its path there (§6.4). Re-register each `src/`
-     checkout as its own Orca repo, re-point the Codex project trust entries and verify recall.
+     path-derived slug in `~/.claude/projects/`. Then write its `project.toml`, listing each repo in `src/` that
+     must not sync, and only then run plain `steward init` there, never `--new`, which refuses around checkouts
+     (§6.3). It makes the root's local repository and its Orca project, moves the memory directory into
+     `freightclaims/memory/` and links its path there (§6.4). Re-register each `src/` checkout as its own Orca repo, re-point the Codex project trust entries and verify recall.
   4. Keep `/Projects` excluded from the existing home folder so the two never overlap; `steward init`
      writes `~/Projects/.stignore` and makes `~/Projects` its own Syncthing folder (§6.3).
   5. Turn `~/freightclaims` into `archive/`: import its text, keep binaries as files, delete nothing.
@@ -3081,12 +3083,13 @@ include, so **every whole-tree exclusion comes first and the nested `!` includes
 // 2. nested includes LAST: the owner's own lines, if any
 ```
 
-Steward owns only its block, between its two marker lines, and writes it anew on every run; every other line
-of the file is the owner's, and stays byte for byte as it is. A file without the markers keeps all it holds,
+Steward owns only its block, between its two marker lines, each found as a whole line, never where a comment
+quotes it, and drops a line of it only in an `init` a person runs (below);
+every other line of the file is the owner's, and stays byte for byte as it is. A file without the markers keeps all it holds,
 after the block steward adds first, so the block's whole-tree exclusions come before any `!` line of the
 owner's. Marker lines out of their one pair (a begin without its end, an end before its begin, two of either)
-refuse, naming the fix: remove the stray marker lines, or the block whole with its markers, and steward
-writes it anew. Anything there but a file (a directory, a link) refuses with its kind, as steward writes
+refuse, naming the repair of those lines alone: remove a stray one, or put back a missing one, and keep every
+line between them, as one may be all that keeps a file on this machine. Anything there but a file (a directory, a link) refuses with its kind, as steward writes
 nothing over it.
 
 The repos `project.toml` lists under `src/` (the tool's own checkout and the ops repo included) are not
@@ -3099,8 +3102,81 @@ and the SQLite cache, which a sync would tear or carry to a machine where they m
 different depths, so the exclusions are anchored per project rather than written as depth wildcards: a bare `**/src` would also
 drop the `src` folders inside the synced reference code. The file is never synced and `projects.toml` is
 machine-local, so `init` (which `install` runs) and `resume` register every `project.toml` found under
-`~/Projects` and regenerate the blocks before anything is cloned (`syncthing.planned`, the one generation both
-write and doctor checks). The block of the root whose `src/` holds the checkout steward runs from,
+`~/Projects` and bring the block up to date before anything is cloned (below).
+
+**Kept up to date (#669).** A project made on one machine syncs to the others, whose own `.stignore` does not
+list it yet. So `steward watch sync` adds its lines within a minute, and those of a repo a project lists anew,
+and writes nothing while none is missing. `lane start` does so before it makes a worktree, refused only for a
+fault of its own root or a folder above it, or of a first block (below), and where the whole file does not
+provably ignore what its own root keeps here (`syncthing.keeps`), naming the line, and `resume` before it clones, so no
+lane and no clone waits on that minute. `steward root` arms the watcher whether or not its host holds the
+lease; the relay and `steward adopt` start no watcher, this one neither, while `watch.away` says why, as after
+a handoff or once another host took the lease. A machine on which none runs has its block as the last `init`,
+`resume` or `lane start` there left it.
+
+**A write no person ran only inserts (`syncthing.added`).** The watcher, `lane start`, `resume` and the `init`
+that `install` runs (`--unattended`) insert what steward's block lacks of the machine-local lines of each
+project whose `project.toml` loads: its root's `.git` and `.git.partial`, each listed `src/<repo>` and
+`src/.<repo>.clone`, and `local`. Every byte of the file stays. A `project.toml` that is away, cut or lists
+fewer repos says nothing of what is still on this disk, and Syncthing deletes nothing it ignores, so a line
+lost there would sync an `.env`. Such a write names no other checkout, so a `.git` above, in or below a project
+changes nothing: its scan goes on past one, and passes by only the paths the block names. A project's own line
+goes above the other checkouts' even where one of those is the same, as a person's `init` may drop that one.
+The one exception is a file that holds neither marker line: it has nothing to lose, so it gets its first block
+whole, the other checkouts too, as a second machine needs before it accepts the share. No later write of these
+names a checkout the first block missed, so a first block waits, its cause told once, for each directory
+steward cannot list, each name no line can hold, and a scan that ends before the root that runs it, as at a
+`.git` around it, whose line would hide that root. One marker line alone is damage, never a first block, and a
+root outside `~/Projects` adds to a block that is there and never starts one.
+
+**A place at fault is left out alone.** A directory steward cannot list, a `project.toml` that does not load, a
+project whose `src`, `local` or listed `src/<repo>` is a link, a name no line can hold, and the root that runs
+it where a project around it ends the scan: such a write
+leaves each out, inserts every other project's lines, and says why, once (`syncthing.added` returns each with
+its cause): the watcher as a `SYNC` line, `resume` and `install`'s `init` as a `WARN`.
+
+**A line of the owner's above the block that may let back in anything the block excludes** (a `!` line, an
+`#include`) is told by the watcher once per line while it stands, by the one check a person's `init` refuses and doctor FAILs
+by (`syncthing._unproven`), whatever else is at fault, whichever project it touches, and also where it happens
+to let in nothing that is here. It stops no insertion, as a line more never hurts. Only what
+concerns the file itself (its marker lines, a save that fails, a first block that waits) stops the whole. `init`, `resume`
+and doctor still refuse, or FAIL, for the same faults where their own scan meets them, naming the cause and
+the step.
+
+**`steward init`, run by a person, plans the block anew (`syncthing.planned`)** and prints each line that drops.
+It keeps a line of a project's own (one of the forms above) while its path is on this disk, whatever a
+`project.toml` says now, and its
+scan enters no such path, so a lane's worktree left in a gone project's `local/` is no project. It keeps none
+that would hide what syncs: the root's own path or one above it, nor one in a project but as that project's own,
+as of a `project.toml` in its reference code, which a write took for a project while the one around it was away. A
+dropped line whose path is still on this disk and now syncs, as of a checkout around which a project that does not
+list it synced in, says so, with the step that keeps it here; that of a checkout that became a project does not, as a
+project is to sync. It alone
+excludes a checkout made since, whole, and alone makes one excluded whole a project's: until then that
+project's `resume` refuses and doctor's `sync` line FAILs, each naming `steward init`. It alone brings a
+whole-tree line a newer steward adds.
+
+**A line names one path, so what moves away from it syncs.** `steward init --new`, and plain `init` where it
+waits for a `project.toml`, refuse around a project or a checkout, in the new root's `src/` too, before they
+write anything: the step is a `project.toml` that lists each checkout, written first, then plain `init`. And
+`handoff --here` refuses before a root moves on this machine (`syncthing.stranded`, `docs/move-root.md`) for
+each line of the file, the owner's too, that names a path in the root which is here and which
+`syncthing.excluded` would not exclude at the new path: a delisted repo's clone, or what an owner's line keeps
+here. It reads a line up to its first wildcard, as steward does not tell what one matches, and looks for each name
+of the path in either Unicode form. A `**` among the names of the root's own path, a `(?i)` line for a path in
+the root and an `#include`, which steward does not follow, each count as naming the whole root, so each
+refuses. A line that matches at any depth (`scratch`, `**/scratch`, `/**/scratch`) does at the new path too,
+so it passes.
+
+`init.block` is the one writer of both, under one lock of this host's (`stignore.lock` beside the registry) from
+the plan to the write, so no coordinator puts back a block another has just renewed. No lock of steward's binds
+an editor or Syncthing's GUI, so it reads the file again right before the write, and plans anew where it
+differs. Where the watcher leaves a place out, finds such a line of the owner's or cannot write at all, the log holds why (`sync.stuck`), said as
+one `SYNC` line per cause while that cause stands. Each told cause that a tick does not find is logged too
+(`sync.cleared`), so it is said again when it comes back, whatever else still stands. The one cost: a cause that
+another fault hid for a while, as a missing marker line hides all others, is said once more when it is seen again.
+
+The block of the root whose `src/` holds the checkout steward runs from,
 `<root>/src/<repo>` strictly below `~/Projects`, is always written, even before that root's `project.toml`
 syncs in, so the tool's clone never syncs wherever its root is (#471, #646); a lane's worktree or a checkout
 outside `~/Projects` adds none. The scan that finds them
@@ -3116,7 +3192,7 @@ hold it. A second machine clones the tool and runs `install` before it accepts t
 which excludes that clone and each of its own checkouts, is there first (`docs/second-machine.md`, step 2,
 #471). A git checkout under `~/Projects` that is not a registered project (another repo the owner
 keeps there) gets its own exclusion too: the generator excludes every directory outside a registered project, at any depth and under a
-`src/` too, that holds a `.git` and no `project.toml`; the root `init` is about to make counts as registered for its own `src/`, where §5 moves a project's code. Inside a registered project, whose block excludes only its root `.git` and the `.git.partial` that `init`
+`src/` too, that holds a `.git` and no `project.toml`. Inside a registered project, whose block excludes only its root `.git` and the `.git.partial` that `init`
 makes it in, its listed `src/<repo>` clones, each with the dot-name `src/.<repo>.clone` it is cloned in, and `local`, the whole-tree `**/.git` excludes the `.git` of each other nested
 checkout at any depth (`src/legacy/*/.git`, `src/knowledgebase/.git`), with no walk of the reference code,
 so it still syncs without its `.git`, as `syncthing.excluded` has it. Each line excludes a path by its name
@@ -3126,7 +3202,11 @@ or listed `src/<repo>` is a link, by lstat, steward's own project too, and `hand
 project (`syncthing.unlinked`), naming the link and the fix, a directory there in its place; neither follows a
 link to exclude where it leads. What a project's root syncs is one definition in
 steward (`syncthing.excluded`: the whole-tree exclusions and the project's block), which this generation
-writes as lines and `handoff` checks Syncthing against (§6.6 step 6). It compares each name as Syncthing's
+writes as lines and `handoff` checks Syncthing against (§6.6 step 6); a clone in `src/` that the block excludes
+as the project's own though no `[[repos]]` entry names it now (a delisted repo's) does not sync either, so
+`handoff` asks nothing of it (`syncthing.unlisted`) unless a line above the block lets it back in, but it does
+ask for other code a line keeps here, as of a
+checkout excluded whole before the project was. It compares each name as Syncthing's
 matcher does (`syncthing.folded`, which `synced`'s reading of a `.stignore` uses too): case-insensitively on
 macOS, where Syncthing's patterns always are, else only for a `(?i)` pattern, so a reference code's `Dist/`
 is excluded on a Mac and synced on Linux, as Syncthing does; lowered as Go's `strings.ToLower` lowers, each
@@ -3134,7 +3214,10 @@ character alone (U+0130 to `i`, no final sigma). No live `.git` syncs, including
 nested ones such as those under `CargoClaimSolutions/`. Until steward writes the ignore file (phase 4b),
 `doctor`'s `root.repo` check warns when a Syncthing folder may sync the root's `.git`, and says to exclude it
 there.
-`doctor` checks that the ignore file matches what that generation would write, that the root syncs by the
+`doctor` checks that the ignore file holds the block a person's `init` would write now (`syncthing.current`):
+it FAILs, naming `steward init`, for a line the block lacks, and for any more than that but a project's own line of a
+path gone from this disk, as another may keep needed files here or let local ones out, and a gone checkout's
+would keep a project made at its path since from coming here. It checks that the root syncs by the
 predicate below and its folder is shared with another device, warns on a Syncthing conflict copy in
 `memory/` and FAILs on one in the log, each by resume's test of a conflict copy (`syncthing.copied`). A file
 is one exactly when its name is one Syncthing gives a copy (`syncthing.CONFLICT`, v2.1.7's `conflictName`):
@@ -3185,7 +3268,7 @@ already, as a POST of an ID Syncthing has replaces that folder (Syncthing 2.1.7)
 
 The owner does the rest once per device: pairs the machines and shares the folder with the other one, which
 accepts it at `~/Projects` (`docs/second-machine.md`). Doctor's `sync` line FAILs, naming why, until the
-root syncs: `~/Projects/.stignore` lacks steward's block as `init` writes it now; a reason of the predicate;
+root syncs: `~/Projects/.stignore` does not hold steward's block as steward writes it now (above); a reason of the predicate;
 the folder that holds the root (`handoff._folder`) is paused or sends nothing, or is shared with no other
 device; Syncthing cannot be asked; or the root is not under `~/Projects`.
 
@@ -4020,7 +4103,7 @@ epoch, and that the owner corrects the cause on this machine.
    of `handoff`'s. A run again adds each one the record lacks, from the same commit, never one a redispatch
    used since. Then, from a release (never a steal), it takes over the owner requests the release carries
    into this host's record of them (§2).
-4. **Code.** Register every project found under `~/Projects` and regenerate steward's block of `.stignore`
+4. **Code.** Register every project found under `~/Projects` and add what steward's block of `.stignore` lacks
    (§6.3) first, before step 1, refused where a project's `src`, `local` or listed `src/<repo>` is a link
    (§6.3), then make the root's own local repository where it is not here, as
    Syncthing never carries it and Orca hosts the coordinator in it (`init`'s), then
@@ -4817,7 +4900,7 @@ owner's ruling of 2026-10-19.
     Nothing of steward lives outside the root: the agent key file is at `<root>/local/keys/` (§6.5), and the
     host id at `<root>/local/host-id` (§3), whose old file beside the registry is read only to adopt it. The named exceptions are the registry
     (`~/.config/steward/projects.toml`, a machine's index of roots that holds no project data) with the
-    `init.lock` beside it that guards it, whose directory lane starts lock (§2), and the files other tools read where they look for them
+    `init.lock` beside it that guards it and the `stignore.lock` that guards steward's block (§6.3), whose directory lane starts lock (§2), and the files other tools read where they look for them
     (`~/.local/bin/steward`, the skill links, Claude's memory link, `~/Projects/.stignore`, a user service
     unit, the alarm's launchd agent and, while `steward alarm on` runs, its test's (#594), the tmux socket `steward-<hash>` in tmux's directory of a lane started before #449, §2), and the one
     record steward writes into another tool's own file: a Claude Orca lane's worktree marked trusted in

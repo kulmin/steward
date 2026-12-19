@@ -201,8 +201,9 @@ def _checks(
     staying: bool,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Every check, in DESIGN §6.6's order, of every lane but those `parking`; but the sync's, when the
-    project is `staying` on this machine, as nothing need reach another: then only that Syncthing can be
-    paused for the move (`syncthing.pause`)."""
+    project is `staying` on this machine, as nothing need reach another: then only that no line of
+    `.stignore` keeps files of the root here by its old path alone (`syncthing.stranded`), and that
+    Syncthing can be paused for the move (`syncthing.pause`)."""
     _lanes(root, parking)
     _code(root, project)
     _inbox(root)
@@ -210,6 +211,7 @@ def _checks(
     _vault(root)
     if not staying:
         return _syncing(root, project, to, environ)
+    syncthing.stranded(root, {repo.name for repo in project.repos}, environ)
     syncthing.pause(root, environ, check=True)
     return {}, {}
 
@@ -530,7 +532,7 @@ def _syncing(
     scan, folder = _folder(root, environ)
     folder_id = scan["folder"]
     try:
-        _held(root, scan, environ, _carried(root, project))
+        _held(root, scan, environ, _carried(root, project, environ))
         peers = _peers(environ, folder)
         if to is not None:
             peers = {device: peer for device, peer in peers.items() if to in (device, peer[0])}
@@ -632,12 +634,15 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
         raise syncthing.Unreachable(syncthing.UNREAD) from None
 
 
-def _carried(root: Path, project: config.Config) -> dict[Path, list[Path]]:
+def _carried(root: Path, project: config.Config, environ: dict[str, str]) -> dict[Path, list[Path]]:
     """What of the root the next machine needs, by top-level area (the root itself for its own files): each
-    regular file `syncthing.needed` names, so a file steward starts to sync is needed with no change here."""
+    regular file `syncthing.needed` names, so a file steward starts to sync is needed with no change here, but
+    below what steward's block keeps here all the same (`syncthing.unlisted`)."""
     repos, areas = {repo.name for repo in project.repos}, {}
+    out = syncthing.unlisted(root, environ)
     for path, relative in walk(root, repos):
-        if syncthing.needed(relative, repos) and dispatch.probe(stat.S_ISREG, path, follow=False):
+        needs = syncthing.needed(relative, repos) and out.isdisjoint((relative, *relative.parents))
+        if needs and dispatch.probe(stat.S_ISREG, path, follow=False):
             areas.setdefault(root / relative.parts[0] if len(relative.parts) > 1 else root, []).append(path)
     return areas
 

@@ -1,8 +1,11 @@
 import concurrent.futures
 import contextlib
 import errno
+import functools
 import json
 import os
+import random
+import re
 import shutil
 import socket
 import subprocess
@@ -13,10 +16,34 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, ME, NO_ORCA, ORCA_FAKES, fed_after, folds, steward, write_script
+from helpers import (
+    CHECKOUT,
+    ME,
+    NO_ORCA,
+    ORCA_FAKES,
+    fed_after,
+    folds,
+    initialised,
+    soon,
+    steward,
+    write_script,
+)
 from lanefixtures import DEEP, GIT_ENV, git
 
-from steward import config, dispatch, doctor, events, init, lease, log, plain, process, project, syncthing
+from steward import (
+    cache,
+    config,
+    dispatch,
+    doctor,
+    events,
+    init,
+    lease,
+    log,
+    plain,
+    process,
+    project,
+    syncthing,
+)
 from steward.project import registered
 
 
@@ -946,13 +973,10 @@ def test_init_on_a_second_machine_writes_the_stignore_block_before_the_share_the
     assert {"/steward/local", "/FreightCheck", "/TheBannonReport/src/app"} <= set(lines)
     assert "/reference/src/legacy" not in lines  # reference code, which syncs without its .git (DESIGN §6.3)
     assert sorted(path.name for path in root.iterdir()) == ["src"] and registered(os.environ) == []
-    # A root's own src/ is where its code goes (DESIGN §5), so a checkout there takes no refusal and the block
-    # is written
+    # With `--new` forgotten in a folder that holds its checkouts, it drops no line of theirs
     plain = steward("init", str(projects / "TheBannonReport"))
-    assert plain.returncode == 1 and "wait for the first sync" in plain.stderr
-    assert plain.stdout == f"written: steward's block of {projects / '.stignore'}\n"
-    lines = (projects / ".stignore").read_text().splitlines()
-    assert "/TheBannonReport/local" in lines
+    assert plain.returncode == 1 and f"holds the git checkout {held[1]}" in plain.stderr
+    assert plain.stdout == "" and (projects / ".stignore").read_text().splitlines() == lines
 
 
 def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(shared, isolated_env):
@@ -974,10 +998,18 @@ def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(s
     nested = projects / "clients" / "src" / "acme"  # the scan finds a root under a src/ of no project
     assert steward("init", "--new", str(nested)).returncode == 0
     assert b"\n/clients/src/acme/local\n" in (projects / ".stignore").read_bytes()
-    moved = projects / "migrated"  # DESIGN §5's migration: the checkouts move into src/, then init --new
+    # Around checkouts in its src/, as in DESIGN §5's migration, `--new` refuses, and by the step it names
+    # each listed one stays excluded
+    moved = projects / "migrated"
     (moved / "src" / "app" / ".git").mkdir(parents=True)
-    accepted = steward("init", "--new", str(moved))
-    assert accepted.returncode == 0, accepted.stderr
+    assert steward("init", str(root)).returncode == 0
+    around = steward("init", "--new", str(moved))
+    step = f"write {moved / 'project.toml'} with a `[[repos]]` entry for each, then run `steward init` there"
+    assert around.returncode == 1 and step in around.stderr
+    assert "/migrated/src/app" in ours(projects) and not (moved / "project.toml").exists()
+    synced_in(moved, "app")
+    assert "dropped" not in steward("init", str(moved)).stdout
+    assert set(block_of("migrated", "app")) <= set(ours(projects))
     # Once it has a project.toml, it is no new project: `--new` refuses, naming plain init, which finishes it
     again = steward("init", "--new", str(root))
     assert again.returncode == 1
@@ -996,6 +1028,7 @@ def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(s
         ("", "{root} is the Syncthing folder that holds every project, so it is none itself", ""),
         ("claims", "{projects}/acme/src is a link", ""),
         ("clients", "{root} holds the project {root}/acme", "acme/project.toml"),
+        ("clients", "{root} holds the project {root}/src/acme", "src/acme/project.toml"),
         ("clients", "{root} holds the git checkout {root}/deep/app", "deep/app/.git/HEAD"),
     ],
 )
@@ -1376,3 +1409,643 @@ def test_init_prints_a_refusal_of_orcas_withheld_with_its_own_words(tmp_path, fa
     withheld = "steward withheld what it did not write, which holds a secret-shaped string (Google API key)"
     assert result.returncode == 1 and key not in result.stdout + result.stderr
     assert result.stderr.startswith(f"steward init: {withheld}: repo add"), result.stderr
+
+
+# `steward watch sync` (#669): the block alone, kept up to date while a root coordinates here.
+
+
+def synced_in(root, *repos):
+    """A project.toml listing `repos` at `root`, as Syncthing brings one another machine wrote."""
+    root.mkdir(parents=True, exist_ok=True)
+    tables = [f'[[repos]]\nname = "{name}"\nslug = "o/{name}"\n' for name in repos]
+    (root / "project.toml").write_text("\n".join(tables))
+
+
+def ours(projects):
+    """The lines of each project's and checkout's own in `.stignore`, the owner's `/mine` aside."""
+    lines = (projects / ".stignore").read_text(errors="replace").split("\n")
+    return [line for line in lines if line.startswith("/") and not line.startswith(("//", "/mine"))]
+
+
+def block_of(name, *repos):
+    """The lines steward's block holds for the project `name` that lists `repos`."""
+    clones = [f"/{name}/src/{each}" for repo in repos for each in (repo, f".{repo}.clone")]
+    return [f"/{name}/.git", f"/{name}/.git.partial", *clones, f"/{name}/local"]
+
+
+def unattended(root, projects=None):
+    """What the watcher of `root` writes in ~/Projects/.stignore (its parent, unless `projects` says), as
+    resume and install's init do."""
+    projects = projects or root.parent
+    return init.block(projects, os.environ, functools.partial(syncthing.added, projects, root))
+
+
+def put(at, *, link=None, shut=False):
+    """`at` a link to `link`, else a directory, one steward cannot list where `shut`."""
+    if at.is_symlink():
+        at.unlink()
+    elif link and at.exists():
+        shutil.rmtree(at)
+    if link:
+        at.parent.mkdir(parents=True, exist_ok=True)
+        at.symlink_to(link)
+    else:
+        at.mkdir(parents=True, exist_ok=True)
+        at.chmod(0 if shut else 0o755)
+
+
+# A comment of the owner's that quotes both marker lines, which are steward's only as whole lines
+QUOTED = b"// mine, above `" + syncthing.BEGIN + b"` and `" + syncthing.END + b"`\n/mine/above\n"
+
+
+def sync_events(root):
+    """The kind of each event `watch sync` logged of the block."""
+    with contextlib.closing(cache.refresh(root)) as connection:
+        return [row["kind"] for row in cache.query(connection, kind="sync")]
+
+
+def test_the_sync_watcher_adds_the_lines_of_each_project_that_appears_or_lists_a_repo(
+    isolated_env, made, watching
+):
+    projects = isolated_env / "Projects"
+    root, other, path = initialised(projects / "app", made), projects / "other", projects / ".stignore"
+    path.write_bytes(b"/mine/above\n")
+    watcher = watching("sync", root)
+    assert watcher.line() == "START sync -"
+    soon(lambda: ours(projects) == block_of("app"), "the first block, as init writes it")
+    with path.open("ab") as file:
+        file.write(b"/mine/\xff below")  # no line break at its end
+    synced_in(other, "web")
+    soon(lambda: ours(projects) == block_of("app") + block_of("other", "web"), "the new project's lines")
+    synced_in(other, "api", "web")
+    added = ["/other/src/api", "/other/src/.api.clone"]
+    soon(lambda: ours(projects)[-2:] == added, "the new repo's lines")
+    # Nothing to add since: the file is not written again, and nobody is told of what steward did itself
+    soon(lambda: sync_events(root).count("sync.written") == 3, "the last write's event")
+    before = path.stat()
+    watcher.quiet()
+    assert (path.stat().st_ino, path.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    assert path.read_bytes().endswith(syncthing.END + b"\n/mine/above\n/mine/\xff below")
+    assert sync_events(root) == ["sync.written"] * 3
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists every directory")
+@pytest.mark.parametrize("seed", range(12))
+def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_byte_or_leave_a_project_in(
+    isolated_env, made, seed
+):
+    # Whatever a project.toml or a .git says for now, what is on this disk may be more (#669). `was` is a
+    # checkout init excluded whole, `acme` the folder a .git or a project appears in around others, for some
+    # seeds around the root that writes, `data` one steward cannot list at times. A person's init runs in
+    # between, once what it refuses is cleared. Some seeds start with no block, and any may lose it. The owner
+    # writes lines above the block at times that may let something back in.
+    pick, projects = random.Random(seed), isolated_env / "Projects"
+    acme, path = projects / "acme", projects / ".stignore"
+    root = initialised((acme if seed % 2 else projects) / "app", made)
+    places = [projects / name for name in ("acme/shop", "acme/local", "ot\u2028her", "odd[1]", "was")]
+    data, elsewhere = acme / "data", isolated_env / "elsewhere"
+    (projects / "was" / ".git").mkdir(parents=True)
+    path.write_bytes(QUOTED)
+    if seed % 4 < 2:
+        init.block(projects, os.environ, lambda: syncthing.planned(projects, root))
+        assert "/was" in ours(projects)
+    put(data)
+    put(elsewhere)
+    healthy = isolated_env / "healthy"  # another ~/Projects, with one project at no fault
+    synced_in(healthy / "app")
+    listed = set()  # the lines of each clone a project has listed, while its path has been on this disk
+
+    def lines():
+        return path.read_bytes().decode().replace("\\", "").split("\n")
+
+    def names(at):  # the block, or a folder it is in
+        has = lines()
+        named = has[has.index(syncthing.BEGIN.decode()) : has.index(syncthing.END.decode())]
+        return any(f"/{at.relative_to(projects)}/".startswith(f"{each}/") for each in named if each)
+
+    def repos(at):  # those its project.toml lists, None where it has none that loads
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError, tomllib.TOMLDecodeError):
+            return [
+                repo["name"] for repo in tomllib.loads((at / "project.toml").read_text()).get("repos", ())
+            ]
+
+    def links(at):
+        return [at / name for name in ("src", "local") if (at / name).is_symlink()]
+
+    def gone(at):
+        if at.is_dir():
+            shutil.rmtree(at)
+
+    def lists(at):
+        synced_in(at, *pick.sample(["api", "web", "ops"], pick.randrange(4)))
+
+    def says(at, text):
+        at.mkdir(parents=True, exist_ok=True)
+        (at / "project.toml").write_text(text)
+
+    def swap(at, aside):  # away, or back where it is away
+        there, back = (at, aside) if at.exists() else (aside, at)
+        if there.exists():
+            gone(back)
+            back.parent.mkdir(parents=True, exist_ok=True)
+            there.rename(back)
+
+    def toggle(at):
+        gone(at) if at.exists() else at.mkdir(parents=True)
+
+    def holds_a_project(at):  # in its reference code, with what is made in one
+        synced_in(at / "src" / "ref" / "example", "lib")
+        for name in ("local", "src/lib"):
+            put(at / "src" / "ref" / "example" / name)
+
+    def let_in(_):  # by a line for what the block names by its path, or for a place it does not
+        own = [f"!{line}" for line in ours(projects)]
+        line = pick.choice([*own, "!/acme/docs", "!local", "(?i)!/ODD*", "#include x"])
+        path.write_bytes(f"{line}\n".encode() + path.read_bytes())
+
+    def refused_for():  # each line a person's init refuses for, moved below the block once it does
+        file, found = healthy / ".stignore", []
+        file.write_bytes(path.read_bytes())
+        while True:
+            try:
+                syncthing.planned(healthy, healthy / "app")
+                return found
+            except syncthing.Refusal as error:
+                found.append(str(error.args[-1]))
+                file.write_text(file.read_text().replace(f"{found[-1]}\n", "", 1) + f"\n{found[-1]}\n")
+
+    def person_s_init(_):
+        path.write_bytes(re.sub(rb"(?m)^(!|#|\(\?i\)!).*\n", b"", path.read_bytes()))
+        put(data)
+        (acme / "project.toml").unlink(missing_ok=True)
+        if root.is_relative_to(acme):
+            gone(acme / ".git")
+        for at in places:
+            for link in links(at):
+                link.unlink()
+            if repos(at) is None:
+                (at / "project.toml").unlink(missing_ok=True)
+        had, end = lines(), syncthing.END.decode()
+        init.block(projects, os.environ, lambda: syncthing.planned(projects, root))
+        has = lines()
+        assert has[has.index(end) + 1 :] == had[had.index(end) + 1 if end in had else 0 :], said
+        listed.intersection_update([each for each in listed if os.path.lexists(f"{projects}{each}")])
+        assert listed <= set(has), (listed - set(has), said)
+        for at in places:
+            name = f"/{at.relative_to(projects)}/"
+            own = re.compile(re.escape(name) + r"(\.git|\.git\.partial|local|src/[^/]+)")
+            # a checkout excluded whole may be code of one now
+            theirs = had[: had.index(syncthing.OTHERS)] if syncthing.OTHERS in had else []
+            here = {each for each in theirs if own.fullmatch(each) and os.path.lexists(f"{projects}{each}")}
+            assert here <= set(has), said  # what is on this disk stays out of the sync
+            if repos(at) is not None:  # and a project's other code stays in it
+                assert all(own.fullmatch(each) for each in has if each.startswith(name)), said
+
+    def clone_before_it(at):  # a checkout a person's init names, whose project syncs in after it
+        gone(at / ".git")
+        (at / "project.toml").unlink(missing_ok=True)
+        for link in links(at):
+            link.unlink()
+        put(at / "src" / "web" / ".git")
+        person_s_init(at)
+        synced_in(at, "web")
+
+    steps = {
+        "a checkout before its project was": clone_before_it,
+        "appears, is made anew, or lists other repos": lists,
+        "cut": lambda at: says(at, '[[repos]]\nname = "api"\nslu'),
+        "emptied": lambda at: says(at, ""),
+        "its project.toml away or back": lambda at: swap(at / "project.toml", at / "aside.toml"),
+        "moved away or back": lambda at: swap(at, isolated_env / "aside" / at.name),
+        "deleted": gone,
+        "deleted elsewhere, its ignored files left": lambda at: (at / "project.toml").unlink(missing_ok=True),
+        "a lane's worktree in its local": lambda at: synced_in(at / "local" / "worktrees" / "lane", "web"),
+        "a .git above it": lambda at: toggle(acme / ".git"),
+        "a project around it, or none": lambda at: (
+            (acme / "project.toml").unlink() if (acme / "project.toml").exists() else synced_in(acme)
+        ),
+        "the .stignore lost": lambda at: (path.write_bytes(QUOTED), listed.clear()),
+        "a .git in it": lambda at: toggle(at / ".git"),
+        "a .git below it": lambda at: toggle(at / "src" / pick.choice(["ref", "web"]) / ".git"),
+        "a project in its reference code": holds_a_project,
+        "a link in it": lambda at: put(at / pick.choice(["src", "local"]), link=elsewhere),
+        "its links gone": lambda at: [link.unlink() for link in links(at)],
+        "a folder steward cannot list": lambda at: put(data, shut=os.access(data, os.R_OK)),
+        "an owner's line above the block that lets in": let_in,
+        "a save of the owner's": lambda at: path.write_bytes(path.read_bytes() + b"/mine/below\n"),
+        "a person's init": person_s_init,
+    }
+    said = []
+    for _ in range(60):
+        step, at = pick.choice(list(steps)), pick.choice(places)
+        said.append(f"{at.relative_to(projects)}: {step}")
+        steps[step](at)
+        before, first = lines(), syncthing.BEGIN.decode() not in lines()
+        # A project ends the scan, and for a first block a .git does, but none does once a line excludes it
+        around = (acme / "project.toml").exists()
+        ends = around or (first and (acme / ".git").exists())
+        unseen = {at for at in (*places, root) if ends and at.is_relative_to(acme)}
+        shut = not ends and not os.access(data, os.R_OK)
+        try:
+            faults, *_ = unattended(root, projects)
+        except syncthing.Refused as error:  # a first block, which waits for all it must hold
+            assert first and (shut or root in unseen) and lines() == before, (error, said)
+            continue
+        assert not (first and (shut or root in unseen)), said
+        after, new, left = lines(), [], iter(before)
+        line = next(left)
+        for each in after:
+            if each == line:
+                line = next(left, None)
+            else:
+                new.append(each)
+        assert line is None and next(left, None) is None, said  # each line that was there, in its order
+
+        # The owner's lines told are those a person's init refuses for, whatever else is at fault
+        lines_told = {line for line in faults if isinstance(line, str)}
+        assert lines_told == set(refused_for()), said
+
+        # Each place at fault is left out and told, unless the block excludes it whole, and no other is
+        looked = {*places, root} - unseen
+        fault = {at for at in looked if (at / "project.toml").exists() and (repos(at) is None or links(at))}
+        fault |= ({data} if shut else set()) | ({root} & unseen)
+        assert set(faults) - lines_told == {at for at in fault if not names(at)}, (faults, said)
+        needs = {}  # the lines of each other project whose project.toml loads
+        for at in {toml.parent for toml in projects.rglob("project.toml")} - fault - unseen:
+            if (listing := repos(at)) is not None:
+                needs[at] = block_of(at.relative_to(projects), *listing)
+        if first:  # whole, so it names each checkout too, none of them around the root
+            assert not names(root), said
+        else:
+            assert set(new) <= {each for found in needs.values() for each in found}, said  # no other kind
+            assert len(new) == len(set(new)), said
+        for at in looked & set(needs):
+            assert all(names(Path(f"{projects}{each}")) for each in needs[at]), (at, said)
+            if not names(at):  # else a line of the whole keeps its clones here
+                listed.update(each for each in needs[at] if "/src/" in each)
+
+
+def test_a_person_s_init_keeps_each_line_of_a_project_s_own_whose_path_is_on_this_disk(
+    isolated_env, made, shared, capsys
+):
+    projects = isolated_env / "Projects"
+    root, path, other = initialised(projects / "app", made), projects / ".stignore", projects / "other"
+    checkout = projects / "acme" / "local"
+    for at in (checkout, projects / "gone", other / "src" / "web", other / "src" / "api"):
+        (at / ".git").mkdir(parents=True)
+    synced_in(other, "api", "web")
+    path.write_bytes(QUOTED)
+    assert init.init(root, dict(os.environ)) == 0
+    assert ours(projects) == [*block_of("app"), *block_of("other", "api", "web"), "/acme/local", "/gone"]
+    # A repo is delisted while its clone is here, another's clone is gone with it; a checkout is gone, one
+    # became a project, which a write no person ran leaves excluded whole, and around one a project synced in
+    # that does not list it, and around one a checkout was made, which excludes it whole; a new one is
+    # excluded by init alone
+    for at in (projects / "late" / "src" / "old", projects / "beside" / "in"):
+        (at / ".git").mkdir(parents=True)
+    assert init.init(root, dict(os.environ)) == 0
+    synced_in(projects / "late")
+    synced_in(other)
+    for at in (other / "src" / "api", projects / "gone", checkout / ".git"):
+        shutil.rmtree(at)
+    synced_in(checkout)
+    for at in (projects / "new", projects / "beside"):
+        (at / ".git").mkdir(parents=True)
+    unattended(root)
+    assert "/acme/local" in ours(projects) and "/new" not in ours(projects)
+    capsys.readouterr()
+    # An unattended one finds nothing to add, and says that it looked for no new checkout
+    assert init.init(root, dict(os.environ), unattended=True) == 0
+    assert "is as steward writes it" not in (said := capsys.readouterr().out)
+    assert f"`steward init {root}` adds each other checkout" in said and "/new" not in ours(projects)
+    assert init.init(root, dict(os.environ)) == 0
+    kept, late = ["/other/src/web"], block_of("late")
+    planned = [*block_of("acme/local"), *block_of("app"), *late, *block_of("other"), *kept, "/beside", "/new"]
+    assert ours(projects) == planned
+    clones = ["/other/src/api", "/other/src/.api.clone", "/other/src/.web.clone"]
+    dropped = [*clones, "/acme/local", "/beside/in", "/gone"]
+    said = [line for line in capsys.readouterr().out.splitlines() if line.startswith("dropped ")]
+    syncs = said.pop()  # the one whose files are still here and no project: it syncs, as reference code
+    assert said == [f"dropped from steward's block: {line}" for line in dropped]
+    assert syncs.startswith("dropped from steward's block: /late/src/old, which is still on this disk and ")
+    assert f"to keep it here, move it out of {projects}, or" in syncs
+    # A project that is gone leaves its local/, with a lane's worktree that is no project, and an ordinary
+    # checkout in its place is excluded whole, as any
+    synced_in(other / "local" / "worktrees" / "lane", "web")
+    (other / "project.toml").unlink()
+    assert init.init(root, dict(os.environ)) == 0
+    left = ["/other/local", "/other/src/web"]
+    assert ours(projects) == [*block_of("acme/local"), *block_of("app"), *late, *left, "/beside", "/new"]
+    (other / ".git").mkdir()
+    assert init.init(root, dict(os.environ)) == 0
+    others = ["/beside", "/new", "/other"]
+    assert ours(projects) == [*block_of("acme/local"), *block_of("app"), *late, *left, *others]
+    assert path.read_bytes().endswith(syncthing.END + b"\n" + QUOTED)
+
+
+@pytest.mark.parametrize("at", ["gone/src/x", "gone/src/x/proj"])
+def test_a_person_s_init_keeps_no_line_that_hides_its_root_or_code_a_project_syncs(
+    isolated_env, made, shared, at
+):
+    projects = isolated_env / "Projects"
+    app, gone, acme = initialised(projects / "app", made), projects / "gone", projects / "acme"
+    (projects / ".stignore").unlink(missing_ok=True)
+    put(gone / "src" / "x")
+    synced_in(gone, "x")
+    # Reference code of acme's holds a project, which a write adds while acme's own project.toml is away
+    example = acme / "src" / "ref" / "example"
+    synced_in(example, "lib")
+    for made_there in (example / "local", example / "src" / "lib", acme / "src" / "web"):
+        put(made_there)
+    unattended(app)
+    assert ours(projects) == [
+        *block_of("acme/src/ref/example", "lib"),
+        *block_of("app"),
+        *block_of("gone", "x"),
+    ]
+    synced_in(acme, "web")
+    unattended(app)
+    synced_in(acme)  # its clone's line stays, as the project's own
+    (gone / "project.toml").unlink()
+    synced_in(projects / at)
+    assert init.init(projects / at, dict(os.environ)) == 0
+    assert ours(projects) == [*block_of("acme"), *block_of("app"), *block_of(at), "/acme/src/web"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists every directory")
+def test_an_unattended_init_adds_every_other_project_s_lines_and_says_what_it_left_out(
+    isolated_env, made, shared, capsys
+):
+    # A database's folder in a checkout made since the block was written, which a person's scan never enters
+    projects = isolated_env / "Projects"
+    root = initialised(projects / "app", made)
+    unattended(root)
+    put(projects / "new" / ".git")
+    put(projects / "new" / "data", shut=True)
+    synced_in(projects / "other", "web")
+    assert init.init(root, dict(os.environ), unattended=True) == 0
+    assert ours(projects) == block_of("app") + block_of("other", "web")
+    warned = [line for line in capsys.readouterr().out.splitlines() if line.startswith("WARN")]
+    assert len(warned) == 1 and f"steward cannot look at {projects / 'new' / 'data'} (" in warned[0]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists every directory")
+@pytest.mark.parametrize("first", [False, True])
+@pytest.mark.parametrize("case", ["line break", ".git above", "project above", "shut above", "toml away"])
+def test_an_unattended_write_tells_why_its_own_root_gets_no_lines_and_hides_it_by_none(
+    isolated_env, made, case, first
+):
+    projects = isolated_env / "Projects"
+    acme, path = projects / "acme", projects / ".stignore"
+    root = initialised(acme / "app", made)
+    path.unlink(missing_ok=True)
+    if not first:
+        path.write_bytes(syncthing.BEGIN + b"\n" + syncthing.END + b"\n")
+    synced_in(projects / "third")
+    others, at = block_of("third"), root
+    why = f"steward's scan of {projects} does not reach {root}, as it enters no project, "
+    if case == "line break":
+        at = root = root.rename(root.with_name("a\nb"))
+        why = f"{root} holds a line break in its name, which no .stignore line can hold"
+    elif case == ".git above":  # which ends a first block's scan alone
+        put(acme / ".git")
+    elif case == "project above":
+        synced_in(acme)
+        others = block_of("acme") + others
+    elif case == "shut above":  # its one cause: that the scan does not reach the root follows from it
+        at, why = acme, f"steward cannot look at {acme} (Permission denied)"
+        acme.chmod(0o311)
+    else:  # so its own .git makes it a checkout to a first block's scan
+        (root / "project.toml").unlink()
+    try:
+        if first:  # it waits, as it alone would name each checkout, the one around the root too
+            with pytest.raises(syncthing.Refused, match=re.escape(why)):
+                unattended(root, projects)
+            assert not path.exists()
+            return
+        faults, *_ = unattended(root, projects)
+    finally:
+        acme.chmod(0o755)
+    if case in (".git above", "toml away"):
+        assert (
+            not faults and ours(projects) == (block_of("acme/app") if case == ".git above" else []) + others
+        )
+    else:
+        assert list(faults) == [at] and str(faults[at]).startswith(why)
+        assert ours(projects) == others
+
+
+def test_an_unattended_write_says_nothing_of_its_own_root_where_a_line_excludes_it_whole(isolated_env, made):
+    # It leaks nothing, and its resume and doctor's `sync` line name the person's init that takes the line
+    projects = isolated_env / "Projects"
+    root, path = initialised(projects / "acme" / "app", made), projects / ".stignore"
+    lines = [syncthing.BEGIN.decode(), syncthing.OTHERS, "/acme", syncthing.END.decode()]
+    path.write_text("\n".join(lines))
+    faults, kept, text = unattended(root, projects)
+    assert not faults and kept == text
+    # A line of the owner's that lets it back in is what is told
+    path.write_text("\n".join(["!/acme", *lines]))
+    faults, kept, text = unattended(root, projects)
+    assert list(faults) == ["!/acme"] and kept == text
+
+
+@pytest.mark.parametrize("cause", ["a folder steward cannot list", "a name no line can hold"])
+def test_a_first_block_waits_for_every_checkout_and_the_cause_is_told_once(isolated_env, made, cause):
+    # No later write that no person ran names a checkout the first block missed
+    if cause == "a folder steward cannot list" and os.geteuid() == 0:
+        pytest.skip("root lists every directory")
+    projects = isolated_env / "Projects"
+    root, path = initialised(projects / "app", made), projects / ".stignore"
+    data, other = projects / "data", projects / "other"
+    path.unlink(missing_ok=True)
+
+    def fault(folder, there):
+        if cause == "a folder steward cannot list":
+            put(folder, shut=there)
+        else:
+            names = ("repo", "repo ") if there else ("repo ", "repo")
+            (folder / names[0]).rename(folder / names[1])
+
+    put(data / "repo" / ".git")
+    put(other / "repo" / ".git")
+    fault(data, True)
+    said = ["sync.stuck"]
+    for _ in range(2):
+        init._tick(root, dict(os.environ))
+        assert not path.exists() and sync_events(root) == said
+    # One that went away as another came is told again when it comes back
+    for gone, come in ((data, other), (other, data)):
+        fault(gone, False)
+        fault(come, True)
+        said += ["sync.cleared", "sync.stuck"]
+        for _ in range(2):
+            init._tick(root, dict(os.environ))
+            assert not path.exists() and sync_events(root) == said
+    fault(data, False)
+    init._tick(root, dict(os.environ))
+    assert ours(projects) == [*block_of("app"), "/data/repo", "/other/repo"]
+    assert sync_events(root) == [*said, "sync.cleared", "sync.written"]
+
+
+def test_a_save_of_the_stignore_while_steward_plans_its_block_is_kept(isolated_env, made, monkeypatch):
+    projects = isolated_env / "Projects"
+    root, path, plan = initialised(projects / "app", made), projects / ".stignore", syncthing.added
+    saves = [b"/mine/second\n", b"/mine/first\n"]
+
+    def saved_after(*args, **kwargs):
+        found = plan(*args, **kwargs)
+        if saves:
+            path.write_bytes(saves.pop())
+        return found
+
+    monkeypatch.setattr(syncthing, "added", saved_after)
+    unattended(root)
+    assert ours(projects) == block_of("app") and path.read_bytes().endswith(b"\n/mine/second\n")
+
+
+def test_the_sync_watcher_says_once_that_it_cannot_write_in_the_folder(isolated_env, made):
+    # The system names the staging file, by another name each time
+    projects = isolated_env / "Projects"
+    root = initialised(projects / "app", made)
+    (projects / ".stignore").unlink(missing_ok=True)
+    projects.chmod(0o555)
+    try:
+        for _ in range(2):
+            init._tick(root, dict(os.environ))
+    finally:
+        projects.chmod(0o755)
+    assert sync_events(root) == ["sync.stuck"]
+
+
+@pytest.mark.parametrize("cause", ["project.toml", "link", "folder", "line", "markers"])
+def test_the_sync_watcher_says_once_why_it_cannot_write_a_project_s_lines_until_it_can_and_adds_the_others(
+    isolated_env, made, watching, cause
+):
+    if cause == "folder" and os.geteuid() == 0:
+        pytest.skip("root lists every directory")
+    projects = isolated_env / "Projects"
+    root, other, path = initialised(projects / "app", made), projects / "other", projects / ".stignore"
+    synced_in(other, "web")
+    unattended(root)
+    whole = block_of("app") + block_of("other", "web")
+
+    def fault(there):
+        if cause == "project.toml":
+            synced_in(other, "web")
+            if there:
+                (other / "project.toml").write_text("[[repos]\n")
+        elif cause == "link":
+            put(other / "local", link=isolated_env if there else None)
+        elif cause == "folder":
+            put(projects / "data", shut=there)
+        else:
+            line = b"!/other/local\n" if cause == "line" else syncthing.END + b"\n"
+            if there == (cause == "line"):
+                path.write_bytes(line + path.read_bytes() if there else path.read_bytes() + line)
+            else:
+                path.write_bytes(path.read_bytes().replace(line, b""))
+
+    said = {
+        "project.toml": f"steward cannot read the repos of {other / 'project.toml'}: ",
+        "link": f"{other / 'local'} is a link, and steward's block of .stignore excludes it by that path "
+        "alone, so what it leads to would sync by its own; replace the link with a directory",
+        "folder": f"steward cannot look at {projects / 'data'} (Permission denied), so it cannot tell what ",
+        "line": f"{path} line 1, above steward's block, may let {other / 'local'} back into the sync, as ",
+        "markers": f"{path} holds 1 begin and 0 end lines of steward's block, where it keeps one of each, in "
+        "that order; repair those lines alone and keep every other: remove a stray one, or put back a ",
+    }[cause]
+    fault(True)
+    put(projects / "second" / "src", link=isolated_env)  # at fault beside it, which is told too
+    synced_in(projects / "second")
+    synced_in(projects / "third")  # no fault of its own, so only the marker lines keep its lines out
+    added = [] if cause == "markers" else block_of("third")
+    for start in ("the first", "one armed again"):
+        watcher = watching("sync", root)
+        assert watcher.line().startswith("START sync ")
+        if start == "the first":  # nothing but the marker lines' own fault is looked for past it
+            lines = [watcher.line() for _ in range(1 if cause == "markers" else 2)]
+            start_of = (
+                f"SYNC .stignore steward cannot keep all out of the sync that its block of {path} should"
+            )
+            assert all(line.startswith(start_of) for line in lines)
+            causes = [said] if cause == "markers" else [said, f"{projects / 'second' / 'src'} is a link, "]
+            assert all(sum(f"clear the cause: {each}" in line for line in lines) == 1 for each in causes), (
+                lines
+            )
+        watcher.quiet()
+        assert ours(projects) == whole + added
+        if start == "the first":
+            watcher.stop()
+    put(projects / "second" / "src")
+    fault(False)
+    soon(lambda: sync_events(root).count("sync.cleared") == len(lines), "each told cause gone")
+    assert sync_events(root).count("sync.stuck") == len(lines)
+    assert sorted(ours(projects)) == sorted(whole + block_of("second") + block_of("third"))
+    fault(True)  # another time, so said again
+    assert said in watcher.line()
+    if cause == "line":  # one more above it is said alone, though it moves that one
+        path.write_bytes(b"!/app/notes\n" + path.read_bytes())
+        assert watcher.line().endswith("The line: !/app/notes")
+        # A fault that goes and comes back beside those lines is told again, they are not, by a watcher
+        # armed again in between neither
+        for armed_again in (False, False, True):
+            if armed_again:
+                watcher.stop()
+                watcher = watching("sync", root)
+                assert watcher.line().startswith("START sync ")
+            told = sync_events(root).count("sync.stuck") + 1
+            put(projects / "second" / "src", link=isolated_env)
+            assert f"clear the cause: {projects / 'second' / 'src'} is a link, " in watcher.line()
+            put(projects / "second" / "src")
+            # Only the two lines still stand
+            soon(lambda n=told - 2: sync_events(root).count("sync.cleared") == n, "the link's cause gone")
+        watcher.quiet()
+
+
+def test_the_sync_watcher_of_a_root_elsewhere_acts_only_where_steward_s_markers_are(
+    tmp_path, made, isolated_env
+):
+    root, projects = initialised(tmp_path / "project", made), isolated_env / "Projects"
+    path = projects / ".stignore"
+    synced_in(projects / "other", "web")
+    init._tick(root, dict(os.environ))
+    assert not path.exists()
+    path.symlink_to(tmp_path / "the owner's")  # told of it, it still starts no block in the file put there
+    init._tick(root, dict(os.environ))
+    path.unlink()
+    path.write_bytes(QUOTED)
+    init._tick(root, dict(os.environ))
+    assert path.read_bytes() == QUOTED
+    path.write_bytes(syncthing.BEGIN + b"\n" + syncthing.END + b"\n/mine\n")
+    init._tick(root, dict(os.environ))
+    assert ours(projects) == block_of("other", "web") and path.read_bytes().endswith(b"\n/mine\n")
+    assert sync_events(root) == ["sync.stuck", "sync.cleared", "sync.written"]
+
+
+def test_a_write_of_the_block_never_puts_back_one_another_coordinator_brought_up_to_date(
+    isolated_env, made, monkeypatch
+):
+    # The first is at its write, past its last look at the file, when a project appears, which the second, of
+    # another root, adds
+    projects = isolated_env / "Projects"
+    root, other = initialised(projects / "app", made), projects / "other"
+    synced_in(other)
+    writes, go, replace = threading.Event(), threading.Event(), events.replace
+
+    def slow(*args, **kwargs):
+        if threading.current_thread() is first:
+            writes.set()
+            assert go.wait(20)
+        return replace(*args, **kwargs)
+
+    monkeypatch.setattr(events, "replace", slow)
+    first, second = (threading.Thread(target=unattended, args=(each,)) for each in (root, other))
+    first.start()
+    assert writes.wait(20)
+    synced_in(projects / "third", "web")
+    second.start()
+    second.join(0.5)  # where nothing holds it, its write is done by now, and the first's would undo it
+    go.set()
+    for thread in (first, second):
+        thread.join(20)
+    assert ours(projects) == block_of("app") + block_of("other") + block_of("third", "web")

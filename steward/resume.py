@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import functools
-import itertools
 import math
 import os
 import re
@@ -506,15 +505,16 @@ def _vouch(root: Path, previous: lease.Lease | None) -> None:
 
 def _projects(root: Path, environ: dict[str, str]) -> None:
     """Step 4's first part, made before step 1, as §6.3 has it before anything is cloned: every project under
-    ~/Projects registered and steward's block of `~/Projects/.stignore` written anew from them
-    (`syncthing.planned`), so what resume makes after it, `local/` and each clone, its staging name too, is
+    ~/Projects registered and what steward's block of `~/Projects/.stignore` lacks of them added
+    (`syncthing.added`), so what resume makes after it, `local/` and each clone, its staging name too, is
     excluded from the synced folder before it is there: Syncthing reads `.stignore` again before each scan, on
     Linux and macOS alike. Refused first, as `planned` refuses, and unless the root syncs correctly through
     ~/Projects (`syncthing.unsynced`, by the reason and fix init and doctor give), as no other folder reads
     that `.stignore`; then where the folder that holds it is paused or sends nothing (`handoff._folder`).
     Each `[[repos]]` checkout is then cloned or fetched in step 4 (`_repo`)."""
     projects = syncthing.projects(environ)
-    plan = roots, _, text = syncthing.planned(projects, root)
+    roots, *_ = syncthing.planned(projects, root)
+    plan = roots, *syncthing.added(projects, root)[1:]
     try:
         folders = syncthing.rest(environ, "/rest/config/folders")
         index = syncthing.indexed(environ, projects, folders)
@@ -527,9 +527,10 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
     for found in [*roots, root]:
         if _written(registry_path(environ), stat.S_IFREG, functools.partial(register, found, environ)):
             _say(f"registered: {found}")
-    path = projects / ".stignore"
-    _written(path, stat.S_IFREG, lambda: events.replace(path, text, top=projects))
+    faults, *_ = init.block(projects, environ, functools.partial(syncthing.added, projects, root))
     _say(f"projects: {len(roots)} under {projects} registered, and steward's block of .stignore written")
+    for fault in faults.values():
+        _say(log.recordable(init.LEFT_OUT, *dispatch.parts(fault)))
 
 
 def _arbiter(root: Path, project: config.Config, environ: dict[str, str]) -> tuple[Path, str] | None:
@@ -861,14 +862,7 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
         secret.renew(root, environ)
     except Exception as error:  # which ends no watcher: doctor's `secret.agent` line says what is left
         watch.say("secret", error, "tool")
-    host = events.host_id(root, environ, create=True)
-    connection = cache.refresh(root)
-    try:
-        rows = cache.query(connection, kind="tool", host=host, actor="monitor:tool")
-    finally:
-        connection.close()
-    since = itertools.takewhile(lambda row: row["kind"] == "tool.stuck", reversed(rows))
-    told = {lanes.event_data(row).get("cause") for row in since}
+    told = watch.told(root, environ, "tool")
     written = 0
     try:
         said, changed, installs = _tool(root, output=2)  # stdout holds only the watcher's lines

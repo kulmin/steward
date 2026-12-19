@@ -68,6 +68,7 @@ from steward import (
 )
 from steward.events import CACHE_REMEDY, REMEDY, fits, log_files
 from steward.project import ProjectError, register, registry_path, remote_slug
+from steward.syncthing import BEGIN, END, OTHERS
 
 APP = "https://github.com/kulmin/app.git"  # origin's URL, as `dispatch.origin_url` gives it
 CODEX = shutil.which("codex")  # the real one, found before the fixtures put the fake first on PATH
@@ -1094,6 +1095,18 @@ def test_a_lane_starts_only_once_the_synced_folder_excludes_what_steward_makes_i
     refused = lab.start("--kind", "investigate")
     assert refused.returncode == 1
     assert f"may let {lab.root / 'local'} back into the sync" in refused.stderr
+    # So does any line that may let in what it makes, also where the block names the root whole; no other does
+    whole = b"\n".join([BEGIN, OTHERS.encode(), b"/app", END, b""])
+    for line in ("!/app", "!/app/**", "!/app/local", "!app", "!local"):
+        path.write_bytes(f"{line}\n".encode() + whole)
+        refused = lab.start("--kind", "investigate")
+        assert refused.returncode == 1 and "into the sync, as Syncthing's first matching" in refused.stderr
+        assert refused.stderr.endswith(f"The line: {line}\n")
+    assert sorted((lab.root / "local" / "worktrees").iterdir()) == made
+    for block in (whole, written):
+        path.write_bytes(b"!/app/notes\n!/linked\n" + block)
+        lab.started("--kind", "investigate")
+    made = sorted((lab.root / "local" / "worktrees").iterdir())
     path.write_bytes(written)
     if os.geteuid():  # a folder above it that steward cannot list, where its project.toml may list more now
         projects.chmod(0o311)

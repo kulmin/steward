@@ -688,30 +688,25 @@ def _written(path: Path, kind: int, write: Callable[[], T]) -> T:
 
 def _tick(root: Path, environ: dict[str, str], *_) -> None:
     """Add to steward's block of this machine's `~/Projects/.stignore` what the projects there need and it
-    lacks (`syncthing.added`), and say in the log why that cannot be, for all or for a place it left out
-    (`sync.stuck`), once per cause, steward's own words (`watch.told`), until nothing is left out
-    (`sync.written`). For a root elsewhere, only where the file holds steward's marker lines, as no one set up
-    the sync there otherwise."""
+    lacks (`syncthing.added`), and say in the log why that cannot be, for all, for a place it left out or for
+    an owner's line (`sync.stuck`), once per cause (`watch.told`), until there is none (`sync.written`).
+    For a root elsewhere, only where the file holds steward's marker lines, as no one set up the sync there
+    otherwise."""
     projects, told = syncthing.projects(environ), watch.told(root, environ, "sync")
     path = projects / ".stignore"
     try:
         if not events.within(root, projects) and syncthing.block(path, syncthing.held(path)) is None:
             return
         faults, kept, text = block(projects, environ, functools.partial(syncthing.added, projects, root))
-        causes = [*faults.values()]
     except watch.ERRORS as error:
-        causes = [error]
-    if not causes and (kept != text or told):
+        faults, kept, text = {path: error}, b"", b""
+    if not faults and (kept != text or told):
         _say(root, environ, "sync.written", text=f"steward's block of {path} is up to date")
-    for error in causes:
-        why = Marked(
-            (
-                f"steward cannot bring its block of {path} up to date, so what a project new here keeps on "
-                "this machine alone may sync; clear the cause, and steward writes it by itself. The cause: ",
-                *dispatch.parts(error),
-            )
-        )
-        cause = plain.fitted(*why.split()[0])
+    for place, error in faults.items():
+        lead = f"steward cannot keep all out of the sync that its block of {path} should; clear the cause: "
+        why = Marked((lead, *dispatch.parts(error)))
+        # An owner's line is told by itself, as its number moves with the lines above it
+        cause = plain.fitted(*([dispatch.Written(place)] if isinstance(place, str) else why.split()[0]))
         if cause not in told:
             told.add(cause)
             _say(root, environ, "sync.stuck", cause=cause, text=plain.fitted(*why))
@@ -724,8 +719,8 @@ def _say(root: Path, environ: dict[str, str], kind: str, **data: str) -> None:
 
 
 watch.WATCHERS["sync"] = watch.Watcher(
-    "SYNC once when steward cannot bring its block of this machine's ~/Projects/.stignore up to date, with "
-    "the cause; else it adds the lines of each project that appears there or lists a new repo",
+    "SYNC once when steward's block of this machine's ~/Projects/.stignore cannot keep out all it should, "
+    "with the cause; else it adds the lines of each project that appears there or lists a new repo",
     {"sync.stuck": "SYNC"},
     _tick,
     interval=60.0,

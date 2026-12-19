@@ -3107,7 +3107,8 @@ machine-local, so `init` (which `install` runs) and `resume` register every `pro
 **Kept up to date (#669).** A project made on one machine syncs to the others, whose own `.stignore` does not
 list it yet. So `steward watch sync` adds its lines within a minute, and those of a repo a project lists anew,
 and writes nothing while none is missing. `lane start` does so before it makes a worktree, refused only for a
-fault of its own root or a folder above it, or of a first block (below), and `resume` before it clones, so no
+fault of its own root or a folder above it, or of a first block (below), and where the whole file does not
+provably ignore what its own root keeps here (`syncthing.keeps`), naming the line, and `resume` before it clones, so no
 lane and no clone waits on that minute. `steward root` arms the watcher whether or not its host holds the
 lease; the relay and `steward adopt` start no watcher, this one neither, while `watch.away` says why, as after
 a handoff or once another host took the lease. A machine on which none runs has its block as the last `init`,
@@ -3119,8 +3120,7 @@ project whose `project.toml` loads: its root's `.git` and `.git.partial`, each l
 `src/.<repo>.clone`, and `local`. Every byte of the file stays. A `project.toml` that is away, cut or lists
 fewer repos says nothing of what is still on this disk, and Syncthing deletes nothing it ignores, so a line
 lost there would sync an `.env`. Such a write names no other checkout, so a `.git` above, in or below a project
-changes nothing: its scan goes on past one, and passes by only a path of the block that the whole file provably
-ignores, as a line above the block may let one back in. A project's own line
+changes nothing: its scan goes on past one, and passes by only the paths the block names. A project's own line
 goes above the other checkouts' even where one of those is the same, as a person's `init` may drop that one.
 The one exception is a file that holds neither marker line: it has nothing to lose, so it gets its first block
 whole, the other checkouts too, as a second machine needs before it accepts the share. No later write of these
@@ -3130,12 +3130,15 @@ steward cannot list, each name no line can hold, and a scan that ends before the
 root outside `~/Projects` adds to a block that is there and never starts one.
 
 **A place at fault is left out alone.** A directory steward cannot list, a `project.toml` that does not load, a
-project whose `src`, `local` or listed `src/<repo>` is a link, a name no line can hold, a project that a line
-above the block lets back in, and the root that runs it where a project around it ends the scan: such a write
+project whose `src`, `local` or listed `src/<repo>` is a link, a name no line can hold, and the root that runs
+it where a project around it ends the scan: such a write
 leaves each out, inserts every other project's lines, and says why, once (`syncthing.added` returns each with
-its cause): the watcher as a `SYNC` line, `resume` and `install`'s `init` as a `WARN`. It says so too of any
-other path the block names that is on this disk and that a line above the block lets back in, whatever a
-`project.toml` lists now: a delisted clone, the `local` of a project that is gone, another checkout. Only what
+its cause): the watcher as a `SYNC` line, `resume` and `install`'s `init` as a `WARN`.
+
+**A line of the owner's above the block that may let back in anything the block excludes** (a `!` line, an
+`#include`) is told by the watcher once per line, by the one check a person's `init` refuses and doctor FAILs
+by (`syncthing._unproven`), whatever else is at fault, whichever project it touches, and also where it happens
+to let in nothing that is here. It stops no insertion, as a line more never hurts. Only what
 concerns the file itself (its marker lines, a save that fails, a first block that waits) stops the whole. `init`, `resume`
 and doctor still refuse, or FAIL, for the same faults where their own scan meets them, naming the cause and
 the step.
@@ -3153,7 +3156,7 @@ whole-tree line a newer steward adds.
 `init.block` is the one writer of both, under one lock of this host's (`stignore.lock` beside the registry) from
 the plan to the write, so no coordinator puts back a block another has just renewed. No lock of steward's binds
 an editor or Syncthing's GUI, so it reads the file again right before the write, and plans anew where it
-differs. Where the watcher leaves a place out or cannot write at all, the log holds why (`sync.stuck`), said as
+differs. Where the watcher leaves a place out, finds such a line of the owner's or cannot write at all, the log holds why (`sync.stuck`), said as
 one `SYNC` line per cause until nothing is left out (`sync.written`).
 
 The block of the root whose `src/` holds the checkout steward runs from,

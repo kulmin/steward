@@ -258,13 +258,8 @@ def stignore(
     block there, or `ours` (`ignores`), with one for each of those (`others`), in its place, between its
     marker lines (`_marks`), every other line the owner's, kept byte for byte (DESIGN §6.3): a file without
     the markers keeps all it holds, after the block, so the block's exclusions come before any `!` line of the
-    owner's. Before it is returned, the whole file it will be is read as Syncthing's first match reads it
-    (`decides`) against one probe of each of `own` and each other checkout (`others`), each with all below it,
-    and, for `ours`, of each other exclusion §6.3 requires: each whole-tree name wherever it is, each name
-    with a whole-tree suffix as a class, which only a line that excludes every such name proves (`suffix`). A
-    probe the file does not provably ignore refuses, naming the line that decides it, an owner's above the
-    block, as the block ignores each probe; or, where none does, the checkout whose name no line can hold, as
-    Syncthing reads each line without the spaces at its ends."""
+    owner's. With `ours` it refuses for the first reason the whole file it will be does not provably ignore
+    all the block excludes (`_unproven`)."""
     lines = _lines(kept)
     if (marks := _marks(path, lines)) is None:
         lines[:0], marks = [BEGIN.decode(), END.decode()], (0, 1)
@@ -273,24 +268,44 @@ def stignore(
     at = has.index(OTHERS) if OTHERS in has else len(has)
     inner[at:at] = [line for line in map(_literal, own) if line not in has[:at]]
     lines[marks[0] + 1 : marks[1]] = inner
-    probes = [(str(path.parent / each), each.parts, False, False) for each in (*own, *others)]
-    if ours:
-        probes += [(f"each {name} under {path.parent}", (name,), True, False) for name in (".git", *TREE)]
-        probes += [(f"each *{end} file under {path.parent}", (end,), True, True) for end in SUFFIXES]
-    for what, names, anywhere, suffix in probes:
-        if (decided := decides(lines, names, anywhere, suffix)) is not None and decided[1]:
-            continue
-        if decided is None or decided[0] > marks[0] + len(inner):  # the block's own line is no match
-            raise Refused(
-                f"no line of {path} can exclude {what}, as Syncthing reads each line without the spaces at "
-                "its ends; rename it so no space ends its name"
-            )
-        before = (
-            f"{path} line {decided[0] + 1}, above steward's block, may let {what} back into the sync, as "
-            "Syncthing's first matching line decides; move that line below the block"
-        )
-        raise Refusal(*Marked((before,)).marked("The line", Written(lines[decided[0]].strip())))
+    for _, refusal in _unproven(path, lines, [*own, *others]) if ours else ():
+        raise refusal
     return "\n".join(lines).encode(errors="surrogateescape")
+
+
+def _unproven(path: Path, lines: list[str], paths: Iterable, whole: bool = True) -> Iterator[tuple]:
+    """Each reason `lines`, those of the `.stignore` at `path`, do not provably ignore what steward's block in
+    them excludes, as Syncthing's first match decides (`decides`): one probe of each of `paths`, all below it
+    too, and, with `whole`, of each whole-tree name wherever it is, and of each whole-tree suffix as a class,
+    which only a line that excludes every such name proves. Each line that may let a probe back in comes once,
+    with the refusal that names it, as if those before it were moved already; None with that of a checkout
+    whose name no line can hold, as Syncthing reads each line without the spaces at its ends."""
+    lines, (begin, end) = [*lines], _marks(path, lines)
+    probes = [(str(path.parent / each), each.parts, False, False) for each in paths]
+    if whole:
+        probes += [(f"each {name} under {path.parent}", (name,), True, False) for name in (".git", *TREE)]
+        probes += [(f"each *{tail} file under {path.parent}", (tail,), True, True) for tail in SUFFIXES]
+    for what, *probe in probes:
+        while not (decided := decides(lines, *probe) or (end, False))[1]:
+            if (at := decided[0]) >= end:  # the block's own line is no match
+                spaced = "as Syncthing reads each line without the spaces at its ends; rename it so no space"
+                yield None, Refused(f"no line of {path} can exclude {what}, {spaced} ends its name")
+                break
+            line, where = lines[at].strip(), "above" if at < begin else "in"
+            before = (
+                f"{path} line {at + 1}, {where} steward's block, may let {what} back into the sync, as "
+                "Syncthing's first matching line decides; move that line below the block"
+            )
+            yield line, Refusal(*Marked((before,)).marked("The line", Written(line)))
+            lines[at] = ""
+
+
+def keeps(projects: Path, root: Path, repos: Collection[str], text: bytes) -> None:
+    """Refused where `text`, what `projects/.stignore` holds, does not provably ignore each path that `root`,
+    which lists `repos`, keeps on this machine (`blocked`), naming the line that may let it back in."""
+    path, at = projects / ".stignore", PurePosixPath(*under(projects, root).relative_to(projects).parts)
+    for _, refusal in _unproven(path, _lines(text), blocked({at: repos}), whole=False):
+        raise refusal
 
 
 def held(path: Path) -> bytes:
@@ -355,25 +370,18 @@ def _paths(lines: Iterable[str]) -> list[PurePosixPath]:
     return [PurePosixPath(*names) for each in anchored if None not in (names := [*map(_unescaped, each)])]
 
 
-def _kept_out(text: bytes, paths: Iterable[PurePosixPath]) -> list[PurePosixPath]:
-    """Those of `paths`, which steward's block in `text`, a `.stignore`'s, names, that the whole file provably
-    ignores (`decides`), as a line above the block may let one back into the sync."""
-    lines = _lines(text)
-    return [at for at in paths if (decided := decides(lines, at.parts)) is not None and decided[1]]
-
-
 def unlisted(root: Path, environ: Mapping[str, str]) -> set[PurePosixPath]:
     """The clones under the root's `src/` that steward's block excludes as the root's own, relative to the
     root, whatever its project.toml lists now: a delisted repo's does not sync, so the next machine needs none
     of it. Any other code there it needs, though a line of the block keeps it here (`current`), and a clone
-    that a line above the block lets back into the sync (`_kept_out`)."""
+    that a line above the block may let back into the sync, as the whole file is read (`decides`)."""
     top = projects(environ)
     if not events.within(root, top):
         return set()
     at, path = PurePosixPath(*under(top, root).relative_to(top).parts), top / ".stignore"
     text = held(path)
     clones = [each for each in _listed(path, text) if each.parent == at / "src"]
-    return {each.relative_to(at) for each in _kept_out(text, clones)}
+    return {each.relative_to(at) for each in clones if (decides(_lines(text), each.parts) or (0, False))[1]}
 
 
 def projects(environ: Mapping[str, str]) -> Path:
@@ -477,21 +485,19 @@ def _stays(projects: Path, here: Path, at: PurePosixPath) -> bool:
     return bool(owners) and inside <= owners
 
 
-def added(projects: Path, root: Path, *, new: bool = False) -> tuple[dict[Path, Refused], bytes, bytes]:
+def added(projects: Path, root: Path, *, new: bool = False) -> tuple[dict[Path | str, Refused], bytes, bytes]:
     """What `projects/.stignore` holds, and is to hold after a write no person ran (#669): each line of a
     project's own (`blocked`) that steward's block lacks inserted, every byte kept, as a project.toml that is
     away, cut or of fewer repos says nothing of what is still on this disk; with `new`, `root` is one init
-    waits for. A place at fault (a directory steward cannot list, a project.toml that does not load, a link, a
-    name or a line above the block that undoes a place's own, `root` where the scan does not reach it) is left
-    out alone, and comes first, by its path, with why, for the caller to tell; so does any other path of the
-    block that is on this disk and that a line above it lets back in, whatever a project.toml lists. A file
-    with no block yet gets a whole one, the only such write to name other checkouts, so what hides one of
-    those, or `root`, refuses."""
+    waits for. First come the faults, with why, for the caller to tell: by its path, each place left out alone
+    (a directory steward cannot list, a project.toml that does not load, a link, a name no line can hold,
+    `root` where the scan does not reach it), and by its text, each line of the owner's that a person's init
+    would refuse for (`_unproven`), which stops no insertion. A file with no block yet gets a whole one, the
+    only such write to name other checkouts, so what hides one of those, or `root`, refuses."""
     path, faults = projects / ".stignore", {}
     kept = held(path)
     has = block(path, kept)
-    paths = _paths(has or ())
-    out = _kept_out(kept, paths)
+    out = _paths(has or ())
     left = None if has is None else faults  # a first block waits for each cause
     named = under(projects, root) if new else None
     roots, others = scan(projects, named, out, left)
@@ -505,12 +511,8 @@ def added(projects: Path, root: Path, *, new: bool = False) -> tuple[dict[Path, 
         with _left_out(faults, projects / at):
             unlinked(projects / at, blocks[at])
             text = stignore(path, text, blocked({at: blocks[at]}))
-    for at in paths:  # each other path here that is let back in, as a delisted clone
-        place = projects / at
-        if at not in out and os.path.lexists(place) and not any(events.within(place, up) for up in faults):
-            with _left_out(faults, place):
-                stignore(path, kept, [at])
-    return faults, kept, text
+    lets_in = _unproven(path, _lines(text), _paths(block(path, text)))
+    return faults | {line: why for line, why in lets_in if line}, kept, text
 
 
 def _blocks(
@@ -543,9 +545,9 @@ def _blocks(
 
 
 def under(projects: Path, path: Path) -> Path:
-    """`path`, which is below `projects`, by its path under `projects`, as the walk names each directory."""
+    """`path`, `projects` or below it, by its path under `projects`, as the walk names each directory."""
     real = Path(events.real(path))
-    return projects / real.relative_to(next(up for up in real.parents if events.same(up, projects)))
+    return projects / real.relative_to(next(up for up in (real, *real.parents) if events.same(up, projects)))
 
 
 def unlinked(project: Path, repos: Collection[str]) -> None:

@@ -1496,7 +1496,7 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
     # checkout init excluded whole, `acme` the folder a .git or a project appears in around others, for some
     # seeds around the root that writes, `data` one steward cannot list at times. A person's init runs in
     # between, once what it refuses is cleared. Some seeds start with no block, and any may lose it. The owner
-    # writes `!` lines above the block at times, each for a path the block names.
+    # writes lines above the block at times that may let something back in.
     pick, projects = random.Random(seed), isolated_env / "Projects"
     acme, path = projects / "acme", projects / ".stignore"
     root = initialised((acme if seed % 2 else projects) / "app", made)
@@ -1509,10 +1509,17 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
         assert "/was" in ours(projects)
     put(data)
     put(elsewhere)
+    healthy = isolated_env / "healthy"  # another ~/Projects, with one project at no fault
+    synced_in(healthy / "app")
     listed = set()  # the lines of each clone a project has listed, while its path has been on this disk
 
     def lines():
         return path.read_bytes().decode().replace("\\", "").split("\n")
+
+    def names(at):  # the block, or a folder it is in
+        has = lines()
+        named = has[has.index(syncthing.BEGIN.decode()) : has.index(syncthing.END.decode())]
+        return any(f"/{at.relative_to(projects)}/".startswith(f"{each}/") for each in named if each)
 
     def repos(at):  # those its project.toml lists, None where it has none that loads
         with contextlib.suppress(FileNotFoundError, NotADirectoryError, tomllib.TOMLDecodeError):
@@ -1549,15 +1556,24 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
         for name in ("local", "src/lib"):
             put(at / "src" / "ref" / "example" / name)
 
-    def let_in(at):  # by a line for the place, or a folder above it, if the block names one, else its own
-        text, name = path.read_bytes(), syncthing._literal(at.relative_to(projects))
-        block = syncthing.block(path, text) or ()
-        whole = [line for line in block if f"{name}/".startswith(f"{line}/")]
-        if named := whole or [line for line in block if line.startswith(f"{name}/")]:
-            path.write_bytes(f"!{pick.choice(named)}\n".encode() + text)
+    def let_in(_):  # by a line for what the block names by its path, or for a place it does not
+        own = [f"!{line}" for line in ours(projects)]
+        line = pick.choice([*own, "!/acme/docs", "!local", "(?i)!/ODD*", "#include x"])
+        path.write_bytes(f"{line}\n".encode() + path.read_bytes())
+
+    def refused_for():  # each line a person's init refuses for, moved below the block once it does
+        file, found = healthy / ".stignore", []
+        file.write_bytes(path.read_bytes())
+        while True:
+            try:
+                syncthing.planned(healthy, healthy / "app")
+                return found
+            except syncthing.Refusal as error:
+                found.append(str(error.args[-1]))
+                file.write_text(file.read_text().replace(f"{found[-1]}\n", "", 1) + f"\n{found[-1]}\n")
 
     def person_s_init(_):
-        path.write_bytes(re.sub(rb"(?m)^!.*\n", b"", path.read_bytes()))
+        path.write_bytes(re.sub(rb"(?m)^(!|#|\(\?i\)!).*\n", b"", path.read_bytes()))
         put(data)
         (acme / "project.toml").unlink(missing_ok=True)
         if root.is_relative_to(acme):
@@ -1613,7 +1629,7 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
         "a link in it": lambda at: put(at / pick.choice(["src", "local"]), link=elsewhere),
         "its links gone": lambda at: [link.unlink() for link in links(at)],
         "a folder steward cannot list": lambda at: put(data, shut=os.access(data, os.R_OK)),
-        "an owner's line above the block for a path it names": let_in,
+        "an owner's line above the block that lets in": let_in,
         "a save of the owner's": lambda at: path.write_bytes(path.read_bytes() + b"/mine/below\n"),
         "a person's init": person_s_init,
     }
@@ -1643,39 +1659,27 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
                 new.append(each)
         assert line is None and next(left, None) is None, said  # each line that was there, in its order
 
-        def out(each):  # of the sync, as Syncthing's first match decides
-            decided = syncthing.decides(path.read_bytes().decode().split("\n"), each)
-            return decided is not None and decided[1]
+        # The owner's lines told are those a person's init refuses for, whatever else is at fault
+        lines_told = {line for line in faults if isinstance(line, str)}
+        assert lines_told == set(refused_for()), said
 
         # Each place at fault is left out and told, unless the block excludes it whole, and no other is
         looked = {*places, root} - unseen
         fault = {at for at in looked if (at / "project.toml").exists() and (repos(at) is None or links(at))}
         fault |= ({data} if shut else set()) | ({root} & unseen)
+        assert set(faults) - lines_told == {at for at in fault if not names(at)}, (faults, said)
         needs = {}  # the lines of each other project whose project.toml loads
         for at in {toml.parent for toml in projects.rglob("project.toml")} - fault - unseen:
-            if (names := repos(at)) is not None:
-                needs[at] = block_of(at.relative_to(projects), *names)
-        # So is each project a line of the owner's lets back in, and no project but by such a line
-        back = {at for at in needs if not all(out(Path(each).parts[1:]) for each in needs[at])}
-        told = {at for at in fault if not out(at.relative_to(projects).parts)} | (back & looked)
-        # And so is whatever the block names that is here and not ignored, whatever a project.toml lists now
-        named = after[after.index(syncthing.BEGIN.decode()) : after.index(syncthing.END.decode())]
-        paths = [Path(each) for each in named if each.startswith("/") and not each.startswith("//")]
-        leaks = {Path(f"{projects}{each}") for each in paths if not out(each.parts[1:])}
-        leaks = {at for at in leaks if os.path.lexists(at)}
-        assert all(any(at.is_relative_to(place) for place in faults) for at in leaks), (leaks, faults, said)
-        assert told <= set(faults) <= fault | back | leaks, said
-        lets = [Path(f"{projects}{each[1:]}") for each in after if each.startswith("!")]
-        for at in back & looked:
-            pairs = [(let, Path(f"{projects}{each}")) for let in lets for each in needs[at]]
-            assert any(a.is_relative_to(b) or b.is_relative_to(a) for a, b in pairs), (at, said)
+            if (listing := repos(at)) is not None:
+                needs[at] = block_of(at.relative_to(projects), *listing)
         if first:  # whole, so it names each checkout too, none of them around the root
-            assert not out(root.relative_to(projects).parts), said
+            assert not names(root), said
         else:
             assert set(new) <= {each for found in needs.values() for each in found}, said  # no other kind
             assert len(new) == len(set(new)), said
-        for at in (looked & set(needs)) - back:
-            if not out(at.relative_to(projects).parts):  # else a line of the whole keeps its clones here
+        for at in looked & set(needs):
+            assert all(names(Path(f"{projects}{each}")) for each in needs[at]), (at, said)
+            if not names(at):  # else a line of the whole keeps its clones here
                 listed.update(each for each in needs[at] if "/src/" in each)
 
 
@@ -1820,12 +1824,10 @@ def test_an_unattended_write_says_nothing_of_its_own_root_where_a_line_excludes_
     path.write_text("\n".join(lines))
     faults, kept, text = unattended(root, projects)
     assert not faults and kept == text
-    # But a line of the owner's above the block lets it back in, so it would leak
+    # A line of the owner's that lets it back in is what is told
     path.write_text("\n".join(["!/acme", *lines]))
     faults, kept, text = unattended(root, projects)
-    assert list(faults) == [root, projects / "acme"] and kept == text
-    for at, what in ((root, root / ".git"), (projects / "acme", projects / "acme")):
-        assert f"{path} line 1, above steward's block, may let {what} back" in str(faults[at])
+    assert list(faults) == ["!/acme"] and kept == text
 
 
 @pytest.mark.parametrize("cause", ["a folder steward cannot list", "a name no line can hold"])
@@ -1930,10 +1932,14 @@ def test_the_sync_watcher_says_once_why_it_cannot_write_a_project_s_lines_until_
         assert watcher.line().startswith("START sync ")
         if start == "the first":  # nothing but the marker lines' own fault is looked for past it
             lines = [watcher.line() for _ in range(1 if cause == "markers" else 2)]
-            start_of = f"SYNC .stignore steward cannot bring its block of {path} up to date"
+            start_of = (
+                f"SYNC .stignore steward cannot keep all out of the sync that its block of {path} should"
+            )
             assert all(line.startswith(start_of) for line in lines)
             causes = [said] if cause == "markers" else [said, f"{projects / 'second' / 'src'} is a link, "]
-            assert all(sum(f"The cause: {each}" in line for line in lines) == 1 for each in causes), lines
+            assert all(sum(f"clear the cause: {each}" in line for line in lines) == 1 for each in causes), (
+                lines
+            )
         watcher.quiet()
         assert ours(projects) == whole + added
         if start == "the first":
@@ -1944,6 +1950,10 @@ def test_the_sync_watcher_says_once_why_it_cannot_write_a_project_s_lines_until_
     assert sorted(ours(projects)) == sorted(whole + block_of("second") + block_of("third"))
     fault(True)  # another time, so said again
     assert said in watcher.line()
+    if cause == "line":  # one more above it is said alone, though it moves that one
+        path.write_bytes(b"!/app/notes\n" + path.read_bytes())
+        assert watcher.line().endswith("The line: !/app/notes")
+        watcher.quiet()
 
 
 def test_the_sync_watcher_of_a_root_elsewhere_acts_only_where_steward_s_markers_are(

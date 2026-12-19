@@ -113,11 +113,12 @@ Every wake runs the same steps, in one turn:
      its end. Make it there, keeping every commit and change you did not make; the next tick updates it. Until
      then this host runs old code. The line is said again only when the checkout's HEAD, the cause, or the
      commit or code that failed its trial is another, so silence after a step does not show that it helped.
-   - `SYNC .stignore <why>` from `watch sync`: steward cannot bring its block of this machine's
-     `~/Projects/.stignore` up to date for the place it names, so what is new there may sync; every other
+   - `SYNC .stignore <why>` from `watch sync`: steward's block of this machine's `~/Projects/.stignore` cannot
+     keep out of the sync all it should, for the place or the line it names; every other
      project has its lines, but where the file has no block yet, whose first one may wait for that place.
      Clear the cause (a linked folder; a folder steward cannot list; a project.toml that does not load; a line
-     above the block; a project around your root), in another project through its coordinator; the watcher
+     above the block that may let something back in, which goes below it; a project around your root), in
+     another project through its coordinator; the watcher
      then writes the block by itself. A marker line of the block missing or stray stops every project's lines:
      repair that line alone and keep every other.
    - `RESTART <target> <why>` from `watch restart`: steward could not restart this session (`claude`,

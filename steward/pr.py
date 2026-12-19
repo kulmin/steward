@@ -344,7 +344,7 @@ def _verdicts(
     """Every gate verdict on PR `number` of `repo`, from each source, as (source, head, whether it is CLEAN,
     what it reads, when it came): the gate verdict reviews `reviews` (`_gate_reviews`) in GitHub's order, then
     the verdicts `gate record` recorded in the log's order, which clock skew cannot change. The one place a
-    verdict source is read: `pr ready` and the breaker both read verdicts here."""
+    verdict source is read: `pr ready`, `steward now` and the breaker all read verdicts here."""
     return [
         *(
             ("a GitHub review", head, line == f"Gate verdict for {head}: CLEAN", line, at)

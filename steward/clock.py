@@ -51,6 +51,16 @@ def span(seconds: float) -> str:
     return f"{minutes}m" if minutes else f"{seconds}s"
 
 
+def aware(text: object) -> datetime.datetime | None:
+    """`text` as an ISO time with its offset, or None for one a synced line left missing, malformed or naive,
+    which no time can be compared with (#452)."""
+    try:
+        moment = datetime.datetime.fromisoformat(str(text))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else None
+
+
 def millis(moment: datetime.datetime) -> int:
     return int(moment.timestamp() * 1000)
 

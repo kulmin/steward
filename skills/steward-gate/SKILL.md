@@ -16,8 +16,9 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
   refuses a head that is not the PR's.
 - The brief names the issue, the PR, the head, the delta since the last gated head (when there is one) and
   the earlier rounds' findings, so the gate verifies rather than redoes.
-- **Circuit breaker:** after 5 rounds that each returned findings, stop gating round by round and dispatch
-  one consolidated audit of the whole PR (an investigate lane), then fix what it lists in one round.
+- **Circuit breaker:** once the PR's last 3 gated heads each got CHANGES REQUESTED, `steward lane start
+  --kind gate` refuses until one audit of the whole PR (`steward lane start --kind investigate --pr <N>`),
+  started after them, reports done; then fix what it lists in one round and gate that head.
 
 ## Running a gate (gate lane)
 
@@ -28,7 +29,9 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
 2. **Review.** Run `/code-review high <PR>` on that head, without `--comment`: that flag posts one write per
    finding, which the pacing rule (lane contract above) forbids. Its findings go into the verdict review in
    step 8. Let it finish before you change any file in the worktree: it reads the worktree, so a mutant left
-   in place becomes a finding about code that is not in the PR.
+   in place becomes a finding about code that is not in the PR. On a later round, review the delta since the
+   last gated head and every caller and reader of what it changes; reopen anything outside it only with new
+   evidence of harm, whatever the brief asks.
 3. **Mutate, not read.** For each fix and each behaviour the PR claims, delete or break the code in the
    worktree and name the test that fails; restore it before the next mutant. Leave the worktree clean
    through step 9, with no mutant and no scratch file in it. A surviving mutant needs a new test only when it
@@ -47,10 +50,14 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
 6. **Check the project rules appended to your brief**, each one, on the diff.
 7. **Rule every finding REAL or THEORETICAL.** REAL: you can name the input or state that produces the wrong
    result, or the rule the diff breaks. THEORETICAL: it needs a state the code cannot reach, or it is a
-   preference. Every REAL finding at any severity is fixed before merge (by an author round, not by you),
-   and only the owner defers one. A REAL finding names its class, not just the line: look for the other
-   instances and list them, so the author fixes the class in one round. "every valid finding from now on,
-   we have no time pressure anymore"
+   preference. Then rule each REAL finding by one test: it is **pre-existing** when the same input fails the
+   same way on the base branch (show it by running it there) and the PR neither makes it worse nor relies on
+   it; every other REAL finding is **new**. Every new REAL finding at any severity is fixed before merge (by
+   an author round, not by you), and only the owner defers one; a pre-existing one blocks nothing and goes
+   under its own heading, for the coordinator to file (owner, 2026-12-19), or as "known: #N" when it matches
+   an open issue your brief names. A REAL finding names its class, not just the line: look for the other
+   instances and list them, so the author fixes the class in one round. "every valid finding from now on, we
+   have no time pressure anymore"
 8. **Post the verdict** as one pull-request review, which is one write: `commit_id` the head, `event`
    `COMMENT`, the verdict as `body` and no `comments`. Every finding goes in the body with its file and line:
    an inline comment opens a thread that blocks the merge until someone resolves it, even under a CLEAN
@@ -61,10 +68,13 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
 
    ```sh
    gh api repos/<owner>/<repo>/pulls/<N>/reviews -f commit_id=<sha> -f event=COMMENT -F body=@- <<'EOF'
-   Gate verdict for <sha>: CLEAN   (or: CHANGES REQUESTED)
+   Gate verdict for <sha>: CLEAN   (or: CHANGES REQUESTED, only for a new REAL finding)
 
    ## REAL
    - <file>:<line>: <the input or rule it breaks, its class and every instance>   (or: None.)
+
+   ## PRE-EXISTING
+   - <file>:<line>: <the input, and why it is pre-existing by step 7>   (or: known: #N, or: None.)
 
    ## THEORETICAL
    - <file>:<line>: <finding>: <why the state cannot happen, or why it is a preference>
@@ -89,10 +99,10 @@ breaks nothing, and adds nothing it should not. Gate independence is why root ma
 ## Rules
 
 - **Gates verify, not redo.** Check that the author's evidence matches the head rather than producing it
-  again, and test by hand only behaviour nobody has tested yet. On a later round, review the delta since the
-  last gated head and verify that each earlier finding is fixed and no thread is left open (`steward-lane` ›
-  Rules); do not repeat checks the last round passed on unchanged code. "Why is pr1847-gate lane retesting
-  the same shit the other idiot passed before"
+  again, and test by hand only behaviour nobody has tested yet. On a later round, within step 2's delta,
+  verify that each earlier finding is fixed and no thread is left open (`steward-lane` › Rules); do not
+  repeat checks the last round passed on unchanged code. "Why is pr1847-gate lane retesting the same shit
+  the other idiot passed before"
 - **Read a verdict's evidence and the diff, not its severity.** A coordinator reading a verdict checks that
   its evidence supports it, on the PR or, for a recorded one, in `steward gate show <N> --body`. "gate it up
   to the point where you can merge it theoretically. but don't merge even if ready."

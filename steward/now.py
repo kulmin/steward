@@ -292,11 +292,8 @@ def where(row: sqlite3.Row) -> str:
 
 def _age(now: datetime.datetime, started_at: object) -> str:
     """How long ago a lane started, or `-` for a time a synced line left missing, malformed or naive."""
-    try:
-        started = datetime.datetime.fromisoformat(str(started_at))
-    except ValueError:
-        return "-"
-    return clock.span((now - started).total_seconds()) if started.tzinfo else "-"
+    started = clock.aware(started_at)
+    return clock.span((now - started).total_seconds()) if started else "-"
 
 
 def configure_pin(parser: argparse.ArgumentParser) -> None:

@@ -27,7 +27,7 @@ are the same on every backend; only the paragraphs labelled with a backend or ag
 
 - Root decides end to end, within the limits in `steward-coordinator` › Rules.
 - A lane decides within its brief and asks root (`steward lane ask`) for anything outside it.
-- Only the owner defers a REAL gate finding (`steward-gate` step 7), approves a production write
+- Only the owner defers a new REAL gate finding (`steward-gate` step 7), approves a production write
   (`steward-dispatch` › Production elevation), or changes an owner rule.
 
 ## Project rules
@@ -45,6 +45,8 @@ Each rule is stated once, with its reason and the owner's words, in the skill th
 - **Issue first, and only where a PR would close it:** Where a need goes, below; `steward-dispatch` › Before
   you dispatch 1 for when, and `steward-lane` › Rules for the PR link.
 - **An independent gate on the exact head, then the coordinator merges:** `steward-gate`, `steward-merge`.
+- **A gate's finding blocks only the PR that brings it in;** one already on the base gets its own issue and
+  PR (owner, 2026-12-19): `steward-gate` step 7.
 - **Simplicity at the source** and **test worth:** `steward-lane`.
 - **Pace GitHub writes, no AI attribution, no local paths on GitHub, never overstate:** `steward-lane` › Rules.
 - **Never rebuild state from a compaction summary:** `steward-coordinator` › Start.

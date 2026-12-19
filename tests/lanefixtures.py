@@ -61,6 +61,13 @@ GIT_ENV = {
     "GIT_COMMITTER_EMAIL": "test@example.com",
     "GIT_CONFIG_NOSYSTEM": "1",
 }
+# GitHub as a gate's start reads it (`pr.breaker`): the lanes' account, and each PR's reviews as the lab's
+# reviews.json holds them, none until a test writes it
+GATE_GH = """case "$*" in
+"api user --jq .login") echo steward-bot ;;
+"api --paginate repos/kulmin/app/pulls/"*"/reviews?per_page=100") cat "{reviews}" 2>/dev/null || echo "[]" ;;
+*) echo "the lab's gh serves no $*" >&2; exit 1 ;;
+esac"""
 RULE = """\
 # Touch it, move it
 
@@ -175,6 +182,8 @@ class Lab:
                 python=sys.executable, calls=str(self.calls), behaviour=str(self.behaviour), agent=agent
             )
             write_script(fake_bin / agent, "").write_text(script)
+        self.reviews = tmp_path / "reviews.json"
+        write_script(fake_bin / "gh", GATE_GH.format(reviews=self.reviews))
 
     def set_behaviour(self, body):
         self.behaviour.write_text(body)

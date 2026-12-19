@@ -35,6 +35,7 @@ from helpers import (
     chained,
     codex_root_env,
     fed_after,
+    forge,
     limit_lanes,
     needs,
     old_host_id,
@@ -54,6 +55,7 @@ from steward import (
     config,
     dispatch,
     doctor,
+    events,
     expect,
     lanecmd,
     lanes,
@@ -2826,6 +2828,89 @@ def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
     call = lab.wait(lambda: lab.call(1), what="the gate's agent", lane=lane)
     assert skill("steward-lane") in call["stdin"] and skill("steward-gate") in call["stdin"]
     assert "Skill" in call["argv"][call["argv"].index("--allowedTools") + 1].split(",")
+
+
+A, B, C, D = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
+THREE = ((A, "review", False), (B, "recorded", False), (C, "review", False))
+# The gate verdicts on PR #7, one a minute in turn, each (head, where it is, CLEAN), on GitHub as a review or
+# recorded by `steward gate record`; a lane on the PR that reported done, if one did, as (its kind, the
+# minute it started, the minute it reported done), each half a minute in; and whether a gate may then start.
+BREAKER = {
+    "changes requested on three heads in a row": (THREE, None, False),
+    "an audit after them": (THREE, ("investigate", 3, 3), True),
+    "an audit before them": (THREE, ("investigate", 0, 0), False),
+    "an audit started before them and done after": (THREE, ("investigate", 0, 3), False),
+    "an author round after them": (THREE, ("author", 3, 3), False),
+    "a CLEAN between them": (((A, "review", False), (B, "recorded", True), (C, "review", False)), None, True),
+    "two verdicts on one head count as its one round": (
+        ((A, "review", False), (A, "recorded", False), (B, "review", False)),
+        None,
+        True,
+    ),
+}
+BREAKER_REFUSED = (
+    "steward lane start: refused: the last 3 gated heads of PR #7 each got CHANGES REQUESTED, and no audit "
+    "of the whole PR started since has reported done. Start that audit first (`steward lane start --kind "
+    "investigate --pr 7 --spec <brief>`), fix what it lists in one round, then gate that head\n"
+)
+
+
+def gated(lab, verdicts):
+    """The gate verdicts `verdicts` (as `BREAKER` holds them) on PR #7, one a minute in turn."""
+    reviews = []
+    for minute, (head, where, clean) in enumerate(verdicts, 1):
+        at = f"2026-01-01T00:{minute:02d}:00Z"
+        if where == "review":
+            said = f"Gate verdict for {head}: {'CLEAN' if clean else 'CHANGES REQUESTED'}\n\n## REAL"
+            author = {"user": {"login": "steward-bot"}, "commit_id": head, "state": "COMMENTED"}
+            reviews.append({**author, "submitted_at": at, "body": said})
+        else:
+            data = {
+                "repo": "app",
+                "pr": 7,
+                "head": head,
+                "verdict": "clean" if clean else "changes-requested",
+            }
+            clock = {**os.environ, "STEWARD_CLOCK": at}
+            events.append(lab.root, "gate.recorded", actor="root", subject="pr:7", data=data, environ=clock)
+    lab.reviews.write_text(json.dumps(reviews))
+
+
+def gate_on_pr_7(lab):
+    return lab.start("--kind", "gate", "--pr", "7", "--head", git("rev-parse", "feature", cwd=lab.seed))
+
+
+@pytest.mark.parametrize("case", BREAKER)
+def test_a_gate_waits_for_an_audit_after_three_rounds_in_a_row_with_changes_requested(lab, case):
+    verdicts, lane, starts = BREAKER[case]
+    gated(lab, verdicts)
+    if lane is not None:
+        kind, started, done = lane
+        lane = {"kind": kind, "repo": "app", "pr": 7, "backend": "plain"}
+        for event, data, by, minute in (
+            ("lane.started", lane, "root", started),
+            ("lane.done", {"outcome": "succeeded"}, "lane:lane_1", done),
+        ):
+            clock = {**os.environ, "STEWARD_CLOCK": f"2026-01-01T00:{minute:02d}:30Z"}
+            lanes.append(lab.root, "lane_1", event, data, clock, by=by)
+    gate = gate_on_pr_7(lab)
+    if starts:
+        assert gate.returncode == 0, gate.stderr
+    else:
+        assert (gate.returncode, gate.stderr) == (1, BREAKER_REFUSED)
+
+
+def test_a_verdict_or_an_audit_whose_time_cannot_be_read_places_nothing(lab):
+    # A synced line's time is foreign input (#452): were these placed, D's CLEAN or the audit would let the
+    # gate start; read as times, they would stop every gate on the PR.
+    gated(lab, THREE)
+    clean = {"repo": "app", "pr": 7, "head": D, "verdict": "clean"}
+    forge(lab.root, "gate.recorded", ("not a time", clean), ("2026-01-01T00:05:00", clean))
+    audit = {"kind": "investigate", "repo": "app", "pr": 7, "backend": "plain"}
+    forge(lab.root, "lane.started", ("2026-01-01T00:05:00", audit))
+    lanes.append(lab.root, "lane_1", "lane.done", {"outcome": "succeeded"}, os.environ, by="lane:lane_1")
+    gate = gate_on_pr_7(lab)
+    assert (gate.returncode, gate.stderr) == (1, BREAKER_REFUSED)
 
 
 @pytest.mark.parametrize(
@@ -8667,6 +8752,13 @@ def test_a_group_no_process_is_listed_in_is_ended_at_an_eperm_of_macos_never_of_
             raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
         killpg(group, number)
 
+    # Each read steward identifies the group by, in order, which pytest prints beside a failure: the Linux row
+    # once found the group unidentified (#684), from a read no rerun showed again
+    for name in ("start_time", "command", "_members"):
+        read = getattr(process, name)
+        monkeypatch.setattr(
+            process, name, lambda *args, read=read: print(read.__name__, *args, said := read(*args)) or said
+        )
     started = {"via": "background", "pid": leader.pid, "pid_start": process.start_time(leader.pid)}
     monkeypatch.setattr(os, "killpg", eperm)
     try:

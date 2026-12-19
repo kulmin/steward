@@ -1,5 +1,5 @@
 """`steward alarm on|off|status|test` (#594): the user timer that runs bare `steward alarm`
-(`doctor.run_alarm`, #545) outside every coordinator's session, and the desktop notification it raises."""
+(`alarmcheck.run`, #545) outside every coordinator's session, and the desktop notification it raises."""
 
 from __future__ import annotations
 
@@ -62,9 +62,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace) -> int:
     if not args.action:
-        from steward import doctor  # which imports this module
+        from steward import alarmcheck  # which imports this module
 
-        return doctor.run_alarm(args)
+        return alarmcheck.run(args)
     try:
         if args.action in ("on", "off"):
             role, _, why = environment.role(os.environ, working_dir(), None, {})

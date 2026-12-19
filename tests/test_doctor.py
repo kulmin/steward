@@ -1030,7 +1030,7 @@ def test_a_tree_orca_moved_aside_with_a_gone_trees_identity_is_taken_back_by_its
         lanes.append(project, lane, "lane.stopped", {"reason": "kept"}, os.environ, by="root")
     backend, remove = orcabackend.OrcaBackend(project, {}), orcabackend.remove_worktree
     step = (
-        "lane_01B is stopped, and its worktree {} takes 0 bytes; run `steward lane retire lane_01B`, which "
+        "lane_01B is stopped, and its worktree {0} takes {1}; run `steward lane retire lane_01B`, which "
         "removes it once its work is pushed, or says why not"
     )
     try:
@@ -1038,7 +1038,7 @@ def test_a_tree_orca_moved_aside_with_a_gone_trees_identity_is_taken_back_by_its
             assert backend.remove("lane_01A", project, lanes.owned(project, "lane_01A")) == []
             tree.rename(trash)
             (said,) = doctor._unlive_folders(project)
-            assert "".join(said) == step.format(trash)
+            assert "".join(said) == step.format(trash, dispatch.disk_use(trash))
         else:  # Orca moves it aside once, as steward's deletion first looks at its path
 
             def aside(launch):
@@ -1051,7 +1051,7 @@ def test_a_tree_orca_moved_aside_with_a_gone_trees_identity_is_taken_back_by_its
         assert "steward could not delete all of it" in "".join(left), left
         assert (tree / "ro" / "f").exists() and not trash.exists()
         (said,) = doctor._unlive_folders(project)
-        assert "".join(said) == step.format(tree)
+        assert "".join(said) == step.format(tree, dispatch.disk_use(tree))
     finally:
         for folder in (tree, trash):
             if (folder / "ro").exists():

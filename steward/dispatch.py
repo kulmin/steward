@@ -207,6 +207,7 @@ DEEP_FIX = (
 # what stays: a removal by name, as Orca's, may have deleted through it already (#269), and steward's own
 # looks may read through one swapped in before they find it, but delete nothing through one (#277).
 FOUND = ", and steward deletes nothing through it"
+SIZE_UNITS = ("bytes", "KiB", "MiB", "GiB", "TiB")  # `disk_use`, each 1024 of the one before
 HIDDEN = ", so it may hide a link, and steward touches nothing through one"
 # What clears a refusal of a path steward cannot read or search for a permission bit, which a lane may take
 # off what it writes (`git_dirs`), said after the directory it names (`Denied`): the owner's bits back,
@@ -1870,6 +1871,18 @@ def walk(
                 entered.add(entry.name)
         yield at, names, files
         stack.extend(os.path.join(at, name) for name in reversed(names) if name in entered)
+
+
+def disk_use(top: Path) -> str:
+    """What the directory `top` and all in it take on disk, readably (`3.1 GiB`), entering no link (`walk`):
+    what a retire keeps of a lane's folder and doctor finds left (#687). What cannot be read counts as 0."""
+    total = 0
+    for at, names, files in walk(top):
+        for name in (*names, *files):
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(at, name)).st_blocks * 512
+    power = min(len(SIZE_UNITS) - 1, (total.bit_length() - 1) // 10) if total else 0
+    return f"{total} bytes" if power == 0 else f"{total / 1024**power:.1f} {SIZE_UNITS[power]}"
 
 
 def directories(

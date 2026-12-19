@@ -3374,8 +3374,9 @@ def test_a_supervisor_no_tmux_server_can_name_retires_once_the_owner_stopped_its
     monkeypatch.setenv("STEWARD_TMUX", tmux.name)
     monkeypatch.chdir(lab.root)
     assert cli.main(["lane", "retire", lane]) == 1 and lab.status(lane) == "stopped"
+    held = f"not retired, its worktree kept ({dispatch.disk_use(worktree_of(lab, lane))})"
     assert capsys.readouterr().err == (
-        f"steward lane retire: stopped {lane}, not retired: its tmux session steward-{lane} may still run: "
+        f"steward lane retire: stopped {lane}, {held}: its tmux session steward-{lane} may still run: "
         f"no tmux server of steward's answered for lane {lane}'s session steward-{lane}, which a new-session "
         "that gave no answer may have started; if steward's tmux server for this project still runs, its "
         "socket was deleted: send that server SIGUSR1, which makes the socket anew; once none runs, stop the "
@@ -4569,24 +4570,29 @@ def test_retire_refuses_in_one_line_a_launched_lane_with_no_git_directory_on_rec
     lanes.update_record(lab.root, lane, gitdir=None)
     worktree = worktree_of(lab, lane)
     kept = steward("lane", "retire", lane, cwd=lab.root)
-    refused = f"steward lane retire: stopped {lane}, not retired: the worktree {worktree} "
+    held = f"not retired, its worktree kept ({dispatch.disk_use(worktree)})"
+    refused = f"steward lane retire: stopped {lane}, {held}: the worktree {worktree} "
     assert kept.returncode == 1 and kept.stderr.startswith(refused) and kept.stderr.count("\n") == 1
     assert "lane.stopped" in lab.kinds(lane) and os.path.isdir(worktree)
 
 
 def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_are_pushed(lab):
+    # Kept, the retire says what the tree takes on disk; once pushed, it removes the tree (#687).
     lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed"')
     lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
     lab.wait_kind(lane, "lane.exited")
     kept = steward("lane", "retire", lane, cwd=lab.root)
-    assert kept.returncode == 1 and "(1 commits not pushed, at HEAD " in kept.stderr
     worktree = worktree_of(lab, lane)
+    held = f"not retired, its worktree kept ({dispatch.disk_use(worktree)}): "
+    assert kept.returncode == 1 and kept.stderr.startswith(f"steward lane retire: stopped {lane}, {held}")
+    assert "(1 commits not pushed, at HEAD " in kept.stderr
     assert os.path.isdir(worktree)
     git("push", "--quiet", "origin", "HEAD", cwd=worktree)
     # Pushed is what origin holds, asked of it (#122): a branch there never fetched here refuses nothing.
     elsewhere = git("commit-tree", "-m", "elsewhere", "HEAD^{tree}", cwd=lab.origin)
     git("update-ref", "refs/heads/elsewhere", elsewhere, cwd=lab.origin)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+    assert not os.path.exists(worktree)
     assert git("rev-parse", "steward/fix-it", cwd=lab.source) == git(
         "rev-parse", "steward/fix-it", cwd=lab.origin
     )

@@ -556,6 +556,11 @@ takes descriptors.
   It also warns about each live plain lane whose agent has no temporary directory inside the root, naming
   why by what its start recorded (`tmp_own`): the root too deep for one, a directory it could not make, or a
   start before #427, which tried none; and what the agent uses instead, once a spawn recorded it.
+- **Lane folders** (`lane.folder`): the coordinator's `doctor` warns about each folder in `local/worktrees/`
+  of no live lane, with what it takes on disk (#687): a lane this host launched and has not retired that
+  settled or stopped, whose `steward lane retire <lane>` removes it once its work is pushed or says what it
+  keeps; or a folder no lane on this host's record holds, retired or never recorded, to remove once git shows
+  no work there. A link there is never followed. A retire that keeps a tree says what it takes on disk too.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
   when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and

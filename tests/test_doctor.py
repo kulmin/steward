@@ -864,6 +864,52 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
     assert warned.endswith(f"It could not look up: {unread}")
 
 
+def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_what_it_takes(
+    project, tmp_path
+):
+    # The owner, #687: one project's local/ held 112 GB of finished lanes' folders. Doctor names each folder
+    # of a lane no longer live, with its size and the step that frees it: a settled or stopped lane's, which
+    # its retire removes, or one no lane on this host's record holds, retired or never recorded, whose name a
+    # lane may have chosen. Never a live lane's, and never through a link.
+    worktrees = dispatch.worktrees_dir(project)
+    for lane in ("lane_01A", "lane_01D", "lane_01S", "lane_01R", "lane_01X"):
+        (worktrees / lane).mkdir(parents=True)
+        (worktrees / lane / "pytest-basetemp").write_bytes(os.urandom(3 << 20))
+        if lane != "lane_01X":
+            lanes.write_record(project, lane, {"backend": "plain", "worktree": str(worktrees / lane)})
+            lanes.append(
+                project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root"
+            )
+    settled = {"outcome": "succeeded", "body": "ok"}
+    lanes.append(project, "lane_01D", "lane.done", settled, os.environ, by=lanes.actor("lane_01D"))
+    lanes.append(project, "lane_01S", "lane.stopped", {"reason": "kept"}, os.environ, by="root")
+    lanes.update_record(project, "lane_01R", retired=True)
+    (tmp_path / "elsewhere").mkdir()
+    (worktrees / "lane_01L").symlink_to(tmp_path / "elsewhere")
+    report = doctor.diagnose(str(project), dict(os.environ), project)
+    warned = [
+        (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "lane.folder"
+    ]
+    settled = (
+        "{lane} is {status}, and its worktree {worktrees}/{lane} takes 3.0 MiB; run `steward lane retire "
+        "{lane}`, which removes it once its work is pushed, or says why not"
+    )
+    gone = (
+        "a folder in {worktrees} is no live lane's ({whose}) and takes 3.0 MiB; push or discard any work git "
+        "shows there, then remove it (`git worktree remove` in its repo, or by hand if git lists no such "
+        "worktree). The folder: {lane}"
+    )
+    assert warned == [
+        ("WARN", settled.format(lane="lane_01D", status="done", worktrees=worktrees)),
+        ("WARN", gone.format(worktrees=worktrees, whose="its lane, lane_01R, is retired", lane="lane_01R")),
+        ("WARN", settled.format(lane="lane_01S", status="stopped", worktrees=worktrees)),
+        (
+            "WARN",
+            gone.format(worktrees=worktrees, whose="no lane on this host's record has it", lane="lane_01X"),
+        ),
+    ]
+
+
 def test_doctor_warns_when_the_logs_run_more_than_a_day_past_this_hosts_clock(project):
     # Steward skips such a line (#452), so a host whose clock is behind would read none of the logs silently:
     # doctor names the line, the likely cause and the remedy.

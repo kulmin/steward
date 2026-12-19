@@ -316,6 +316,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("lane.worktree", "FAIL", missing)
         for left in _agent_leftovers(config.root, launches, environ):
             check("lane.tmp", "WARN", *left)
+        for left in _unlive_folders(config.root, launches):
+            check("lane.folder", "WARN", *left)
         why = plain.unlistenable(plain.server(config.root))
         if why and chosen == "plain" and plain.tmux(environ):  # what `plain.spawn` refuses
             check("tmux.server", "FAIL", why, "; until then, `lane start` refuses")
@@ -890,6 +892,48 @@ def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, s
                 for path in held
                 if os.path.lexists(path)
             ]
+    return found
+
+
+def _unlive_folders(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
+    """Each folder in `local/worktrees/` (a lane's worktree, at its lane's id) of no live lane, with what it
+    takes on disk and the step that frees it (#687): a lane this host launched, not retired, that has
+    settled or stopped, whose retire removes it once its work is pushed or says what it keeps; or a folder no
+    lane on this host's record still holds, whose name, which a lane may have chosen, goes behind a marker
+    (`Marked`). A link there is never followed."""
+    try:
+        folders = sorted(
+            Path(entry.path)
+            for entry in os.scandir(dispatch.worktrees_dir(root))
+            if entry.is_dir(follow_symlinks=False)
+        )
+        with contextlib.closing(cache.refresh(root)) as connection:
+            statuses = dict(connection.execute("SELECT id, status FROM lanes").fetchall())
+    except FileNotFoundError:
+        return []
+    except log.ERRORS as error:  # a `local/` or cache this user cannot read, say
+        return [dispatch.parts(error)]
+    found: list[tuple[str, ...]] = []
+    for folder in folders:
+        lane = folder.name
+        launch, status = launches.get(lane), statuses.get(lane)
+        if launch and not launch.get("retired"):
+            if status in lanes.TERMINAL:
+                said = (
+                    f"{lane} is {status}, and its worktree {folder} takes {dispatch.disk_use(folder)}; run "
+                )
+                step = (
+                    f"`steward lane retire {lane}`, which removes it once its work is pushed, or says why not"
+                )
+                found.append((said, step))
+            continue
+        whose = f"its lane, {lane}, is retired" if launch else "no lane on this host's record has it"
+        said = (
+            f"a folder in {folder.parent} is no live lane's ({whose}) and takes {dispatch.disk_use(folder)}; "
+            "push or discard any work git shows there, then remove it (`git worktree remove` in its repo, or "
+            "by hand if git lists no such worktree)"
+        )
+        found.append(Marked((said,)).marked("The folder", Written(lane)))
     return found
 
 

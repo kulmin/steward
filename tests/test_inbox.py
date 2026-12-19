@@ -6,7 +6,7 @@ from pathlib import Path
 
 from helpers import T0, forge, logged, masked, on_host, planted, report, steward
 
-from steward import blobs, events, inbox, lanes
+from steward import blobs, dispatch, events, inbox, lanes
 from steward.dispatch import Written
 from steward.plain import fitted
 
@@ -79,9 +79,8 @@ def test_the_ack_of_a_lanes_done_retires_it_and_keeps_a_tree_that_holds_work_sto
     done = steward("inbox", "drain", "--ack", heading.split()[1], cwd=lab.root)
     assert (done.returncode, done.stdout) == (0, f"retired {clean}\n"), done.stderr
     assert lab.status(clean) == "retired" and not trees[clean].exists()
-    assert done.stderr.startswith(f"steward lane retire: stopped {dirty}, not retired: the worktree "), (
-        done.stderr
-    )
+    held = f"not retired, its worktree kept ({dispatch.disk_use(trees[dirty])})"
+    assert done.stderr.startswith(f"steward lane retire: stopped {dirty}, {held}: the worktree "), done.stderr
     assert "holds work" in done.stderr and len(done.stderr.splitlines()) == 1
     assert lab.status(dirty) == "stopped" and (trees[dirty] / "notes.txt").is_file()
 

@@ -620,17 +620,20 @@ class OrcaBackend(DispatchBackend):
         # aside, only while the tree is at its path with its `.git`, then, when its look after that move
         # fails (as once steward's deletion took that `.git` in the tree it moved), back to the path, or
         # beside it as `-orca-restored-`. So a retire ends only after one round found nothing at the path,
-        # then nothing Orca moved aside, then nothing at the path again (#574).
+        # then nothing Orca moved aside, then nothing at the path again (#574). A leftover of its git
+        # directory alone, the tree not at its path, ends such a round too.
         launches = {other: record for other, record in lanes.records(self.root).items() if other not in gone}
         launches[lane] = {**launch, "identity": identity}  # with this one's
-        while not (leftover := remove_worktree(launch)):  # what Orca left
+        while True:
+            leftover = remove_worktree(launch)  # what Orca left
+            if leftover and os.path.lexists(tree):
+                return leftover
             if moved := restored(tree, lane, launches):
                 return [left(worktree, gitdir, *moved)]
             if not os.path.lexists(tree):
                 # Its tree is gone, so its record names no tree a later one may take the inode of (#702)
                 lanes.update_record(self.root, lane, identity=None)
-                return []
-        return leftover
+                return leftover
 
     # The coordinator's side.
 

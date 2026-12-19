@@ -668,6 +668,7 @@ def test_a_handoff_here_refuses_for_each_line_that_keeps_files_here_by_the_path_
         "/clients/**/ref",
         "/cli**/ref",
         "(?i)/CLIENTS/CAF\u00c9/src/none",
+        "/clients/Caf\u00e9/src/{ref//,ref}",  # two slashes in a wildcard, which matches `ref` too
         "#include .mine",
         "#escape=|",
     ]

@@ -443,7 +443,7 @@ def _names_in(line: str, at: tuple[str, ...]) -> PurePosixPath | None:
     it, and all of `at` is the path for a `(?i)` line, a `**` among those names, which spans any number of
     them, and an `#include` or `#escape=` (`DIRECTIVES`), which steward does not follow. None for a line that
     excludes nothing there by those names, as one that matches at any depth, with or without a `**/` first,
-    and one with an empty name, as of a second slash at an end, which no path has."""
+    and one with an empty name (`_names`), which no path has."""
     pattern, include, fold = _strip_prefixes(unicodedata.normalize("NFC", line))
     if pattern.startswith(DIRECTIVES):
         return PurePosixPath()
@@ -1146,15 +1146,17 @@ def _unescaped(name: str) -> str | None:
 
 def _names(pattern: str) -> list[str] | None:
     """The names of `pattern`, past one `/` at either end; None where one is empty, as of a second slash at an
-    end, which matches nothing, as no path has an empty name."""
+    end, which matches nothing, as no path has an empty name. Only up to the first with a wildcard but a whole
+    `**`: past it a `/` may be inside one, as in `{x//,y}`, which matches `y` too."""
     names = pattern.removeprefix("/").removesuffix("/").split("/")
-    return None if "" in names else names
+    told = itertools.takewhile(lambda name: name == "**" or _unescaped(name) is not None, names)
+    return None if "" in told else names
 
 
 def _may_reach(pattern: str, parts: tuple[str, ...], fold: bool) -> bool:
     """Whether an include could re-include `parts`, an ancestor of it, or something below it: `/` alone, the
-    whole folder, reaches each, one with an empty name, as of a second slash at an end, none, as no path has
-    one, and names compare in one Unicode form, as Syncthing matches them."""
+    whole folder, reaches each, one with an empty name (`_names`) none, as no path has one, and names compare
+    in one Unicode form, as Syncthing matches them."""
     if not pattern.startswith("/") or not pattern.strip("/"):
         return True
     pattern, *names = (folded(unicodedata.normalize("NFC", each), fold) for each in (pattern, *parts))

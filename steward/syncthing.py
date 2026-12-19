@@ -483,12 +483,15 @@ def added(projects: Path, root: Path, *, new: bool = False) -> tuple[dict[Path, 
     away, cut or of fewer repos says nothing of what is still on this disk; with `new`, `root` is one init
     waits for. A place at fault (a directory steward cannot list, a project.toml that does not load, a link, a
     name or a line above the block that undoes a place's own, `root` where the scan does not reach it) is left
-    out alone, and comes first, by its path, with why, for the caller to tell. A file with no block yet gets a
-    whole one, the only such write to name other checkouts, so what hides one of those, or `root`, refuses."""
+    out alone, and comes first, by its path, with why, for the caller to tell; so does any other path of the
+    block that is on this disk and that a line above it lets back in, whatever a project.toml lists. A file
+    with no block yet gets a whole one, the only such write to name other checkouts, so what hides one of
+    those, or `root`, refuses."""
     path, faults = projects / ".stignore", {}
     kept = held(path)
     has = block(path, kept)
-    out = _kept_out(kept, _paths(has or ()))
+    paths = _paths(has or ())
+    out = _kept_out(kept, paths)
     left = None if has is None else faults  # a first block waits for each cause
     named = under(projects, root) if new else None
     roots, others = scan(projects, named, out, left)
@@ -502,6 +505,11 @@ def added(projects: Path, root: Path, *, new: bool = False) -> tuple[dict[Path, 
         with _left_out(faults, projects / at):
             unlinked(projects / at, blocks[at])
             text = stignore(path, text, blocked({at: blocks[at]}))
+    for at in paths:  # each other path here that is let back in, as a delisted clone
+        place = projects / at
+        if at not in out and os.path.lexists(place) and not any(events.within(place, up) for up in faults):
+            with _left_out(faults, place):
+                stignore(path, kept, [at])
     return faults, kept, text
 
 

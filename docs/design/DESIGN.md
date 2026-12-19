@@ -3133,8 +3133,10 @@ root outside `~/Projects` adds to a block that is there and never starts one.
 project whose `src`, `local` or listed `src/<repo>` is a link, a name no line can hold, a project that a line
 above the block lets back in, and the root that runs it where a project around it ends the scan: such a write
 leaves each out, inserts every other project's lines, and says why, once (`syncthing.added` returns each with
-its cause): the watcher as a `SYNC` line, `resume` and `install`'s `init` as a `WARN`. Only what concerns the
-file itself (its marker lines, a save that fails, a first block that waits) stops the whole. `init`, `resume`
+its cause): the watcher as a `SYNC` line, `resume` and `install`'s `init` as a `WARN`. It says so too of any
+other path the block names that is on this disk and that a line above the block lets back in, whatever a
+`project.toml` lists now: a delisted clone, the `local` of a project that is gone, another checkout. Only what
+concerns the file itself (its marker lines, a save that fails, a first block that waits) stops the whole. `init`, `resume`
 and doctor still refuse, or FAIL, for the same faults where their own scan meets them, naming the cause and
 the step.
 

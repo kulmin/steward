@@ -1658,7 +1658,13 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
         # So is each project a line of the owner's lets back in, and no project but by such a line
         back = {at for at in needs if not all(out(Path(each).parts[1:]) for each in needs[at])}
         told = {at for at in fault if not out(at.relative_to(projects).parts)} | (back & looked)
-        assert told <= set(faults) <= fault | back, said
+        # And so is whatever the block names that is here and not ignored, whatever a project.toml lists now
+        named = after[after.index(syncthing.BEGIN.decode()) : after.index(syncthing.END.decode())]
+        paths = [Path(each) for each in named if each.startswith("/") and not each.startswith("//")]
+        leaks = {Path(f"{projects}{each}") for each in paths if not out(each.parts[1:])}
+        leaks = {at for at in leaks if os.path.lexists(at)}
+        assert all(any(at.is_relative_to(place) for place in faults) for at in leaks), (leaks, faults, said)
+        assert told <= set(faults) <= fault | back | leaks, said
         lets = [Path(f"{projects}{each[1:]}") for each in after if each.startswith("!")]
         for at in back & looked:
             pairs = [(let, Path(f"{projects}{each}")) for let in lets for each in needs[at]]
@@ -1817,8 +1823,9 @@ def test_an_unattended_write_says_nothing_of_its_own_root_where_a_line_excludes_
     # But a line of the owner's above the block lets it back in, so it would leak
     path.write_text("\n".join(["!/acme", *lines]))
     faults, kept, text = unattended(root, projects)
-    assert list(faults) == [root] and kept == text
-    assert f"{path} line 1, above steward's block, may let {root / '.git'} back" in str(faults[root])
+    assert list(faults) == [root, projects / "acme"] and kept == text
+    for at, what in ((root, root / ".git"), (projects / "acme", projects / "acme")):
+        assert f"{path} line 1, above steward's block, may let {what} back" in str(faults[at])
 
 
 @pytest.mark.parametrize("cause", ["a folder steward cannot list", "a name no line can hold"])

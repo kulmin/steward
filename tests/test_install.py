@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from helpers import TIMEOUT, write_script
 
-from steward import __version__, config, dispatch, syncthing
+from steward import __version__, config, dispatch, syncblock, syncplan
 
 CHECKOUT = Path(__file__).resolve().parent.parent
 LAUNCHER = CHECKOUT / "bin" / "steward"
@@ -91,7 +91,7 @@ def test_install_twice_leaves_one_working_link(isolated_env, tmp_path, shared, e
         # Its init writes steward's block of ~/Projects/.stignore, which the shared folder reads, before the
         # share: it excludes the tool's clone, wherever its root is, and names no other root (#471, #646)
         ignores = (isolated_env / "Projects" / ".stignore").read_bytes()
-        assert ignores.startswith(syncthing.BEGIN)
+        assert ignores.startswith(syncblock.BEGIN)
         root = f"/{cloned.parent.parent.relative_to(isolated_env / 'Projects')}"
         paths = anchored(ignores.decode())
         assert {f"{root}/src/steward", f"{root}/local"} <= paths
@@ -107,7 +107,7 @@ def test_install_takes_no_line_from_steward_s_block_and_a_person_s_init_does(iso
     # `steward watch tool` and resume run install, with nobody there, while a clone may be moved aside (#669)
     path = isolated_env / "Projects" / ".stignore"
     install(cloned)
-    gone, heading = b"/app/src/web\n", syncthing.OTHERS.encode() + b"\n"
+    gone, heading = b"/app/src/web\n", syncblock.OTHERS.encode() + b"\n"
     path.write_bytes(path.read_bytes().replace(heading, gone + heading))
     held = path.read_bytes()
     assert gone in held
@@ -201,7 +201,7 @@ def test_a_tool_root_elsewhere_adds_no_line_to_a_project_s_block(tmp_path, monke
         root.mkdir(parents=True)
         (root / "project.toml").write_text(config.skeleton())
     monkeypatch.setattr(dispatch, "CHECKOUT", tool_root / "src" / "steward")
-    paths = anchored(syncthing.planned(foo.parent, foo)[2].decode())
+    paths = anchored(syncplan.planned(foo.parent, foo)[2].decode())
     assert paths and all(line.startswith("/foo/") for line in paths)
 
 

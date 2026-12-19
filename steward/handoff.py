@@ -1,7 +1,7 @@
 """`steward handoff [--to <device> | --here] [--park]`: the lease holder gives up the lease and leaves nothing
 behind that the next machine needs (DESIGN §6.6); with `--here`, for a root about to move to another directory
 of this machine (docs/move-root.md), it keeps the lease, skips the sync's checks and wait, pauses Syncthing
-(`syncthing.pause`) and records the root's path for init at the new one (`init.moving`).
+(`move.pause`) and records the root's path for init at the new one (`move.moving`).
 
 Every check runs first, in DESIGN's order, against the truth at that moment (origin, Orca, Syncthing, each
 asked then), and refuses at the first that fails, with its reason and remedy, before anything is changed: the
@@ -41,15 +41,18 @@ from steward import (
     events,
     expect,
     inbox,
-    init,
     lanecmd,
     lanes,
     lease,
     log,
+    move,
     orca,
     plain,
     process,
     secret,
+    syncblock,
+    syncplan,
+    syncrules,
     syncthing,
     watch,
 )
@@ -138,7 +141,7 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str], st
     _inbox(root)  # again: a watcher may have delivered an entry before it stopped
     secret._lock(root, argparse.Namespace(), environ)
     _say("vault: no conflict copy, and no agent holds it unlocked")
-    if staying and (folders := syncthing.pause(root, environ)):  # the last that can refuse: none left paused
+    if staying and (folders := move.pause(root, environ)):  # the last that can refuse: none left paused
         _say(f"sync: Syncthing folders {', '.join(folders)} stay paused until `steward init` at the new path")
     if "run.ended" not in done:
         runs = [launch["run"] for launch in lanes.records(root).values() if launch.get("run")]
@@ -150,7 +153,7 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str], st
         events.append(root, "handoff", actor="root", data=data, environ=environ, epoch=epoch)
     _fsync(root, here)  # before the release, so no power loss after it loses the event
     if staying:
-        init.moving(root)
+        move.moving(root)
         _say(f"log: the handoff is logged at epoch {epoch} and fsynced")
         _say("lease: kept by this host, as the project stays on this machine")
         _say("handed off: move the root, then run `steward init` and `steward resume` at its new path")
@@ -202,8 +205,8 @@ def _checks(
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Every check, in DESIGN §6.6's order, of every lane but those `parking`; but the sync's, when the
     project is `staying` on this machine, as nothing need reach another: then only that no line of
-    `.stignore` keeps files of the root here by its old path alone (`syncthing.stranded`), and that
-    Syncthing can be paused for the move (`syncthing.pause`)."""
+    `.stignore` keeps files of the root here by its old path alone (`move.stranded`), and that
+    Syncthing can be paused for the move (`move.pause`)."""
     _lanes(root, parking)
     _code(root, project)
     _inbox(root)
@@ -211,8 +214,8 @@ def _checks(
     _vault(root)
     if not staying:
         return _syncing(root, project, to, environ)
-    syncthing.stranded(root, {repo.name for repo in project.repos}, environ)
-    syncthing.pause(root, environ, check=True)
+    move.stranded(root, {repo.name for repo in project.repos}, environ)
+    move.pause(root, environ, check=True)
     return {}, {}
 
 
@@ -511,7 +514,7 @@ def _resources(root: Path, environ: dict[str, str], parking: set[str]) -> None:
 def _vault(root: Path) -> None:
     """No Syncthing conflict copy of the agent vault exists (§6.5, one writer)."""
     vault = root / "vault" / "agents.kdbx"
-    if copies := sorted(name for name in _listed(vault.parent) if syncthing.original(name) == vault.name):
+    if copies := sorted(name for name in _listed(vault.parent) if syncrules.original(name) == vault.name):
         step = (
             "a Syncthing conflict copy of the vault is there; merge it at your own terminal with "
             f"`keepassxc-cli merge -s {vault} <the copy>`, and archive the copy"
@@ -526,12 +529,12 @@ def _syncing(
     or ID, or every connected one. Refused, before anything of the project changes, unless Syncthing can carry
     what handoff writes: a folder that sends this host's changes and is not paused (`_folder`), that Syncthing
     says syncs each file the next machine needs (`_carried`), shared with a connected device that shares it
-    back; and unless steward's block of `.stignore` leaves out what it means to (`syncthing.unlinked`),
+    back; and unless steward's block of `.stignore` leaves out what it means to (`syncplan.unlinked`),
     brought up to date once every check that does not read it has passed, so a refusal writes nothing, as the
-    whole file provably does (`init.keep_out`): where it does not, steward cannot tell which files of a
-    delisted clone the next machine needs (`syncthing.unlisted`)."""
+    whole file provably does (`syncplan.keep_out`): where it does not, steward cannot tell which files of a
+    delisted clone the next machine needs (`syncblock.unlisted`)."""
     holds = f"the Syncthing folder that holds {root}"
-    syncthing.unlinked(root, {repo.name for repo in project.repos})
+    syncplan.unlinked(root, {repo.name for repo in project.repos})
     scan, folder = _folder(root, environ)
     folder_id = scan["folder"]
     try:
@@ -552,7 +555,7 @@ def _syncing(
                 back = f"{name} does not share it back, so it would not receive the log; share it on {name}"
                 refused = Marked((f"{holds}: {back}, then hand off",))
                 raise Refusal(*refused.marked("Its state", Written(str(shown["remoteState"]))))
-        init.keep_out(root, project, environ)
+        syncplan.keep_out(root, project, environ)
         _held(root, scan, environ, _carried(root, project, environ))  # against the block as written
     except syncthing.SHAPE:
         raise syncthing.Unreachable(syncthing.UNREAD) from None
@@ -640,12 +643,12 @@ def _held(root: Path, scan: dict[str, str], environ: dict[str, str], areas: dict
 
 def _carried(root: Path, project: config.Config, environ: dict[str, str]) -> dict[Path, list[Path]]:
     """What of the root the next machine needs, by top-level area (the root itself for its own files): each
-    regular file `syncthing.needed` names, so a file steward starts to sync is needed with no change here, but
-    below what steward's block keeps here all the same (`syncthing.unlisted`)."""
+    regular file `syncrules.needed` names, so a file steward starts to sync is needed with no change here, but
+    below what steward's block keeps here all the same (`syncblock.unlisted`)."""
     repos, areas = {repo.name for repo in project.repos}, {}
-    out = syncthing.unlisted(root, environ)
+    out = syncblock.unlisted(root, environ)
     for path, relative in walk(root, repos):
-        needs = syncthing.needed(relative, repos) and out.isdisjoint((relative, *relative.parents))
+        needs = syncrules.needed(relative, repos) and out.isdisjoint((relative, *relative.parents))
         if needs and dispatch.probe(stat.S_ISREG, path, follow=False):
             areas.setdefault(root / relative.parts[0] if len(relative.parts) > 1 else root, []).append(path)
     return areas
@@ -653,14 +656,14 @@ def _carried(root: Path, project: config.Config, environ: dict[str, str]) -> dic
 
 def walk(root: Path, repos: set[str]) -> Iterator[tuple[Path, PurePosixPath]]:
     """Each file of the root that its sync may carry, by its path and its path relative to the root, in one
-    walk: it enters no directory `syncthing.needed` leaves out, refuses one it cannot list
+    walk: it enters no directory `syncrules.needed` leaves out, refuses one it cannot list
     (`dispatch.unlooked`) and passes by a name that starts with a dot. Its callers pick what they read of it
     by `syncthing`'s rules (handoff's `_carried`, resume's conflict copies), then look at each they picked
     (`dispatch.probe`)."""
     for top, directories, files in dispatch.walk(root, onerror=dispatch.unlooked):
         at = Path(top)
         relative = PurePosixPath(*at.relative_to(root).parts)
-        directories[:] = sorted(name for name in directories if syncthing.needed(relative / name, repos))
+        directories[:] = sorted(name for name in directories if syncrules.needed(relative / name, repos))
         yield from ((at / name, relative / name) for name in files if name[0] != ".")
 
 

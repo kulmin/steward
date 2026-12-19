@@ -36,14 +36,20 @@ from steward import (
     dispatch,
     doctor,
     events,
+    ignorefile,
     init,
     lease,
     log,
+    move,
     plain,
     process,
     project,
-    syncthing,
+    repositories,
+    syncblock,
+    syncplan,
+    syncshare,
 )
+from steward.memory import claude_memory, link_memory
 from steward.project import registered
 
 
@@ -139,7 +145,7 @@ def test_init_creates_the_layout_and_a_second_run_changes_nothing(tmp_path, isol
 )
 def test_claudes_memory_path_for_a_root_is_where_claude_code_keeps_it(root, environ, memory):
     # The rule is Claude Code 2.1.316's own (its `b0` slug); a lane's session is keyed by its clone instead.
-    assert init.claude_memory(Path(root), environ) == Path(memory)
+    assert claude_memory(Path(root), environ) == Path(memory)
 
 
 @pytest.mark.parametrize("again", [False, True], ids=["once", "made again before the link"])
@@ -148,7 +154,7 @@ def test_init_moves_claudes_own_memory_directory_whole_into_an_empty_memory_and_
 ):
     # One rename, which sync cannot interleave with; the empty one a running Claude makes again is removed.
     root = tmp_path / "project"
-    shared, link = root / "memory", init.claude_memory(root, os.environ)
+    shared, link = root / "memory", claude_memory(root, os.environ)
     (link / "topic").mkdir(parents=True)
     notes = {"MEMORY.md": "- [Fact](fact.md)\n", "fact.md": "a fact", "topic/note.md": "a note"}
     for name, text in notes.items():
@@ -157,7 +163,7 @@ def test_init_moves_claudes_own_memory_directory_whole_into_an_empty_memory_and_
     if again:
         monkeypatch.setattr(init.os, "rename", lambda *paths: (rename(*paths), link.mkdir()))
     root.mkdir()
-    init.link_memory(root, os.environ)
+    link_memory(root, os.environ)
     assert link.is_symlink() and events.same(link, shared)
     found = {
         path.relative_to(shared).as_posix(): path.is_dir() or path.read_text() for path in shared.rglob("*")
@@ -168,7 +174,7 @@ def test_init_moves_claudes_own_memory_directory_whole_into_an_empty_memory_and_
 def test_init_moves_claudes_own_memory_directory_aside_intact_when_memory_holds_notes_and_links_it(tmp_path):
     # Nothing merges into a memory/ that sync writes: this machine's notes wait there, to be merged by hand.
     root = tmp_path / "project"
-    shared, link = root / "memory", init.claude_memory(root, os.environ)
+    shared, link = root / "memory", claude_memory(root, os.environ)
     shared.mkdir(parents=True)
     link.mkdir(parents=True)
     synced = {"MEMORY.md": "- [Fact](fact.md)\n", "fact.md": "the laptop's fact"}
@@ -194,14 +200,14 @@ def test_init_moves_claudes_own_memory_directory_aside_intact_when_memory_holds_
 def test_a_second_machine_only_links_the_notes_that_arrived_by_sync(tmp_path):
     # Its Claude made an empty memory directory at its first session start, which holds no notes to move.
     root = tmp_path / "project"
-    init.claude_memory(root, os.environ).mkdir(parents=True)
+    claude_memory(root, os.environ).mkdir(parents=True)
     (root / "memory").mkdir(parents=True)
     (root / "memory" / "MEMORY.md").write_text("- [Synced](synced.md)\n")
     (root / "memory" / "synced.md").write_text("from the laptop")
     before = snapshot(root / "memory")
     assert steward("init", str(root)).returncode == 0
     assert snapshot(root / "memory") == before
-    assert (init.claude_memory(root, os.environ) / "synced.md").read_text() == "from the laptop"
+    assert (claude_memory(root, os.environ) / "synced.md").read_text() == "from the laptop"
 
 
 @pytest.mark.parametrize("refusal", ["there", "working"])
@@ -213,8 +219,8 @@ def test_init_at_a_moved_roots_path_moves_claudes_directory_whole_never_into_one
     # while another process works in the root, as a Claude session started at the old path writes there still
     root, old = tmp_path / "project", tmp_path / "was"  # two names on a disk that folds case too
     assert steward("init", str(root)).returncode == 0
-    (root / "local" / init.MOVED).write_text(str(old))
-    gone, new = (init.claude_memory(at, os.environ).parent for at in (old, root))
+    (root / "local" / move.MOVED).write_text(str(old))
+    gone, new = (claude_memory(at, os.environ).parent for at in (old, root))
     gone.mkdir(parents=True)
     (gone / "memory").symlink_to(old / "memory")
     (gone / "session.jsonl").write_text("a session\n")
@@ -247,8 +253,8 @@ def moved_root(tmp_path, old="was", new="project"):
     a session and a dangling link to the old memory/, where the keys differ (returned with that of `new`)."""
     root, previous = tmp_path / new, tmp_path / old
     assert steward("init", str(root)).returncode == 0
-    (root / "local" / init.MOVED).write_text(str(previous))
-    gone, key = (init.claude_memory(at, os.environ).parent for at in (previous, root))
+    (root / "local" / move.MOVED).write_text(str(previous))
+    gone, key = (claude_memory(at, os.environ).parent for at in (previous, root))
     if gone != key:
         shutil.rmtree(key)
     gone.mkdir(parents=True, exist_ok=True)
@@ -371,14 +377,14 @@ def test_a_move_that_never_came_is_none_and_init_there_only_resumes_syncthing(tm
     # the handoff paused, and leaves the root's registration and its own git directories alone.
     root = tmp_path / "project"
     assert steward("init", str(root)).returncode == 0
-    (root / "local" / init.MOVED).write_text(str(root))
-    (root / "local" / syncthing.PAUSED).write_text("projects")
+    (root / "local" / move.MOVED).write_text(str(root))
+    (root / "local" / move.PAUSED).write_text("projects")
     shared.folders[0]["paused"] = True
     done = steward("init", str(root))
     assert done.returncode == 0, done.stderr
     assert "unregistered" not in done.stdout and registered(os.environ) == [root]
     assert "resumed: Syncthing folders projects" in done.stdout
-    assert shared.folders[0]["paused"] is False and not (root / "local" / syncthing.PAUSED).exists()
+    assert shared.folders[0]["paused"] is False and not (root / "local" / move.PAUSED).exists()
 
 
 def test_init_keeps_a_folder_paused_that_would_send_what_the_block_excludes(isolated_env, shared):
@@ -387,7 +393,7 @@ def test_init_keeps_a_folder_paused_that_would_send_what_the_block_excludes(isol
     other = isolated_env / "Projects" / "Other"
     root = other / "Moved"
     assert steward("init", "--new", str(root)).returncode == 0
-    (root / "local" / syncthing.PAUSED).write_text("projects\nother")
+    (root / "local" / move.PAUSED).write_text("projects\nother")
     shared.folders[0]["paused"] = True
     inner = {"id": "other", "path": str(other), "type": "sendreceive", "paused": True}
     shared.folders.append(inner)
@@ -396,37 +402,37 @@ def test_init_keeps_a_folder_paused_that_would_send_what_the_block_excludes(isol
     assert "resumed: Syncthing folders projects" in done.stdout
     assert f"todo: Syncthing folder other stays paused: it holds {root}" in done.stdout
     assert shared.folders[0]["paused"] is False and inner["paused"] is True
-    assert (root / "local" / syncthing.PAUSED).read_text() == "other"
+    assert (root / "local" / move.PAUSED).read_text() == "other"
     # The step init printed: a line in that folder's own .stignore excluding the root
     (other / ".stignore").write_text("/Moved/\n")  # with a slash at its end, all below it
     done = steward("init", str(root))
     assert done.returncode == 0 and "resumed: Syncthing folders other" in done.stdout
-    assert inner["paused"] is False and not (root / "local" / syncthing.PAUSED).exists()
+    assert inner["paused"] is False and not (root / "local" / move.PAUSED).exists()
 
 
 def test_init_with_syncthing_down_keeps_the_pause_and_says_so(isolated_env, shared):
     root = isolated_env / "Projects" / "project"
     assert steward("init", "--new", str(root)).returncode == 0
-    (root / "local" / syncthing.PAUSED).write_text("projects")
+    (root / "local" / move.PAUSED).write_text("projects")
     shared.folders[0]["paused"] = True
     shared.configure(isolated_env, "127.0.0.1:1")  # no Syncthing answers there
     done = steward("init", str(root))
     assert done.returncode == 0, done.stderr
     assert "todo: Syncthing folders stay paused for the move; start Syncthing" in done.stdout
-    assert (root / "local" / syncthing.PAUSED).read_text() == "projects"
+    assert (root / "local" / move.PAUSED).read_text() == "projects"
 
 
 def test_init_names_the_step_when_a_folder_it_resumed_does_not_finish_its_scan(isolated_env, shared):
     root = isolated_env / "Projects" / "project"
     assert steward("init", "--new", str(root)).returncode == 0
-    (root / "local" / syncthing.PAUSED).write_text("projects")
+    (root / "local" / move.PAUSED).write_text("projects")
     shared.folders[0]["paused"] = True
     shared.scan_fails = True
     done = steward("init", str(root))
     assert done.returncode == 0, done.stderr
     assert "todo: Syncthing did not finish scanning folder projects" in done.stdout
     assert "run `steward resume`" in done.stdout
-    assert shared.folders[0]["paused"] is False and not (root / "local" / syncthing.PAUSED).exists()
+    assert shared.folders[0]["paused"] is False and not (root / "local" / move.PAUSED).exists()
 
 
 @pytest.mark.parametrize(
@@ -447,9 +453,9 @@ def test_init_refuses_a_move_that_cannot_finish_before_it_changes_anything(isola
     (isolated_env / "Projects" / "held" / "project.toml").touch()
     old, root = isolated_env / was, isolated_env / new
     assert steward("init", "--new", str(old)).returncode == 0
-    (old / "local" / init.MOVED).write_text(str(old))
+    (old / "local" / move.MOVED).write_text(str(old))
     root.parent.mkdir(parents=True, exist_ok=True)
-    gone = init.claude_memory(old, os.environ).parent
+    gone = claude_memory(old, os.environ).parent
     os.rename(old, root)
     done = steward("init", str(root))
     assert done.returncode == 1 and said in done.stderr
@@ -460,10 +466,10 @@ def test_a_root_whose_old_name_still_opens_it_moved(tmp_path):
     # As a filesystem that folds case opens a root by its old name: a link does the same on any other.
     root, old = tmp_path / "Project", tmp_path / "project"
     assert steward("init", str(root)).returncode == 0
-    (root / "local" / init.MOVED).write_text(str(old))
+    (root / "local" / move.MOVED).write_text(str(old))
     if not folds(tmp_path):
         old.symlink_to(root)
-    assert init.moved_from(root) == old
+    assert move.moved_from(root) == old
 
 
 @pytest.mark.folding
@@ -472,12 +478,12 @@ def test_a_case_only_rename_on_a_filesystem_that_folds_case_is_a_move(tmp_path, 
     # (APFS's does rename): the directory answers to both names, and one directory holds both Claude keys.
     root, old = tmp_path / "project", tmp_path / "Project"
     assert steward("init", str(root)).returncode == 0
-    (root / "local" / init.MOVED).write_text(str(old))
-    (init.claude_memory(old, os.environ).parent / "session.jsonl").write_text("a session\n")
+    (root / "local" / move.MOVED).write_text(str(old))
+    (claude_memory(old, os.environ).parent / "session.jsonl").write_text("a session\n")
     done = steward("init", str(root))
     assert done.returncode == 0, done.stderr
     assert "moved:" not in done.stdout and registered(os.environ) == [root]
-    assert (init.claude_memory(root, os.environ).parent / "session.jsonl").is_file()
+    assert (claude_memory(root, os.environ).parent / "session.jsonl").is_file()
     assert doctor._moved(config.load(root), {**os.environ, **NO_ORCA}, False) == [
         ("OK", f"{root} moved from {old}; nothing here leads there")
     ]
@@ -489,7 +495,7 @@ def test_init_warns_that_an_override_of_claudes_memory_directory_leaves_it_unsha
     settings.write_text(json.dumps({"autoMemoryDirectory": "~/elsewhere"}))
     done = steward("init", str(root))
     assert done.returncode == 0
-    link = init.claude_memory(root, os.environ)
+    link = claude_memory(root, os.environ)
     assert (
         f"WARN: autoMemoryDirectory in {settings} moves Claude's memory away from {link}, so it is not shared"
         f" through {root / 'memory'}; unset it to share it"
@@ -502,7 +508,7 @@ def test_init_refuses_a_link_elsewhere_or_another_filesystem_moves_nothing_and_n
 ):
     # Across filesystems a copy would lose a note Claude writes during it, so the owner moves the notes.
     root, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
-    shared, link = root / "memory", init.claude_memory(root, os.environ)
+    shared, link = root / "memory", claude_memory(root, os.environ)
     shared.mkdir(parents=True)
     (shared / "fact.md").write_text("the root's fact")
     elsewhere.mkdir()
@@ -519,7 +525,7 @@ def test_init_refuses_a_link_elsewhere_or_another_filesystem_moves_nothing_and_n
         monkeypatch.setattr(init.os, "rename", cross_device)
     before = snapshot(shared, elsewhere, link.parent)
     with pytest.raises(project.ProjectError) as refused:
-        init.link_memory(root, os.environ)
+        link_memory(root, os.environ)
     assert str(link) in str(refused.value) and str(shared) in str(refused.value)
     assert snapshot(shared, elsewhere, link.parent) == before
 
@@ -651,7 +657,7 @@ def test_no_config_turns_on_detached_maintenance_in_stewards_git_or_a_lanes(tmp_
     for name, value in {"COUNT": "1", "KEY_0": "maintenance.auto", "VALUE_0": "true"}.items():
         monkeypatch.setenv(f"GIT_CONFIG_{name}", value)  # as Orca's terminals export GIT_CONFIG_COUNT
     assert dispatch.git("config", "maintenance.auto", cwd=repo) == "false"
-    assert init.root_git(repo, "config", "maintenance.auto") == "false"
+    assert repositories.root_git(repo, "config", "maintenance.auto") == "false"
     agent = plain.agent_env(tmp_path, "lane_1", os.environ)
     assert subprocess.check_output(["git", "config", "maintenance.auto"], cwd=repo, env=agent) == b"false\n"
 
@@ -1205,7 +1211,7 @@ def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_fol
     assert {projects / "synced", root} <= set(registered(os.environ))
     written = (projects / ".stignore").read_bytes()
     assert (
-        written.startswith(syncthing.BEGIN)
+        written.startswith(syncblock.BEGIN)
         and b"\n/app/local\n" in written
         and b"\n/synced/local\n" in written
     )
@@ -1293,15 +1299,15 @@ def test_synced_unless_the_stignore_provably_excludes_the_path(tmp_path, stignor
     if stignore is not None:
         # Latin-1 leaves ASCII as is and makes the `undecodable-comment` case invalid UTF-8.
         (tmp_path / ".stignore").write_text(stignore, encoding="latin-1")
-    assert bool(syncthing.synced(tmp_path / "Projects" / "steward")) is synced
+    assert bool(ignorefile.synced(tmp_path / "Projects" / "steward")) is synced
 
 
 def test_a_dropped_line_of_a_checkout_the_owners_line_keeps_out_all_below_is_not_said_to_sync(tmp_path):
     # Syncthing then syncs only the empty directory, so init must not say its files sync from now on (#674)
     (tmp_path / "app" / "src" / "old" / ".git").mkdir(parents=True)
-    kept = b"\n".join((b"/app/src/old/", syncthing.BEGIN, b"/app/src/old", syncthing.END))
-    text = b"\n".join((b"/app/src/old/", syncthing.BEGIN, syncthing.END))
-    assert [*syncthing.dropped(tmp_path / ".stignore", kept, text)] == [("/app/src/old", False)]
+    kept = b"\n".join((b"/app/src/old/", syncblock.BEGIN, b"/app/src/old", syncblock.END))
+    text = b"\n".join((b"/app/src/old/", syncblock.BEGIN, syncblock.END))
+    assert [*syncblock.dropped(tmp_path / ".stignore", kept, text)] == [("/app/src/old", False)]
 
 
 @pytest.mark.parametrize("line", ["!/", "!/app/local", "!local", "!/app"])
@@ -1312,14 +1318,14 @@ def test_an_owners_line_lets_local_files_sync_above_stewards_block_and_not_below
     root.mkdir(parents=True)
     (root / "project.toml").write_text("")
     (projects / ".stfolder").mkdir()
-    block = syncthing.planned(projects, root)[2].decode()
+    block = syncplan.planned(projects, root)[2].decode()
     for stignore, local, git_directory in (
         (f"{line}\n{block}", True, line != "!/app/local"),
         (f"{block}\n{line}\n", False, False),
     ):
         (projects / ".stignore").write_text(stignore)
-        assert bool(syncthing.synced(root / "local")) is local, stignore
-        assert bool(syncthing.synced(root / ".git")) is git_directory, stignore
+        assert bool(ignorefile.synced(root / "local")) is local, stignore
+        assert bool(ignorefile.synced(root / ".git")) is git_directory, stignore
 
 
 @pytest.mark.parametrize(
@@ -1336,8 +1342,8 @@ def test_a_line_with_a_slash_at_its_end_keeps_out_all_below_its_path(isolated_en
     (projects / "app").mkdir(parents=True)
     (isolated_env / ".stignore").write_text(f"{around}\n")
     folders = [{"id": at.name, "path": str(at)} for at in (isolated_env, projects)]
-    text = b"\n".join((syncthing.BEGIN, syncthing.END, own.encode()))
-    found = syncthing.unsynced(projects, projects / "app", ([projects / "app"], text, text), folders, [], "")
+    text = b"\n".join((syncblock.BEGIN, syncblock.END, own.encode()))
+    found = syncshare.unsynced(projects, projects / "app", ([projects / "app"], text, text), folders, [], "")
     assert len(found) == bool(reason) and reason in str(found)
 
 
@@ -1512,7 +1518,7 @@ def unattended(root, projects=None):
     """What the watcher of `root` writes in ~/Projects/.stignore (its parent, unless `projects` says), as
     resume and install's init do."""
     projects = projects or root.parent
-    return init.block(projects, os.environ, functools.partial(syncthing.added, projects, root))
+    return syncplan.write(projects, os.environ, functools.partial(syncplan.added, projects, root))
 
 
 def put(at, *, link=None, shut=False):
@@ -1530,7 +1536,7 @@ def put(at, *, link=None, shut=False):
 
 
 # A comment of the owner's that quotes both marker lines, which are steward's only as whole lines
-QUOTED = b"// mine, above `" + syncthing.BEGIN + b"` and `" + syncthing.END + b"`\n/mine/above\n"
+QUOTED = b"// mine, above `" + syncblock.BEGIN + b"` and `" + syncblock.END + b"`\n/mine/above\n"
 
 
 def sync_events(root):
@@ -1560,7 +1566,7 @@ def test_the_sync_watcher_adds_the_lines_of_each_project_that_appears_or_lists_a
     before = path.stat()
     watcher.quiet()
     assert (path.stat().st_ino, path.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
-    assert path.read_bytes().endswith(syncthing.END + b"\n/mine/above\n/mine/\xff below")
+    assert path.read_bytes().endswith(syncblock.END + b"\n/mine/above\n/mine/\xff below")
     assert sync_events(root) == ["sync.written"] * 3
 
 
@@ -1582,7 +1588,7 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
     (projects / "was" / ".git").mkdir(parents=True)
     path.write_bytes(QUOTED)
     if seed % 4 < 2:
-        init.block(projects, os.environ, lambda: syncthing.planned(projects, root))
+        syncplan.write(projects, os.environ, lambda: syncplan.planned(projects, root))
         assert "/was" in ours(projects)
     put(data)
     put(elsewhere)
@@ -1595,7 +1601,7 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
 
     def names(at):  # the block, or a folder it is in
         has = lines()
-        named = has[has.index(syncthing.BEGIN.decode()) : has.index(syncthing.END.decode())]
+        named = has[has.index(syncblock.BEGIN.decode()) : has.index(syncblock.END.decode())]
         return any(f"/{at.relative_to(projects)}/".startswith(f"{each}/") for each in named if each)
 
     def repos(at):  # those its project.toml lists, None where it has none that loads
@@ -1643,9 +1649,9 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
         file.write_bytes(path.read_bytes())
         while True:
             try:
-                syncthing.planned(healthy, healthy / "app")
+                syncplan.planned(healthy, healthy / "app")
                 return found
-            except syncthing.Refusal as error:
+            except dispatch.Refusal as error:
                 found.append(str(error.args[-1]))
                 file.write_text(file.read_text().replace(f"{found[-1]}\n", "", 1) + f"\n{found[-1]}\n")
 
@@ -1660,8 +1666,8 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
                 link.unlink()
             if repos(at) is None:
                 (at / "project.toml").unlink(missing_ok=True)
-        had, end = lines(), syncthing.END.decode()
-        init.block(projects, os.environ, lambda: syncthing.planned(projects, root))
+        had, end = lines(), syncblock.END.decode()
+        syncplan.write(projects, os.environ, lambda: syncplan.planned(projects, root))
         has = lines()
         assert has[has.index(end) + 1 :] == had[had.index(end) + 1 if end in had else 0 :], said
         listed.intersection_update([each for each in listed if os.path.lexists(f"{projects}{each}")])
@@ -1670,7 +1676,7 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
             name = f"/{at.relative_to(projects)}/"
             own = re.compile(re.escape(name) + r"(\.git|\.git\.partial|local|src/[^/]+)")
             # a checkout excluded whole may be code of one now
-            theirs = had[: had.index(syncthing.OTHERS)] if syncthing.OTHERS in had else []
+            theirs = had[: had.index(syncblock.OTHERS)] if syncblock.OTHERS in had else []
             here = {each for each in theirs if own.fullmatch(each) and os.path.lexists(f"{projects}{each}")}
             assert here <= set(has), said  # what is on this disk stays out of the sync
             if repos(at) is not None:  # and a project's other code stays in it
@@ -1715,7 +1721,7 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
         step, at = pick.choice(list(steps)), pick.choice(places)
         said.append(f"{at.relative_to(projects)}: {step}")
         steps[step](at)
-        before, first = lines(), syncthing.BEGIN.decode() not in lines()
+        before, first = lines(), syncblock.BEGIN.decode() not in lines()
         # A project ends the scan, and for a first block a .git does, but none does once a line excludes it
         around = (acme / "project.toml").exists()
         ends = around or (first and (acme / ".git").exists())
@@ -1723,7 +1729,7 @@ def test_no_sequence_of_changes_under_projects_makes_an_unattended_write_lose_a_
         shut = not ends and not os.access(data, os.R_OK)
         try:
             faults, *_ = unattended(root, projects)
-        except syncthing.Refused as error:  # a first block, which waits for all it must hold
+        except dispatch.Refused as error:  # a first block, which waits for all it must hold
             assert first and (shut or root in unseen) and lines() == before, (error, said)
             continue
         assert not (first and (shut or root in unseen)), said
@@ -1815,7 +1821,7 @@ def test_a_person_s_init_keeps_each_line_of_a_project_s_own_whose_path_is_on_thi
     assert init.init(root, dict(os.environ)) == 0
     others = ["/beside", "/new", "/other"]
     assert ours(projects) == [*block_of("acme/local"), *block_of("app"), *late, *left, *others]
-    assert path.read_bytes().endswith(syncthing.END + b"\n" + QUOTED)
+    assert path.read_bytes().endswith(syncblock.END + b"\n" + QUOTED)
 
 
 @pytest.mark.parametrize("at", ["gone/src/x", "gone/src/x/proj"])
@@ -1875,7 +1881,7 @@ def test_an_unattended_write_tells_why_its_own_root_gets_no_lines_and_hides_it_b
     root = initialised(acme / "app", made)
     path.unlink(missing_ok=True)
     if not first:
-        path.write_bytes(syncthing.BEGIN + b"\n" + syncthing.END + b"\n")
+        path.write_bytes(syncblock.BEGIN + b"\n" + syncblock.END + b"\n")
     synced_in(projects / "third")
     others, at = block_of("third"), root
     why = f"steward's scan of {projects} does not reach {root}, as it enters no project, "
@@ -1894,7 +1900,7 @@ def test_an_unattended_write_tells_why_its_own_root_gets_no_lines_and_hides_it_b
         (root / "project.toml").unlink()
     try:
         if first:  # it waits, as it alone would name each checkout, the one around the root too
-            with pytest.raises(syncthing.Refused, match=re.escape(why)):
+            with pytest.raises(dispatch.Refused, match=re.escape(why)):
                 unattended(root, projects)
             assert not path.exists()
             return
@@ -1914,7 +1920,7 @@ def test_an_unattended_write_says_nothing_of_its_own_root_where_a_line_excludes_
     # It leaks nothing, and its resume and doctor's `sync` line name the person's init that takes the line
     projects = isolated_env / "Projects"
     root, path = initialised(projects / "acme" / "app", made), projects / ".stignore"
-    lines = [syncthing.BEGIN.decode(), syncthing.OTHERS, "/acme", syncthing.END.decode()]
+    lines = [syncblock.BEGIN.decode(), syncblock.OTHERS, "/acme", syncblock.END.decode()]
     path.write_text("\n".join(lines))
     faults, kept, text = unattended(root, projects)
     assert not faults and kept == text
@@ -1946,7 +1952,7 @@ def test_a_first_block_waits_for_every_checkout_and_the_cause_is_told_once(isola
     fault(data, True)
     said = ["sync.stuck"]
     for _ in range(2):
-        init._tick(root, dict(os.environ))
+        syncplan._tick(root, dict(os.environ))
         assert not path.exists() and sync_events(root) == said
     # One that went away as another came is told again when it comes back
     for gone, come in ((data, other), (other, data)):
@@ -1954,17 +1960,17 @@ def test_a_first_block_waits_for_every_checkout_and_the_cause_is_told_once(isola
         fault(come, True)
         said += ["sync.cleared", "sync.stuck"]
         for _ in range(2):
-            init._tick(root, dict(os.environ))
+            syncplan._tick(root, dict(os.environ))
             assert not path.exists() and sync_events(root) == said
     fault(data, False)
-    init._tick(root, dict(os.environ))
+    syncplan._tick(root, dict(os.environ))
     assert ours(projects) == [*block_of("app"), "/data/repo", "/other/repo"]
     assert sync_events(root) == [*said, "sync.cleared", "sync.written"]
 
 
 def test_a_save_of_the_stignore_while_steward_plans_its_block_is_kept(isolated_env, made, monkeypatch):
     projects = isolated_env / "Projects"
-    root, path, plan = initialised(projects / "app", made), projects / ".stignore", syncthing.added
+    root, path, plan = initialised(projects / "app", made), projects / ".stignore", syncplan.added
     path.unlink(missing_ok=True)  # the block of the `init` that made the root, where this test is its first
     saves = [b"/mine/second\n", b"/mine/first\n"]
 
@@ -1974,7 +1980,7 @@ def test_a_save_of_the_stignore_while_steward_plans_its_block_is_kept(isolated_e
             path.write_bytes(saves.pop())
         return found
 
-    monkeypatch.setattr(syncthing, "added", saved_after)
+    monkeypatch.setattr(syncplan, "added", saved_after)
     unattended(root)
     assert ours(projects) == block_of("app") and path.read_bytes().endswith(b"\n/mine/second\n")
 
@@ -1987,7 +1993,7 @@ def test_the_sync_watcher_says_once_that_it_cannot_write_in_the_folder(isolated_
     projects.chmod(0o555)
     try:
         for _ in range(2):
-            init._tick(root, dict(os.environ))
+            syncplan._tick(root, dict(os.environ))
     finally:
         projects.chmod(0o755)
     assert sync_events(root) == ["sync.stuck"]
@@ -2015,7 +2021,7 @@ def test_the_sync_watcher_says_once_why_it_cannot_write_a_project_s_lines_until_
         elif cause == "folder":
             put(projects / "data", shut=there)
         else:
-            line = b"!/other/local\n" if cause == "line" else syncthing.END + b"\n"
+            line = b"!/other/local\n" if cause == "line" else syncblock.END + b"\n"
             if there == (cause == "line"):
                 path.write_bytes(line + path.read_bytes() if there else path.read_bytes() + line)
             else:
@@ -2084,16 +2090,16 @@ def test_the_sync_watcher_of_a_root_elsewhere_acts_only_where_steward_s_markers_
     root, projects = initialised(tmp_path / "project", made), isolated_env / "Projects"
     path = projects / ".stignore"
     synced_in(projects / "other", "web")
-    init._tick(root, dict(os.environ))
+    syncplan._tick(root, dict(os.environ))
     assert not path.exists()
     path.symlink_to(tmp_path / "the owner's")  # told of it, it still starts no block in the file put there
-    init._tick(root, dict(os.environ))
+    syncplan._tick(root, dict(os.environ))
     path.unlink()
     path.write_bytes(QUOTED)
-    init._tick(root, dict(os.environ))
+    syncplan._tick(root, dict(os.environ))
     assert path.read_bytes() == QUOTED
-    path.write_bytes(syncthing.BEGIN + b"\n" + syncthing.END + b"\n/mine\n")
-    init._tick(root, dict(os.environ))
+    path.write_bytes(syncblock.BEGIN + b"\n" + syncblock.END + b"\n/mine\n")
+    syncplan._tick(root, dict(os.environ))
     assert ours(projects) == block_of("other", "web") and path.read_bytes().endswith(b"\n/mine\n")
     assert sync_events(root) == ["sync.stuck", "sync.cleared", "sync.written"]
 

@@ -1047,6 +1047,9 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
             file.write(line + b"\n")
         last = len((projects / ".stignore").read_bytes().splitlines())
         shared.folders[0]["paused"] = case.startswith("paused")
+        if case == "an #escape= line below the block":  # a project made since: the block to write is longer
+            (projects / "second").mkdir()
+            (projects / "second" / "project.toml").write_text("")
     elif case == "an #escape= line above the block":
         (projects / ".stignore").write_bytes(b"#escape=|\n" + (projects / ".stignore").read_bytes())
     elif case == "outside ~/Projects":

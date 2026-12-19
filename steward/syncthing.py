@@ -73,10 +73,8 @@ UNREAD = "Syncthing answers in a shape steward does not read"
 ESCAPE = "#escape"  # its line sets the escape character
 DIRECTIVES = ("#include", ESCAPE)
 # Why an `#escape=` line keeps steward from proving what a `.stignore` ignores, and the step that clears it
-UNESCAPE = (
-    "with the escape character it sets, and refuses the whole file where it stands below a pattern; take "
-    "that line out and escape with a backslash"
-)
+ESCAPED = "with the escape character it sets, and refuses the whole file where it stands below a pattern"
+UNESCAPE = "take that line out and escape with a backslash"
 
 
 def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
@@ -279,18 +277,22 @@ def stignore(
     at = has.index(OTHERS) if OTHERS in has else len(has)
     inner[at:at] = [line for line in map(_literal, own) if line not in has[:at]]
     lines[marks[0] + 1 : marks[1]] = inner
-    for _, refusal in _unproven(path, lines, [*own, *others]) if ours else ():
+    grown = len(lines) - len(_lines(kept))
+    for _, refusal in _unproven(path, lines, [*own, *others], grown=grown) if ours else ():
         raise refusal
     return "\n".join(lines).encode(errors="surrogateescape")
 
 
-def _unproven(path: Path, lines: list[str], paths: Iterable, whole: bool = True) -> Iterator[tuple]:
+def _unproven(
+    path: Path, lines: list[str], paths: Iterable, whole: bool = True, grown: int = 0
+) -> Iterator[tuple]:
     """Each reason `lines`, those of the `.stignore` at `path`, do not provably ignore what steward's block in
     them excludes, as Syncthing's first match decides (`decides`): one probe of each of `paths`, all below it
     too, and, with `whole`, of each whole-tree name wherever it is, and of each whole-tree suffix as a class,
     which only a line that excludes every such name proves. Each line that may let a probe back in comes once,
-    with the refusal that names it, as if those before it were moved already; None with that of a checkout
-    whose name no line can hold, as Syncthing reads each line without the spaces at its ends."""
+    with the refusal that names it, as if those before it were moved already, by its number on disk where
+    `lines` has `grown` lines more, all of them its block's; None with that of a checkout whose name no line
+    can hold, as Syncthing reads each line without the spaces at its ends."""
     lines, (begin, end) = [*lines], _marks(path, lines)
     probes = [(str(path.parent / each), each.parts, False, False) for each in paths]
     if whole:
@@ -300,16 +302,18 @@ def _unproven(path: Path, lines: list[str], paths: Iterable, whole: bool = True)
         while not (decided := decides(lines, *probe) or (end, False))[1]:
             at = decided[0]
             line = lines[at].strip(SPACES)
-            if at >= end and not line.startswith(ESCAPE):  # the block's own line is no match
+            escaping = _escaping(line)
+            if at >= end and not escaping:  # the block's own line is no match
                 spaced = "as Syncthing reads each line without the spaces at its ends; rename it so no space"
                 yield None, Refused(f"no line of {path} can exclude {what}, {spaced} ends its name")
                 break
             where = "above" if at < begin else "in" if at < end else "below"
             how = "as Syncthing's first matching line decides; move that line below the block"
-            if line.startswith(ESCAPE):
-                how = f"as Syncthing reads each line, steward's block too, {UNESCAPE}"
+            if escaping:
+                how = f"as Syncthing reads each line, steward's block too, {ESCAPED}; {UNESCAPE}"
             before = (
-                f"{path} line {at + 1}, {where} steward's block, may let {what} back into the sync, {how}"
+                f"{path} line {at + 1 - (grown if at > end else 0)}, {where} steward's block, may let {what} "
+                f"back into the sync, {how}"
             )
             yield line, Refusal(*Marked((before,)).marked("The line", Written(line)))
             lines[at] = ""
@@ -433,8 +437,8 @@ def stranded(root: Path, repos: Collection[str], environ: Mapping[str, str]) -> 
         stays = (
             f"lines of {path} keep files of {root} on this machine by its path, or may, as an `#include` or "
             "an `#escape=`, which steward does not follow, and no init writes them for the new one, so the "
-            "files would sync; put the lines of its file in place of an `#include`, and take out an "
-            "`#escape=` line, escaping with a backslash; for any other line, move what it "
+            "files would sync; put the lines of its file in place of an `#include`, and for an `#escape=` "
+            f"line, {UNESCAPE}; for any other line, move what it "
             f"names there out of {top}, or list a repo taken off project.toml there again, and take out each "
             f"such line of yours; it may keep other files under {top} too, in other projects or in none, at "
             "any depth, so write lines for all of those first"
@@ -449,9 +453,9 @@ def _names_in(line: str, at: tuple[str, ...]) -> PurePosixPath | None:
     them, and an `#include` or `#escape=` (`DIRECTIVES`), which steward does not follow. None for a line that
     excludes nothing there by those names, as one that matches at any depth, with or without a `**/` first,
     and one with an empty name (`_names`), which no path has."""
-    pattern, include, fold = _strip_prefixes(unicodedata.normalize("NFC", line))
-    if pattern.startswith(DIRECTIVES):
+    if line.startswith(DIRECTIVES):  # before its prefixes: with one, it is a pattern, as `decides` reads it
         return PurePosixPath()
+    pattern, include, fold = _strip_prefixes(unicodedata.normalize("NFC", line))
     if include or _names(pattern) is None:
         return None
     floating = re.sub(r"^/?(\*\*/)+", "", pattern)
@@ -1066,11 +1070,11 @@ def _ignore_step(folder: Path, parts: tuple[str, ...], below: bool, step: str) -
         return step
     if _proven(lines, parts, below):
         return ""
-    unescaped = ["" if line.strip(SPACES).startswith(ESCAPE) else line for line in lines]
+    unescaped = ["" if _escaping(line) else line for line in lines]
     if (at := _escape(lines)) is None or not _proven(unescaped, parts, below):
         return step
     escape = f"{path} line {at + 1} is an `#escape=` line, so steward cannot prove what that file ignores"
-    return f"{escape}, as Syncthing reads each line {UNESCAPE}"
+    return f"{escape}, as Syncthing reads each line {ESCAPED}; {UNESCAPE}"
 
 
 def _proven(lines: list[str], parts: tuple[str, ...], below: bool) -> bool:
@@ -1114,7 +1118,12 @@ def decides(
 def _escape(lines: list[str]) -> int | None:
     """The index of the first `#escape=` line of `lines`, a `.stignore`'s, if any: Syncthing reads each line
     by the escape character it sets, and refuses the whole file where it stands below a pattern."""
-    return next((at for at, line in enumerate(lines) if line.strip(SPACES).startswith(ESCAPE)), None)
+    return next((at for at, line in enumerate(lines) if _escaping(line)), None)
+
+
+def _escaping(line: str) -> bool:
+    """Whether `line`, a `.stignore`'s, is an `#escape=` line, as Syncthing tells one: wherever it stands."""
+    return line.strip(SPACES).startswith(ESCAPE)
 
 
 def _strip_prefixes(pattern: str) -> tuple[str, bool, bool]:

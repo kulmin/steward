@@ -933,6 +933,7 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
         "no block",
         "a stale block",
         "a line of a clone that is gone",
+        "a checkout's line of one that is gone",
         "a line that keeps the vault from coming here",
         "a checkout's line in a project",
         "a line in the block that lets files out",
@@ -976,6 +977,7 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
     elif "a line" in case or "a checkout's line" in case:  # one more than init writes, in its block
         line = {
             "a line of a clone that is gone": "/my project/src/web",
+            "a checkout's line of one that is gone": "/shop",  # a project made anew there would not come
             "a line that keeps the vault from coming here": "/my project/vault",
             "a checkout's line in a project": "/my project/src/ref",
             "a line in the block that lets files out": "!/my project/src/ref/dist",
@@ -1052,6 +1054,7 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
             f"on this machine; {run}. The line: /my project/vault"
         ],
         "a checkout's line in a project": [lacks],
+        "a checkout's line of one that is gone": [lacks],
         "a line in the block that lets files out": [lacks],
         "a line in the block that keeps the log here": [lacks],
         "an owner's line excludes it": [

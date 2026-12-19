@@ -397,7 +397,7 @@ def start(
     projects = syncthing.projects(environ)
     if events.within(root, projects):
         faults, *_ = init.block(projects, environ, functools.partial(syncthing.added, projects, root))
-        if fault := next((fault for place, fault in faults.items() if events.same(place, root)), None):
+        if fault := next((fault for place, fault in faults.items() if events.within(root, place)), None):
             raise fault  # any other project's stops no lane of this one: `steward watch sync` tells it
     # The lane slots and the host's memory, their lock and the cache the slots are counted from, before
     # anything is made or a resumed lane is stopped, which frees what the resume takes; counted again as the

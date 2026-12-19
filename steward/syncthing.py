@@ -191,7 +191,6 @@ def scan(
     projects: Path,
     new: Path | None = None,
     out: Collection[PurePosixPath] = (),
-    gits: bool = True,
     faults: dict[Path, Refused] | None = None,
 ) -> tuple[list[Path], list[Path]]:
     """The project roots under `projects` (each directory that holds a project.toml) and the other git
@@ -199,15 +198,15 @@ def scan(
     walk, bounded: it enters neither, since a project's root holds its own (§5) and a checkout is excluded
     whole, nor a `.git` or a `node_modules` anywhere (`STOPS`), nor Syncthing's own (`own`), whose
     `.stversions` keeps old copies of projects, nor a path `out` of the sync already, such as the `local` of a
-    project that is gone, with a lane's worktree. Without `gits` a checkout is neither listed nor an end to
-    the walk, so a project in one is found. A directory steward cannot list refuses (`dispatch.unlooked`), and
-    so does a project or a checkout with a line break in a name of its path under `projects`, an ancestor's
-    too, as no `.stignore` line can hold one; with `faults` each is left out alone (`_left_out`). `new`, a
-    path under `projects` init is about to make a root, is one where the walk reaches it: there already, or,
-    below the deepest directory on its way the walk enters, not there yet, with no name the walk would not
-    enter. The walk enters `new`, so what is below it is found (`planned` refuses it), but for its own `src/`,
-    the place of a project's code (§5), where a checkout syncs as the reference code it is once the root
-    exists (§6.3)."""
+    project that is gone, with a lane's worktree. A directory steward cannot list refuses
+    (`dispatch.unlooked`), and so does a project or a checkout with a line break in a name of its path under
+    `projects`, an ancestor's too, as no `.stignore` line can hold one. With `faults` each is left out alone
+    (`_left_out`), and a checkout is neither listed nor an end to the walk, so a project in one is found.
+    `new`, a path under `projects` init is about to make a root, is one where the walk reaches it: there
+    already, or, below the deepest directory on its way the walk enters, not there yet, with no name the walk
+    would not enter. The walk enters `new`, so what is below it is found (`planned` refuses it), but for its
+    own `src/`, the place of a project's code (§5), where a checkout syncs as the reference code it is once
+    the root exists (§6.3)."""
     roots, others, deepest = [], [], projects
 
     def unlisted(error: OSError) -> None:
@@ -221,7 +220,7 @@ def scan(
         if root is None:
             directories[:] = []
             continue
-        if at != new and (root or (gits and ".git" in (*directories, *files) and at != projects)):
+        if at != new and (root or (faults is None and ".git" in (*directories, *files) and at != projects)):
             (roots if root else others).append(at)
             directories[:] = []
             continue
@@ -255,8 +254,8 @@ def stignore(
     path: Path, kept: bytes, own: list[PurePosixPath], others: Collection[PurePosixPath] = (), ours: str = ""
 ) -> bytes:
     """What `~/Projects/.stignore` (`path`), which holds `kept`, is with steward's block holding a line for
-    each of the projects' `own` paths, put where it lacks one before the other checkouts' (`OTHERS`), and for
-    each of those (`others`), at its end: the block there, or `ours` (`ignores`) in its place, between its
+    each of the projects' `own` paths, put where it lacks one before the other checkouts' (`OTHERS`): the
+    block there, or `ours` (`ignores`), with one for each of those (`others`), in its place, between its
     marker lines (`_marks`), every other line the owner's, kept byte for byte (DESIGN §6.3): a file without
     the markers keeps all it holds, after the block, so the block's exclusions come before any `!` line of the
     owner's. Before it is returned, the whole file it will be is read as Syncthing's first match reads it
@@ -272,8 +271,7 @@ def stignore(
     inner = ours.removesuffix("\n").split("\n") if ours else lines[marks[0] + 1 : marks[1]]
     has = [line.strip() for line in inner]
     at = has.index(OTHERS) if OTHERS in has else len(has)
-    inner[at:at] = [line for line in map(_literal, own) if line not in has]
-    inner += [line for line in map(_literal, others) if line not in has]
+    inner[at:at] = [line for line in map(_literal, own) if line not in has[:at]]
     lines[marks[0] + 1 : marks[1]] = inner
     probes = [(str(path.parent / each), each.parts, False, False) for each in (*own, *others)]
     if ours:
@@ -338,12 +336,11 @@ def block(path: Path, text: bytes) -> list[str] | None:
 
 def current(path: Path, kept: bytes, text: bytes) -> bool:
     """Whether steward's block in `kept`, what the `.stignore` at `path` holds, does what the one in `text`
-    does, as a person's init would write it (`planned`): it lacks no line of it, and one more is the plain
-    path of what is gone from this disk, which keeps nothing here and lets nothing out, as a delisted
-    clone's."""
+    does, as a person's init would write it (`planned`): it lacks no line of it, and one more is a project's
+    (`_listed`) of a path gone from this disk, never a checkout's, which keeps out a new project there."""
     has, now = (set(block(path, each) or ()) for each in (kept, text))
-    more = [(line, _paths([line])) for line in has - now]
-    return now <= has and all(at and not os.path.lexists(path.parent / at[0]) for _, at in more)
+    gone = {_literal(at) for at in _listed(path, kept) if not os.path.lexists(path.parent / at)}
+    return now <= has <= now | gone
 
 
 def _listed(path: Path, text: bytes) -> list[PurePosixPath]:
@@ -416,12 +413,7 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
     stays = [at for at in _listed(file, kept) if _stays(projects, here, at)]
     named = here if new else None
     roots, others = scan(projects, named, stays)
-    if not any(events.same(found, root) for found in roots):
-        raise Refused(
-            f"steward's scan of {projects} does not reach {root}, as it enters no project, checkout, .git "
-            "or node_modules on its way, so no block of .stignore would exclude what steward makes "
-            "there; move the project where the scan reaches it"
-        )
+    _reached(projects, root, roots)
     blocks, others = _blocks(projects, roots, others, named)
     for at, names in blocks.items():  # each path the block excludes is the one steward writes to
         unlinked(projects / at, names)
@@ -454,6 +446,16 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
     return roots, kept, stignore(file, kept, [*blocked(blocks), *stays], others, ours)
 
 
+def _reached(projects: Path, root: Path, roots: list[Path]) -> None:
+    """Refused where `root` is none of `roots`, which the scan found."""
+    if not any(events.same(found, root) for found in roots):
+        raise Refused(
+            f"steward's scan of {projects} does not reach {root}, as it enters no project, checkout, .git "
+            "or node_modules on its way, so no block of .stignore would exclude what steward makes "
+            "there; move the project where the scan reaches it"
+        )
+
+
 def _stays(projects: Path, here: Path, at: PurePosixPath) -> bool:
     """Whether a person's init for the root `here` keeps the line of `at`, which the block had for a project:
     a path on this disk in a form of a project's own (`blocked`), and neither the root nor above it, nor in a
@@ -468,30 +470,27 @@ def _stays(projects: Path, here: Path, at: PurePosixPath) -> bool:
 def added(projects: Path, root: Path, *, new: bool = False) -> tuple[dict[Path, Refused], bytes, bytes]:
     """What `projects/.stignore` holds, and is to hold after a write no person ran (#669): each line of a
     project's own (`blocked`) that steward's block lacks inserted, every byte kept, as a project.toml that is
-    away, cut or of fewer repos says nothing of what is still on this disk. The projects are those the scan
-    finds and `root`, wherever it is, whose commands make what its lines exclude; with `new`, one init waits
-    for. A file with no block yet has none to lose, so it gets a whole one, the one time a write no person ran
-    names another checkout. A place at fault (a directory steward cannot list, a project.toml that does not
-    load, a link, a name or a line above the block that undoes a place's own) is left out alone, and comes
-    first, by its path, with why, for the caller to tell."""
+    away, cut or of fewer repos says nothing of what is still on this disk; with `new`, `root` is one init
+    waits for. A place at fault (a directory steward cannot list, a project.toml that does not load, a link, a
+    name or a line above the block that undoes a place's own, `root` where the scan does not reach it) is left
+    out alone, and comes first, by its path, with why, for the caller to tell. A file with no block yet gets a
+    whole one, the only such write to name other checkouts, so what hides one of those, or `root`, refuses."""
     path, faults = projects / ".stignore", {}
-    text = kept = held(path)
+    kept = held(path)
     has = block(path, kept)
+    out, left = _paths(has or ()), None if has is None else faults  # a first block waits for each cause
     named = under(projects, root) if new else None
-    roots, others = scan(projects, named, _paths(has or ()), has is None, faults)
-    inside = events.within(root, projects) and (root / "project.toml").is_file()
-    if inside and not any(events.same(found, root) for found in roots):
-        roots.append(under(projects, root))
+    roots, others = scan(projects, named, out, left)
+    known = any(events.within(root, at) for at in (*faults, *map(projects.joinpath, out)))
+    if events.within(root, projects) and not known and (has is None or (root / "project.toml").is_file()):
+        with _left_out(left, root):
+            _reached(projects, root, roots)
     blocks, others = _blocks(projects, roots, others, named, faults)
-    if has is None:
-        text = stignore(path, kept, [], ours=ignores({}, ()))
-    for at in sorted({*blocks, *others}):
+    text = stignore(path, kept, [], others, ignores({}, others)) if has is None else kept
+    for at in sorted(blocks):
         with _left_out(faults, projects / at):
-            if at in blocks:
-                unlinked(projects / at, blocks[at])
-                text = stignore(path, text, blocked({at: blocks[at]}))
-            else:
-                text = stignore(path, text, [], [at])
+            unlinked(projects / at, blocks[at])
+            text = stignore(path, text, blocked({at: blocks[at]}))
     return faults, kept, text
 
 

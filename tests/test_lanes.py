@@ -1089,11 +1089,17 @@ def test_a_lane_starts_only_once_the_synced_folder_excludes_what_steward_makes_i
     lab.started("--kind", "investigate")
     written = path.read_bytes()
     assert b"\n/app/src/app\n/app/src/.app.clone\n/app/local\n" in written and b"/linked/" not in written
-    path.write_bytes(b"!/app/local\n" + written)
     made = sorted((lab.root / "local" / "worktrees").iterdir())
+    path.write_bytes(b"!/app/local\n" + written)
     refused = lab.start("--kind", "investigate")
     assert refused.returncode == 1
     assert f"may let {lab.root / 'local'} back into the sync" in refused.stderr
+    path.write_bytes(written)
+    if os.geteuid():  # a folder above it that steward cannot list, where its project.toml may list more now
+        projects.chmod(0o311)
+        refused = lab.start("--kind", "investigate")
+        projects.chmod(0o755)
+        assert refused.returncode == 1 and f"steward cannot look at {projects} (" in refused.stderr
     assert sorted((lab.root / "local" / "worktrees").iterdir()) == made
 
 

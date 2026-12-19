@@ -213,7 +213,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "stop a lane's agent, then remove its worktree unless it is dirty or unpushed (coordinator)",
         "Stop the lane's agent first, so nothing writes after the check. A worktree with uncommitted "
         "changes or unpushed commits, in a checked-out submodule too, is kept, launched or not, with what it "
-        "takes on disk, and the lane is stopped (exit 1) until you push or discard that work; one that holds "
+        "takes on disk, and the lane is stopped (exit 1) until that work is pushed; one that holds "
         "a submodule steward cannot check (one git did not check out, or whose URL names no GitHub repo), "
         "until you remove it "
         "yourself; otherwise the worktree is removed, its clean submodules with it, and the lane retired. "

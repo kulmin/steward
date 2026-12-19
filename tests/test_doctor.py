@@ -869,13 +869,15 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
 ):
     # The owner, #687: one project's local/ held 112 GB of finished lanes' folders. Doctor names each folder
     # of a lane no longer live, with its size and the step that frees it: a settled or stopped lane's, which
-    # its retire removes; a retired lane's recorded tree, which its retire found to hold no work; or one no
-    # launch record names, a retired lane's whose start was cut off before naming it too, whose name a lane
-    # may have chosen, and whose work steward cannot tell, so no step removes it before that work is known
-    # saved: neither an uncommitted file nor a detached commit no remote has, which `git status` there does
-    # not show. Never a live lane's, one whose record an older steward wrote too, one starting while doctor
-    # runs (its record written, then its tree, just before the scan), and never through a link.
+    # its retire removes, a tree Orca moved aside to delete too; a retired lane's recorded tree and git
+    # directory, which its retire found to hold no work; or one no launch record names, a retired lane's whose
+    # start was cut off before naming it too, whose name a lane may have chosen, and whose work steward cannot
+    # tell, so no step removes it before that work is known saved: neither an uncommitted file nor a detached
+    # commit no remote has, which `git status` there does not show. Never a live lane's, one whose record an
+    # older steward wrote too, one starting while doctor lists the folders (its record written, then its
+    # tree), and never through a link.
     worktrees = dispatch.worktrees_dir(project)
+    trash = f".orca-trash-{'0' * 8}-{'0' * 4}-{'0' * 4}-{'0' * 4}-{'0' * 12}"
     for lane in (
         "lane_01A",
         "lane_01D",
@@ -885,15 +887,21 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         "lane_01X",
         "lane_01G",
         "lane_01O",
+        trash,
     ):
         (worktrees / lane).mkdir(parents=True)
         (worktrees / lane / "pytest-basetemp").write_bytes(os.urandom(3 << 20))
-        if lane in ("lane_01X", "lane_01G"):
+        if lane in ("lane_01X", "lane_01G", trash):
             continue
         record = {"backend": "plain"} if lane != "lane_01O" else {"agent": "claude", "argv": ["claude"]}
         tree = {"worktree": str(worktrees / lane)} if lane != "lane_01C" else {}
         lanes.write_record(project, lane, record | tree)
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root")
+    moved = {"backend": "orca", "worktree": str(worktrees / "lane_01T")}
+    lanes.write_record(project, "lane_01T", moved | {"identity": orcabackend._identity(worktrees / trash)})
+    lanes.append(
+        project, "lane_01T", "lane.started", {"lane": "lane_01T", "backend": "orca"}, os.environ, by="root"
+    )
     detached = worktrees / "lane_01G"
     git("init", "-q", cwd=detached)
     git("add", "pytest-basetemp", cwd=detached)
@@ -903,17 +911,32 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
     assert not git("status", "--short", cwd=detached)
     settled = {"outcome": "succeeded", "body": "ok"}
     lanes.append(project, "lane_01D", "lane.done", settled, os.environ, by=lanes.actor("lane_01D"))
-    lanes.append(project, "lane_01S", "lane.stopped", {"reason": "kept"}, os.environ, by="root")
+    for lane in ("lane_01S", "lane_01T"):
+        lanes.append(project, lane, "lane.stopped", {"reason": "kept"}, os.environ, by="root")
+    gitdir = tmp_path / "lane_01R.git"
+    lanes.update_record(project, "lane_01R", gitdir=str(gitdir))
     for lane in ("lane_01R", "lane_01C"):
         lanes.update_record(project, lane, retired=True)
         lanes.append(project, lane, "lane.retired", {}, os.environ, by="root")
     (tmp_path / "elsewhere").mkdir()
     (worktrees / "lane_01L").symlink_to(tmp_path / "elsewhere")
+
+    class Starting:  # doctor's `os`, where a lane's start lands just before the scan lists the folders
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+        def scandir(self, *where):
+            monkeypatch.setattr(doctor, "os", os)
+            lanes.write_record(
+                project, "lane_01N", {"backend": "plain", "worktree": str(worktrees / "lane_01N")}
+            )
+            (worktrees / "lane_01N").mkdir()
+            return os.scandir(*where)
+
     scan = doctor._unlive_folders
 
     def starting(*args):
-        lanes.write_record(project, "lane_01N", {"backend": "plain", "worktree": str(worktrees / "lane_01N")})
-        (worktrees / "lane_01N").mkdir()
+        monkeypatch.setattr(doctor, "os", Starting())
         return scan(*args)
 
     monkeypatch.setattr(doctor, "_unlive_folders", starting)
@@ -922,12 +945,12 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "lane.folder"
     ]
     settled = (
-        "{lane} is {status}, and its worktree {worktrees}/{lane} takes 3.0 MiB; run `steward lane retire "
-        "{lane}`, which removes it once its work is pushed, or says why not"
+        "{lane} is {status}, and its worktree {folder} takes 3.0 MiB; run `steward lane retire {lane}`, "
+        "which removes it once its work is pushed, or says why not"
     )
     retired = (
         f"lane_01R is retired, but its folder {worktrees}/lane_01R takes 3.0 MiB; its retire found no work "
-        f"there, so {dispatch.removal(dispatch.resolved(lanes.record(project, 'lane_01R')))}"
+        f"there, so {dispatch.removal([worktrees / 'lane_01R', gitdir])}"
     )
     unrecorded = (
         f"a folder in {worktrees} that no launch record on this host names takes {{size}}; steward cannot "
@@ -938,15 +961,48 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         "points to. The folder: {lane}"
     )
     assert warned == [
+        ("WARN", settled.format(lane="lane_01T", status="stopped", folder=worktrees / trash)),
         ("WARN", unrecorded.format(size="3.0 MiB", lane="lane_01C")),
-        ("WARN", settled.format(lane="lane_01D", status="done", worktrees=worktrees)),
+        ("WARN", settled.format(lane="lane_01D", status="done", folder=worktrees / "lane_01D")),
         ("WARN", unrecorded.format(size=dispatch.disk_use(detached), lane="lane_01G")),
         ("WARN", retired),
-        ("WARN", settled.format(lane="lane_01S", status="stopped", worktrees=worktrees)),
+        ("WARN", settled.format(lane="lane_01S", status="stopped", folder=worktrees / "lane_01S")),
         ("WARN", unrecorded.format(size="3.0 MiB", lane="lane_01X")),
     ]
     assert git("rev-parse", "HEAD", cwd=detached) == work
     assert (worktrees / "lane_01X" / "pytest-basetemp").stat().st_size == 3 << 20
+
+
+def test_doctor_never_names_a_folder_a_process_works_in_or_whose_lanes_lock_is_held(project):
+    # #687: whatever the log or a record says, a folder something still runs in is never named for removal:
+    # an older steward's settled lane whose agent still works there, a folder no record names with a process
+    # in it, a retired lane's with one, and a stopped lane's whose resume holds its lock.
+    worktrees = dispatch.worktrees_dir(project)
+    for lane in ("lane_01P", "lane_01Q", "lane_01R", "lane_01U"):
+        (worktrees / lane).mkdir(parents=True)
+    older = {"agent": "claude", "argv": ["claude"], "worktree": str(worktrees / "lane_01P")}
+    lanes.write_record(project, "lane_01P", older)
+    for lane in ("lane_01R", "lane_01U"):
+        lanes.write_record(project, lane, {"backend": "plain", "worktree": str(worktrees / lane)})
+    for lane in ("lane_01P", "lane_01R", "lane_01U"):
+        lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root")
+    settled = {"outcome": "succeeded", "body": "ok"}
+    lanes.append(project, "lane_01P", "lane.done", settled, os.environ, by=lanes.actor("lane_01P"))
+    lanes.update_record(project, "lane_01R", retired=True)
+    lanes.append(project, "lane_01R", "lane.retired", {}, os.environ, by="root")
+    lanes.append(project, "lane_01U", "lane.stopped", {"reason": "kept"}, os.environ, by="root")
+    workers = [
+        subprocess.Popen(["sleep", "60"], cwd=worktrees / lane)
+        for lane in ("lane_01P", "lane_01Q", "lane_01R")
+    ]
+    try:
+        with lanes.locked(project, "lane_01U"):
+            report = doctor.diagnose(str(project), dict(os.environ), project)
+    finally:
+        for worker in workers:
+            worker.kill()
+            worker.wait()
+    assert [check["detail"] for check in report["checks"] if check["name"] == "lane.folder"] == []
 
 
 def test_doctor_warns_when_the_logs_run_more_than_a_day_past_this_hosts_clock(project):

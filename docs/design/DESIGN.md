@@ -557,12 +557,9 @@ takes descriptors.
   why by what its start recorded (`tmp_own`): the root too deep for one, a directory it could not make, or a
   start before #427, which tried none; and what the agent uses instead, once a spawn recorded it.
 - **Lane folders** (`lane.folder`): the coordinator's `doctor` warns about each folder in `local/worktrees/`
-  of no live lane, with what it takes on disk (#687): a lane this host launched and has not retired that
-  settled or stopped, whose `steward lane retire <lane>` removes it once its work is pushed or says what it
-  keeps; a retired lane's, which its retire found to hold no work; or one no launch record names, of no lane
-  that may still run, whose work steward cannot tell, as no git of steward's runs in a tree a lane wrote. The
-  last two are removed by the words of a retire's own refusal (`dispatch.removal`), the second only once its
-  work is known saved. A link there is never followed. A retire that keeps a tree says what it takes too.
+  of no live lane, with what it takes on disk and the step that frees it (#687): never one a process works in
+  or whose lane's lock is held, nor a link; a tree Orca moved aside is its lane's. A retire that keeps a tree
+  says what it takes too.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
   when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and

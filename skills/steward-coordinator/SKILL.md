@@ -156,9 +156,10 @@ Every wake runs the same steps, in one turn:
    the directive to clean after you but you seem to ignore it" A tree that holds work is kept, the lane
    stopped, and the ack prints `steward lane retire: stopped <lane>, not retired, its worktree kept (<size>):
    <why>`. A delivery that arrived meanwhile stays pending and is printed by the next drain. After each
-   retire, clean the project's `local/` without asking: doctor's `lane.folder` lines name each folder of a
-   lane no longer live, what it takes and the step that frees it; follow that step, never git inside the
-   folder. Never delete a kept tree's work: it goes to its lane's resume or push.
+   retire, remove each folder doctor's `lane.folder` line names, by that line's step, never git inside it,
+   and nothing else in `local/`. A folder doctor says steward cannot tell about is never removed by you:
+   name it, with its size, to the owner in your next reply. Never delete a kept tree's work: it goes to its
+   lane's resume or push.
    "do not keep data for the sake of keeping data, clean up after yourself"
 6. **Dispatch** what you decided for each done, now that its ack settled the lane. A lane the ack kept for
    a paused round's unpushed commits is resumed, never replaced, nor its PR gated on a head without them:

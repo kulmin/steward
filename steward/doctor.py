@@ -31,7 +31,9 @@ from steward import (
     log,
     now,
     orca,
+    orcabackend,
     plain,
+    process,
     scrub,
     secret,
     syncthing,
@@ -896,15 +898,14 @@ def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, s
 
 
 def _unlive_folders(root: Path) -> list[tuple[str, ...]]:
-    """Each folder in `local/worktrees/` (a lane's worktree, at its lane's id) of no live lane, with what it
-    takes on disk and the step that frees it (#687): a lane this host launched, not retired, that has
-    settled or stopped, whose retire removes it once its work is pushed or says what it keeps; a retired
-    lane's recorded tree, which its retire found to hold no work; or one no launch record names, of no lane
-    that may still run, whose work steward cannot tell, as no git of steward's runs in a tree a lane wrote
-    (`lane_git`), and whose name, which a lane may have chosen, goes behind a marker (`Marked`). Both of the
-    last two are removed by the link-safe words of a retire's own refusal (`dispatch.removal`), never by git
-    there. A link there is never followed. The launch records are read after the folders are listed: a start
-    writes its record before it makes its tree, so a lane starting meanwhile is never taken for unrecorded."""
+    """Each folder in `local/worktrees/` of no live lane, with what it takes on disk and the step that frees
+    it (#687): a settled or stopped lane's, whose retire removes it once its work is pushed or says what it
+    keeps; a retired lane's, which its retire found to hold no work; or one no launch record names, whose
+    work steward cannot tell, as no git of steward's runs in a tree a lane wrote (`lane_git`). Never one a
+    process works in or whose lane's lock is held, as a start holds it until its agent works there
+    (`lanes._lives`), nor a link. A tree Orca moved aside to delete is its lane's, by its identity
+    (`orcabackend.restored`). The records are read after the folders are listed: a start writes its record
+    before it makes its tree, so a lane starting meanwhile is never taken for unrecorded."""
     try:
         folders = sorted(
             Path(entry.path)
@@ -918,9 +919,19 @@ def _unlive_folders(root: Path) -> list[tuple[str, ...]]:
         return []
     except log.ERRORS as error:  # a `local/` or cache this user cannot read, say
         return [dispatch.parts(error)]
+    lanes_by_identity = {
+        launch["identity"]: lane
+        for lane, launch in launches.items()
+        if launch.get("identity") and not launch.get("retired")
+    }
     found: list[tuple[str, ...]] = []
     for folder in folders:
-        lane = folder.name
+        lane = lanes_by_identity.get(orcabackend._identity(folder), folder.name)
+        try:  # what steward cannot read counts as live, as in `lanes._lives`
+            if (lanes.NAME.fullmatch(lane) and lanes.held(root, lane)) or process.inside(str(folder))[0]:
+                continue
+        except (OSError, dispatch.Refused):
+            continue
         launch, status = launches.get(lane), statuses.get(lane)
         if launch and not launch.get("retired"):
             if status in lanes.TERMINAL:
@@ -948,7 +959,7 @@ def _unlive_folders(root: Path) -> list[tuple[str, ...]]:
                 "to be saved, checked from its source repository and never by git inside the folder: "
                 + dispatch.removal(["the folder named below"])
             )
-            found.append(Marked((said,)).marked("The folder", Written(lane)))
+            found.append(Marked((said,)).marked("The folder", Written(folder.name)))
     return found
 
 

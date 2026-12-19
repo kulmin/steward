@@ -263,8 +263,15 @@ BLOCKERS = {
         lambda lab: lab.served.update(reviews=[[review("CLEAN", "c" * 40)]]),
         NO_VERDICT,
     ),
-    "a pending verdict": (
-        lambda lab: lab.served.update(reviews=[[{**review("CLEAN", lab.head), "state": "PENDING"}]]),
+    "a pending verdict": (  # GitHub leaves `submitted_at` out of a PENDING review
+        lambda lab: lab.served.update(
+            reviews=[
+                [
+                    {key: value for key, value in review("CLEAN", lab.head).items() if key != "submitted_at"}
+                    | {"state": "PENDING"}
+                ]
+            ]
+        ),
         NO_VERDICT,
     ),
     "red CI": (
@@ -828,6 +835,7 @@ def verdict(said, head, review_id="PRR_1"):
         "body": body,
         "author": {"login": LOGIN},
         "commit": {"oid": head},
+        "submittedAt": "2026-01-01T00:00:00Z",
     }
 
 

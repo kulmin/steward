@@ -886,8 +886,9 @@ def forge(root, kind, *forged):
         line = {"v": 1, "id": events.ulid(0), "ts": ts, "hlc": hlc, "host": "peer-0001"}
         line |= {"epoch": 0, "actor": "lane:lane_1", "kind": kind, "subject": "lane:lane_1"}
         lines.append(json.dumps({**line, "data": data}) + "\n")
-    (peer := root / "state" / "log" / "peer-0001").mkdir()
-    (peer / "2026-10-16.jsonl").write_text("".join(lines))
+    (peer := root / "state" / "log" / "peer-0001").mkdir(exist_ok=True)
+    with (peer / "2026-10-16.jsonl").open("a") as log:
+        log.write("".join(lines))
 
 
 def planted(root):

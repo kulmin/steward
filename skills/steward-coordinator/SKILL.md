@@ -85,8 +85,10 @@ Every wake runs the same steps, in one turn:
    line: worker_done reports, asks and escalations.
 3. **Process** each entry:
    - a lane's done: read its body and the PR it names, and decide what comes next: a gate for a new head,
-     an author round for REAL findings, the merge for a clean gate. Dispatch it in step 6, after its ack,
-     since the ack's retire is what shows a tree that still holds work.
+     an author round for new REAL findings, the merge for a clean gate. Dispatch it in step 6, after its ack,
+     since the ack's retire is what shows a tree that still holds work. A gate's PRE-EXISTING findings you
+     file, never the gate: one issue per cause with every instance, label `found-by-gate`, after searching
+     the open issues (a match gets a comment instead), and a lane for each, dispatched in the same turn.
    - an ask: answer it with `steward lane reply <lane> --body "<answer>"`;
    - an escalation: act on it, or answer why not.
    - `OVERDUE`, `STALL`, `DEAD` or `UNPUSHED` from the other watchers: read the lane's last events

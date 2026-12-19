@@ -69,6 +69,8 @@ read-only production access for at most one hour, says so and why in the brief, 
 - **Point at the source, don't paste it.** Name the issue, the design section and the PR; the lane reads
   them at the exact revision.
 - **Say what is out of scope,** so the lane does not grow the PR into the next issue.
+- **A gate's brief** lists the open issues on the code the PR touches, and never widens a later round past
+  its delta (`steward-gate` step 2).
 
 The template, filled in and passed with `--spec`:
 

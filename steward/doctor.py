@@ -900,13 +900,14 @@ def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, s
 def _unlive_folders(root: Path) -> list[tuple[str, ...]]:
     """Each folder in `local/worktrees/` of no live lane, with what it takes on disk and the step that frees
     it (#687): a settled or stopped lane's, whose retire removes it once its work is pushed or says what it
-    keeps; a retired lane's, which its retire found to hold no work; or one no launch record names, whose
-    work steward cannot tell, as no git of steward's runs in a tree a lane wrote (`lane_git`). Never one a
-    process works in or whose lane's lock is held, as a start holds it until its agent works there
-    (`lanes._lives`), nor a link. A tree Orca moved aside to delete is its lane's, by its name and identity
-    together (`orcabackend.restored`), only when no other lane's record has both, as a filesystem may give a
-    freed inode to another lane's tree. The records are read after the folders are listed: a start writes
-    its record before it makes its tree, so a lane starting meanwhile is never taken for unrecorded."""
+    keeps; or any other, whose work steward cannot tell, as no git of steward's runs in a tree a lane wrote
+    (`lane_git`), a retired lane's too: its retire left nothing there, so the folder was made again after it.
+    Never one a process works in (its working directory) or whose lane's lock is held, as a start holds it
+    until its agent works there (`lanes._lives`), nor a link. A tree Orca moved aside to delete is its lane's,
+    by its name and identity together (`orcabackend.restored`), only when no other lane's record has both, as
+    a filesystem may give a freed inode to another lane's tree. The records are read after the folders are
+    listed: a start writes its record before it makes its tree, so a lane starting meanwhile is never taken
+    for unrecorded."""
     try:
         folders = sorted(
             Path(entry.path)
@@ -928,7 +929,6 @@ def _unlive_folders(root: Path) -> list[tuple[str, ...]]:
             for lane, launch in launches.items()
             if identity
             and launch.get("identity") == identity
-            and not launch.get("retired")
             and orcabackend.moved_aside(Path(launch["worktree"]), folder.name)
         ]
         lane = owners[0] if len(owners) == 1 else folder.name  # `.orca-trash` names no lane
@@ -948,21 +948,12 @@ def _unlive_folders(root: Path) -> list[tuple[str, ...]]:
                 )
                 found.append((said, step))
             continue
-        took = f"takes {dispatch.disk_use(folder)}"
-        # A retired lane's tree its record names; one a start cut off before naming it, no retire has read
-        if launch and launch.get("worktree"):
-            found.append(
-                (
-                    f"{lane} is retired, but its folder {folder} {took}; its retire found no work there, "
-                    f"so {dispatch.removal(dispatch.resolved(launch))}",
-                )
-            )
-        elif status is None or status in lanes.TERMINAL:  # one with no readable record may still run
+        if status is None or status in lanes.TERMINAL:  # one with no readable record may still run
             said = (
-                f"a folder in {folder.parent} that no launch record on this host names {took}; steward "
-                "cannot tell whether it holds work, so remove it only once its commits and changes are known "
-                "to be saved, checked from its source repository and never by git inside the folder: "
-                + dispatch.removal(["the folder named below"])
+                f"a folder in {folder.parent} that no launch record on this host names takes "
+                f"{dispatch.disk_use(folder)}; steward cannot tell whether it holds work, so remove it only "
+                "once its commits and changes are known to be saved, checked from its source repository and "
+                "never by git inside the folder: " + dispatch.removal(["the folder named below"])
             )
             found.append(Marked((said,)).marked("The folder", Written(folder.name)))
     return found

@@ -868,17 +868,18 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
     project, tmp_path, monkeypatch
 ):
     # The owner, #687: one project's local/ held 112 GB of finished lanes' folders. Doctor names each folder
-    # of a lane no longer live, with its size and the step that frees it: a settled or stopped lane's, which
-    # its retire removes, a tree Orca moved aside to delete too; a retired lane's recorded tree and git
-    # directory, which its retire found to hold no work; or one no launch record names, a retired lane's whose
-    # start was cut off before naming it too, whose name a lane may have chosen, and whose work steward cannot
-    # tell, so no step removes it before that work is known saved: neither an uncommitted file nor a detached
-    # commit no remote has, which `git status` there does not show. Never a live lane's, one whose record an
-    # older steward wrote too, one starting while doctor lists the folders (its record written, then its
-    # tree), and never through a link.
+    # of a lane no longer live, with what it holds on disk (no file's length past its blocks, nothing through
+    # a link, an entry it cannot look at as 0) and the step that frees it: a settled or stopped lane's, which
+    # its retire removes, a tree Orca moved aside to delete too, when one lane's record alone has it; or any
+    # other, a retired lane's too, as its retire left nothing there, whose name a lane may have chosen, and
+    # whose work steward cannot tell, so no step removes it before that work is known saved: neither an
+    # uncommitted file nor a detached commit no remote has, which `git status` there does not show. Never a
+    # live lane's, one whose record an older steward wrote too, one starting while doctor lists the folders
+    # (its record written, then its tree), and never through a link.
     worktrees = dispatch.worktrees_dir(project)
     uuid = f"{'0' * 8}-{'0' * 4}-{'0' * 4}-{'0' * 4}-{'0' * 12}"
     trash, restored = f".orca-trash-{uuid}", f"lane_01E-orca-restored-{uuid}"
+    shared_trash = f".orca-trash-{uuid.replace('0', '1')}"
     for lane in (
         "lane_01A",
         "lane_01D",
@@ -889,11 +890,12 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         "lane_01G",
         "lane_01O",
         trash,
+        shared_trash,
         restored,
     ):
         (worktrees / lane).mkdir(parents=True)
         (worktrees / lane / "pytest-basetemp").write_bytes(os.urandom(3 << 20))
-        if lane in ("lane_01X", "lane_01G", trash, restored):
+        if lane in ("lane_01X", "lane_01G", trash, shared_trash, restored):
             continue
         record = {"backend": "plain"} if lane != "lane_01O" else {"agent": "claude", "argv": ["claude"]}
         tree = {"worktree": str(worktrees / lane)} if lane != "lane_01C" else {}
@@ -908,7 +910,12 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
     shared = {"backend": "orca", "identity": orcabackend._identity(worktrees / restored)}
     for lane in ("lane_01E", "lane_01F"):
         lanes.write_record(project, lane, shared | {"worktree": str(worktrees / lane)})
-    for lane in ("lane_01T", "lane_01B", "lane_01E", "lane_01F"):
+    # and to two gone trees Orca moved to its trash, whose name says neither: it stays no lane's
+    held_twice = {"backend": "orca", "identity": orcabackend._identity(worktrees / shared_trash)}
+    for lane in ("lane_01V", "lane_01W"):
+        lanes.write_record(project, lane, held_twice | {"worktree": str(worktrees / lane)})
+    orca_lanes = ("lane_01T", "lane_01B", "lane_01E", "lane_01F", "lane_01V", "lane_01W")
+    for lane in orca_lanes:
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "orca"}, os.environ, by="root")
     detached = worktrees / "lane_01G"
     git("init", "-q", cwd=detached)
@@ -919,15 +926,22 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
     assert not git("status", "--short", cwd=detached)
     settled = {"outcome": "succeeded", "body": "ok"}
     lanes.append(project, "lane_01D", "lane.done", settled, os.environ, by=lanes.actor("lane_01D"))
-    for lane in ("lane_01S", "lane_01T", "lane_01B", "lane_01E", "lane_01F"):
+    for lane in ("lane_01S", *orca_lanes):
         lanes.append(project, lane, "lane.stopped", {"reason": "kept"}, os.environ, by="root")
-    gitdir = tmp_path / "lane_01R.git"
-    lanes.update_record(project, "lane_01R", gitdir=str(gitdir))
     for lane in ("lane_01R", "lane_01C"):
         lanes.update_record(project, lane, retired=True)
         lanes.append(project, lane, "lane.retired", {}, os.environ, by="root")
     (tmp_path / "elsewhere").mkdir()
     (worktrees / "lane_01L").symlink_to(tmp_path / "elsewhere")
+    (tmp_path / "elsewhere" / "big").write_bytes(os.urandom(3 << 20))
+    (worktrees / "lane_01X" / "linked").symlink_to(tmp_path / "elsewhere" / "big")
+    with (worktrees / "lane_01X" / "sparse").open("wb") as sparse:
+        sparse.truncate(1 << 30)
+    closed = worktrees / "lane_01X" / "closed"
+    closed.mkdir()
+    (closed / "file").write_bytes(b"x")
+    closed.chmod(0o600)
+    (worktrees / "lane_01Y").mkdir()
 
     class Starting:  # doctor's `os`, where a lane's start lands just before the scan lists the folders
         def __getattr__(self, name):
@@ -948,17 +962,16 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         return scan(*args)
 
     monkeypatch.setattr(doctor, "_unlive_folders", starting)
-    report = doctor.diagnose(str(project), dict(os.environ), project)
+    try:
+        report = doctor.diagnose(str(project), dict(os.environ), project)
+    finally:
+        closed.chmod(0o755)
     warned = [
         (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "lane.folder"
     ]
     settled = (
         "{lane} is {status}, and its worktree {folder} takes 3.0 MiB; run `steward lane retire {lane}`, "
         "which removes it once its work is pushed, or says why not"
-    )
-    retired = (
-        f"lane_01R is retired, but its folder {worktrees}/lane_01R takes 3.0 MiB; its retire found no work "
-        f"there, so {dispatch.removal([worktrees / 'lane_01R', gitdir])}"
     )
     unrecorded = (
         f"a folder in {worktrees} that no launch record on this host names takes {{size}}; steward cannot "
@@ -970,23 +983,33 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
     )
     assert warned == [
         ("WARN", settled.format(lane="lane_01T", status="stopped", folder=worktrees / trash)),
+        ("WARN", unrecorded.format(size="3.0 MiB", lane=shared_trash)),
         ("WARN", unrecorded.format(size="3.0 MiB", lane="lane_01C")),
         ("WARN", settled.format(lane="lane_01D", status="done", folder=worktrees / "lane_01D")),
         ("WARN", settled.format(lane="lane_01E", status="stopped", folder=worktrees / restored)),
         ("WARN", unrecorded.format(size=dispatch.disk_use(detached), lane="lane_01G")),
-        ("WARN", retired),
+        ("WARN", unrecorded.format(size="3.0 MiB", lane="lane_01R")),
         ("WARN", settled.format(lane="lane_01S", status="stopped", folder=worktrees / "lane_01S")),
         ("WARN", unrecorded.format(size="3.0 MiB", lane="lane_01X")),
+        ("WARN", unrecorded.format(size="0 bytes", lane="lane_01Y")),
     ]
     assert git("rev-parse", "HEAD", cwd=detached) == work
     assert (worktrees / "lane_01X" / "pytest-basetemp").stat().st_size == 3 << 20
 
 
-def test_doctor_never_names_a_folder_a_process_works_in_or_whose_lanes_lock_is_held(project):
+def test_doctor_never_names_a_folder_a_process_works_in_or_whose_lanes_lock_is_held(project, monkeypatch):
     # #687: whatever the log or a record says, a folder something still runs in is never named for removal:
     # an older steward's settled lane whose agent still works there, a folder no record names with a process
-    # in it, a retired lane's with one, and a stopped lane's whose resume holds its lock.
+    # in it, a retired lane's with one, a stopped lane's whose resume holds its lock, and any while steward
+    # cannot list the processes. A project with no lane folder yet, as `init` leaves it, gets no line; one
+    # whose folder of lane folders steward cannot read gets that said.
+    def folder_lines():
+        report = doctor.diagnose(str(project), dict(os.environ), project)
+        return [check["detail"] for check in report["checks"] if check["name"] == "lane.folder"]
+
     worktrees = dispatch.worktrees_dir(project)
+    assert not worktrees.exists()
+    assert folder_lines() == []
     for lane in ("lane_01P", "lane_01Q", "lane_01R", "lane_01U"):
         (worktrees / lane).mkdir(parents=True)
     older = {"agent": "claude", "argv": ["claude"], "worktree": str(worktrees / "lane_01P")}
@@ -1006,12 +1029,26 @@ def test_doctor_never_names_a_folder_a_process_works_in_or_whose_lanes_lock_is_h
     ]
     try:
         with lanes.locked(project, "lane_01U"):
-            report = doctor.diagnose(str(project), dict(os.environ), project)
+            assert folder_lines() == []
     finally:
         for worker in workers:
             worker.kill()
             worker.wait()
-    assert [check["detail"] for check in report["checks"] if check["name"] == "lane.folder"] == []
+    assert len(folder_lines()) == 4
+
+    def unlisted(top):
+        raise doctor.process.Unlisted("ps failed")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(doctor.process, "inside", unlisted)
+        assert folder_lines() == []
+    if os.geteuid() != 0:  # root lists a mode-000 directory
+        worktrees.chmod(0)
+        try:
+            (unread,) = folder_lines()
+        finally:
+            worktrees.chmod(0o755)
+        assert "Permission denied" in unread
 
 
 def test_doctor_warns_when_the_logs_run_more_than_a_day_past_this_hosts_clock(project):

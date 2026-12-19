@@ -186,9 +186,9 @@ git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward &&
    `/a/b/`, excludes what is below `b` and not `b` itself, as Syncthing reads it), or a literal single-name line
    matching one of its path components, with no `!` include that could reach back in, no `#include` above it
    and no `#escape=` anywhere in the file, as Syncthing's first matching line decides (`syncthing.decides`, the one rule for every such answer).
-   Every step that answer leads to (exclude the path, add `/Projects`, wait for the first sync) names that file's `#escape=` line instead
-   where that line is all that keeps the path unproven, to take out and escape with a backslash, as no exclusion makes such a file
-   provable (`syncthing._ignore_step`).
+   Every step that answer leads to (exclude the path, add `/Projects`, wait for the first sync) names that file's `#include` and `#escape=`
+   lines instead where those lines are all that keep the path unproven, as no exclusion makes such a file provable: an `#include` line,
+   to put the lines of its file in its place, and an `#escape=` line, to take out and escape with a backslash (`syncthing._ignore_step`).
    Under `~/Projects`, or inside a synced folder, with no `project.toml` yet, plain `init` refuses and says to
    wait for the first sync, so a second machine never creates a competing `project.toml` (phase 4b);
    `install` reports the refusal and goes on. Under `~/Projects` it first writes

@@ -899,9 +899,11 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root")
     moved = {"backend": "orca", "worktree": str(worktrees / "lane_01T")}
     lanes.write_record(project, "lane_01T", moved | {"identity": orcabackend._identity(worktrees / trash)})
-    lanes.append(
-        project, "lane_01T", "lane.started", {"lane": "lane_01T", "backend": "orca"}, os.environ, by="root"
-    )
+    # A filesystem may give a gone tree's freed inode to another lane's folder: that one stays its own lane's
+    reused = {"backend": "orca", "identity": orcabackend._identity(worktrees / "lane_01S")}
+    lanes.write_record(project, "lane_01B", reused | {"worktree": str(worktrees / "lane_01B")})
+    for lane in ("lane_01T", "lane_01B"):
+        lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "orca"}, os.environ, by="root")
     detached = worktrees / "lane_01G"
     git("init", "-q", cwd=detached)
     git("add", "pytest-basetemp", cwd=detached)
@@ -911,7 +913,7 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
     assert not git("status", "--short", cwd=detached)
     settled = {"outcome": "succeeded", "body": "ok"}
     lanes.append(project, "lane_01D", "lane.done", settled, os.environ, by=lanes.actor("lane_01D"))
-    for lane in ("lane_01S", "lane_01T"):
+    for lane in ("lane_01S", "lane_01T", "lane_01B"):
         lanes.append(project, lane, "lane.stopped", {"reason": "kept"}, os.environ, by="root")
     gitdir = tmp_path / "lane_01R.git"
     lanes.update_record(project, "lane_01R", gitdir=str(gitdir))

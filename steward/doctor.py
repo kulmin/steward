@@ -903,9 +903,9 @@ def _unlive_folders(root: Path) -> list[tuple[str, ...]]:
     keeps; a retired lane's, which its retire found to hold no work; or one no launch record names, whose
     work steward cannot tell, as no git of steward's runs in a tree a lane wrote (`lane_git`). Never one a
     process works in or whose lane's lock is held, as a start holds it until its agent works there
-    (`lanes._lives`), nor a link. A tree Orca moved aside to delete is its lane's, by its identity
-    (`orcabackend.restored`). The records are read after the folders are listed: a start writes its record
-    before it makes its tree, so a lane starting meanwhile is never taken for unrecorded."""
+    (`lanes._lives`), nor a link. A tree Orca moved aside to delete is its lane's, by its name and identity
+    together (`orcabackend.restored`). The records are read after the folders are listed: a start writes its
+    record before it makes its tree, so a lane starting meanwhile is never taken for unrecorded."""
     try:
         folders = sorted(
             Path(entry.path)
@@ -926,7 +926,9 @@ def _unlive_folders(root: Path) -> list[tuple[str, ...]]:
     }
     found: list[tuple[str, ...]] = []
     for folder in folders:
-        lane = lanes_by_identity.get(orcabackend._identity(folder), folder.name)
+        lane = lanes_by_identity.get(orcabackend._identity(folder))
+        if not (lane and orcabackend.moved_aside(Path(launches[lane]["worktree"]), folder.name)):
+            lane = folder.name
         try:  # what steward cannot read counts as live, as in `lanes._lives`
             if (lanes.NAME.fullmatch(lane) and lanes.held(root, lane)) or process.inside(str(folder))[0]:
                 continue

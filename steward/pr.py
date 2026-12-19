@@ -70,7 +70,7 @@ CONTEXT = """__typename
       checkSuite { app { databaseId } workflowRun { event workflow { databaseId } } }
     }
     ... on StatusContext { context state createdAt }"""
-REVIEW = "id state body author { login } commit { oid }"
+REVIEW = "id state body submittedAt author { login } commit { oid }"
 PULL = f"""id number title state headRefOid mergeCommit {{ oid }}
   commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ id contexts(first: 100) {{
     pageInfo {{ hasNextPage }} nodes {{ {CONTEXT} }}
@@ -87,6 +87,8 @@ INT = 2**31  # GraphQL's Int is 32 bits: a PR number at or past it cannot be ask
 # them, and a text anyone who can edit the PR writes may name thousands
 LOOKUPS = 10
 VERDICTS = ("clean", "changes-requested")  # what `gate record` records: a review's CLEAN or CHANGES REQUESTED
+# Gated heads in a row with changes requested, after which no gate starts until an audit of the whole PR
+BREAKER = 3
 LINKS = re.compile(r"\b(?:Closes|Refs) #\d+\b")
 # An issue or a PR as GitHub links one: #N, GH-N, <owner>/<repo>#N or its URL; the groups are the repo, of
 # the URL or before the #, none for the PR's own, and the number.
@@ -352,16 +354,71 @@ def _latest(
     return latest
 
 
-def _gate_lines(reviews, head: str, login: str) -> list[str]:
-    """The first lines of the gate verdicts among `reviews`, each as (state, commit, author, body), in their
-    order: those submitted on `head` by `login`, the account every lane, and so every gate, runs as. GitHub
-    lists the account's own PENDING reviews too, which no one else sees."""
+def _login() -> str:
+    """The GitHub account every lane, and so every gate, runs as."""
+    return _gh("api", "user", "--jq", ".login").strip()
+
+
+def _reviews(slug: str, number: int) -> list[tuple]:
+    """The reviews of PR `number` of `slug`, each as (state, commit, author, body, when GitHub took it)."""
     return [
-        line
-        for state, commit, author, body in reviews
-        if state != "PENDING" and commit == head and author == login
+        (
+            review["state"],
+            review["commit_id"],
+            (review["user"] or {}).get("login"),
+            review["body"],
+            review["submitted_at"],
+        )
+        for review in _items(_gh("api", "--paginate", f"repos/{slug}/pulls/{number}/reviews?per_page=100"))
+    ]
+
+
+def _verdicts(reviews, login: str) -> list[tuple[str, str, str | None]]:
+    """The gate verdicts among `reviews` (`_reviews`), each as (commit, first line, when GitHub took it), in
+    their order: those submitted by `login`, the account every lane, and so every gate, runs as. GitHub lists
+    the account's own PENDING reviews too, which no one else sees."""
+    return [
+        (commit, line, at)
+        for state, commit, author, body, at in reviews
+        if state != "PENDING" and author == login
         if (line := body.split("\n", 1)[0]).startswith("Gate verdict for ")
     ]
+
+
+def _gate_lines(reviews, head: str, login: str) -> list[str]:
+    """The first lines of the gate verdicts among `reviews` (`_verdicts`) on `head`, in their order."""
+    return [line for commit, line, _ in _verdicts(reviews, login) if commit == head]
+
+
+def breaker(root: Path, repo: config.Repo, number: int) -> None:
+    """Refuse a gate on PR `number` of `repo` once the last `BREAKER` heads gated since its latest audit (an
+    investigate lane on the PR that reported done) each hold a verdict that is not CLEAN, as `pr ready` reads
+    one on a head (`_latest`). Heads go in the order of their latest verdict's time, GitHub's for a review and
+    the recording host's for a recorded one: rounds lie far further apart than those clocks ever do."""
+    reviews, login = _reviews(repo.slug, number), _login()
+    times: dict[str, list[str]] = {}
+    with closing(cache.refresh(root)) as connection:
+        for commit, _, at in _verdicts(reviews, login):
+            times.setdefault(commit, []).append(at)
+        for row in _recorded(connection, repo, number):
+            times.setdefault(row["head"], []).append(row["created_at"])
+        [audit] = connection.execute(
+            "SELECT max(done_at) FROM lanes"
+            " WHERE kind = 'investigate' AND repo_id = ? AND pr = ? AND outcome = 'succeeded'",
+            (repo.name, number),
+        ).fetchone()
+        gated = sorted((max(map(datetime.datetime.fromisoformat, at)), head) for head, at in times.items())
+        since = [head for at, head in gated if audit is None or at > datetime.datetime.fromisoformat(audit)]
+        latest = [
+            _latest(connection, repo, number, head, _gate_lines(reviews, head, login)) for head in since
+        ]
+    if len(latest) >= BREAKER and not any(all(clean for _, clean, _ in each) for each in latest[-BREAKER:]):
+        raise Refusal(
+            f"refused: the last {BREAKER} gated heads of PR #{number} each got CHANGES REQUESTED, and no "
+            "audit of the whole PR has reported done since. Start that audit first (`steward lane start "
+            f"--kind investigate --pr {number} --spec <brief>`), fix what it lists in one round, then gate "
+            "that head"
+        )
 
 
 def ci(checks: list[dict], repo: config.Repo, now: float) -> tuple[str, tuple[str, ...]]:
@@ -412,15 +469,12 @@ def ready(
     pr = json.loads(_gh("pr", "view", str(number), "-R", slug, "--json", fields))
     pr["subject"] = f"{pr['title']} (#{number})"  # the squash commit's
     head, base, body = pr["headRefOid"], pr["baseRefName"], pr["body"]
-    login = _gh("api", "user", "--jq", ".login").strip()  # the account every lane, and so every gate, runs as
+    login = _login()
     blockers: list[tuple[str, ...]] = []
     if pr["state"] != "OPEN":
         blockers.append(Marked(("the PR is not open",)).marked("Its state", Written(pr["state"])))
 
-    reviews = [
-        (review["state"], review["commit_id"], (review["user"] or {}).get("login"), review["body"])
-        for review in _items(_gh("api", "--paginate", f"{pull}/reviews?per_page=100"))
-    ]
+    reviews = _reviews(slug, number)
     # A recorded verdict is in the cache, which a lane may write, but it grants no more than a review any
     # lane can post on GitHub as the account; CI, below, is read from GitHub alone (#450).
     with closing(cache.refresh(root)) as connection:
@@ -867,14 +921,20 @@ def _transitions(
         paged = ("api", "graphql", "--paginate", "-f", f"query={REVIEWS}", "-f", f"id={pull['id']}")
         nodes = [node for page in _pages(_gh(*paged)) for node in page["data"]["node"]["reviews"]["nodes"]]
     reviews = [
-        (node["state"], (node["commit"] or {}).get("oid"), (node["author"] or {}).get("login"), node["body"])
+        (
+            node["state"],
+            (node["commit"] or {}).get("oid"),
+            (node["author"] or {}).get("login"),
+            node["body"],
+            node["submittedAt"],
+        )
         for node in nodes
     ]
     if state == "OPEN":
         if prior is None or prior["ended"] or prior["head"] != head:
             write("github.head", head, head=head)
             prior = {"ci": "pending", "reviews": prior["reviews"] if prior else set()}
-        for node, (said, commit, author, body) in zip(nodes, reviews, strict=True):
+        for node, (said, commit, author, body, _) in zip(nodes, reviews, strict=True):
             if said != "PENDING" and commit == head and node["id"] not in prior["reviews"]:
                 line = Written(body.split("\n", 1)[0])
                 text = plain.fitted(f"{said} by ", Written(author), f" on {head}: ", line)

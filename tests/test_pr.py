@@ -828,6 +828,7 @@ def verdict(said, head, review_id="PRR_1"):
         "body": body,
         "author": {"login": LOGIN},
         "commit": {"oid": head},
+        "submittedAt": "2026-01-01T00:00:00Z",
     }
 
 

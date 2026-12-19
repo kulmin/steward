@@ -54,6 +54,7 @@ from steward import (
     config,
     dispatch,
     doctor,
+    events,
     expect,
     lanecmd,
     lanes,
@@ -2826,6 +2827,67 @@ def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
     call = lab.wait(lambda: lab.call(1), what="the gate's agent", lane=lane)
     assert skill("steward-lane") in call["stdin"] and skill("steward-gate") in call["stdin"]
     assert "Skill" in call["argv"][call["argv"].index("--allowedTools") + 1].split(",")
+
+
+A, B, C = ("a" * 40, "b" * 40, "c" * 40)
+# The gate verdicts on PR #7, one a minute in turn, each (head, where it is, CLEAN), on GitHub as a review or
+# recorded by `steward gate record`; the minute an audit of the whole PR reported done, if one did, half a
+# minute in; and whether a gate on the PR may then start.
+BREAKER = {
+    "changes requested on three heads in a row": (
+        ((A, "review", False), (B, "recorded", False), (C, "review", False)),
+        None,
+        False,
+    ),
+    "an audit after them": (((A, "review", False), (B, "recorded", False), (C, "review", False)), 3, True),
+    "an audit before them": (((A, "review", False), (B, "recorded", False), (C, "review", False)), 0, False),
+    "a CLEAN between them": (((A, "review", False), (B, "recorded", True), (C, "review", False)), None, True),
+    "two verdicts on one head count as its one round": (
+        ((A, "review", False), (A, "recorded", False), (B, "review", False)),
+        None,
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", BREAKER)
+def test_a_gate_waits_for_an_audit_after_three_rounds_in_a_row_with_changes_requested(lab, case):
+    verdicts, audit, starts = BREAKER[case]
+    reviews = []
+    for minute, (head, where, clean) in enumerate(verdicts, 1):
+        at = f"2026-01-01T00:{minute:02d}:00Z"
+        if where == "review":
+            said = f"Gate verdict for {head}: {'CLEAN' if clean else 'CHANGES REQUESTED'}\n\n## REAL"
+            author = {"user": {"login": "steward-bot"}, "commit_id": head, "state": "COMMENTED"}
+            reviews.append({**author, "submitted_at": at, "body": said})
+        else:
+            data = {
+                "repo": "app",
+                "pr": 7,
+                "head": head,
+                "verdict": "clean" if clean else "changes-requested",
+            }
+            clock = {**os.environ, "STEWARD_CLOCK": at}
+            events.append(lab.root, "gate.recorded", actor="root", subject="pr:7", data=data, environ=clock)
+    lab.reviews.write_text(json.dumps(reviews))
+    if audit is not None:
+        clock = {**os.environ, "STEWARD_CLOCK": f"2026-01-01T00:{audit:02d}:30Z"}
+        started = {"kind": "investigate", "repo": "app", "pr": 7, "backend": "plain"}
+        lanes.append(lab.root, "lane_audit", "lane.started", started, clock, by="root")
+        lanes.append(
+            lab.root, "lane_audit", "lane.done", {"outcome": "succeeded"}, clock, by="lane:lane_audit"
+        )
+    gate = lab.start("--kind", "gate", "--pr", "7", "--head", git("rev-parse", "feature", cwd=lab.seed))
+    if starts:
+        assert gate.returncode == 0, gate.stderr
+    else:
+        assert (gate.returncode, gate.stderr) == (
+            1,
+            "steward lane start: refused: the last 3 gated heads of PR #7 each got CHANGES REQUESTED, and no "
+            "audit of the whole PR has reported done since. Start that audit first (`steward lane start "
+            "--kind investigate --pr 7 --spec <brief>`), fix what it lists in one round, then gate that "
+            "head\n",
+        )
 
 
 @pytest.mark.parametrize(

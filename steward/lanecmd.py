@@ -323,6 +323,7 @@ def start(
     """`lane start`; or, `redispatched`, the lane `lane redispatch` starts in place of a parked one, which it
     records on that lane."""
     from steward import init, syncthing  # which import this module
+    from steward.pr import breaker
 
     project = config.load(root)
     if args.kind == "gate" and (args.pr is None or args.head is None):
@@ -390,6 +391,8 @@ def start(
         _check_names(source, repo, args, pr)
     except dispatch.Failed as error:  # steward's own refusals pass as they are
         raise Refusal(*_denied(source, error)) from None
+    if args.kind == "gate":  # read from GitHub and the log, before anything changes
+        breaker(root, repo, args.pr)
     # Dispatch: re-read from origin each time, once the source's own refusals are past, before anything
     # changes or a Run is bound.
     lease.hold(root, environ)

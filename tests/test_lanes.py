@@ -35,6 +35,7 @@ from helpers import (
     chained,
     codex_root_env,
     fed_after,
+    forge,
     limit_lanes,
     needs,
     old_host_id,
@@ -2829,18 +2830,17 @@ def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
     assert "Skill" in call["argv"][call["argv"].index("--allowedTools") + 1].split(",")
 
 
-A, B, C = ("a" * 40, "b" * 40, "c" * 40)
+A, B, C, D = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
+THREE = ((A, "review", False), (B, "recorded", False), (C, "review", False))
 # The gate verdicts on PR #7, one a minute in turn, each (head, where it is, CLEAN), on GitHub as a review or
-# recorded by `steward gate record`; the minute an audit of the whole PR reported done, if one did, half a
-# minute in; and whether a gate on the PR may then start.
+# recorded by `steward gate record`; a lane on the PR that reported done, if one did, as (its kind, the
+# minute it started, the minute it reported done), each half a minute in; and whether a gate may then start.
 BREAKER = {
-    "changes requested on three heads in a row": (
-        ((A, "review", False), (B, "recorded", False), (C, "review", False)),
-        None,
-        False,
-    ),
-    "an audit after them": (((A, "review", False), (B, "recorded", False), (C, "review", False)), 3, True),
-    "an audit before them": (((A, "review", False), (B, "recorded", False), (C, "review", False)), 0, False),
+    "changes requested on three heads in a row": (THREE, None, False),
+    "an audit after them": (THREE, ("investigate", 3, 3), True),
+    "an audit before them": (THREE, ("investigate", 0, 0), False),
+    "an audit started before them and done after": (THREE, ("investigate", 0, 3), False),
+    "an author round after them": (THREE, ("author", 3, 3), False),
     "a CLEAN between them": (((A, "review", False), (B, "recorded", True), (C, "review", False)), None, True),
     "two verdicts on one head count as its one round": (
         ((A, "review", False), (A, "recorded", False), (B, "review", False)),
@@ -2848,11 +2848,15 @@ BREAKER = {
         True,
     ),
 }
+BREAKER_REFUSED = (
+    "steward lane start: refused: the last 3 gated heads of PR #7 each got CHANGES REQUESTED, and no audit "
+    "of the whole PR started since has reported done. Start that audit first (`steward lane start --kind "
+    "investigate --pr 7 --spec <brief>`), fix what it lists in one round, then gate that head\n"
+)
 
 
-@pytest.mark.parametrize("case", BREAKER)
-def test_a_gate_waits_for_an_audit_after_three_rounds_in_a_row_with_changes_requested(lab, case):
-    verdicts, audit, starts = BREAKER[case]
+def gated(lab, verdicts):
+    """The gate verdicts `verdicts` (as `BREAKER` holds them) on PR #7, one a minute in turn."""
     reviews = []
     for minute, (head, where, clean) in enumerate(verdicts, 1):
         at = f"2026-01-01T00:{minute:02d}:00Z"
@@ -2870,24 +2874,43 @@ def test_a_gate_waits_for_an_audit_after_three_rounds_in_a_row_with_changes_requ
             clock = {**os.environ, "STEWARD_CLOCK": at}
             events.append(lab.root, "gate.recorded", actor="root", subject="pr:7", data=data, environ=clock)
     lab.reviews.write_text(json.dumps(reviews))
-    if audit is not None:
-        clock = {**os.environ, "STEWARD_CLOCK": f"2026-01-01T00:{audit:02d}:30Z"}
-        started = {"kind": "investigate", "repo": "app", "pr": 7, "backend": "plain"}
-        lanes.append(lab.root, "lane_audit", "lane.started", started, clock, by="root")
-        lanes.append(
-            lab.root, "lane_audit", "lane.done", {"outcome": "succeeded"}, clock, by="lane:lane_audit"
-        )
-    gate = lab.start("--kind", "gate", "--pr", "7", "--head", git("rev-parse", "feature", cwd=lab.seed))
+
+
+def gate_on_pr_7(lab):
+    return lab.start("--kind", "gate", "--pr", "7", "--head", git("rev-parse", "feature", cwd=lab.seed))
+
+
+@pytest.mark.parametrize("case", BREAKER)
+def test_a_gate_waits_for_an_audit_after_three_rounds_in_a_row_with_changes_requested(lab, case):
+    verdicts, lane, starts = BREAKER[case]
+    gated(lab, verdicts)
+    if lane is not None:
+        kind, started, done = lane
+        lane = {"kind": kind, "repo": "app", "pr": 7, "backend": "plain"}
+        for event, data, by, minute in (
+            ("lane.started", lane, "root", started),
+            ("lane.done", {"outcome": "succeeded"}, "lane:lane_1", done),
+        ):
+            clock = {**os.environ, "STEWARD_CLOCK": f"2026-01-01T00:{minute:02d}:30Z"}
+            lanes.append(lab.root, "lane_1", event, data, clock, by=by)
+    gate = gate_on_pr_7(lab)
     if starts:
         assert gate.returncode == 0, gate.stderr
     else:
-        assert (gate.returncode, gate.stderr) == (
-            1,
-            "steward lane start: refused: the last 3 gated heads of PR #7 each got CHANGES REQUESTED, and no "
-            "audit of the whole PR has reported done since. Start that audit first (`steward lane start "
-            "--kind investigate --pr 7 --spec <brief>`), fix what it lists in one round, then gate that "
-            "head\n",
-        )
+        assert (gate.returncode, gate.stderr) == (1, BREAKER_REFUSED)
+
+
+def test_a_verdict_or_an_audit_whose_time_cannot_be_read_places_nothing(lab):
+    # A synced line's time is foreign input (#452): were these placed, D's CLEAN or the audit would let the
+    # gate start; read as times, they would stop every gate on the PR.
+    gated(lab, THREE)
+    clean = {"repo": "app", "pr": 7, "head": D, "verdict": "clean"}
+    forge(lab.root, "gate.recorded", ("not a time", clean), ("2026-01-01T00:05:00", clean))
+    audit = {"kind": "investigate", "repo": "app", "pr": 7, "backend": "plain"}
+    forge(lab.root, "lane.started", ("2026-01-01T00:05:00", audit))
+    lanes.append(lab.root, "lane_1", "lane.done", {"outcome": "succeeded"}, os.environ, by="lane:lane_1")
+    gate = gate_on_pr_7(lab)
+    assert (gate.returncode, gate.stderr) == (1, BREAKER_REFUSED)
 
 
 @pytest.mark.parametrize(

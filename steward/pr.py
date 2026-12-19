@@ -338,20 +338,36 @@ def _recorded(connection: sqlite3.Connection, repo: config.Repo, number: int) ->
     ).fetchall()
 
 
-def _latest(
-    connection: sqlite3.Connection, repo: config.Repo, number: int, head: str, reviews: list[str]
-) -> list[tuple[str, bool, str]]:
-    """The latest gate verdict on `head` from each source that has one, as (source, whether it is CLEAN, what
-    it reads); no clock is compared across sources. Of the gate verdict lines `reviews` (`_gate_lines`), the
-    last; of the verdicts `gate record` recorded, the last in the log's order, which clock skew cannot
-    change."""
-    recorded = [row["verdict"] for row in _recorded(connection, repo, number) if row["head"] == head]
-    latest = []
-    if reviews:
-        latest.append(("a GitHub review", reviews[-1] == f"Gate verdict for {head}: CLEAN", reviews[-1]))
-    if recorded:
-        latest.append(("`steward gate record`", recorded[-1] == "clean", recorded[-1]))
-    return latest
+def _verdicts(
+    connection: sqlite3.Connection, repo: config.Repo, number: int, reviews: list[tuple[str, str, object]]
+) -> list[tuple[str, str, bool, str, object]]:
+    """Every gate verdict on PR `number` of `repo`, from each source, as (source, head, whether it is CLEAN,
+    what it reads, when it came): the gate verdict reviews `reviews` (`_gate_reviews`) in GitHub's order, then
+    the verdicts `gate record` recorded in the log's order, which clock skew cannot change. The one place a
+    verdict source is read: `pr ready` and the breaker both read verdicts here."""
+    return [
+        *(
+            ("a GitHub review", head, line == f"Gate verdict for {head}: CLEAN", line, at)
+            for head, line, at in reviews
+        ),
+        *(
+            (
+                "`steward gate record`",
+                row["head"],
+                row["verdict"] == "clean",
+                row["verdict"],
+                row["created_at"],
+            )
+            for row in _recorded(connection, repo, number)
+        ),
+    ]
+
+
+def _latest(verdicts: list[tuple[str, str, bool, str, object]], head: str) -> list[tuple[str, bool, str]]:
+    """The latest of `verdicts` (`_verdicts`) on `head` from each source that has one, as (source, whether it
+    is CLEAN, what it reads); no clock is compared across sources."""
+    latest = {source: (source, clean, said) for source, on, clean, said, _ in verdicts if on == head}
+    return list(latest.values())
 
 
 def _login() -> str:
@@ -373,7 +389,7 @@ def _reviews(slug: str, number: int) -> list[tuple]:
     ]
 
 
-def _verdicts(reviews, login: str) -> list[tuple[str, str, str | None]]:
+def _gate_reviews(reviews, login: str) -> list[tuple[str, str, object]]:
     """The gate verdicts among `reviews` (`_reviews`), each as (commit, first line, when GitHub took it), in
     their order: those submitted by `login`, the account every lane, and so every gate, runs as. GitHub lists
     the account's own PENDING reviews too, which no one else sees."""
@@ -385,39 +401,33 @@ def _verdicts(reviews, login: str) -> list[tuple[str, str, str | None]]:
     ]
 
 
-def _gate_lines(reviews, head: str, login: str) -> list[str]:
-    """The first lines of the gate verdicts among `reviews` (`_verdicts`) on `head`, in their order."""
-    return [line for commit, line, _ in _verdicts(reviews, login) if commit == head]
-
-
 def breaker(root: Path, repo: config.Repo, number: int) -> None:
     """Refuse a gate on PR `number` of `repo` once the last `BREAKER` heads gated since its latest audit (an
-    investigate lane on the PR that reported done) each hold a verdict that is not CLEAN, as `pr ready` reads
-    one on a head (`_latest`). Heads go in the order of their latest verdict's time, GitHub's for a review and
-    the recording host's for a recorded one: rounds lie far further apart than those clocks ever do."""
-    reviews, login = _reviews(repo.slug, number), _login()
-    times: dict[str, list[str]] = {}
+    investigate lane on the PR that reported done, counted from when it started) each hold a verdict that is
+    not CLEAN, as `pr ready` reads one on a head (`_latest`). Heads go in the order of their latest verdict's
+    time, GitHub's for a review and the recording host's for a recorded one: rounds lie far further apart
+    than those clocks ever do. A time a synced line left unreadable places nothing (#452)."""
+    reviews = _gate_reviews(_reviews(repo.slug, number), _login())
     with closing(cache.refresh(root)) as connection:
-        for commit, _, at in _verdicts(reviews, login):
-            times.setdefault(commit, []).append(at)
-        for row in _recorded(connection, repo, number):
-            times.setdefault(row["head"], []).append(row["created_at"])
-        [audit] = connection.execute(
-            "SELECT max(done_at) FROM lanes"
+        verdicts = _verdicts(connection, repo, number, reviews)
+        audits = connection.execute(
+            "SELECT started_at FROM lanes"
             " WHERE kind = 'investigate' AND repo_id = ? AND pr = ? AND outcome = 'succeeded'",
             (repo.name, number),
-        ).fetchone()
-        gated = sorted((max(map(datetime.datetime.fromisoformat, at)), head) for head, at in times.items())
-        since = [head for at, head in gated if audit is None or at > datetime.datetime.fromisoformat(audit)]
-        latest = [
-            _latest(connection, repo, number, head, _gate_lines(reviews, head, login)) for head in since
-        ]
+        ).fetchall()
+    audit = max(filter(None, (clock.aware(started_at) for [started_at] in audits)), default=None)
+    gated: dict[str, datetime.datetime] = {}
+    for _, head, _, _, at in verdicts:
+        if when := clock.aware(at):
+            gated[head] = max(when, gated.get(head, when))
+    since = sorted((when, head) for head, when in gated.items() if audit is None or when > audit)
+    latest = [_latest(verdicts, head) for _, head in since]
     if len(latest) >= BREAKER and not any(all(clean for _, clean, _ in each) for each in latest[-BREAKER:]):
         raise Refusal(
             f"refused: the last {BREAKER} gated heads of PR #{number} each got CHANGES REQUESTED, and no "
-            "audit of the whole PR has reported done since. Start that audit first (`steward lane start "
-            f"--kind investigate --pr {number} --spec <brief>`), fix what it lists in one round, then gate "
-            "that head"
+            "audit of the whole PR started since has reported done. Start that audit first (`steward lane "
+            f"start --kind investigate --pr {number} --spec <brief>`), fix what it lists in one round, then "
+            "gate that head"
         )
 
 
@@ -474,11 +484,11 @@ def ready(
     if pr["state"] != "OPEN":
         blockers.append(Marked(("the PR is not open",)).marked("Its state", Written(pr["state"])))
 
-    reviews = _reviews(slug, number)
+    reviews = _gate_reviews(_reviews(slug, number), login)
     # A recorded verdict is in the cache, which a lane may write, but it grants no more than a review any
     # lane can post on GitHub as the account; CI, below, is read from GitHub alone (#450).
     with closing(cache.refresh(root)) as connection:
-        latest = _latest(connection, repo, number, head, _gate_lines(reviews, head, login))
+        latest = _latest(_verdicts(connection, repo, number, reviews), head)
     if not latest:
         blockers.append(
             Marked(("no gate verdict is on the head, by the lanes' account on GitHub or recorded",)).marked(
@@ -950,7 +960,7 @@ def _transitions(
     elif prior and not prior["ended"]:
         merged = (pull["mergeCommit"] or {}).get("oid")
         write(f"github.{state.lower()}", f"as {merged}" if state == "MERGED" else f"at {head}")
-    gate = [None, *_gate_lines(reviews, head, login)][-1]
+    gate = [None, *(line for commit, line, _ in _gate_reviews(reviews, login) if commit == head)][-1]
     return repo.name, number, pull["title"], state, head, json.dumps(checks), gate, clock.iso(moment)
 
 
@@ -1015,7 +1025,8 @@ def view(root: Path, connection: sqlite3.Connection, moment: datetime.datetime) 
             continue
         taken = datetime.datetime.fromisoformat(row["updated_at"]).timestamp()
         judged, _ = ci(json.loads(row["checks"]), repo, taken)
-        latest = _latest(connection, repo, row["number"], row["head"], [row["gate"]] if row["gate"] else [])
+        mirrored = [(row["head"], row["gate"], None)] if row["gate"] else []
+        latest = _latest(_verdicts(connection, repo, row["number"], mirrored), row["head"])
         gate = (
             "CLEAN" if latest and all(clean for _, clean, _ in latest) else "not CLEAN" if latest else "none"
         )

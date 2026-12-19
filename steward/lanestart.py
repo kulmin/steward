@@ -36,8 +36,8 @@ from steward import (
 )
 from steward.config import parse_duration
 from steward.dispatch import Refusal, Refused, Written
+from steward.gate import breaker
 from steward.log import ERRORS
-from steward.pr import breaker
 
 # Fields of lane.started that readers use as they are, so they never move to a blob.
 STARTED_INLINE = (

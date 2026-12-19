@@ -61,7 +61,7 @@ GIT_ENV = {
     "GIT_COMMITTER_EMAIL": "test@example.com",
     "GIT_CONFIG_NOSYSTEM": "1",
 }
-# GitHub as a gate's start reads it (`pr.breaker`): the lanes' account, and each PR's reviews as the lab's
+# GitHub as a gate's start reads it (`gate.breaker`): the lanes' account, and each PR's reviews as the lab's
 # reviews.json holds them, none until a test writes it
 GATE_GH = """case "$*" in
 "api user --jq .login") echo steward-bot ;;

@@ -11,7 +11,7 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
-from steward import changes, dispatch, gitdirs, laneaction, pr
+from steward import changes, dispatch, gitdirs, github, laneaction
 from steward.dispatch import Marked, Refused, Written
 
 # The files of a checked-out submodule's git directory that hold its commits (`submodule_work`), read for
@@ -226,7 +226,7 @@ def submodule_work(
                     reached = []
                     for commit in (commit for commit, *_ in walked if commit not in below):
                         try:
-                            asked = pr._gh("api", f"repos/{sub.slug}/compare/HEAD...{commit}?per_page=1")
+                            asked = github.gh("api", f"repos/{sub.slug}/compare/HEAD...{commit}?per_page=1")
                         except Refused as error:
                             if "(HTTP 404)" not in str(error):  # else GitHub's no: a commit it lacks
                                 said.append(Marked(()).marked("Checking it failed", Written(str(error))))

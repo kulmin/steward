@@ -143,7 +143,7 @@ def sections(
         f"{lane}  {record['kind']}  {record.get('worktree') or '-'}"
         for lane, record in _unfinished(root, connection).items()
     ]
-    from steward import pr  # which imports this module
+    from steward import githubwatch  # which imports gate, which imports this module
 
     watchers = []
     # Every one, as doctor names them: one that never ran here has no file (#174).
@@ -161,7 +161,7 @@ def sections(
         "Stopped, worktree kept": stopped,
         "Parked, to re-dispatch": parked,
         "Unfinished starts": unfinished,
-        "Open PRs": pr.view(root, connection, now),
+        "Open PRs": githubwatch.view(root, connection, now),
         "Failing checks": checks.view(root, connection, zone, "check.alert"),
         "Unchecked checks": checks.view(root, connection, zone, "check.unable"),
         "Owner requests": [

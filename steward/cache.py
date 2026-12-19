@@ -242,7 +242,7 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
     which steward does not chase one by one."""
     # The modules that register projections, imported here so that every refresh, whatever imported the
     # cache, projects every kind: an event ingested once is never projected later.
-    from steward import expect, lanes, lease, now, pr, report  # noqa: F401
+    from steward import expect, gate, lanes, lease, now, report  # noqa: F401
     from steward.log import recordable, shown  # which imports this module
 
     connection, warnings, started = connect(root), [], time.monotonic()

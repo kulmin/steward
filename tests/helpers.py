@@ -691,7 +691,8 @@ class FakeSyncthing:
     has for each name of `need` and while `browsed` is set, as both hold another device's names. `held` is
     how this device holds the browsed one, as Syncthing v2.1.7 counts it: `deleted`, as a deleted record,
     which this device counts too, and still needs; `ignored`, as an ignored row at the other device's
-    version, which this device neither counts nor needs. With `scan_fails` a scan answers HTTP 500. A folder
+    version, which this device neither counts nor needs. With `scan_fails` a scan answers HTTP 500. `unloaded`
+    is why `/rest/db/ignores` says Syncthing cannot load the folder's `.stignore`, in its words. A folder
     POSTed is added to `folders`, and to `posted` with what its `.stignore` held then (None for none). A PATCH
     sets a folder's fields, by its ID, and adds to `patched` its ID, its `paused` and what the `.stignore`
     held then."""
@@ -699,7 +700,7 @@ class FakeSyncthing:
     def __init__(self, home, folder):
         self.top, self.requests, self.completion, self.files, self.posted = folder, [], [(100.0, 0)], {}, []
         self.connected, self.remote, self.need, self.browsed, self.patched = True, "valid", [], None, []
-        self.unscanned, self.scan_fails, self.slow, self.held = None, False, 0.0, None
+        self.unscanned, self.scan_fails, self.slow, self.held, self.unloaded = None, False, 0.0, None, None
         self.folders = [
             {
                 "id": "projects",
@@ -768,6 +769,7 @@ class FakeSyncthing:
                     ],
                     "/rest/system/connections": {"connections": {PEER: {"connected": fake.connected}}},
                     "/rest/db/scan": None,
+                    "/rest/db/ignores": {"ignore": [], "expanded": [], "error": fake.unloaded},
                     "/rest/db/status": {
                         "localTotalItems": 4 + (fake.held == "deleted"),
                         "globalTotalItems": 4 + len(fake.need) + (fake.browsed is not None),

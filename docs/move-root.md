@@ -35,8 +35,9 @@ waits for none, and this machine keeps the lease. It also refuses, before it cha
 `~/Projects/.stignore` keeps files in the root here that nothing would exclude at the new path: the clone of a
 repo you took off `project.toml`, or a path in the root that a line of yours names. The line stays at the old
 path, so after the move the files would sync. It names each such line. Steward does not tell all that a line
-matches, so some refuse whatever is here: an `#include`, a `(?i)` line for a path in the root, and one with
-`**` among the names of the root's own path (`/clients/**/scratch`). For an `#include`, put the lines of its
+matches, so some refuse whatever is here: an `#include`, an `#escape=`, a `(?i)` line for a path in the root,
+and one with `**` among the names of the root's own path (`/clients/**/scratch`). Take out an `#escape=` line
+and escape with a backslash in its place. For an `#include`, put the lines of its
 file in its place, in one save, then run the handoff again: it reads each of them. For any other line, move what
 it names in the root out of `~/Projects`, or list the repo again, and take out the line if it is yours; files
 you put back in the root at its new path sync unless you first write a line for that path. The line may keep

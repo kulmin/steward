@@ -926,6 +926,23 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
     ]
 
 
+# Each line that makes Syncthing refuse the whole .stignore, and what Syncthing 2.2.0 said of it (#678)
+UNLOADED = {
+    "a pattern that is not UTF-8": (
+        b"\xff",
+        'invalid pattern "\\xff" in ignore file: parse error: could not read rune',
+    ),
+    "an #include of a missing file": (
+        b"#include missing.txt",
+        "parse error: failed to load include file missing.txt: file not found",
+    ),
+    "an open bracket": (
+        b"!/my project/loc[al",
+        'invalid pattern "!/my project/loc[al" in ignore file: parse error: unexpected end of input',
+    ),
+}
+
+
 @pytest.mark.parametrize(
     "case",
     [
@@ -946,6 +963,11 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
         "a folder inside ~/Projects",
         "no other device",
         "not answering",
+        "a pattern that is not UTF-8",
+        "an #include of a missing file",
+        "an open bracket",
+        "an #escape= line above the block",
+        "paused, with a file Syncthing cannot load",
         "outside ~/Projects",
         "a Mac's name in another case",
         "a project's name in another case",
@@ -1009,6 +1031,13 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         shared.folders[0]["devices"] = [{"deviceID": ME}]
     elif case == "not answering":
         shared.config.unlink()
+    elif case in UNLOADED or case.startswith("paused"):  # below the block, Syncthing's words recorded (2.2.0)
+        line, shared.unloaded = UNLOADED.get(case, UNLOADED["an open bracket"])
+        with (projects / ".stignore").open("ab") as file:
+            file.write(line + b"\n")
+        shared.folders[0]["paused"] = case.startswith("paused")
+    elif case == "an #escape= line above the block":
+        (projects / ".stignore").write_bytes(b"#escape=|\n" + (projects / ".stignore").read_bytes())
     elif case == "outside ~/Projects":
         root = initialised(tmp_path / "project", made)
         init.link_memory(root, os.environ)
@@ -1088,6 +1117,22 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
             "pair the other machine and share the folder with it"
         ],
         "not answering": ["Syncthing's config.xml is not found, so steward cannot ask Syncthing"],
+        **{
+            case: [
+                f"Syncthing cannot load {projects / '.stignore'}, so it stops folder projects at its next "
+                f"scan and syncs nothing of it; correct what Syncthing names. Syncthing said: {said}"
+            ]
+            for case, (_, said) in UNLOADED.items()
+        },
+        "an #escape= line above the block": [
+            f"{projects / '.stignore'} line 1, above steward's block, may let {root / '.git'} back into the "
+            "sync, as Syncthing then reads each line after it, steward's block too, with another escape "
+            "character; take that line out and escape with a backslash, as Syncthing refuses the whole file "
+            "with an `#escape=` line below a pattern. The line: #escape=|"
+        ],
+        "paused, with a file Syncthing cannot load": [
+            f"the Syncthing folder that holds {root} is paused, so it syncs nothing; resume it in Syncthing"
+        ],
         "outside ~/Projects": [
             f"{root} is not under {projects}, the Syncthing folder steward sets up (DESIGN §6.1), so it "
             "syncs to no other machine; move the project there",

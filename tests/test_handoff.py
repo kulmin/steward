@@ -647,7 +647,14 @@ def test_a_handoff_here_refuses_for_each_line_that_keeps_files_here_by_the_path_
     ours = [f"/clients/Cafe\u0301/{name}" for name in (".git", "local", "src/app", "src/gone", "src/web")]
     wherever = ["**/notes", "/**/ref", "ref", "ref/**"]  # each matches at the new path too
     elsewhere = ["/Caf\u00e9/src/ref", "/other/Caf\u00e9/src/ref", "/other/**/ref"]
-    nothing = ["!/clients/Caf\u00e9/src/ref/x", "//clients/Caf\u00e9/src/ref", "/clients/Caf\u00e9"]
+    nothing = [
+        "!/clients/Caf\u00e9/src/ref/x",
+        "//clients/Caf\u00e9/src/ref",
+        "/clients/Caf\u00e9",
+        "/clients/Caf\u00e9/src/ref//",  # an empty name, which no path has
+        "**//clients/Caf\u00e9/src/ref",  # an empty name after the `**/`
+        "/**//clients/Caf\u00e9/src/ref",
+    ]
     untold = [BEGIN.decode(), "**/.git", *ours[:-1], OTHERS, END.decode(), *wherever, *elsewhere, *nothing]
     named = [  # what each names is here, until it is moved away
         ours[-1],
@@ -657,12 +664,19 @@ def test_a_handoff_here_refuses_for_each_line_that_keeps_files_here_by_the_path_
         "/cl*/Caf\u00e9/src/data/*.csv",
         "/clients/Caf\u00e9/src/data/**",
     ]
-    any_path = ["/clients/**/ref", "/cli**/ref", "(?i)/CLIENTS/CAF\u00c9/src/none", "#include .mine"]
+    any_path = [
+        "/clients/**/ref",
+        "/cli**/ref",
+        "(?i)/CLIENTS/CAF\u00c9/src/none",
+        "/clients/Caf\u00e9/src/{ref//,ref}",  # two slashes in a wildcard, which matches `ref` too
+        "#include .mine",
+        "#escape=|",
+    ]
     stignore.write_text("\n".join([*untold, *named, *any_path]))
     said = refused(capsys, "--here", "--park")
     told = [f"{number}: {line}" for number, line in enumerate([*named, *any_path], len(untold) + 1)]
     assert f". The lines: {', '.join(told)}\n" in said
-    assert "put the lines of its file in place of an `#include`" in said
+    assert "put the lines of its file in place of an `#include`, and take out an `#escape=` line" in said
     others = f"it may keep other files under {stignore.parent} too, in other projects or in none"
     assert f"{others}, at any depth, so write lines for all of those first" in said
     assert unchanged(lab) and not syncthing.patched and paused(lab.root) == []

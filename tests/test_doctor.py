@@ -865,7 +865,7 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
 
 
 def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_what_it_takes(
-    project, tmp_path
+    project, tmp_path, monkeypatch
 ):
     # The owner, #687: one project's local/ held 112 GB of finished lanes' folders. Doctor names each folder
     # of a lane no longer live, with its size and the step that frees it: a settled or stopped lane's, which
@@ -873,7 +873,8 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
     # launch record names, a retired lane's whose start was cut off before naming it too, whose name a lane
     # may have chosen, and whose work steward cannot tell, so no step removes it before that work is known
     # saved: neither an uncommitted file nor a detached commit no remote has, which `git status` there does
-    # not show. Never a live lane's, one whose record an older steward wrote too, and never through a link.
+    # not show. Never a live lane's, one whose record an older steward wrote too, one starting while doctor
+    # runs (its record written, then its tree, just before the scan), and never through a link.
     worktrees = dispatch.worktrees_dir(project)
     for lane in (
         "lane_01A",
@@ -908,6 +909,14 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         lanes.append(project, lane, "lane.retired", {}, os.environ, by="root")
     (tmp_path / "elsewhere").mkdir()
     (worktrees / "lane_01L").symlink_to(tmp_path / "elsewhere")
+    scan = doctor._unlive_folders
+
+    def starting(*args):
+        lanes.write_record(project, "lane_01N", {"backend": "plain", "worktree": str(worktrees / "lane_01N")})
+        (worktrees / "lane_01N").mkdir()
+        return scan(*args)
+
+    monkeypatch.setattr(doctor, "_unlive_folders", starting)
     report = doctor.diagnose(str(project), dict(os.environ), project)
     warned = [
         (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "lane.folder"

@@ -316,7 +316,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("lane.worktree", "FAIL", missing)
         for left in _agent_leftovers(config.root, launches, environ):
             check("lane.tmp", "WARN", *left)
-        for left in _unlive_folders(config.root, launches):
+        for left in _unlive_folders(config.root):
             check("lane.folder", "WARN", *left)
         why = plain.unlistenable(plain.server(config.root))
         if why and chosen == "plain" and plain.tmux(environ):  # what `plain.spawn` refuses
@@ -895,7 +895,7 @@ def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, s
     return found
 
 
-def _unlive_folders(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
+def _unlive_folders(root: Path) -> list[tuple[str, ...]]:
     """Each folder in `local/worktrees/` (a lane's worktree, at its lane's id) of no live lane, with what it
     takes on disk and the step that frees it (#687): a lane this host launched, not retired, that has
     settled or stopped, whose retire removes it once its work is pushed or says what it keeps; a retired
@@ -903,7 +903,8 @@ def _unlive_folders(root: Path, launches: dict[str, dict]) -> list[tuple[str, ..
     that may still run, whose work steward cannot tell, as no git of steward's runs in a tree a lane wrote
     (`lane_git`), and whose name, which a lane may have chosen, goes behind a marker (`Marked`). Both of the
     last two are removed by the link-safe words of a retire's own refusal (`dispatch.removal`), never by git
-    there. A link there is never followed."""
+    there. A link there is never followed. The launch records are read after the folders are listed: a start
+    writes its record before it makes its tree, so a lane starting meanwhile is never taken for unrecorded."""
     try:
         folders = sorted(
             Path(entry.path)
@@ -912,6 +913,7 @@ def _unlive_folders(root: Path, launches: dict[str, dict]) -> list[tuple[str, ..
         )
         with contextlib.closing(cache.refresh(root)) as connection:
             statuses = dict(connection.execute("SELECT id, status FROM lanes").fetchall())
+        launches = lanes.records(root)
     except FileNotFoundError:
         return []
     except log.ERRORS as error:  # a `local/` or cache this user cannot read, say

@@ -405,30 +405,42 @@ def stranded(root: Path, repos: Collection[str], environ: Mapping[str, str]) -> 
     at, path, found = under(top, root).relative_to(top).parts, top / ".stignore", []
     for number, line in enumerate(map(str.strip, _lines(held(path))), 1):
         named = _names_in(line, at)
-        if named and os.path.lexists(root / named) and not excluded(named, repos):
+        if named is None or excluded(named, repos):
+            continue
+        # Here in either Unicode form, as Syncthing matches both
+        if any(os.path.lexists(root / unicodedata.normalize(form, str(named))) for form in ("NFC", "NFD")):
             found.append(f"{number}: {line}")
     if found:
         stays = (
-            f"lines of {path} keep files of {root} on this machine by its path, and no init writes them for "
-            f"the new one, so the files would sync; move what each names out of {top}, or list a repo taken "
-            "off project.toml there again, and take out each such line of yours"
+            f"lines of {path} keep files of {root} on this machine by its path, or may, as an `#include`, "
+            "which steward does not follow, and no init writes them for the new one, so the files would "
+            f"sync; move what each names out of {top}, or list a repo taken off project.toml there again, "
+            "and take out each such line of yours"
         )
         raise Refusal(*Marked((stays,)).marked("The lines", Written(", ".join(found))))
 
 
 def _names_in(line: str, at: tuple[str, ...]) -> PurePosixPath | None:
     """The path below `at` that `line`, a `.stignore`'s, excludes by the names of `at` before it, up to its
-    first wildcard, as steward does not tell what one matches (a wildcard for a name of `at` is taken to match
-    it, and a `(?i)` line for one throughout). None for a line that excludes nothing there by those names."""
+    first wildcard, as steward does not tell what one matches: a wildcard for a name of `at` is taken to match
+    it, and all of `at` is the path for a `(?i)` line, a `**` among those names, which spans any number of
+    them, and an `#include`, which steward does not follow. None for a line that excludes nothing there by
+    those names, as one that matches at any depth, with or without a `**/` first."""
     pattern, include, fold = _strip_prefixes(unicodedata.normalize("NFC", line))
-    if include or pattern.startswith(("//", "#include")):
+    if pattern.startswith("#include"):
+        return PurePosixPath()
+    if include or pattern.startswith("//"):
         return None
-    names = [_unescaped(folded(name, fold)) for name in pattern.removeprefix("**/").strip("/").split("/")]
+    floating = re.sub(r"^/?(\*\*/)+", "", pattern)
+    each_name = floating.strip("/").split("/")
+    names = ["**" if "**" in name else _unescaped(folded(name, fold)) for name in each_name]
     on_the_way = [folded(unicodedata.normalize("NFC", name), fold) for name in at]
-    for first in range(1 if pattern.startswith("/") else len(at)):  # one with no `/` first, at any depth
+    for first in range(1 if floating.startswith("/") else len(at)):  # one with no `/` first, at any depth
         above, below = names[: len(at) - first], names[len(at) - first :]
-        if below and all(n in (None, each) for n, each in zip(above, on_the_way[first:], strict=True)):
-            return PurePosixPath(*itertools.takewhile(lambda name: name is not None and not fold, below))
+        if "**" in above:
+            above, below = above[: above.index("**")], ["**"]
+        if below and all(n in (None, each) for n, each in zip(above, on_the_way[first:], strict=False)):
+            return PurePosixPath(*itertools.takewhile(lambda n: n not in (None, "**") and not fold, below))
     return None
 
 

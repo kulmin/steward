@@ -35,9 +35,12 @@ waits for none, and this machine keeps the lease. It also refuses, before it cha
 `~/Projects/.stignore` keeps files in the root here that nothing would exclude at the new path: the clone of a
 repo you took off `project.toml`, or a path in the root that a line of yours names. The line stays at the old
 path, so after the move the files would sync. It names each such line. Move what each names out of
-`~/Projects`, or list the repo again, and take out each such line of yours. Once every check passes, it stops
-the watchers, locks the vault's agent, and records the root's path in `local/moved-from`, so that init at the
-new path finds what still leads to the old one.
+`~/Projects`, or list the repo again, and take out each such line of yours. Steward does not tell all that a
+line matches, so some refuse whatever is here: an `#include`, a `(?i)` line for a path in the root, and one
+with `**` among the names of the root's own path (`/clients/**/scratch`). Move away what such a line keeps
+here, then take it out. A line that matches at any depth (`scratch`, `**/scratch`) does so at the new path
+too, and stays. Once every check passes, it stops the watchers, locks the vault's agent, and records the
+root's path in `local/moved-from`, so that init at the new path finds what still leads to the old one.
 
 It also pauses every Syncthing folder on this machine and notes which, so that `steward init` resumes those
 alone; one you paused stays paused. Steward's block of `.stignore` names the old path, so while a folder runs,

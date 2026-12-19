@@ -1699,15 +1699,18 @@ def test_a_person_s_init_keeps_each_line_of_a_project_s_own_whose_path_is_on_thi
     assert ours(projects) == [*block_of("app"), *block_of("other", "api", "web"), "/acme/local", "/gone"]
     # A repo is delisted while its clone is here, another's clone is gone with it; a checkout is gone, one
     # became a project, which a write no person ran leaves excluded whole, and around one a project synced in
-    # that does not list it; a new one is excluded by init alone
-    (projects / "late" / "src" / "old" / ".git").mkdir(parents=True)
+    # that does not list it, and around one a checkout was made, which excludes it whole; a new one is
+    # excluded by init alone
+    for at in (projects / "late" / "src" / "old", projects / "beside" / "in"):
+        (at / ".git").mkdir(parents=True)
     assert init.init(root, dict(os.environ)) == 0
     synced_in(projects / "late")
     synced_in(other)
     for at in (other / "src" / "api", projects / "gone", checkout / ".git"):
         shutil.rmtree(at)
     synced_in(checkout)
-    (projects / "new" / ".git").mkdir(parents=True)
+    for at in (projects / "new", projects / "beside"):
+        (at / ".git").mkdir(parents=True)
     unattended(root)
     assert "/acme/local" in ours(projects) and "/new" not in ours(projects)
     capsys.readouterr()
@@ -1717,9 +1720,10 @@ def test_a_person_s_init_keeps_each_line_of_a_project_s_own_whose_path_is_on_thi
     assert f"`steward init {root}` adds each other checkout" in said and "/new" not in ours(projects)
     assert init.init(root, dict(os.environ)) == 0
     kept, late = ["/other/src/web"], block_of("late")
-    planned = [*block_of("acme/local"), *block_of("app"), *late, *block_of("other"), *kept, "/new"]
+    planned = [*block_of("acme/local"), *block_of("app"), *late, *block_of("other"), *kept, "/beside", "/new"]
     assert ours(projects) == planned
-    dropped = ["/other/src/api", "/other/src/.api.clone", "/other/src/.web.clone", "/acme/local", "/gone"]
+    clones = ["/other/src/api", "/other/src/.api.clone", "/other/src/.web.clone"]
+    dropped = [*clones, "/acme/local", "/beside/in", "/gone"]
     said = [line for line in capsys.readouterr().out.splitlines() if line.startswith("dropped ")]
     syncs = said.pop()  # the one whose files are still here and no project: it syncs, as reference code
     assert said == [f"dropped from steward's block: {line}" for line in dropped]
@@ -1731,10 +1735,11 @@ def test_a_person_s_init_keeps_each_line_of_a_project_s_own_whose_path_is_on_thi
     (other / "project.toml").unlink()
     assert init.init(root, dict(os.environ)) == 0
     left = ["/other/local", "/other/src/web"]
-    assert ours(projects) == [*block_of("acme/local"), *block_of("app"), *late, *left, "/new"]
+    assert ours(projects) == [*block_of("acme/local"), *block_of("app"), *late, *left, "/beside", "/new"]
     (other / ".git").mkdir()
     assert init.init(root, dict(os.environ)) == 0
-    assert ours(projects) == [*block_of("acme/local"), *block_of("app"), *late, *left, "/new", "/other"]
+    others = ["/beside", "/new", "/other"]
+    assert ours(projects) == [*block_of("acme/local"), *block_of("app"), *late, *left, *others]
     assert path.read_bytes().endswith(syncthing.END + b"\n" + QUOTED)
 
 

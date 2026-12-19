@@ -169,7 +169,9 @@ stands when init runs, so `~/Projects` is settled first.
    `project.toml` yet, so init writes steward's block of `~/Projects/.stignore` (`written: steward's block of
    …`), which excludes the tool's clone, the root's `local/` and `.git`, and every other git checkout now in the
    Mac's `~/Projects`, at any depth, whole. Where the Mac has a block already, as from an earlier try, it adds
-   only the projects' own lines, and step 3.4 excludes the checkouts made since. Then it refuses, saying to
+   only the projects' own lines, and step 3.4 excludes the checkouts made since. Where the root's `src/` on the
+   Mac holds another checkout, it writes no block and names the step: move that checkout out, then run
+   `install` again. Once the block is written, it refuses, saying to
    wait for the first sync: never run `steward init --new` here. The doctor run that ends `install` FAILs, as the project has not arrived. These are a report:
    `install` exits 0 once its links are made.
 

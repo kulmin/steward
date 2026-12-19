@@ -634,23 +634,39 @@ def test_a_handoff_here_refuses_before_any_change_when_it_cannot_pause_syncthing
     assert unchanged(lab) and not (lab.root / "local" / "moved-from").exists()
 
 
-@pytest.mark.parametrize("project", ["home/Projects/app"], indirect=True)
+@pytest.mark.parametrize("project", ["home/Projects/clients/Cafe\u0301"], indirect=True)
 def test_a_handoff_here_refuses_for_each_line_that_keeps_files_here_by_the_path_the_root_moves_from(
     lab, syncthing, capsys
 ):
     # A clone of a repo taken off the list, which init kept excluded, and what the owner keeps here by lines
-    # of their own: no init writes a line for either at the new path, so after the move they would sync
-    stignore, src = lab.root.parent / ".stignore", lab.root / "src"
-    for name in ("web", "scratch", "data"):
+    # of their own: no init writes a line for either at the new path, so after the move they would sync. The
+    # root, two deep, and one directory have decomposed names on disk, which Syncthing matches in either form
+    stignore, src, kept = lab.root.parent.parent / ".stignore", lab.root / "src", lab.tmp / "kept"
+    for name in ("web", "data", "caf\u00e9", "re\u0301sume\u0301", "ref/x"):
         (src / name).mkdir(parents=True)
-    lines = [BEGIN.decode(), "**/.git", "/app/.git", "/app/local", "/app/src/gone", "/app/src/web", OTHERS]
-    mine = ["app/src/scratch", "/a*/src/data/*.csv", "**/notes", "/other/src/web", "!/app/src/web/x"]
-    stignore.write_text("\n".join([*lines, END.decode(), *mine]))
+    ours = [f"/clients/Cafe\u0301/{name}" for name in (".git", "local", "src/app", "src/gone", "src/web")]
+    wherever = ["**/notes", "/**/ref", "ref", "ref/**"]  # each matches at the new path too
+    elsewhere = ["/Caf\u00e9/src/ref", "/other/Caf\u00e9/src/ref", "/other/**/ref"]
+    nothing = ["!/clients/Caf\u00e9/src/ref/x", "//clients/Caf\u00e9/src/ref", "/clients/Caf\u00e9"]
+    untold = [BEGIN.decode(), "**/.git", *ours[:-1], OTHERS, END.decode(), *wherever, *elsewhere, *nothing]
+    named = [  # what each names is here, until it is moved away
+        ours[-1],
+        "clients/Cafe\u0301/src/data",
+        "Caf\u00e9/src/caf\u00e9",
+        "**/Caf\u00e9/src/r\u00e9sum\u00e9",
+        "/cl*/Caf\u00e9/src/data/*.csv",
+        "/clients/Caf\u00e9/src/data/**",
+    ]
+    any_path = ["/clients/**/ref", "/cli**/ref", "(?i)/CLIENTS/CAF\u00c9/src/none", "#include .mine"]
+    stignore.write_text("\n".join([*untold, *named, *any_path]))
     said = refused(capsys, "--here", "--park")
-    assert ". The lines: 6: /app/src/web, 9: app/src/scratch, 10: /a*/src/data/*.csv\n" in said
+    told = [f"{number}: {line}" for number, line in enumerate([*named, *any_path], len(untold) + 1)]
+    assert f". The lines: {', '.join(told)}\n" in said
     assert unchanged(lab) and not syncthing.patched and paused(lab.root) == []
-    for name in ("web", "scratch", "data"):
-        (src / name).rename(lab.tmp / name)
+    kept.mkdir()
+    for name in ("web", "data", "caf\u00e9", "re\u0301sume\u0301"):
+        (src / name).rename(kept / name)
+    stignore.write_text("\n".join([*untold, *named]))
     assert cli.main(["handoff", "--here"]) == 0
 
 

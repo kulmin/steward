@@ -526,13 +526,15 @@ def _syncing(
     or ID, or every connected one. Refused, before anything of the project changes, unless Syncthing can carry
     what handoff writes: a folder that sends this host's changes and is not paused (`_folder`), that Syncthing
     says syncs each file the next machine needs (`_carried`), shared with a connected device that shares it
-    back; and unless steward's block of `.stignore` leaves out what it means to (`syncthing.unlinked`)."""
+    back; and unless steward's block of `.stignore` leaves out what it means to (`syncthing.unlinked`),
+    brought up to date once every check that does not read it has passed, so a refusal writes nothing, as the
+    whole file provably does (`init.keep_out`): where it does not, steward cannot tell which files of a
+    delisted clone the next machine needs (`syncthing.unlisted`)."""
     holds = f"the Syncthing folder that holds {root}"
     syncthing.unlinked(root, {repo.name for repo in project.repos})
     scan, folder = _folder(root, environ)
     folder_id = scan["folder"]
     try:
-        _held(root, scan, environ, _carried(root, project, environ))
         peers = _peers(environ, folder)
         if to is not None:
             peers = {device: peer for device, peer in peers.items() if to in (device, peer[0])}
@@ -550,6 +552,8 @@ def _syncing(
                 back = f"{name} does not share it back, so it would not receive the log; share it on {name}"
                 refused = Marked((f"{holds}: {back}, then hand off",))
                 raise Refusal(*refused.marked("Its state", Written(str(shown["remoteState"]))))
+        init.keep_out(root, project, environ)
+        _held(root, scan, environ, _carried(root, project, environ))  # against the block as written
     except syncthing.SHAPE:
         raise syncthing.Unreachable(syncthing.UNREAD) from None
     return scan, devices

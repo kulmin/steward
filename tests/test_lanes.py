@@ -7412,7 +7412,7 @@ def test_a_submodule_refusal_names_what_a_lane_chose_only_after_stewards_step(tm
         modules.write_text("a file\n")
         ends = (
             f"lane lane_X's worktree {tree} holds {modules}, which is not a directory, and steward does not "
-            f"check submodules; inspect them and keep what you need; {lanecmd._removal([modules])}; then "
+            f"check submodules; inspect them and keep what you need; {dispatch.removal([modules])}; then "
             "retire or resume the lane again"
         )
     elif planted:  # nothing in `modules` to name

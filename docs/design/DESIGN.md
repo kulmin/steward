@@ -185,14 +185,14 @@ git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward &&
    excludes it: a literal `/a/b` line naming the directory or an ancestor (one with a slash at its end,
    `/a/b/`, excludes what is below `b` and not `b` itself, as Syncthing reads it), or a literal single-name line
    matching one of its path components, with no `!` include that could reach back in, no `#include` above it
-   and no `#escape=` anywhere in the file, as Syncthing's first matching line decides (`syncthing.decides`, the one rule for every such answer).
+   and no `#escape=` anywhere in the file, as Syncthing's first matching line decides (`ignorefile.decides`, the one rule for every such answer).
    Every step that answer leads to (exclude the path, add `/Projects`, wait for the first sync) names that file's `#include` and `#escape=`
    lines instead where those lines are all that keep the path unproven, as no exclusion added below them makes such a file provable:
    an `#include` line, to put the lines of its file in its place, and an `#escape=` line, to take out and escape with a backslash. A step
    that keeps the path out (exclude it, add `/Projects`) names a `!` line that brings it back the same way, to put below every line that
    excludes the path or narrow so it cannot reach there, which stops what it brings back from syncing through that folder, and comes first
    where the file has no such exclusion yet, so the line it adds stands above the `!` line once that is moved; init's wait for the first
-   sync stays as it is, as there such a line syncs the project on purpose (`syncthing._ignore_step`).
+   sync stays as it is, as there such a line syncs the project on purpose (`ignorefile.ignore_step`).
    Under `~/Projects`, or inside a synced folder, with no `project.toml` yet, plain `init` refuses and says to
    wait for the first sync, so a second machine never creates a competing `project.toml` (phase 4b);
    `install` reports the refusal and goes on. Under `~/Projects` it first writes
@@ -2500,7 +2500,7 @@ and never repeats an unchanged state:
 
 The owner's requirement is to keep the work state portable through a Syncthing sync of `~/Projects`.
 Syncthing copies files, not transactions. A live SQLite database (main file + `-wal` + `-shm`) copied
-mid-write is corrupt or stale, and edits on two machines produce conflict copies (`syncthing.CONFLICT`)
+mid-write is corrupt or stale, and edits on two machines produce conflict copies (`syncrules.CONFLICT`)
 that cannot be merged. **So the database is never synced.**
 
 **Adopted model (root's proposal, refined):**
@@ -3123,8 +3123,8 @@ machine-local, so `init` (which `install` runs) and `resume` register every `pro
 list it yet. So `steward watch sync` adds its lines within a minute, and those of a repo a project lists anew,
 and writes nothing while none is missing. `lane start` does so before it makes a worktree, refused only for a
 fault of its own root or a folder above it, or of a first block (below), and where the whole file does not
-provably ignore what its own root keeps here (`syncthing.keeps`), naming the line, each decided before the
-write, so a refusal leaves the file as it was (`init.keep_out`), `handoff` the same before anything of the
+provably ignore what its own root keeps here (`syncblock.keeps`), naming the line, each decided before the
+write, so a refusal leaves the file as it was (`syncplan.keep_out`), `handoff` the same before anything of the
 project changes, as where the file does not prove it steward cannot tell which files of a delisted clone the
 next machine needs (#690), and `resume` before it clones, so no lane and no clone waits on that minute.
 `steward root` arms the watcher whether or not its host holds the lease; the relay and `steward adopt` start
@@ -3132,7 +3132,7 @@ no watcher, this one neither, while `watch.away` says why, as after
 a handoff or once another host took the lease. A machine on which none runs has its block as the last `init`,
 `resume` or `lane start` there left it.
 
-**A write no person ran only inserts (`syncthing.added`).** The watcher, `lane start`, `resume` and the `init`
+**A write no person ran only inserts (`syncplan.added`).** The watcher, `lane start`, `resume` and the `init`
 that `install` runs (`--unattended`) insert what steward's block lacks of the machine-local lines of each
 project whose `project.toml` loads: its root's `.git` and `.git.partial`, each listed `src/<repo>` and
 `src/.<repo>.clone`, and `local`. Every byte of the file stays. A `project.toml` that is away, cut or lists
@@ -3150,18 +3150,18 @@ root outside `~/Projects` adds to a block that is there and never starts one.
 **A place at fault is left out alone.** A directory steward cannot list, a `project.toml` that does not load, a
 project whose `src`, `local` or listed `src/<repo>` is a link, a name no line can hold, and the root that runs
 it where a project around it ends the scan: such a write
-leaves each out, inserts every other project's lines, and says why, once (`syncthing.added` returns each with
+leaves each out, inserts every other project's lines, and says why, once (`syncplan.added` returns each with
 its cause): the watcher as a `SYNC` line, `resume` and `install`'s `init` as a `WARN`.
 
 **A line of the owner's above the block that may let back in anything the block excludes** (a `!` line, an
 `#include`, an `#escape=`, which changes how Syncthing reads each line after it) is told by the watcher once per line while it stands, by the one check a person's `init` refuses and doctor FAILs
-by (`syncthing._unproven`), whatever else is at fault, whichever project it touches, and also where it happens
+by (`syncblock.unproven`), whatever else is at fault, whichever project it touches, and also where it happens
 to let in nothing that is here. It stops no insertion, as a line more never hurts. Only what
 concerns the file itself (its marker lines, a save that fails, a first block that waits) stops the whole. `init`, `resume`
 and doctor still refuse, or FAIL, for the same faults where their own scan meets them, naming the cause and
 the step.
 
-**`steward init`, run by a person, plans the block anew (`syncthing.planned`)** and prints each line that drops.
+**`steward init`, run by a person, plans the block anew (`syncplan.planned`)** and prints each line that drops.
 It keeps a line of a project's own (one of the forms above) while its path is on this disk, whatever a
 `project.toml` says now, and its
 scan enters no such path, so a lane's worktree left in a gone project's `local/` is no project. It keeps none
@@ -3177,16 +3177,16 @@ whole-tree line a newer steward adds.
 **A line names one path, so what moves away from it syncs.** `steward init --new`, and plain `init` where it
 waits for a `project.toml`, refuse around a project or a checkout, in the new root's `src/` too, before they
 write anything: the step is a `project.toml` that lists each checkout, written first, then plain `init`. And
-`handoff --here` refuses before a root moves on this machine (`syncthing.stranded`, `docs/move-root.md`) for
+`handoff --here` refuses before a root moves on this machine (`move.stranded`, `docs/move-root.md`) for
 each line of the file, the owner's too, that names a path in the root which is here and which
-`syncthing.excluded` would not exclude at the new path: a delisted repo's clone, or what an owner's line keeps
+`syncrules.excluded` would not exclude at the new path: a delisted repo's clone, or what an owner's line keeps
 here. It reads a line up to its first wildcard, as steward does not tell what one matches, and looks for each name
 of the path in either Unicode form. A `**` among the names of the root's own path, a `(?i)` line for a path in
 the root and an `#include` or `#escape=`, which steward does not follow, each count as naming the whole root, so each
 refuses. A line that matches at any depth (`scratch`, `**/scratch`, `/**/scratch`) does at the new path too,
 so it passes.
 
-`init.block` is the one writer of both, under one lock of this host's (`stignore.lock` beside the registry) from
+`syncplan.write` is the one writer of both, under one lock of this host's (`stignore.lock` beside the registry) from
 the plan to the write, so no coordinator puts back a block another has just renewed. No lock of steward's binds
 an editor or Syncthing's GUI, so it reads the file again right before the write, and plans anew where it
 differs. Where the watcher leaves a place out, finds such a line of the owner's or cannot write at all, the log holds why (`sync.stuck`), said as
@@ -3200,7 +3200,7 @@ syncs in, so the tool's clone never syncs wherever its root is (#471, #646); a l
 outside `~/Projects` adds none. The scan that finds them
 is one walk of `~/Projects` per run, bounded: it enters no project's root and no checkout, nor a `.git` or a
 `node_modules` anywhere, but it does enter a `src/` outside a project, nor Syncthing's own (`.stfolder`, `.stversions`, a conflict copy, a
-`.syncthing.*.tmp`: `syncthing.own`, the one definition the needed set reads too), so a `project.toml` inside a
+`.syncthing.*.tmp`: `syncrules.own`, the one definition the needed set reads too), so a `project.toml` inside a
 project or a checkout is not another project, nor is the old copy Syncthing's versioning keeps of one
 under `.stversions/`, and a directory it cannot list refuses, never read as empty. Each `project.toml` it
 finds is read by `config.load`, so each of its values is checked for its type and form as that project's own
@@ -3213,41 +3213,41 @@ keeps there) gets its own exclusion too: the generator excludes every directory 
 `src/` too, that holds a `.git` and no `project.toml`. Inside a registered project, whose block excludes only its root `.git` and the `.git.partial` that `init`
 makes it in, its listed `src/<repo>` clones, each with the dot-name `src/.<repo>.clone` it is cloned in, and `local`, the whole-tree `**/.git` excludes the `.git` of each other nested
 checkout at any depth (`src/legacy/*/.git`, `src/knowledgebase/.git`), with no walk of the reference code,
-so it still syncs without its `.git`, as `syncthing.excluded` has it. Each line excludes a path by its name
+so it still syncs without its `.git`, as `syncrules.excluded` has it. Each line excludes a path by its name
 under `~/Projects`, and Syncthing follows no link: it syncs what a link leads to by that target's own path,
 which no line excludes. So `resume` refuses, before the block is written, where any project's `src`, `local`
 or listed `src/<repo>` is a link, by lstat, steward's own project too, and `handoff` refuses so for its
-project (`syncthing.unlinked`), naming the link and the fix, a directory there in its place; neither follows a
+project (`syncplan.unlinked`), naming the link and the fix, a directory there in its place; neither follows a
 link to exclude where it leads. What a project's root syncs is one definition in
-steward (`syncthing.excluded`: the whole-tree exclusions and the project's block), which this generation
+steward (`syncrules.excluded`: the whole-tree exclusions and the project's block), which this generation
 writes as lines and `handoff` checks Syncthing against (§6.6 step 6); a clone in `src/` that the block excludes
 as the project's own though no `[[repos]]` entry names it now (a delisted repo's) does not sync either, so
-`handoff` asks nothing of it (`syncthing.unlisted`) unless a line above the block lets it back in, but it does
+`handoff` asks nothing of it (`syncblock.unlisted`) unless a line above the block lets it back in, but it does
 ask for other code a line keeps here, as of a
 checkout excluded whole before the project was. It compares each name as Syncthing's
-matcher does (`syncthing.folded`, which `synced`'s reading of a `.stignore` uses too): case-insensitively on
+matcher does (`ignorefile.folded`, which `synced`'s reading of a `.stignore` uses too): case-insensitively on
 macOS, where Syncthing's patterns always are, else only for a `(?i)` pattern, so a reference code's `Dist/`
 is excluded on a Mac and synced on Linux, as Syncthing does; lowered as Go's `strings.ToLower` lowers, each
 character alone (U+0130 to `i`, no final sigma). No live `.git` syncs, including the
 nested ones such as those under `CargoClaimSolutions/`. Until steward writes the ignore file (phase 4b),
 `doctor`'s `root.repo` check warns when a Syncthing folder may sync the root's `.git`, and says to exclude it
 there.
-`doctor` checks that the ignore file holds the block a person's `init` would write now (`syncthing.current`):
+`doctor` checks that the ignore file holds the block a person's `init` would write now (`syncblock.current`):
 it FAILs, naming `steward init`, for a line the block lacks, and for any more than that but a project's own line of a
 path gone from this disk, as another may keep needed files here or let local ones out, and a gone checkout's
 would keep a project made at its path since from coming here. It checks that the root syncs by the
 predicate below and its folder is shared with another device, warns on a Syncthing conflict copy in
-`memory/` and FAILs on one in the log, each by resume's test of a conflict copy (`syncthing.copied`). A file
-is one exactly when its name is one Syncthing gives a copy (`syncthing.CONFLICT`, v2.1.7's `conflictName`):
+`memory/` and FAILs on one in the log, each by resume's test of a conflict copy (`syncrules.copied`). A file
+is one exactly when its name is one Syncthing gives a copy (`syncrules.CONFLICT`, v2.1.7's `conflictName`):
 `<stem>.sync-conflict-<8 digits>-<6 digits>-<7 characters of A-Z2-7><ext>`, `<ext>` empty or one dot and no
 other. A note, a folder or Syncthing's `.syncthing.<name>.tmp` that only holds `.sync-conflict-` is none.
 
 **The folder (#454).** After it writes the block, `init` makes `~/Projects` a Syncthing folder of its own
-through the REST API (`syncthing.share`): ID `steward-projects`, labelled Projects, send and receive, with
+through the REST API (`syncshare.share`): ID `steward-projects`, labelled Projects, send and receive, with
 this device alone. A folder already at `~/Projects`, matched by identity, is left as it is. Steward never
 changes another folder.
 
-Whether a root syncs correctly is one predicate (`syncthing.unsynced`), which `init`, `doctor` and `resume`
+Whether a root syncs correctly is one predicate (`syncshare.unsynced`), which `init`, `doctor` and `resume`
 all decide by, each reason with the one fix that clears it, in the same words:
 - no folder lies inside `~/Projects`, as one the owner made for a single project: it never reads
   `~/Projects/.stignore`, so the owner removes it in Syncthing's GUI, even beside a `~/Projects` folder;
@@ -3257,12 +3257,12 @@ all decide by, each reason with the one fix that clears it, in the same words:
 - `~/Projects` is a folder, which `init` makes;
 - no line of `~/Projects/.stignore`, the owner's below the block too, provably excludes the root or its
   `project.toml`, `rules/`, `state/`, `memory/` or `vault/`, as Syncthing's first matching line decides
-  (`syncthing.decides`), named by its number in the file as it is on disk. Such a line is always the
+  (`ignorefile.decides`), named by its number in the file as it is on disk. Such a line is always the
   owner's: `planned` refuses a block that excludes a root it registers (one under a directory a whole-tree
   line names, a `target`, say), naming the move, so steward never writes one, nor names its own line;
 - no name on this disk under `~/Projects` differs only by case, folded as a macOS peer folds it
-  (`syncthing.folded`), from one the folder holds: each project here and each directory on its way, and each
-  name at the top of the folder's index (`syncthing.indexed`, `/rest/db/browse`), which holds the names of
+  (`ignorefile.folded`), from one the folder holds: each project here and each directory on its way, and each
+  name at the top of the folder's index (`syncshare.indexed`, `/rest/db/browse`), which holds the names of
   every device that shares it, unless the folder is paused (#471). A browse walks the whole index (#530), so
   steward skips it while the index counts as many items as this device has, this device needs none
   (`/rest/db/status`, a read of Syncthing's counts) and no two names at the top of `~/Projects` on this
@@ -3317,7 +3317,7 @@ root is not under `~/Projects`.
     `sync` line FAILs, as the memory then syncs nowhere (§6.3, #454); it names any other state and its fix,
     and warns on each `unmerged-<host>-<UTC date>` folder init made, so a note whose name only shares a part
     with it, like `unmerged-prs.md`, gets no warning, and on each conflict copy there by resume's test
-    (`syncthing.copied`, §6.3), so a note whose name only holds Syncthing's mark, like
+    (`syncrules.copied`, §6.3), so a note whose name only holds Syncthing's mark, like
     `howto.sync-conflict-resolution.md`, gets no warning either, and resume does not refuse it.
   - **Claude's own overrides are named, never followed.** While `autoMemoryDirectory` is set in a settings
     file Claude reads, or `CLAUDE_COWORK_MEMORY_PATH_OVERRIDE`, `CLAUDE_CODE_REMOTE_MEMORY_DIR` or
@@ -3776,7 +3776,7 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     cannot look at, its folder a link to nothing included; unused unless the backend is `keepassxc` and
     `agent_prefix` is set.
 - **One writer and merging.** Only the lease holder writes the vault. If Syncthing still produces
-  a conflict copy of `agents.kdbx` (`syncthing.CONFLICT`), `handoff` and `resume` stop and name the copy.
+  a conflict copy of `agents.kdbx` (`syncrules.CONFLICT`), `handoff` and `resume` stop and name the copy.
   They never merge it themselves, since only the owner's own process holds the vault password (#373): the
   owner runs `keepassxc-cli merge -s <vault> <conflict copy>` at their terminal, then archives the copy.
 - **Existing secret sources** are mapped by name in `project.toml`:
@@ -3970,10 +3970,10 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    lane's, and its worktree, which its park removed once it was clean and pushed, refuses, named, while it
    is there again. `heavy` adds its slots and locks with the dev stacks, containers and browser pages it
    starts (the cleanup rules), each then stopped or refused here the same way.
-5. **Vault.** No Syncthing conflict copy of the agent vault `agents.kdbx` (`syncthing.CONFLICT`) exists
+5. **Vault.** No Syncthing conflict copy of the agent vault `agents.kdbx` (`syncrules.CONFLICT`) exists
    (§6.5, one writer); the owner merges one at their own terminal.
 6. **Syncthing.** First, the project's `src`, `local` and each listed `src/<repo>` is no link, by lstat, as
-   §6.3's block excludes each by its path alone (`syncthing.unlinked`, resume's step 4 too); then Syncthing's
+   §6.3's block excludes each by its path alone (`syncplan.unlinked`, resume's step 4 too); then Syncthing's
    REST API answers (`syncthing.rest`) and can carry the state: a folder holds the project, matched by
    identity (a case-insensitive filesystem or a bind mount names it otherwise), and the project's path in it
    is found here, before any change; the folder sends this host's changes (it is no receive-only or
@@ -3981,10 +3981,10 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    least one device that shares the folder, is connected, and each device the sync waits for shares the folder
    back (`/rest/db/completion`'s `remoteState` is `valid`); then, for a root under `~/Projects`, the block has
    every line of the project's, added as `lane start` adds them, and the whole `.stignore` provably ignores
-   what they exclude, decided before the write, so a refusal leaves the file as it was (`init.keep_out`, §6.3,
+   what they exclude, decided before the write, so a refusal leaves the file as it was (`syncplan.keep_out`, §6.3,
    #690); last, against the block as written, Syncthing itself says it syncs each file the next machine needs.
    That is each regular file of the root that steward's own sync rules leave to Syncthing, by the one
-   definition §6.3's `.stignore` is generated from (`syncthing.excluded`), so a file steward starts to sync is
+   definition §6.3's `.stignore` is generated from (`syncrules.excluded`), so a file steward starts to sync is
    checked with no change here: `project.toml`, `rules/`, the log, the blobs, the vault, memory, the reference
    code, `archive/` and `drop/` alike. Only what steward never reads is left out: a name that starts with a
    dot (a `.DS_Store`, steward's staging files, Syncthing's own; `init` writes the root's `.gitignore` anew)
@@ -4084,7 +4084,7 @@ repository and submodule it makes is whole, with no filter, so the owner's git w
 Nothing resume makes sits in the synced folder before its exclusion is in effect: step 4's registration and
 `.stignore` block come first, before step 1, which writes `local/`, and the arbiter's clone in step 2. Before
 anything is written, resume refuses unless the root syncs correctly through `~/Projects` (§6.1, §6.3's
-predicate, `syncthing.unsynced`), as no other folder reads that `.stignore`; it refuses where the folder
+predicate, `syncshare.unsynced`), as no other folder reads that `.stignore`; it refuses where the folder
 that holds it (handoff's lookup) is paused or sends nothing, refuses a root its bounded scan does not reach (one inside another project, say), which no block would exclude, and reads the whole `.stignore` it is
 about to write as Syncthing's first matching line reads it, against one probe of each exclusion §6.3
 requires: each whole-tree name wherever it is, each suffix's class of names (`*.db-wal`), which only a
@@ -4106,7 +4106,7 @@ epoch, and that the owner corrects the cause on this machine.
    There must be no conflict copies; a vault copy is named for the owner to merge (§6.5). The check is
    handoff's code: no conflict copy is in what syncs of the root (handoff's walk), the vault's named first;
    the folder that holds the root is found by identity, sends and is not paused; Syncthing's need list
-   (`/rest/db/need`, page by page) holds no file of the root that `syncthing.needed`, the one needed set
+   (`/rest/db/need`, page by page) holds no file of the root that `syncrules.needed`, the one needed set
    handoff checks, names; and when origin's lease is another host's release that steward pushed (its commit
    records a clock), that host's `lease.released` event is in the log here, the last it wrote before its
    handoff waited for the sync: else wait, or, if that host is gone for good, `--steal` with the owner's OK.
@@ -4407,7 +4407,7 @@ How to handle it flexible?"*
        in a plain `claude --dangerously-skip-permissions`, or, where it shows none, add the key to the
        user's file by hand); the key only in `managed-settings.json` beside one of them counts for steward
        though Claude ignores it, and the lane stops at the warning. Steward reads the rest in
-       `orcabackend.bypass_unaccepted`, as init's memory check, `init.claude_memory` and `trust` read them,
+       `orcabackend.bypass_unaccepted`, as init's memory check, `memory.claude_memory` and `trust` read them,
        through one reader in `environment`: the config directory in NFC (`claude_dir`), where Claude reads its
        settings and the older `.config.json`, while its `.claude.json` is at the path as given
        (`claude_config`); the one list of settings files (`claude_settings`); and one reader

@@ -1,15 +1,24 @@
-"""`steward memory` (DESIGN §6.4): the project's notes, written where a Codex root loads them."""
+"""The project's notes where each agent loads them (DESIGN §6.4): Claude's memory path for the root linked to
+`<root>/memory/` (`link_memory`), and `steward memory`, which writes them where a Codex root loads them."""
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import errno
 import os
+import string
 import sys
+import time
+from collections.abc import Mapping
 from pathlib import Path
 
-from steward import events, log, orcabackend, syncthing
+from steward import environment, events, log, orcabackend, syncrules
 from steward.dispatch import Refused, parts
-from steward.project import resolve, working_dir
+from steward.project import ProjectError, resolve, working_dir
+
+# The folder `link_memory` moves a machine's own notes aside into, by host id and UTC date; doctor finds it.
+UNMERGED = "unmerged-{host}-{day}"
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -68,7 +77,7 @@ def export(root: Path) -> tuple[Path, int]:
             for entry in entries
             if entry.name.endswith(".md")
             and entry.is_file(follow_symlinks=False)
-            and syncthing.original(entry.name) is None
+            and syncrules.original(entry.name) is None
         ]
     names.sort(key=lambda name: (name != "MEMORY.md", name))
     text = [
@@ -83,3 +92,108 @@ def export(root: Path) -> tuple[Path, int]:
         text += [b"\n## ", os.fsencode(name), b"\n\n", body, b"" if body.endswith(b"\n") else b"\n"]
     events.replace(home / "AGENTS.md", b"".join(text), top=home.parents[1])
     return home / "AGENTS.md", len(names)
+
+
+def claude_memory(root: Path, environ: Mapping[str, str]) -> Path:
+    """Where Claude Code keeps the memory of sessions at the root, as Claude Code 2.1.316 computes it: in
+    `environment.claude_dir`, at `projects/<slug>/memory`. The slug is the physical path of
+    the session's git root, which for the root is the root itself, with each UTF-16 unit that is not an ASCII
+    letter or digit made `-`; past 200 units it is cut there and ends in `-` and the path's 32-bit Java string
+    hash, its absolute value in base 36. A lane's session is keyed by its clone's main checkout instead."""
+    units = os.fsencode(events.real(root)).decode().encode("utf-16-le")
+    codes = [int.from_bytes(units[at : at + 2], "little") for at in range(0, len(units), 2)]
+    slug = "".join(chr(code) if chr(code) in string.ascii_letters + string.digits else "-" for code in codes)
+    if len(slug) > 200:
+        hashed = 0
+        for code in codes:
+            hashed = (hashed * 31 + code) & 0xFFFFFFFF
+        hashed, digits = abs(hashed - (hashed >> 31 << 32)), ""
+        while hashed or not digits:
+            hashed, digit = divmod(hashed, 36)
+            digits = (string.digits + string.ascii_lowercase)[digit] + digits
+        slug = f"{slug[:200]}-{digits}"
+    return environment.claude_dir(environ) / "projects" / slug / "memory"
+
+
+def memory_overrides(root: Path, environ: Mapping[str, str]) -> list[str]:
+    """A warning for each of Claude Code's own overrides (2.1.316) in effect: each moves its memory for the
+    root away from `claude_memory`'s path, so the link there shares nothing. Named, never followed, they are
+    `autoMemoryDirectory` in any settings file it reads, and three variables a host may set."""
+    link = claude_memory(root, environ)
+    named = [
+        name
+        for name, value in [
+            ("CLAUDE_COWORK_MEMORY_PATH_OVERRIDE", environ.get("CLAUDE_COWORK_MEMORY_PATH_OVERRIDE")),
+            ("CLAUDE_CODE_REMOTE_MEMORY_DIR", environ.get("CLAUDE_CODE_REMOTE_MEMORY_DIR")),
+            (
+                "CLAUDE_CODE_PROJECT_DIR_NAME with CLAUDE_CONFIG_DIR",
+                environ.get("CLAUDE_CONFIG_DIR") and environ.get("CLAUDE_CODE_PROJECT_DIR_NAME"),
+            ),
+        ]
+        if value
+    ]
+    for settings in [
+        *environment.claude_settings(environ),
+        root / ".claude" / "settings.local.json",
+        root / ".claude" / "settings.json",
+    ]:
+        try:
+            read, _ = environment.claude_json(settings)
+        except environment.ClaudeFileError:  # missing, or no value read finds: Claude skips it
+            continue
+        if isinstance(read, dict) and read.get("autoMemoryDirectory") is not None:
+            named.append(f"autoMemoryDirectory in {settings}")
+    return [
+        f"{name} moves Claude's memory away from {link}, so it is not shared through {root / 'memory'};"
+        " unset it to share it"
+        for name in named
+    ]
+
+
+def link_memory(root: Path, environ: Mapping[str, str]) -> None:
+    """Make Claude's memory path for the root a link to the root's `memory/`, which syncs, so every machine
+    with the root recalls the same notes (DESIGN §6.4). A link there already must lead to it. An empty
+    directory there, which Claude makes at each session start, is only removed. One with notes moves whole,
+    never note by note, as Syncthing may write into `memory/` at any moment: into an empty `memory/` by one
+    rename, else intact to `memory/unmerged-<host>-<UTC date>/`, to be merged by hand; across filesystems
+    nothing moves. Only the root's path is linked: a lane's session keys its memory by its clone
+    (`claude_memory`)."""
+    shared, link = root / "memory", claude_memory(root, environ)
+    shared.mkdir(exist_ok=True)
+    # By identity, so a path that leads there through a link above it never moves a note onto itself.
+    if events.same(link, shared):
+        print(log.inert(f"ok: {link} leads to {shared}"))
+        return
+    link.parent.mkdir(parents=True, exist_ok=True)
+    while True:  # until the link is made, as a running Claude session may make its directory again meanwhile
+        try:
+            link.symlink_to(shared, target_is_directory=True)
+            break
+        except FileExistsError:
+            if link.is_symlink():
+                raise ProjectError(
+                    f"{link} is a link that does not lead to {shared}: move its notes there, then remove it"
+                    " and init again"
+                ) from None
+        with contextlib.suppress(OSError):  # it removes only an empty directory, which holds no notes
+            link.rmdir()
+            continue
+        try:
+            os.rename(link, shared)  # replaces only an empty directory
+            print(log.inert(f"moved: {link} to {shared}"))
+        except OSError as error:
+            if error.errno == errno.EXDEV:  # a copy would lose a note Claude writes during it
+                raise ProjectError(
+                    f"{link} is on another filesystem than {shared}, so init moves no note: with no Claude"
+                    f" session at {root}, copy its notes into {shared}, merging any there, delete it, then"
+                    " init again"
+                ) from None
+            if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                raise
+            aside = shared / UNMERGED.format(
+                host=events.host_id(root, environ, create=True), day=time.strftime("%Y-%m-%d", time.gmtime())
+            )
+            os.rename(link, aside)
+            warning = f"{shared} holds notes, so {link} moved to {aside}: merge its notes, then delete it"
+            print(log.inert(f"WARN: {warning}"))
+    print(log.inert(f"linked: {link} to {shared}"))

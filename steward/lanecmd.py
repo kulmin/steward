@@ -323,7 +323,7 @@ def start(
 ) -> int:
     """`lane start`; or, `redispatched`, the lane `lane redispatch` starts in place of a parked one, which it
     records on that lane."""
-    from steward import init  # which imports this module
+    from steward import syncplan  # which imports this module
     from steward.pr import breaker
 
     project = config.load(root)
@@ -397,7 +397,7 @@ def start(
     # Dispatch: re-read from origin each time, once the source's own refusals are past, before anything
     # changes or a Run is bound.
     lease.hold(root, environ)
-    init.keep_out(root, project, environ)  # so no lane's worktree syncs
+    syncplan.keep_out(root, project, environ)  # so no lane's worktree syncs
     # The lane slots and the host's memory, their lock and the cache the slots are counted from, before
     # anything is made or a resumed lane is stopped, which frees what the resume takes; counted again as the
     # launch record takes this lane's (below), which a start that took the last meanwhile refuses

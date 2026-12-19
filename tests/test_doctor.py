@@ -41,16 +41,20 @@ from steward import (
     inbox,
     init,
     lanes,
+    move,
     now,
     orca,
     orcabackend,
     plain,
     process,
+    syncblock,
+    syncplan,
     syncthing,
     watch,
 )
 from steward.config import load
 from steward.dispatch import RESTORE
+from steward.memory import claude_memory, link_memory
 from steward.project import register, registry_path
 
 IN_ORCA = {"ORCA_TERMINAL_HANDLE": "term_1", "ORCA_PANE_KEY": "pane_1"}
@@ -73,7 +77,7 @@ def project(isolated_env, shared, made, monkeypatch):
     accepted Claude's Bypass Permissions warning, as in an Orca lab (#572)."""
     root = initialised(isolated_env / "Projects" / "my project", made)
     accept_bypass(isolated_env)
-    init.link_memory(root, os.environ)
+    link_memory(root, os.environ)
     blocked(root)
     monkeypatch.chdir(root)
     monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
@@ -82,7 +86,7 @@ def project(isolated_env, shared, made, monkeypatch):
 
 def blocked(root):
     """~/Projects/.stignore with steward's block as init writes it for `root`'s project.toml now."""
-    (root.parent / ".stignore").write_bytes(syncthing.planned(root.parent, root)[2])
+    (root.parent / ".stignore").write_bytes(syncplan.planned(root.parent, root)[2])
 
 
 def in_orca(root):
@@ -139,7 +143,7 @@ def test_the_moved_line_names_a_registry_it_cannot_read(project, tmp_path):
 
 def test_the_moved_line_names_syncthing_folders_left_paused_though_the_move_never_came(project):
     (project / "local" / "moved-from").write_text(str(project))
-    (project / "local" / syncthing.PAUSED).write_text("projects")
+    (project / "local" / move.PAUSED).write_text("projects")
     step = (
         "do the `mv` first, then run `steward init` at the new path; only to abandon it, "
         f"run `steward init {init.quoted(project)}`"
@@ -1218,7 +1222,7 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
             "a line in the block that keeps the log here": "/my project/state/log",
         }[case]
         (root / "src" / "ref").mkdir(parents=True)
-        heading, text = syncthing.OTHERS + "\n", (projects / ".stignore").read_text()
+        heading, text = syncblock.OTHERS + "\n", (projects / ".stignore").read_text()
         after = f"{heading}{line}\n" if "checkout" in case else f"{line}\n{heading}"
         (projects / ".stignore").write_text(text.replace(heading, after))
         last = (projects / ".stignore").read_text().splitlines().index(line) + 1
@@ -1264,7 +1268,7 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         (projects / ".stignore").write_bytes(b"#escape=|\n" + (projects / ".stignore").read_bytes())
     elif case == "outside ~/Projects":
         root = initialised(tmp_path / "project", made)
-        init.link_memory(root, os.environ)
+        link_memory(root, os.environ)
     elif case.startswith("two of the owner's folders by case"):  # neither a project (#530)
         (projects / "Notes").mkdir()
         (projects / "notes").mkdir()
@@ -1456,7 +1460,7 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
     ],
 )
 def test_doctor_names_the_state_of_claudes_memory_link_and_each_conflict_copy(project, tmp_path, state):
-    link, shared = init.claude_memory(project, os.environ), project / "memory"
+    link, shared = claude_memory(project, os.environ), project / "memory"
     run, path = f"run `steward init '{project}'`", f"Claude's memory path {link}"
     if state in ("missing", "a directory", "a link elsewhere"):
         link.unlink()
@@ -1584,7 +1588,7 @@ def test_doctor_warns_instead_of_ok_while_an_override_moves_claudes_memory_away(
         "CLAUDE_CODE_REMOTE_MEMORY_DIR": {"CLAUDE_CODE_REMOTE_MEMORY_DIR": "/elsewhere"},
         "CLAUDE_COWORK_MEMORY_PATH_OVERRIDE": {"CLAUDE_COWORK_MEMORY_PATH_OVERRIDE": "/elsewhere"},
     }.get(override, {})
-    link, shared = init.claude_memory(project, environ), project / "memory"
+    link, shared = claude_memory(project, environ), project / "memory"
     named = f"autoMemoryDirectory in {settings}" if settings else override
     report = doctor.diagnose(str(project), environ, project)
     assert [

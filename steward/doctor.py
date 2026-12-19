@@ -26,9 +26,11 @@ from steward import (
     events,
     expect,
     handoff,
+    ignorefile,
     lanecmd,
     lanes,
     log,
+    move,
     now,
     orca,
     orcabackend,
@@ -36,30 +38,22 @@ from steward import (
     process,
     scrub,
     secret,
+    syncblock,
+    syncplan,
+    syncrules,
+    syncshare,
     syncthing,
     watch,
 )
 from steward.config import Config, ConfigError, load
 from steward.dispatch import Marked, Written
 from steward.inbox import cannot_pull, coordinates, kept, unacknowledged
-from steward.init import (
-    MOVED,
-    ORCA_REMOVE,
-    UNMERGED,
-    claude_dirs,
-    claude_memory,
-    clones,
-    guard_root,
-    made_by_steward,
-    memory_overrides,
-    move_record,
-    moved_from,
-    own_gits,
-    quoted,
-    root_git,
-)
+from steward.init import ORCA_REMOVE, guard_root, quoted
+from steward.memory import UNMERGED, claude_memory, memory_overrides
+from steward.move import MOVED, claude_dirs, move_record, moved_from, own_gits
 from steward.orcabackend import bypass_unaccepted, owner_config, said
 from steward.project import ProjectError, registered, registry_path, resolve, working_dir
+from steward.repositories import clones, made_by_steward, root_git
 
 # The oldest git steward runs on: `root_git` pins GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM (git 2.32), and
 # project discovery reads `rev-parse --path-format=absolute` (git 2.31).
@@ -286,13 +280,13 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         for detail in unsynced:
             check("sync", "FAIL", *detail)
         if not unsynced:
-            check("sync", "OK", f"{config.root} syncs through {syncthing.projects(environ)}")
+            check("sync", "OK", f"{config.root} syncs through {syncrules.projects(environ)}")
         repos = {repo.name for repo in config.repos}
         for status, detail in _memory(config.root, environ, synced=not unsynced, repos=repos):
             check("memory", status, detail)
         for copy in sorted(events.log_dir(config.root).rglob("*")):  # whose events no view reads (#496)
-            if syncthing.copied(PurePosixPath(*copy.relative_to(config.root).parts), repos):
-                check("log", "FAIL", *syncthing.merge(copy))
+            if syncrules.copied(PurePosixPath(*copy.relative_to(config.root).parts), repos):
+                check("log", "FAIL", *syncrules.merge(copy))
         check("root.guard", *_root_guard(config.root))
     if config:
         check("local", *_local(config.root))
@@ -532,7 +526,7 @@ def _root_repo(root: Path) -> tuple[str, ...]:
     problems: list[tuple[str, ...]] = [
         Marked((remove,)).marked("The remote", Written(remote)) for remote in filter(None, remotes)
     ]
-    if step := syncthing.synced(root / ".git"):
+    if step := ignorefile.synced(root / ".git"):
         problems.append((f"a Syncthing folder may sync {root / '.git'}; {step}",))
     if problems:
         return "WARN", *lanecmd._joined(problems)
@@ -541,24 +535,24 @@ def _root_repo(root: Path) -> tuple[str, ...]:
 
 def _sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     """Why the root syncs to no other machine, each reason as a line's parts; none when it does (DESIGN §6.3):
-    `~/Projects/.stignore` must hold steward's block as init writes it now (`syncthing.planned`), but for a
-    line of a path that is gone (`syncthing.current`), the root must sync correctly through ~/Projects
-    (`syncthing.unsynced`, the predicate init and resume decide by too), and then the Syncthing folder that
+    `~/Projects/.stignore` must hold steward's block as init writes it now (`syncplan.planned`), but for a
+    line of a path that is gone (`syncblock.current`), the root must sync correctly through ~/Projects
+    (`syncshare.unsynced`, the predicate init and resume decide by too), and then the Syncthing folder that
     holds it (`handoff._folder`, which also refuses one paused or sending nothing) must load that `.stignore`,
     in Syncthing's own words where it cannot, and be shared with another device (`handoff._peers`). Each fix
     is named; `steward init` writes the block and makes the folder."""
-    projects, init = syncthing.projects(environ), f"run `steward init {quoted(root)}`"
+    projects, init = syncrules.projects(environ), f"run `steward init {quoted(root)}`"
     found: list[tuple[str, ...]] = []
     try:
         path = projects / ".stignore"
-        roots, kept, text = syncthing.planned(projects, root)
-        if syncthing.current(path, kept, text):
+        roots, kept, text = syncplan.planned(projects, root)
+        if syncblock.current(path, kept, text):
             text = kept  # what the root syncs by, the line of a path that is gone too
         else:
             found.append((f"{path} lacks steward's block as steward writes it now; {init}",))
         folders = syncthing.rest(environ, "/rest/config/folders")
-        index = syncthing.indexed(environ, projects, folders)
-        reasons = syncthing.unsynced(projects, root, (roots, kept, text), folders, index, init)
+        index = syncshare.indexed(environ, projects, folders)
+        reasons = syncshare.unsynced(projects, root, (roots, kept, text), folders, index, init)
         found += reasons
         if not reasons:  # so the folder that holds the root is ~/Projects
             folder = handoff._folder(root, environ)[1]
@@ -595,10 +589,10 @@ def _root_guard(root: Path) -> tuple[str, ...]:
 
 
 def _memory(root: Path, environ: dict[str, str], synced: bool, repos: set[str]) -> list[tuple[str, str]]:
-    """Whether Claude's memory path for the root leads to the root's `memory/` (`init.link_memory`), and
+    """Whether Claude's memory path for the root leads to the root's `memory/` (`memory.link_memory`), and
     whether that syncs (`_sync`'s answer, `synced`), each of Claude's overrides that moves its memory away
     from that path, so it is not shared, each folder of a machine's own notes that init moved into `memory/`,
-    and each Syncthing conflict copy there, by resume's test (`syncthing.copied`) of a root whose `[[repos]]`
+    and each Syncthing conflict copy there, by resume's test (`syncrules.copied`) of a root whose `[[repos]]`
     are named `repos` (§6.3)."""
     shared, link = root / "memory", claude_memory(root, environ)
     init, path = f"run `steward init {quoted(root)}`", f"Claude's memory path {link}"
@@ -627,7 +621,7 @@ def _memory(root: Path, environ: dict[str, str], synced: bool, repos: set[str]) 
         *(
             ("WARN", f"{copy} is a Syncthing conflict copy: merge what it adds into its note, then delete it")
             for copy in sorted(shared.rglob("*"))
-            if syncthing.copied(PurePosixPath(*copy.relative_to(root).parts), repos)
+            if syncrules.copied(PurePosixPath(*copy.relative_to(root).parts), repos)
         ),
     ]
 
@@ -635,7 +629,7 @@ def _memory(root: Path, environ: dict[str, str], synced: bool, repos: set[str]) 
 def _local(root: Path) -> tuple[str, str]:
     """Where this host keeps the project's runtime data (DESIGN §5), which never syncs (§6.3)."""
     local = root / "local"
-    if step := syncthing.synced(local):
+    if step := ignorefile.synced(local):
         return "WARN", f"a Syncthing folder may sync {local}; {step}"
     return "OK", f"{local}: lane worktrees, logs, locks and launch records, watcher state, the cache"
 
@@ -993,12 +987,12 @@ def _moved(project: Config, environ: dict[str, str], reachable: bool) -> list[tu
     the Syncthing folders paused for the move, which stay so until `steward init`, run only after the `mv`
     but to abandon the move, as it resumes them with the block on the old path; its registration, Claude's
     project directory of the root or of a clone there, and a git directory
-    of steward's that leads into it, which `steward init` clears (`init._move`); and each Orca repo there,
+    of steward's that leads into it, which `steward init` clears (`move.finish`); and each Orca repo there,
     which only the owner can remove. One that cannot be looked at is named, never read as nothing left."""
     root = project.root
     init = f"run `steward init {quoted(root)}`"
     try:
-        old, recorded, folders = moved_from(root), move_record(root), syncthing.paused(root)
+        old, recorded, folders = moved_from(root), move_record(root), move.paused(root)
     except OSError as error:
         return [("FAIL", f"{events.local_dir(root) / MOVED} cannot be read: ", *dispatch.parts(error))]
     finish = init

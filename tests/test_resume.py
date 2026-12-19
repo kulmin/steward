@@ -69,13 +69,17 @@ from steward import (
     lanecmd,
     lanes,
     lease,
+    move,
     process,
     project,
+    repositories,
     secret,
     watch,
 )
 from steward import resume as resume_module
-from steward.syncthing import BEGIN, END, OTHERS, TREE, ignores
+from steward.memory import claude_memory
+from steward.syncblock import BEGIN, END, OTHERS, ignores
+from steward.syncrules import TREE
 
 TAKER = "taker"  # the second machine's host id
 AGAIN = "; `steward resume` again is safe"
@@ -267,7 +271,7 @@ def test_a_resume_takes_over_a_root_handed_off_on_another_and_runs_again_safely(
     ) in ignores
     assert {lab.taker, lab.projects / "steward"} <= set(project.registered(os.environ))
     assert git("ls-files", cwd=lab.taker) == ".gitignore\nproject.toml\nrules/touch-it-move-it.md"  # its own
-    link = init.claude_memory(lab.taker, os.environ)  # 5
+    link = claude_memory(lab.taker, os.environ)  # 5
     assert link.is_symlink() and link.resolve() == (lab.taker / "memory").resolve()
     # And each agent's guard at the root, which Syncthing did not carry
     settings = json.loads((lab.taker / ".claude" / "settings.local.json").read_text())
@@ -344,7 +348,7 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
 
     coordinating(monkeypatch, lab.root)
     assert cli.main(["init"]) == 0
-    link = init.claude_memory(lab.root, os.environ)
+    link = claude_memory(lab.root, os.environ)
     (link / "from-a.md").write_text("a's note\n")  # as Claude on A writes it
     assert memory(lab.root) == [("OK", f"{link} leads to {lab.root / 'memory'}")]
     monkeypatch.setattr(handoff, "POLL", 0.05)
@@ -400,7 +404,7 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
         coordinating(monkeypatch, lab.taker)
         # B's init links B's own Claude path, keyed by B's root, so it recalls A's note
         assert cli.main(["init"]) == 0
-        linked = init.claude_memory(lab.taker, os.environ)
+        linked = claude_memory(lab.taker, os.environ)
         assert linked.is_relative_to(b) and (linked / "from-a.md").read_text() == "a's note\n"
         # A resume cut off between its take and its vouch (probe P1): the redispatch has it run again first,
         # never a lane start, which the redispatch that resume then allows would run a second time
@@ -551,7 +555,7 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
     coordinating(monkeypatch, old)
     assert cli.main(["init"]) == 0
     (old / "memory" / "note.md").write_text("the root's\n")
-    clone = init.claude_memory(old / "src" / "app", os.environ)
+    clone = claude_memory(old / "src" / "app", os.environ)
     clone.mkdir(parents=True)
     (clone / "note.md").write_text("the clone's\n")
     assert "/freightclaims/local\n" in (lab.projects / ".stignore").read_text()
@@ -586,7 +590,7 @@ def test_a_root_moved_to_a_case_renamed_path_by_the_runbooks_steps_works_there_a
         # step; init then moves or removes each but the Orca repos, which only the owner can remove
         step = f"run `steward init {init.quoted(new)}`"
         gone, root_dir, clone_dir = (
-            init.claude_memory(at, os.environ).parent for at in (old, new, new / "src" / "app")
+            claude_memory(at, os.environ).parent for at in (old, new, new / "src" / "app")
         )
         own = new / "local" / "git" / "app"
         # Where the disk folds case each of Claude's directories answers to both names, so none moves
@@ -935,7 +939,7 @@ def test_a_vouch_starts_one_redispatch_at_most_whatever_the_log_says_after(lab, 
 RESUME_CUTS = {
     "emptied": (lease, "_push"),
     "taken": (resume_module, "_vouch"),
-    "vouched": (init, "_repository"),
+    "vouched": (repositories, "make_root"),
 }
 
 
@@ -1755,7 +1759,7 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
         old = taker / "src"
     clones = old if clones == "old" else taker
     git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
-    (taker / "local" / init.MOVED).write_text(str(old))
+    (taker / "local" / move.MOVED).write_text(str(old))
     parked, live = (dispatch.worktrees_dir(taker) / lane for lane in ("lane_parked", "lane_live"))
     for lane in (parked, live):
         lanes.write_record(taker, lane.name, {"backend": "plain", "kind": "author", "repo": "app"})
@@ -1824,10 +1828,10 @@ def test_a_resume_makes_each_repository_and_clone_under_inits_lock(lab, taker, c
 
         return probed
 
-    monkeypatch.setattr(init, "clone", locked(init.clone))
-    monkeypatch.setattr(init, "_repository", locked(init._repository))
+    monkeypatch.setattr(repositories, "clone", locked(repositories.clone))
+    monkeypatch.setattr(repositories, "make_root", locked(repositories.make_root))
     resume(capsys)
-    assert {name for name, _ in made} == {"clone", "_repository"}
+    assert {name for name, _ in made} == {"clone", "make_root"}
     assert all(held for _, held in made), made
 
 
@@ -1963,7 +1967,7 @@ def test_a_resume_walks_a_chain_of_directories_deeper_than_pythons_recursion_lim
     needs("paths past 1024 bytes")
     app = taker / "src" / "app"
     git("clone", "--quiet", "https://github.com/kulmin/app.git", str(app), cwd=lab.tmp)
-    (taker / "local" / init.MOVED).write_text(str(lab.tmp / "gone"))
+    (taker / "local" / move.MOVED).write_text(str(lab.tmp / "gone"))
     chains = [taker / "rules" / "deep", lab.projects / "elsewhere", lab.tool / ".git" / "deep", app / "deep"]
     try:
         for at in chains:
@@ -2452,7 +2456,7 @@ def test_a_resume_on_macos_asks_syncthing_where_it_keeps_its_config_there_and_fo
     monkeypatch.setattr(sys, "platform", "darwin")
     out = resume(capsys).out
     assert "sync: no conflict copy, and Syncthing has brought each file this machine needs\n" in out
-    link = init.claude_memory(taker, os.environ)
+    link = claude_memory(taker, os.environ)
     assert link.is_relative_to(isolated_env) and link.resolve() == (taker / "memory").resolve()
     monkeypatch.setattr(sys, "platform", "linux")  # where the same names are other files, which it needs
     shutil.move(mac / "config.xml", linux / "config.xml")

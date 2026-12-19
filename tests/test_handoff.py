@@ -37,21 +37,12 @@ from steward import (
     secret,
     watch,
 )
+from steward.ignorefile import synced
+from steward.move import PAUSED, _paused, paused, unpause
 from steward.project import register
-from steward.syncthing import (
-    BEGIN,
-    END,
-    OTHERS,
-    PAUSED,
-    Unreachable,
-    _paused,
-    copied,
-    excluded,
-    paused,
-    rest,
-    synced,
-    unpause,
-)
+from steward.syncblock import BEGIN, END, OTHERS
+from steward.syncrules import copied, excluded
+from steward.syncthing import Unreachable, rest
 
 
 @pytest.fixture
@@ -701,7 +692,7 @@ def test_a_handoff_here_records_each_folder_before_it_pauses_any(lab, syncthing,
             raise Unreachable("Syncthing stopped")
         _paused(environ, folder, on)
 
-    monkeypatch.setattr("steward.syncthing._paused", fails_on_the_second)
+    monkeypatch.setattr("steward.move._paused", fails_on_the_second)
     assert "steward cannot pause Syncthing" in refused(capsys, "--here")
     assert syncthing.folders[0]["paused"] is True and paused(lab.root) == ["projects", "theirs"]
 

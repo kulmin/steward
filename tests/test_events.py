@@ -29,11 +29,11 @@ from steward import (
     events,
     expect,
     inbox,
-    init,
     lanes,
     mcp,
     orca,
     plain,
+    repositories,
     watch,
 )
 from steward.lanecmd import recordable
@@ -337,7 +337,7 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
             worktree.with_name("lane_a.mcp.json"),
             lambda: mcp.arguments(config.load(root), (), "claude", worktree),
         ),
-        ".gitignore": (root / ".gitignore", lambda: init._repository(root)),
+        ".gitignore": (root / ".gitignore", lambda: repositories.make_root(root)),
         "launch record lock": (
             lanes.record_path(root, "lane_a").with_name("lane_a.launch.lock"),
             lambda: lanes.update_record(root, "lane_a", session="s"),

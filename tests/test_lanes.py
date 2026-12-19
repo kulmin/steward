@@ -70,7 +70,7 @@ from steward import (
 )
 from steward.events import CACHE_REMEDY, REMEDY, fits, log_files
 from steward.project import ProjectError, register, registry_path, remote_slug
-from steward.syncthing import BEGIN, END, OTHERS
+from steward.syncblock import BEGIN, END, OTHERS
 
 APP = "https://github.com/kulmin/app.git"  # origin's URL, as `dispatch.origin_url` gives it
 CODEX = shutil.which("codex")  # the real one, found before the fixtures put the fake first on PATH

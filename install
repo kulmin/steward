@@ -14,7 +14,7 @@ CHECKOUT = os.path.dirname(os.path.realpath(__file__))
 STEWARD = os.path.join(CHECKOUT, "bin", "steward")
 sys.path.insert(0, CHECKOUT)
 
-from steward import syncthing  # noqa: E402  (this checkout's, past the version check)
+from steward import syncplan, syncrules  # noqa: E402  (this checkout's, past the version check)
 
 
 def link(source: str, target: str) -> bool:
@@ -73,7 +73,7 @@ def main() -> int:
     # Nothing goes into the owner's Codex home: a plugin or marketplace writes its config.toml (decision 24)
     print(f"codex: reads steward's skills from the links in {shared_dir}", flush=True)
     # The project root this checkout is a clone of (#646)
-    project = syncthing.tool_root(syncthing.projects(os.environ))
+    project = syncplan.tool_root(syncrules.projects(os.environ))
     if project is None:
         print(f"note: {CHECKOUT} is in no project root's src/, so install runs no init or doctor")
         return 0

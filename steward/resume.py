@@ -12,7 +12,7 @@ steward cannot look at is never read as absent: every probe is steward's (`dispa
 runs again from the start, in a fresh process on the new code (`_again`), as every step is safe to make again.
 Nothing resume makes sits in the synced folder before its exclusion is in effect: step 4's registration and
 `.stignore` block come before step 1 (`_projects`), and a clone is made under a name that block excludes
-(`syncthing.STAGING`). A refusal once this host holds the lease says so, and how to go on.
+(`syncrules.STAGING`). A refusal once this host holds the lease says so, and how to go on.
 """
 
 from __future__ import annotations
@@ -49,12 +49,18 @@ from steward import (
     lanes,
     lease,
     log,
+    memory,
+    move,
     now,
     orca,
     orcabackend,
     plain,
     process,
+    repositories,
     secret,
+    syncplan,
+    syncrules,
+    syncshare,
     syncthing,
     watch,
 )
@@ -71,8 +77,8 @@ AGAIN = "; `steward resume` again is safe"
 STEAL = "only with the owner's explicit OK, `steward resume --steal --reason \"<the owner's words>\"`"
 WITHOUT = "taken over without it, by --steal"  # the warning of what the owner's steal goes on without
 _say = handoff._say
-_written = init._written
-LOCKED = "steward cannot take its init lock, so it makes no repository here"  # `init.locked`
+_written = repositories.written
+LOCKED = "steward cannot take its init lock, so it makes no repository here"  # `repositories.locked`
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -114,15 +120,15 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
     try:
         _vouch(root, previous)
         # This machine's own repository, which Syncthing never carries: Orca hosts the root in it
-        with init.locked(environ, LOCKED):
-            init._repository(root)
+        with repositories.locked(environ, LOCKED):
+            repositories.make_root(root)
         ran = [_repo(root, repo, environ) for repo in project.repos]
         for tree in dispatch.worktrees_dir(root).glob("*"):  # a lane's, where resume runs no setup
             _stale(root, tree)
         skipped = "" if all(ran) else ", but for each setup skipped above"
         _say(f"code: every repo is cloned or fetched, its submodules initialised and its setup run{skipped}")
-        _written(init.claude_memory(root, environ), stat.S_IFLNK, lambda: init.link_memory(root, environ))
-        for warning in init.memory_overrides(root, environ):
+        _written(memory.claude_memory(root, environ), stat.S_IFLNK, lambda: memory.link_memory(root, environ))
+        for warning in memory.memory_overrides(root, environ):
             _say(f"WARN: {warning}")
         # Each agent's guard at the root: Syncthing carries no dot name, and a root made before #448 has none
         for guarded, said in init.guard_root(root).values():
@@ -352,7 +358,7 @@ def _synced(root: Path, project: config.Config, steal: bool, environ: dict[str, 
     """Step 2: Syncthing has brought here what the previous holder left. No conflict copy is in what syncs
     of the root (`handoff.walk`), the vault's named for the owner to merge (`handoff._vault`); the folder that
     holds the root sends and is not paused (`handoff._folder`); Syncthing's need list holds no file the
-    next machine needs (`syncthing.needed`); and when origin's lease is a release of another host's that
+    next machine needs (`syncrules.needed`); and when origin's lease is a release of another host's that
     steward made, that host's `lease.released` event is in the log here, the last it wrote before its handoff
     waited for the sync, unless the owner's `steal` takes over without it. A device that shares the folder
     and is offline, the previous holder among them, is a warning. Returns the lease it checked (`_released`),
@@ -360,9 +366,9 @@ def _synced(root: Path, project: config.Config, steal: bool, environ: dict[str, 
     handoff._vault(root)
     repos = {repo.name for repo in project.repos}
     # Its ancestors are what `walk` enters, so `excluded` of the copy alone says whether it syncs
-    copies = sorted(path for path, relative in handoff.walk(root, repos) if syncthing.copied(relative, repos))
+    copies = sorted(path for path, relative in handoff.walk(root, repos) if syncrules.copied(relative, repos))
     if copies:
-        raise Refusal(*syncthing.merge(copies[0]))
+        raise Refusal(*syncrules.merge(copies[0]))
     scan, folder = handoff._folder(root, environ)
     prefix = f"{scan['sub']}/" if "sub" in scan else ""
     missing = []  # what the owner's `steal` takes over without
@@ -373,7 +379,7 @@ def _synced(root: Path, project: config.Config, steal: bool, environ: dict[str, 
             )
             names = [str(entry["name"]) for key in ("progress", "queued", "rest") for entry in said[key]]
             for name in names:
-                if name.startswith(prefix) and syncthing.needed(PurePosixPath(name[len(prefix) :]), repos):
+                if name.startswith(prefix) and syncrules.needed(PurePosixPath(name[len(prefix) :]), repos):
                     missing.append(root / name[len(prefix) :])
                     if not steal:
                         raise Refused(
@@ -506,19 +512,19 @@ def _vouch(root: Path, previous: lease.Lease | None) -> None:
 def _projects(root: Path, environ: dict[str, str]) -> None:
     """Step 4's first part, made before step 1, as §6.3 has it before anything is cloned: every project under
     ~/Projects registered and what steward's block of `~/Projects/.stignore` lacks of them added
-    (`syncthing.added`), so what resume makes after it, `local/` and each clone, its staging name too, is
+    (`syncplan.added`), so what resume makes after it, `local/` and each clone, its staging name too, is
     excluded from the synced folder before it is there: Syncthing reads `.stignore` again before each scan, on
     Linux and macOS alike. Refused first, as `planned` refuses, and unless the root syncs correctly through
-    ~/Projects (`syncthing.unsynced`, by the reason and fix init and doctor give), as no other folder reads
+    ~/Projects (`syncshare.unsynced`, by the reason and fix init and doctor give), as no other folder reads
     that `.stignore`; then where the folder that holds it is paused or sends nothing (`handoff._folder`).
     Each `[[repos]]` checkout is then cloned or fetched in step 4 (`_repo`)."""
-    projects = syncthing.projects(environ)
-    roots, *_ = syncthing.planned(projects, root)
-    plan = roots, *syncthing.added(projects, root)[1:]
+    projects = syncrules.projects(environ)
+    roots, *_ = syncplan.planned(projects, root)
+    plan = roots, *syncplan.added(projects, root)[1:]
     try:
         folders = syncthing.rest(environ, "/rest/config/folders")
-        index = syncthing.indexed(environ, projects, folders)
-        reasons = syncthing.unsynced(projects, root, plan, folders, index, "run `steward init` at the root")
+        index = syncshare.indexed(environ, projects, folders)
+        reasons = syncshare.unsynced(projects, root, plan, folders, index, "run `steward init` at the root")
     except syncthing.SHAPE:
         raise syncthing.Unreachable(syncthing.UNREAD) from None
     if reasons:
@@ -527,7 +533,7 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
     for found in [*roots, root]:
         if _written(registry_path(environ), stat.S_IFREG, functools.partial(register, found, environ)):
             _say(f"registered: {found}")
-    faults, *_ = init.block(projects, environ, functools.partial(syncthing.added, projects, root))
+    faults, *_ = syncplan.write(projects, environ, functools.partial(syncplan.added, projects, root))
     _say(f"projects: {len(roots)} under {projects} registered, and steward's block of .stignore written")
     for fault in faults.values():
         _say(log.recordable(init.LEFT_OUT, *dispatch.parts(fault)))
@@ -535,25 +541,25 @@ def _projects(root: Path, environ: dict[str, str]) -> None:
 
 def _arbiter(root: Path, project: config.Config, environ: dict[str, str]) -> tuple[Path, str] | None:
     """The lease's arbiter checkout and origin's URL (`lease.origin`), through which steps 2 and 3 read the
-    lease, the checkout cloned first when it is not here (`init.clone`), as on a machine that takes the
-    project over for the first time; None with no arbiter."""
+    lease, the checkout cloned first when it is not here (`repositories.clone`), as on a machine that takes
+    the project over for the first time; None with no arbiter."""
     repo = lease.arbiter(project)
     if repo is None:
         return None
-    with init.locked(environ, LOCKED):
-        init.clone(root, repo)
+    with repositories.locked(environ, LOCKED):
+        repositories.clone(root, repo)
     return lease.origin(root, repo)
 
 
 def _stale(root: Path, checkout: Path) -> bool:
-    """Step 4, after a move (`init.move_record`) from a path that is not the root itself, whatever is there
+    """Step 4, after a move (`move.move_record`) from a path that is not the root itself, whatever is there
     now (nothing, another directory, one above or below the root): each virtualenv in `checkout`, at any
     depth, its top or inside another, made where `checkout` was before the move, as a file in its `bin/`
     names `checkout`'s old path or one under it (a script's `#!` line, pip's `#!/bin/sh` trampoline for a long
     path or one with a space, the `VIRTUAL_ENV` of `activate`), none of whose scripts runs here (#626), named
     by a `todo:` line that gives no command; whether there is one. Resume changes none of them (#631). Never
     one a link below the root leads to."""
-    if (old := init.move_record(root)) is None or events.same(old, root):  # else its scripts run here still
+    if (old := move.move_record(root)) is None or events.same(old, root):  # else its scripts run here still
         return False
     # Where `checkout` was, as a whole path: never `/p/src/app` in `/home/u/p/src/app`, a root that moved
     # there from `/p`, nor `<old>` in the root's own paths, where `old` is above or below the root
@@ -583,16 +589,16 @@ def _stale(root: Path, checkout: Path) -> bool:
 
 
 def _repo(root: Path, repo: config.Repo, environ: dict[str, str]) -> bool:
-    """One `[[repos]]` checkout, cloned when it is not here (`init.clone`), else, through steward's own git
-    directory for it, its default branch fetched into its remote-tracking ref (`dispatch._fetch`); then its
-    submodules initialised and updated but for those the owner keeps as they are (`_submodules`), refused
-    first where origin has several URLs, and its `setup` run. Its fetch and submodule updates are bounded by
-    the growth of its git directory, which holds its submodules' (`modules/`), and each repository either
-    makes is whole, as the owner's git needs it (`dispatch.git`'s `grows`). False where it skipped the setup,
-    as the checkout holds a virtualenv made under the path the root moved from (`_stale`), whose scripts would
-    end it with a bare exit 127 (#626)."""
-    with init.locked(environ, LOCKED):
-        checkout = init.clone(root, repo)
+    """One `[[repos]]` checkout, cloned when it is not here (`repositories.clone`), else, through steward's
+    own git directory for it, its default branch fetched into its remote-tracking ref (`dispatch._fetch`);
+    then its submodules initialised and updated but for those the owner keeps as they are (`_submodules`),
+    refused first where origin has several URLs, and its `setup` run. Its fetch and submodule updates are
+    bounded by the growth of its git directory, which holds its submodules' (`modules/`), and each repository
+    either makes is whole, as the owner's git needs it (`dispatch.git`'s `grows`). False where it skipped the
+    setup, as the checkout holds a virtualenv made under the path the root moved from (`_stale`), whose
+    scripts would end it with a bare exit 127 (#626)."""
+    with repositories.locked(environ, LOCKED):
+        checkout = repositories.clone(root, repo)
     common = dispatch.common_dir(checkout)  # a checkout with no .git refuses
     url = dispatch.origin_url(checkout, repo.slug)
     branch = Written(repo.default_branch)

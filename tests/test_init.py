@@ -855,14 +855,25 @@ def test_init_registers_a_root_given_in_another_case_once(tmp_path, folding):
     assert registered(os.environ) == [root]
 
 
-def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "stignore",
+    [
+        None,
+        "!/project\n*\n",  # the folder syncs the project alone, on purpose: still a sync to wait for
+    ],
+)
+def test_init_waits_for_the_first_sync_then_registers_what_arrives(tmp_path, monkeypatch, stignore):
     (tmp_path / ".stfolder").mkdir()
+    if stignore:
+        (tmp_path / ".stignore").write_text(stignore)
     root = tmp_path / "project"
     root.mkdir()
     result = steward("init", str(root))
     assert result.returncode == 1
-    assert "wait for the first sync" in result.stderr
-    assert f"for a project on no other machine yet, run `steward init --new {root}`" in result.stderr
+    assert (
+        f"{root} has no project.toml yet; wait for the first sync instead of writing a second one, or, for a "
+        f"project on no other machine yet, run `steward init --new {root}`" in result.stderr
+    )
     assert list(root.iterdir()) == []
     assert registered(os.environ) == []
 

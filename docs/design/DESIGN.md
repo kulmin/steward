@@ -3114,11 +3114,12 @@ machine-local, so `init` (which `install` runs) and `resume` register every `pro
 list it yet. So `steward watch sync` adds its lines within a minute, and those of a repo a project lists anew,
 and writes nothing while none is missing. `lane start` does so before it makes a worktree, refused only for a
 fault of its own root or a folder above it, or of a first block (below), and where the whole file does not
-provably ignore what its own root keeps here (`syncthing.keeps`), naming the line (`init.keep_out`), `handoff` the
-same before anything of the project changes, as where the file does not prove it steward cannot tell which files of a
-delisted clone the next machine needs (#690), and `resume` before it clones, so no lane and no clone waits on that
-minute. `steward root` arms the watcher whether or not its host holds the
-lease; the relay and `steward adopt` start no watcher, this one neither, while `watch.away` says why, as after
+provably ignore what its own root keeps here (`syncthing.keeps`), naming the line, each decided before the
+write, so a refusal leaves the file as it was (`init.keep_out`), `handoff` the same before anything of the
+project changes, as where the file does not prove it steward cannot tell which files of a delisted clone the
+next machine needs (#690), and `resume` before it clones, so no lane and no clone waits on that minute.
+`steward root` arms the watcher whether or not its host holds the lease; the relay and `steward adopt` start
+no watcher, this one neither, while `watch.away` says why, as after
 a handoff or once another host took the lease. A machine on which none runs has its block as the last `init`,
 `resume` or `lane start` there left it.
 
@@ -3963,32 +3964,31 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
 5. **Vault.** No Syncthing conflict copy of the agent vault `agents.kdbx` (`syncthing.CONFLICT`) exists
    (§6.5, one writer); the owner merges one at their own terminal.
 6. **Syncthing.** First, the project's `src`, `local` and each listed `src/<repo>` is no link, by lstat, as
-   §6.3's block excludes each by its path alone (`syncthing.unlinked`, resume's step 4 too), and, for a
-   root under `~/Projects`, the block has every line of the project's, added as `lane start` adds them, and
-   the whole `.stignore` provably ignores what they exclude (`init.keep_out`, §6.3, #690); then
-   Syncthing's REST API answers (`syncthing.rest`) and can carry the state: a folder holds
-   the project, matched by identity (a case-insensitive filesystem or a bind mount names it otherwise), and
-   the project's path in it is found here, before any change; the folder sends this host's changes (it is
-   no receive-only or receive-encrypted one) and is not paused; Syncthing itself says it syncs each file the
-   next machine needs. That is each regular file of the root that steward's own sync rules leave to
-   Syncthing, by the one definition §6.3's `.stignore` is generated from (`syncthing.excluded`), so a file
-   steward starts to sync is checked with no change here: `project.toml`, `rules/`, the log, the blobs, the
-   vault, memory, the reference code, `archive/` and `drop/` alike. Only what steward never reads is left
-   out: a name that starts with a dot (a `.DS_Store`, steward's staging files, Syncthing's own; `init` writes
-   the root's `.gitignore` anew) and a Syncthing conflict copy, which resume's step 2 refuses (this step 5
-   refuses the vault's). Once Syncthing has scanned the project (`/rest/db/scan`), one listing of each
-   top-level area's index (`/rest/db/browse`, the root's own entries alone at `levels=0`), however many files
-   it holds, holds each at its size and modification time here, else Syncthing ignores it or holds only
-   another device's copy, as only its own matcher knows what its patterns, their order, `#include` and the
-   filesystem's case ignore. A lane `--park` has yet to park may log between the listing and the look at the
-   file, so this host's own day files, which no other host writes, are looked at before the scan too, and of
-   one that grew from the one look to the other the index may hold any size between, whatever its time, as a
-   clock may be set back (#618); every other file, a day file that did not grow too, it holds exactly as it
-   is after the listing, as an ignored one saved meanwhile, or edited by hand at its length, would else pass
-   on another device's copy; and the device
-   `--to` names (by its name or ID), or with no `--to` at least one device that shares the folder, is
-   connected, and each device the sync waits for shares the folder back (`/rest/db/completion`'s
-   `remoteState` is `valid`).
+   §6.3's block excludes each by its path alone (`syncthing.unlinked`, resume's step 4 too); then Syncthing's
+   REST API answers (`syncthing.rest`) and can carry the state: a folder holds the project, matched by
+   identity (a case-insensitive filesystem or a bind mount names it otherwise), and the project's path in it
+   is found here, before any change; the folder sends this host's changes (it is no receive-only or
+   receive-encrypted one) and is not paused; the device `--to` names (by its name or ID), or with no `--to` at
+   least one device that shares the folder, is connected, and each device the sync waits for shares the folder
+   back (`/rest/db/completion`'s `remoteState` is `valid`); then, for a root under `~/Projects`, the block has
+   every line of the project's, added as `lane start` adds them, and the whole `.stignore` provably ignores
+   what they exclude, decided before the write, so a refusal leaves the file as it was (`init.keep_out`, §6.3,
+   #690); last, against the block as written, Syncthing itself says it syncs each file the next machine needs.
+   That is each regular file of the root that steward's own sync rules leave to Syncthing, by the one
+   definition §6.3's `.stignore` is generated from (`syncthing.excluded`), so a file steward starts to sync is
+   checked with no change here: `project.toml`, `rules/`, the log, the blobs, the vault, memory, the reference
+   code, `archive/` and `drop/` alike. Only what steward never reads is left out: a name that starts with a
+   dot (a `.DS_Store`, steward's staging files, Syncthing's own; `init` writes the root's `.gitignore` anew)
+   and a Syncthing conflict copy, which resume's step 2 refuses (this step 5 refuses the vault's). Once
+   Syncthing has scanned the project (`/rest/db/scan`), one listing of each top-level area's index
+   (`/rest/db/browse`, the root's own entries alone at `levels=0`), however many files it holds, holds each at
+   its size and modification time here, else Syncthing ignores it or holds only another device's copy, as only
+   its own matcher knows what its patterns, their order, `#include` and the filesystem's case ignore. A lane
+   `--park` has yet to park may log between the listing and the look at the file, so this host's own day
+   files, which no other host writes, are looked at before the scan too, and of one that grew from the one
+   look to the other the index may hold any size between, whatever its time, as a clock may be set back
+   (#618); every other file, a day file that did not grow too, it holds exactly as it is after the listing, as
+   an ignored one saved meanwhile, or edited by hand at its length, would else pass on another device's copy.
 
 **What steward cannot look at is never absent.** Every probe of the filesystem handoff makes decides from a
 definite answer: nothing there is absent, and any other error refuses, naming the path and its cause, with

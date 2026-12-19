@@ -119,8 +119,8 @@ def test_a_handoff_logs_its_event_releases_the_lease_at_its_epoch_and_waits_for_
     for junk in ("memory/.DS_Store", f"state/blobs/{fan_out}/.DS_Store", "vault/.DS_Store", copy):
         (lab.root / junk).write_bytes(b"Finder's")
         syncthing.files[f"{lab.root.name}/{junk}"] = "ignored"
-    # At 100% while the peer still applies an item, the folder is not in sync yet (the first answer is to
-    # whether the peer shares it back)
+    # At 100% while the peer still applies an item, the folder is not in sync yet (whether the peer shares it
+    # back is asked before any scan, so it reads the first answer too)
     syncthing.completion = [(40.0, 2), (100.0, 1), (100.0, 0)]
     assert cli.main(["handoff", "--to", "peer"]) == 0
     out = capsys.readouterr().out
@@ -139,7 +139,7 @@ def test_a_handoff_logs_its_event_releases_the_lease_at_its_epoch_and_waits_for_
     # It asked Syncthing to scan the project, for the check, for what it wrote before the release and for the
     # sync, and, before any change, whether the peer shares the folder back, then for the completion toward it
     assert syncthing.asked("/rest/db/scan") == [{"folder": "projects", "sub": lab.root.name}] * 3
-    assert syncthing.asked("/rest/db/completion") == [{"folder": "projects", "device": PEER}] * 3
+    assert syncthing.asked("/rest/db/completion") == [{"folder": "projects", "device": PEER}] * 4
     # Its index of each top-level area of what the next machine needs, in one listing, however many files it
     # holds, the root's own entries alone, and of this host's log once more for what handoff wrote
     areas = ("", "/memory", "/rules", "/state", "/vault", f"/state/log/{host(lab.root)}")
@@ -147,7 +147,7 @@ def test_a_handoff_logs_its_event_releases_the_lease_at_its_epoch_and_waits_for_
         f"{lab.root.name}{area}" for area in areas
     ]
     assert [query.get("levels") for query in syncthing.asked("/rest/db/browse")] == ["0", *[None] * 5]
-    assert len(syncthing.requests) == 16
+    assert len(syncthing.requests) == 17
 
 
 def test_a_handoff_refuses_on_a_lane_not_retired_naming_it(lab, syncthing, capsys):
@@ -829,7 +829,21 @@ def test_a_handoff_asks_nothing_of_a_delisted_clone_and_all_of_other_code_that_t
     own = ["/app/src/web", "/app/src/ref/example/local"]
     lines = [BEGIN.decode(), *own, OTHERS, "/app/src/ref", END.decode()]
     stignore = lab.root.parent / ".stignore"
-    stignore.write_text("\n".join(lines))
+    # A refusal those lines would not help comes before they are written, so the file stays as it was: a
+    # leading #escape= line keeps steward from proving it, so the step is to take that line out (#690)
+    for above, halted, step in (
+        ("#escape=|", False, "; take that line out and escape with a backslash; "),
+        ("!/app/local", False, "; move that line below the block"),
+        (None, True, " is paused, so it syncs nothing; resume it in Syncthing"),
+    ):
+        stignore.write_text(kept := "\n".join([above, *lines] if above else lines))
+        syncthing.folders[0]["paused"] = halted
+        said = refused(capsys)
+        assert step in said and stignore.read_text() == kept
+        if above:
+            assert f"{stignore} line 1, above steward's block, may let " in said
+            assert said.endswith(f". The line: {above}\n")
+    syncthing.folders[0]["paused"] = False
     for needed in ("ref/example/local/main.c", "ref/main.c"):
         assert f"does not sync {lab.root}/src/{needed}, which the next machine needs" in refused(capsys)
         (lab.root / "src" / needed).unlink()
@@ -838,12 +852,6 @@ def test_a_handoff_asks_nothing_of_a_delisted_clone_and_all_of_other_code_that_t
     # Nor is the clone kept here where a line of the owner's above the block lets it back into the sync
     stignore.write_text("\n".join(["!/app/src/web", *lines]))
     assert f"does not sync {lab.root}/src/web/main.c, which the next machine needs" in refused(capsys)
-    # A leading #escape= line keeps steward from proving it, so the step is to take that line out (#690)
-    stignore.write_text("\n".join(["#escape=|", *lines]))
-    said = refused(capsys)
-    assert f"{stignore} line 1, above steward's block, may let " in said
-    assert "; take that line out and escape with a backslash; " in said
-    assert said.endswith(". The line: #escape=|\n")
     stignore.write_text("\n".join(lines))
     assert cli.main(["handoff", "--to", "peer"]) == 0
 

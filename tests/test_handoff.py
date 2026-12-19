@@ -825,6 +825,7 @@ def test_a_handoff_asks_nothing_of_a_delisted_clone_and_all_of_other_code_that_t
         (lab.root / "src" / name).mkdir(parents=True)
         (lab.root / "src" / name / "main.c").write_text("int x;\n")
         syncthing.files[f"home/Projects/app/src/{name}"] = "ignored"
+    # A block written before the project listed its repos lacks their lines: handoff adds them, never a step
     own = ["/app/src/web", "/app/src/ref/example/local"]
     lines = [BEGIN.decode(), *own, OTHERS, "/app/src/ref", END.decode()]
     stignore = lab.root.parent / ".stignore"
@@ -832,9 +833,17 @@ def test_a_handoff_asks_nothing_of_a_delisted_clone_and_all_of_other_code_that_t
     for needed in ("ref/example/local/main.c", "ref/main.c"):
         assert f"does not sync {lab.root}/src/{needed}, which the next machine needs" in refused(capsys)
         (lab.root / "src" / needed).unlink()
+    assert "/app/local" in stignore.read_text().split("\n")
+    lines = stignore.read_text().split("\n")
     # Nor is the clone kept here where a line of the owner's above the block lets it back into the sync
     stignore.write_text("\n".join(["!/app/src/web", *lines]))
     assert f"does not sync {lab.root}/src/web/main.c, which the next machine needs" in refused(capsys)
+    # A leading #escape= line keeps steward from proving it, so the step is to take that line out (#690)
+    stignore.write_text("\n".join(["#escape=|", *lines]))
+    said = refused(capsys)
+    assert f"{stignore} line 1, above steward's block, may let " in said
+    assert "; take that line out and escape with a backslash; " in said
+    assert said.endswith(". The line: #escape=|\n")
     stignore.write_text("\n".join(lines))
     assert cli.main(["handoff", "--to", "peer"]) == 0
 

@@ -3114,8 +3114,10 @@ machine-local, so `init` (which `install` runs) and `resume` register every `pro
 list it yet. So `steward watch sync` adds its lines within a minute, and those of a repo a project lists anew,
 and writes nothing while none is missing. `lane start` does so before it makes a worktree, refused only for a
 fault of its own root or a folder above it, or of a first block (below), and where the whole file does not
-provably ignore what its own root keeps here (`syncthing.keeps`), naming the line, and `resume` before it clones, so no
-lane and no clone waits on that minute. `steward root` arms the watcher whether or not its host holds the
+provably ignore what its own root keeps here (`syncthing.keeps`), naming the line (`init.keep_out`), `handoff` the
+same before anything of the project changes, as where the file does not prove it steward cannot tell which files of a
+delisted clone the next machine needs (#690), and `resume` before it clones, so no lane and no clone waits on that
+minute. `steward root` arms the watcher whether or not its host holds the
 lease; the relay and `steward adopt` start no watcher, this one neither, while `watch.away` says why, as after
 a handoff or once another host took the lease. A machine on which none runs has its block as the last `init`,
 `resume` or `lane start` there left it.
@@ -3961,7 +3963,9 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
 5. **Vault.** No Syncthing conflict copy of the agent vault `agents.kdbx` (`syncthing.CONFLICT`) exists
    (§6.5, one writer); the owner merges one at their own terminal.
 6. **Syncthing.** First, the project's `src`, `local` and each listed `src/<repo>` is no link, by lstat, as
-   §6.3's block excludes each by its path alone (`syncthing.unlinked`, resume's step 4 too); then
+   §6.3's block excludes each by its path alone (`syncthing.unlinked`, resume's step 4 too), and, for a
+   root under `~/Projects`, the block has every line of the project's, added as `lane start` adds them, and
+   the whole `.stignore` provably ignores what they exclude (`init.keep_out`, §6.3, #690); then
    Syncthing's REST API answers (`syncthing.rest`) and can carry the state: a folder holds
    the project, matched by identity (a case-insensitive filesystem or a bind mount names it otherwise), and
    the project's path in it is found here, before any change; the folder sends this host's changes (it is

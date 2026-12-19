@@ -526,9 +526,12 @@ def _syncing(
     or ID, or every connected one. Refused, before anything of the project changes, unless Syncthing can carry
     what handoff writes: a folder that sends this host's changes and is not paused (`_folder`), that Syncthing
     says syncs each file the next machine needs (`_carried`), shared with a connected device that shares it
-    back; and unless steward's block of `.stignore` leaves out what it means to (`syncthing.unlinked`)."""
+    back; and unless steward's block of `.stignore` leaves out what it means to (`syncthing.unlinked`),
+    brought up to date first, as the whole file provably does (`init.keep_out`): where it does not, steward
+    cannot tell which files of a delisted clone the next machine needs (`syncthing.unlisted`)."""
     holds = f"the Syncthing folder that holds {root}"
     syncthing.unlinked(root, {repo.name for repo in project.repos})
+    init.keep_out(root, project, environ)
     scan, folder = _folder(root, environ)
     folder_id = scan["folder"]
     try:

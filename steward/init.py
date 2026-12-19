@@ -332,6 +332,21 @@ def block(projects: Path, environ: Mapping[str, str], plan: Callable[[], tuple[T
     return found, kept, text
 
 
+def keep_out(root: Path, project: config.Config, environ: Mapping[str, str]) -> None:
+    """Add to steward's block of `~/Projects/.stignore` what it lacks (`syncthing.added`), as `steward watch
+    sync` does, so a root that synced in a moment ago, or a repo listed since, sends nothing it keeps here
+    (#669); refused for a fault of the root or a folder above it, or of a first block, as any other's is
+    `watch sync`'s to tell, and where the whole file does not provably ignore what the root, which lists
+    `project`'s repos, keeps here (`syncthing.keeps`), naming the line. A root elsewhere syncs by no block."""
+    projects = syncthing.projects(environ)
+    if events.within(root, projects):
+        faults, _, text = block(projects, environ, functools.partial(syncthing.added, projects, root))
+        for place, fault in faults.items():
+            if isinstance(place, Path) and events.within(root, place):
+                raise fault
+        syncthing.keeps(projects, root, [repo.name for repo in project.repos], text)
+
+
 def _resume_sync(root: Path, environ: Mapping[str, str]) -> None:
     """Resume the Syncthing folders `handoff --here` paused for the move (`syncthing.pause`), once `_synced`
     has written the block, but one that would send what steward excludes of the root, which stays paused

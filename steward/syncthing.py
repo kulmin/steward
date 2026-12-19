@@ -68,6 +68,9 @@ FOLDER = "steward-projects"  # the ID of the ~/Projects folder steward creates (
 SHAPE = (KeyError, TypeError, AttributeError, ValueError)  # what an answer in another shape raises
 PAUSED = "sync-paused"  # in `local/`: the folders `pause` paused for a move of the root, an ID per line
 UNREAD = "Syncthing answers in a shape steward does not read"
+# The lines that change how Syncthing reads the rest, which steward does not follow: a file read in, and the
+# escape character for each line after it, steward's block too
+DIRECTIVES = ("#include", "#escape")
 
 
 def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
@@ -292,9 +295,15 @@ def _unproven(path: Path, lines: list[str], paths: Iterable, whole: bool = True)
                 yield None, Refused(f"no line of {path} can exclude {what}, {spaced} ends its name")
                 break
             line, where = lines[at].strip(SPACES), "above" if at < begin else "in"
+            how = "as Syncthing's first matching line decides; move that line below the block"
+            if line.startswith("#escape"):
+                how = (
+                    "as Syncthing then reads each line after it, steward's block too, with another escape "
+                    "character; take that line out and escape with a backslash, as Syncthing refuses the "
+                    "whole file with an `#escape=` line below a pattern"
+                )
             before = (
-                f"{path} line {at + 1}, {where} steward's block, may let {what} back into the sync, as "
-                "Syncthing's first matching line decides; move that line below the block"
+                f"{path} line {at + 1}, {where} steward's block, may let {what} back into the sync, {how}"
             )
             yield line, Refusal(*Marked((before,)).marked("The line", Written(line)))
             lines[at] = ""
@@ -416,9 +425,10 @@ def stranded(root: Path, repos: Collection[str], environ: Mapping[str, str]) -> 
             found.append(f"{number}: {line}")
     if found:
         stays = (
-            f"lines of {path} keep files of {root} on this machine by its path, or may, as an `#include`, "
-            "which steward does not follow, and no init writes them for the new one, so the files would "
-            "sync; put the lines of its file in place of an `#include`; for any other line, move what it "
+            f"lines of {path} keep files of {root} on this machine by its path, or may, as an `#include` or "
+            "an `#escape=`, which steward does not follow, and no init writes them for the new one, so the "
+            "files would sync; put the lines of its file in place of an `#include`, and take out an "
+            "`#escape=` line, escaping with a backslash; for any other line, move what it "
             f"names there out of {top}, or list a repo taken off project.toml there again, and take out each "
             f"such line of yours; it may keep other files under {top} too, in other projects or in none, at "
             "any depth, so write lines for all of those first"
@@ -430,15 +440,17 @@ def _names_in(line: str, at: tuple[str, ...]) -> PurePosixPath | None:
     """The path below `at` that `line`, a `.stignore`'s, excludes by the names of `at` before it, up to its
     first wildcard, as steward does not tell what one matches: a wildcard for a name of `at` is taken to match
     it, and all of `at` is the path for a `(?i)` line, a `**` among those names, which spans any number of
-    them, and an `#include`, which steward does not follow. None for a line that excludes nothing there by
-    those names, as one that matches at any depth, with or without a `**/` first."""
+    them, and an `#include` or `#escape=` (`DIRECTIVES`), which steward does not follow. None for a line that
+    excludes nothing there by those names, as one that matches at any depth, with or without a `**/` first,
+    and one with an empty name, as of a second slash at an end, which no path has."""
     pattern, include, fold = _strip_prefixes(unicodedata.normalize("NFC", line))
-    if pattern.startswith("#include"):
+    if pattern.startswith(DIRECTIVES):
         return PurePosixPath()
     if include or pattern.startswith("//"):
         return None
     floating = re.sub(r"^/?(\*\*/)+", "", pattern)
-    each_name = floating.strip("/").split("/")
+    if (each_name := _names(floating)) is None:
+        return None
     names = ["**" if "**" in name else _unescaped(folded(name, fold)) for name in each_name]
     on_the_way = [folded(unicodedata.normalize("NFC", name), fold) for name in at]
     for first in range(1 if floating.startswith("/") else len(at)):  # one with no `/` first, at any depth
@@ -1064,13 +1076,14 @@ def decides(
     as a macOS peer reads it; with `below`, all below `parts` alone, whether or not `parts` itself syncs), by
     its index, as Syncthing's first matching pattern decides a path, and whether it provably ignores it: an
     exclusion that matches it or an ancestor whatever the path (`_excludes`) does; an include that could reach
-    it, or an `#include`, which this reader does not follow, makes it unprovable, so it counts as synced. None
-    where no line decides it: synced. The one rule for whether a `.stignore` lets a path sync."""
+    it, or an `#include` or `#escape=` (`DIRECTIVES`), which this reader does not follow, makes it unprovable,
+    so it counts as synced. None where no line decides it: synced. The one rule for whether a `.stignore` lets
+    a path sync."""
     for at, line in enumerate(lines):
         line = line.strip(SPACES)
         if not line or line.startswith("//"):
             continue
-        if line.startswith("#include"):
+        if line.startswith(DIRECTIVES):
             return at, False
         pattern, include, case = _strip_prefixes(line)
         if include:
@@ -1128,14 +1141,24 @@ def _unescaped(name: str) -> str | None:
     return "".join(literal)
 
 
+def _names(pattern: str) -> list[str] | None:
+    """The names of `pattern`, past one `/` at either end; None where one is empty, as of a second slash at an
+    end, which matches nothing, as no path has an empty name."""
+    names = pattern.removeprefix("/").removesuffix("/").split("/")
+    return None if "" in names else names
+
+
 def _may_reach(pattern: str, parts: tuple[str, ...], fold: bool) -> bool:
     """Whether an include could re-include `parts`, an ancestor of it, or something below it: `/` alone, the
-    whole folder, reaches each, and names compare in one Unicode form, as Syncthing matches them."""
+    whole folder, reaches each, one with an empty name, as of a second slash at an end, none, as no path has
+    one, and names compare in one Unicode form, as Syncthing matches them."""
     if not pattern.startswith("/") or not pattern.strip("/"):
         return True
     pattern, *names = (folded(unicodedata.normalize("NFC", each), fold) for each in (pattern, *parts))
+    if (each_name := _names(pattern)) is None:
+        return False
     literal = []
-    for name in pattern.strip("/").split("/"):
+    for name in each_name:
         if (name := _unescaped(name)) is None:
             break
         literal.append(name)

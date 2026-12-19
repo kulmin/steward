@@ -184,8 +184,8 @@ git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward &&
    directory or an ancestor, and it counts as not syncing the directory only when its `.stignore` provably
    excludes it: a literal `/a/b` line naming the directory or an ancestor (one with a slash at its end,
    `/a/b/`, excludes what is below `b` and not `b` itself, as Syncthing reads it), or a literal single-name line
-   matching one of its path components, with no `!` include that could reach back in and no `#include` above
-   it, as Syncthing's first matching line decides (`syncthing.decides`, the one rule for every such answer).
+   matching one of its path components, with no `!` include that could reach back in and no `#include` or
+   `#escape=` above it, as Syncthing's first matching line decides (`syncthing.decides`, the one rule for every such answer).
    Under `~/Projects`, or inside a synced folder, with no `project.toml` yet, plain `init` refuses and says to
    wait for the first sync, so a second machine never creates a competing `project.toml` (phase 4b);
    `install` reports the refusal and goes on. Under `~/Projects` it first writes
@@ -3138,7 +3138,7 @@ leaves each out, inserts every other project's lines, and says why, once (`synct
 its cause): the watcher as a `SYNC` line, `resume` and `install`'s `init` as a `WARN`.
 
 **A line of the owner's above the block that may let back in anything the block excludes** (a `!` line, an
-`#include`) is told by the watcher once per line while it stands, by the one check a person's `init` refuses and doctor FAILs
+`#include`, an `#escape=`, which changes how Syncthing reads each line after it) is told by the watcher once per line while it stands, by the one check a person's `init` refuses and doctor FAILs
 by (`syncthing._unproven`), whatever else is at fault, whichever project it touches, and also where it happens
 to let in nothing that is here. It stops no insertion, as a line more never hurts. Only what
 concerns the file itself (its marker lines, a save that fails, a first block that waits) stops the whole. `init`, `resume`
@@ -3166,7 +3166,7 @@ each line of the file, the owner's too, that names a path in the root which is h
 `syncthing.excluded` would not exclude at the new path: a delisted repo's clone, or what an owner's line keeps
 here. It reads a line up to its first wildcard, as steward does not tell what one matches, and looks for each name
 of the path in either Unicode form. A `**` among the names of the root's own path, a `(?i)` line for a path in
-the root and an `#include`, which steward does not follow, each count as naming the whole root, so each
+the root and an `#include` or `#escape=`, which steward does not follow, each count as naming the whole root, so each
 refuses. A line that matches at any depth (`scratch`, `**/scratch`, `/**/scratch`) does at the new path too,
 so it passes.
 
@@ -3271,8 +3271,11 @@ already, as a POST of an ID Syncthing has replaces that folder (Syncthing 2.1.7)
 The owner does the rest once per device: pairs the machines and shares the folder with the other one, which
 accepts it at `~/Projects` (`docs/second-machine.md`). Doctor's `sync` line FAILs, naming why, until the
 root syncs: `~/Projects/.stignore` does not hold steward's block as steward writes it now (above); a reason of the predicate;
-the folder that holds the root (`handoff._folder`) is paused or sends nothing, or is shared with no other
-device; Syncthing cannot be asked; or the root is not under `~/Projects`.
+the folder that holds the root (`handoff._folder`) is paused or sends nothing, cannot load `~/Projects/.stignore`
+(a pattern that is not UTF-8 or that Syncthing cannot parse, an `#include` of a missing file, an `#escape=` line
+below a pattern), in Syncthing's own words (`/rest/db/ignores`, which reads the file now, where the folder's
+state says so only after its next scan), or is shared with no other device; Syncthing cannot be asked; or the
+root is not under `~/Projects`.
 
 ### 6.4 Memory and agent state
 
@@ -4072,7 +4075,7 @@ line that excludes every name of it proves, never one that names one of them, ea
 other checkout, each with all below it. A probe it does not provably ignore refuses, naming the file, the line that decides it and
 the fix: an owner's include above the block, which may reach a nested `.git` wherever it points, or an
 `#include`, which steward does not follow, is moved below the block, where it loses nothing the block does
-not exclude; a checkout whose name ends in a space, which no line can hold as Syncthing trims each, is
+not exclude; an `#escape=` is taken out, as Syncthing refuses the whole file with one below a pattern; a checkout whose name ends in a space, which no line can hold as Syncthing trims each, is
 renamed. A refusal once this host holds the lease, from the moment its take's push lands, says so, with its
 epoch, and that the owner corrects the cause on this machine.
 1. **Tool.** Update the tool repo and re-run `install` if it changed, the step `steward watch tool` makes

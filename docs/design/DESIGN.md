@@ -182,8 +182,10 @@ git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward &&
    steps 4, 5 and 7, so `init` never writes a skeleton at a root `install` only guessed. `init` registers an existing `project.toml` and writes a skeleton only when there is none,
    the root is not under `~/Projects`, **and** no Syncthing folder syncs the directory. A Syncthing folder holds a `.stfolder` marker in the
    directory or an ancestor, and it counts as not syncing the directory only when its `.stignore` provably
-   excludes it: a literal `/a/b` line naming the directory or an ancestor, or a literal single-name line
-   matching one of its path components, with no `!` include that could reach back in and no `#include`.
+   excludes it: a literal `/a/b` line naming the directory or an ancestor (one with a slash at its end,
+   `/a/b/`, excludes what is below `b` and not `b` itself, as Syncthing reads it), or a literal single-name line
+   matching one of its path components, with no `!` include that could reach back in and no `#include` above
+   it, as Syncthing's first matching line decides (`syncthing.decides`, the one rule for every such answer).
    Under `~/Projects`, or inside a synced folder, with no `project.toml` yet, plain `init` refuses and says to
    wait for the first sync, so a second machine never creates a competing `project.toml` (phase 4b);
    `install` reports the refusal and goes on. Under `~/Projects` it first writes

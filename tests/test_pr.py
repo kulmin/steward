@@ -14,7 +14,7 @@ import pytest
 from helpers import GITHUB_TOKEN, WITHHELD, old_host_id, steward, write_script
 from lanefixtures import build, git
 
-from steward import blobs, cache, config, events, lanes, locks, pr
+from steward import blobs, cache, ci, config, events, githubwatch, lanes, locks, pr
 
 # The reads `pr ready` makes, served from $FAKE_GH: each paginated one as its pages, of which a call without
 # --paginate gets the first alone. A page that is a string fails the read with it, after the pages before it,
@@ -785,8 +785,8 @@ RUNNING = {"queued", "in_progress"}  # the states of a check the rows serve that
 def unlimited(monkeypatch):
     """No rate-limited answer an earlier row's watcher met holds this row's back, and no line it said keeps
     this row's from being said."""
-    monkeypatch.setattr(pr, "_LIMITED", {"times": 0, "until": 0.0}, raising=False)
-    monkeypatch.setattr(pr, "_SAID", set(), raising=False)
+    monkeypatch.setattr(githubwatch, "_LIMITED", {"times": 0, "until": 0.0}, raising=False)
+    monkeypatch.setattr(githubwatch, "_SAID", set(), raising=False)
 
 
 def check(name, state="success", at=OLD, workflow=1, suite=1, event="pull_request", app=15368):
@@ -851,7 +851,7 @@ class Watched:
     def tick(self, pulls):
         """One tick of the watcher in this process, GitHub answering `pulls`: the PRs, or a failure."""
         self.serve(pulls)
-        pr._tick(self.root, dict(os.environ), 10.0)
+        githubwatch._tick(self.root, dict(os.environ), 10.0)
 
     def polls(self):
         return self.calls.read_text().count("api graphql") if self.calls.exists() else 0
@@ -1023,7 +1023,7 @@ RULES = {
 def test_ci_passes_by_the_named_checks_or_once_every_check_seen_has_settled(case):
     named, checks, state, why = RULES[case]
     repo = config.Repo("app", "kulmin/app", "primary", "main", "", watch=True, checks=named, checks_settle=60)
-    judged, said = pr.ci(checks, repo, datetime.datetime.fromisoformat(T0).timestamp())
+    judged, said = ci.judge(checks, repo, datetime.datetime.fromisoformat(T0).timestamp())
     assert judged == state and (why is None) == (said == ()), said
     assert why is None or why in "".join(said), said
 
@@ -1039,10 +1039,10 @@ def test_a_rate_limited_poll_backs_off_twice_as_long_each_time_in_a_row_and_says
     assert (watched.polls(), capsys.readouterr().err) == (1, said.format(20, primary))
     watched.tick(primary)  # within the wait: no poll, and nothing more said
     assert (watched.polls(), capsys.readouterr().err) == (1, "")
-    pr._LIMITED["until"] = 0.0  # the wait passed
+    githubwatch._LIMITED["until"] = 0.0  # the wait passed
     watched.tick(secondary)
     assert (watched.polls(), capsys.readouterr().err) == (2, said.format(40, secondary))
-    pr._LIMITED["until"] = 0.0
+    githubwatch._LIMITED["until"] = 0.0
     watched.tick([pull(FIRST)])
     watched.tick(primary)  # an answer between ends the run of limited ones
     assert (watched.polls(), capsys.readouterr().err) == (4, said.format(20, primary))
@@ -1060,7 +1060,8 @@ def test_a_rate_limited_read_of_checks_past_the_first_100_backs_off_as_a_limited
         assert [number for (number,) in connection.execute("SELECT number FROM prs")] == [7]
     watched.tick(pulls)  # within the wait: no poll
     assert watched.polls() == 2
-    pr._LIMITED["until"] = 0.0  # the wait passed: the poll answers, and PR #8's checks are limited in a row
+    # The wait passed: the poll answers, and PR #8's checks are limited in a row
+    githubwatch._LIMITED["until"] = 0.0
     watched.tick(pulls)
     assert (watched.polls(), capsys.readouterr().err) == (4, said.format(40))
 
@@ -1071,7 +1072,7 @@ def test_the_latest_gate_verdict_counts_behind_100_later_reviews_and_now_withhol
     watched.tick([titled])
     with contextlib.closing(cache.refresh(watched.root)) as connection:
         (taken,) = connection.execute("SELECT updated_at FROM prs").fetchone()
-        shown = pr.view(watched.root, connection, datetime.datetime.fromisoformat(taken))
+        shown = githubwatch.view(watched.root, connection, datetime.datetime.fromisoformat(taken))
     assert shown == [f"{WITHHELD}app#7  {FIRST}  CI passed  gate CLEAN  withheld"]
 
 
@@ -1087,7 +1088,7 @@ def test_a_pr_github_cannot_resolve_is_closed_and_said_once_while_the_others_upd
     watched.tick([pull(SECOND, check("test"))])
     assert capsys.readouterr().err == ""
     with contextlib.closing(cache.refresh(watched.root)) as connection:
-        history = pr._history(connection)
+        history = githubwatch._history(connection)
         mirrored = connection.execute("SELECT number, head FROM prs").fetchall()
     assert (history[("app", 7)]["head"], history[("app", 9)]["ended"]) == (SECOND, "closed")
     assert [tuple(row) for row in mirrored] == [(7, SECOND)]
@@ -1177,7 +1178,7 @@ def test_pr_ready_and_pr_wait_judge_ci_alike_from_gh_and_from_the_cache(lab, cas
     assert said in direct.stdout and direct.stdout.startswith("READY") == (code == 0), (
         direct.stdout + direct.stderr
     )
-    pr._tick(lab.root, {**os.environ, **env}, 10.0)
+    githubwatch._tick(lab.root, {**os.environ, **env}, 10.0)
     with github_runs(lab.root):
         waited = steward("pr", "wait", "7", "--head", lab.head, "--timeout", "1s", cwd=lab.root, env=env)
     assert waited.returncode == code, waited.stdout + waited.stderr
@@ -1209,7 +1210,7 @@ def test_pr_ready_reads_ci_from_github_and_pr_wait_trusts_only_a_fresh_mirror_of
         "pulls": [pull(head or lab.head, check("test", at=ran))],
     }
     lab.gh.write_text(json.dumps(lab.served))
-    pr._tick(lab.root, {**os.environ, "STEWARD_CLOCK": T0}, interval)
+    githubwatch._tick(lab.root, {**os.environ, "STEWARD_CLOCK": T0}, interval)
     if not stays:
         toml.write_text(watched.replace("watch = true\n", ""))
     env = {"STEWARD_CLOCK": at(-later)}

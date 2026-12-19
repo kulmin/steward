@@ -1,4 +1,5 @@
-"""The `steward` command line: global options and the subcommand registry."""
+"""The `steward` command line: global options, the subcommand registry, and the read of a file a command is
+given, or of stdin (`read`)."""
 
 from __future__ import annotations
 
@@ -145,10 +146,8 @@ COMMANDS: list[Command] = [
     Command(  # LANE: the gate lane on the PR records, or root
         "gate",
         "record a gate's verdict when GitHub refused its review, or show the recorded verdicts",
-        "pr",
+        "gate",
         {"record": LANE, "show": READ},
-        configure="configure_gate",
-        run="run_gate",
     ),
     # LANE: each read is logged; WRITE: the owner creates, writes and unlocks the vault and keeps or removes
     # its password in the OS keyring at the root; READ: a lock writes nothing
@@ -248,6 +247,11 @@ def global_options() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
     add_global_options(parser)
     return parser
+
+
+def read(name: str) -> bytes:
+    """The file `name`'s bytes, or stdin's for -."""
+    return sys.stdin.buffer.read() if name == "-" else Path(name).read_bytes()
 
 
 class Dispatched(argparse.ArgumentParser):

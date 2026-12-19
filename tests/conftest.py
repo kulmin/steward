@@ -12,7 +12,8 @@ import pytest
 from helpers import ORCA_FAKES, FakeSyncthing, folds, initialised, set_memory, start_forks, write_script
 from lanefixtures import Watching, orca_lab, plain_lab
 
-from steward import orca, process
+from steward import process
+from steward.orca import MULTIPLEXERS
 
 
 @pytest.fixture(autouse=True)
@@ -51,7 +52,7 @@ def isolated_env(tmp_path, monkeypatch):
     orca_bin.mkdir()
     (orca_bin / "orca").symlink_to(tmp_path / "bin" / "orca-ide")
     monkeypatch.setenv("ORCA_CLI_BIN_DIR", str(orca_bin))
-    for name in ["PYTHON_COLORS", *orca.MULTIPLEXERS]:  # a test runner's tmux never reaches a test
+    for name in ["PYTHON_COLORS", *MULTIPLEXERS]:  # a test runner's tmux never reaches a test
         monkeypatch.delenv(name, raising=False)
     # No test reaches the owner's session bus or OS keyring (#447): no login for an agent the keyring starts,
     # unless a row gives one, and a bus that is nowhere
@@ -173,3 +174,13 @@ def watching():
         if watcher.process.poll() is None:  # stopped, which ends its Orca call too, where a kill orphans it
             watcher.process.terminate()
             watcher.process.wait(timeout=20)
+
+
+@pytest.fixture
+def plain(project, tmp_path, fake_bin, monkeypatch, made):
+    yield from plain_lab(project, tmp_path, fake_bin, monkeypatch, made)
+
+
+@pytest.fixture
+def orca(project, tmp_path, fake_bin, monkeypatch, made):
+    yield from orca_lab(project, tmp_path, fake_bin, monkeypatch, made)

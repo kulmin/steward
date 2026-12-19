@@ -952,8 +952,12 @@ def _unlive_folders(root: Path) -> list[tuple[str, ...]]:
             found.append((said, step))
             continue
         if status is None or status in lanes.TERMINAL:  # one with no readable record may still run
+            # several owners: a gone tree's freed identity went to another, and the name says neither
+            named = (
+                f"the launch records of {', '.join(owners)} all name" if owners else "no launch record names"
+            )
             said = (
-                f"a folder in {folder.parent} that no launch record on this host names takes "
+                f"a folder in {folder.parent} that {named} on this host takes "
                 f"{dispatch.disk_use(folder)}; steward cannot tell whether it holds work, so remove it only "
                 "once its commits and changes are known to be saved, checked from its source repository and "
                 "never by git inside the folder: " + dispatch.removal(["the folder named below"])

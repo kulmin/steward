@@ -581,9 +581,16 @@ class OrcaBackend(DispatchBackend):
         taken its git directory, before or while steward deletes."""
         worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"]) if launch.get("gitdir") else None
         tree = resolved(launch)[0]
-        identity = launch.get("identity")
+        identity, seen = launch.get("identity"), _identity(tree)  # before Orca may move the tree aside
+        # Another record naming the identity the tree has now is of a tree gone before, whose freed inode
+        # this one took, so it owns none of what Orca moves aside; one recorded later still may (#702).
+        gone = {
+            other
+            for other, record in lanes.records(self.root).items()
+            if seen and record.get("identity") == seen
+        }
         # A start before #574 recorded none: its first retire records it, before Orca may move the tree aside
-        if identity is None and (identity := _identity(tree)):
+        if identity is None and (identity := seen):
             lanes.update_record(self.root, lane, identity=identity)
         if counts_as_worktrees(gitdir):
             # A tree whose directory is gone has no index to check out, and one with no index may hold the
@@ -614,11 +621,14 @@ class OrcaBackend(DispatchBackend):
         # fails (as once steward's deletion took that `.git` in the tree it moved), back to the path, or
         # beside it as `-orca-restored-`. So a retire ends only after one round found nothing at the path,
         # then nothing Orca moved aside, then nothing at the path again (#574).
-        launches = {**lanes.records(self.root), lane: {**launch, "identity": identity}}  # with this one's
+        launches = {other: record for other, record in lanes.records(self.root).items() if other not in gone}
+        launches[lane] = {**launch, "identity": identity}  # with this one's
         while not (leftover := remove_worktree(launch)):  # what Orca left
             if moved := restored(tree, lane, launches):
                 return [left(worktree, gitdir, *moved)]
             if not os.path.lexists(tree):
+                # Its tree is gone, so its record names no tree a later one may take the inode of (#702)
+                lanes.update_record(self.root, lane, identity=None)
                 return []
         return leftover
 
@@ -1415,7 +1425,8 @@ def owners(launches: Mapping[str, Mapping], folder: Path) -> list[str]:
     delete as `folder`: their records have its directory identity (`_identity`), and Orca gives their trees
     its name (`moved_aside`). A filesystem may give a gone tree's freed inode to another lane's tree, and
     `.orca-trash-` names no lane, so `folder` is a lane's only when that lane is the one owner (#696); a
-    retired lane's tree is gone, so its record names none."""
+    retired lane's tree is gone, so its record names none, and so is the tree of one whose retire found it
+    gone, which drops its identity (`OrcaBackend.remove`, #702)."""
     identity = _identity(folder)
     return [
         lane

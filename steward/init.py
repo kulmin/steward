@@ -104,7 +104,7 @@ def _init(root: Path, environ: dict[str, str], new: bool, unattended: bool) -> i
             syncthing.planned(projects, root, new=True)
         if under and not new:
             _blocked(projects, root, environ, unattended, new=True)
-        if not new and (under or syncthing.synced(root)):
+        if not new and (under or syncthing.synced(root, below=True)):
             raise ProjectError(
                 f"{root} has no project.toml yet; wait for the first sync instead of writing a second one,"
                 f" or, for a project on no other machine yet, run `steward init --new {quoted(root)}`"

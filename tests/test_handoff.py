@@ -704,13 +704,16 @@ def test_a_handoff_here_pauses_nothing_when_a_later_step_refuses(lab, syncthing,
     assert not syncthing.patched and paused(lab.root) == []
 
 
-@pytest.mark.parametrize("in_a_folder", [False, True])
+@pytest.mark.parametrize("folder", ["none", "one that syncs it", "one that keeps out all below it"])
 def test_a_handoff_here_with_no_syncthing_config_passes_only_outside_every_folder(
-    lab, syncthing, isolated_env, capsys, in_a_folder
+    lab, syncthing, isolated_env, capsys, folder
 ):
     syncthing.config.unlink()
-    if in_a_folder:
+    if folder != "none":
         (lab.tmp / ".stfolder").mkdir()
+    if folder == "one that keeps out all below it":
+        (lab.tmp / ".stignore").write_text(f"/{lab.root.relative_to(lab.tmp)}/\n")
+    if folder == "one that syncs it":
         assert "Syncthing's config.xml is not found" in refused(capsys, "--here")
         assert unchanged(lab)
     else:

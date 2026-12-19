@@ -25,6 +25,8 @@ from steward.dispatch import Marked, Refusal, Refused, Written
 from steward.project import registered
 
 WILDCARDS = frozenset("*?[]{}\\")
+# What Syncthing trims off a line, by Go's `TrimSpace`: what `str.strip` does but U+001C to U+001F
+SPACES = "".join(char for char in map(chr, range(0x3001)) if char.isspace() and not "\x1c" <= char <= "\x1f")
 TIMEOUT = 5.0  # seconds a REST call may take, so a Syncthing that hangs never hangs steward
 # The REST calls that walk the folder, a scan its files and the others its whole index (Syncthing v2 took 12 s
 # to browse 66,000 entries on a host at load 22, #530), and the seconds one of them may take
@@ -262,7 +264,7 @@ def stignore(
     if (marks := _marks(path, lines)) is None:
         lines[:0], marks = [BEGIN.decode(), END.decode()], (0, 1)
     inner = ours.removesuffix("\n").split("\n") if ours else lines[marks[0] + 1 : marks[1]]
-    has = [line.strip() for line in inner]
+    has = [line.strip(SPACES) for line in inner]
     at = has.index(OTHERS) if OTHERS in has else len(has)
     inner[at:at] = [line for line in map(_literal, own) if line not in has[:at]]
     lines[marks[0] + 1 : marks[1]] = inner
@@ -289,7 +291,7 @@ def _unproven(path: Path, lines: list[str], paths: Iterable, whole: bool = True)
                 spaced = "as Syncthing reads each line without the spaces at its ends; rename it so no space"
                 yield None, Refused(f"no line of {path} can exclude {what}, {spaced} ends its name")
                 break
-            line, where = lines[at].strip(), "above" if at < begin else "in"
+            line, where = lines[at].strip(SPACES), "above" if at < begin else "in"
             before = (
                 f"{path} line {at + 1}, {where} steward's block, may let {what} back into the sync, as "
                 "Syncthing's first matching line decides; move that line below the block"
@@ -328,7 +330,7 @@ def _marks(path: Path, lines: list[str]) -> tuple[int, int] | None:
     whole line, never one a comment quotes; None where neither. Any but one pair in order refuses, naming the
     repair of those lines alone, as a line between them may be all that keeps a file on this machine."""
     markers = [marker.decode() for marker in (BEGIN, END)]
-    begins, ends = ([n for n, line in enumerate(lines) if line.strip() == marker] for marker in markers)
+    begins, ends = ([n for n, line in enumerate(lines) if line.strip(SPACES) == marker] for marker in markers)
     if not begins and not ends:
         return None
     if len(begins) == len(ends) == 1 and begins[0] < ends[0]:
@@ -344,7 +346,7 @@ def block(path: Path, text: bytes) -> list[str] | None:
     """The lines of steward's block in `text`, the `.stignore`'s at `path`; None where it holds none."""
     lines = _lines(text)
     marks = _marks(path, lines)
-    return [line.strip() for line in lines[marks[0] + 1 : marks[1]]] if marks else None
+    return [line.strip(SPACES) for line in lines[marks[0] + 1 : marks[1]]] if marks else None
 
 
 def current(path: Path, kept: bytes, text: bytes) -> bool:
@@ -365,7 +367,7 @@ def dropped(path: Path, kept: bytes, text: bytes) -> Iterator[tuple[str, bool]]:
         if line and line not in now and not line.startswith("//"):
             here = [at for at in _paths([line]) if os.path.lexists(top / at)]
             code = [at for at in here if not os.path.lexists(top / at / "project.toml")]
-            yield line, any(not (decides(lines, at.parts) or (0, False))[1] for at in code)
+            yield line, any(not _proven(lines, at.parts) for at in code)
 
 
 def _listed(path: Path, text: bytes) -> list[PurePosixPath]:
@@ -391,7 +393,7 @@ def unlisted(root: Path, environ: Mapping[str, str]) -> set[PurePosixPath]:
     at, path = PurePosixPath(*under(top, root).relative_to(top).parts), top / ".stignore"
     text = held(path)
     clones = [each for each in _listed(path, text) if each.parent == at / "src"]
-    return {each.relative_to(at) for each in clones if (decides(_lines(text), each.parts) or (0, False))[1]}
+    return {each.relative_to(at) for each in clones if _proven(_lines(text), each.parts)}
 
 
 def stranded(root: Path, repos: Collection[str], environ: Mapping[str, str]) -> None:
@@ -403,7 +405,8 @@ def stranded(root: Path, repos: Collection[str], environ: Mapping[str, str]) -> 
     if not events.within(root, top):
         return
     at, path, found = under(top, root).relative_to(top).parts, top / ".stignore", []
-    for number, line in enumerate(map(str.strip, _lines(held(path))), 1):
+    for number, line in enumerate(_lines(held(path)), 1):
+        line = line.strip(SPACES)
         named = _names_in(line, at)
         if named is None or excluded(named, repos):
             continue
@@ -788,7 +791,7 @@ def unsynced(
                 )
             )
         elif (up := next((up for up in real.parents if events.same(up, top)), None)) and not _ignored(
-            up, real.relative_to(up).parts
+            up, real.relative_to(up).parts, below=True
         ):
             line = _literal(PurePosixPath(*real.relative_to(up).parts))
             found.append(
@@ -806,7 +809,8 @@ def unsynced(
     path, lines = projects / ".stignore", _lines(text)
     at = next(each for each in roots if events.same(each, root)).relative_to(projects)
     for each in (at, *(at / area for area in SYNCED)):
-        if (decided := decides(lines, each.parts)) is not None and decided[1]:
+        directory = each.name != "project.toml"  # whose files a line with a slash at its end keeps out
+        if (decided := decides(lines, each.parts, below=directory)) is not None and decided[1]:
             line = lines[decided[0]]
             step = init if line in block(path, text) else "remove that line"
             excludes = Marked(
@@ -815,7 +819,7 @@ def unsynced(
                     f"so it stays on this machine; {step}",
                 )
             )
-            found.append(excludes.marked("The line", Written(line.strip())))
+            found.append(excludes.marked("The line", Written(line.strip(SPACES))))
             break
     here = [PurePosixPath(*each.relative_to(projects).parts) for each in roots]
     ours = {up for path in here for up in (path, *path.parents) if up.parts}  # each project, each on its way
@@ -936,7 +940,7 @@ def pause(root: Path, environ: Mapping[str, str], *, check: bool = False) -> lis
             "that ends that move resumes every folder it paused; finish it with `steward init` there, then "
             "hand off"
         )
-    if _config_file(environ) is None and not synced(root):
+    if _config_file(environ) is None and not synced(root, below=True):
         return []
     local = events.local_dir(root)
     try:
@@ -1007,7 +1011,7 @@ def _exposes(folder: dict, root: Path, environ: Mapping[str, str]) -> bool:
     return (
         up is not None
         and not events.same(top, projects(environ))
-        and not _ignored(up, at.relative_to(up).parts)
+        and not _ignored(up, at.relative_to(up).parts, below=True)
     )
 
 
@@ -1021,39 +1025,49 @@ def _paused(environ: Mapping[str, str], folder: str, on: bool) -> None:
     )
 
 
-def synced(path: Path) -> bool:
-    """True unless every Syncthing folder holding `path` provably ignores it (`_ignored`), so a doubtful path
-    is treated as one that may already have a `project.toml` on its way. A folder's root holds a
-    `.stfolder` marker."""
+def synced(path: Path, below: bool = False) -> bool:
+    """True unless every Syncthing folder holding `path` provably ignores it, or with `below` all below it
+    (`_ignored`), so a doubtful path is treated as one that may already have a `project.toml` on its way. A
+    folder's root holds a `.stfolder` marker."""
     return any(
-        (folder / ".stfolder").exists() and not _ignored(folder, path.relative_to(folder).parts)
+        (folder / ".stfolder").exists() and not _ignored(folder, path.relative_to(folder).parts, below)
         for folder in (path, *path.parents)
     )
 
 
-def _ignored(folder: Path, parts: tuple[str, ...]) -> bool:
-    """Whether the `.stignore` of `folder` provably ignores `parts` (`decides`); never one it cannot read."""
+def _ignored(folder: Path, parts: tuple[str, ...], below: bool) -> bool:
+    """Whether the `.stignore` of `folder` provably ignores `parts` (`_proven`); never one it cannot read."""
     try:
         # Through a link, as Syncthing reads it; one under `local/` a lane may have made, so never blocking
         lines = _lines(events.contents(folder / ".stignore", follow=True))
     except OSError:
         return False
-    return (decides(lines, parts) or (0, False))[1]
+    return _proven(lines, parts, below)
+
+
+def _proven(lines: list[str], parts: tuple[str, ...], below: bool = False) -> bool:
+    """Whether the line of `lines`, a `.stignore`'s, that decides `parts` provably ignores it (`decides`)."""
+    return (decides(lines, parts, below=below) or (0, False))[1]
 
 
 def decides(
-    lines: list[str], parts: tuple[str, ...], anywhere: bool = False, suffix: bool = False, fold: bool = False
+    lines: list[str],
+    parts: tuple[str, ...],
+    anywhere: bool = False,
+    suffix: bool = False,
+    fold: bool = False,
+    below: bool = False,
 ) -> tuple[int, bool] | None:
     """The line of `lines`, a `.stignore`'s, that decides `parts`, a path relative to its folder, and all
     below it (with `anywhere`, each path that holds `parts` at any depth; with `suffix` too, each that holds
     a name ending in its one name, a class no one name of it stands for; with `fold`, each line as `(?i)`,
-    as a macOS peer reads it), by its index, as Syncthing's first matching pattern decides a path, and
-    whether it provably ignores it: an exclusion that matches it or an ancestor whatever the path
-    (`_excludes`) does; an include that could reach it, or an `#include`, which this reader does not follow,
-    makes it unprovable, so it counts as synced. None where no line decides it: synced. The one rule for
-    whether a `.stignore` lets a path sync."""
+    as a macOS peer reads it; with `below`, all below `parts` alone, whether or not `parts` itself syncs), by
+    its index, as Syncthing's first matching pattern decides a path, and whether it provably ignores it: an
+    exclusion that matches it or an ancestor whatever the path (`_excludes`) does; an include that could reach
+    it, or an `#include`, which this reader does not follow, makes it unprovable, so it counts as synced. None
+    where no line decides it: synced. The one rule for whether a `.stignore` lets a path sync."""
     for at, line in enumerate(lines):
-        line = line.strip()
+        line = line.strip(SPACES)
         if not line or line.startswith("//"):
             continue
         if line.startswith("#include"):
@@ -1062,7 +1076,7 @@ def decides(
         if include:
             if anywhere or _may_reach(pattern, parts, fold or case):
                 return at, False
-        elif _excludes(pattern, parts, fold or case, anywhere, suffix):
+        elif _excludes(pattern, parts, fold or case, anywhere, suffix, below):
             return at, True
     return None
 
@@ -1077,17 +1091,21 @@ def _strip_prefixes(pattern: str) -> tuple[str, bool, bool]:
 
 
 def _excludes(
-    pattern: str, parts: tuple[str, ...], fold: bool, anywhere: bool = False, suffix: bool = False
+    pattern: str, parts: tuple[str, ...], fold: bool, anywhere: bool, suffix: bool, below: bool
 ) -> bool:
     """Whether the exclusion `pattern` matches `parts` or an ancestor of it (with `anywhere`, wherever
     `parts` are): as a literal anchored by `/` (never `anywhere`), else, as Syncthing matches an unanchored
     pattern at every depth, with or without its `**/`, as one literal name among them (never for a `suffix`
     class, of which it names one member), or `*` and a literal suffix of one, as steward's whole-tree lines
-    are. A literal's escaped characters are themselves (`_unescaped`); any other wildcard is never proven."""
+    are. An anchored one with a slash at its end matches what is below the path it names, never that path, so
+    `parts` only with `below`; a second slash at either end is an empty name, which no path has. A literal's
+    escaped characters are themselves (`_unescaped`); any other wildcard is never proven."""
     names = tuple(folded(part, fold) for part in parts)
     pattern = folded(pattern, fold)
     if pattern.startswith("/"):
-        literal = tuple(map(_unescaped, pattern.strip("/").split("/")))
+        literal = tuple(map(_unescaped, pattern[1:].removesuffix("/").split("/")))
+        if pattern.endswith("/") and not below:
+            names = names[:-1]  # it matches `parts` only by an ancestor
         return not anywhere and None not in literal and names[: len(literal)] == literal
     name = pattern.removeprefix("**/")
     if (whole := _unescaped(name)) is not None:

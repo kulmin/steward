@@ -398,7 +398,7 @@ def test_init_keeps_a_folder_paused_that_would_send_what_the_block_excludes(isol
     assert shared.folders[0]["paused"] is False and inner["paused"] is True
     assert (root / "local" / syncthing.PAUSED).read_text() == "other"
     # The step init printed: a line in that folder's own .stignore excluding the root
-    (other / ".stignore").write_text("/Moved\n")
+    (other / ".stignore").write_text("/Moved/\n")  # with a slash at its end, all below it
     done = steward("init", str(root))
     assert done.returncode == 0 and "resumed: Syncthing folders other" in done.stdout
     assert inner["paused"] is False and not (root / "local" / syncthing.PAUSED).exists()
@@ -1109,10 +1109,11 @@ def test_init_gives_an_existing_root_a_repository_that_tracks_only_its_config(tm
     assert git("status", "--porcelain", cwd=root) == ""  # src/ and state/ are ignored, not merely untracked
 
 
-def test_init_writes_a_skeleton_in_a_path_its_syncthing_folder_ignores(tmp_path):
+@pytest.mark.parametrize("line", ["/Projects", "/Projects/steward/"])
+def test_init_writes_a_skeleton_in_a_path_its_syncthing_folder_ignores(tmp_path, line):
     # This host's case: the home folder syncs but its .stignore excludes /Projects.
     (tmp_path / ".stfolder").mkdir()
-    (tmp_path / ".stignore").write_text("// comment\n(?d)/.cache\n/Projects\n!/.claude/settings.json\n")
+    (tmp_path / ".stignore").write_text(f"// comment\n(?d)/.cache\n{line}\n!/.claude/settings.json\n")
     root = tmp_path / "Projects" / "steward"
     assert steward("init", str(root)).returncode == 0
     assert (root / "project.toml").is_file()
@@ -1244,6 +1245,10 @@ def test_init_refuses_a_root_its_own_stignore_block_excludes_naming_the_move(iso
         ("// caf\xe9\n/Projects\n", False),
         ("#include more\n/Projects\n", True),
         ("/Projects\n#include more\n", False),
+        ("/Projects/steward/\n", True),
+        ("/Projects//\n", True),
+        ("(?d)//Projects\n", True),
+        ("/Projects/steward\x1f\n", True),
     ],
     ids=[
         "no-stignore",
@@ -1258,6 +1263,10 @@ def test_init_refuses_a_root_its_own_stignore_block_excludes_naming_the_move(iso
         "undecodable-comment",
         "include-file-unread",
         "include-file-below",
+        "only-what-is-below",
+        "two-slashes-at-the-end",
+        "two-slashes-at-the-start",
+        "a-control-character-syncthing-keeps",
     ],
 )
 def test_synced_unless_the_stignore_provably_excludes_the_path(tmp_path, stignore, synced):
@@ -1284,6 +1293,25 @@ def test_an_owners_line_lets_local_files_sync_above_stewards_block_and_not_below
         (projects / ".stignore").write_text(stignore)
         assert syncthing.synced(root / "local") is local, stignore
         assert syncthing.synced(root / ".git") is git_directory, stignore
+
+
+@pytest.mark.parametrize(
+    ("around", "own", "reason"),
+    [
+        ("/Projects/", "", ""),  # it keeps out every file of ~/Projects, so its owner sees no warning
+        ("/Projects//", "", "may sync"),
+        ("/Projects/", "/app/memory/", "line 3 excludes"),
+        ("/Projects/", "/app/project.toml/", ""),  # a file, with nothing below it
+    ],
+)
+def test_a_line_with_a_slash_at_its_end_keeps_out_all_below_its_path(isolated_env, around, own, reason):
+    projects = isolated_env / "Projects"
+    (projects / "app").mkdir(parents=True)
+    (isolated_env / ".stignore").write_text(f"{around}\n")
+    folders = [{"id": at.name, "path": str(at)} for at in (isolated_env, projects)]
+    text = b"\n".join((syncthing.BEGIN, syncthing.END, own.encode()))
+    found = syncthing.unsynced(projects, projects / "app", ([projects / "app"], text, text), folders, [], "")
+    assert len(found) == bool(reason) and reason in str(found)
 
 
 def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp_path, fake_bin, monkeypatch):

@@ -79,6 +79,12 @@ UNESCAPE = "take that line out and escape with a backslash"
 # Why an `#include` line keeps steward from proving what follows it, and the step that clears it
 INCLUDED = "as Syncthing reads the lines of the file it names in its place, and steward does not follow it"
 INLINE = "put the lines of its file in place of that line"
+# Why a `!` line keeps steward from proving what a line below it excludes, and the step that clears it
+REINCLUDED = "as Syncthing's first matching line decides, and it may bring back what a line below it excludes"
+NARROW = (
+    "put it below every line that excludes {0}, or narrow it so it cannot reach there; either way, what it "
+    "brings back under {0} stops syncing through this folder"
+)
 
 
 def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
@@ -1049,41 +1055,55 @@ def _paused(environ: Mapping[str, str], folder: str, on: bool) -> None:
     )
 
 
-def synced(path: Path, below: bool = False, step: str = "exclude it in that folder's .stignore") -> str:
+def synced(
+    path: Path,
+    below: bool = False,
+    step: str = "exclude it in that folder's .stignore",
+    keeps_out: bool = True,
+) -> str:
     """The step that clears the first Syncthing folder holding `path` that may sync it, or with `below` all
-    below it (`_ignore_step`, with `step`); "" where each provably ignores it, so a doubtful path is treated
-    as one that may already have a `project.toml` on its way. A folder's root holds a `.stfolder` marker."""
+    below it (`_ignore_step`, with `step` and `keeps_out`); "" where each provably ignores it, so a doubtful
+    path is treated as one that may already have a `project.toml` on its way. A folder's root holds a
+    `.stfolder` marker."""
     for folder in (path, *path.parents):
         if (folder / ".stfolder").exists() and (
-            found := _ignore_step(folder, path.relative_to(folder).parts, below, step)
+            found := _ignore_step(folder, path.relative_to(folder).parts, below, step, keeps_out)
         ):
             return found
     return ""
 
 
-def _ignore_step(folder: Path, parts: tuple[str, ...], below: bool, step: str) -> str:
+def _ignore_step(folder: Path, parts: tuple[str, ...], below: bool, step: str, keeps_out: bool = True) -> str:
     """The step that makes the `.stignore` of `folder` provably ignore `parts` (`decides`), "" where it does:
-    `step`, the caller's exclusion, as for one it cannot read, but where `#include` and `#escape=` lines
-    (`DIRECTIVES`) keep it unproven, the step that clears each of those lines, then `step` where no other line
-    decides it."""
+    `step`, the caller's exclusion, as for one it cannot read, but where `#include`, `#escape=` (`DIRECTIVES`)
+    and `!` lines keep it unproven, the step that clears each of those lines, then `step` where no other line
+    decides it, or first where a `!` line is among them, so the exclusion it adds stands above that line once
+    it is moved. A `!` line that brings `parts` back is the owner's choice to sync it: its step is `step`
+    alone where `step` does not keep `parts` out (not `keeps_out`, as init's wait for the first sync)."""
     path = folder / ".stignore"
     try:
         # Through a link, as Syncthing reads it; one under `local/` a lane may have made, so never blocking
         lines = _lines(events.contents(path, follow=True))
     except OSError:
         return step
-    steps = []
+    steps, reincluded = [], False
     while (decided := decides(lines, parts, below=below)) and not decided[1]:
         at, line = decided[0], lines[decided[0]]
-        if not line.strip(SPACES).startswith(DIRECTIVES):
+        if _escaping(line):
+            name, why, clears = "an `#escape=`", f"as Syncthing reads each line {ESCAPED}", UNESCAPE
+        elif line.strip(SPACES).startswith(INCLUDE):
+            name, why, clears = f"an `{INCLUDE}`", INCLUDED, INLINE
+        elif keeps_out:  # the one other line `decides` leaves unproven
+            name, why, clears = "a `!`", REINCLUDED, NARROW.format(folder.joinpath(*parts))
+            reincluded = True
+        else:
             return step
-        name, why, clears = ("#escape=", f"as Syncthing reads each line {ESCAPED}", UNESCAPE)
-        if not _escaping(line):
-            name, why, clears = INCLUDE, INCLUDED, INLINE
-        unproven = f"{path} line {at + 1} is an `{name}` line, so steward cannot prove what that file ignores"
+        unproven = f"{path} line {at + 1} is {name} line, so steward cannot prove what that file ignores"
         steps.append(f"{unproven}, {why}; {clears}")
         lines[at] = ""
-    return "; ".join(steps if decided else [*steps, step])
+    if not decided:
+        steps = [step, *steps] if reincluded else [*steps, step]
+    return "; ".join(steps)
 
 
 def _proven(lines: list[str], parts: tuple[str, ...], below: bool) -> bool:

@@ -1007,6 +1007,67 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
     assert (worktrees / "lane_01X" / "pytest-basetemp").stat().st_size == 3 << 20
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes in a read-only directory")
+@pytest.mark.parametrize("first", ["retired before #702", "found its tree gone", "left its git directory"])
+def test_a_tree_orca_moved_aside_with_a_gone_trees_identity_is_taken_back_by_its_lanes_retire(
+    project, monkeypatch, first
+):
+    # A filesystem gave the freed inode of the first lane's gone tree to the second's, which Orca moves aside
+    # to delete as `.orca-trash-<uuid>`, a name of no lane, and leaves what it cannot delete; both lanes stay
+    # unretired. Before #702 the first lane's record kept that identity, and the second's retire saw its own
+    # tree at its path with it just before Orca moved it; now a retire that finds its tree gone drops it, so
+    # also a later retire that never saw the tree, as an earlier one's Orca removal moved it, even one that
+    # left its git directory. Either way that retire takes the tree back and names what is left, and doctor
+    # gives that lane's step (#702).
+    worktrees = dispatch.worktrees_dir(project)
+    tree, trash = worktrees / "lane_01B", worktrees / ".orca-trash-0f5a3c1e-8d2b-4e6f-9a7c-1b3d5e7f9a0c"
+    gitdir = project / "lane_01A.git"
+    for folder in (tree, gitdir) if first == "left its git directory" else (tree,):
+        (folder / "ro").mkdir(parents=True)
+        (folder / "ro" / "f").touch()
+        (folder / "ro").chmod(0o555)
+    launch = {"backend": "orca", "identity": orcabackend._identity(tree)}
+    for lane in ("lane_01A", "lane_01B"):
+        lanes.write_record(project, lane, launch | {"worktree": str(worktrees / lane)})
+        lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "orca"}, os.environ, by="root")
+        lanes.append(project, lane, "lane.stopped", {"reason": "kept"}, os.environ, by="root")
+    backend, remove = orcabackend.OrcaBackend(project, {}), orcabackend.remove_worktree
+    step = (
+        "lane_01B is stopped, and its worktree {0} takes {1}; run `steward lane retire lane_01B`, which "
+        "removes it once its work is pushed, or says why not"
+    )
+    try:
+        if first != "retired before #702":
+            if first == "left its git directory":
+                lanes.update_record(project, "lane_01A", gitdir=str(gitdir))
+            removed = [
+                "".join(leftover)
+                for leftover in backend.remove("lane_01A", project, lanes.owned(project, "lane_01A"))
+            ]
+            kept = [leftover for leftover in removed if "its git directory could not be deleted" in leftover]
+            assert removed == kept and len(kept) == (first == "left its git directory"), removed
+            tree.rename(trash)
+            (said,) = doctor._unlive_folders(project)
+            assert "".join(said) == step.format(trash, dispatch.disk_use(trash))
+        else:  # Orca moves it aside once, as steward's deletion first looks at its path
+
+            def aside(launch):
+                monkeypatch.setattr(orcabackend, "remove_worktree", remove)
+                tree.rename(trash)
+                return remove(launch)
+
+            monkeypatch.setattr(orcabackend, "remove_worktree", aside)
+        (left,) = backend.remove("lane_01B", project, lanes.owned(project, "lane_01B"))
+        assert "steward could not delete all of it" in "".join(left), left
+        assert (tree / "ro" / "f").exists() and not trash.exists()
+        (said,) = doctor._unlive_folders(project)
+        assert "".join(said) == step.format(tree, dispatch.disk_use(tree))
+    finally:
+        for folder in (tree, trash, gitdir):
+            if (folder / "ro").exists():
+                (folder / "ro").chmod(0o755)
+
+
 def test_doctor_never_names_a_folder_a_process_works_in_or_whose_lanes_lock_is_held(project, monkeypatch):
     # #687: whatever the log or a record says, a folder something still runs in is never named for removal:
     # an older steward's settled lane whose agent still works there, a folder no record names with a process

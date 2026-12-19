@@ -27,7 +27,21 @@ import zoneinfo
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, config, dispatch, events, lanes, log, plain, watch
+from steward import (
+    blobs,
+    cache,
+    checks,
+    clock,
+    config,
+    dispatch,
+    events,
+    expect,
+    lanes,
+    lease,
+    log,
+    plain,
+    watch,
+)
 from steward.dispatch import Refused, parts
 from steward.lanes import as_text
 from steward.project import resolve, working_dir
@@ -129,7 +143,7 @@ def sections(
         f"{lane}  {record['kind']}  {record.get('worktree') or '-'}"
         for lane, record in _unfinished(root, connection).items()
     ]
-    from steward import checks, expect, lease, pr  # which import this module
+    from steward import pr  # which imports this module
 
     watchers = []
     # Every one, as doctor names them: one that never ran here has no file (#174).

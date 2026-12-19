@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TypeVar
 
-from steward import config, dispatch, events, log, syncrules, watch
+from steward import config, dispatch, events, locks, log, syncrules
 from steward.dispatch import Denied, Marked, Refusal, Refused, Written, restorable
 from steward.project import ProjectError, registry_path
 
@@ -31,7 +31,7 @@ def locked(environ: Mapping[str, str], cause: str) -> contextlib.AbstractContext
     other's staging (`.git.partial`, `.<name>.clone`) as one cut off, and a partial one would become the
     checkout (#573). Never taken twice in one process, where the second take blocks."""
     registry = registry_path(environ)
-    return watch.locked(registry.with_name("init.lock"), top=registry.parent, cause=cause)
+    return locks.locked(registry.with_name("init.lock"), top=registry.parent, cause=cause)
 
 
 def clones(project: config.Config) -> list[Path]:
@@ -154,7 +154,7 @@ def written(path: Path, kind: int, write: Callable[[], T]) -> T:
     """`write`, a step of init's or resume's that makes `path` a `kind` or writes it anew, and its result;
     refused on an OSError, never with the system's words alone (B10's rule, a cause only where a check shows
     it): something else there as a look shows it (`dispatch.other`), else the system's words behind
-    steward's cause, one the owner's bits clear (`restorable`) with them back as the step (`watch.refused`),
+    steward's cause, one the owner's bits clear (`restorable`) with them back as the step (`locks.refused`),
     any other's with the step to correct it. One of steward's own lines (`events.planted`'s) passes as it
     is."""
     try:
@@ -164,7 +164,7 @@ def written(path: Path, kind: int, write: Callable[[], T]) -> T:
             raise
         if (other := dispatch.other(path, kind)) is not None:
             raise other from None
-        refusal = Marked(watch.refused(f"steward could not write {path}", path.parent, error))
+        refusal = Marked(locks.refused(f"steward could not write {path}", path.parent, error))
         if not restorable(error):
             refusal = refusal.then("; correct what the system says")
         raise Refusal(*refusal) from None

@@ -54,9 +54,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO, NoReturn
 
-# `watch`, which imports every backend, loads here, before any step: a lock's refusal at the open-file limit
-# (`watch.refused`) can load no module to word itself (#417)
-from steward import config, environment, events, lanes, lease, log, process, watch
+# `locks` loads here, before any step: a lock's refusal at the open-file limit (`locks.refused`) can load no
+# module to word itself (#417)
+from steward import config, environment, events, lanes, lease, locks, log, process, renewal, watch
 from steward.config import Config, ConfigError
 from steward.dispatch import SCRUBBED_NAMES, Marked, Refusal, Refused, Written, parts, probe
 from steward.events import EventError
@@ -134,7 +134,7 @@ _now = (lambda: time.clock_gettime(time.CLOCK_BOOTTIME)) if sys.platform.startsw
 # DESIGN §6.5's table, the one source of every refusal on the way to the agent (#417). A refusal opens with
 # its step's words (STEPS); then come the cause and fix of the first line of CAUSES that holds for the step,
 # the errno (None: before the step) and the line's check, then the system's words where the line says so. A
-# fix that opens with "refused:" stands alone; LOCKED is no agent; BITS is `watch.refused`'s form; `{wait}` is
+# fix that opens with "refused:" stands alone; LOCKED is no agent; BITS is `locks.refused`'s form; `{wait}` is
 # WAIT as it is at the refusal.
 STEPS = {
     "socket": "refused: steward cannot make a socket to reach the agent",
@@ -151,7 +151,7 @@ LINKED = "`readlink` finds a link there, which the step would read through"
 OWNED = "`lstat` shows a directory whose `st_uid` is not steward's"
 FREE, HELD = "the vault's lock is free", f"the vault's lock is held once {WAIT} seconds of tries have passed"
 BITS = (
-    "`watch.refused`'s form: the owner's bits back on `local/`, or the nearest directory of theirs above it, "
+    "`locks.refused`'s form: the owner's bits back on `local/`, or the nearest directory of theirs above it, "
     "or, where another user owns that one, the permissions on the path to check"
 )
 OWNERS = ": another user owns it; give it back to yours (`chown`), or remove it, and steward makes it anew"
@@ -517,7 +517,7 @@ def _recorded(root: Path, path: str, held: int | None) -> None:
         raise Refusal(UNHELD)
     local = events.local_dir(root)
     cause = "steward cannot take the lock of its record of the files `--to-file` makes, so it reads nothing"
-    with watch.locked(local / f"{MADE}.lock", top=local, cause=cause):
+    with locks.locked(local / f"{MADE}.lock", top=local, cause=cause):
         kept = [each for each in left(root) if each != resolved]
         events.replace(local / MADE, json.dumps([*kept, resolved]), top=local)
 
@@ -675,7 +675,7 @@ def _lock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     with contextlib.suppress(NoAgent):  # none answers: none runs, or an unlock is at its prompt
         _asked(root, {"lock": True}, None)
     cause = "steward cannot take the vault's lock, so it cannot tell whether the agent ended"
-    with watch.locked(_folder(root) / LOCK, top=events.local_dir(root), cause=cause, timeout=WAIT) as free:
+    with locks.locked(_folder(root) / LOCK, top=events.local_dir(root), cause=cause, timeout=WAIT) as free:
         if not free:
             raise Refusal(
                 "refused: the agent did not end, or an unlock is still at its prompt; ending the session "
@@ -884,11 +884,11 @@ def autonomy(project: Config, environ: dict[str, str]) -> tuple[str, ...]:
 
 
 def stale(root: Path) -> bool:
-    """Whether the project's agent runs steward code other than this host's now (`watch._code`), by its
+    """Whether the project's agent runs steward code other than this host's now (`renewal._code`), by its
     answer to a version request, which reads nothing, logs nothing and leaves its idle hour as it was: one
     from before #664 refuses it (`Stale`). False when none answers; any other refusal is raised."""
     try:
-        return _answered(root, {"version": True}, None)["code"] != watch._code()
+        return _answered(root, {"version": True}, None)["code"] != renewal._code()
     except NoAgent:
         return False
     except Stale:
@@ -896,12 +896,12 @@ def stale(root: Path) -> bool:
 
 
 def renew(root: Path, environ: dict[str, str]) -> None:
-    """`steward watch tool`'s, at each tick while it runs this host's code (`watch.changed`), so it never
+    """`steward watch tool`'s, at each tick while it runs this host's code (`renewal.changed`), so it never
     starts an agent on older code: once the project's agent runs other code than this host's (`stale`), as
     after an update, end it and start the next on this code from the OS keyring (`_renewed`). One only the
     owner's unlock starts again runs on, which doctor's `secret.agent` line warns of (`agent`)."""
     project = config.load(root)
-    if project.secret_backend != "keepassxc" or watch.changed() is not None or not stale(root):
+    if project.secret_backend != "keepassxc" or renewal.changed() is not None or not stale(root):
         return
     with contextlib.suppress(Stale):
         _renewed(root, environ)
@@ -1080,7 +1080,7 @@ def _startable(root: Path, environ: dict[str, str]) -> tuple[KeePassXC, Path, Ca
     vault, folder = KeePassXC(project), _folder(root)
     try:
         with (
-            watch.locked(folder / LOCK, top=events.local_dir(root), cause=UNSTARTED, timeout=0),
+            locks.locked(folder / LOCK, top=events.local_dir(root), cause=UNSTARTED, timeout=0),
             socket.socket(socket.AF_UNIX),
             _within(folder),
         ):
@@ -1108,7 +1108,7 @@ def _remembered(
     try:
         while True:
             with (
-                watch.locked(
+                locks.locked(
                     folder / LOCK, top=events.local_dir(root), cause=UNSTARTED, timeout=watch.PROBED
                 ) as held,
                 socket.socket(socket.AF_UNIX) as listener,
@@ -1248,7 +1248,7 @@ def _cause(folder: Path, step: str, error: OSError | None) -> tuple:
     check of `folder` made only when the line is reached."""
     name = None if error is None else errno.errorcode.get(error.errno, "")
     looked = "steward cannot look at the vault's lock, so it cannot tell whether the agent runs"
-    held = functools.cache(lambda: watch.held(folder / LOCK, top=folder.parent, cause=looked))
+    held = functools.cache(lambda: locks.held(folder / LOCK, top=folder.parent, cause=looked))
     checks = {
         None: lambda: True,
         LINKED: lambda: True,  # which `_unlinked` found
@@ -1287,7 +1287,7 @@ def _refusal(
         return NoAgent(LOCKED)
     words = STEPS[step].format(folder=folder, socket=folder / SOCKET)
     if fix == BITS:
-        return Refusal(*watch.refused(words, folder.parent, error))
+        return Refusal(*locks.refused(words, folder.parent, error))
     fix = fix.format(wait=WAIT)
     refused = Marked((fix if fix.startswith("refused:") else words + fix,))
     refused = refused.marked("It leads to", *((Written(target),) if target else ()))
@@ -1492,7 +1492,7 @@ def _unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
     vault, folder = KeePassXC(project), _folder(root)
     _stdio()
     with (  # retried as long as a caller's look at it (`_connected`) holds it
-        watch.locked(
+        locks.locked(
             folder / LOCK, top=events.local_dir(root), cause=UNSTARTED, timeout=watch.PROBED
         ) as held,
         socket.socket(socket.AF_UNIX) as listener,
@@ -1706,7 +1706,7 @@ def _answer(vault: KeePassXC, request: dict, live: Callable[[], bool], by: float
     """The vault's answer to `request`, which came with the descriptor `held`, or its refusal: first for a
     protocol other than the agent's (PROTOCOL), as from a steward older than the agent, and naming any part
     it lacks, never in a bare KeyError's words (#664). A version request's is the code the agent runs
-    (`watch._LOADED`). Any other error drops the request (`_serve`)."""
+    (`renewal._LOADED`). Any other error drops the request (`_serve`)."""
     try:
         if request.pop("protocol", None) != PROTOCOL:
             raise Refusal("refused: this steward is older than the vault's agent; run the installed one")
@@ -1715,7 +1715,7 @@ def _answer(vault: KeePassXC, request: dict, live: Callable[[], bool], by: float
                 f"refused: {vault.name} was busy with an earlier request until this one's time ran out; it "
                 "may be locked or waiting on a prompt"
             )
-        return {"code": watch._LOADED} if "version" in request else vault.answer(request, live, by, held)
+        return {"code": renewal._LOADED} if "version" in request else vault.answer(request, live, by, held)
     except (
         Refused,
         EventError,

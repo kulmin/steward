@@ -11,7 +11,7 @@ import re
 import pytest
 from helpers import LATER, REMINDER, T0, expect, forge, logged, owner_request, planted, report, steward
 
-from steward import cache, events, inbox, lanes, watch
+from steward import cache, events, inbox, lanes, locks, relay, watch
 from steward import expect as expect_module
 from steward import orca as orca_module
 from steward.dispatch import Written
@@ -157,7 +157,7 @@ def kind_of(kind):
 
 
 def relay_from_start(root):
-    (cache.monitors_dir(root) / watch.RELAY).write_text(json.dumps(["0", "", ""]))  # before every line
+    (cache.monitors_dir(root) / relay.RELAY).write_text(json.dumps(["0", "", ""]))  # before every line
 
 
 class Ticked(Exception):
@@ -171,10 +171,10 @@ def relay_once(root, monkeypatch):
         raise Ticked
 
     with monkeypatch.context() as once:
-        once.setattr(watch, "_stopped", lambda: lambda: False)  # no handler of the test process's signals
-        once.setattr(watch, "_rest", rest)
+        once.setattr(watch, "stopped", lambda: lambda: False)  # no handler of the test process's signals
+        once.setattr(watch, "rest", rest)
         with contextlib.redirect_stdout(io.StringIO()) as printed, pytest.raises(Ticked):
-            watch.relay(root, {**os.environ, **LATER}, 1)
+            relay.relay(root, {**os.environ, **LATER}, 1)
     return printed.getvalue().splitlines()
 
 
@@ -217,7 +217,7 @@ def test_an_owner_request_s_line_and_resolve_are_given_once_whatever_step_fails(
     relay_from_start(project)
 
     def deliver(*args, **how):
-        with watch.locked(lock, top=project / "local", cause="", timeout=0.2) as free:
+        with locks.locked(lock, top=project / "local", cause="", timeout=0.2) as free:
             assert free, "a line given under the expectations' lock"
         real_deliver(*args, **how)
         if not read:  # the first line given

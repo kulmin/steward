@@ -235,7 +235,7 @@ whichever project's watcher or resume makes it.
   differ from those they loaded and the checkout passes the trial, asked again as a hand may have changed it:
   each execs its own command line, the same watcher to every reader. It keeps its PID, its session, its stdout
   and its lock, whose descriptor the exec hands over, so that is never free; and, through the lock's file, what
-  its start read (host id, cursor, `started_at`), its last good read of the lease and `watch.KEPT`: what would
+  its start read (host id, cursor, `started_at`), its last good read of the lease and `renewal.KEPT`: what would
   else say a line twice to the root or forget a wait. What the new code cannot use of it counts as none kept. A
   runner of checks first lets its runs in flight end, and runs on under an invalid project.toml. Whatever fails
   up to the exec, or code that changed since its trial, leaves the process on its code, doing all its work: it
@@ -1029,7 +1029,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   marked from where they arise: an Orca call's error holds the system's behind `The system said:` and
   what `ORCA_*` say behind `Why:` or `Its name:`, a held batch's dispatch id, which its worker chose, sits
   behind `The dispatch:`. Every lock steward takes or probes, under `local/` or beside the registry,
-  goes through `watch.locked` or `watch.held`, each of which requires steward's cause, so each refuses in
+  goes through `locks.locked` or `locks.held`, each of which requires steward's cause, so each refuses in
   that one form, and so does the cache's directory (`cache.Unreachable`); what an Orca call's `until`, a
   check of steward's own, raises passes as it is, for that check's own form.
   What counts as work is the same for every tree: uncommitted changes, new files counted whatever
@@ -2063,7 +2063,7 @@ and never repeats an unchanged state:
 - **A Codex root's watchers (C5, #519).** A Codex root has no Monitor, and an idle one takes a turn only for
   Orca's nudge, which Orca types for a message to its Run that no waiter waits on (C1). So `steward root
   --agent codex`, in the root's Orca terminal, arms every watcher but `inbox` before it execs Codex
-  (`watch.arm`): each runs `steward watch <name> --wake <pid>`, `<pid>` the root's, which Codex keeps
+  (`arming.arm`): each runs `steward watch <name> --wake <pid>`, `<pid>` the root's, which Codex keeps
   through the exec, at the root in a session of its own, its stdout discarded and its stderr in
   `local/monitors/<name>.log`. In place of printing a line, such a watcher logs it once as an inbox entry,
   `inbox.line` (subject `line:<event id>`, or a fresh id for an owner request's OWNER or MET, which no event
@@ -2090,7 +2090,7 @@ and never repeats an unchanged state:
 - **A Claude root's watchers and its relay (#540).** A Claude Monitor ends at 30 minutes, so a watcher per
   Monitor cost the root a re-arm, and two wakes (the end, then `START`), every 30 minutes per watcher:
   the #538 audit counted 65% of the root's API calls for it. So `steward root` arms a Claude root's
-  watchers too (`watch.arm`), every one, `inbox` among them, each `steward watch <name> --parent <pid>`:
+  watchers too (`arming.arm`), every one, `inbox` among them, each `steward watch <name> --parent <pid>`:
   detached as above, so the end of the root's Monitor never reaches them, and ending with the root, but
   printing their lines to no one. The root's one Monitor runs `steward watch relay`, which prints each line
   of this host's watchers since its own cursor (`local/monitors/relay.cursor`), as each watcher prints it,
@@ -2104,12 +2104,12 @@ and never repeats an unchanged state:
   the start of the root that followed this host's last Codex root, whose watchers gave the lines until then
   as inbox entries. As the root starts it, the relay arms each watcher that does not run for the Claude root
   recorded last (`local/monitors/root.armed`: its pid, start time and agent), while that root runs: one that
-  crashed, or a group of `[[checks]]` added since. It arms none while `watch.away` says why: this host's last
+  crashed, or a group of `[[checks]]` added since. It arms none while `arming.away` says why: this host's last
   `handoff`, which stopped them on purpose whatever it did with the lease (`--here` keeps it, and a project may
   have none), is followed by none of the explicit acts that take the project up here again: `run.started`, which
   `steward resume` logs, a `root.started` of `steward root`'s, or a `lease.taken` or `lease.stolen` of this host's;
   or the last lease this host's log holds is released or another machine's, in a project that still has one. One
-  whose lock it cannot read it starts too, as `steward root` and `steward adopt` do (`watch.not_running`): that
+  whose lock it cannot read it starts too, as `steward root` and `steward adopt` do (`arming.not_running`): that
   one fails alone and says why in its log. It starts each
   from a child that ends at once, so none is in the process tree the end of its Monitor ends, and each ends
   with the root (`--parent`). So the coordinator brings back a stopped watcher itself, by re-arming the relay,
@@ -2120,8 +2120,8 @@ and never repeats an unchanged state:
   `line:<fresh id>`), as a Codex root's logs an `inbox.line`; the relay prints one only as the line this
   host's record holds under that id (below), so one a lane logs in that form prints nothing it did not give.
 - **A session `steward root` did not start becomes the root by `steward adopt` (#593),** run in its own shell
-  tool once the owner says that it coordinates. The root on record is in `root.armed` (`watch.claim`), for which
-  `watch.arm` arms: there is one, or none, and no state between. `steward root` takes the record whoever holds
+  tool once the owner says that it coordinates. The root on record is in `root.armed` (`arming.claim`), for which
+  `arming.arm` arms: there is one, or none, and no state between. `steward root` takes the record whoever holds
   it, as before, and now records a plain Codex root too, for which it arms nothing, so no second session adopts
   beside it. Adopt writes it once, as the last step that can refuse.
   - *Who.* The root is the agent's own process, never the command's shell: the nearest process above the command
@@ -2161,7 +2161,7 @@ and never repeats an unchanged state:
     holds it by then.
   - *After it* the session is the root, and what fails is a `warning:`. It starts each watcher that does not run
     for this root yet, by the root its lock's file names, so it also brings back a Codex root's, waits until each
-    runs, and starts none while `watch.away` says why, which it prints with what ends that. One that cannot be
+    runs, and starts none while `arming.away` says why, which it prints with what ends that. One that cannot be
     started keeps no other from it. It names what the session keeps from its start: its MCP servers, and for
     Codex that no project notes were loaded. Run again in the root's session it says `ready`, writes nothing to
     the record, and does the same; only another machine's lease refuses it then,
@@ -3128,7 +3128,7 @@ write, so a refusal leaves the file as it was (`syncplan.keep_out`), `handoff` t
 project changes, as where the file does not prove it steward cannot tell which files of a delisted clone the
 next machine needs (#690), and `resume` before it clones, so no lane and no clone waits on that minute.
 `steward root` arms the watcher whether or not its host holds the lease; the relay and `steward adopt` start
-no watcher, this one neither, while `watch.away` says why, as after
+no watcher, this one neither, while `arming.away` says why, as after
 a handoff or once another host took the lease. A machine on which none runs has its block as the last `init`,
 `resume` or `lane start` there left it.
 
@@ -3486,7 +3486,7 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     lead with the fix (open a terminal outside any agent, `cd` to the root, run the same command), say why in
     one clause, then name the command as typed and only the first marker, never all of them (#534). That lock
     is an exclusive `flock` on `<root>/local/secret/agent.lock`, taken as every lock of steward's is
-    (`watch.locked`), so a link or any other file planted at its name refuses. `unlock` takes it before its
+    (`locks.locked`), so a link or any other file planted at its name refuses. `unlock` takes it before its
     prompt and the agent holds it for its life: so one agent per root, and a second `unlock`,
     while one prompts or an agent runs, refuses without a prompt. It then opens the directory it runs in and
     enters `local/secret/`, each refusing as its step of the tables below. Its last refusals are its own, as
@@ -3565,7 +3565,7 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     its unlink. A request such an agent answered, which it understood, stands.
     `steward watch tool`, while it runs this host's code, looks at the agent at each tick with a version
     request, which reads nothing, logs nothing and leaves the idle hour as it was: an agent whose code (its
-    modules' and launcher's mtimes, `watch._code`, as it loaded them) is not this host's now, as after an
+    modules' and launcher's mtimes, `renewal._code`, as it loaded them) is not this host's now, as after an
     install, it ends and starts anew on this code by that same step; one only the owner's unlock starts
     again runs on, and doctor's `secret.agent` line warns of it, naming `steward secret lock`, as it warns
     when it cannot ask the agent.
@@ -3628,7 +3628,7 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     | chdir | `EACCES`, and `lstat` shows a directory whose `st_uid` is not steward's | ``: another user owns it; give it back to yours (`chown`), or remove it, and steward makes it anew`` | As for preparing. A chdir's `EPERM` is a rule's, as the next line says, whoever owns the folder. | chdir: another user's |
     | chdir; connect | `EPERM` | ``: the system does not permit it (EPERM), which no permission bit or flag gives here, as a sandbox such as a Codex lane's refuses it; run this outside one, as at the owner's own terminal``, then the system's words | Neither gives `EPERM` for a bit or a flag: Linux checks the immutable flag only for a write, XNU's `uchg` guards changes, and a bit gives `EACCES`. Only a rule of the system's own does. | chdir: EPERM; connect: EPERM |
     | prepare | `EPERM` | ``: the system does not permit it (EPERM)``, then the system's words | Its cause on one's own folder (a flag, a sandbox's rule, a file system without modes) is not checked: no cause, no fix. | prepare: EPERM on the owner's own |
-    | prepare; chdir | `EACCES` | `watch.refused`'s form: the owner's bits back on `local/`, or the nearest directory of theirs above it, or, where another user owns that one, the permissions on the path to check, then the system's words | No link is there and the folder is no other user's, both checked above. Restoring one's own bits harms nothing. | prepare: a parent without the owner's bits; chdir: the folder without the owner's bits |
+    | prepare; chdir | `EACCES` | `locks.refused`'s form: the owner's bits back on `local/`, or the nearest directory of theirs above it, or, where another user owns that one, the permissions on the path to check, then the system's words | No link is there and the folder is no other user's, both checked above. Restoring one's own bits harms nothing. | prepare: a parent without the owner's bits; chdir: the folder without the owner's bits |
     | cwd; come back | `EACCES` | ``; run this from a directory it can read and search``, then the system's words | The open needs read and search permission on it, the `fchdir` search. | cwd: unreadable; come back: unsearchable |
     | chdir; connect | `ENOENT` | ``refused: the vault is locked; the owner unlocks it with `steward secret unlock` at their own terminal`` | An absent folder or socket holds no agent: `lock` succeeds. | chdir: absent; connect: absent |
     | connect | `ECONNREFUSED` or `EAGAIN` or `ENOTSOCK`, and the vault's lock is free | ``refused: the vault is locked; the owner unlocks it with `steward secret unlock` at their own terminal`` | A killed agent's socket: the agent holds the lock for its life. | `test_a_lock_a_logout_an_idle_agent_and_a_kill_each_clear_the_vault[killed]` |
@@ -3649,7 +3649,7 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     otherwise as ``refused: not every --file's descriptor reached steward with the agent's answer (<flag
     or errno>), though its open-file limit leaves room for them``, since another cause (a security module
     refusing descriptors) is not checked: no fix (`[room, faked]`). The look at the vault's lock that a
-    refused connect takes refuses in `watch.held`'s form, as a watcher's does.
+    refused connect takes refuses in `locks.held`'s form, as a watcher's does.
   - **A connection the system refuses** while the vault's lock is held finds an agent that is busy, or an
     unlock at its prompt over a killed agent's socket, never a locked vault (#419). A full listen queue of
     callers refuses a connect with `EAGAIN` on Linux and, on macOS (XNU's `unp_connect`), with

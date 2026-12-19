@@ -10,7 +10,7 @@ import types
 import pytest
 from helpers import LATER, T0, logged, report
 
-from steward import blobs, lanes, process, watch
+from steward import blobs, lanes, lanewatch, process
 
 
 def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(plain, capsys):
@@ -33,7 +33,7 @@ def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(
         lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, at, by="root")
         capsys.readouterr()
         for _ in range(lanes.MAX_DELIVERIES):
-            watch._tick_lanes(lab.root, {**os.environ, **LATER})
+            lanewatch._tick_lanes(lab.root, {**os.environ, **LATER})
         assert ending.poll() is not None  # stopped before the first relaunch, never left beside it (#232)
     finally:
         ending.kill()
@@ -109,7 +109,7 @@ def test_a_message_no_relaunch_delivers_is_undelivered_exactly_when_nothing_runs
     assert lanes.fold(rows).status == case.split(",")[0]
     backend = types.SimpleNamespace(name="plain", alive=lambda lane: runs, prompt=lambda lane: False)
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
-    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
+    lanewatch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
     step = "fix the cause, then `steward lane send lane_1` it again, or retire the lane"
     said = [f"no relaunch is left to deliver message {message} ({cause}): {step}"] if cause else []
     assert [event["data"]["text"] for event in logged(project, "lane.undelivered")] == said

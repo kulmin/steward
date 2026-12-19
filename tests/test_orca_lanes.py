@@ -64,6 +64,8 @@ from steward import (
     inbox,
     lanecmd,
     lanes,
+    lanewatch,
+    locks,
     log,
     orca,
     orcabackend,
@@ -1640,7 +1642,7 @@ def test_a_lanes_session_on_the_coordinators_tmux_changes_nothing_in_orca(lab, m
     report = doctor.diagnose(str(lab.root), session, lab.root)
     status = {check["name"]: check["status"] for check in report["checks"]}
     assert (status["orca.run"], status["inbox"]) == ("FAIL", "OK")
-    watch._tick_lanes(lab.root, session)
+    lanewatch._tick_lanes(lab.root, session)
     assert "lane.dead" in lab.kinds(lane)
 
 
@@ -2178,7 +2180,7 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
         named = "could not remove the "
         assert lab.status(lane) == "stopped"  # its worker is, so it is never taken for dead
         for _ in range(2):
-            watch._tick_lanes(lab.root, dict(os.environ))
+            lanewatch._tick_lanes(lab.root, dict(os.environ))
         assert "lane.dead" not in lab.kinds(lane)
     else:
         monkeypatch.setenv("FAKE_ORCA_START_FAILS", "dispatch_input")
@@ -2419,7 +2421,7 @@ def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_dra
     )
     try:
         lab.wait(lambda: json.loads((lab.orca / "state.json").read_text())["removing"], what="Orca's removal")
-        watch._tick_lanes(lab.root, dict(os.environ))
+        lanewatch._tick_lanes(lab.root, dict(os.environ))
         inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
         assert capsys.readouterr() == ("", "")
         monkeypatch.chdir(lab.root)
@@ -2435,7 +2437,7 @@ def test_a_retire_waiting_for_orcas_removal_leaves_the_watchers_silent_and_a_dra
         assert retire.communicate(timeout=30) == (f"retired {lane}\n", "")
     finally:
         retire.kill()  # a row that fails above leaves no retire running
-    watch._tick_lanes(lab.root, dict(os.environ))
+    lanewatch._tick_lanes(lab.root, dict(os.environ))
     assert capsys.readouterr() == ("", "") and lab.status(lane) == "retired"
     assert cli.main(["inbox", "drain"]) == 0
     delivery, entry = capsys.readouterr().out.splitlines()
@@ -2541,7 +2543,7 @@ def test_a_lane_tick_says_an_orca_refusal_as_it_reads(lab, capsys):
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "investigate")
     capsys.readouterr()
-    watch._tick_lanes(lab.root, {**os.environ, "ORCA_CLI_COMMAND": "orca-gone"})
+    lanewatch._tick_lanes(lab.root, {**os.environ, "ORCA_CLI_COMMAND": "orca-gone"})
     said = f"steward watch lanes: {lane}: Orca: the Orca CLI was not found. Its name: orca-gone\n"
     assert capsys.readouterr() == ("", said * 2)
 
@@ -2586,7 +2588,7 @@ def test_only_a_lane_s_own_call_is_made_again_while_orca_cannot_take_it_and_only
 
 def watcher_runs(lab):
     """As while this host's inbox watcher runs, so a retire leaves the pull to it (`watch.running`)."""
-    return watch.locked(
+    return locks.locked(
         cache.monitors_dir(lab.root) / "inbox.lock", top=events.local_dir(lab.root), cause="held"
     )
 

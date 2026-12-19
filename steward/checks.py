@@ -28,7 +28,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import IO, NamedTuple
 
-from steward import cache, config, events, log, plain, process, watch
+from steward import cache, config, events, log, plain, process, renewal, watch
 from steward.dispatch import Refusal, Written
 
 SUMMARY_BYTES = 4096  # of a run's output its reader keeps, for its first line; it drops the rest
@@ -93,13 +93,13 @@ class Runs:
 
     def __init__(self, root: Path, group: str, environ: dict[str, str]):
         # One gone over to the tool's new code ran before, so it runs on, whatever project.toml holds by now
-        if not ("watcher" in watch.KEPT or any(each.group == group for each in config.load(root).checks)):
+        if not ("watcher" in renewal.KEPT or any(each.group == group for each in config.load(root).checks)):
             raise Refusal("project.toml declares no check in the group ", Written(group))
         self.root, self.group, self.environ = root, group, environ
         self.started: dict[str, _Run] = {}
         # each one's check, the kind of its outcome (`TAGS`) and what it `said`
         self.ended: dict[str, tuple[config.Check, str, tuple]] = {}
-        self.due: dict[str, float] = watch.KEPT.setdefault("due", {})  # monotonic
+        self.due: dict[str, float] = renewal.KEPT.setdefault("due", {})  # monotonic
         self.leaving = False  # for the tool's new code, so no run starts (`rests`)
 
     def rests(self, leaving: bool) -> bool:

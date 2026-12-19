@@ -59,6 +59,8 @@ from steward import (
     expect,
     lanecmd,
     lanes,
+    lanewatch,
+    locks,
     log,
     now,
     orca,
@@ -2212,12 +2214,12 @@ def test_a_start_that_takes_the_room_a_resume_freed_refuses_the_resume_with_how_
             lanes.new_id(os.environ),
             "the host has 5000 MiB of memory available, and " + ONE_STARTED,
         )
-    home, real, flocked = registry_path(os.environ).parent, dispatch.resolve_target, watch.flocked
+    home, real, flocked = registry_path(os.environ).parent, dispatch.resolve_target, locks.flocked
     held, asked, starting = threading.Event(), threading.Event(), contextlib.ExitStack()
 
     def other():
         starting.enter_context(lanes.locked(root, taken))  # as its start holds it, till the resume refused
-        with watch.flocked(os.open(home, os.O_RDONLY)):
+        with locks.flocked(os.open(home, os.O_RDONLY)):
             held.set()
             asked.wait(TIMEOUT)  # until the resume asks for the lock, or ended without
             lanes.write_record(root, taken, {"backend": "plain", "kind": "author"})
@@ -2232,7 +2234,7 @@ def test_a_start_that_takes_the_room_a_resume_freed_refuses_the_resume_with_how_
     def resolve_target(*args, **kwargs):  # once the resume has stopped its lane
         taker.start()
         assert held.wait(TIMEOUT)
-        monkeypatch.setattr(watch, "flocked", asks)
+        monkeypatch.setattr(locks, "flocked", asks)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(dispatch, "resolve_target", resolve_target)
@@ -2477,7 +2479,7 @@ def test_a_start_refuses_once_another_held_the_lock_of_the_hosts_starts_too_long
     monkeypatch.setattr(lanes, "LOCK_WAIT", 0.1)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
-    with watch.flocked(os.open(registry_path(os.environ).parent, os.O_RDONLY)):
+    with locks.flocked(os.open(registry_path(os.environ).parent, os.O_RDONLY)):
         code = cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
     said = "steward lane start: another `steward lane start` still holds the lock of this host's lane starts "
     said += "after 0.1 s, so this one starts no lane: try again later"
@@ -2590,7 +2592,7 @@ def test_a_spawn_whose_record_fails_starts_no_agent_and_says_what_may_still_run(
         assert cli.main(["lane", "send", lane, "--body", "go on"]) == 1
     else:
         lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, dict(os.environ), by="root")
-        watch._tick_lanes(lab.root, dict(os.environ))
+        lanewatch._tick_lanes(lab.root, dict(os.environ))
     (supervisor,) = started
     lab.wait(lambda: process.start_time(supervisor) is None, what="the supervisor's end")
     said = f"the lane's supervisor {supervisor} may still run, as its launch record could not be written: "
@@ -3057,7 +3059,7 @@ def test_a_tmux_socket_that_never_answers_blocks_no_command(lab, monkeypatch, ca
             assert free
         if call == "kill-session":
             moved.rename(lab.tmux_socket)
-            watch._tick_lanes(lab.root, dict(os.environ))  # leaves the lane its retire stopped
+            lanewatch._tick_lanes(lab.root, dict(os.environ))  # leaves the lane its retire stopped
             assert lab.kinds(lane).count("lane.supervisor") == 1
             assert cli.main(command) == 0 and lab.status(lane) == "retired"
         listed = subprocess.run(["tmux", "-S", owner, "ls", "-F", "#{session_name}"], capture_output=True)
@@ -3113,7 +3115,7 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
             assert cli.main(["lane", "send", lane, "--body", "go on"]) == 1
             assert cli.main(["lane", "send", lane, "--body", "go on"]) == 1  # again, while it is unknown
         else:
-            watch._tick_lanes(lab.root, dict(os.environ))
+            lanewatch._tick_lanes(lab.root, dict(os.environ))
     finally:
         os.kill(server, signal.SIGCONT)
     said, *again = capsys.readouterr().err.splitlines()
@@ -3166,10 +3168,10 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
     assert not [row for row in lanes.history(lab.root, lane) if row["actor"] == "monitor:lanes"]
     lab.wait_kind(lane, "lane.resumed")  # the late supervisor delivered the message
     lab.wait(lambda: lab.call(2), what="the relaunched agent", lane=lane)
-    watch._tick_lanes(lab.root, dict(os.environ))  # the tick that resolves it
+    lanewatch._tick_lanes(lab.root, dict(os.environ))  # the tick that resolves it
     started = lanes.owned(lab.root, lane)["supervisor"]  # what a stop ends
     assert started["tmux"] == session and process.alive(started["pid"], started["pid_start"])
-    watch._tick_lanes(lab.root, dict(os.environ))
+    lanewatch._tick_lanes(lab.root, dict(os.environ))
     rows = lanes.history(lab.root, lane)
     assert not [row for row in rows if row["actor"] == "monitor:lanes"]  # no failed launch, no DEAD
     assert lab.status(lane) == "running" and capsys.readouterr().err == ""
@@ -3193,7 +3195,7 @@ def test_a_relaunch_a_stopped_watcher_cut_off_may_still_have_started_the_lane(la
     stopping.start()
     try:
         with pytest.raises(process.Cancelled):
-            watch._tick_lanes(lab.root, dict(os.environ))
+            lanewatch._tick_lanes(lab.root, dict(os.environ))
     finally:
         stopping.join()
     assert plain.unresolved(lanes.owned(lab.root, lane))
@@ -3217,7 +3219,7 @@ def test_a_relaunch_cut_off_whose_supervisor_never_ran_counts_as_a_failed_launch
     monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-never-runs", script).name)
     monkeypatch.setattr(plain, "TMUX_WAIT", 1)
     for _tick in range(3):  # the relaunch, cut off; the tick that finds no session; the tick that counts it
-        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+        assert lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     error = "the lane's supervisor ended before it recorded anything; the lane's log may say why"
     exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
     assert exits == [{"code": None, "error": error, "delivered": [message["id"]]}]
@@ -3245,12 +3247,12 @@ def test_a_relaunch_cut_off_whose_supervisor_resumed_then_died_counts_no_failed_
     monkeypatch.setattr(plain, "TMUX_WAIT", 1)
     os.kill(pid, signal.SIGSTOP)
     try:
-        watch._tick_lanes(lab.root, dict(os.environ))  # the relaunch, cut off
+        lanewatch._tick_lanes(lab.root, dict(os.environ))  # the relaunch, cut off
     finally:
         os.kill(pid, signal.SIGCONT)
     lab.wait_unlocked(lane, "lane.resumed")  # the late supervisor delivered the message
     if found == "pid found":
-        watch._tick_lanes(lab.root, dict(os.environ))  # the tick that resolves it
+        lanewatch._tick_lanes(lab.root, dict(os.environ))  # the tick that resolves it
         started = lanes.owned(lab.root, lane)["supervisor"]
         process.stop_group(started["pid"], started["pid_start"], grace=1)
     else:
@@ -3259,8 +3261,8 @@ def test_a_relaunch_cut_off_whose_supervisor_resumed_then_died_counts_no_failed_
         process.stop_group(late, process.start_time(late), grace=1)
         gone = [*server, "has-session", "-t", f"=steward-{lane}"]
         lab.wait(lambda: subprocess.run(gone, capture_output=True).returncode, what="the session's end")
-        watch._tick_lanes(lab.root, dict(os.environ))  # the tick that finds no session
-    watch._tick_lanes(lab.root, dict(os.environ))  # the relaunch
+        lanewatch._tick_lanes(lab.root, dict(os.environ))  # the tick that finds no session
+    lanewatch._tick_lanes(lab.root, dict(os.environ))  # the relaunch
     lab.wait_kind(lane, "lane.resumed", count=2)
     assert not [row for row in lanes.history(lab.root, lane) if row["actor"] == "monitor:lanes"]
     assert lanes.read(lab.root, lane).deliveries == {message["id"]: 2}
@@ -3352,7 +3354,7 @@ def test_a_send_whose_relaunch_failed_leaves_the_next_send_to_try_again(lab, mon
     sent = [event["id"] for event in lab.events(lane) if event["kind"] == "lane.message"]
     monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
     monkeypatch.setattr(plain, "end_supervisor", end_supervisor)
-    watch._tick_lanes(lab.root, dict(os.environ))
+    lanewatch._tick_lanes(lab.root, dict(os.environ))
     lab.wait_kind(lane, "lane.resumed")
     # The first relaunch's: this agent reads nothing, so its supervisor delivers them again (MAX_DELIVERIES)
     resumed = next(event for event in lab.events(lane) if event["kind"] == "lane.resumed")
@@ -4359,7 +4361,7 @@ def test_every_run_of_a_plain_lanes_agent_gets_the_temporary_roots_its_record_na
     else:
         lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     if path == "watch lanes":
-        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+        assert lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     elif path == "its supervisor":
         supervised = supervise(lab, lane, lane, "--relaunch", env=lab.lane_env(lane))
         assert supervised.returncode == 0, supervised.stderr
@@ -5707,7 +5709,7 @@ def test_a_call_ends_on_time_though_a_detached_child_holds_its_output_and_kills_
         else:
             signal.signal(signal.SIGUSR1, lambda *_: process.cancel())
             stopping.start()
-            watch._attempt("inbox", calls[call])
+            watch.attempt("inbox", calls[call])
             assert capsys.readouterr().err == ""
         assert time.monotonic() - began < 10
         pid, deadline = int(member.read_text()), time.monotonic() + WAIT
@@ -8307,7 +8309,7 @@ def test_a_supervisor_pid_a_lane_forged_is_never_signalled_by_the_relaunch_or_re
         forged = [("lane.supervisor", leader), ("lane.message", {"text": "the nudge"})]
         for kind, data in forged:
             lanes.append(lab.root, lane, kind, data, os.environ, by=lanes.actor(lane))
-        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+        assert lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
         assert process.start_time(orphan) is not None  # relaunched, and the forged group left alone
         lab.wait_kind(lane, "lane.exited", 2)
 
@@ -8835,7 +8837,7 @@ def test_a_log_no_supervisor_can_open_is_one_exit_per_relaunch_said_once_on_eith
     lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     capsys.readouterr()
     for _ in range(lanes.MAX_DELIVERIES + 1):
-        watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+        lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     rows = lanes.history(lab.root, lane)
     exits = [row for row in rows if row["kind"] == "lane.exited" and row["actor"] == "monitor:lanes"]
     assert len(exits) == lanes.MAX_DELIVERIES and not lanes.read(lab.root, lane).deliverable()
@@ -8872,9 +8874,9 @@ def test_an_agent_that_cannot_start_is_one_exit_per_relaunch_said_once_on_either
     lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     capsys.readouterr()
     for attempt in range(lanes.MAX_DELIVERIES):
-        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+        assert lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
         lab.wait_unlocked(lane, "lane.exited", count=attempt + 2)
-    assert not watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    assert not lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     error = f"the agent could not start: [Errno 2] No such file or directory: '{missing}'"
     kinds = [event["kind"] for event in lab.events(lane)]
     exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
@@ -8908,9 +8910,9 @@ def test_a_relaunch_whose_supervisor_records_nothing_is_one_exit_per_relaunch_sa
     message = lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     capsys.readouterr()
     for _attempt in range(lanes.MAX_DELIVERIES):
-        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+        assert lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
         lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
-    assert not watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    assert not lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     error = "the lane's supervisor ended before it recorded anything; the lane's log may say why"
     exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
     assert exits == [{"code": None, "error": error, "delivered": [message["id"]]}] * lanes.MAX_DELIVERIES
@@ -8931,7 +8933,7 @@ def test_a_start_whose_supervisor_records_nothing_is_never_charged_by_the_next_r
     lanes.append(lab.root, lane, "lane.supervisor", supervisor, os.environ, by="root")
     lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     capsys.readouterr()
-    assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    assert lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     # The relaunch's own exit, which its supervisor writes after it marks the record exited (#324); a charge
     # would be written before `_relaunch` returns.
     lab.wait_kind(lane, "lane.exited", count=2)
@@ -8966,7 +8968,7 @@ def test_a_launch_whose_brief_cannot_be_read_is_one_exit_said_once_on_either_bac
     assert exits[1:] == [{"code": None, "error": error, "delivered": []}]
     capsys.readouterr()
     for _tick in range(2):
-        watch._tick_lanes(lab.root, dict(os.environ))
+        lanewatch._tick_lanes(lab.root, dict(os.environ))
     assert capsys.readouterr().err.splitlines() == [f"steward watch lanes: {lane}: {error}"]
 
 
@@ -8996,9 +8998,9 @@ def test_a_relaunch_whose_message_cannot_be_read_is_one_exit_per_relaunch_said_o
     at.symlink_to(elsewhere)
     capsys.readouterr()
     for attempt in range(lanes.MAX_DELIVERIES):
-        assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+        assert lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
         lab.wait_unlocked(lane, "lane.exited", count=attempt + 2)
-    assert not watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    assert not lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     error = f"the agent could not start: a message to it cannot be read: {refused}"
     exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
     assert exits == [{"code": None, "error": error, "delivered": [message["id"]]}] * lanes.MAX_DELIVERIES
@@ -9020,13 +9022,13 @@ def test_a_message_whose_blob_has_not_synced_yet_waits_for_it_counting_no_delive
     message = lanes.append(lab.root, lane, "lane.message", {"text": text}, os.environ, by="root")
     sha = message["data"]["text"].removeprefix(blobs.PREFIX)
     blobs.path(lab.root, sha).unlink()
-    assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    assert lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     lab.wait_unlocked(lane, "lane.exited", count=2)
     held = {"code": 0, "reason": "its next message's blob has not synced here yet"}
     assert [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:] == [held]
     capsys.readouterr()
     for _tick in range(2):
-        watch._tick_lanes(lab.root, dict(os.environ))
+        lanewatch._tick_lanes(lab.root, dict(os.environ))
     assert lab.kinds(lane).count("lane.supervisor") == 2
     assert lanes.read(lab.root, lane).deliveries == {first["id"]: 1}
     waits = f"its relaunch waits, however long, for message {message['id']}'s blob to sync here"
@@ -9034,7 +9036,7 @@ def test_a_message_whose_blob_has_not_synced_yet_waits_for_it_counting_no_delive
     said = f"{waits} (retire the lane should it never arrive): {missing}"
     assert capsys.readouterr().err.splitlines() == [f"steward watch lanes: {lane}: {said}"]
     blobs.put(lab.root, text.encode())
-    watch._tick_lanes(lab.root, dict(os.environ))
+    lanewatch._tick_lanes(lab.root, dict(os.environ))
     lab.wait_kind(lane, "lane.resumed", count=2)
     resumed = [event["data"]["delivered"] for event in lab.events(lane) if event["kind"] == "lane.resumed"]
     assert resumed == [[first["id"]], [message["id"]]]
@@ -9054,7 +9056,7 @@ def test_a_relaunch_held_for_a_message_whose_id_holds_a_token_withholds_only_the
         data = {"text": blobs.PREFIX + sha, "message": AWS}
         lanes.append(lab.root, lane, "lane.message", data, os.environ, by="root")
     capsys.readouterr()
-    assert watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+    assert lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     said = "its relaunch waits, however long, for message withheld's blob to sync here (retire the lane"
     withheld = WITHHELD.replace("GitHub token", "AWS access key id")
     assert capsys.readouterr().err.startswith(f"steward watch lanes: {lane}: {withheld}{said}")
@@ -9110,7 +9112,7 @@ def test_a_launch_a_link_refuses_withholds_only_its_secret_shaped_target(lab, pl
     link.rename(lab.tmp / GITHUB_TOKEN)
     link.symlink_to(lab.tmp / GITHUB_TOKEN)
     if plant == "log":  # which spawn opens first (#234)
-        watch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
+        lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     else:  # in the supervisor its spawn recorded
         lanes.update_record(lab.root, lane, supervisor={"pid": os.getpid()})
         plain.supervise(lab.root, lane, dict(os.environ), relaunch=plant == "fan-out")
@@ -9233,17 +9235,17 @@ def test_an_agent_that_could_not_start_is_said_once_per_failed_launch_until_the_
         {"id": f"e{index}", "kind": kind, "subject": "lane:lane_1", "data": json.dumps(data)}
         for index, (kind, data) in enumerate(events)
     ]
-    monkeypatch.setattr(watch, "_UNSTARTED", {})
+    monkeypatch.setattr(lanewatch, "_UNSTARTED", {})
     said = []
     for end in range(1, len(rows) + 1):
         for _tick in range(2):
-            watch._say_unstarted(lanes.fold(rows[:end]))
+            lanewatch._say_unstarted(lanes.fold(rows[:end]))
         said.append(capsys.readouterr().err)
     line = "steward watch lanes: lane_1: {}\n".format
     gone, refused = line(unstarted["error"]), line("tmux new-session failed: no server")
     assert said == ["", "", gone, "", "", "", "", gone, refused, "", ""]
-    monkeypatch.setattr(watch, "_UNSTARTED", {})  # a watcher started while the relaunched agent runs
-    watch._say_unstarted(lanes.fold(rows[:6]))
+    monkeypatch.setattr(lanewatch, "_UNSTARTED", {})  # a watcher started while the relaunched agent runs
+    lanewatch._say_unstarted(lanes.fold(rows[:6]))
     assert capsys.readouterr().err == ""
 
 

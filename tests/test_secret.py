@@ -37,7 +37,7 @@ from helpers import (
 )
 from lanefixtures import build
 
-from steward import cli, config, doctor, events, lanes, log, process, scrub, secret, watch
+from steward import cli, config, doctor, events, lanes, locks, log, process, renewal, scrub, secret
 from steward.dispatch import RESTORE, Refusal
 from steward.scrub import SecretError
 
@@ -353,7 +353,7 @@ def landlocked(writable):
 # send of descriptors that the system refuses with the errno given or that meets the open-file limit, lowered
 # at its call to the descriptors open then, a chdir into the path given that a sandbox's rule refuses
 # (EPERM), a link made at the path given that fails with the errno given, the code this host has
-# (`watch._code`) as given and loaded, a Codex lane's sandbox (LANDLOCK) that lets it write beneath the
+# (`renewal._code`) as given and loaded, a Codex lane's sandbox (LANDLOCK) that lets it write beneath the
 # folders given alone, or, in place of a command, `secret.renew` as `steward watch tool` runs it at a tick.
 # Its argv holds the row's tmp_path, by which the vault fixture finds an agent.
 OWNER = (
@@ -362,7 +362,7 @@ OWNER = (
 import getpass, json, pathlib
 settings = json.loads(sys.argv.pop(1))
 sys.path.insert(0, settings["checkout"])
-from steward import cli, secret, watch
+from steward import cli, renewal, secret
 secret.IDLE = settings.get("idle", secret.IDLE)
 secret.WAIT = settings.get("wait", secret.WAIT)
 secret.MARGIN = settings.get("margin", secret.MARGIN)
@@ -412,8 +412,8 @@ if "unlinked" in settings:
         link(source, path)
     os.link = unlinked
 if "code" in settings:
-    watch._code = lambda: settings["code"]
-    watch._LOADED = settings["code"]
+    renewal._code = lambda: settings["code"]
+    renewal._LOADED = settings["code"]
 if "landlocked" in settings:
     landlocked(settings["landlocked"])
 if settings.get("renew"):
@@ -929,7 +929,7 @@ def test_the_update_path_ends_a_stale_agent_the_os_keyring_restarts_and_doctor_w
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     code = {"code": [0]} if agent == "older code" else {}
     if code:  # the files this host has now, which this process did not load
-        monkeypatch.setattr(watch, "_code", lambda: [0])
+        monkeypatch.setattr(renewal, "_code", lambda: [0])
 
     def renewed():  # by a watcher on this host's code, in a process of its own, which the agent forks from
         with terminal(
@@ -1841,7 +1841,7 @@ def test_an_agent_holds_no_descriptor_of_its_starter_s_caller_and_starts_with_0_
     [pid] = agents(tmp_path)
     running = pid, process.start_time(pid)
     try:
-        assert watch.held(folder / secret.LOCK, top=folder.parent, cause="")
+        assert locks.held(folder / secret.LOCK, top=folder.parent, cause="")
 
         def free():
             with open(job, "rb") as file:
@@ -2913,7 +2913,7 @@ def test_a_caller_queued_behind_a_read_that_never_answers_gets_its_own_refusal_i
 def held_vault(project):
     """The vault's lock held, as a live agent or an unlock at its prompt holds it, and its folder."""
     folder = secret._folder(project)
-    with watch.locked(folder / secret.LOCK, top=events.local_dir(project), cause="", timeout=0) as held:
+    with locks.locked(folder / secret.LOCK, top=events.local_dir(project), cause="", timeout=0) as held:
         assert held
         yield folder
 
@@ -2981,13 +2981,13 @@ def test_a_caller_refused_while_the_vault_s_lock_is_held_connects_once_the_agent
     # held, by an agent or by an unlock at its prompt yet to replace that socket, the caller tries again, and
     # is answered once the agent listens at the socket's name.
     configure(project, "keepassxc")
-    looked, held = threading.Event(), watch.held
+    looked, held = threading.Event(), locks.held
 
     def looking(*args, **kwargs):
         looked.set()
         return held(*args, **kwargs)
 
-    monkeypatch.setattr(watch, "held", looking)
+    monkeypatch.setattr(locks, "held", looking)
     with held_vault(project) as folder, socket.socket(socket.AF_UNIX) as agent, ThreadPoolExecutor() as pool:
         with secret._within(folder), socket.socket(socket.AF_UNIX) as killed:
             killed.bind(secret.SOCKET)  # closed without a listen, as a killed agent's is

@@ -27,7 +27,7 @@ from helpers import (
     write_script,
 )
 
-from steward import events, lanes, process, watch
+from steward import events, lanes, lanewatch, process, watch
 from steward.dispatch import Written
 from steward.plain import CUT, PlainBackend, fitted
 
@@ -154,7 +154,7 @@ def test_a_lane_past_the_walks_bound_is_said_once_and_the_tick_checks_the_other_
         (gitdir / "filled" / str(name)).touch()
     capsys.readouterr()
     for _ in range(2):
-        watch._tick_lanes(lab.root, {**os.environ, **LATER})
+        lanewatch._tick_lanes(lab.root, {**os.environ, **LATER})
     (line,) = capsys.readouterr().err.splitlines()
     assert line.startswith(f"steward watch lanes: {filled}: "), line
     assert f"{gitdir} holds more than 10,000 entries, past which steward reads no further" in line
@@ -176,7 +176,7 @@ def test_a_supervisor_no_tmux_server_can_name_is_said_once_and_the_tick_still_ch
     monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-fails", "exit 1").name)
     capsys.readouterr()
     for _ in range(3):
-        watch._tick_lanes(lab.root, {**os.environ, **LATER})
+        lanewatch._tick_lanes(lab.root, {**os.environ, **LATER})
     (line,) = capsys.readouterr().err.splitlines()
     assert line.startswith(f"steward watch lanes: {lane}: no tmux server of steward's answered"), line
     assert [event["subject"] for event in logged(lab.root, "lane.unpushed")] == [f"lane:{lane}"]
@@ -192,7 +192,7 @@ def test_a_heartbeat_that_lands_after_the_watchers_snapshot_is_no_stall(project)
     # The lane's heartbeat takes no lock, so it may land between the tick's snapshot and its decision.
     report(project, "lane_beats", "lane.heartbeat", {"phase": "testing"}, clock=LATER["STEWARD_CLOCK"])
     for rows in snapshots.values():
-        watch._check_lane(
+        lanewatch._check_lane(
             project, environ, now, PlainBackend(project, environ), lanes.fold(rows), rows, set()
         )
     stalls = [(event["subject"], event["data"]["text"]) for event in logged(project, "lane.stall")]
@@ -202,7 +202,7 @@ def test_a_heartbeat_that_lands_after_the_watchers_snapshot_is_no_stall(project)
 def test_a_lane_id_a_lane_forged_never_names_a_file_outside_the_lane_state(project):
     lane = "../../escape"  # a lane.started under `lane:../../escape`, as a lane may write
     report(project, lane, "lane.started", {"lane": lane, "kind": "author", "backend": "plain"})
-    watch._tick_lanes(project, dict(os.environ))
+    lanewatch._tick_lanes(project, dict(os.environ))
     state = lanes.state_dir(project)
     assert not (state / f"{lane}.lock").exists() and not list(state.parent.parent.glob("escape*"))
 
@@ -229,7 +229,7 @@ def test_a_stall_or_dead_whose_text_a_lane_forged_long_with_the_blob_store_plant
         name="orca", alive=lambda lane: kind == "lane.stall", prompt=lambda lane: None
     )
     rows = lanes.history(project, "lane_1")
-    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
+    lanewatch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
     assert [event["data"]["text"] for event in logged(project, kind)] == [text] and CUT in text
     assert not any(store.iterdir())
 
@@ -279,14 +279,14 @@ def test_a_lane_running_in_the_snapshot_is_judged_dead_as_its_events_under_the_l
     assert lanes.fold(rows).status == "running"
     backend = types.SimpleNamespace(name="plain", alive=lambda lane: False, prompt=lambda lane: False)
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
-    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
+    lanewatch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
     assert len(logged(project, "lane.dead")) == (event == "exit, nothing left")
 
 
 def test_an_error_a_lane_tick_meets_that_is_no_refusal_keeps_its_type(project, capsys):
     # A refusal reads as its text (#151); any other error is a bug, and only its type says which.
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "nosuch"})
-    watch._tick_lanes(project, dict(os.environ))
+    lanewatch._tick_lanes(project, dict(os.environ))
     assert capsys.readouterr().err == "steward watch lanes: lane_1: KeyError('nosuch')\n"
 
 
@@ -296,14 +296,17 @@ def test_low_memory_is_said_once_per_episode_with_the_lanes_that_hold_most_and_e
     # armed again, as each tick here is a new one's (#595). What a lane started outside its tree counts for
     # it, and steward ends no lane.
     lab, said = plain, []
-    tick = "import os, pathlib; from steward import watch; watch._tick_lanes(pathlib.Path.cwd(), os.environ)"
+    tick = (
+        "import os, pathlib; from steward import lanewatch;"
+        " lanewatch._tick_lanes(pathlib.Path.cwd(), os.environ)"
+    )
 
     def ticks(available):
         set_memory(available)
         argv, path = [sys.executable, "-c", tick], {**os.environ, "PYTHONPATH": str(CHECKOUT)}
         subprocess.run(argv, cwd=lab.root, env=path, check=True, timeout=TIMEOUT)
         host = events.host_id(lab.root, os.environ, create=True)
-        return watch._after(lab.root, host, ["host.low"], None)
+        return watch.after(lab.root, host, ["host.low"], None)
 
     assert ticks(8000) == []  # no lane runs
     set_memory(60000)
@@ -315,7 +318,7 @@ def test_low_memory_is_said_once_per_episode_with_the_lanes_that_hold_most_and_e
     for available in (60000, 8191, 8000, 8200, 8000, 60000, 8000):  # the floor is 8192, a start needs 12288
         said.append(len(rows := ticks(available)))
     assert said == [0, 1, 1, 1, 1, 1, 2]
-    line = watch._line(lab.root, watch.WATCHERS["lanes"], rows[0])
+    line = watch.line_of(lab.root, watch.WATCHERS["lanes"], rows[0])
     low = "LOW memory 8191 MiB available on this host, below the floor of 8192 MiB (1/8 of this host's 65536 "
     low += "MiB, no [lanes] min_available_mb), so no lane starts; the lanes that hold most: "
     assert (held := re.fullmatch(rf"{re.escape(low + f'{lane} of {lab.root} ')}(\d+) MiB", line)), line
@@ -351,7 +354,7 @@ def test_a_lane_whose_supervisor_ps_cannot_tell_about_is_said_once_and_judged_st
         patched.setenv("PATH", f"{stand_ins}{os.pathsep}{os.environ['PATH']}")
         patched.setattr(sys, "platform", "darwin")
         for _ in range(3):
-            watch._tick_lanes(lab.root, {**os.environ, **LATER})
+            lanewatch._tick_lanes(lab.root, {**os.environ, **LATER})
     judged = [row["kind"] for row in lanes.history(lab.root, lane) if row["actor"].startswith("monitor:")]
     assert judged == ["lane.stall", "lane.unpushed"]
     assert capsys.readouterr().err.splitlines() == [f"steward watch lanes: {lane}: ps exited with status 2"]

@@ -26,7 +26,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, events, lanecmd, lanes, log, orca, plain, watch
+from steward import blobs, cache, clock, events, lanecmd, lanes, locks, log, orca, plain, renewal, watch
 from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.orcabackend import OrcaBackend, cut, said
 from steward.project import resolve, working_dir
@@ -167,11 +167,11 @@ def deliver(
     if pull:
         wait = None if interval else 0
         pulls = "steward cannot take the inbox's pull lock, so it pulls no Orca mailbox"
-        with watch.locked(directory / "inbox.pull.lock", top=local, timeout=wait, cause=pulls) as alone:
+        with locks.locked(directory / "inbox.pull.lock", top=local, timeout=wait, cause=pulls) as alone:
             if alone:
                 unpulled, remedies, answered = _pull(root, environ, interval, spare)
     delivers = "steward cannot take the inbox's delivery lock, so it delivers nothing"
-    with watch.locked(directory / "inbox.deliver.lock", top=local, cause=delivers):
+    with locks.locked(directory / "inbox.deliver.lock", top=local, cause=delivers):
         fresh = _fresh(root)
         for start in range(0, len(fresh), lanes.BATCH):  # bounded, so each event stays under 4 KB
             batch = fresh[start : start + lanes.BATCH]
@@ -280,11 +280,11 @@ def kept(root: Path) -> set[str]:
 
 def keep(root: Path, run: str, mark: bool) -> None:
     """Mark `run` kept, or clear it. Under a lock, as a retire marks a Run while a pull clears another. Both
-    the lock and the file are under `local/`, so a refusal of either takes the one form (`watch.refused`)."""
+    the lock and the file are under `local/`, so a refusal of either takes the one form (`locks.refused`)."""
     path, local = cache.monitors_dir(root) / KEPT, events.local_dir(root)
     keeps = "steward cannot record which Orca Runs it keeps pulling"
     try:
-        with watch.locked(path.with_name(f"{KEPT}.lock"), top=local, cause=keeps):
+        with locks.locked(path.with_name(f"{KEPT}.lock"), top=local, cause=keeps):
             runs = kept(root)
             if (run in runs) != mark:
                 runs = runs | {run} if mark else runs - {run}
@@ -292,7 +292,7 @@ def keep(root: Path, run: str, mark: bool) -> None:
     except OSError as error:
         if error.errno is None:  # a planted or linked file's refusal, steward's own (`events.replace`)
             raise
-        raise Refusal(*watch.refused(keeps, local, error)) from None
+        raise Refusal(*locks.refused(keeps, local, error)) from None
 
 
 def cannot_pull(run: str, names: list[str], why: tuple[str, ...], mine: str | None) -> Marked:
@@ -442,7 +442,7 @@ def _text(root: Path, value: object) -> str:
 
 
 # The Runs this watcher said it cannot pull, and still cannot, with their remedy
-_SAID: dict[str, str] = watch.KEPT.setdefault("nopull", {})
+_SAID: dict[str, str] = renewal.KEPT.setdefault("nopull", {})
 
 
 def _tick(root: Path, environ: dict[str, str], interval: float, spare: orca.Spare | None = None, *_) -> None:
@@ -453,7 +453,7 @@ def _tick(root: Path, environ: dict[str, str], interval: float, spare: orca.Spar
     until the next tick. When that pull logged all the batch that started it, the next tick starts at once
     (`hastens`), as no waiter would hold the Run through the rest of its interval but that holder, which the
     first message that lands wakes (#634). A tick whose pull holds its batch rests its interval, as a failed
-    tick does (`watch._attempt`), so the next pull, which asks Orca for that batch again, comes one interval
+    tick does (`watch.attempt`), so the next pull, which asks Orca for that batch again, comes one interval
     later, as before, the holder holding the Run meanwhile."""
     held = spare and spare.at
     try:

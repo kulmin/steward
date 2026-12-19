@@ -15,19 +15,20 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import (
+    arming,
     cache,
     config,
     environment,
     events,
     init,
     lanes,
+    locks,
     log,
     mcp,
     memory,
     orca,
     orcabackend,
     restart,
-    watch,
 )
 from steward.config import AGENTS, LANE_KINDS
 from steward.dispatch import NO_ASK_CLAUDE, Refused, parts
@@ -114,7 +115,7 @@ def run_root(args: argparse.Namespace) -> int:
             settings = {**NO_ASK_CLAUDE, "enableAllProjectMcpServers": True}
             argv = ["claude", *rendered, "--no-chrome", "--settings", json.dumps(settings)]
             argv += ["--resume", args.again, *prompt] if args.again else prompt
-            if args.again is not None and (home := (watch.recorded(root) or {}).get("home")):
+            if args.again is not None and (home := (arming.recorded(root) or {}).get("home")):
                 # On the home its conversation is in, which the shell it is typed into may not name: as
                 # `CLAUDE_CONFIG_DIR` but for the default one, where that would move its `.claude.json`
                 os.environ.pop("CLAUDE_CONFIG_DIR", None)
@@ -149,26 +150,26 @@ def _record(
     session: list[int] | None = None,
     known: dict | None = None,
 ) -> dict:
-    """Log the start of a root, `data`, and put it on record (`watch.claim`): this process, or the `session`
+    """Log the start of a root, `data`, and put it on record (`arming.claim`): this process, or the `session`
     adopted, refused first while another root is on record, with what is `known` of its conversation. One
     step, under a lock of the record's directory alone, so `steward root` waits for no adoption's lease and no
     adoption writes over its record."""
-    with watch.flocked(events.beneath(events.local_dir(root), cache.monitors_dir(root), make=True)):
+    with locks.flocked(events.beneath(events.local_dir(root), cache.monitors_dir(root), make=True)):
         if session:
-            watch.claimed(root, session)
+            arming.claimed(root, session)
         events.append(root, "root.started", actor="root", data=data, environ=environ)
-        return watch.claim(root, data["agent"], session[0] if session else None, **(known or {}))
+        return arming.claim(root, data["agent"], session[0] if session else None, **(known or {}))
 
 
 def _arm(command: str, project: config.Config, agent: str, pid: int) -> list[str]:
-    """Arm the watchers of the root `pid` (`watch.arm`), for `steward root` and `steward adopt`, and return
+    """Arm the watchers of the root `pid` (`arming.arm`), for `steward root` and `steward adopt`, and return
     their names: a Claude root's on either backend, whose lines its relay prints (#540), and a Codex root's
     in its Orca terminal, where their lines wake it (C5). Elsewhere nothing wakes an idle Codex root (DESIGN
     §2, Known limits), so none is armed, which it says on the plain backend, and `steward adopt` anywhere."""
     terminal = orca.in_terminal(os.environ, project.root)
     chosen, reason = environment.backend(project.backend, terminal)
     if agent == "claude" or (chosen == "orca" and terminal[0]):
-        return watch.arm(project.root, dict(os.environ), agent, pid)
+        return arming.arm(project.root, dict(os.environ), agent, pid)
     if chosen != "plain" and command != "adopt":
         return []
     runs = (

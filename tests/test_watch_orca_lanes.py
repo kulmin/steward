@@ -12,7 +12,7 @@ import pytest
 from helpers import LATER, T0, logged, report, steward
 from lanefixtures import data_of, fake_orca, git
 
-from steward import inbox, lanes, watch
+from steward import inbox, lanes, lanewatch, watch
 from steward import orca as orca_module
 from steward.dispatch import Written
 from steward.orcabackend import OrcaBackend
@@ -31,7 +31,7 @@ def test_an_orca_lane_a_reply_wakes_before_the_lock_is_dead_once_its_worker_is_g
     assert lanes.fold(lanes.history(project, "lane_1")).status == "running"
     backend = types.SimpleNamespace(name="orca", alive=lambda lane: False, prompt=lambda lane: None)
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
-    watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
+    lanewatch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
     assert len(logged(project, "lane.dead")) == 1
 
 
@@ -77,7 +77,7 @@ def test_watch_lanes_reports_an_orca_lane_whose_agent_waits_on_a_prompt_at_its_f
         "build' This shell -c script runs rm and could not be checked. Do you want to proceed?"
     )
     watcher.quiet()
-    watch._tick_lanes(lab.root, dict(os.environ))
+    lanewatch._tick_lanes(lab.root, dict(os.environ))
     assert lab.kinds(lane).count("lane.prompt") == 1
 
 
@@ -153,7 +153,7 @@ def test_watch_lanes_presses_enter_only_on_a_brief_orca_never_submitted_and_once
                 lab.wait_kind(lane, "lane.heartbeat")
             (lab.orca / f"{terminal}.draft").write_text(drafts[step])
         else:
-            watch._tick_lanes(lab.root, {**os.environ, **after_dispatch(lab, lane, step)})
+            lanewatch._tick_lanes(lab.root, {**os.environ, **after_dispatch(lab, lane, step)})
     calls = [json.loads(line)["argv"][:2] for line in (lab.orca / "calls.jsonl").read_text().splitlines()]
     assert calls.count(["terminal", "send"]) == lab.kinds(lane).count("lane.unsent") == pressed
 
@@ -181,7 +181,7 @@ def test_a_watch_lanes_tick_reads_the_launch_records_once_however_many_orca_call
         return glob(self, pattern, *args, **kwargs)
 
     monkeypatch.setattr(Path, "glob", counted)
-    watch._tick_lanes(lab.root, dict(os.environ))
+    lanewatch._tick_lanes(lab.root, dict(os.environ))
     verbs = [" ".join(json.loads(line)["argv"][:2]) for line in calls.read_text().splitlines()[called:]]
     assert verbs == ["orchestration worker-list"] * 2 + ["terminal show"]
     assert listed.count("*.launch.json") == 1
@@ -220,7 +220,7 @@ def test_an_orca_lane_whose_terminal_or_worker_orca_cannot_show_is_still_judged_
         else:
             patched.setenv("FAKE_ORCA_FAILS", fails)
         for _ in range(3):
-            watch._tick_lanes(lab.root, {**os.environ, **LATER})
+            lanewatch._tick_lanes(lab.root, {**os.environ, **LATER})
     judged = [row["kind"] for row in lanes.history(lab.root, lane) if row["actor"].startswith("monitor:")]
     assert judged == ["lane.stall", "lane.unpushed"]
     said = capsys.readouterr().err.splitlines()
@@ -291,7 +291,9 @@ def test_a_prompt_is_said_once_per_wait_orca_stamps_with_a_secret_it_shows_withh
             report(project, "lane_1", "lane.ask", {"question": "Which way?", "options": []})
         else:
             rows = lanes.history(project, "lane_1")
-            watch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
+            lanewatch._check_lane(
+                project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set()
+            )
     text = fitted("its agent waits on an input prompt; its terminal shows: ", Written(preview))
     assert [event["data"]["text"] for event in logged(project, "lane.prompt")] == [text] * said
     assert token not in text and "withheld" in text
@@ -325,15 +327,15 @@ def test_watch_lanes_reports_a_starting_lane_dead_only_on_a_second_read_and_neve
     lane = lab.started("--kind", "investigate")
     dispatch = data_of(lab, lane, "lane.dispatched")["dispatch"]
     set_dispatch_status(lab, dispatch, "pending")  # as Orca may list a new worker for a moment
-    watch._tick_lanes(lab.root, dict(os.environ))
+    lanewatch._tick_lanes(lab.root, dict(os.environ))
     set_dispatch_status(lab, dispatch, "dispatched")
-    watch._tick_lanes(lab.root, dict(os.environ))
+    lanewatch._tick_lanes(lab.root, dict(os.environ))
     assert logged(lab.root, "lane.dead") == []
 
     lab.reported(lane)
-    watch._tick_lanes(lab.root, dict(os.environ))
+    lanewatch._tick_lanes(lab.root, dict(os.environ))
     assert logged(lab.root, "lane.dead") == []
-    watch._tick_lanes(lab.root, dict(os.environ))  # a lane that died is still DEAD, on the second read
+    lanewatch._tick_lanes(lab.root, dict(os.environ))  # a lane that died is still DEAD, on the second read
     assert [event["data"]["text"] for event in logged(lab.root, "lane.dead")] == [
         "its Orca worker no longer runs (starting)"
     ]
@@ -342,5 +344,5 @@ def test_watch_lanes_reports_a_starting_lane_dead_only_on_a_second_read_and_neve
     set_dispatch_status(lab, dispatch, "dispatched")
     beat = steward("lane", "heartbeat", "--phase", "working", env=lab.lane_env(lane))
     assert beat.returncode == 0, beat.stderr
-    watch._tick_lanes(lab.root, dict(os.environ))
+    lanewatch._tick_lanes(lab.root, dict(os.environ))
     assert lab.status(lane) == "running" and len(logged(lab.root, "lane.dead")) == 1

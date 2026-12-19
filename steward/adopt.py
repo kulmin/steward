@@ -14,6 +14,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from steward import (
+    arming,
     cache,
     config,
     dispatch,
@@ -22,6 +23,7 @@ from steward import (
     init,
     launch,
     lease,
+    locks,
     log,
     mcp,
     process,
@@ -49,11 +51,11 @@ def run(args: argparse.Namespace) -> int:
                 "no Claude or Codex process runs this command, as far as this shell sees, so there is no"
                 " session to adopt: the session that is to coordinate runs it itself, outside any sandbox"
             )
-        if watch.claimed(root, found[2]):
+        if arming.claimed(root, found[2]):
             _adopt(root, environ, found, True, lines)
         else:
-            lock, cause = cache.monitors_dir(root) / f"{watch.ROOT}.lock", "steward cannot take adopt's lock"
-            with watch.locked(lock, top=events.local_dir(root), cause=cause, timeout=WAITED) as alone:
+            lock, cause = cache.monitors_dir(root) / f"{arming.ROOT}.lock", "steward cannot take adopt's lock"
+            with locks.locked(lock, top=events.local_dir(root), cause=cause, timeout=WAITED) as alone:
                 _adopt(root, environ, found, bool(alone), lines)
     except watch.ERRORS as error:
         said = log.recordable("you are not the coordinator: ", *parts(error))
@@ -77,14 +79,14 @@ def _adopt(
     root: Path, environ: dict[str, str], found: tuple[str, str, list[int]], alone: bool, lines: list[str]
 ) -> None:
     """Adopt the session `found` and add to `lines` what that did. One write makes it the root
-    (`watch.claim`), once all that can refuse has passed: whether it may be (`_fit`), its guard, the lease
+    (`arming.claim`), once all that can refuse has passed: whether it may be (`_fit`), its guard, the lease
     (`_lease`) and the log of its start, from which a relay starts as at any root's. Cut off or refused before
     it, the session is no root, and what an earlier step left is true of the next adoption too. After it, and
     for a session on record already, `alone` or not, only another machine's lease refuses, and all else that
     fails is a warning, as its watchers (`launch._arm`), bound to the agent's process and none while
-    `watch.away` says why."""
+    `arming.away` says why."""
     agent, given, session = found
-    last, held, released = watch.claimed(root, session), None, False
+    last, held, released = arming.claimed(root, session), None, False
     new = last is None
 
     @contextlib.contextmanager
@@ -122,16 +124,16 @@ def _adopt(
         with warned("the conversation a restart resumes is not on record"):
             last |= resumes
             local = events.local_dir(root)
-            with watch.flocked(events.beneath(local, cache.monitors_dir(root), make=True)):
-                events.replace(cache.monitors_dir(root) / watch.ROOT, json.dumps(last), top=local)
+            with locks.flocked(events.beneath(local, cache.monitors_dir(root), make=True)):
+                events.replace(cache.monitors_dir(root) / arming.ROOT, json.dumps(last), top=local)
     pid = last["pid"]
     lines.insert(0, f"{'adopted' if new else 'ready'}: this {agent} session (pid {pid}) coordinates {root}")
     with warned("not every watcher runs; `steward adopt` starts what does not"):
-        if why := watch.away(root, environ) or (released and watch.UNHELD):
+        if why := arming.away(root, environ) or (released and arming.UNHELD):
             lines.append(f"watchers: none started: {why}")
         elif names := launch._arm("adopt", config.load(root), agent, pid):
             deadline = time.monotonic() + ARMED
-            while stopped := watch.not_running(root, names):
+            while stopped := arming.not_running(root, names):
                 if time.monotonic() >= deadline:
                     raise Refused(
                         f"not running {ARMED:g} s after their start: {', '.join(stopped)}; each one's log in"

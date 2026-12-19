@@ -25,7 +25,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import environment, events, lanes, log, process
+from steward import environment, events, lanes, locks, log, process
 from steward.dispatch import Marked, Parted, Written, parts
 from steward.project import working_dir
 
@@ -444,11 +444,9 @@ def _alone(root: Path, cause: str) -> contextlib.AbstractContextManager[bool]:
     check and the create it decides. In orca-ide 1.4.223 neither create refuses a duplicate: two `repo add`s
     of one path that overlap both add it, and every `run-create` makes a new Run and rebinds the coordinator
     to it. Both are the project's own (its root and clones, its coordinator's Run), so the lock is too. The
-    system's refusal of it gives steward's `cause` first (`watch.locked`)."""
-    from steward import watch  # which imports this module
-
+    system's refusal of it gives steward's `cause` first (`locks.locked`)."""
     local = events.local_dir(root)
-    return watch.locked(
+    return locks.locked(
         local / "orca.lock", top=local, cause=f"steward cannot take its Orca lock, so {cause}"
     )
 

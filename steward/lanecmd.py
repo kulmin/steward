@@ -29,8 +29,10 @@ from steward import (
     dispatch,
     environment,
     events,
+    expect,
     lanes,
     lease,
+    locks,
     log,
     mcp,
     now,
@@ -38,7 +40,10 @@ from steward import (
     orcabackend,
     plain,
     process,
+    restart,
     scrub,
+    syncplan,
+    watch,
 )
 from steward.config import SLUG, ConfigError, parse_duration
 from steward.dispatch import Marked, Refusal, Refused, Written
@@ -323,7 +328,6 @@ def start(
 ) -> int:
     """`lane start`; or, `redispatched`, the lane `lane redispatch` starts in place of a parked one, which it
     records on that lane."""
-    from steward import syncplan  # which imports this module
     from steward.pr import breaker
 
     project = config.load(root)
@@ -682,15 +686,13 @@ def _room(
     is on the registry's directory itself, which makes nothing more outside a root (decision 24). Every
     project's starts wait on it, so past `lanes.LOCK_WAIT` one refuses, naming the process that holds it where
     that can be told: it may be paused or stuck."""
-    from steward import watch  # which imports this module
-
     home = registry_path(environ).parent
     try:
         descriptor = events.beneath(home, home, make=True)
     except OSError as error:
         cause = "steward cannot take the lock of this host's lane starts, so it starts no lane"
-        raise Refusal(*watch.refused(cause, home, error)) from None
-    with watch.flocked(descriptor, timeout=lanes.LOCK_WAIT) as held:
+        raise Refusal(*locks.refused(cause, home, error)) from None
+    with locks.flocked(descriptor, timeout=lanes.LOCK_WAIT) as held:
         if not held:
             said = "another `steward lane start` still holds the lock of this host's lane starts after "
             said += f"{lanes.LOCK_WAIT:g} s, so this one starts no lane: try again later"
@@ -732,8 +734,6 @@ def _hand_over(
     lacks of HEAD's trees from origin at `url` (`origin_url`, #144). Yields that branch and tip, this host's
     launch record's, never a local branch's that no lane of steward's held, once it is detached and before it
     records the stop: a start refused from there on names them, and a second `--resume` goes on from there."""
-    from steward import expect  # which imports this module
-
     backend = _owner_backend(root, lane, environ)
     with lanes.locked(root, lane):  # as `lane retire`, so neither acts on a tree the other changes
         launch = lanes.owned(root, lane)
@@ -1682,8 +1682,6 @@ def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    from steward import expect  # which imports this module
-
     lane = lanes.resolve(root, args.lane)
     try:
         print(_retire(root, lane, args.agent_stopped, environ, by_hand=args.by_hand))
@@ -1842,7 +1840,7 @@ def _retire(
             lanes.update_record(root, lane, parked=tip)
         run = _retired(root, lane, environ)
         _parked(root, lane, environ)
-    from steward import expect, inbox, watch  # which import this module
+    from steward import inbox  # which imports this module
 
     # Once the lane's lock is free, as the pull may log its messages; the watcher, the mailbox's one
     # consumer while it runs, pulls the Run next.
@@ -2470,8 +2468,6 @@ def escalate(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> i
 
 def _held_off(root: Path) -> contextlib.AbstractContextManager[None]:
     """While no restart of the coordinator or Orca runs (`restart.held_off`, #631)."""
-    from steward import restart  # which imports watch, which imports this module
-
     return restart.held_off(root)
 
 

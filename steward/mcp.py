@@ -69,7 +69,7 @@ class Server(NamedTuple):
 def catalog() -> dict[str, Server]:
     """The catalog's servers by name, validated, so no set holds one its agent cannot start, nor one that
     reads a vault field no steward command fills (#661)."""
-    from steward import secret  # here: its import of watch reaches this module through each backend
+    from steward import secret  # here: it imports lease, which imports expect, plain and so this module
 
     try:
         top = config._Table(CATALOG, "", tomllib.loads(CATALOG.read_text(encoding="utf-8")))

@@ -20,7 +20,7 @@ import pytest
 from helpers import CHECKOUT, initialised, soon, steward, unbound, write_script
 from lanefixtures import plain_lab
 
-from steward import cache, events, lanes, launch, orca, process, restart, watch
+from steward import arming, cache, events, lanes, launch, orca, process, restart, watch
 from steward.project import registry_path
 
 INSTALLERS = ("apt", "apt-get", "dpkg", "snap", "flatpak", "npm", "brew", "curl", "wget", "gh", "pip")
@@ -130,7 +130,7 @@ if root:
     relaunched = "import signal, subprocess, sys; lane = subprocess.Popen(['sleep', '3600']); " + (
         "open(sys.argv[1], 'a').write(f'{lane.pid}\\n'); signal.pause()"
     )
-    flag = "--parent" if name == "claude" else "--wake"  # as `watch.arm` binds a root's watchers to it
+    flag = "--parent" if name == "claude" else "--wake"  # as `arming.arm` binds a root's watchers to it
     watcher = [sys.executable, "-c", relaunched, str(host / "relaunched"), "watch", "lanes", flag]
     with open(host / "watchers", "a") as file:
         file.write(f"{subprocess.Popen([*watcher, str(os.getpid())]).pid}\n")
@@ -464,7 +464,7 @@ def test_a_coordinator_goes_on_resumed_on_the_harness_installed_once_it_is_betwe
     home = host.dir / "own-claude" if (agent, terminal) == ("claude", "tmux") else None
     environ, pane = root_in(project, agent, terminal, home)
     (old,) = host.roots(1)
-    record = watch.armed(project)
+    record = arming.armed(project)
     assert record["pid"] == old["pid"] and old["runs"] == OLD[agent]
     alone = {**os.environ, "STEWARD_LANE": "x", "CODEX_HOME": str(host.dir / "lane")}
     lane = subprocess.Popen([host.bin / agent], env=alone, cwd=host.dir)
@@ -485,7 +485,7 @@ def test_a_coordinator_goes_on_resumed_on_the_harness_installed_once_it_is_betwe
         host.turn(live, on=False)
     with restart.held_off(project):  # the coordinator starts or retires a lane
         restart._tick(project, environ)
-        assert len(host.starts()) == 2 and watch.armed(project)["pid"] == old["pid"]
+        assert len(host.starts()) == 2 and arming.armed(project)["pid"] == old["pid"]
 
     if terminal == "tmux":  # the owner scrolled its pane back, into copy mode, which takes keys as its own
         tmux("copy-mode", "-t", pane)
@@ -495,7 +495,7 @@ def test_a_coordinator_goes_on_resumed_on_the_harness_installed_once_it_is_betwe
     resume = "--resume" if agent == "claude" else "resume"
     assert new["args"][-3:] == [resume, live["sid"], launch.AGAIN.format(agent=agent)]
     assert new["cwd"] == str(project) and new["home"] == old["home"]  # in the root, on its own home
-    soon(lambda: (now := watch.armed(project)) and now["pid"] == new["pid"], "the new root on record")
+    soon(lambda: (now := arming.armed(project)) and now["pid"] == new["pid"], "the new root on record")
     assert not process.alive(old["pid"], record["started"])
 
     def children():
@@ -654,7 +654,7 @@ def test_orca_s_app_is_restarted_onto_the_installed_orca_with_its_terminals_kept
     ran = process.command(app["pid"]).split()  # as the OS started it, its interpreter first
     host.installed("orca", new)
 
-    before = {each: watch.armed(each)["pid"] for each in roots}
+    before = {each: arming.armed(each)["pid"] for each in roots}
     (theirs,) = (each for each in host.starts() if each["pid"] == before[other])
     restart._tick(project, environ)  # a lane runs in the app's own processes
     assert len(host.apps()) == 1
@@ -693,7 +693,7 @@ def test_orca_s_app_is_restarted_onto_the_installed_orca_with_its_terminals_kept
     else:
         assert (host.dir / "opened").read_text().split() == ["-g", str(executable.parents[2])]
     assert process.start_time(hosted) is not None  # what runs in Orca's terminals runs on
-    assert {each: watch.armed(each)["pid"] for each in roots} == before
+    assert {each: arming.armed(each)["pid"] for each in roots} == before
     (done,) = logged(project, "restart.done")
     assert (done["data"]["from"], done["data"]["to"]) == (old, new)
     proved = [event["subject"] for event in logged(project, "restart.unproven")]
@@ -792,14 +792,14 @@ def test_a_restart_that_cannot_be_made_leaves_the_old_running_says_so_once_and_w
     restart._tick(project, orca_environ)
     assert len(logged(project, "restart.failed")) == 3
 
-    record = watch.armed(project)
+    record = arming.armed(project)
     host.installed("claude", NEW["claude"])
     without = {**environ, "PATH": str(host.bin)}  # its fakes alone: no tmux
     restart._tick(project, without)
     restart._tick(project, without)
     session = [event for event in logged(project, "restart.failed") if event["subject"] == "restart:claude"]
     assert len(session) == 1 and f"the coordinator runs as pid {record['pid']}" in session[0]["data"]["text"]
-    assert watch.armed(project)["pid"] == record["pid"] and host.installs() == ""
+    assert arming.armed(project)["pid"] == record["pid"] and host.installs() == ""
 
     # A session in an Orca terminal, which Orca shows as the last step before the end, and then neither
     # shows again nor opens a new one for: whichever watcher tick tries it says so once.

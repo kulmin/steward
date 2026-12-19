@@ -21,8 +21,9 @@ from helpers import (
     write_script,
 )
 
-from steward import cache, events, resume, watch
+from steward import cache, events, resume, watch, watchcmd
 from steward import project as project_module
+from steward import relay as relay_module
 from steward.expect import tick as expectations_tick
 
 
@@ -39,7 +40,7 @@ def test_a_relay_starts_after_the_lines_a_codex_root_got_and_before_those_a_clau
         ident = expect(project, "--what", what, "--due", "1m")
         expectations_tick(project, environ)
         lines.append(f'OVERDUE {ident} "{what}" was due 2026-10-16T10:01:00.000Z')
-    (cache.monitors_dir(project) / watch.RELAY).write_text(json.dumps(["0", "", ""]))  # an old relay's
+    (cache.monitors_dir(project) / relay_module.RELAY).write_text(json.dumps(["0", "", ""]))  # an old relay's
     relay = watching("relay", project)
     assert [relay.line(), relay.line()] == lines[1:]
     relay.quiet()
@@ -57,12 +58,12 @@ def test_a_relay_whose_cwd_was_removed_stays_on_its_code(project, tmp_path, monk
     gone.rmdir()
     renewals = []
     monkeypatch.setattr(
-        watch, "relay", lambda root, environ, interval, renewal: renewals.append(renewal) or 0
+        relay_module, "relay", lambda root, environ, interval, renewal: renewals.append(renewal) or 0
     )
     action = argparse.Namespace(
         watcher="relay", group=None, project=None, interval=None, wake=None, parent=None
     )
-    assert watch.run(action) == 0
+    assert watchcmd.run(action) == 0
     with pytest.raises(FileNotFoundError):
         renewals[0].ready()
 

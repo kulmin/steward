@@ -55,6 +55,7 @@ from steward import (
     syncrules,
     syncthing,
     watch,
+    watchcmd,
 )
 from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.orcabackend import said
@@ -706,7 +707,7 @@ def _stop_watchers(root: Path) -> dict[str, str | None]:
                 raise Refused(f"`steward watch {name}` (pid {pid}) did not stop; stop it yourself")
             time.sleep(0.05)
         monitor = events.stored(file, cache.MONITOR, top=events.local_dir(root)) or {}
-        cursors[name] = watch._cursor({"last_event": monitor.get("last_event")})
+        cursors[name] = watchcmd._cursor({"last_event": monitor.get("last_event")})
         _say(f"monitor: stopped `steward watch {name}`, its final cursor {cursors[name] or '-'}")
     return cursors
 

@@ -18,7 +18,7 @@ from contextlib import closing
 import pytest
 from helpers import ADOPT, CHECKOUT, TIMEOUT, declare, soon, steward, transitions, write_script
 
-from steward import cache, checks, dispatch, events, process, watch
+from steward import cache, checks, dispatch, events, process, renewal, watch, watchcmd
 from steward.plain import CUT, ERROR_BYTES
 
 WAITID = getattr(os, "waitid", None)  # Linux's; macOS's Python has none
@@ -64,7 +64,7 @@ class Kqueue:
 @pytest.fixture(autouse=True)
 def own_process(monkeypatch):
     """Each test's runner keeps nothing of another's, as each has a process of its own."""
-    monkeypatch.setattr(watch, "KEPT", {})
+    monkeypatch.setattr(renewal, "KEPT", {})
 
 
 @pytest.fixture(params=["waitid", "kqueue"])
@@ -185,7 +185,7 @@ def test_a_runner_prints_its_groups_line_past_one_nested_deeper_than_sqlite_read
     monitor = {"host": real["host"], "cursor": None}
     file = cache.monitors_dir(project) / "checks g.json"
     with contextlib.redirect_stdout(io.StringIO()) as printed:
-        watch._emit(project, watch.WATCHERS["checks"], "monitor:checks", "g", monitor, file, lambda: False)
+        watchcmd._emit(project, watch.WATCHERS["checks"], "monitor:checks", "g", monitor, file, lambda: False)
     assert printed.getvalue() == "ALERT api down\n"
 
 
@@ -204,7 +204,7 @@ def test_a_runners_cursor_passes_another_groups_lines_so_a_tick_reads_only_new_o
     monitor = {"host": own["host"], "cursor": None, "last_event": None}
     file = cache.monitors_dir(project) / "checks g.json"
     with contextlib.redirect_stdout(io.StringIO()) as printed:
-        watch._emit(project, watch.WATCHERS["checks"], "monitor:checks", "g", monitor, file, lambda: False)
+        watchcmd._emit(project, watch.WATCHERS["checks"], "monitor:checks", "g", monitor, file, lambda: False)
     assert printed.getvalue() == "ALERT api down\n"
     assert monitor["cursor"] == [other["hlc"], other["host"], other["id"]]
     assert monitor["last_event"] == own["id"]  # START names the last line it printed

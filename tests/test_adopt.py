@@ -18,14 +18,14 @@ from helpers import CHECKOUT, Cut, logged, needs, soon, steward, write_script
 from lanefixtures import Session
 
 from steward import adopt as adopt_module
-from steward import cache, dispatch, environment, events, init, launch, process, watch
+from steward import arming, cache, dispatch, environment, events, init, launch, locks, process, watch
 
 
 def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(project, watching, tmp_path):
     # #593: in a session the owner started or resumed, one command records it as the root and arms the
     # watchers, bound to the agent's process, not to the command or its shell. A dead former root, its pid
     # reused, and a watcher it left, still ending, hold nothing up; another session while this one lives does.
-    names, record = watch.instances(project), cache.monitors_dir(project) / watch.ROOT
+    names, record = watch.instances(project), cache.monitors_dir(project) / arming.ROOT
 
     def running():
         return [name for name in names if watch.running(project, name)]
@@ -47,7 +47,7 @@ def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(
     session = Session(tmp_path / "agents", "claude", project)
     other = Session(tmp_path / "agents", "claude", project)
     try:
-        with watch.locked(record.parent / "lanes.lock", top=events.local_dir(project), cause="held"):
+        with locks.locked(record.parent / "lanes.lock", top=events.local_dir(project), cause="held"):
             code, said = session.steward("adopt")
         pid = session.process.pid
         assert code == 0 and f"\nadopted: this claude session (pid {pid}) coordinates " in said, said
@@ -104,7 +104,7 @@ def test_an_adoption_killed_around_its_one_write_leaves_no_root_or_a_whole_one(
 ):
     # #593: before it nothing arms a watcher for the session, and the next adoption starts anew; after it the
     # relay would arm them, and the next one says `ready` and what the session keeps, which was never said.
-    names, claim = watch.instances(project), watch.claim
+    names, claim = watch.instances(project), arming.claim
     guard = project / ".claude" / "settings.local.json"
     guard.unlink()
     session = Session(tmp_path / "agents", "claude", project)
@@ -117,13 +117,13 @@ def test_an_adoption_killed_around_its_one_write_leaves_no_root_or_a_whole_one(
     try:
         with monkeypatch.context() as patched:
             patched.setattr(environment, "session", lambda: ("claude", "", [session.process.pid]))
-            patched.setattr(watch, "claim", killed)
+            patched.setattr(arming, "claim", killed)
             with pytest.raises(Cut):
                 adopt_module.run(argparse.Namespace(project=str(project)))
-        assert guard.exists() and bool(watch.claude_root(project)) is written
+        assert guard.exists() and bool(arming.claude_root(project)) is written
         # One of an earlier root's watchers still holds its lock: this root's waits for it, never left out
         local = events.local_dir(project)
-        with watch.locked(cache.monitors_dir(project) / "lanes.lock", top=local, cause="held"):
+        with locks.locked(cache.monitors_dir(project) / "lanes.lock", top=local, cause="held"):
             code, said = session.steward("adopt")
         assert code == 0 and said.startswith("ready: " if written else "adopted: "), said
         assert "\nkept: the MCP" in said and "warning:" not in said, said
@@ -140,11 +140,11 @@ def test_adopting_in_a_session_steward_root_started_changes_nothing(project, tmp
     wrapped = agent == "codex"
     session = Session(tmp_path / "agents", agent, project, launcher=launcher, wrapped=wrapped)
     try:
-        soon(lambda: watch.armed(project), "the root's record")
-        record = (cache.monitors_dir(project) / watch.ROOT).read_bytes()
+        soon(lambda: arming.armed(project), "the root's record")
+        record = (cache.monitors_dir(project) / arming.ROOT).read_bytes()
         code, said = session.steward("adopt")
         assert code == 0 and f"ready: this {agent} session (pid {session.process.pid}) coordinates " in said
-        assert (cache.monitors_dir(project) / watch.ROOT).read_bytes() == record and "kept:" not in said
+        assert (cache.monitors_dir(project) / arming.ROOT).read_bytes() == record and "kept:" not in said
         assert [event["kind"] for event in logged(project, "root")].count("root.started") == 1
         # An agent its tool runs is a session of its own, never the root: also a Claude by its versioned path,
         # which a session hands its tools
@@ -179,7 +179,7 @@ def test_a_session_that_cannot_coordinate_is_told_why_and_nothing_changes(projec
     finally:
         session.end()
     assert code == 1 and "steward adopt: " in said and why in said, said
-    assert not (cache.monitors_dir(project) / watch.ROOT).exists()
+    assert not (cache.monitors_dir(project) / arming.ROOT).exists()
     assert "root.started" not in [event["kind"] for event in logged(project, "root")]
     assert guard.read_bytes() == held
 
@@ -256,7 +256,7 @@ def test_a_codex_session_that_cannot_coordinate_is_told_why_and_the_one_way_that
     assert code == 1 and re.search(f"{refusal}{UNFIT_CODEX[cause]}; {re.escape(step)}$", said), said
     assert ("has full access to this machine" in said) is (cause == "no settings")
     assert init.guard_root(project, write=False)["codex"][0] is not bool(first)
-    assert watch.armed(project) is None
+    assert arming.armed(project) is None
     assert ('sandbox_mode = "read-only"' in file.read_text()) is cause.endswith("the owner's")
 
 
@@ -295,7 +295,7 @@ def test_a_session_on_record_is_never_told_that_it_does_not_coordinate(project, 
     if fault == "no TOML":
         (project / "project.toml").write_text("[")
     else:
-        (cache.monitors_dir(project) / f"{watch.ROOT}.lock").chmod(0)
+        (cache.monitors_dir(project) / f"{arming.ROOT}.lock").chmod(0)
     code, said = adopt("claude")
     assert code == 0 and said.startswith("ready: "), said
     assert ("\nwarning: " in said) is (fault == "no TOML"), said
@@ -347,7 +347,7 @@ def test_of_two_sessions_adopting_at_once_one_wins_and_the_other_refuses(project
     # Each waits, as it reads the record, for the other to read it too: under the one lock it never does. One
     # that waited for that lock in vain refuses, but for the session on record, the root whoever runs.
     sessions = [subprocess.Popen(["sleep", "60"], cwd=project) for _ in range(2)]
-    read, both, its = watch.claimed, threading.Barrier(2), threading.local()
+    read, both, its = arming.claimed, threading.Barrier(2), threading.local()
 
     def claimed(root, session):
         found = read(root, session)
@@ -361,18 +361,18 @@ def test_of_two_sessions_adopting_at_once_one_wins_and_the_other_refuses(project
 
     monkeypatch.setattr(environment, "session", lambda: ("claude", "", [its.pid]))
     monkeypatch.setattr(launch, "_arm", lambda *_: [])
-    lock = cache.monitors_dir(project) / f"{watch.ROOT}.lock"
+    lock = cache.monitors_dir(project) / f"{arming.ROOT}.lock"
     try:
-        with monkeypatch.context() as patched, watch.locked(lock, top=events.local_dir(project), cause=""):
+        with monkeypatch.context() as patched, locks.locked(lock, top=events.local_dir(project), cause=""):
             patched.setattr(adopt_module, "WAITED", 0.1)
-            assert adopt(sessions[0]) == 1 and watch.armed(project) is None
+            assert adopt(sessions[0]) == 1 and arming.armed(project) is None
             assert "another `steward adopt` still runs" in capsys.readouterr().err
         with monkeypatch.context() as patched, ThreadPoolExecutor(2) as pool:
-            patched.setattr(watch, "claimed", claimed)
+            patched.setattr(arming, "claimed", claimed)
             assert sorted(pool.map(adopt, sessions)) == [0, 1]
-        won = watch.armed(project)["pid"]
+        won = arming.armed(project)["pid"]
         assert f"still runs: claude, pid {won}" in capsys.readouterr().err
-        with monkeypatch.context() as patched, watch.locked(lock, top=events.local_dir(project), cause=""):
+        with monkeypatch.context() as patched, locks.locked(lock, top=events.local_dir(project), cause=""):
             patched.setattr(adopt_module, "WAITED", 0.1)
             assert adopt(next(each for each in sessions if each.pid == won)) == 0
     finally:

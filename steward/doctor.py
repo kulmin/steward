@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 
 from steward import (
     alarm,
+    arming,
     cache,
     clock,
     dispatch,
@@ -29,6 +30,7 @@ from steward import (
     ignorefile,
     lanecmd,
     lanes,
+    lease,
     log,
     move,
     now,
@@ -148,8 +150,6 @@ def _read(root: Path, environ: dict[str, str]) -> tuple[list, str | None] | None
     """The watchers of `root` (their start and last beat) and when its oldest unacknowledged inbox entry was
     logged, or None where the alarm does not check it: only where this host holds the lease, or no repo
     arbitrates one, as the holder's own timer speaks for the others."""
-    from steward import lease  # which imports the cache, which imports what imports this module
-
     offline = False
     try:
         lease.hold(root, environ, reconcile=False)
@@ -437,29 +437,30 @@ def _inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool)
 
 
 def _root_agent(root: Path, agent: str) -> tuple[dict | None, str]:
-    """This host's root on record while it runs (`watch.armed`), and the root's agent: that root's, else
+    """This host's root on record while it runs (`arming.armed`), and the root's agent: that root's, else
     `agent`, the one `steward root` starts (`dispatch.agent`), never the caller's, as doctor may run in a
     plain shell (#582)."""
-    last = watch.armed(root)
+    last = arming.armed(root)
     return last, last["agent"] if last else agent
 
 
 def _watchers(root: Path, agent: str, environ: dict[str, str]) -> tuple[str, ...]:
     """Which of the watchers that wake the coordinator run on this host, by the lock `steward now` reads, all
-    of them detached, as `steward root` and `steward adopt` arm them (`watch.arm`), and for a Claude root
+    of them detached, as `steward root` and `steward adopt` arm them (`arming.arm`), and for a Claude root
     whether its relay runs. One that waits for its lock or the lease holds it, so only one that stopped is
     named. With no root on record that runs (none yet, or a session `steward root` did not start), the session
     that is to coordinate arms them itself by `steward adopt` (#593). A Claude root's relay arms each that
-    stopped as it starts (`watch.claude_root`), so a re-arm of the relay, which the root runs itself, is the
+    stopped as it starts (`arming.claude_root`), so a re-arm of the relay, which the root runs itself, is the
     remedy; a Codex root runs no `inbox` (C1) and no relay, as Orca's nudge wakes it (C5), and arms each that
-    stopped by `steward adopt`. While `watch.away` says why, neither does. The root's agent: `_root_agent`."""
+    stopped by `steward adopt`. While `arming.away` says why, neither does. The root's agent:
+    `_root_agent`."""
     try:
         last, runs = _root_agent(root, agent)
         codex = runs == "codex"
         names = [name for name in watch.instances(root) if not (codex and name == "inbox")]
         stopped = [name for name in names if not watch.running(root, name)]
         relayed = codex or watch.relaying(root)
-        away = watch.away(root, environ) if stopped and last else None
+        away = arming.away(root, environ) if stopped and last else None
     except log.ERRORS as error:  # a `local/` that loops or that this user cannot read, say
         return "WARN", *dispatch.parts(error)
     said = [f"not running: {', '.join(stopped)}"] if stopped else []
@@ -696,8 +697,6 @@ def _ahead(root: Path, environ: dict[str, str]) -> tuple[str, ...] | None:
 def _lease(config: Config, environ: dict[str, str]) -> tuple[str, ...]:
     """Whether this host holds the lease, as origin has it now: FAIL when it is missing, released or held
     elsewhere, as the holder-only commands then refuse."""
-    from steward import lease  # which imports the cache, which imports what imports this module
-
     try:
         held = lease.hold(config.root, environ, reconcile=False)
     except lease.Unheld as error:

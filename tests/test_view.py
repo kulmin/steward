@@ -20,7 +20,7 @@ import urllib.parse
 import pytest
 from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, limit_lanes, set_memory, steward
 
-from steward import blobs, cache, events, lanes, now, watch
+from steward import blobs, cache, events, lanes, locks, now
 from steward.view import LANE_GROUPS, Viewer
 
 T0 = "2026-10-17T00:30:00Z"  # 08:30 in Asia/Makassar
@@ -357,7 +357,7 @@ def test_api_version_changes_once_a_new_event_is_ingested_a_blob_lands_or_a_watc
     assert versions[0]["/log"] == versions[1]["/log"]
     # So does a watcher's end, after which it beats no more: the pages say it no longer runs (#174).
     # As the watcher holds it.
-    with watch.locked(watcher.with_suffix(".lock"), top=events.local_dir(project), cause="held"):
+    with locks.locked(watcher.with_suffix(".lock"), top=events.local_dir(project), cause="held"):
         running = {page: version(viewer, page) for page in pages}
         assert "<td>running</td>" in fetch(viewer, "/monitors")[2]
     assert running["/"] != versions[1]["/"] and running["/monitors"] != versions[1]["/monitors"]

@@ -10,7 +10,7 @@ import pytest
 from helpers import LATER, T0, logged
 from lanefixtures import git
 
-from steward import cache, lanes, process, watch
+from steward import cache, lanes, lanewatch, process
 
 
 @pytest.mark.parametrize("plant", ["pointer", "worktree config"])
@@ -58,8 +58,8 @@ def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch,
 
     monkeypatch.setattr(process, "Leader", flipping)
     written = []
-    with contextlib.suppress(watch.Refused):  # a commit only the fake repo has, which steward never reads
-        watch._unpushed(
+    with contextlib.suppress(lanewatch.Refused):  # a commit only the fake repo has, which steward never reads
+        lanewatch._unpushed(
             lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(data), set()
         )
     assert not marker.exists()
@@ -84,8 +84,8 @@ def test_unpushed_runs_no_git_through_a_link_in_a_live_lanes_git_directory(plain
 
     monkeypatch.setattr(process, "Leader", recorded)
     written = []
-    with pytest.raises(watch.Refused, match="holds a link"):
-        watch._unpushed(
+    with pytest.raises(lanewatch.Refused, match="holds a link"):
+        lanewatch._unpushed(
             lab.root, time.time() + 3600, record, [], lambda kind, *_, **data: written.append(kind), set()
         )
     assert ran == [] and written == []
@@ -99,7 +99,7 @@ def test_unpushed_counts_the_commits_of_a_lane_whose_tree_holds_a_file_named_hea
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     record, written = lanes.record(lab.root, lane), []
-    watch._unpushed(
+    lanewatch._unpushed(
         lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(text), set()
     )
     assert len(written) == 1 and written[0].startswith("1 commits not pushed")
@@ -149,5 +149,5 @@ def test_a_lane_pushed_by_url_counts_only_its_commits_past_a_fresh_open_pr_head_
     if fresh:  # made at the tick's own time, so 0 s old
         monkeypatch.setenv("GIT_COMMITTER_DATE", LATER["STEWARD_CLOCK"])
         git("commit", "--quiet", "--allow-empty", "-m", "fresh", cwd=worktree)
-    watch._tick_lanes(lab.root, {**os.environ, **LATER})
+    lanewatch._tick_lanes(lab.root, {**os.environ, **LATER})
     assert [event["data"]["text"] for event in logged(lab.root, "lane.unpushed")] == said

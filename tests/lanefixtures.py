@@ -27,6 +27,7 @@ HAS_TMUX = shutil.which("tmux") is not None
 # fails inside CI's 20-minute job, whose suite takes up to about 15 min on a slow runner (#312, #347, #591).
 WAIT, WAIT_CAP = 30, 60
 COORDINATOR = {"ORCA_TERMINAL_HANDLE": "term_coordinator", "ORCA_PANE_KEY": "pane_coordinator"}
+OTHER = {"ORCA_TERMINAL_HANDLE": "term_other", "ORCA_PANE_KEY": "pane_other"}  # not the coordinator's
 # Claude's config as an Orca lab's HOME holds it, as Claude writes it (`claude_config`): the owner's account
 # and other projects, none of them a lane's
 CLAUDE_CONFIG = {
@@ -512,3 +513,31 @@ class Watching:
     def stop(self):
         self.process.send_signal(signal.SIGTERM)
         assert self.process.wait(timeout=20) == 0, self.process.stderr.read().decode()
+
+
+def fake_orca(lab):
+    return json.loads((lab.orca / "state.json").read_text())
+
+
+def data_of(lab, lane, kind):
+    return next(event["data"] for event in lab.events(lane) if event["kind"] == kind)
+
+
+def run_mailbox(lab):
+    return [entry for entry in fake_orca(lab)["messages"].values() if entry["to_handle"] == "run:run_test"]
+
+
+def taken(lab):
+    return all(entry["read"] for entry in run_mailbox(lab))
+
+
+def orca_send(lab, lane, kind, *args):
+    ids = data_of(lab, lane, "lane.dispatched")
+    ids = ["--task-id", ids["task"], "--dispatch-id", ids["dispatch"], "--from", ids["terminal"]]
+    sent = subprocess.run(
+        ["orca-ide", "orchestration", "send", "--type", kind, *ids, *args, "--json"], capture_output=True
+    )
+    assert sent.returncode == 0, sent.stdout
+
+
+DONE = ["--subject", "done", "--body", "found it", "--outcome", "succeeded"]

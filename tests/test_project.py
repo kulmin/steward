@@ -8,7 +8,7 @@ import time
 import pytest
 from helpers import bounded_call, fed_after, needs, steward
 
-from steward import dispatch
+from steward import dispatch, lanes
 from steward.project import ProjectError, registered, registry_path, resolve, stored
 
 SOURCES = ["--project", "STEWARD_PROJECT", "cwd", "git remote"]
@@ -254,3 +254,31 @@ def test_an_undecodable_registry_is_reported_not_a_traceback(tmp_path):
     registry_path(os.environ).write_bytes(b"\xff\xfe")
     with pytest.raises(ProjectError, match=r"projects\.toml: "):
         resolve(None, os.environ, clone(tmp_path / "worktree", "git@github.com:o/app.git"))
+
+
+def test_a_lane_its_watchers_doctor_and_retire_keep_everything_under_the_project_root(
+    plain, watching, isolated_env
+):
+    # The owner, #59: everything steward keeps for a project lives under `<root>/local/`, and nothing under
+    # the data, state or cache home, which the owner removed while lanes ran in worktrees under it.
+    lab, local = plain, plain.root / "local"
+    lab.set_behaviour("steward lane done --outcome succeeded --body ok\n")
+    lane = lab.started("--kind", "author")
+    lab.wait_kind(lane, "lane.exited")
+    for name in ("inbox", "expectations", "lanes"):
+        watcher = watching(name, lab.root)
+        assert watcher.line().startswith(f"START {name} ")
+        watcher.stop()
+    failed = [line for line in steward("doctor", cwd=lab.root).stdout.splitlines() if line.startswith("FAIL")]
+    assert {line.split()[1] for line in failed} == {"sync"}  # as the lab is outside ~/Projects (test_doctor)
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
+
+    assert not (isolated_env / ".local").exists() and not (isolated_env / ".cache").exists()
+    assert lanes.record(lab.root, lane)["worktree"] == str(local / "worktrees" / lane)
+    assert not (local / "worktrees" / lane).exists()
+    assert (local / "worktrees" / f"{lane}.log").is_file()
+    assert {f"{lane}.lock", f"{lane}.launch.json"} <= {path.name for path in (local / "lanes").iterdir()}
+    assert {"inbox.json", "expectations.json", "lanes.json"} <= {
+        path.name for path in (local / "monitors").iterdir()
+    }
+    assert (local / "cache" / "steward.db").is_file()

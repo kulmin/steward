@@ -1518,21 +1518,8 @@ def _by_hand(launch: dict, work: list[tuple[str, ...]], said: list[tuple[str, ..
     HEAD, index and `modules` that retire checks."""
     own, marked = _joined(work, ", ").split()  # a submodule's work, its path behind a marker of its own
     named = ("its removal deletes the work there (", *own, "); ") if work else ()
-    step = f"keep what you need; {_removal(dispatch.resolved(launch))}; then retire the lane"
+    step = f"keep what you need; {dispatch.removal(dispatch.resolved(launch))}; then retire the lane"
     return Marked((*named, step, *marked, *_joined(said)))
-
-
-def _removal(paths: list[Path]) -> str:
-    """The words, never a command, that remove `paths` and all they hold, whichever of them is still there:
-    once no directory above them is a link, the check `dispatch.followed` makes, their own directories made
-    readable, writable and searchable, which a deletion alone cannot always remove, and a link among them, a
-    path itself too, deleted alone. No command: every one that deletes follows a link on the path it is given.
-    The paths are the launch record's real ones (`dispatch.resolved`), never a lane's."""
-    return (
-        f"check that no directory above {', '.join(map(str, paths))}, from / down, is a link, then make the "
-        "directories in each readable, writable and searchable by you (u+rwx) and delete it with all it "
-        "holds, a link alone, never what it points to"
-    )
 
 
 def _check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: str | None) -> None:
@@ -2417,7 +2404,8 @@ def _submodules(source: Path, lane: str, launch: dict, slug: str) -> list[Submod
     holds = f"lane {lane}'s worktree {worktree} holds submodules that steward cannot check"
     if held or subs:
         raise Refusal(*there(by_hand((holds,)), "It holds"))
-    step = f"inspect them and keep what you need; {_removal([modules])}; then retire or resume the lane again"
+    removal = dispatch.removal([modules])
+    step = f"inspect them and keep what you need; {removal}; then retire or resume the lane again"
     if named:
         raise Refusal(*there(Marked((f"{holds}; {step}",)), "It holds"))
     raise Refusal(

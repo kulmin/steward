@@ -559,8 +559,10 @@ takes descriptors.
 - **Lane folders** (`lane.folder`): the coordinator's `doctor` warns about each folder in `local/worktrees/`
   of no live lane, with what it takes on disk (#687): a lane this host launched and has not retired that
   settled or stopped, whose `steward lane retire <lane>` removes it once its work is pushed or says what it
-  keeps; or a folder no lane on this host's record holds, retired or never recorded, to remove once git shows
-  no work there. A link there is never followed. A retire that keeps a tree says what it takes on disk too.
+  keeps; a retired lane's, which its retire found to hold no work; or one no launch record names, of no lane
+  that may still run, whose work steward cannot tell, as no git of steward's runs in a tree a lane wrote. The
+  last two are removed by the words of a retire's own refusal (`dispatch.removal`), the second only once its
+  work is known saved. A link there is never followed. A retire that keeps a tree says what it takes too.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
   when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and

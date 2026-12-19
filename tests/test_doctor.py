@@ -869,17 +869,41 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
 ):
     # The owner, #687: one project's local/ held 112 GB of finished lanes' folders. Doctor names each folder
     # of a lane no longer live, with its size and the step that frees it: a settled or stopped lane's, which
-    # its retire removes, or one no lane on this host's record holds, retired or never recorded, whose name a
-    # lane may have chosen. Never a live lane's, and never through a link.
+    # its retire removes; a retired lane's, which its retire found to hold no work; or one no launch record
+    # names, whose name a lane may have chosen, and whose work steward cannot tell, so no step removes it
+    # before that work is known saved: neither an uncommitted file nor a detached commit no remote has, which
+    # `git status` there does not show. Never a live lane's, one whose record an older steward wrote too, and
+    # never through a link.
     worktrees = dispatch.worktrees_dir(project)
-    for lane in ("lane_01A", "lane_01D", "lane_01S", "lane_01R", "lane_01X"):
+    for lane in ("lane_01A", "lane_01D", "lane_01S", "lane_01R", "lane_01X", "lane_01G", "lane_01O"):
         (worktrees / lane).mkdir(parents=True)
         (worktrees / lane / "pytest-basetemp").write_bytes(os.urandom(3 << 20))
-        if lane != "lane_01X":
-            lanes.write_record(project, lane, {"backend": "plain", "worktree": str(worktrees / lane)})
-            lanes.append(
-                project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root"
-            )
+        if lane in ("lane_01X", "lane_01G"):
+            continue
+        record = {"backend": "plain"} if lane != "lane_01O" else {"agent": "claude", "argv": ["claude"]}
+        lanes.write_record(project, lane, {**record, "worktree": str(worktrees / lane)})
+        lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root")
+    detached = worktrees / "lane_01G"
+    git("init", "-q", cwd=detached)
+    (detached / "pytest-basetemp").unlink()
+    git(
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "work",
+        cwd=detached,
+    )
+    git("checkout", "-q", "--detach", cwd=detached)
+    (detached / "unsaved").write_bytes(os.urandom(3 << 20))
+    git("add", "unsaved", cwd=detached)
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "unsaved", cwd=detached)
+    work = git("rev-parse", "HEAD", cwd=detached)
+    assert not git("status", "--short", cwd=detached)
     settled = {"outcome": "succeeded", "body": "ok"}
     lanes.append(project, "lane_01D", "lane.done", settled, os.environ, by=lanes.actor("lane_01D"))
     lanes.append(project, "lane_01S", "lane.stopped", {"reason": "kept"}, os.environ, by="root")
@@ -894,20 +918,27 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         "{lane} is {status}, and its worktree {worktrees}/{lane} takes 3.0 MiB; run `steward lane retire "
         "{lane}`, which removes it once its work is pushed, or says why not"
     )
-    gone = (
-        "a folder in {worktrees} is no live lane's ({whose}) and takes 3.0 MiB; push or discard any work git "
-        "shows there, then remove it (`git worktree remove` in its repo, or by hand if git lists no such "
-        "worktree). The folder: {lane}"
+    retired = (
+        f"lane_01R is retired, but its folder {worktrees}/lane_01R takes 3.0 MiB; its retire found no work "
+        f"there, so {dispatch.removal(dispatch.resolved(lanes.record(project, 'lane_01R')))}"
+    )
+    unrecorded = (
+        f"a folder in {worktrees} that no launch record on this host names takes {{size}}; steward cannot "
+        "tell whether it holds work, so remove it only once its commits and changes are known to be saved, "
+        "checked from its source repository and never by git inside the folder: check that no directory "
+        "above the folder named below, from / down, is a link, then make the directories in each readable, "
+        "writable and searchable by you (u+rwx) and delete it with all it holds, a link alone, never what it "
+        "points to. The folder: {lane}"
     )
     assert warned == [
         ("WARN", settled.format(lane="lane_01D", status="done", worktrees=worktrees)),
-        ("WARN", gone.format(worktrees=worktrees, whose="its lane, lane_01R, is retired", lane="lane_01R")),
+        ("WARN", unrecorded.format(size=dispatch.disk_use(detached), lane="lane_01G")),
+        ("WARN", retired),
         ("WARN", settled.format(lane="lane_01S", status="stopped", worktrees=worktrees)),
-        (
-            "WARN",
-            gone.format(worktrees=worktrees, whose="no lane on this host's record has it", lane="lane_01X"),
-        ),
+        ("WARN", unrecorded.format(size="3.0 MiB", lane="lane_01X")),
     ]
+    assert git("rev-parse", "HEAD", cwd=detached) == work
+    assert (worktrees / "lane_01X" / "pytest-basetemp").stat().st_size == 3 << 20
 
 
 def test_doctor_warns_when_the_logs_run_more_than_a_day_past_this_hosts_clock(project):

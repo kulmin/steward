@@ -898,9 +898,12 @@ def _agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, s
 def _unlive_folders(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     """Each folder in `local/worktrees/` (a lane's worktree, at its lane's id) of no live lane, with what it
     takes on disk and the step that frees it (#687): a lane this host launched, not retired, that has
-    settled or stopped, whose retire removes it once its work is pushed or says what it keeps; or a folder no
-    lane on this host's record still holds, whose name, which a lane may have chosen, goes behind a marker
-    (`Marked`). A link there is never followed."""
+    settled or stopped, whose retire removes it once its work is pushed or says what it keeps; a retired
+    lane's, which its retire found to hold no work; or one no launch record names, of no lane that may still
+    run, whose work steward cannot tell, as no git of steward's runs in a tree a lane wrote (`lane_git`), and
+    whose name, which a lane may have chosen, goes behind a marker (`Marked`). Both of the last two are
+    removed by the link-safe words of a retire's own refusal (`dispatch.removal`), never by git there. A link
+    there is never followed."""
     try:
         folders = sorted(
             Path(entry.path)
@@ -927,13 +930,22 @@ def _unlive_folders(root: Path, launches: dict[str, dict]) -> list[tuple[str, ..
                 )
                 found.append((said, step))
             continue
-        whose = f"its lane, {lane}, is retired" if launch else "no lane on this host's record has it"
-        said = (
-            f"a folder in {folder.parent} is no live lane's ({whose}) and takes {dispatch.disk_use(folder)}; "
-            "push or discard any work git shows there, then remove it (`git worktree remove` in its repo, or "
-            "by hand if git lists no such worktree)"
-        )
-        found.append(Marked((said,)).marked("The folder", Written(lane)))
+        took = f"takes {dispatch.disk_use(folder)}"
+        if launch:
+            found.append(
+                (
+                    f"{lane} is retired, but its folder {folder} {took}; its retire found no work there, "
+                    f"so {dispatch.removal(dispatch.resolved(launch))}",
+                )
+            )
+        elif status is None or status in lanes.TERMINAL:  # one with no readable record may still run
+            said = (
+                f"a folder in {folder.parent} that no launch record on this host names {took}; steward "
+                "cannot tell whether it holds work, so remove it only once its commits and changes are known "
+                "to be saved, checked from its source repository and never by git inside the folder: "
+                + dispatch.removal(["the folder named below"])
+            )
+            found.append(Marked((said,)).marked("The folder", Written(lane)))
     return found
 
 

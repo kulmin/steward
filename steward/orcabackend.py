@@ -614,8 +614,9 @@ class OrcaBackend(DispatchBackend):
         # fails (as once steward's deletion took that `.git` in the tree it moved), back to the path, or
         # beside it as `-orca-restored-`. So a retire ends only after one round found nothing at the path,
         # then nothing Orca moved aside, then nothing at the path again (#574).
+        launches = {**lanes.records(self.root), lane: {**launch, "identity": identity}}  # with this one's
         while not (leftover := remove_worktree(launch)):  # what Orca left
-            if moved := restored(tree, identity):
+            if moved := restored(tree, lane, launches):
                 return [left(worktree, gitdir, *moved)]
             if not os.path.lexists(tree):
                 return []
@@ -1409,24 +1410,48 @@ def moved_aside(tree: Path, name: str) -> bool:
     return bool(re.fullmatch(rf"\.orca-trash-{UUID}|{re.escape(tree.name)}-orca-restored-{UUID}", name, re.I))
 
 
-def restored(tree: Path, identity: str | None) -> tuple[str, ...] | None:
-    """Move the lane's tree, its directory `identity` (`_identity`), back to its path when an Orca removal
-    moved it aside and left it: orca-ide 1.4.305 renames a tree whose `.git` git's removal left to
-    `.orca-trash-<uuid>` beside it, deletes it there and leaves what it cannot delete, or moves it back as
-    `<name>-orca-restored-<uuid>` (recorded: `worktree-rm-trashed.json`, its source). Found by those names
-    and its identity together, since a filesystem may give a freed inode to another directory between two
-    retires, so steward's deletion deletes what is left and names the tree where the owner looks for it.
-    None once it is back, or when no such directory is there; else why it is where it is, as a refusal's
-    cause, where it is behind its marker (#574)."""
-    if identity is None:
-        return None
+def owners(launches: Mapping[str, Mapping], folder: Path) -> list[str]:
+    """The unretired lanes of `launches` (lane → launch record) whose tree Orca may have moved aside to
+    delete as `folder`: their records have its directory identity (`_identity`), and Orca gives their trees
+    its name (`moved_aside`). A filesystem may give a gone tree's freed inode to another lane's tree, and
+    `.orca-trash-` names no lane, so `folder` is a lane's only when that lane is the one owner (#696); a
+    retired lane's tree is gone, so its record names none."""
+    identity = _identity(folder)
+    return [
+        lane
+        for lane, launch in launches.items()
+        if identity
+        and not launch.get("retired")
+        and launch.get("identity") == identity
+        and moved_aside(Path(launch["worktree"]), folder.name)
+    ]
+
+
+def restored(tree: Path, lane: str, launches: Mapping[str, Mapping]) -> tuple[str, ...] | None:
+    """Move the lane's tree back to its path when an Orca removal moved it aside and left it: orca-ide
+    1.4.305 renames a tree whose `.git` git's removal left to `.orca-trash-<uuid>` beside it, deletes it
+    there and leaves what it cannot delete, or moves it back as `<name>-orca-restored-<uuid>` (recorded:
+    `worktree-rm-trashed.json`, its source). Found by those names and the directory identity the lane's
+    record of `launches` has, the lane its one owner (`owners`), so steward's deletion deletes what is left
+    and names the tree where the owner looks for it. None once it is back, or when no such directory is
+    there; else why it is where it is, as a refusal's cause, where it is behind its marker (#574): one
+    another unretired lane's record names too stays there, as it may be that lane's (#696)."""
     found = None
     try:
         with os.scandir(tree.parent) as entries:
             named = [Path(entry.path) for entry in entries if moved_aside(tree, entry.name)]
-        found = next((path for path in named if _identity(path) == identity), None)
-        if found is not None:
-            os.rename(found, tree)
+        for found in named:
+            if (held := owners(launches, found)) == [lane]:
+                os.rename(found, tree)
+                break
+            if lane in held:
+                others = ", ".join(owner for owner in held if owner != lane)
+                why = (
+                    f"the record of {others} names the tree Orca moved aside to delete too, so steward "
+                    "cannot tell whose it is and leaves it there, where `steward doctor` names the step "
+                    "that removes it"
+                )
+                return Marked((why,)).marked("It is at", Written(str(found)))
     except FileNotFoundError:  # no folder of trees, so nothing Orca moved there
         return None
     except OSError as error:

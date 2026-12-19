@@ -154,7 +154,7 @@ def instances(root: Path) -> list[str]:
 def claim(root: Path, agent: str, adopted: int | None = None, **known: str | None) -> dict:
     """Record the root the watchers run for (`ROOT`), by its pid and start time, so a reused pid is never it,
     in place of any other, and return the record: this process, which `steward root` execs its agent in, or
-    the session `adopted`, for which this is the one write that makes it the root (`launch.run_adopt`); with
+    the session `adopted`, for which this is the one write that makes it the root (`adopt.run`); with
     what is `known` of its conversation (`ARMED`)."""
     pid = adopted or os.getpid()
     last = {"pid": pid, "started": process.start_time(pid), "agent": agent, "adopted": bool(adopted), **known}

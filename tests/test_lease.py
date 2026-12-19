@@ -35,6 +35,7 @@ from helpers import (
 from lanefixtures import Session, build, git, hold
 
 from steward import (
+    adopt,
     alarm,
     cache,
     checks,
@@ -775,7 +776,7 @@ def test_a_steward_root_started_during_an_adoption_is_the_root_and_the_log_says_
     # #593: `steward root` waits for no lease step, and the adoption it overtakes then refuses, naming the
     # lease that stays this machine's, with no start logged, which a relay would start after. One that comes
     # as the adoption writes goes after it, so its record is never written over.
-    append, take = events.append, launch._lease
+    append, take = events.append, adopt._lease
     root = threading.Thread(
         target=launch.run_root, args=[argparse.Namespace(project=str(lab.root), agent="claude", again=None)]
     )
@@ -793,14 +794,14 @@ def test_a_steward_root_started_during_an_adoption_is_the_root_and_the_log_says_
             root.join(1)  # in vain, as it waits for this write
         return append(folder, kind, **given)
 
-    monkeypatch.setattr(launch, "_lease", leased)
+    monkeypatch.setattr(adopt, "_lease", leased)
     monkeypatch.setattr(events, "append", writing)
     monkeypatch.setattr(launch, "_arm", lambda *_: [])
     monkeypatch.setattr(os, "execvpe", lambda *_: None)
     session = subprocess.Popen(["sleep", "60"], cwd=lab.root)
     monkeypatch.setattr(environment, "session", lambda: ("claude", "", [session.pid]))
     try:
-        code = launch.run_adopt(argparse.Namespace(project=str(lab.root)))
+        code = adopt.run(argparse.Namespace(project=str(lab.root)))
         root.join()
     finally:
         session.kill()

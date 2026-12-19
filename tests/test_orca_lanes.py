@@ -26,8 +26,10 @@ from helpers import (
     CHECKOUT,
     FIXTURES,
     GITHUB_TOKEN,
+    LATER,
     ORCA_FAKES,
     STEP,
+    T0,
     TIMEOUT,
     WITHHELD,
     needs,
@@ -40,11 +42,13 @@ from lanefixtures import (
     CLAUDE_CONFIG,
     DEEP,
     HAS_TMUX,
+    OTHER,
     RULE,
     UNCARRIED,
     WAIT_CAP,
     Session,
     claude_config,
+    data_of,
     git,
     orca_lab,
 )
@@ -89,10 +93,6 @@ def commands(lab):
 
 def flag(argv, name):
     return argv[argv.index(name) + 1] if name in argv else None
-
-
-def data_of(lab, lane, kind):
-    return next(event["data"] for event in lab.events(lane) if event["kind"] == kind)
 
 
 def author_set(lab):
@@ -2591,7 +2591,6 @@ def watcher_runs(lab):
     )
 
 
-OTHER = {"ORCA_TERMINAL_HANDLE": "term_other", "ORCA_PANE_KEY": "pane_other"}  # not the Run's coordinator
 UUID = "0b3f2c1e-5d4a-4c3b-9a2f-1e0d9c8b7a6f"  # a request id as steward makes them
 
 
@@ -4213,10 +4212,6 @@ def test_a_lane_launched_on_another_host_still_shows_by_its_dispatch(lab):
     assert lanes.resolve(lab.root, dispatch_id) == dispatch_id  # but no owner action takes it
 
 
-T0 = "2026-10-16T10:00:00Z"
-WATCHED = {"STEWARD_CLOCK": "2026-10-16T11:00:00Z"}  # an hour past T0, past every expectation below
-
-
 def wakes(lab):
     """The wakes Orca holds: each message to the coordinator's Run whose payload names a line's entry."""
     state = lab.orca / "state.json"
@@ -4228,7 +4223,7 @@ def waking(lab, watcher, until, what, env=None):
     """Run `steward watch <watcher> --wake` as this process's child, as `steward root` arms it, until `until`
     holds; its stdout and stderr."""
     argv = [CHECKOUT / "bin" / "steward", "watch", *watcher, "--interval", "0.1", "--wake", str(os.getpid())]
-    env = {**os.environ, **WATCHED, **(env or {})}
+    env = {**os.environ, **LATER, **(env or {})}
     child = subprocess.Popen(argv, cwd=lab.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         lab.wait(until, what=what)
@@ -4314,7 +4309,7 @@ def test_steward_root_arms_a_codex_root_s_watchers_but_inbox_which_end_with_it_a
         return subprocess.Popen(
             [CHECKOUT / "bin" / "steward", "root", "--agent", "codex"],
             cwd=lab.root,
-            env={**os.environ, **WATCHED},
+            env={**os.environ, **LATER},
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
@@ -4370,7 +4365,7 @@ def test_an_adopted_codex_session_is_woken_in_the_root_s_orca_terminal_and_says_
     assert code == 0 and "where nothing wakes an idle Codex" in said and "watchers:" not in said, said
     assert running() == []
     outside.end()
-    session = Session(lab.tmp / "agents", "codex", lab.root, env=WATCHED)
+    session = Session(lab.tmp / "agents", "codex", lab.root, env=LATER)
     try:
         code, said = session.steward("adopt")
         assert code == 0 and f"watchers: {', '.join(names)} run for as long as it lives" in said, said

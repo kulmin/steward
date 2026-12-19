@@ -417,8 +417,8 @@ def stranded(root: Path, repos: Collection[str], environ: Mapping[str, str]) -> 
             "which steward does not follow, and no init writes them for the new one, so the files would "
             "sync; put the lines of its file in place of an `#include`; for any other line, move what it "
             f"names there out of {top}, or list a repo taken off project.toml there again, and take out each "
-            "such line of yours; it may keep files of other projects too, so write a line for each of those "
-            "first"
+            f"such line of yours; it may keep other files under {top} too, in other projects or in none, at "
+            "any depth, so write lines for all of those first"
         )
         raise Refusal(*Marked((stays,)).marked("The lines", Written(", ".join(found))))
 

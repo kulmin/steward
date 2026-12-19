@@ -38,12 +38,14 @@ path, so after the move the files would sync. It names each such line. Steward d
 matches, so some refuse whatever is here: an `#include`, a `(?i)` line for a path in the root, and one with
 `**` among the names of the root's own path (`/clients/**/scratch`). For an `#include`, put the lines of its
 file in its place, in one save, then run the handoff again: it reads each of them. For any other line, move what
-it names in the root out of `~/Projects`, or list the repo again, and take out the line if it is yours. It may
-keep files of other projects too (`/clients/**/scratch` does for each project in `clients`): before you take it
-out, write a line for each of those, such as `/clients/beta/scratch`, or they sync at the next scan. A line
-that matches at any depth (`scratch`, `**/scratch`) does so at the new path too, and stays. Once every check
-passes, it stops the watchers, locks the vault's agent, and records the root's path in `local/moved-from`, so
-that init at the new path finds what still leads to the old one.
+it names in the root out of `~/Projects`, or list the repo again, and take out the line if it is yours; files
+you put back in the root at its new path sync unless you first write a line for that path. The line may keep
+other files under `~/Projects` too, in other projects or in none, at any depth (`/clients/**/scratch` does in
+all of `clients`): before you take it out, write lines for all of those, such as `/clients/beta/scratch` and
+`/clients/beta/**/scratch`, or they sync at the next scan. A line that matches at any depth (`scratch`,
+`**/scratch`) does so at the new path too, and stays. Once every check passes, it stops the watchers, locks the
+vault's agent, and records the root's path in `local/moved-from`, so that init at the new path finds what still
+leads to the old one.
 
 It also pauses every Syncthing folder on this machine and notes which, so that `steward init` resumes those
 alone; one you paused stays paused. Steward's block of `.stignore` names the old path, so while a folder runs,

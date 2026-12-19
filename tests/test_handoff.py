@@ -663,7 +663,8 @@ def test_a_handoff_here_refuses_for_each_line_that_keeps_files_here_by_the_path_
     told = [f"{number}: {line}" for number, line in enumerate([*named, *any_path], len(untold) + 1)]
     assert f". The lines: {', '.join(told)}\n" in said
     assert "put the lines of its file in place of an `#include`" in said
-    assert "it may keep files of other projects too, so write a line for each of those first" in said
+    others = f"it may keep other files under {stignore.parent} too, in other projects or in none"
+    assert f"{others}, at any depth, so write lines for all of those first" in said
     assert unchanged(lab) and not syncthing.patched and paused(lab.root) == []
     kept.mkdir()
     for name in ("web", "data", "caf\u00e9"):

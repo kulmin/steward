@@ -407,15 +407,18 @@ def stranded(root: Path, repos: Collection[str], environ: Mapping[str, str]) -> 
         named = _names_in(line, at)
         if named is None or excluded(named, repos):
             continue
-        # Here in either Unicode form, as Syncthing matches both
-        if any(os.path.lexists(root / unicodedata.normalize(form, str(named))) for form in ("NFC", "NFD")):
+        # Each name here in either Unicode form, as Syncthing matches both
+        forms = [{name, unicodedata.normalize("NFD", name)} for name in named.parts]
+        if any(os.path.lexists(root.joinpath(*names)) for names in itertools.product(*forms)):
             found.append(f"{number}: {line}")
     if found:
         stays = (
             f"lines of {path} keep files of {root} on this machine by its path, or may, as an `#include`, "
             "which steward does not follow, and no init writes them for the new one, so the files would "
-            f"sync; move what each names out of {top}, or list a repo taken off project.toml there again, "
-            "and take out each such line of yours"
+            "sync; put the lines of its file in place of an `#include`; for any other line, move what it "
+            f"names there out of {top}, or list a repo taken off project.toml there again, and take out each "
+            "such line of yours; it may keep files of other projects too, so write a line for each of those "
+            "first"
         )
         raise Refusal(*Marked((stays,)).marked("The lines", Written(", ".join(found))))
 

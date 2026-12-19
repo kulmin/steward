@@ -640,9 +640,9 @@ def test_a_handoff_here_refuses_for_each_line_that_keeps_files_here_by_the_path_
 ):
     # A clone of a repo taken off the list, which init kept excluded, and what the owner keeps here by lines
     # of their own: no init writes a line for either at the new path, so after the move they would sync. The
-    # root, two deep, and one directory have decomposed names on disk, which Syncthing matches in either form
+    # root, two deep, and a directory in a composed one have decomposed names, which Syncthing matches too
     stignore, src, kept = lab.root.parent.parent / ".stignore", lab.root / "src", lab.tmp / "kept"
-    for name in ("web", "data", "caf\u00e9", "re\u0301sume\u0301", "ref/x"):
+    for name in ("web", "data", "caf\u00e9/re\u0301sume\u0301", "ref/x"):
         (src / name).mkdir(parents=True)
     ours = [f"/clients/Cafe\u0301/{name}" for name in (".git", "local", "src/app", "src/gone", "src/web")]
     wherever = ["**/notes", "/**/ref", "ref", "ref/**"]  # each matches at the new path too
@@ -653,7 +653,7 @@ def test_a_handoff_here_refuses_for_each_line_that_keeps_files_here_by_the_path_
         ours[-1],
         "clients/Cafe\u0301/src/data",
         "Caf\u00e9/src/caf\u00e9",
-        "**/Caf\u00e9/src/r\u00e9sum\u00e9",
+        "**/Caf\u00e9/src/caf\u00e9/r\u00e9sum\u00e9",
         "/cl*/Caf\u00e9/src/data/*.csv",
         "/clients/Caf\u00e9/src/data/**",
     ]
@@ -662,9 +662,11 @@ def test_a_handoff_here_refuses_for_each_line_that_keeps_files_here_by_the_path_
     said = refused(capsys, "--here", "--park")
     told = [f"{number}: {line}" for number, line in enumerate([*named, *any_path], len(untold) + 1)]
     assert f". The lines: {', '.join(told)}\n" in said
+    assert "put the lines of its file in place of an `#include`" in said
+    assert "it may keep files of other projects too, so write a line for each of those first" in said
     assert unchanged(lab) and not syncthing.patched and paused(lab.root) == []
     kept.mkdir()
-    for name in ("web", "data", "caf\u00e9", "re\u0301sume\u0301"):
+    for name in ("web", "data", "caf\u00e9"):
         (src / name).rename(kept / name)
     stignore.write_text("\n".join([*untold, *named]))
     assert cli.main(["handoff", "--here"]) == 0

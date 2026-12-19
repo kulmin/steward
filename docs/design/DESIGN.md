@@ -3162,10 +3162,11 @@ write anything: the step is a `project.toml` that lists each checkout, written f
 `handoff --here` refuses before a root moves on this machine (`syncthing.stranded`, `docs/move-root.md`) for
 each line of the file, the owner's too, that names a path in the root which is here and which
 `syncthing.excluded` would not exclude at the new path: a delisted repo's clone, or what an owner's line keeps
-here. It reads a line up to its first wildcard, as steward does not tell what one matches, and looks for the path
-in either Unicode form. A `**` among the names of the root's own path, a `(?i)` line for a path in the root and an
-`#include`, which steward does not follow, each count as naming the whole root, so each refuses. A line that
-matches at any depth (`scratch`, `**/scratch`, `/**/scratch`) does at the new path too, so it passes.
+here. It reads a line up to its first wildcard, as steward does not tell what one matches, and looks for each name
+of the path in either Unicode form. A `**` among the names of the root's own path, a `(?i)` line for a path in
+the root and an `#include`, which steward does not follow, each count as naming the whole root, so each
+refuses. A line that matches at any depth (`scratch`, `**/scratch`, `/**/scratch`) does at the new path too,
+so it passes.
 
 `init.block` is the one writer of both, under one lock of this host's (`stignore.lock` beside the registry) from
 the plan to the write, so no coordinator puts back a block another has just renewed. No lock of steward's binds

@@ -36,7 +36,7 @@ from steward import (
     config,
     environment,
     events,
-    lanecmd,
+    laneaction,
     lanes,
     lease,
     log,
@@ -203,7 +203,7 @@ def _sha(text: str) -> str:
 def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, os.environ, working_dir()).root
-        repo = lanecmd._repo(config.load(root), args.repo)
+        repo = laneaction.repo(config.load(root), args.repo)
         if args.action == "wait":
             outcome, line = _wait(root, repo, args.number, args.head, args.timeout)
             print(log.inert(log.recordable(*line)))
@@ -215,7 +215,7 @@ def run(args: argparse.Namespace) -> int:
             lines = ready(root, repo, args.number)[2]
     except (*log.ERRORS, ValueError) as error:  # a refusal may quote what gh, git or the PR said
         print(log.inert(f"steward pr {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
-        return 2 if isinstance(error, lanecmd.UsageError) else 1
+        return 2 if isinstance(error, laneaction.UsageError) else 1
     for line in lines:
         print(log.inert(log.recordable(*line)))
     return 0 if lines[0][0].startswith(("READY", "MERGED")) else 1
@@ -262,14 +262,14 @@ def run_gate(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, os.environ, working_dir()).root
         project = config.load(root)
-        repo = lanecmd._repo(project, args.repo)
+        repo = laneaction.repo(project, args.repo)
         if args.action == "record":
             lines = [_record(root, repo, args)]
         else:
             lines = _show(root, repo, args.number, args.body, zoneinfo.ZoneInfo(project.timezone))
     except (*log.ERRORS, ValueError) as error:  # a refusal may quote what gh said
         print(log.inert(f"steward gate {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
-        return 2 if isinstance(error, lanecmd.UsageError) else 1
+        return 2 if isinstance(error, laneaction.UsageError) else 1
     for line in lines:
         print(log.inert(line))
     return 0

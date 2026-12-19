@@ -209,7 +209,7 @@ def slots(
     """The lane slots in use, a line, and why `lane start` refuses one more past `[lanes] max`, if it does. A
     slot is a live lane's, or this host's unfinished start's (`_unfinished`), but for `besides`, the lane a
     resume stops, whose slot it takes: a start takes its slot as it writes its launch record, under the lock
-    it counts under (`lanecmd._room`)."""
+    it counts under (`startchecks.room`)."""
     live = connection.execute(
         f"SELECT count(*) FROM lanes WHERE status IN ({', '.join('?' * len(LIVE))}) AND id IS NOT ?",
         (*LIVE, besides),

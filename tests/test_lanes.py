@@ -51,15 +51,21 @@ from lanefixtures import GIT_ENV, HAS_TMUX, RULE, UNCARRIED, WAIT, git, plain_la
 from steward import (
     blobs,
     cache,
+    changes,
     cli,
     config,
     dispatch,
     doctor,
     events,
     expect,
+    gitdirs,
+    laneaction,
     lanecmd,
+    laneremove,
+    laneretire,
     lanes,
     lanewatch,
+    lanework,
     locks,
     log,
     now,
@@ -68,6 +74,8 @@ from steward import (
     plain,
     process,
     scrub,
+    startchecks,
+    submodules,
     watch,
 )
 from steward.events import CACHE_REMEDY, REMEDY, fits, log_files
@@ -3599,9 +3607,10 @@ def test_a_refusal_with_no_step_names_what_a_lane_or_origin_chose_only_after_its
     )
 
     def checked(origins=STEP, **args):
-        """`_check_names` of a start with `args`, PR #9's by default, whose branch on origin is `origins`."""
+        """`startchecks.check_names` of a start with `args`, PR #9's by default, whose branch on origin is
+        `origins`."""
         named = argparse.Namespace(**{"kind": "author", "pr": 9, "branch": None, "base": None, **args})
-        lanecmd._check_names(lab.source, repo, named, origins)
+        startchecks.check_names(lab.source, repo, named, origins)
 
     calls = {
         "several-heads": functools.partial(dispatch.pr_branch, lab.source, url, 9),
@@ -3639,7 +3648,7 @@ def test_a_refusal_with_no_step_names_what_a_lane_or_origin_chose_only_after_its
         tree=lab.tmp / AS_STEP,
         pushed=pushed,
         main=main,
-        rule=lanecmd.LANE_BRANCH_IS,
+        rule=startchecks.LANE_BRANCH_IS,
     )
     assert lanecmd.recordable(*dispatch.parts(refused.value)) == shown
 
@@ -3739,7 +3748,7 @@ def test_a_start_fetches_only_the_ref_it_names(lab, monkeypatch, start, named):
     ],
 )
 def test_a_new_lane_branch_is_steward_and_lowercase_words_at_most_100_characters(name, allowed):
-    assert bool(lanecmd.LANE_BRANCH.fullmatch(name)) is allowed
+    assert bool(startchecks.LANE_BRANCH.fullmatch(name)) is allowed
 
 
 CAFE, CAFE_NFD = "caf\u00e9", "cafe\u0301"  # two names to git, one file where the filesystem folds
@@ -4450,7 +4459,7 @@ def test_claude_codes_own_directory_for_a_tree_is_found_under_the_sandbox_and_re
     held = [scratch / "a" / top.name / "-w", scratch / "b" / top.name / "-w"]
     for each in (*held, held[0].with_name("-w-2")):
         (each / "session").mkdir(parents=True)
-    assert lanecmd._agent_tmp({"agent": "claude", "tmp": list(map(str, held))}, {}) == []
+    assert laneremove.agent_tmp({"agent": "claude", "tmp": list(map(str, held))}, {}) == []
     assert not any(map(os.path.lexists, held)) and (held[0].with_name("-w-2") / "session").is_dir()
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delattr(os, "O_PATH", raising=False)
@@ -4479,7 +4488,7 @@ def test_claude_codes_own_directory_for_a_tree_is_found_under_the_sandbox_and_re
     try:
         assert dispatch.agent_tmp(launch, sandboxed) == [mine]
         assert named("/w", sandboxed, backend="plain") == plain_own
-        assert lanecmd._agent_tmp(launch, sandboxed) == []
+        assert laneremove.agent_tmp(launch, sandboxed) == []
     finally:
         with contextlib.suppress(OSError):
             os.chmod(mine / "session", 0o700)
@@ -4528,7 +4537,7 @@ def test_a_retire_deletes_its_sessions_scratchpads_and_none_whose_owner_it_canno
         ({"CLAUDE_CONFIG_DIR": str(tmp_path)}, f"It could not look up: {tmp_path / 'projects'}"),
         (shared, "CLAUDE_CODE_PROJECT_DIR_NAME has Claude keep every tree's transcripts in one folder"),
     ):
-        (left,) = lanecmd._agent_tmp(launch, elsewhere)
+        (left,) = laneremove.agent_tmp(launch, elsewhere)
         assert said in "".join(left) and (top / ours / unprompted).is_dir()
         assert all(map(os.path.lexists, made.values()))
     os.chmod(made[transcribed] / "sealed", 0)
@@ -4536,7 +4545,7 @@ def test_a_retire_deletes_its_sessions_scratchpads_and_none_whose_owner_it_canno
     for unread in (projects / root, projects):  # whether another names a session, then which are the lane's
         os.chmod(unread, 0)
         try:
-            (left,) = lanecmd._agent_tmp(launch, environ)
+            (left,) = laneremove.agent_tmp(launch, environ)
         finally:
             os.chmod(unread, 0o700)
         assert "could not tell" in "".join(left) and f"It could not look up: {unread}" in "".join(left)
@@ -4544,21 +4553,21 @@ def test_a_retire_deletes_its_sessions_scratchpads_and_none_whose_owner_it_canno
     link = made[unprompted]
     link.rename(tmp_path / "outside")
     link.symlink_to(tmp_path / "outside")
-    (left,) = lanecmd._agent_tmp(launch, environ)
+    (left,) = laneremove.agent_tmp(launch, environ)
     assert f"{link} is a link" in "".join(left) and (top / ours / unprompted).is_dir()
     link.unlink()
     (tmp_path / "outside").rename(link)
     os.chmod(top / ours, 0)
-    assert lanecmd._agent_tmp(launch, environ) == []
+    assert laneremove.agent_tmp(launch, environ) == []
     gone = [top / ours, made.pop(transcribed), made.pop(unprompted)]
     assert not any(map(os.path.lexists, gone))
     assert all((path / "sealed").is_dir() for path in made.values()) and (top / live / living).is_dir()
     top.rename(tmp_path / "disk")
     top.symlink_to(tmp_path / "disk")
-    assert lanecmd._agent_tmp(launch, environ) == []
+    assert laneremove.agent_tmp(launch, environ) == []
     for path in gone[:2]:
         path.mkdir(0o500)
-        (left,) = lanecmd._agent_tmp(launch, environ)
+        (left,) = laneremove.agent_tmp(launch, environ)
         assert f"{top} is a link" in "".join(left) and stat.S_IMODE(path.stat().st_mode) == 0o500
         path.rmdir()
 
@@ -4965,7 +4974,7 @@ def test_a_fifo_in_place_of_a_reftable_file_counts_as_work_and_blocks_no_read(tm
     with pytest.raises(
         dispatch.Refusal, match="a file in its git directory that is no file steward can read"
     ):
-        lanecmd._unclean(repo, launch)
+        gitdirs.unclean(repo, launch)
 
 
 @pytest.mark.parametrize(
@@ -4984,7 +4993,7 @@ def test_a_reftable_list_git_reads_otherwise_or_refuses_counts_as_work(tmp_path,
     repo, launch, listed = reftable_tree(tmp_path, monkeypatch)
     listed.write_text(listing(listed.read_text()))
     with pytest.raises(dispatch.Refusal, match="a reftable table list steward cannot read"):
-        lanecmd._unclean(repo, launch)
+        gitdirs.unclean(repo, launch)
 
 
 def footed(data: bytes) -> bytes:
@@ -5071,12 +5080,12 @@ def test_a_reftable_table_git_reads_otherwise_or_refuses_counts_as_work(tmp_path
     git("pack-refs", cwd=repo)
     table = repo / ".git" / "reftable" / (repo / ".git" / "reftable" / "tables.list").read_text().split()[0]
     assert bool(ref_index(table.read_bytes())) == indexed
-    assert lanecmd._table(table)[0]["refs/heads/b"] == head  # as git wrote it
+    assert gitdirs._table(table)[0]["refs/heads/b"] == head  # as git wrote it
     forged = shape(table.read_bytes())
     assert forged != table.read_bytes()
     table.write_bytes(forged)
     with pytest.raises(dispatch.Refusal, match="a reftable table steward cannot read"):
-        lanecmd._table(table)
+        gitdirs._table(table)
 
 
 @pytest.mark.parametrize("hashing", ["sha1", "sha256"])
@@ -5106,7 +5115,7 @@ def test_the_reftable_reader_reads_each_ref_as_git_does(tmp_path, monkeypatch, h
     logs: dict[tuple[str, bytes], tuple[str, str] | None] = {}
     for table in [*indexed, logged]:
         assert table == logged or ref_index((tables / table).read_bytes())
-        table_refs, table_logs = lanecmd._table(tables / table)
+        table_refs, table_logs = gitdirs._table(tables / table)
         read.update(table_refs)
         logs.update(table_logs)
     assert {name for (name, _), ids in logs.items() if ids} == set(git("reflog", "list", cwd=repo).split())
@@ -5819,7 +5828,7 @@ def test_no_removal_follows_a_link_a_lane_made_on_the_way_to_its_tree_or_git_dir
     kept = steward("lane", "retire", lane, cwd=lab.root)
     link = f"{at} is a link{FOUND}"
     assert kept.returncode == 1 and link in kept.stderr, kept.stderr
-    assert removed_as_told("".join(lanecmd._by_hand(launch, [], []))) == (place in ("tree", "gitdir"))
+    assert removed_as_told("".join(lanework.by_hand(launch, [], []))) == (place in ("tree", "gitdir"))
     assert {path: path.read_bytes() for path in held} == held
     assert lab.status(lane) == "stopped"
 
@@ -5860,7 +5869,9 @@ def test_a_removal_deletes_nothing_through_a_link_swapped_in_after_its_check(
 
     def checked(record, *args, **kwargs):
         cause = check(record, *args, **kwargs)
-        if kwargs.get("registrations"):  # the retire's check, the last before the removal (`lanecmd._remove`)
+        if kwargs.get(
+            "registrations"
+        ):  # the retire's check, the last before the removal (`laneremove.remove`)
             swap()
         return cause
 
@@ -6535,7 +6546,7 @@ def test_a_remote_ref_a_lane_rewrites_after_the_fetch_steers_no_start_and_no_par
         assert str(refused.value).startswith("the local branch has commits that origin's branch lacks")
     else:
         launch = {"repo": "app", "branch": "feature", "worktree": "w", "slug": "kulmin/app"}
-        tip, refusal = lanecmd._on_branch(lab.root, "lane_x", launch, unpushed)
+        tip, refusal = laneretire._on_branch(lab.root, "lane_x", launch, unpushed)
         assert (tip, "it does not; push its HEAD there" in "".join(refusal)) == (None, True)
 
 
@@ -6653,7 +6664,7 @@ def test_followed_never_raises_on_a_launch_record_steward_reads(tmp_path, record
     # (`events.stored`): on each such record that made Python raise inside `followed`, a retire, a resume
     # and a watcher's check got a traceback; now each gets one line, or nothing to refuse (#187). An older
     # record's tree, with no `resolved`, resolves past a chain of links Python 3.11 raises on (#222), as
-    # `_by_hand` names it too, so the link on its way is named.
+    # `lanework.by_hand` names it too, so the link on its way is named.
     root = Path(os.path.realpath(tmp_path))
     tree = root / "local" / "worktrees" / "lane"
     tree.mkdir(parents=True)
@@ -7316,9 +7327,9 @@ def test_a_gitlink_path_is_clear_as_the_filesystem_reports_it(tmp_path, monkeypa
 git -C src/r worktree add -q ../../t
 for path; do git -C t update-index --add --cacheinfo "160000,$(git -C src/r rev-parse HEAD),$path"; done
 for path; do mkdir -p "t/$path"; done
-exec "$PYTHON" -c 'from pathlib import Path; from steward import lanecmd
+exec "$PYTHON" -c 'from pathlib import Path; from steward import submodules
 tree = {"gitdir": str(Path("src/r/.git/worktrees/t").absolute()), "worktree": Path("t").absolute()}
-lanecmd._submodules(Path("src/r").absolute(), "lane_X", tree, "o/r")'"""
+submodules.checked_out(Path("src/r").absolute(), "lane_X", tree, "o/r")'"""
     env = {**os.environ, "PYTHON": sys.executable, "PYTHONPATH": str(CHECKOUT)}
     checked = subprocess.run(
         ["sh", "-ec", tree, "sh", *gitlinks],
@@ -7357,7 +7368,7 @@ def test_a_directory_git_cannot_read_refuses_naming_what_modules_holds_after_the
     at.chmod(0)
     try:
         with pytest.raises(dispatch.Refusal) as refused:
-            lanecmd._submodules(tmp_path, "lane_X", {"worktree": worktree, "gitdir": gitdir}, "o/r")
+            submodules.checked_out(tmp_path, "lane_X", {"worktree": worktree, "gitdir": gitdir}, "o/r")
     finally:
         at.chmod(0o700)
     top = worktree if what == "tree" else gitdir
@@ -7395,7 +7406,8 @@ def test_a_submodule_refusal_names_what_a_lane_chose_only_after_stewards_step(tm
     repo, tree, origin = tmp_path / "src" / "r", tmp_path / "t", tmp_path / "origin.git"
     git("init", "--quiet", str(repo), cwd=tmp_path)
     git("commit", "--quiet", "--allow-empty", "-m", "base", cwd=repo)
-    git("clone", "--quiet", "--bare", str(repo), str(origin), cwd=tmp_path)  # so `_work` reaches rev-list
+    # so `lanework.work` reaches rev-list
+    git("clone", "--quiet", "--bare", str(repo), str(origin), cwd=tmp_path)
     git("config", "remote.origin.url", "https://github.com/o/r.git", cwd=repo)
     git("config", "--global", f"url.{origin}.insteadOf", "https://github.com/o/r.git", cwd=tmp_path)
     git("worktree", "add", "--quiet", "--detach", str(tree), cwd=repo)
@@ -7432,14 +7444,14 @@ def test_a_submodule_refusal_names_what_a_lane_chose_only_after_stewards_step(tm
     if planted:
         modules.write_text("a file\n")
     with pytest.raises(dispatch.Refusal) as refused:
-        lanecmd._submodules(repo, "lane_X", {"gitdir": str(gitdir), "worktree": tree}, "o/r")
+        submodules.checked_out(repo, "lane_X", {"gitdir": str(gitdir), "worktree": tree}, "o/r")
     told = str(refused.value)
     first = min((told.find(m) for m in (". Git said: ", marker) if m in told), default=len(told))
     step = "then retire " + ("the lane" if refusal in ("held", "unlisted") else "or resume the lane again")
     step += f". {modules} is not a directory" if planted else ""
     assert told[:first].endswith(step) and AS_STEP not in told[:first] and told.endswith(ends), told
     assert (f"bad shallow line: {AS_STEP}" in told) == (refusal in ("held", "unlisted")), told
-    assert isinstance(refused.value, lanecmd.Unseen) == (refusal == "unseen"), told
+    assert isinstance(refused.value, changes.Unseen) == (refusal == "unseen"), told
 
 
 def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkeypatch):
@@ -7462,7 +7474,7 @@ def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkey
     status = time.monotonic() - start
     start = time.monotonic()
     with pytest.raises(dispatch.Refused):
-        lanecmd._submodules(
+        submodules.checked_out(
             repo, "lane_X", {"gitdir": str(repo / ".git" / "worktrees" / "tree"), "worktree": tree}, "o/r"
         )
     assert time.monotonic() - start < 5 * status + 1, status
@@ -8067,7 +8079,7 @@ def test_a_retire_reads_the_owners_excludes_file_as_the_lanes_own_git_does_on_it
     (tree / "x.log").write_text("built\n")
     assert git("status", "--porcelain", cwd=tree) == ""  # as the lane's own git counts it
     launch = {"worktree": str(tree), "gitdir": git("rev-parse", "--absolute-git-dir", cwd=tree)}
-    assert lanecmd._changed(source, launch, None) == []
+    assert changes.changed(source, launch, None) == []
 
 
 @pytest.mark.folding
@@ -9675,7 +9687,7 @@ def test_a_refused_start_that_leaves_its_tree_names_that_before_the_store_direct
     # chose, behind its marker (#311, #313).
     heads = Path(os.path.realpath(lab.source / ".git"), "logs", "refs", "heads")
     top = heads.parent.parent
-    monkeypatch.setattr(lanecmd, "_remove", lambda *args: [("the worktree W",)])
+    monkeypatch.setattr(laneremove, "remove", lambda *args: [("the worktree W",)])
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     bits = heads.stat().st_mode
@@ -9757,7 +9769,7 @@ def test_a_refused_start_quotes_what_git_said_only_after_stewards_whole_step(mon
         leaves, quoted = leaves + "; clear that, then retire the lane", f". Git said: {AS_STEP}"
     else:
         left = [(leaves,)]
-    step = ("; left for `steward lane retire L`: ", *lanecmd._joined(left))
+    step = ("; left for `steward lane retire L`: ", *laneaction.joined(left))
     add = (
         "worktree",
         "add",
@@ -9772,7 +9784,7 @@ def test_a_refused_start_quotes_what_git_said_only_after_stewards_whole_step(mon
     tags = Path(os.path.realpath(source / ".git"), "refs", "tags")
     tags.chmod(0 if shape == "store" else 0o755)
     try:
-        refused = lanecmd.recordable(*lanecmd._denied(source, error, step))
+        refused = lanecmd.recordable(*startchecks.denied(source, error, step))
     finally:
         tags.chmod(0o755)
     then = f"; left for `steward lane retire L`: {leaves}"
@@ -9964,7 +9976,7 @@ def test_a_link_at_the_tree_is_refused_in_words_true_whatever_would_run_there(tm
     if gitdir_is in ("gone", "removing"):
         gitdir.rmdir()
     lanes.write_record(root, "lane_01L", record)
-    left = lanecmd._remove(root, "lane_01L", lanecmd.BACKENDS[backend](root, {}), record, None)
+    left = laneremove.remove(root, "lane_01L", laneaction.BACKENDS[backend](root, {}), record, None)
     assert ["".join(each) for each in left] == [
         f"the worktree {tree}: {tree} is a link{FOUND}; clear that, then retire the lane"
     ]

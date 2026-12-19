@@ -63,6 +63,7 @@ from steward import (
     events,
     inbox,
     lanecmd,
+    laneremove,
     lanes,
     lanewatch,
     locks,
@@ -3205,7 +3206,7 @@ def test_a_tree_orca_moved_aside_after_steward_stopped_waiting_is_named_until_re
     with monkeypatch.context() as patched:
         patched.setattr(orca, "call", unanswered)
         head = git("rev-parse", "HEAD", cwd=worktree)
-        (left,) = lanecmd._remove(lab.root, lane, OrcaBackend(lab.root, dict(os.environ)), launch, head)
+        (left,) = laneremove.remove(lab.root, lane, OrcaBackend(lab.root, dict(os.environ)), launch, head)
     assert "worktree rm did not answer within 120 s" in "".join(left)
     removed.touch()
     lab.wait(lambda: not json.loads(state.read_text())["removing"], what="Orca's removal")
@@ -3403,7 +3404,7 @@ def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, m
         ("orchestration worker-stop", "retire"),
         ("orchestration worker-release", "retire"),
         ("terminal show", "retire"),
-        ("orchestration worker-stop", "resume"),  # whose stop is the retire's (`lanecmd._stop`)
+        ("orchestration worker-stop", "resume"),  # whose stop is the retire's (`laneretire._stop`)
     ],
 )
 def test_an_orca_call_that_fails_to_stop_a_lane_stops_it_naming_orca_s_answer_written(

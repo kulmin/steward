@@ -41,7 +41,8 @@ from steward import (
     events,
     expect,
     inbox,
-    lanecmd,
+    laneaction,
+    laneretire,
     lanes,
     lease,
     log,
@@ -59,6 +60,7 @@ from steward import (
 )
 from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.orcabackend import said
+from steward.park import briefed, unrecorded
 from steward.project import resolve, working_dir
 
 STOP_WAIT = 30.0  # seconds a watcher has to end once handoff asked it to
@@ -185,11 +187,11 @@ def _checked(
         return _checks(root, project, to, environ, set(), staying)
     live = _live(root, environ)
     # Each an earlier run told to park and did not park yet: not retired, or retired by a park cut off before
-    # its `lane.retired` or its `lane.parked`, which `_park` records (`lanecmd._unrecorded`)
+    # its `lane.retired` or its `lane.parked`, which `_park` records (`park.unrecorded`)
     told = {
         lane
         for lane, launch in lanes.records(root).items()
-        if launch.get("parking") and (not launch.get("retired") or lanecmd._unrecorded(root, lane, launch))
+        if launch.get("parking") and (not launch.get("retired") or unrecorded(root, lane, launch))
     }
     _checks(root, project, to, environ, {*live, *told}, staying)
     _park(root, live, environ)
@@ -284,7 +286,7 @@ def _lanes(root: Path, parking: set[str]) -> None:
 def _live(root: Path, environ: dict[str, str]) -> list[str]:
     """Each live lane of this host's that `--park` has not told yet, each refused, by name, unless its record
     and the log show it can be parked: the start its record holds the digest of is in the log, with a brief
-    that can be read here (`lanecmd.briefed`), which a redispatch starts it again from, so an older steward's
+    that can be read here (`park.briefed`), which a redispatch starts it again from, so an older steward's
     record, which holds none, refuses; and, but for a gate, it can be told (`deliverable`)."""
     live = []
     for lane, launch in lanes.records(root).items():
@@ -292,10 +294,10 @@ def _live(root: Path, environ: dict[str, str]) -> list[str]:
         if launch.get("retired") or launch.get("parking") or state is None or state.status in lanes.TERMINAL:
             continue
         unbriefed = "; no redispatch could start it again, so let it finish and retire it, then hand off"
-        lanecmd.briefed(root, lane, launch.get("started"), unbriefed)
+        briefed(root, lane, launch.get("started"), unbriefed)
         if launch["kind"] != "gate":
             try:
-                lanecmd._owner_backend(root, lane, environ).deliverable(lane, "lane.message")
+                laneaction.owner_backend(root, lane, environ).deliverable(lane, "lane.message")
             except Refused as error:
                 raise _untold(lane, error) from None
         live.append(lane)
@@ -312,7 +314,7 @@ def _park(root: Path, live: list[str], environ: dict[str, str]) -> None:
     """Park each lane of this host's `live` names, and each one an earlier run began to (DESIGN §6.6 step 1):
     record each as `parking` on its launch record, then tell each but a gate, which has nothing to push, to
     push its work and report done (`PARK`), once (`_told`); wait, at most PARK_WAIT, until each lane told has
-    settled; then retire each as a park (`lanecmd._retire`), a gate as it is: its agent stopped, its tree
+    settled; then retire each as a park (`laneretire.retire`), a gate as it is: its agent stopped, its tree
     clean and its HEAD on origin's branch, it is recorded `parked` with that branch's tip and its report.
     Safe to make again: a run again tells only the lanes not told yet, waits for those told, and parks each
     settled one, a park cut off after any of its writes too; a lane told that is retired otherwise, or
@@ -336,14 +338,14 @@ def _park(root: Path, live: list[str], environ: dict[str, str]) -> None:
         told.append(lane)
         if state.status not in lanes.TERMINAL and not _told(root, lane):
             try:
-                lanecmd._owner_backend(root, lane, environ).send(lane, PARK)
+                laneaction.owner_backend(root, lane, environ).send(lane, PARK)
             except Refused as error:  # left as it was: a run again checks it as a live lane (`_live`)
                 lanes.update_record(root, lane, parking=False)
                 raise _untold(lane, error) from None
             _say(f"lanes: told {lane} to park")
     deadline = time.monotonic() + PARK_WAIT
     while unsettled := {
-        lane: status for lane in told if (status := lanecmd._lane(root, lane).status) not in lanes.TERMINAL
+        lane: status for lane in told if (status := laneaction.state(root, lane).status) not in lanes.TERMINAL
     }:
         if time.monotonic() >= deadline:
             late = (
@@ -358,13 +360,13 @@ def _park(root: Path, live: list[str], environ: dict[str, str]) -> None:
         # As `lane retire` closes them; before the park, as a run again skips a lane recorded parked
         expect.close_lane(root, environ, lane)
         try:
-            lanecmd._retire(root, lane, False, environ, park=True)
-        except lanecmd.Kept as kept:
+            laneretire.retire(root, lane, False, environ, park=True)
+        except laneretire.Kept as kept:
             stopped = (f"lane {lane} is stopped, not parked{kept.held}: ", *parts(kept))
             raise Refusal(
                 *Marked(stopped).then("; once that is cleared, `steward handoff --park` parks it")
             ) from None
-        if (state := lanecmd._lane(root, lane)).status == "parked":
+        if (state := laneaction.state(root, lane)).status == "parked":
             _say(f"lanes: parked {lane} at {state.parked.get('head')}")
 
 

@@ -14,7 +14,7 @@ from steward import (
     config,
     dispatch,
     events,
-    lanecmd,
+    laneaction,
     lanes,
     log,
     plain,
@@ -66,7 +66,7 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
             record = lanes.record(root, lane)  # a lane's own backend may be a forged one too
             name = record["backend"] if record else state.started.get("backend") or "plain"
             if name not in backends:
-                backends[name] = lanecmd.BACKENDS[name](root, environ)
+                backends[name] = laneaction.BACKENDS[name](root, environ)
             _check_lane(root, environ, now.timestamp(), backends[name], state, rows, pushed)
         except cache.Busy:
             raise  # the cache's, not the lane's: every other lane would wait for it too

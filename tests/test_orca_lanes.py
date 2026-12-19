@@ -3250,11 +3250,11 @@ def test_a_retire_as_orca_still_removes_the_tree_ends_only_once_it_is_gone(tmp_p
                 (trash / ".git").unlink()
         return remove(launch)
 
-    def looking(at, identity):
+    def looking(*args):
         if moves[:1] == ["back"]:  # Orca's look after its move failed
             moves.pop(0)
             trash.rename(tree)
-        return restored(at, identity)
+        return restored(*args)
 
     monkeypatch.setattr(orcabackend, "remove_worktree", deleting)
     monkeypatch.setattr(orcabackend, "restored", looking)
@@ -3271,7 +3271,7 @@ def test_a_retire_moves_back_only_the_lanes_own_tree_from_where_orca_moved_it(tm
     foreign, tree = tmp_path / ".orca-trash-0f5a3c1e-8d2b-4e6f-9a7c-1b3d5e7f9a0c", tmp_path / "lane_x"
     (foreign / "keep").mkdir(parents=True)
     tree.mkdir()
-    identity = orcabackend._identity(tree)
+    launches = {"lane_x": {"worktree": str(tree), "identity": orcabackend._identity(tree)}}
     if aside == "another tree's":
         tree.rmdir()
     else:
@@ -3280,8 +3280,31 @@ def test_a_retire_moves_back_only_the_lanes_own_tree_from_where_orca_moved_it(tm
         if aside == "deleted as steward moves it":
             rename = os.rename
             patched.setattr(os, "rename", lambda found, to: (shutil.rmtree(found), rename(found, to)))
-        assert orcabackend.restored(tree, identity) is None
+        assert orcabackend.restored(tree, "lane_x", launches) is None
     assert (foreign / "keep").is_dir() and tree.exists() == (aside == "its own, restored")
+
+
+@pytest.mark.parametrize("other", ["unretired", "retired"])
+def test_a_retire_leaves_a_tree_orca_moved_aside_when_another_lanes_record_names_it_too(tmp_path, other):
+    # A filesystem may give a gone tree's freed inode to another lane's tree, which Orca then moves aside to
+    # `.orca-trash-<uuid>`, a name of no lane: so two lanes' records name it. A retire takes it only when no
+    # other unretired lane's record does, as doctor counts it its lane's; else it leaves it there and says
+    # why (#696). A retired lane's tree is gone, so its record names no tree.
+    worktrees = tmp_path / "local" / "worktrees"
+    tree, theirs = worktrees / "lane_01X", worktrees / "lane_01O"
+    (theirs / "work").mkdir(parents=True)
+    launch = {"backend": "orca", "worktree": str(tree), "identity": orcabackend._identity(theirs)}
+    lanes.write_record(tmp_path, "lane_01X", launch)
+    retired = other == "retired"
+    lanes.write_record(tmp_path, "lane_01O", {**launch, "worktree": str(theirs), "retired": retired})
+    trash = theirs.rename(worktrees / ".orca-trash-0f5a3c1e-8d2b-4e6f-9a7c-1b3d5e7f9a0c")
+    left = OrcaBackend(tmp_path, {}).remove("lane_01X", tmp_path, launch)
+    if other == "retired":
+        assert left == [] and not trash.exists() and not tree.exists()
+    else:
+        (refused,) = left
+        assert "lane_01O" in "".join(refused) and f"It is at: {trash}" in "".join(refused), refused
+        assert (trash / "work").is_dir() and not tree.exists()
 
 
 def test_a_start_refused_before_lane_started_never_holds_the_coordinators_mailbox(lab, fake_bin):

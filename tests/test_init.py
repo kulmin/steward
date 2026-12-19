@@ -1852,7 +1852,7 @@ def test_a_first_block_waits_for_every_checkout_and_the_cause_is_told_once(isola
         (data / "repo ").rename(data / "repo")
     init._tick(root, dict(os.environ))
     assert ours(projects) == [*block_of("app"), "/data/repo"]
-    assert sync_events(root) == ["sync.stuck", "sync.written"]
+    assert sync_events(root) == ["sync.stuck", "sync.cleared", "sync.written"]
 
 
 def test_a_save_of_the_stignore_while_steward_plans_its_block_is_kept(isolated_env, made, monkeypatch):
@@ -1946,13 +1946,27 @@ def test_the_sync_watcher_says_once_why_it_cannot_write_a_project_s_lines_until_
             watcher.stop()
     put(projects / "second" / "src")
     fault(False)
-    soon(lambda: sync_events(root) == ["sync.stuck"] * len(lines) + ["sync.written"], "up to date again")
+    soon(lambda: sync_events(root).count("sync.cleared") == len(lines), "each told cause gone")
+    assert sync_events(root).count("sync.stuck") == len(lines)
     assert sorted(ours(projects)) == sorted(whole + block_of("second") + block_of("third"))
     fault(True)  # another time, so said again
     assert said in watcher.line()
     if cause == "line":  # one more above it is said alone, though it moves that one
         path.write_bytes(b"!/app/notes\n" + path.read_bytes())
         assert watcher.line().endswith("The line: !/app/notes")
+        # A fault that goes and comes back beside those lines is told again, they are not, by a watcher
+        # armed again in between neither
+        for armed_again in (False, False, True):
+            if armed_again:
+                watcher.stop()
+                watcher = watching("sync", root)
+                assert watcher.line().startswith("START sync ")
+            told = sync_events(root).count("sync.stuck") + 1
+            put(projects / "second" / "src", link=isolated_env)
+            assert f"clear the cause: {projects / 'second' / 'src'} is a link, " in watcher.line()
+            put(projects / "second" / "src")
+            # Only the two lines still stand
+            soon(lambda n=told - 2: sync_events(root).count("sync.cleared") == n, "the link's cause gone")
         watcher.quiet()
 
 
@@ -1973,7 +1987,7 @@ def test_the_sync_watcher_of_a_root_elsewhere_acts_only_where_steward_s_markers_
     path.write_bytes(syncthing.BEGIN + b"\n" + syncthing.END + b"\n/mine\n")
     init._tick(root, dict(os.environ))
     assert ours(projects) == block_of("other", "web") and path.read_bytes().endswith(b"\n/mine\n")
-    assert sync_events(root) == ["sync.stuck", "sync.written"]
+    assert sync_events(root) == ["sync.stuck", "sync.cleared", "sync.written"]
 
 
 def test_a_write_of_the_block_never_puts_back_one_another_coordinator_brought_up_to_date(

@@ -689,27 +689,32 @@ def _written(path: Path, kind: int, write: Callable[[], T]) -> T:
 def _tick(root: Path, environ: dict[str, str], *_) -> None:
     """Add to steward's block of this machine's `~/Projects/.stignore` what the projects there need and it
     lacks (`syncthing.added`), and say in the log why that cannot be, for all, for a place it left out or for
-    an owner's line (`sync.stuck`), once per cause (`watch.told`), until there is none (`sync.written`).
-    For a root elsewhere, only where the file holds steward's marker lines, as no one set up the sync there
+    an owner's line: each cause (`sync.stuck`) that did not stand at the last tick (`watch.told`), and each
+    that is gone since (`sync.cleared`), so one that comes back is said again whatever else stands. For a
+    root elsewhere, only where the file holds steward's marker lines, as no one set up the sync there
     otherwise."""
     projects, told = syncthing.projects(environ), watch.told(root, environ, "sync")
-    path = projects / ".stignore"
+    path, causes = projects / ".stignore", {}
+    faults, kept, text = {}, b"", b""
     try:
-        if not events.within(root, projects) and syncthing.block(path, syncthing.held(path)) is None:
-            return
-        faults, kept, text = block(projects, environ, functools.partial(syncthing.added, projects, root))
+        if events.within(root, projects) or syncthing.block(path, syncthing.held(path)) is not None:
+            faults, kept, text = block(projects, environ, functools.partial(syncthing.added, projects, root))
     except watch.ERRORS as error:
-        faults, kept, text = {path: error}, b"", b""
-    if not faults and (kept != text or told):
-        _say(root, environ, "sync.written", text=f"steward's block of {path} is up to date")
+        faults = {path: error}
     for place, error in faults.items():
         lead = f"steward cannot keep all out of the sync that its block of {path} should; clear the cause: "
         why = Marked((lead, *dispatch.parts(error)))
         # An owner's line is told by itself, as its number moves with the lines above it
         cause = plain.fitted(*([dispatch.Written(place)] if isinstance(place, str) else why.split()[0]))
+        causes.setdefault(cause, plain.fitted(*why))
+    # A fault of the whole file ends the look at all else, so it says of no other cause that it is gone
+    for cause in () if path in faults else told - causes.keys():
+        _say(root, environ, "sync.cleared", cause=cause)
+    for cause, why in causes.items():
         if cause not in told:
-            told.add(cause)
-            _say(root, environ, "sync.stuck", cause=cause, text=plain.fitted(*why))
+            _say(root, environ, "sync.stuck", cause=cause, text=why)
+    if kept != text and not faults:
+        _say(root, environ, "sync.written", text=f"steward's block of {path} is up to date")
 
 
 def _say(root: Path, environ: dict[str, str], kind: str, **data: str) -> None:

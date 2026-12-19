@@ -13,6 +13,7 @@ import os
 import re
 import stat
 import sys
+import unicodedata
 import urllib.parse
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Collection, Iterable, Iterator, Mapping
@@ -1056,14 +1057,15 @@ def _unescaped(name: str) -> str | None:
 
 
 def _may_reach(pattern: str, parts: tuple[str, ...], fold: bool) -> bool:
-    """Whether an include could re-include `parts`, an ancestor of it, or something below it."""
-    if not pattern.startswith("/"):
+    """Whether an include could re-include `parts`, an ancestor of it, or something below it: `/` alone, the
+    whole folder, reaches each, and names compare in one Unicode form, as Syncthing matches them."""
+    if not pattern.startswith("/") or not pattern.strip("/"):
         return True
+    pattern, *names = (folded(unicodedata.normalize("NFC", each), fold) for each in (pattern, *parts))
     literal = []
     for name in pattern.strip("/").split("/"):
-        if (name := _unescaped(folded(name, fold))) is None:
+        if (name := _unescaped(name)) is None:
             break
         literal.append(name)
-    names = [folded(part, fold) for part in parts]
     shorter = min(len(literal), len(names))
     return literal[:shorter] == names[:shorter]

@@ -1069,14 +1069,15 @@ def worktree_of(lab, lane):
     return next(event["data"]["worktree"] for event in lab.events(lane) if event["kind"] == "lane.started")
 
 
-@pytest.mark.parametrize("project", ["home/Projects/app"], indirect=True)
+@pytest.mark.parametrize("project", ["home/Projects/café"], indirect=True)
 def test_a_lane_starts_only_once_the_synced_folder_excludes_what_steward_makes_in_its_root(lab):
     # The root synced in a moment ago, before `steward watch sync` saw it (#669)
     projects, path = lab.root.parent, lab.root.parent / ".stignore"
     (projects / ".stfolder").mkdir()
     path.unlink(missing_ok=True)
+    own = "\n/café/src/app\n/café/src/.app.clone\n/café/local\n".encode()
     lab.started("--kind", "investigate")
-    assert b"\n/app/src/app\n/app/src/.app.clone\n/app/local\n" in path.read_bytes()
+    assert own in path.read_bytes()
     # Another project's link and another's broken project.toml stop no lane of this root, whatever follows the
     # block, nor where there is none yet; a fault of its own does, before anything is made
     with path.open("ab") as file:
@@ -1089,22 +1090,23 @@ def test_a_lane_starts_only_once_the_synced_folder_excludes_what_steward_makes_i
     path.unlink()
     lab.started("--kind", "investigate")
     written = path.read_bytes()
-    assert b"\n/app/src/app\n/app/src/.app.clone\n/app/local\n" in written and b"/linked/" not in written
+    assert own in written and b"/linked/" not in written
     made = sorted((lab.root / "local" / "worktrees").iterdir())
-    path.write_bytes(b"!/app/local\n" + written)
+    path.write_bytes("!/café/local\n".encode() + written)
     refused = lab.start("--kind", "investigate")
     assert refused.returncode == 1
     assert f"may let {lab.root / 'local'} back into the sync" in refused.stderr
     # So does any line that may let in what it makes, also where the block names the root whole; no other does
-    whole = b"\n".join([BEGIN, OTHERS.encode(), b"/app", END, b""])
-    for line in ("!/app", "!/app/**", "!/app/local", "!app", "!local"):
+    whole = b"\n".join([BEGIN, OTHERS.encode(), "/café".encode(), END, b""])
+    at = "!/café"
+    for line in (at, f"{at}/**", f"{at}/local", f"{at}/src/app", "!/cafe\u0301", "!/", "!café", "!local"):
         path.write_bytes(f"{line}\n".encode() + whole)
         refused = lab.start("--kind", "investigate")
         assert refused.returncode == 1 and "into the sync, as Syncthing's first matching" in refused.stderr
         assert refused.stderr.endswith(f"The line: {line}\n")
     assert sorted((lab.root / "local" / "worktrees").iterdir()) == made
     for block in (whole, written):
-        path.write_bytes(b"!/app/notes\n!/linked\n" + block)
+        path.write_bytes("!/café/notes\n!/linked\n".encode() + block)
         lab.started("--kind", "investigate")
     made = sorted((lab.root / "local" / "worktrees").iterdir())
     path.write_bytes(written)

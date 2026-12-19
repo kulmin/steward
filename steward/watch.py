@@ -15,7 +15,6 @@ import contextlib
 import datetime
 import fcntl
 import functools
-import itertools
 import json
 import math
 import os
@@ -115,13 +114,22 @@ WATCHERS: dict[str, Watcher] = {}  # each watcher's module registers it (`names`
 
 
 def told(root: Path, environ: Mapping[str, str], name: str) -> set[str]:
-    """The cause of each `<name>.stuck` this host's watcher `name` logged since it last worked, as any other
-    event of its own says it did: by the log, so a watcher started again says nothing twice."""
+    """The cause of each `<name>.stuck` this host's watcher `name` logged that still stands: no
+    `<name>.cleared` since names it, and no other event of its own, each of which says it works again, came
+    since: by the log, so a watcher started again says nothing twice."""
     host = events.host_id(root, environ, create=True)
     with contextlib.closing(cache.refresh(root)) as connection:
         rows = cache.query(connection, kind=name, host=host, actor=f"monitor:{name}")
-    since = itertools.takewhile(lambda row: row["kind"] == f"{name}.stuck", reversed(rows))
-    return {lanes.event_data(row).get("cause") for row in since}
+    causes = set()
+    for row in rows:
+        cause = lanes.event_data(row).get("cause")
+        if row["kind"] == f"{name}.stuck":
+            causes.add(cause)
+        elif row["kind"] == f"{name}.cleared":
+            causes.discard(cause)
+        else:
+            causes.clear()
+    return causes
 
 
 def names() -> list[str]:

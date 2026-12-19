@@ -3136,7 +3136,7 @@ leaves each out, inserts every other project's lines, and says why, once (`synct
 its cause): the watcher as a `SYNC` line, `resume` and `install`'s `init` as a `WARN`.
 
 **A line of the owner's above the block that may let back in anything the block excludes** (a `!` line, an
-`#include`) is told by the watcher once per line, by the one check a person's `init` refuses and doctor FAILs
+`#include`) is told by the watcher once per line while it stands, by the one check a person's `init` refuses and doctor FAILs
 by (`syncthing._unproven`), whatever else is at fault, whichever project it touches, and also where it happens
 to let in nothing that is here. It stops no insertion, as a line more never hurts. Only what
 concerns the file itself (its marker lines, a save that fails, a first block that waits) stops the whole. `init`, `resume`
@@ -3157,7 +3157,9 @@ whole-tree line a newer steward adds.
 the plan to the write, so no coordinator puts back a block another has just renewed. No lock of steward's binds
 an editor or Syncthing's GUI, so it reads the file again right before the write, and plans anew where it
 differs. Where the watcher leaves a place out, finds such a line of the owner's or cannot write at all, the log holds why (`sync.stuck`), said as
-one `SYNC` line per cause until nothing is left out (`sync.written`).
+one `SYNC` line per cause while that cause stands. One that is gone is logged too (`sync.cleared`), so it is
+said again when it comes back, whatever else still stands; a fault of the whole file, which ends the look at
+all else, clears no other cause.
 
 The block of the root whose `src/` holds the checkout steward runs from,
 `<root>/src/<repo>` strictly below `~/Projects`, is always written, even before that root's `project.toml`

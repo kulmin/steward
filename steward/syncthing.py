@@ -71,10 +71,14 @@ UNREAD = "Syncthing answers in a shape steward does not read"
 # The lines that change how Syncthing reads the rest, which steward does not follow: a file read in, and the
 # escape character for each line after it, steward's block too
 ESCAPE = "#escape"  # its line sets the escape character
-DIRECTIVES = ("#include", ESCAPE)
+INCLUDE = "#include"  # its line reads another file's lines in its place
+DIRECTIVES = (INCLUDE, ESCAPE)
 # Why an `#escape=` line keeps steward from proving what a `.stignore` ignores, and the step that clears it
 ESCAPED = "with the escape character it sets, and refuses the whole file where it stands below a pattern"
 UNESCAPE = "take that line out and escape with a backslash"
+# Why an `#include` line keeps steward from proving what follows it, and the step that clears it
+INCLUDED = "as Syncthing reads the lines of the file it names in its place, and steward does not follow it"
+INLINE = "put the lines of its file in place of that line"
 
 
 def excluded(path: PurePosixPath, repos: Collection[str]) -> bool:
@@ -437,11 +441,10 @@ def stranded(root: Path, repos: Collection[str], environ: Mapping[str, str]) -> 
         stays = (
             f"lines of {path} keep files of {root} on this machine by its path, or may, as an `#include` or "
             "an `#escape=`, which steward does not follow, and no init writes them for the new one, so the "
-            "files would sync; put the lines of its file in place of an `#include`, and for an `#escape=` "
-            f"line, {UNESCAPE}; for any other line, move what it "
-            f"names there out of {top}, or list a repo taken off project.toml there again, and take out each "
-            f"such line of yours; it may keep other files under {top} too, in other projects or in none, at "
-            "any depth, so write lines for all of those first"
+            f"files would sync; for an `#include` line, {INLINE}, and for an `#escape=` line, {UNESCAPE}; "
+            f"for any other line, move what it names there out of {top}, or list a repo taken off "
+            "project.toml there again, and take out each such line of yours; it may keep other files under "
+            f"{top} too, in other projects or in none, at any depth, so write lines for all of those first"
         )
         raise Refusal(*Marked((stays,)).marked("The lines", Written(", ".join(found))))
 
@@ -1059,22 +1062,28 @@ def synced(path: Path, below: bool = False, step: str = "exclude it in that fold
 
 
 def _ignore_step(folder: Path, parts: tuple[str, ...], below: bool, step: str) -> str:
-    """The step that makes the `.stignore` of `folder` provably ignore `parts` (`_proven`), "" where it does:
-    `step`, the caller's exclusion, as for one it cannot read, but where an `#escape=` line is all that keeps
-    it unproven, so the same lines without it would pass, the step that clears that line (`decides`)."""
+    """The step that makes the `.stignore` of `folder` provably ignore `parts` (`decides`), "" where it does:
+    `step`, the caller's exclusion, as for one it cannot read, but where `#include` and `#escape=` lines
+    (`DIRECTIVES`) keep it unproven, the step that clears each of those lines, then `step` where no other line
+    decides it."""
     path = folder / ".stignore"
     try:
         # Through a link, as Syncthing reads it; one under `local/` a lane may have made, so never blocking
         lines = _lines(events.contents(path, follow=True))
     except OSError:
         return step
-    if _proven(lines, parts, below):
-        return ""
-    unescaped = ["" if _escaping(line) else line for line in lines]
-    if (at := _escape(lines)) is None or not _proven(unescaped, parts, below):
-        return step
-    escape = f"{path} line {at + 1} is an `#escape=` line, so steward cannot prove what that file ignores"
-    return f"{escape}, as Syncthing reads each line {ESCAPED}; {UNESCAPE}"
+    steps = []
+    while (decided := decides(lines, parts, below=below)) and not decided[1]:
+        at, line = decided[0], lines[decided[0]]
+        if not line.strip(SPACES).startswith(DIRECTIVES):
+            return step
+        name, why, clears = ("#escape=", f"as Syncthing reads each line {ESCAPED}", UNESCAPE)
+        if not _escaping(line):
+            name, why, clears = INCLUDE, INCLUDED, INLINE
+        unproven = f"{path} line {at + 1} is an `{name}` line, so steward cannot prove what that file ignores"
+        steps.append(f"{unproven}, {why}; {clears}")
+        lines[at] = ""
+    return "; ".join(steps if decided else [*steps, step])
 
 
 def _proven(lines: list[str], parts: tuple[str, ...], below: bool) -> bool:

@@ -679,8 +679,8 @@ def test_a_handoff_here_refuses_for_each_line_that_keeps_files_here_by_the_path_
     said = refused(capsys, "--here", "--park")
     told = [f"{number}: {line}" for number, line in enumerate([*named, *any_path], len(untold) + 1)]
     assert f". The lines: {', '.join(told)}\n" in said
-    step = "for an `#escape=` line, take that line out and escape with a backslash"
-    assert f"put the lines of its file in place of an `#include`, and {step}" in said
+    steps = "put the lines of its file in place of that line, and for an `#escape=` line, take that line out"
+    assert f"for an `#include` line, {steps} and escape with a backslash" in said
     others = f"it may keep other files under {stignore.parent} too, in other projects or in none"
     assert f"{others}, at any depth, so write lines for all of those first" in said
     assert unchanged(lab) and not syncthing.patched and paused(lab.root) == []

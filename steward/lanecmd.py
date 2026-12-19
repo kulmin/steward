@@ -30,6 +30,7 @@ from steward import (
     environment,
     events,
     expect,
+    github,
     lanes,
     lease,
     locks,
@@ -328,7 +329,7 @@ def start(
 ) -> int:
     """`lane start`; or, `redispatched`, the lane `lane redispatch` starts in place of a parked one, which it
     records on that lane."""
-    from steward.pr import breaker
+    from steward.gate import breaker
 
     project = config.load(root)
     if args.kind == "gate" and (args.pr is None or args.head is None):
@@ -1263,14 +1264,12 @@ def _submodule_work(
                     # A shallow clone's cut history, which no tip reaches there: each counted commit no other
                     # descends from, until one is not, pushed with all below it once GitHub says the repo's
                     # default branch reaches it, never deepening the clone (#470)
-                    from steward import pr  # which imports this module
-
                     walked = [line.split() for line in lane(*walk, "--parents", stdin=revisions).splitlines()]
                     below = {parent for _, *parents in walked for parent in parents}
                     reached = []
                     for commit in (commit for commit, *_ in walked if commit not in below):
                         try:
-                            asked = pr._gh("api", f"repos/{sub.slug}/compare/HEAD...{commit}?per_page=1")
+                            asked = github.gh("api", f"repos/{sub.slug}/compare/HEAD...{commit}?per_page=1")
                         except Refused as error:
                             if "(HTTP 404)" not in str(error):  # else GitHub's no: a commit it lacks
                                 said.append(Marked(()).marked("Checking it failed", Written(str(error))))

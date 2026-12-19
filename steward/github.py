@@ -1,0 +1,55 @@
+"""gh, GitHub's command line, as steward runs it: one call, bounded in time, that refuses with what gh said
+(`gh`), and the JSON pages `gh api --paginate` prints (`pages`, `items`)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from contextlib import suppress
+
+from steward import process
+from steward.dispatch import Marked, Refusal, Written
+
+GH_WAIT = 60  # seconds a gh read may take
+
+
+def gh(*args: str, partial: bool = False) -> str:
+    """What `gh <args>` printed, a read or `pr merge`'s one write. It runs in a process group of its own,
+    which never outlives the call, and refuses once `GH_WAIT` seconds pass or when gh fails, quoting gh behind
+    a marker; with `partial`, a GraphQL answer gh fails for that still holds data, beside errors for some of
+    it, is what it printed too."""
+    named = " ".join(args[:3])
+    try:
+        with process.group(
+            ["gh", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        ) as child:
+            try:
+                out, err = child.communicate(timeout=GH_WAIT)
+            except subprocess.TimeoutExpired:
+                raise Refusal(f"gh {named} gave no answer in {GH_WAIT} s") from None
+    except OSError as error:
+        raise Refusal(f"gh {named} could not run: {error.strerror}") from None
+    answered = False
+    if child.returncode and partial:
+        with suppress(ValueError, AttributeError):  # no JSON object: gh's own failure
+            answered = bool(json.loads(out).get("data"))
+    if child.returncode and not answered:
+        said = (err.strip() or out.strip()).decode(errors="replace")
+        raise Refusal(*Marked((f"gh {named} failed",)).marked("Gh said", Written(said)))
+    return out.decode(errors="replace")
+
+
+def pages(text: str) -> list:
+    """Each JSON value `gh api --paginate` printed, one per page, one after another."""
+    decoder, pages, text = json.JSONDecoder(), [], text.strip()
+    at = 0
+    while at < len(text):
+        page, at = decoder.raw_decode(text, at)
+        pages.append(page)
+        at = len(text) - len(text[at:].lstrip())
+    return pages
+
+
+def items(text: str) -> list:
+    """The items of a REST list that `gh api --paginate` printed, every page's."""
+    return [item for page in pages(text) for item in page]

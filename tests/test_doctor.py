@@ -877,7 +877,8 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
     # older steward wrote too, one starting while doctor lists the folders (its record written, then its
     # tree), and never through a link.
     worktrees = dispatch.worktrees_dir(project)
-    trash = f".orca-trash-{'0' * 8}-{'0' * 4}-{'0' * 4}-{'0' * 4}-{'0' * 12}"
+    uuid = f"{'0' * 8}-{'0' * 4}-{'0' * 4}-{'0' * 4}-{'0' * 12}"
+    trash, restored = f".orca-trash-{uuid}", f"lane_01E-orca-restored-{uuid}"
     for lane in (
         "lane_01A",
         "lane_01D",
@@ -888,10 +889,11 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         "lane_01G",
         "lane_01O",
         trash,
+        restored,
     ):
         (worktrees / lane).mkdir(parents=True)
         (worktrees / lane / "pytest-basetemp").write_bytes(os.urandom(3 << 20))
-        if lane in ("lane_01X", "lane_01G", trash):
+        if lane in ("lane_01X", "lane_01G", trash, restored):
             continue
         record = {"backend": "plain"} if lane != "lane_01O" else {"agent": "claude", "argv": ["claude"]}
         tree = {"worktree": str(worktrees / lane)} if lane != "lane_01C" else {}
@@ -902,7 +904,11 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
     # A filesystem may give a gone tree's freed inode to another lane's folder: that one stays its own lane's
     reused = {"backend": "orca", "identity": orcabackend._identity(worktrees / "lane_01S")}
     lanes.write_record(project, "lane_01B", reused | {"worktree": str(worktrees / "lane_01B")})
-    for lane in ("lane_01T", "lane_01B"):
+    # and to two gone trees: the one Orca's moved-aside name says keeps it
+    shared = {"backend": "orca", "identity": orcabackend._identity(worktrees / restored)}
+    for lane in ("lane_01E", "lane_01F"):
+        lanes.write_record(project, lane, shared | {"worktree": str(worktrees / lane)})
+    for lane in ("lane_01T", "lane_01B", "lane_01E", "lane_01F"):
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "orca"}, os.environ, by="root")
     detached = worktrees / "lane_01G"
     git("init", "-q", cwd=detached)
@@ -913,7 +919,7 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
     assert not git("status", "--short", cwd=detached)
     settled = {"outcome": "succeeded", "body": "ok"}
     lanes.append(project, "lane_01D", "lane.done", settled, os.environ, by=lanes.actor("lane_01D"))
-    for lane in ("lane_01S", "lane_01T", "lane_01B"):
+    for lane in ("lane_01S", "lane_01T", "lane_01B", "lane_01E", "lane_01F"):
         lanes.append(project, lane, "lane.stopped", {"reason": "kept"}, os.environ, by="root")
     gitdir = tmp_path / "lane_01R.git"
     lanes.update_record(project, "lane_01R", gitdir=str(gitdir))
@@ -966,6 +972,7 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         ("WARN", settled.format(lane="lane_01T", status="stopped", folder=worktrees / trash)),
         ("WARN", unrecorded.format(size="3.0 MiB", lane="lane_01C")),
         ("WARN", settled.format(lane="lane_01D", status="done", folder=worktrees / "lane_01D")),
+        ("WARN", settled.format(lane="lane_01E", status="stopped", folder=worktrees / restored)),
         ("WARN", unrecorded.format(size=dispatch.disk_use(detached), lane="lane_01G")),
         ("WARN", retired),
         ("WARN", settled.format(lane="lane_01S", status="stopped", folder=worktrees / "lane_01S")),

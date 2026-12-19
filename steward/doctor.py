@@ -904,8 +904,9 @@ def _unlive_folders(root: Path) -> list[tuple[str, ...]]:
     work steward cannot tell, as no git of steward's runs in a tree a lane wrote (`lane_git`). Never one a
     process works in or whose lane's lock is held, as a start holds it until its agent works there
     (`lanes._lives`), nor a link. A tree Orca moved aside to delete is its lane's, by its name and identity
-    together (`orcabackend.restored`). The records are read after the folders are listed: a start writes its
-    record before it makes its tree, so a lane starting meanwhile is never taken for unrecorded."""
+    together (`orcabackend.restored`), only when no other lane's record has both, as a filesystem may give a
+    freed inode to another lane's tree. The records are read after the folders are listed: a start writes
+    its record before it makes its tree, so a lane starting meanwhile is never taken for unrecorded."""
     try:
         folders = sorted(
             Path(entry.path)
@@ -919,16 +920,18 @@ def _unlive_folders(root: Path) -> list[tuple[str, ...]]:
         return []
     except log.ERRORS as error:  # a `local/` or cache this user cannot read, say
         return [dispatch.parts(error)]
-    lanes_by_identity = {
-        launch["identity"]: lane
-        for lane, launch in launches.items()
-        if launch.get("identity") and not launch.get("retired")
-    }
     found: list[tuple[str, ...]] = []
     for folder in folders:
-        lane = lanes_by_identity.get(orcabackend._identity(folder))
-        if not (lane and orcabackend.moved_aside(Path(launches[lane]["worktree"]), folder.name)):
-            lane = folder.name
+        identity = orcabackend._identity(folder)
+        owners = [
+            lane
+            for lane, launch in launches.items()
+            if identity
+            and launch.get("identity") == identity
+            and not launch.get("retired")
+            and orcabackend.moved_aside(Path(launch["worktree"]), folder.name)
+        ]
+        lane = owners[0] if len(owners) == 1 else folder.name  # `.orca-trash` names no lane
         try:  # what steward cannot read counts as live, as in `lanes._lives`
             if (lanes.NAME.fullmatch(lane) and lanes.held(root, lane)) or process.inside(str(folder))[0]:
                 continue

@@ -131,7 +131,7 @@ def _watch(
     its `parent`, which the lock's file names: armed twice, it would take over from the first once a handoff
     stops that. With `agent` too, that root's, it gives each line to that root (`watch.deliver`) in place of
     printing it. Gone over to the tool's new code (`Renewal`), it is the same watcher to every reader: no
-    event, no START, and its `started_at`, as `doctor.alarm` reads it."""
+    event, no START, and its `started_at`, as `alarmcheck` reads it."""
     renewal = renewal or Renewal()
     watcher, directory = watch.WATCHERS[kind], cache.monitors_dir(root)
     name = f"{kind} {group}" if group else kind

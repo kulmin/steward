@@ -35,6 +35,8 @@ from steward import (
     config,
     dispatch,
     doctor,
+    doctorcoordinator,
+    doctorsetup,
     events,
     ignorefile,
     init,
@@ -369,7 +371,7 @@ def test_init_where_the_old_and_new_paths_share_claudes_key_renames_nothing_and_
     assert done.returncode == 0, done.stderr
     assert "moved:" not in done.stdout and (key / "session.jsonl").is_file()
     assert events.same(key / "memory", root / "memory")
-    assert doctor._moved(config.load(root), {**os.environ, **NO_ORCA}, False)[0][0] == "OK"
+    assert doctorsetup.moved(config.load(root), {**os.environ, **NO_ORCA}, False)[0][0] == "OK"
 
 
 def test_a_move_that_never_came_is_none_and_init_there_only_resumes_syncthing(tmp_path, shared):
@@ -484,7 +486,7 @@ def test_a_case_only_rename_on_a_filesystem_that_folds_case_is_a_move(tmp_path, 
     assert done.returncode == 0, done.stderr
     assert "moved:" not in done.stdout and registered(os.environ) == [root]
     assert (claude_memory(root, os.environ).parent / "session.jsonl").is_file()
-    assert doctor._moved(config.load(root), {**os.environ, **NO_ORCA}, False) == [
+    assert doctorsetup.moved(config.load(root), {**os.environ, **NO_ORCA}, False) == [
         ("OK", f"{root} moved from {old}; nothing here leads there")
     ]
 
@@ -917,7 +919,7 @@ def test_init_clones_a_new_projects_repo_so_its_first_lease_needs_no_hand_made_c
     with (root / "project.toml").open("a") as file:
         file.write('\n[[repos]]\nname = "app"\nslug = "o/app"\nrole = "primary"\n')
     checkout = root / "src" / "app"
-    status, *detail = doctor._lease(config.load(root), dict(os.environ))
+    status, *detail = doctorcoordinator.lease_held(config.load(root), dict(os.environ))
     assert (status, "".join(detail)) == (
         "WARN",
         f"steward cannot read the lease: {checkout} is not cloned here; run `steward init` at the project"

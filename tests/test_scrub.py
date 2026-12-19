@@ -6,7 +6,7 @@ import tracemalloc
 import pytest
 from helpers import steward
 
-from steward import doctor, events, scrub
+from steward import doctorsecrets, events, scrub
 
 # Built at run time, so no secret-shaped literal sits in the repo for a scanner to flag. Each starts with the
 # secret itself, so a test can put any character right before it.
@@ -174,11 +174,11 @@ WORST = {
     ),
     "git log -p --color": (scrub.found, lambda n: LOG * 156 * n),
     "doctor's view of escaped colors": (
-        lambda data: doctor._scanned(data, decoded=True),
+        lambda data: doctorsecrets._scanned(data, decoded=True),
         lambda n: '{"text": "' + "\\u001b[1mA" * 2**11 * n + '"}\n',
     ),
     "doctor's scan of a JSON array of short lines": (
-        lambda data: doctor._scanned(data, decoded=None),
+        lambda data: doctorsecrets._scanned(data, decoded=None),
         lambda n: "[" + "[],\n" * 2**12 * n + "[]]",
     ),
 }

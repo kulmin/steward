@@ -869,45 +869,43 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
 ):
     # The owner, #687: one project's local/ held 112 GB of finished lanes' folders. Doctor names each folder
     # of a lane no longer live, with its size and the step that frees it: a settled or stopped lane's, which
-    # its retire removes; a retired lane's, which its retire found to hold no work; or one no launch record
-    # names, whose name a lane may have chosen, and whose work steward cannot tell, so no step removes it
-    # before that work is known saved: neither an uncommitted file nor a detached commit no remote has, which
-    # `git status` there does not show. Never a live lane's, one whose record an older steward wrote too, and
-    # never through a link.
+    # its retire removes; a retired lane's recorded tree, which its retire found to hold no work; or one no
+    # launch record names, a retired lane's whose start was cut off before naming it too, whose name a lane
+    # may have chosen, and whose work steward cannot tell, so no step removes it before that work is known
+    # saved: neither an uncommitted file nor a detached commit no remote has, which `git status` there does
+    # not show. Never a live lane's, one whose record an older steward wrote too, and never through a link.
     worktrees = dispatch.worktrees_dir(project)
-    for lane in ("lane_01A", "lane_01D", "lane_01S", "lane_01R", "lane_01X", "lane_01G", "lane_01O"):
+    for lane in (
+        "lane_01A",
+        "lane_01D",
+        "lane_01S",
+        "lane_01R",
+        "lane_01C",
+        "lane_01X",
+        "lane_01G",
+        "lane_01O",
+    ):
         (worktrees / lane).mkdir(parents=True)
         (worktrees / lane / "pytest-basetemp").write_bytes(os.urandom(3 << 20))
         if lane in ("lane_01X", "lane_01G"):
             continue
         record = {"backend": "plain"} if lane != "lane_01O" else {"agent": "claude", "argv": ["claude"]}
-        lanes.write_record(project, lane, {**record, "worktree": str(worktrees / lane)})
+        tree = {"worktree": str(worktrees / lane)} if lane != "lane_01C" else {}
+        lanes.write_record(project, lane, record | tree)
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root")
     detached = worktrees / "lane_01G"
     git("init", "-q", cwd=detached)
-    (detached / "pytest-basetemp").unlink()
-    git(
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@example.com",
-        "commit",
-        "-q",
-        "--allow-empty",
-        "-m",
-        "work",
-        cwd=detached,
-    )
-    git("checkout", "-q", "--detach", cwd=detached)
-    (detached / "unsaved").write_bytes(os.urandom(3 << 20))
-    git("add", "unsaved", cwd=detached)
+    git("add", "pytest-basetemp", cwd=detached)
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "unsaved", cwd=detached)
+    git("checkout", "-q", "--detach", cwd=detached)
     work = git("rev-parse", "HEAD", cwd=detached)
     assert not git("status", "--short", cwd=detached)
     settled = {"outcome": "succeeded", "body": "ok"}
     lanes.append(project, "lane_01D", "lane.done", settled, os.environ, by=lanes.actor("lane_01D"))
     lanes.append(project, "lane_01S", "lane.stopped", {"reason": "kept"}, os.environ, by="root")
-    lanes.update_record(project, "lane_01R", retired=True)
+    for lane in ("lane_01R", "lane_01C"):
+        lanes.update_record(project, lane, retired=True)
+        lanes.append(project, lane, "lane.retired", {}, os.environ, by="root")
     (tmp_path / "elsewhere").mkdir()
     (worktrees / "lane_01L").symlink_to(tmp_path / "elsewhere")
     report = doctor.diagnose(str(project), dict(os.environ), project)
@@ -931,6 +929,7 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         "points to. The folder: {lane}"
     )
     assert warned == [
+        ("WARN", unrecorded.format(size="3.0 MiB", lane="lane_01C")),
         ("WARN", settled.format(lane="lane_01D", status="done", worktrees=worktrees)),
         ("WARN", unrecorded.format(size=dispatch.disk_use(detached), lane="lane_01G")),
         ("WARN", retired),

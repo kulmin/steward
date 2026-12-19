@@ -899,11 +899,11 @@ def _unlive_folders(root: Path, launches: dict[str, dict]) -> list[tuple[str, ..
     """Each folder in `local/worktrees/` (a lane's worktree, at its lane's id) of no live lane, with what it
     takes on disk and the step that frees it (#687): a lane this host launched, not retired, that has
     settled or stopped, whose retire removes it once its work is pushed or says what it keeps; a retired
-    lane's, which its retire found to hold no work; or one no launch record names, of no lane that may still
-    run, whose work steward cannot tell, as no git of steward's runs in a tree a lane wrote (`lane_git`), and
-    whose name, which a lane may have chosen, goes behind a marker (`Marked`). Both of the last two are
-    removed by the link-safe words of a retire's own refusal (`dispatch.removal`), never by git there. A link
-    there is never followed."""
+    lane's recorded tree, which its retire found to hold no work; or one no launch record names, of no lane
+    that may still run, whose work steward cannot tell, as no git of steward's runs in a tree a lane wrote
+    (`lane_git`), and whose name, which a lane may have chosen, goes behind a marker (`Marked`). Both of the
+    last two are removed by the link-safe words of a retire's own refusal (`dispatch.removal`), never by git
+    there. A link there is never followed."""
     try:
         folders = sorted(
             Path(entry.path)
@@ -931,7 +931,8 @@ def _unlive_folders(root: Path, launches: dict[str, dict]) -> list[tuple[str, ..
                 found.append((said, step))
             continue
         took = f"takes {dispatch.disk_use(folder)}"
-        if launch:
+        # A retired lane's tree its record names; one a start cut off before naming it, no retire has read
+        if launch and launch.get("worktree"):
             found.append(
                 (
                     f"{lane} is retired, but its folder {folder} {took}; its retire found no work there, "

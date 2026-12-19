@@ -32,6 +32,7 @@ from helpers import (
 from lanefixtures import DEEP, GIT_ENV, accept_bypass, git
 
 from steward import (
+    arming,
     cache,
     clock,
     dispatch,
@@ -665,7 +666,9 @@ def test_doctor_judges_the_watchers_by_the_agent_of_the_root_steward_root_armed_
     # remedy; once it ended (here a start time not its pid's), the root to come is `dispatch.agent`'s (#582).
     started = process.start_time(os.getpid()) if runs else "0"
     armed = {"pid": os.getpid(), "started": started, "agent": "codex"}
-    events.replace(cache.monitors_dir(project) / watch.ROOT, json.dumps(armed), top=events.local_dir(project))
+    events.replace(
+        cache.monitors_dir(project) / arming.ROOT, json.dumps(armed), top=events.local_dir(project)
+    )
     assert load(project).agent == "claude"
     report = doctor.diagnose(str(project), dict(os.environ), project)
     (check,) = [check for check in report["checks"] if check["name"] == "watchers"]

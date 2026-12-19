@@ -1,0 +1,131 @@
+"""How a running watcher or the relay goes on with the tool's new code (`Renewal`): once that code changed
+(`changed`) and its trial shows that it starts (`starts`), keeping what each watcher keeps (`KEPT`)."""
+
+from __future__ import annotations
+
+import ast
+import contextlib
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from steward import cache, dispatch, events, locks, process, watch
+from steward.dispatch import Refusal, Written
+
+RENEWED = "STEWARD_RENEWED"  # names the lock's descriptor to the process a watcher execs (`Renewal`)
+STARTS = 120  # seconds the tool's new code may take to show that it starts, its wait for a merge among them
+RETRIED = 300  # seconds after a trial of it until the same code is tried again
+# What a watcher keeps as it goes on with the tool's new code (`Renewal`), by name, plain values alone: what
+# would else say a line twice to the root or forget a wait. Each module takes its own part here.
+KEPT: dict[str, dict] = {}
+
+
+def _code() -> list[int] | None:
+    """When the tool's launcher and each of steward's modules were last written; a name that cannot be read,
+    as the link to nowhere an editor locks a file by, counts as absent. None when they cannot be listed (by no
+    `glob`, which raises then or finds none, by Python's version)."""
+    code, times = os.path.dirname(__file__), []
+    try:
+        names = sorted(name for name in os.listdir(code) if name.endswith(".py"))
+    except OSError:
+        return None
+    for name in ("../bin/steward", *names):
+        with contextlib.suppress(OSError):
+            times.append(os.stat(f"{code}/{name}").st_mtime_ns)
+    return times
+
+
+_LOADED = _code()  # as this process loaded them: the launcher holds off a merge meanwhile (`bin/steward`)
+
+
+def changed() -> list[int] | None:
+    """The tool's code now (`_code`), once it is not what this process loaded; also None when a look fails."""
+    return code if (code := _code()) != _LOADED else None
+
+
+class Later(Refusal):
+    """What failed for now, which says nothing of the tool's code and the next try may find gone."""
+
+
+def starts(checkout: Path) -> str | None:
+    """Why no watcher may go over to the steward in `checkout`, as it said, or None once its launcher loaded
+    every module a watcher runs on and its help named `RENEWED`, by which it takes a hand-over. Told of no
+    project, Orca or home of this host's, it reads none. `Later` unless it ran and ended by itself."""
+    argv = [sys.executable, str(checkout / "bin" / "steward"), "watch", "--help"]
+    how = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+    how["env"] = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(checkout)}
+    try:
+        with process.group(argv, cwd=checkout, **how) as child:
+            said = child.communicate(timeout=STARTS)[0].decode(errors="replace").strip()
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Later("the tool's new code could not be tried: ", Written(str(error))) from None
+    if child.returncode < 0:
+        raise Later(f"the trial of the tool's new code was ended by signal {-child.returncode}")
+    if child.returncode:
+        return said.rpartition("\n")[2] or f"exit status {child.returncode}"
+    return None if RENEWED in said else "it takes no hand-over from a running watcher"
+
+
+class Renewal:
+    """How a watcher or the relay goes on with the tool's new code (`go`): it execs itself, keeping its PID,
+    its session, its stdout and its lock, whose descriptor it hands over (`RENEWED`), so no one finds that
+    lock free meanwhile, and what it keeps (`KEPT`), in the lock's file; its `own` too, what a start reads, so
+    none of those reads fails again. `ready` raises while the rest of a start would refuse."""
+
+    def __init__(self, handed: str | None = None, ready: Callable[[], object] = bool):
+        self.ready = ready
+        self.handed = int(handed) if handed else None  # the lock's descriptor, in a process that went on so
+        # The code last tried, whether it passed, and when (`time.monotonic`) it is tried again
+        self.judged, self.passed, self.again = _LOADED, False, 0.0
+        if self.handed is not None:
+            os.set_inheritable(self.handed, False)
+            said, kept = os.pread(self.handed, os.fstat(self.handed).st_size, 0), {}
+            with contextlib.suppress(ValueError, SyntaxError, TypeError):  # another version's, or two relays'
+                kept = dict(ast.literal_eval(said.decode()))
+            for name, values in kept.items():
+                with contextlib.suppress(AttributeError, TypeError, ValueError):  # of no use here: none kept
+                    KEPT.setdefault(name, {}).update(values)
+            KEPT.setdefault("watcher", {})  # there once it has gone over, whatever was kept
+        self.own = own if events.fits(own := KEPT.get("watcher"), {**cache.MONITOR, "since": float}) else {}
+
+    def lock(self, root: Path, name: str, cause: str, **how) -> contextlib.AbstractContextManager[int]:
+        """The lock of the watcher `name`, taken as `how` says (`locks.locked`), or the one handed over."""
+        if self.handed is None:
+            return locks.locked(watch.lock_file(root, name), top=events.local_dir(root), cause=cause, **how)
+        return locks.flocked(self.handed, **how)
+
+    def go(self, lock: int, done: Callable[[], bool], rests: Callable[[bool], bool] = bool, **own) -> None:
+        """Between two ticks: go over to the tool's code once it is new (`changed`), it passed its trial
+        (`starts`), asked here too as a hand may change the checkout, the watcher `rests`, and the code is
+        still what was tried, handing over `lock`, `KEPT` and its `own`. Whatever fails on the way, the
+        process stays on its code and does all its work: it tries the same code again RETRIED after its last
+        trial, and changed code at the next tick. A stop meanwhile takes the signal's default action."""
+        code = changed()
+        if code and (code != self.judged or time.monotonic() >= self.again):
+            self.judged, self.passed = code, False
+            with contextlib.suppress(*watch.ERRORS, process.Cancelled):
+                self.passed = starts(dispatch.CHECKOUT) is None
+            self.again = time.monotonic() + RETRIED
+        goes = bool(code) and self.passed  # a change undone holds nothing back
+        if not (rests(goes) and goes):
+            return
+        handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+        process.catch(signal.SIG_DFL, *handlers)
+        with contextlib.suppress(*watch.ERRORS):
+            if not done():
+                self.ready()
+                os.ftruncate(lock, 0)
+                os.pwrite(lock, repr({**KEPT, "watcher": own}).encode(), 0)
+                os.set_inheritable(lock, True)
+                environ = {**os.environ, RENEWED: str(lock)}
+                if changed() == code:  # last, as it was tried a while ago
+                    os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], environ)
+        os.set_inheritable(lock, False)
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+        self.passed = False  # until `again`, so what `rests` held back goes on
+        rests(False)

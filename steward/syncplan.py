@@ -13,7 +13,18 @@ from collections.abc import Callable, Collection, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 from typing import TypeVar
 
-from steward import config, dispatch, events, ignorefile, plain, repositories, syncblock, syncrules, watch
+from steward import (
+    config,
+    dispatch,
+    events,
+    ignorefile,
+    locks,
+    plain,
+    repositories,
+    syncblock,
+    syncrules,
+    watch,
+)
 from steward.config import ConfigError
 from steward.dispatch import Marked, Refusal, Refused, Written
 from steward.project import registry_path
@@ -287,7 +298,7 @@ def write(projects: Path, environ: Mapping[str, str], plan: Callable[[], tuple[T
     (`repositories.locked`), never around it."""
     registry, path = registry_path(environ), projects / ".stignore"
     cause = f"steward cannot take the lock of its block of {path}, so it does not write it"
-    with watch.locked(registry.with_name("stignore.lock"), top=registry.parent, cause=cause):
+    with locks.locked(registry.with_name("stignore.lock"), top=registry.parent, cause=cause):
         found, kept, text = plan()
         while kept != text and ignorefile.held(path) != kept:
             found, kept, text = plan()

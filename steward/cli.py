@@ -97,7 +97,7 @@ COMMANDS: list[Command] = [
         },
     ),
     Command(
-        "watch", "watch the project: print one line per change, for a Monitor to wake on", "watch", WRITE
+        "watch", "watch the project: print one line per change, for a Monitor to wake on", "watchcmd", WRITE
     ),
     Command(
         "inbox",

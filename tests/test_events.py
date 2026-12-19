@@ -35,6 +35,7 @@ from steward import (
     plain,
     repositories,
     watch,
+    watchcmd,
 )
 from steward.lanecmd import recordable
 from steward.orcabackend import OrcaBackend
@@ -246,7 +247,7 @@ def test_a_fifo_or_link_planted_at_a_writers_pid_named_staging_file_neither_hang
     target, write, read, expected = {
         "watcher cursor": (
             cursor,
-            lambda: watch._save(root, cursor, {"pid": 1}),
+            lambda: watchcmd._save(root, cursor, {"pid": 1}),
             lambda: events.stored(cursor, {"pid": int}, top=events.local_dir(root)),
             {"pid": 1},
         ),
@@ -447,7 +448,7 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
     # by hand, as `keep` would leave its lock there, which hides a lock taken through the link
     (cache.monitors_dir(root) / inbox.KEPT).write_text('["run_kept"]')
     beat = {"host": host, "pid": 1, "started_at": "2026-10-16T00:00:00Z", "last_beat": "2026-10-16T00:00:00Z"}
-    watch._save(root, cache.monitors_dir(root) / "inbox.json", beat)
+    watchcmd._save(root, cache.monitors_dir(root) / "inbox.json", beat)
     if writer.endswith("from this host"):
         shutil.rmtree(events.log_dir(root) / host)
     if writer.endswith("empty"):
@@ -503,7 +504,7 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
         "kept runs, read": (lambda: inbox.kept(root), [set()]),
         "inbox pull": (lambda: inbox.deliver(root, os.environ, actor="root"), None),
         "inbox delivery": (lambda: inbox.deliver(root, os.environ, actor="root", pull=False), None),
-        "watcher": (lambda: watch._watch(root, "inbox", None, 0.1, dict(os.environ)), None),
+        "watcher": (lambda: watchcmd._watch(root, "inbox", None, 0.1, dict(os.environ)), None),
         "watcher's lock": (lambda: watch.running(root, "inbox"), None),  # never "stopped" for a link's target
         "watcher's file, read": (monitors, [[]]),
         "expectation's check": (
@@ -615,7 +616,7 @@ def test_a_file_planted_where_steward_only_reads_neither_hangs_nor_is_read_throu
     # project's config or a rule snippet, and through a link, a hard one too, each read what it named, or
     # probed its lock (#225). Each refuses in one line with its remedy (the owner's own file at a name only
     # the owner writes), whose secret-shaped target alone is withheld (#261). A planted link at a lock, which
-    # no watcher can hold (`watch.locked` refuses it), reads as free, so `now`, `doctor` and the viewer still
+    # no watcher can hold (`locks.locked` refuses it), reads as free, so `now`, `doctor` and the viewer still
     # finish (#206): never as the lock of what it names, held here. A held lock with a second name is held:
     # b2e2a15 read it as free, so `inbox drain` and `lane retire` pulled beside the live inbox watcher, and
     # the inbox missed a lane start still in `worker-start` (`OrcaBackend._dispatching`).

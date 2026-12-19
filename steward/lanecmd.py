@@ -31,6 +31,7 @@ from steward import (
     events,
     lanes,
     lease,
+    locks,
     log,
     mcp,
     now,
@@ -682,15 +683,13 @@ def _room(
     is on the registry's directory itself, which makes nothing more outside a root (decision 24). Every
     project's starts wait on it, so past `lanes.LOCK_WAIT` one refuses, naming the process that holds it where
     that can be told: it may be paused or stuck."""
-    from steward import watch  # which imports this module
-
     home = registry_path(environ).parent
     try:
         descriptor = events.beneath(home, home, make=True)
     except OSError as error:
         cause = "steward cannot take the lock of this host's lane starts, so it starts no lane"
-        raise Refusal(*watch.refused(cause, home, error)) from None
-    with watch.flocked(descriptor, timeout=lanes.LOCK_WAIT) as held:
+        raise Refusal(*locks.refused(cause, home, error)) from None
+    with locks.flocked(descriptor, timeout=lanes.LOCK_WAIT) as held:
         if not held:
             said = "another `steward lane start` still holds the lock of this host's lane starts after "
             said += f"{lanes.LOCK_WAIT:g} s, so this one starts no lane: try again later"

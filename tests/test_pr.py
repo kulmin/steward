@@ -14,7 +14,7 @@ import pytest
 from helpers import GITHUB_TOKEN, WITHHELD, old_host_id, steward, write_script
 from lanefixtures import build, git
 
-from steward import blobs, cache, config, events, lanes, pr, watch
+from steward import blobs, cache, config, events, lanes, locks, pr
 
 # The reads `pr ready` makes, served from $FAKE_GH: each paginated one as its pages, of which a call without
 # --paginate gets the first alone. A page that is a string fails the read with it, after the pages before it,
@@ -873,7 +873,7 @@ def watched(project, fake_bin, tmp_path, monkeypatch, made):
 @contextlib.contextmanager
 def github_runs(root):
     """As a running `steward watch github` holds its lock, which `pr wait` reads."""
-    with watch.locked(cache.monitors_dir(root) / "github.lock", top=events.local_dir(root), cause="held"):
+    with locks.locked(cache.monitors_dir(root) / "github.lock", top=events.local_dir(root), cause="held"):
         yield
 
 

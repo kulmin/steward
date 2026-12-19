@@ -13,7 +13,7 @@ import time
 import pytest
 from helpers import CHECKOUT, LATER, expect, logged, masked, planted, report, steward
 
-from steward import cache, events, inbox, lanes, watch
+from steward import cache, events, inbox, lanes, locks, watch, watchcmd
 from steward.expect import tick as expectations_tick
 
 
@@ -62,7 +62,7 @@ def test_a_watcher_line_without_a_subject_is_skipped_with_a_warning(project, cap
     day.parent.mkdir(parents=True, exist_ok=True)
     day.write_text(json.dumps(line) + "\n")
     monitor, file = {"host": host, "cursor": None}, cache.monitors_dir(project) / "expectations.json"
-    watch._emit(
+    watchcmd._emit(
         project, watch.WATCHERS["expectations"], "monitor:expectations", None, monitor, file, lambda: False
     )
     printed = capsys.readouterr()
@@ -130,7 +130,7 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(p
     unreadable = directory / "2026-10-16.jsonl"
 
     # The first tick waits.
-    with watch.locked(monitors / "inbox.pull.lock", top=events.local_dir(project), cause="held"):
+    with locks.locked(monitors / "inbox.pull.lock", top=events.local_dir(project), cause="held"):
         watcher = watching("inbox", project)
         assert watcher.line() == "START inbox -"
         unreadable.touch(mode=0o000)
@@ -142,7 +142,7 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(p
             assert time.monotonic() < deadline, "the first tick never took the deliver lock"
             time.sleep(0.01)
         # The next tick waits.
-        with watch.locked(monitors / "inbox.pull.lock", top=events.local_dir(project), cause="held"):
+        with locks.locked(monitors / "inbox.pull.lock", top=events.local_dir(project), cause="held"):
             holder.execute("COMMIT")
             assert select.select([watcher.process.stderr], [], [], 20)[0]  # the first tick ended
             said = os.read(watcher.process.stderr.fileno(), 4096).decode()
@@ -204,10 +204,10 @@ def test_a_refusal_a_watcher_meets_is_one_line(project, monkeypatch, capsys, sur
     said = "check exited 1: first\nsecond"
 
     def refuse(*args, **kwargs):
-        raise (watch.Refused if surface == "tick" else inbox.orca.Unanswered)(said)
+        raise (watchcmd.Refused if surface == "tick" else inbox.orca.Unanswered)(said)
 
     if surface == "tick":
-        watch._attempt("lanes", refuse)
+        watch.attempt("lanes", refuse)
         prefix = "steward watch lanes"
     else:
         lanes.write_record(project, "lane_x", {"backend": "orca", "run": "run_a"})

@@ -6,7 +6,7 @@ import sys
 import pytest
 from helpers import steward, write_script
 
-from steward import cache, events, inbox, init, lanes, watch
+from steward import cache, events, inbox, init, lanes, watch, watchcmd
 from steward.dispatch import RESTORE, Refusal
 from steward.expect import close_lane as expectations_close
 from steward.orca import call as orca_call
@@ -132,10 +132,8 @@ def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(
             pass
 
     take = {
-        "watcher's tick": lambda: watch._attempt(
-            "inbox", lambda: inbox._tick(project, dict(os.environ), 0.0)
-        ),
-        "watcher's start": lambda: watch._watch(project, "inbox", None, 0.1, dict(os.environ)),
+        "watcher's tick": lambda: watch.attempt("inbox", lambda: inbox._tick(project, dict(os.environ), 0.0)),
+        "watcher's start": lambda: watchcmd._watch(project, "inbox", None, 0.1, dict(os.environ)),
         "delivery": lambda: inbox.deliver(project, os.environ, actor="root", pull=False),
         "kept Runs": lambda: inbox.keep(project, "run_a", True),
         "kept file": lambda: inbox.keep(project, "run_a", True),

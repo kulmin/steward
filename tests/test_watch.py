@@ -17,7 +17,7 @@ import pytest
 from helpers import ADOPT, CHECKOUT, LATER, expect, logged, on_host, signal_self, soon, steward
 from lanefixtures import Session
 
-from steward import adopt, cache, environment, events, process, watch
+from steward import adopt, cache, environment, events, locks, process, relay, watch, watchcmd
 from steward.expect import tick as expectations_tick
 
 
@@ -27,7 +27,7 @@ def test_one_watcher_of_each_name_per_project(project, watching, name):
     # The first is started with its stdin closed, whose number, 0, a file it opens then takes; by Python
     # itself, as an `env` may open another in its place
     closed = ("sh", "-c", 'exec "$0" "$@" <&-', sys.executable, CHECKOUT / "bin" / "steward")
-    with watch.locked(
+    with locks.locked(
         cache.monitors_dir(project) / f"{name}.lock", top=events.local_dir(project), cause="held"
     ):
         first = watching(name, project, launcher=closed)
@@ -45,7 +45,7 @@ def test_a_watcher_a_root_arms_waits_for_the_lock_an_ending_one_still_holds_whil
     # A re-arm never refuses for a watcher that is ending (#540): one whose root ended finishes its tick
     # first, and the inbox's pull may wait for minutes. A watcher a root arms waits for the lock as long, but
     # no longer than its root runs: one behind a lock held for good would outlive it.
-    with watch.locked(
+    with locks.locked(
         cache.monitors_dir(project) / "lanes.lock", top=events.local_dir(project), cause="held"
     ):
         armed = watching(f"lanes --parent {os.getpid()}", project)
@@ -66,7 +66,7 @@ def test_a_stop_mid_tick_prints_no_line_and_leaves_it_for_the_next_reader(projec
     expect(project, "--what", "late", "--due", "1m")
     environ = {**os.environ, **LATER}
     expectations_tick(project, environ)
-    cursor = cache.monitors_dir(project) / watch.RELAY
+    cursor = cache.monitors_dir(project) / relay.RELAY
     cursor.write_text(json.dumps(["0", "", ""]))  # before every line
     refresh, refreshes = cache.refresh, []
 
@@ -80,7 +80,7 @@ def test_a_stop_mid_tick_prints_no_line_and_leaves_it_for_the_next_reader(projec
     monkeypatch.setattr(process, "cancelled", False)  # which the stop sets
     handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
     try:
-        assert watch.relay(project, environ, 0.05) == 0
+        assert relay.relay(project, environ, 0.05) == 0
     finally:
         for number, handler in handlers.items():
             signal.signal(number, handler)
@@ -88,7 +88,9 @@ def test_a_stop_mid_tick_prints_no_line_and_leaves_it_for_the_next_reader(projec
     monitor = {"host": events.host_id(project, environ, create=False), "cursor": None}
     file = cache.monitors_dir(project) / "expectations.json"
     stopped = lambda: True  # noqa: E731
-    watch._emit(project, watch.WATCHERS["expectations"], "monitor:expectations", None, monitor, file, stopped)
+    watchcmd._emit(
+        project, watch.WATCHERS["expectations"], "monitor:expectations", None, monitor, file, stopped
+    )
     assert capsys.readouterr().out == "" and monitor["cursor"] is None
 
 
@@ -235,7 +237,7 @@ def test_a_reader_gone_mid_tick_leaves_only_the_unprinted_line_to_print_again(pr
     monitor = {"host": events.host_id(project, environ, create=False), "cursor": None}
     file = cache.monitors_dir(project) / "expectations.json"
     with contextlib.redirect_stdout(Leaving()), pytest.raises(BrokenPipeError):
-        watch._emit(
+        watchcmd._emit(
             project,
             watch.WATCHERS["expectations"],
             "monitor:expectations",

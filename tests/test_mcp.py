@@ -10,7 +10,19 @@ from pathlib import Path
 import pytest
 from helpers import CHECKOUT, codex_root_env, steward, write_script
 
-from steward import cache, config, dispatch, doctor, events, init, mcp, orcabackend, plain, process, watch
+from steward import (
+    arming,
+    cache,
+    config,
+    dispatch,
+    doctor,
+    events,
+    init,
+    mcp,
+    orcabackend,
+    plain,
+    process,
+)
 from steward.config import AGENTS, ConfigError
 from steward.dispatch import Refused
 
@@ -293,9 +305,9 @@ def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a
     assert started.returncode == 0 and f"steward root: {unread}" in started.stderr.splitlines()
     assert Path(home, "owner.config.toml").read_text() == ""
     # The root on record, as if it still ran: the fake codex it exec'd ended at once.
-    running = {**watch.recorded(project), "pid": os.getpid(), "started": process.start_time(os.getpid())}
+    running = {**arming.recorded(project), "pid": os.getpid(), "started": process.start_time(os.getpid())}
     assert running["agent"] == "codex" and config.load(project).agent == "claude"
-    record = cache.monitors_dir(project) / watch.ROOT
+    record = cache.monitors_dir(project) / arming.ROOT
     events.replace(record, json.dumps(running), top=events.local_dir(project))
     report = doctor.diagnose(str(project), dict(os.environ), project)
     assert [

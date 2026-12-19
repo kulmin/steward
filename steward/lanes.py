@@ -23,7 +23,7 @@ from collections.abc import Collection, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import cache, clock, events, log
+from steward import cache, clock, events, locks, log
 from steward.dispatch import TMP_NAMES, Refusal, Refused, Written, parts
 from steward.project import ProjectError, registered
 
@@ -97,7 +97,8 @@ class Lane:
         # The latest launch's exit, its event id and why, when its agent could not start (`plain.unstarted`).
         self.unstarted: tuple[str, str] | None = None
         # Whether the latest launch is a relaunch whose supervisor recorded neither `lane.resumed` nor
-        # `lane.exited` yet: one that ended so counts as one whose agent could not start (`watch._relaunch`).
+        # `lane.exited` yet: one that ended so counts as one whose agent could not start
+        # (`lanewatch._relaunch`).
         self.relaunching = False
         self.phase: str | None = None  # the last heartbeat's
         self.parked: dict | None = None  # its `lane.parked` data: what `steward lane redispatch` starts again
@@ -199,7 +200,8 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.asks[key] = data
         elif kind in MESSAGE_KINDS:
             lane.messages[key] = {"id": key, "kind": kind, "data": data}
-        if kind in ("lane.resumed", "lane.exited"):  # an exit's are a refused relaunch's (`watch._relaunch`)
+        # an exit's are a refused relaunch's (`lanewatch._relaunch`)
+        if kind in ("lane.resumed", "lane.exited"):
             delivered = data.get("delivered") or []  # a list of strs (`events.SHAPES`)
             for key in delivered:
                 lane.deliveries[key] = lane.deliveries.get(key, 0) + 1
@@ -346,12 +348,10 @@ def locked(root: Path, lane: str, *, wait: float | None = None) -> Iterator[bool
     it holds the lock, never a refusal: `lane retire` holds it while Orca removes the tree, up to
     `orca.CALL_TIMEOUT`, longer than LOCK_WAIT, and a refusal would wake the coordinator with nothing to act
     on. A command a human or the coordinator runs, `inbox drain` among them, refuses as above (#127). One the
-    system refuses gives steward's cause first (`watch.locked`)."""
-    from steward import watch  # which imports this module
-
+    system refuses gives steward's cause first (`locks.locked`)."""
     cause = f"steward cannot take lane {lane}'s lock, so it leaves the lane as it is"
     lock = functools.partial(
-        watch.locked, _local(root, lane, ".lock"), top=events.local_dir(root), cause=cause
+        locks.locked, _local(root, lane, ".lock"), top=events.local_dir(root), cause=cause
     )
     if wait is not None:
         with lock(timeout=wait) as free:
@@ -372,10 +372,8 @@ def locked(root: Path, lane: str, *, wait: float | None = None) -> Iterator[bool
 
 def held(root: Path, lane: str) -> bool:
     """Whether a process holds the lane's lock now; it is released when that process ends, however."""
-    from steward import watch  # which imports this module
-
     cause = f"steward cannot read lane {lane}'s lock, so it cannot tell whether a command holds it"
-    return watch.held(_local(root, lane, ".lock"), top=events.local_dir(root), cause=cause)
+    return locks.held(_local(root, lane, ".lock"), top=events.local_dir(root), cause=cause)
 
 
 def _local(root: Path, lane: str, suffix: str) -> Path:
@@ -458,13 +456,11 @@ def update_record(root: Path, lane: str, **changes) -> dict:
     """Add `changes` to the lane's launch record, by temporary file and rename, under the record's own lock
     (callers may hold the lane's lock, which is not reentrant). Refused for a change not of RECORD, which
     `record` would read as none: an id or a session from Orca or an agent that UTF-8 cannot take."""
-    from steward import watch  # which imports this module
-
     if wrong := next((key for key in changes if not events.fits({key: changes[key]}, RECORD)), None):
         raise Refusal(f"lane {lane}'s launch record cannot hold its {wrong} ", Written(repr(changes[wrong])))
     path, local = record_path(root, lane), events.local_dir(root)
     cause = f"steward cannot take the lock of lane {lane}'s launch record, so it leaves the record as it is"
-    with watch.locked(path.with_name(f"{lane}.launch.lock"), top=local, cause=cause):
+    with locks.locked(path.with_name(f"{lane}.launch.lock"), top=local, cause=cause):
         updated = {**owned(root, lane), **changes}
         events.replace(path, json.dumps(updated), top=local)
     return updated

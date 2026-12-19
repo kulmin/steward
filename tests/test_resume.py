@@ -55,6 +55,7 @@ from test_handoff import FakeSyncthing, drained, linked, told
 from test_lease import OTHER, SINCE, commit, host
 
 from steward import (
+    arming,
     blobs,
     cache,
     cli,
@@ -76,6 +77,8 @@ from steward import (
     secret,
     watch,
 )
+from steward import relay as relay_module
+from steward import renewal as renewal_module
 from steward import resume as resume_module
 from steward.memory import claude_memory
 from steward.syncblock import BEGIN, END, OTHERS, ignores
@@ -119,7 +122,9 @@ def lab(project, tmp_path, fake_bin, monkeypatch, made, isolated_env):
         git("clone", "--quiet", str(lab.tool_origin), str(seed), cwd=tmp_path)
         write_script(seed / "install", 'git rev-parse HEAD >> "$HOME/installs"')  # the test's HOME
         (seed / "bin").mkdir()
-        (seed / "bin" / "steward").write_text(f"print({watch.RENEWED!r})")  # one that passes its trial
+        (seed / "bin" / "steward").write_text(
+            f"print({renewal_module.RENEWED!r})"
+        )  # one that passes its trial
         git("add", "--all", cwd=seed)
         git("commit", "--quiet", "-m", "tool", cwd=seed)
         git("push", "--quiet", "origin", "HEAD:main", cwd=seed)
@@ -507,7 +512,7 @@ def test_a_root_handed_off_gets_no_watcher_back_until_resume_or_steward_root_tak
         none_started(old, "ready")
         with monkeypatch.context() as patched:
             patched.setattr(os, "fork", lambda: pytest.fail("the relay armed what the handoff stopped"))
-            watch._rearm(lab.root, dict(os.environ))
+            relay_module._rearm(lab.root, dict(os.environ))
         detail = next(
             check["detail"]
             for check in doctor.diagnose(str(lab.root), dict(os.environ), lab.root)["checks"]
@@ -526,7 +531,7 @@ def test_a_root_handed_off_gets_no_watcher_back_until_resume_or_steward_root_tak
     finally:
         new.end()
     if not leased:
-        soon(lambda: watch.armed(lab.root) is None, "the end of the session")
+        soon(lambda: arming.armed(lab.root) is None, "the end of the session")
         root = Session(agents, "claude", lab.root, launcher=[CHECKOUT / "bin" / "steward", "root"])
         try:
             soon(lambda: running() == names, "the watchers `steward root` arms")
@@ -1221,7 +1226,9 @@ def test_a_resume_pulls_the_tool_and_installs_it_again_only_when_it_changed(
             assert capsys.readouterr().out.endswith("tool: changed, so resume runs again on the new code\n")
         resume(capsys)  # the run on the new code: unchanged, no install and no run again
         assert len(installs(lab)) == 3
-        monkeypatch.setattr(watch, "_LOADED", [])  # another's merge came between this run's load and its look
+        monkeypatch.setattr(
+            renewal_module, "_LOADED", []
+        )  # another's merge came between this run's load and its look
         with pytest.raises(Execed):
             cli.main(["resume"])
         return
@@ -2494,8 +2501,8 @@ def tool_kinds(lab):
 
 
 def renewing(lab):
-    """The tool's `watch.py`, where a watcher or the relay that goes on with it says NEW."""
-    code = (lab.tool_seed / "steward" / "watch.py").read_text()
+    """The tool's `renewal.py`, where a watcher or the relay that goes on with it says NEW."""
+    code = (lab.tool_seed / "steward" / "renewal.py").read_text()
     taken = "        if self.handed is not None:\n"
     assert code.count(taken) == 1
     return code.replace(taken, f'{taken}            print("NEW", flush=True)\n')
@@ -2543,10 +2550,10 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     # The fix: each goes on as the same watcher, whose lock is never free, and the relay after its last line.
     # A Claude root is on record, whose other watchers `steward handoff` stopped: going over starts none
     root = {"pid": os.getpid(), "started": process.start_time(os.getpid()), "agent": "claude"}
-    (monitor.parent / watch.ROOT).write_text(json.dumps(root))
-    assert watch.claude_root(lab.root)
-    (monitor.parent / watch.RELAY).unlink()  # as a read of it that fails
-    head = pushed(lab, {"steward/pr.py": whole, "steward/watch.py": renewing(lab)})
+    (monitor.parent / arming.ROOT).write_text(json.dumps(root))
+    assert arming.claude_root(lab.root)
+    (monitor.parent / relay_module.RELAY).unlink()  # as a read of it that fails
+    head = pushed(lab, {"steward/pr.py": whole, "steward/renewal.py": renewing(lab)})
     while not select.select([lanes_.process.stdout], [], [], 0)[0]:
         assert watch.running(lab.root, "lanes")
     for watcher in (lanes_, tool, relay):
@@ -2641,7 +2648,7 @@ def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_per
     else:
         git("checkout", "--quiet", "--force", "-B", "main", "origin/main", cwd=lab.tool)
     write_script(lab.tool_seed / "install", ours)
-    head = pushed(lab, {"bin/steward": f"print({watch.RENEWED!r})"})
+    head = pushed(lab, {"bin/steward": f"print({renewal_module.RENEWED!r})"})
     tick()
     assert git("rev-parse", "HEAD", cwd=lab.tool) == head == installs(lab)[-1]
     git("checkout", "--quiet", "--detach", cwd=lab.tool)
@@ -2671,7 +2678,7 @@ def test_a_merge_whose_write_fails_leaves_each_file_as_it_was_and_arrives_once_w
     links = [lab.tool_seed / name for name in ("link", "shut/link")]  # the merge makes each a directory
     for link in links:
         link.symlink_to(lab.tool / "real")
-    ready = f"print({watch.RENEWED!r})"
+    ready = f"print({renewal_module.RENEWED!r})"
     olds = {name: "old\n" for name in ("gone/a", "more", "real/a", "shut/a", "thing")}
     old = pushed(lab, {"bin/steward": ready, **olds})
     assert tick() == [] and git("rev-parse", "HEAD", cwd=lab.tool) == old
@@ -2747,7 +2754,7 @@ def test_what_fails_for_now_is_said_once_it_has_lasted_and_no_cause_twice_around
     assert tick() == []
     git("commit", "--quiet", "--allow-empty", "-m", "mine", cwd=lab.tool)
     (lab.tool_seed / "link").symlink_to("/nowhere")  # which is no reason to leave a commit
-    head = pushed(lab, {"bin/steward": f"print({watch.RENEWED!r})"})
+    head = pushed(lab, {"bin/steward": f"print({renewal_module.RENEWED!r})"})
     assert tick(0) == ["tool.stuck"]  # diverged
     lab.tool_origin.rename(lab.tmp / "gone")
     assert tick() == ["tool.stuck"]
@@ -2761,19 +2768,19 @@ def test_what_fails_for_now_is_said_once_it_has_lasted_and_no_cause_twice_around
 
 def test_a_watcher_that_cannot_go_over_stays_on_its_code_and_tries_again_after_a_while(lab, monkeypatch):
     lock = os.open(lab.tmp / "lock", os.O_RDWR | os.O_CREAT)
-    renewal = watch._Renewal(None, Mock(side_effect=[project.ProjectError("gone"), None, None, None]))
-    trial = Mock(side_effect=[watch.Later("no answer in time"), "it does not start", *[None] * 4])
+    renewal = renewal_module.Renewal(None, Mock(side_effect=[project.ProjectError("gone"), None, None, None]))
+    trial = Mock(side_effect=[renewal_module.Later("no answer in time"), "it does not start", *[None] * 4])
     now, tried, rests = [0], [], Mock(return_value=True)
-    monkeypatch.setattr(watch, "starts", trial)
+    monkeypatch.setattr(renewal_module, "starts", trial)
     with monkeypatch.context() as full:  # no descriptor left: a look at the modules that fails is no change
         for name in ("listdir", "scandir"):
             full.setattr(os, name, Mock(side_effect=OSError(errno.ENFILE, "too many open files")))
         renewal.go(lock, lambda: False, rests)
     assert not trial.called
-    monkeypatch.setattr(watch, "_code", lambda: ["new"])
+    monkeypatch.setattr(renewal_module, "_code", lambda: ["new"])
     monkeypatch.setattr(os, "execve", Mock(side_effect=[OSError(errno.ENOMEM, "no memory"), Execed()]))
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
-    handler, after = signal.getsignal(signal.SIGTERM), watch.RETRIED
+    handler, after = signal.getsignal(signal.SIGTERM), renewal_module.RETRIED
     # At 2 * after, the project does not resolve; at 3 * after, no exec
     for now[0] in (0, after - 1, after, 2 * after - 1, 2 * after, 3 * after - 1, 3 * after, 4 * after - 1):
         renewal.go(lock, lambda: False, rests)
@@ -2782,7 +2789,7 @@ def test_a_watcher_that_cannot_go_over_stays_on_its_code_and_tries_again_after_a
         assert signal.getsignal(signal.SIGTERM) == handler and not os.get_inheritable(lock)
     assert tried == [1, 1, 2, 2, 3, 3, 4, 4]  # neither at once nor never
     now[0] = 4 * after
-    monkeypatch.setattr(watch, "_code", Mock(side_effect=[["edited"], *[["half an edit"]] * 3]))
+    monkeypatch.setattr(renewal_module, "_code", Mock(side_effect=[["edited"], *[["half an edit"]] * 3]))
     renewal.go(lock, lambda: False, rests)  # saved during the trial, which so says nothing of it
     assert trial.call_count == 5 and rests.call_args.args == (False,)
     with pytest.raises(Execed):  # once that passed its own, at once
@@ -2835,7 +2842,7 @@ def test_a_watcher_that_loaded_the_old_code_just_before_an_update_goes_on_with_t
     # The update is whole before the watcher's first look
     (lab.tmp / "new.py").write_text(renewing(lab))
     new = f"pathlib.Path({str(lab.tmp / 'new.py')!r})"
-    update = f"{new}.exists() and {new}.replace(code / 'watch.py')"  # once: it runs again as it was started
+    update = f"{new}.exists() and {new}.replace(code / 'renewal.py')"  # once: it runs again as it was started
     watcher = watching("lanes", lab.root, launcher=(sys.executable, "-c", updating(update), launcher))
     assert watcher.line().startswith("START lanes ") and watcher.line() == "NEW"
     watcher.quiet()
@@ -2850,7 +2857,7 @@ def test_the_tool_s_files_change_only_while_no_steward_loads_them_and_no_stop_cu
         head = git("rev-parse", "HEAD", cwd=lab.tool)
         pushed(lab, {"more": "theirs\n"})
         monkeypatch.setattr(resume_module, "LOADING", 0.2)
-        with pytest.raises(watch.Later):
+        with pytest.raises(renewal_module.Later):
             resume_module._tool(lab.root)
         assert git("rev-parse", "HEAD", cwd=lab.tool) == head and not (lab.tool / "more").exists()
         fcntl.flock(descriptor, fcntl.LOCK_EX)  # as the merge

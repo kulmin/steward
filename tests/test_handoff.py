@@ -31,6 +31,7 @@ from steward import (
     lanecmd,
     lanes,
     lease,
+    locks,
     orca,
     process,
     resume,
@@ -987,7 +988,7 @@ def test_a_handoff_checks_the_state_now_in_each_state_a_run_starts_in(
             listener.bind(secret.SOCKET)
         listener.listen()
         listener.settimeout(20)
-        lock = watch.locked(folder / secret.LOCK, top=events.local_dir(lab.root), cause="agent")
+        lock = locks.locked(folder / secret.LOCK, top=events.local_dir(lab.root), cause="agent")
         lock.__enter__()
 
         def agent():

@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import cache, clock, config, dispatch, events, lanes, log, scrub
+from steward import cache, clock, config, dispatch, events, lanes, locks, log, scrub
 from steward.clock import Hlc
 from steward.dispatch import Refusal, Refused, Written, parts
 from steward.project import GITHUB_REMOTE, resolve, working_dir
@@ -319,7 +319,7 @@ def holds(lease: Lease | None, here: str) -> bool:
 def hold(root: Path, environ: dict[str, str], *, reconcile: bool = True) -> Lease | None:
     """The lease this host holds, read from origin now (`current`), or None for a project with no arbiter;
     refused with the LEASE line (Unheld) on any other host: before each dispatch and merge check, as each
-    leased watcher (`watch github`, `inbox`, `checks`) starts and then beside its ticks (`watch._Lease`),
+    leased watcher (`watch github`, `inbox`, `checks`) starts and then beside its ticks (`watchcmd._Lease`),
     before `secret set` reads its value, and in `doctor`, which writes nothing, so it reads origin alone (no
     `reconcile`).
     `init` writes `project.toml` only into a root that has none, so with no repo there and no lease, it needs
@@ -361,10 +361,6 @@ def run(args: argparse.Namespace) -> int:
     if args.action == "take" and args.steal and not args.reason.strip():
         print("steward lease take: usage error: --steal needs --reason <why>", file=sys.stderr)
         return 2
-    # The vouch lock's module (`vouching`), loaded before a step that can run out of descriptors (#425)
-    if args.action == "take":
-        from steward import watch  # noqa: F401 - which imports this module
-
     try:
         root = resolve(args.project, environ, working_dir()).root
         project = config.load(root)
@@ -447,11 +443,9 @@ def vouched(root: Path) -> dict[str, tuple[str, str | None]]:
 def vouching(root: Path) -> Iterator[dict[str, tuple[str, str | None]]]:
     """The vouch record (`vouched`) to change, under its lock: what the caller leaves in it is written back
     whole, by rename, so a crash leaves it as it was before or after, never between."""
-    from steward import watch  # which imports this module
-
     top = events.local_dir(root)
     cause = "steward cannot take the lock of the record of the lanes it vouches for, so it leaves it as it is"
-    with watch.locked(top / f"{VOUCHED}.lock", top=top, cause=cause):
+    with locks.locked(top / f"{VOUCHED}.lock", top=top, cause=cause):
         found = vouched(root)
         yield found
         lines = (f"{lane} {digest}{f' {used}' if used else ''}\n" for lane, (digest, used) in found.items())

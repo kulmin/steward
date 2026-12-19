@@ -36,7 +36,7 @@ import zoneinfo
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import cache, clock, config, events, lanes, log, plain, process, scrub, watch
+from steward import cache, clock, config, events, lanes, locks, log, plain, process, scrub, watch
 from steward.config import parse_duration
 from steward.dispatch import Refused, Written, parts
 from steward.lanes import as_text
@@ -183,7 +183,7 @@ def _locked(root: Path) -> contextlib.AbstractContextManager[bool]:
     """The lock `expect close` and the watcher's MET or OVERDUE take, reached from `local/` (#227)."""
     judges = "steward cannot take the expectations' lock, so it neither closes nor judges one"
     path = cache.monitors_dir(root) / "expectations.state.lock"
-    return watch.locked(path, top=events.local_dir(root), cause=judges)
+    return locks.locked(path, top=events.local_dir(root), cause=judges)
 
 
 def list_open(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:

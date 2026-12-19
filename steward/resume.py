@@ -48,6 +48,7 @@ from steward import (
     init,
     lanes,
     lease,
+    locks,
     log,
     memory,
     move,
@@ -56,6 +57,7 @@ from steward import (
     orcabackend,
     plain,
     process,
+    renewal,
     repositories,
     secret,
     syncplan,
@@ -154,16 +156,16 @@ def _held(error: Exception, epoch: int) -> Refusal:
 
 @contextlib.contextmanager
 def _for_now() -> Iterator[None]:
-    """Where what fails says nothing of the tool's commit, so it is `watch.Later`."""
+    """Where what fails says nothing of the tool's commit, so it is `renewal.Later`."""
     try:
         yield
     except (Refusal, OSError, tarfile.TarError) as error:
-        raise watch.Later(*parts(error)) from None
+        raise renewal.Later(*parts(error)) from None
 
 
 def _tried(checkout: Path, where: str, fix: str) -> None:
     """Refuses the steward in `checkout`, with the `fix`, unless a watcher may go over to it."""
-    if said := watch.starts(checkout):
+    if said := renewal.starts(checkout):
         stays = (
             f"the steward {where} does not start, or takes no hand-over from a running watcher, so what "
             f"runs here stays on its code; {fix}",
@@ -185,7 +187,7 @@ def _tool(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
     started = dispatch.source_git(tool, "rev-parse", "HEAD")  # before the lock, which another's update holds
     local = events.local_dir(tool.parent.parent)
     cause = "steward cannot take the lock of the tool's update, so it does not update it"
-    with watch.locked(
+    with locks.locked(
         local / "tool.lock", top=local, cause=cause, timeout=math.inf, until=lambda: process.cancelled
     ) as alone:
         if not alone:
@@ -205,7 +207,7 @@ def _tool(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
             _written(record, stat.S_IFREG, lambda: events.replace(record, f"{head}\n", top=top))
     ran = "and installed again" if installs else "installed"
     said = f"tool: {tool} holds origin's {branch}, at {head[:12]}, {ran}"
-    return said, head != started or bool(watch.changed()), installs
+    return said, head != started or bool(renewal.changed()), installs
 
 
 def _pulled(tool: Path, slug: str) -> tuple[str, str]:
@@ -273,9 +275,9 @@ def _swapping(tool: Path) -> Iterator[None]:
     """Where the merge changes the files of the tool's checkout `tool`: no steward loads its code meanwhile,
     as each holds the same lock, shared, while it does (`bin/steward`), and a stop waits until the block is
     left, so none leaves the checkout half updated."""
-    with watch.flocked(os.open(tool, os.O_RDONLY | os.O_DIRECTORY), timeout=LOADING) as alone:
+    with locks.flocked(os.open(tool, os.O_RDONLY | os.O_DIRECTORY), timeout=LOADING) as alone:
         if not alone:
-            raise watch.Later(f"stewards were still loading {tool}'s code after {LOADING} s")
+            raise renewal.Later(f"stewards were still loading {tool}'s code after {LOADING} s")
         masked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
         try:
             if process.cancelled:  # by a stop before the mask, which would kill the git as it starts
@@ -853,7 +855,7 @@ def _report(root: Path, zone: zoneinfo.ZoneInfo, environ: dict[str, str]) -> Non
 
 # `steward watch tool`: step 1 alone, again and again, while a root coordinates here (#585).
 # `since`: when (`time.monotonic`) the tries that fail for now began
-_FAILING: dict[str, float] = watch.KEPT.setdefault("failing", {})
+_FAILING: dict[str, float] = renewal.KEPT.setdefault("failing", {})
 
 
 def _tick(root: Path, environ: dict[str, str], *_) -> None:
@@ -873,12 +875,12 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
     try:
         said, changed, installs = _tool(root, output=2)  # stdout holds only the watcher's lines
         if changed:  # maybe by a hand, which nothing tried
-            written = sum(watch.changed() or ())  # another number after each save
+            written = sum(renewal.changed() or ())  # another number after each save
             fix = "undo or correct the change there; if only the hand-over is missing, start the root again"
             _tried(dispatch.CHECKOUT, f"in {dispatch.CHECKOUT}", fix)
     except Exception as error:  # of any kind, as a commit may hold anything: none ends this watcher
         why = Marked(parts(error))
-        if isinstance(error, (Refused, config.ConfigError)) and not isinstance(error, watch.Later):
+        if isinstance(error, (Refused, config.ConfigError)) and not isinstance(error, renewal.Later):
             _FAILING.clear()  # origin answered
         elif time.monotonic() < _FAILING.setdefault("since", time.monotonic()) + LASTING:
             watch.say("tool", error, "tool")

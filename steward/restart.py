@@ -32,7 +32,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import cache, dispatch, events, lanes, orca, plain, process, watch
+from steward import arming, cache, dispatch, events, lanes, locks, orca, plain, process, watch
 from steward.dispatch import Refusal, Refused, Written, parts
 from steward.project import ProjectError
 
@@ -70,7 +70,7 @@ def _holding(roots: list[Path]) -> Iterator[bool]:
 
 def _hold(root: Path, **how) -> contextlib.AbstractContextManager[int]:
     cause = "steward cannot take the lock a restart takes, so it cannot tell whether one runs"
-    return watch.locked(cache.monitors_dir(root) / HOLD, top=events.local_dir(root), cause=cause, **how)
+    return locks.locked(cache.monitors_dir(root) / HOLD, top=events.local_dir(root), cause=cause, **how)
 
 
 def _tried(root: Path) -> dict:
@@ -113,15 +113,15 @@ class Session(NamedTuple):
 
 
 def _session(record: dict) -> Session | None:
-    """The session that runs now as the root on record (`watch.recorded`), by its agent's files in its `home`;
-    None while they do not tie one to it. Claude names it for its process in `sessions/<pid>.json`, with the
-    version that runs, and names the next one there after a /clear (`sessionId`, `version`; claude 2.1.347);
-    its transcript is `projects/*/<session>.jsonl`, whose turn ends with a `turn_duration`. Codex names it to
-    its tools alone, so it is the one on record (`steward adopt` records it), while its rollout is the one its
-    home wrote last: after a /new, the next one is, until adopt records that. Its version is the one `steward
-    root` recorded as it started the process, or none for one adopted: a rollout names the version it began
-    on, a resumed one too, never the one that runs; its turns are a `task_started` and a `task_complete` or
-    `turn_aborted` (codex-cli 0.177.4)."""
+    """The session that runs now as the root on record (`arming.recorded`), by its agent's files in its
+    `home`; None while they do not tie one to it. Claude names it for its process in `sessions/<pid>.json`,
+    with the version that runs, and names the next one there after a /clear (`sessionId`, `version`; claude
+    2.1.347); its transcript is `projects/*/<session>.jsonl`, whose turn ends with a `turn_duration`. Codex
+    names it to its tools alone, so it is the one on record (`steward adopt` records it), while its rollout is
+    the one its home wrote last: after a /new, the next one is, until adopt records that. Its version is the
+    one `steward root` recorded as it started the process, or none for one adopted: a rollout names the
+    version it began on, a resumed one too, never the one that runs; its turns are a `task_started` and a
+    `task_complete` or `turn_aborted` (codex-cli 0.177.4)."""
     if not (home := record.get("home")):
         return None
     home = Path(home)
@@ -186,7 +186,7 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
 
 
 def _restart_session(root: Path, environ: dict[str, str]) -> None:
-    if (record := watch.armed(root)) is None or not (found := _session(record)) or not found.idle:
+    if (record := arming.armed(root)) is None or not (found := _session(record)) or not found.idle:
         return
     agent, version = record["agent"], installed(record["agent"], environ)
     if not _newer(version, found.version) or _tried(root).get("session") == version:
@@ -200,7 +200,7 @@ def _restart_session(root: Path, environ: dict[str, str]) -> None:
                 return
         except watch.ERRORS as error:
             _try(root, "session", version)
-            runs = f"the coordinator runs as pid {now['pid']}" if (now := watch.armed(root)) else "none runs"
+            runs = f"the coordinator runs as pid {now['pid']}" if (now := arming.armed(root)) else "none runs"
             _failed(root, environ, agent, f"the restart of {what} failed, and {runs}", error)
             return
     text = f"steward restarted {what}, in {where}"
@@ -216,7 +216,7 @@ def _again(root: Path, record: dict, version: str, environ: dict[str, str]) -> s
     before the end. Refused before the session ends when nothing could start it again, with the session
     running when its root did not end, and after when no session is seen running on `version`."""
     terminal = _terminal(root, environ)
-    watcher = re.compile(rf" --(?:parent|wake) {record['pid']}(?: |$)")  # as `watch.arm` binds them
+    watcher = re.compile(rf" --(?:parent|wake) {record['pid']}(?: |$)")  # as `arming.arm` binds them
     below = process.below(record["pid"], lambda pid: bool(watcher.search(process.command(pid) or "")))
     ending = [(record["pid"], record["started"]), *((pid, process.start_time(pid)) for pid in below)]
     if not ((found := _session(record)) and found.idle):  # judged again, as the last step before the end
@@ -238,7 +238,7 @@ def _again(root: Path, record: dict, version: str, environ: dict[str, str]) -> s
         where = f"{'its' if terminal == given else 'a new'} {kind} {terminal}"
         deadline = time.monotonic() + ROOT_WAIT
         while True:
-            last = watch.recorded(root)
+            last = arming.recorded(root)
             if last and (last["pid"], last["started"]) != (gone["pid"], gone["started"]):
                 if not process.alive(last["pid"], last["started"]):
                     break  # it ended: the next start follows in its shell
@@ -379,7 +379,7 @@ def _quiet(roots: list[Path], environ: Mapping[str, str], app: int) -> bool:
             process.below(app, lambda pid: bool(orca.TERMINAL_HOST.search(process.command(pid) or "")))
         )
         for root in roots:
-            if (record := watch.armed(root)) and (
+            if (record := arming.armed(root)) and (
                 record["pid"] in inside or not ((found := _session(record)) and found.idle)
             ):
                 return False

@@ -32,7 +32,7 @@ import unicodedata
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from steward import blobs, cache, environment, events, lanes, log, orca, plain, scrub
+from steward import blobs, cache, environment, events, lanes, locks, log, orca, plain, scrub
 from steward.config import Config
 from steward.dispatch import (
     NO_ASK_CLAUDE,
@@ -998,10 +998,8 @@ class OrcaBackend(DispatchBackend):
         except OSError as error:
             if error.errno is None:  # a planted or linked file's refusal, steward's own (`events.replace`)
                 raise
-            from steward import watch  # which imports this module
-
             cause = "steward cannot record its Orca inbox pull, so it pulls nothing"
-            raise Refusal(*watch.refused(cause, local, error)) from None
+            raise Refusal(*locks.refused(cause, local, error)) from None
 
     def _log(self, message: orca.Message, wait: float | None) -> Marked | None:
         """Log one mailbox message unless an event already records it; else why it is held, in the one form

@@ -21,7 +21,7 @@ import urllib.parse
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from steward import clock, events
+from steward import clock, events, locks
 from steward.dispatch import Parted, Written
 from steward.project import ProjectError, resolve, working_dir
 
@@ -93,7 +93,7 @@ UNDER = (
     " ORDER BY lease.epoch DESC LIMIT 1), 0)"
 )
 FENCED = f"coalesce(CASE typeof(events.epoch) WHEN 'integer' THEN events.epoch END, 0) < {UNDER}"
-# What a watcher's file holds (`watch._save`), each field also None: the `monitors` row read from it.
+# What a watcher's file holds (`watchcmd._save`), each field also None: the `monitors` row read from it.
 MONITOR = {
     "host": str,
     "pid": int,
@@ -131,7 +131,7 @@ class Unusable(Parted, OSError):
 
 class Unreachable(Parted, OSError):
     """The cache's directory, which the system refused steward (a bit a lane took off what it reaches under
-    `local/`, #104), in the one form (`watch.refused`): steward's cause and step first, the system's words
+    `local/`, #104), in the one form (`locks.refused`): steward's cause and step first, the system's words
     last. An OSError, as every refusal of the cache is, so each caller that catches one still does."""
 
     def __init__(self, *parts: str):
@@ -205,8 +205,6 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
     cannot clear (`refresh`). Its directory is reached from `local/` (`events.beneath`), made first unless
     `readonly`, so a link on the way refuses (#227); SQLite takes paths alone, so it then opens each file by
     its path (DESIGN §2). One the system refuses is Unreachable."""
-    from steward import watch  # which imports this module
-
     database, local = path(root), events.local_dir(root)
     try:
         directory = events.beneath(local, database.parent, make=not readonly)
@@ -228,7 +226,7 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
     except OSError as error:
         if error.errno is None:  # a link or a planted file: steward's own refusal, which names its own remedy
             raise
-        raise Unreachable(*watch.refused("steward cannot reach its cache", local, error)) from None
+        raise Unreachable(*locks.refused("steward cannot reach its cache", local, error)) from None
     # `Path.as_uri` as 3.11 writes it: 3.14's imports urllib.request, with http.client, email and ssl.
     uri = "file://" + urllib.parse.quote_from_bytes(bytes(database)) + ("?mode=ro" if readonly else "")
     connection = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=WAIT, factory=_Connection)

@@ -383,7 +383,7 @@ def _reviews(slug: str, number: int) -> list[tuple]:
             review["commit_id"],
             (review["user"] or {}).get("login"),
             review["body"],
-            review["submitted_at"],
+            review.get("submitted_at"),  # GitHub leaves it out of a PENDING review
         )
         for review in _items(_gh("api", "--paginate", f"repos/{slug}/pulls/{number}/reviews?per_page=100"))
     ]

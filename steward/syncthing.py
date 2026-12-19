@@ -1045,7 +1045,7 @@ def _ignored(folder: Path, parts: tuple[str, ...], below: bool) -> bool:
     return _proven(lines, parts, below)
 
 
-def _proven(lines: list[str], parts: tuple[str, ...], below: bool = False) -> bool:
+def _proven(lines: list[str], parts: tuple[str, ...], below: bool) -> bool:
     """Whether the line of `lines`, a `.stignore`'s, that decides `parts` provably ignores it (`decides`)."""
     return (decides(lines, parts, below=below) or (0, False))[1]
 

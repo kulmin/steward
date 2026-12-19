@@ -441,7 +441,7 @@ then, and go by path after it, where a link swapped in after the walk still lead
   shared git directory, its rename into place, the check, when that rename fails, that another steward made
   it first (`is_dir`), and the partial's removal at the end of every first start (`shutil.rmtree`), all in
   `dispatch.own_common`; `dispatch.planted` checks `local/git` again before every git through those links.
-  And the work check's scratch in `local/git` (`lanecmd._changed`): its directory and that directory's
+  And the work check's scratch in `local/git` (`changes.changed`): its directory and that directory's
   removal (`tempfile.TemporaryDirectory`), the `common` directory and its `info` directory in it, their links
   to steward's own common directory, the `info/attributes` written there, and the index of HEAD's tree git
   writes beside them.
@@ -1048,8 +1048,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   it: an allowlist, never a list of the states known to hold work, which misses the next one (a notes merge's
   resolution in `NOTES_MERGE_WORKTREE`, a merge's autostash that a reftable keeps as a ref), and one that
   holds at every depth: a name on it admits nothing below it. Each file below the git directory counts,
-  whatever it holds, unless it is a clean tree's (`lanecmd.CLEAN`) or one the repository's ref format reads
-  there of the tree's own refs (`lanecmd.OWN_REF`). A clean tree's, as plain git and steward leave it on
+  whatever it holds, unless it is a clean tree's (`gitdirs.CLEAN`) or one the repository's ref format reads
+  there of the tree's own refs (`gitdirs.OWN_REF`). A clean tree's, as plain git and steward leave it on
   either format once every git feature that writes there ran to its end (probed on git 2.56): `FETCH_HEAD`,
   `COMMIT_EDITMSG`, `MERGE_RR` (a rerere merge's conflict ids; the resolutions are in the shared `rr-cache`),
   `EDIT_DESCRIPTION` (what `branch --edit-description` saved in the shared config), `REPLACE_EDITOBJ` (the
@@ -1157,7 +1157,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   its git directory: each git runs on a common directory steward makes in its own scratch, its config
   steward's (`own_common`), all else linked into the submodule's git directory, which git then takes as the
   repository, but its objects: a store of the scratch's own borrows the submodule's
-  (`objects/info/alternates`), so what steward fetches stays there (`lanecmd._scratch`). Its uncommitted changes and new and ignored files count as the tree's do,
+  (`objects/info/alternates`), so what steward fetches stays there (`changes.scratch_common`). Its uncommitted changes and new and ignored files count as the tree's do,
   against an index of its HEAD's tree, and so does each of its own gitlink paths that is not an empty
   directory, whose files no `git status` of steward's lists (`--ignore-submodules=all`); what its git directory holds counts beyond an allowlist of what a
   clone, a fetch, a commit, a reset and a gc leave (its config, description, hooks, info, objects, refs,
@@ -1519,7 +1519,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `steward now` shows of it, never an owner action's target, which comes from the launch record (above). The
   one owner action that runs where no launch record of the lane is, `lane redispatch` on the next machine
   (§6.6), starts an agent only for a lane the lease vouches for, as no lane writes the lease: `lane start`
-  records on the launch record the digest of its `lane.started` (`lanecmd.digested`: the kind, repo, PR,
+  records on the launch record the digest of its `lane.started` (`park.digested`: the kind, repo, PR,
   issue, branch, base, head, agent, model, effort and the brief's blob, as canonical JSON); the release of
   `handoff --park` carries each parked lane's id and that digest in its lease commit (`parked`, §6.2); and
   `steward resume` records the set it read from the lease commit it took over from, by exact ref and CAS (§6.6

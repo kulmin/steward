@@ -161,7 +161,7 @@ OFF = (
 )
 # What steward's own git common directory for a repository (`own_common`) links to in the shared one: all a
 # git reads there but its config and `info`, of which only `info/exclude` is linked, so git ignores what the
-# lane's git does; a lane can write it, so a retire counts what only it ignores as work (`lanecmd._changed`).
+# lane's git does; a lane can write it, so a retire counts what only it ignores as work (`changes.changed`).
 # Never its hooks nor `info/attributes`.
 LINKED = "HEAD refs packed-refs reftable objects logs shallow worktrees info/exclude"
 # What of the shared repository's config steward's own common directory (`own_common`) copies, by value: its
@@ -192,7 +192,7 @@ OWN_LIMITS = (errno.EMFILE, errno.ENFILE, errno.ENOMEM)  # steward's, which stop
 # steward's there, a watcher tick's too: 130 ms of reading in the worst run measured, on a loaded host
 # (DESIGN). A tree's git directory holds its HEAD, index, logs, its own refs and a rebase's or bisect's
 # state, some dozens of entries, and each checked-out submodule's git directory, a clone's some dozens more
-# (`lanecmd._submodules`).
+# (`submodules.checked_out`).
 GIT_DIR_ENTRIES = 10_000
 # The link check's bound on depth (`followed`), as a path's length below the git directory: so at most 2,048
 # levels. No path git opens is that long (PATH_MAX, 4,096 bytes, is the longest any lookup by name takes),
@@ -220,7 +220,7 @@ RESTORE = (
 # or take a bit off what git reads (`unreadable_store`, #104).
 STORE = ("refs", "reftable", "objects")
 # And what of it a start's gits read and write: the store, and the reflogs `worktree add -b` appends to,
-# walked for a bit a lane took off only once one of them failed (`lanecmd._denied`, #313).
+# walked for a bit a lane took off only once one of them failed (`startchecks.denied`, #313).
 STARTED = (*STORE, "logs")
 # And all of it a Codex lane writes, which cannot write its config (`git_dirs`): those, its LFS objects and
 # each tree's own git directory.
@@ -307,7 +307,7 @@ class Failed(Refusal):
     """A git of steward's that ran and exited non-zero (`git`), in the one form (`Marked`): steward's words,
     the git that failed, then its command behind `The command` when it names what a lane or origin chose,
     and what git said behind `Git said`. The one refusal a bit a lane took off the shared store can cause
-    (`lanecmd._denied`)."""
+    (`startchecks.denied`)."""
 
 
 class Warned(Refusal):
@@ -998,7 +998,7 @@ def settings(
     (`--type`: `bool-or-str`, `path`), and the file git reads it from, in git's order, as git in `at`, a
     checkout of the project `root` or a submodule of one, reads them `how` (`--file <f>`, one file alone,
     whose includes git never follows; `--local --includes`, the repository's config and each file it
-    includes, `own_common`), or as `run` does, a git in a lane's tree (`lanecmd._changed`): the
+    includes, `own_common`), or as `run` does, a git in a lane's tree (`changes.changed`): the
     owner's settings by git's own resolution, each include and conditional include followed as git follows it
     there, so the last value is the one git takes. The one way steward reads config as the owner (#429).
     Following an include gives no power beyond a direct key: a lane that can write a config could set each
@@ -1395,7 +1395,8 @@ def add_worktree(source: Path, path: Path, target: Target) -> None:
     writes = [("refs/heads/", Written(target.branch))] if target.branch else []
     try:
         add = ("worktree", "add", "--quiet", "--no-checkout", *options, str(path), start)
-        source_git(source, *add, writes=writes, registrations=True, env={"LC_ALL": "C"})  # for `_completed`
+        # for `laneremove.completed`
+        source_git(source, *add, writes=writes, registrations=True, env={"LC_ALL": "C"})
         # As `worktree add` checks a tree out, in the tree, whose `.git` git just wrote, fetching from origin
         # what a partial clone lacks (#144).
         checkout = ("reset", "--hard", "--no-recurse-submodules", "--quiet")
@@ -1432,9 +1433,9 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
     (`resolved`), never git, which deletes by name, and deletes nothing through a link nor anything that was
     not in the two (#214). The git directory stays while git records it at another tree that is there, as a
     prune judges it, never by a path git reads from a file the lane may write; a locked tree, which git keeps,
-    never comes here (`lanecmd._remove`). Returns what of the two is still there, one cause at a time, a link
-    that keeps it first (`linked`), with the remedy that clears it; a link a process the lane left swaps in
-    meanwhile may go unnamed. Never raises."""
+    never comes here (`laneremove.remove`). Returns what of the two is still there, one cause at a time, a
+    link that keeps it first (`linked`), with the remedy that clears it; a link a process the lane left swaps
+    in meanwhile may go unnamed. Never raises."""
     tree, *rest = paths = resolved(launch)
     path, gitdir = Path(launch["worktree"]), rest[0] if rest else None
     there, at = None, linked(paths)
@@ -1593,7 +1594,7 @@ def lane_git(
     HEAD's among them, still come from the git directory. No caller loses work by it (#335): a forged tip
     shows no more than the lane's own checkout of that commit would, the shared refs it adds to a retire's
     count only count more, a retire's removal refuses a `commondir` that leads elsewhere (`followed`), and its
-    count a ref planted in the git directory (`lanecmd._unclean`). As every git of steward's, it runs no
+    count a ref planted in the git directory (`gitdirs.unclean`). As every git of steward's, it runs no
     command and reaches no host the lane's config chose (`git`), so an object git lacks is never fetched
     lazily from a promisor remote the lane configured, nor by a command it names; a `remote` call fetches
     what a partial clone lacks from origin at steward's URL instead (`git`, #144). Once the worktree's
@@ -1725,7 +1726,7 @@ def walked(
 def unreadable(top: str, most: int | None, but: str = "") -> Denied | None:
     """What git reads in the directory `top` and the owner cannot, as a refusal's parts (`Denied`, with the
     owner's bits back on `top`), or None: `top` is one a lane writes and every git of steward's reads, a
-    lane's tree or git directory (`lanecmd._submodules`) or the shared store's refs, reftable or objects
+    lane's tree or git directory (`submodules.checked_out`) or the shared store's refs, reftable or objects
     (`unreadable_store`), so a lane may take its bits off; a directory there, `top` too, not readable and
     searchable by them, or a file not readable, the first found; never the directory `but`, nor what lies in
     a directory that cannot be searched, which is named instead, so the walk (`directories`, within `most`

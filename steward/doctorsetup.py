@@ -14,7 +14,7 @@ from steward import (
     events,
     handoff,
     ignorefile,
-    lanecmd,
+    laneaction,
     move,
     orca,
     syncblock,
@@ -57,7 +57,7 @@ def root_repo(root: Path) -> tuple[str, ...]:
     if step := ignorefile.synced(root / ".git"):
         problems.append((f"a Syncthing folder may sync {root / '.git'}; {step}",))
     if problems:
-        return "WARN", *lanecmd._joined(problems)
+        return "WARN", *laneaction.joined(problems)
     return "OK", f"{root} is a local git repository: steward's commit, no remote, its .git unsynced"
 
 

@@ -24,7 +24,7 @@ from steward import (
     environment,
     events,
     github,
-    lanecmd,
+    laneaction,
     lanes,
     log,
     now,
@@ -72,14 +72,14 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, os.environ, working_dir()).root
         project = config.load(root)
-        repo = lanecmd._repo(project, args.repo)
+        repo = laneaction.repo(project, args.repo)
         if args.action == "record":
             lines = [_record(root, repo, args)]
         else:
             lines = _show(root, repo, args.number, args.body, zoneinfo.ZoneInfo(project.timezone))
     except (*log.ERRORS, ValueError) as error:  # a refusal may quote what gh said
         print(log.inert(f"steward gate {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
-        return 2 if isinstance(error, lanecmd.UsageError) else 1
+        return 2 if isinstance(error, laneaction.UsageError) else 1
     for line in lines:
         print(log.inert(line))
     return 0

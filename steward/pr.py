@@ -16,7 +16,7 @@ import urllib.parse
 from contextlib import closing
 from pathlib import Path
 
-from steward import cache, ci, cli, clock, config, gate, github, githubwatch, lanecmd, lease, log, scrub
+from steward import cache, ci, cli, clock, config, gate, github, githubwatch, laneaction, lease, log, scrub
 from steward.dispatch import Marked, Refusal, Written, parts
 from steward.expect import _duration
 from steward.project import resolve, working_dir
@@ -139,7 +139,7 @@ def _sha(text: str) -> str:
 def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, os.environ, working_dir()).root
-        repo = lanecmd._repo(config.load(root), args.repo)
+        repo = laneaction.repo(config.load(root), args.repo)
         if args.action == "wait":
             outcome, line = githubwatch.wait(root, repo, args.number, args.head, args.timeout)
             print(log.inert(log.recordable(*line)))
@@ -151,7 +151,7 @@ def run(args: argparse.Namespace) -> int:
             lines = ready(root, repo, args.number)[2]
     except (*log.ERRORS, ValueError) as error:  # a refusal may quote what gh, git or the PR said
         print(log.inert(f"steward pr {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
-        return 2 if isinstance(error, lanecmd.UsageError) else 1
+        return 2 if isinstance(error, laneaction.UsageError) else 1
     for line in lines:
         print(log.inert(log.recordable(*line)))
     return 0 if lines[0][0].startswith(("READY", "MERGED")) else 1

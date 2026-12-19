@@ -367,7 +367,7 @@ def dropped(path: Path, kept: bytes, text: bytes) -> Iterator[tuple[str, bool]]:
         if line and line not in now and not line.startswith("//"):
             here = [at for at in _paths([line]) if os.path.lexists(top / at)]
             code = [at for at in here if not os.path.lexists(top / at / "project.toml")]
-            yield line, any(not _proven(lines, at.parts) for at in code)
+            yield line, any(not _proven(lines, at.parts, below=True) for at in code)
 
 
 def _listed(path: Path, text: bytes) -> list[PurePosixPath]:
@@ -393,7 +393,7 @@ def unlisted(root: Path, environ: Mapping[str, str]) -> set[PurePosixPath]:
     at, path = PurePosixPath(*under(top, root).relative_to(top).parts), top / ".stignore"
     text = held(path)
     clones = [each for each in _listed(path, text) if each.parent == at / "src"]
-    return {each.relative_to(at) for each in clones if _proven(_lines(text), each.parts)}
+    return {each.relative_to(at) for each in clones if _proven(_lines(text), each.parts, below=True)}
 
 
 def stranded(root: Path, repos: Collection[str], environ: Mapping[str, str]) -> None:

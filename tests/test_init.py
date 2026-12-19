@@ -1277,6 +1277,14 @@ def test_synced_unless_the_stignore_provably_excludes_the_path(tmp_path, stignor
     assert syncthing.synced(tmp_path / "Projects" / "steward") is synced
 
 
+def test_a_dropped_line_of_a_checkout_the_owners_line_keeps_out_all_below_is_not_said_to_sync(tmp_path):
+    # Syncthing then syncs only the empty directory, so init must not say its files sync from now on (#674)
+    (tmp_path / "app" / "src" / "old" / ".git").mkdir(parents=True)
+    kept = b"\n".join((b"/app/src/old/", syncthing.BEGIN, b"/app/src/old", syncthing.END))
+    text = b"\n".join((b"/app/src/old/", syncthing.BEGIN, syncthing.END))
+    assert [*syncthing.dropped(tmp_path / ".stignore", kept, text)] == [("/app/src/old", False)]
+
+
 @pytest.mark.parametrize("line", ["!/", "!/app/local", "!local", "!/app"])
 def test_an_owners_line_lets_local_files_sync_above_stewards_block_and_not_below_it(isolated_env, line):
     # Steward tells the owner to move such a line below the block, so there it draws no warning (#674)

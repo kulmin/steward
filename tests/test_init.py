@@ -394,7 +394,7 @@ def test_init_keeps_a_folder_paused_that_would_send_what_the_block_excludes(isol
     done = steward("init", str(root))
     assert done.returncode == 0, done.stderr
     assert "resumed: Syncthing folders projects" in done.stdout
-    assert f"todo: Syncthing folders other stay paused: each holds {root}" in done.stdout
+    assert f"todo: Syncthing folder other stays paused: it holds {root}" in done.stdout
     assert shared.folders[0]["paused"] is False and inner["paused"] is True
     assert (root / "local" / syncthing.PAUSED).read_text() == "other"
     # The step init printed: a line in that folder's own .stignore excluding the root
@@ -1245,6 +1245,7 @@ def test_init_refuses_a_root_its_own_stignore_block_excludes_naming_the_move(iso
         ("// caf\xe9\n/Projects\n", False),
         ("#include more\n/Projects\n", True),
         ("#escape=|\n/Projects\n", True),
+        ("/Projects\n#escape=|\n", True),
         ("!/Projects/steward//\n/Projects\n", False),
         ("!/Projects/{x//,steward}\n/Projects\n", True),
         ("/Projects\n#include more\n", False),
@@ -1266,6 +1267,7 @@ def test_init_refuses_a_root_its_own_stignore_block_excludes_naming_the_move(iso
         "undecodable-comment",
         "include-file-unread",
         "escape-character-unread",
+        "escape-character-below-refuses-the-file",
         "include-with-two-slashes-at-the-end-reaches-nothing",
         "include-with-two-slashes-in-a-wildcard-reaches-back",
         "include-file-below",
@@ -1280,7 +1282,7 @@ def test_synced_unless_the_stignore_provably_excludes_the_path(tmp_path, stignor
     if stignore is not None:
         # Latin-1 leaves ASCII as is and makes the `undecodable-comment` case invalid UTF-8.
         (tmp_path / ".stignore").write_text(stignore, encoding="latin-1")
-    assert syncthing.synced(tmp_path / "Projects" / "steward") is synced
+    assert bool(syncthing.synced(tmp_path / "Projects" / "steward")) is synced
 
 
 def test_a_dropped_line_of_a_checkout_the_owners_line_keeps_out_all_below_is_not_said_to_sync(tmp_path):
@@ -1305,8 +1307,8 @@ def test_an_owners_line_lets_local_files_sync_above_stewards_block_and_not_below
         (f"{block}\n{line}\n", False, False),
     ):
         (projects / ".stignore").write_text(stignore)
-        assert syncthing.synced(root / "local") is local, stignore
-        assert syncthing.synced(root / ".git") is git_directory, stignore
+        assert bool(syncthing.synced(root / "local")) is local, stignore
+        assert bool(syncthing.synced(root / ".git")) is git_directory, stignore
 
 
 @pytest.mark.parametrize(

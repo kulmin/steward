@@ -940,6 +940,7 @@ UNLOADED = {
         b"!/my project/loc[al",
         'invalid pattern "!/my project/loc[al" in ignore file: parse error: unexpected end of input',
     ),
+    "an #escape= line below the block": (b"#escape=|", "#escape= line found after patterns in ignore file"),
 }
 
 
@@ -959,6 +960,9 @@ UNLOADED = {
         "an owner's line without the block",
         "no folder",
         "the home folder",
+        "the home folder, with an #escape= line below",
+        "the home folder, with an #escape= line above",
+        "the home folder, with an #escape= line alone",
         "the home folder beside ~/Projects",
         "a folder inside ~/Projects",
         "no other device",
@@ -966,6 +970,7 @@ UNLOADED = {
         "a pattern that is not UTF-8",
         "an #include of a missing file",
         "an open bracket",
+        "an #escape= line below the block",
         "an #escape= line above the block",
         "paused, with a file Syncthing cannot load",
         "outside ~/Projects",
@@ -1019,10 +1024,15 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         last = 2
     elif case == "no folder":
         shared.folders.clear()
-    elif (
-        case == "the home folder"
-    ):  # one around ~/Projects holds the root, which reads no ~/Projects/.stignore
-        shared.folders[0]["path"] = str(isolated_env)
+    elif case.startswith("the home folder") and "beside" not in case:  # one around ~/Projects holds the root
+        shared.folders[0]["path"] = str(isolated_env)  # which reads no ~/Projects/.stignore
+        if "#escape=" in case:  # its line excluding ~/Projects, which then proves nothing, or none at all
+            escaped = {
+                "below": "/Projects\n#escape=|\n",
+                "above": "#escape=|\n/Projects\n",
+                "alone": "#escape=|\n",
+            }
+            (isolated_env / ".stignore").write_text(escaped[case.rsplit(" ", 1)[1]])
     elif case == "the home folder beside ~/Projects":  # it syncs ~/Projects too, past steward's block (#454)
         shared.folders.append({**shared.folders[0], "id": "home", "path": str(isolated_env)})
     elif case == "a folder inside ~/Projects":  # the deepest holds the root, beside ~/Projects
@@ -1035,7 +1045,11 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
         line, shared.unloaded = UNLOADED.get(case, UNLOADED["an open bracket"])
         with (projects / ".stignore").open("ab") as file:
             file.write(line + b"\n")
+        last = len((projects / ".stignore").read_bytes().splitlines())
         shared.folders[0]["paused"] = case.startswith("paused")
+        if case == "an #escape= line below the block":  # a project made since: the block to write is longer
+            (projects / "second").mkdir()
+            (projects / "second" / "project.toml").write_text("")
     elif case == "an #escape= line above the block":
         (projects / ".stignore").write_bytes(b"#escape=|\n" + (projects / ".stignore").read_bytes())
     elif case == "outside ~/Projects":
@@ -1105,7 +1119,23 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
                 f"line /Projects to {isolated_env / '.stignore'} (steward changes no folder of yours), then "
                 f"{run}, which makes {projects} a folder of its own"
             ]
-            for case, name in [("the home folder", "projects"), ("the home folder beside ~/Projects", "home")]
+            for case, name in [
+                ("the home folder", "projects"),
+                ("the home folder, with an #escape= line alone", "projects"),  # the line to add, not that one
+                ("the home folder beside ~/Projects", "home"),
+            ]
+        },
+        **{
+            f"the home folder, with an #escape= line {where}": [
+                f"Syncthing folder projects at {isolated_env} may sync {projects}, and reads no "
+                f"{projects / '.stignore'}, so it would send what steward's block excludes; "
+                f"{isolated_env / '.stignore'} line {at} is an `#escape=` line, so steward cannot prove "
+                "what that file ignores, as Syncthing reads each line with the escape character it sets, and "
+                "refuses the whole file where it stands below a pattern; take that line out and escape with "
+                f"a backslash (steward changes no folder of yours), then {run}, which makes {projects} a "
+                "folder of its own"
+            ]
+            for where, at in (("below", 2), ("above", 1))
         },
         "a folder inside ~/Projects": [
             f"Syncthing folder inside at {root} lies inside {projects}, so it never reads "
@@ -1124,12 +1154,15 @@ def test_doctor_fails_naming_why_while_the_root_syncs_to_no_other_machine(
             ]
             for case, (_, said) in UNLOADED.items()
         },
-        "an #escape= line above the block": [
-            f"{projects / '.stignore'} line 1, above steward's block, may let {root / '.git'} back into the "
-            "sync, as Syncthing then reads each line after it, steward's block too, with another escape "
-            "character; take that line out and escape with a backslash, as Syncthing refuses the whole file "
-            "with an `#escape=` line below a pattern. The line: #escape=|"
-        ],
+        **{
+            f"an #escape= line {where} the block": [
+                f"{projects / '.stignore'} line {at}, {where} steward's block, may let {root / '.git'} back "
+                "into the sync, as Syncthing reads each line, steward's block too, with the escape character "
+                "it sets, and refuses the whole file where it stands below a pattern; take that line out and "
+                "escape with a backslash. The line: #escape=|"
+            ]
+            for where, at in (("above", 1), ("below", last))
+        },
         "paused, with a file Syncthing cannot load": [
             f"the Syncthing folder that holds {root} is paused, so it syncs nothing; resume it in Syncthing"
         ],

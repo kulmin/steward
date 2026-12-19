@@ -528,10 +528,8 @@ def _root_repo(root: Path) -> tuple[str, ...]:
     problems: list[tuple[str, ...]] = [
         Marked((remove,)).marked("The remote", Written(remote)) for remote in filter(None, remotes)
     ]
-    if syncthing.synced(root / ".git"):
-        problems.append(
-            (f"a Syncthing folder may sync {root / '.git'}; exclude it in that folder's .stignore",)
-        )
+    if step := syncthing.synced(root / ".git"):
+        problems.append((f"a Syncthing folder may sync {root / '.git'}; {step}",))
     if problems:
         return "WARN", *lanecmd._joined(problems)
     return "OK", f"{root} is a local git repository: steward's commit, no remote, its .git unsynced"
@@ -633,8 +631,8 @@ def _memory(root: Path, environ: dict[str, str], synced: bool, repos: set[str]) 
 def _local(root: Path) -> tuple[str, str]:
     """Where this host keeps the project's runtime data (DESIGN §5), which never syncs (§6.3)."""
     local = root / "local"
-    if syncthing.synced(local):
-        return "WARN", f"a Syncthing folder may sync {local}; exclude it in that folder's .stignore"
+    if step := syncthing.synced(local):
+        return "WARN", f"a Syncthing folder may sync {local}; {step}"
     return "OK", f"{local}: lane worktrees, logs, locks and launch records, watcher state, the cache"
 
 

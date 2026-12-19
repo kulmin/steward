@@ -620,7 +620,7 @@ def test_a_handoff_here_pauses_each_running_folder_and_init_resumes_only_those(l
         assert paused(lab.root) == ["projects"]
     assert syncthing.folders[0]["paused"] is True
     syncthing.folders[0]["path"] = str(lab.tmp / "theirs")  # one that holds not the root: nothing to guard
-    assert unpause(lab.root, os.environ) == (["projects"], [])
+    assert unpause(lab.root, os.environ) == (["projects"], {})
     assert syncthing.folders[0]["paused"] is False and theirs["paused"] is True
     assert paused(lab.root) == []
 
@@ -654,6 +654,9 @@ def test_a_handoff_here_refuses_for_each_line_that_keeps_files_here_by_the_path_
         "/clients/Caf\u00e9/src/ref//",  # an empty name, which no path has
         "**//clients/Caf\u00e9/src/ref",  # an empty name after the `**/`
         "/**//clients/Caf\u00e9/src/ref",
+        "!#escape=|",  # with a prefix, a pattern of that name at any depth, not a line Syncthing follows
+        "(?i)#escape=|",
+        "(?d)#include .mine",
     ]
     untold = [BEGIN.decode(), "**/.git", *ours[:-1], OTHERS, END.decode(), *wherever, *elsewhere, *nothing]
     named = [  # what each names is here, until it is moved away
@@ -676,7 +679,8 @@ def test_a_handoff_here_refuses_for_each_line_that_keeps_files_here_by_the_path_
     said = refused(capsys, "--here", "--park")
     told = [f"{number}: {line}" for number, line in enumerate([*named, *any_path], len(untold) + 1)]
     assert f". The lines: {', '.join(told)}\n" in said
-    assert "put the lines of its file in place of an `#include`, and take out an `#escape=` line" in said
+    step = "for an `#escape=` line, take that line out and escape with a backslash"
+    assert f"put the lines of its file in place of an `#include`, and {step}" in said
     others = f"it may keep other files under {stignore.parent} too, in other projects or in none"
     assert f"{others}, at any depth, so write lines for all of those first" in said
     assert unchanged(lab) and not syncthing.patched and paused(lab.root) == []
@@ -1043,7 +1047,7 @@ def test_syncthing_matches_each_name_in_the_case_its_platform_does(tmp_path, mon
         (f"/{greek}\n", greek.upper(), not mac),
     ):
         (tmp_path / ".stignore").write_text(stignore, encoding="utf-8")
-        assert synced(tmp_path / name / "steward") is out, stignore
+        assert bool(synced(tmp_path / name / "steward")) is out, stignore
 
 
 def test_a_handoff_whose_release_fails_runs_again_writing_each_event_once(lab, syncthing, capsys):

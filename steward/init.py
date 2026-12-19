@@ -104,10 +104,11 @@ def _init(root: Path, environ: dict[str, str], new: bool, unattended: bool) -> i
             syncthing.planned(projects, root, new=True)
         if under and not new:
             _blocked(projects, root, environ, unattended, new=True)
-        if not new and (under or syncthing.synced(root, below=True)):
+        wait = "wait for the first sync instead of writing a second one"
+        if not new and (step := wait if under else syncthing.synced(root, below=True, step=wait)):
             raise ProjectError(
-                f"{root} has no project.toml yet; wait for the first sync instead of writing a second one,"
-                f" or, for a project on no other machine yet, run `steward init --new {quoted(root)}`"
+                f"{root} has no project.toml yet; {step}, or, for a project on no other machine yet, run "
+                f"`steward init --new {quoted(root)}`"
             )
         root.mkdir(parents=True, exist_ok=True)
         with toml.open("x", encoding="utf-8") as file:
@@ -342,14 +343,12 @@ def _resume_sync(root: Path, environ: Mapping[str, str]) -> None:
         resumed, kept = syncthing.unpause(root, environ)
         if resumed:
             print(log.inert(f"resumed: Syncthing folders {', '.join(resumed)}, paused for the move"))
-        if kept:
-            holds = (
-                f"Syncthing folders {', '.join(kept)} stay paused: each holds {root} and reads no block of"
-            )
+        for folder, step in kept.items():
+            holds = f"Syncthing folder {folder} stays paused: it holds {root} and reads no block of steward's"
             print(
                 log.inert(
-                    f"todo: {holds} steward's, so it would send the root's own files; add a line excluding"
-                    " the root to its .stignore, or move the root out of it, then run `steward init`"
+                    f"todo: {holds}, so it would send the root's own files; {step}, or move the root out of "
+                    "it, then run `steward init`"
                 )
             )
     except syncthing.Unreachable as error:

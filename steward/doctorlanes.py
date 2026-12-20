@@ -16,7 +16,7 @@ from steward import (
     lanes,
     lanetree,
     log,
-    orcabackend,
+    orcatree,
     plain,
     process,
     refusals,
@@ -102,7 +102,7 @@ def unlive_folders(root: Path) -> list[tuple[str, ...]]:
     (`lane_git`), a retired lane's too: its retire left nothing there, so the folder was made again after it.
     Never one a process works in (its working directory) or whose lane's lock is held, as a start holds it
     until its agent works there (`lanes._lives`), nor a link. A tree Orca moved aside to delete is its lane's
-    only when that lane is its one owner (`orcabackend.owners`), the rule a retire moves it back by. The
+    only when that lane is its one owner (`orcatree.owners`), the rule a retire moves it back by. The
     records are read after the folders are listed: a start writes its record before it makes its tree, so a
     lane starting meanwhile is never taken for unrecorded."""
     try:
@@ -120,7 +120,7 @@ def unlive_folders(root: Path) -> list[tuple[str, ...]]:
         return [refusals.parts(error)]
     found: list[tuple[str, ...]] = []
     for folder in folders:
-        owners = orcabackend.owners(launches, folder)
+        owners = orcatree.owners(launches, folder)
         lane = owners[0] if len(owners) == 1 else folder.name  # `.orca-trash` names no lane
         try:  # what steward cannot read counts as live, as in `lanes._lives`
             if (lanes.NAME.fullmatch(lane) and lanes.held(root, lane)) or process.inside(str(folder))[0]:

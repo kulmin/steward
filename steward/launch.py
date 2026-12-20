@@ -17,6 +17,7 @@ from pathlib import Path
 from steward import (
     arming,
     cache,
+    codexhome,
     config,
     environment,
     events,
@@ -27,7 +28,7 @@ from steward import (
     mcp,
     memory,
     orca,
-    orcabackend,
+    orcaargv,
     restart,
 )
 from steward.config import AGENTS, LANE_KINDS
@@ -64,9 +65,9 @@ def configure_root(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    """Run the lane's recorded launch (`orcabackend.launch_args`) in its worktree: what `lane start` typed
+    """Run the lane's recorded launch (`orcaargv.launch_args`) in its worktree: what `lane start` typed
     into the terminal it opened there, as its lane by Orca's `ORCA_WORKTREE_ID`, Codex on the lane's own
-    home (`orcabackend.codex_home`). Only this host's launch record, which no lane writes, says what runs,
+    home (`codexhome.codex_home`). Only this host's launch record, which no lane writes, says what runs,
     so a lane that runs this gets its own launch and role."""
     try:
         cwd = working_dir()
@@ -79,8 +80,8 @@ def run(args: argparse.Namespace) -> int:
             raise Refused(f"lane {lane} launches as its kind, {record['kind']}, never as {args.role}")
         os.chdir(record["worktree"])
         argv = record["argv"]
-        home = orcabackend.codex_home(root, lane)
-        given = NO_IDE if record["agent"] == "claude" else orcabackend.codex_env(os.environ, home)
+        home = codexhome.codex_home(root, lane)
+        given = NO_IDE if record["agent"] == "claude" else codexhome.codex_env(os.environ, home)
         os.execvpe(argv[0], argv, {**os.environ, **given})
     except log.ERRORS as error:
         print(log.inert(f"steward launch: {log.recordable(*parts(error))}"), file=sys.stderr)
@@ -94,9 +95,9 @@ def run_root(args: argparse.Namespace) -> int:
     would get, so never the `.mcp.json` of a `src/<repo>` checkout it was called from, and every project
     `.mcp.json` server it reads there approved, the root's own and those in any folder above it, so no restart
     waits on the owner at Claude's dialog (decision 18); or
-    Codex, as a Codex Orca lane starts (`orcabackend.codex_args`), on a home of its own in the root
-    (`orcabackend.codex_home`) that holds the project's notes as they are now (`memory.export`), but with the
-    servers a plain `codex` at the root would get, the owner's user servers (`orcabackend.owner_servers`)
+    Codex, as a Codex Orca lane starts (`orcaargv.codex_args`), on a home of its own in the root
+    (`codexhome.codex_home`) that holds the project's notes as they are now (`memory.export`), but with the
+    servers a plain `codex` at the root would get, the owner's user servers (`codexhome.owner_servers`)
     and the root's own `.codex/config.toml`'s (#649), saying on stderr why it gets none of the owner's.
     `root.started` records the set and the server Codex adds of its own. It then arms the root's watchers
     (`_arm`)."""
@@ -124,17 +125,17 @@ def run_root(args: argparse.Namespace) -> int:
                     os.environ["CLAUDE_CONFIG_DIR"] = home
             given, known = NO_IDE, {"home": str(environment.claude_dir(os.environ))}
         else:
-            argv = orcabackend.codex_args(project, root, servers, rendered, None, None, root=True)
+            argv = orcaargv.codex_args(project, root, servers, rendered, None, None, root=True)
             argv += ["resume", args.again, *prompt] if args.again else prompt
-            home = orcabackend.codex_home(root, "root")
-            orcabackend.link_login(os.environ, home)
-            if unread := orcabackend.owner_servers(os.environ, home, set(data["mcp"])):
+            home = codexhome.codex_home(root, "root")
+            codexhome.link_login(os.environ, home)
+            if unread := codexhome.owner_servers(os.environ, home, set(data["mcp"])):
                 print(log.inert(f"steward root: {log.recordable(*unread)}"), file=sys.stderr)
             memory.export(root)
             # The version it runs, which no rollout names (`restart._session`): only such a root is restarted
             version = restart.installed("codex", os.environ)
             known = {"session": args.again or None, "home": str(home), "version": version}
-            given, data["agent_mcp"] = orcabackend.codex_env(os.environ, home), orcabackend.CODEX_OWN
+            given, data["agent_mcp"] = codexhome.codex_env(os.environ, home), orcaargv.CODEX_OWN
         os.chdir(root)
         _guards(root)  # for a session started there without steward's flags
         _arm("root", project, agent, _record(root, data, os.environ, known=known)["pid"])

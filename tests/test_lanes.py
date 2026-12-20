@@ -55,6 +55,7 @@ from steward import (
     cache,
     changes,
     cli,
+    codexhome,
     config,
     dispatch,
     doctor,
@@ -78,7 +79,6 @@ from steward import (
     log,
     now,
     orca,
-    orcabackend,
     owngit,
     plain,
     process,
@@ -480,7 +480,7 @@ def test_a_codex_lane_a_codex_root_starts_runs_on_the_owner_s_login(either_lab, 
     lane = lab.started("--kind", "investigate", "--agent", "codex", env=inside)
     call = lab.wait(lambda: lab.call(1), what="the agent", lane=lane)
     if hasattr(lab, "orca"):
-        home = orcabackend.codex_home(lab.root, lane)
+        home = codexhome.codex_home(lab.root, lane)
         assert call["env"]["CODEX_HOME"] == str(home)
         assert os.readlink(home / "auth.json") == str(owner / "auth.json")
     else:
@@ -9775,7 +9775,7 @@ def test_a_refused_start_quotes_what_git_said_only_after_stewards_whole_step(mon
         return raised.value
 
     leaves, quoted = f"the worktree {worktree}", ""
-    if shape == "left":  # as `OrcaBackend.remove` names a tree whose detach failed
+    if shape == "left":  # as `orcatree.OrcaTree.remove` names a tree whose detach failed
         detach = ("git could not detach it from its branch: ", *refusals.parts(failed(AS_STEP, "status")))
         left = [lanetree.left(worktree, None, *detach)]
         leaves += ", no git directory on record: git could not detach it from its branch: git status failed"

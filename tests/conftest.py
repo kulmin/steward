@@ -32,7 +32,7 @@ def isolated_env(tmp_path, monkeypatch):
         '[url "file:///nowhere/"]\n\tinsteadOf = https://github.com/kulmin/\n'
         "\tinsteadOf = git@github.com:kulmin/steward\n"
     )
-    # The owner's Codex login, which every Codex steward runs links to and needs (`orcabackend.link_login`)
+    # The owner's Codex login, which every Codex steward runs links to and needs (`codexhome.link_login`)
     (home / ".codex").mkdir()
     (home / ".codex" / "auth.json").write_text('{"tokens": "the owner\'s"}')
     monkeypatch.setenv("HOME", str(home))

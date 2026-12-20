@@ -13,7 +13,7 @@ from steward import environment
 # No lane, nor a coordinator session at the root, may block on the owner with an interactive question
 # (#448, DESIGN §2): Claude Code's AskUserQuestion is denied, and Codex's question tools are off
 # (`request_user_input` and its async form, which `codex exec` offers too). Every lane and `steward root` take
-# them as flags (`plain.launch_args`, `orcabackend.launch_args`); a session the owner launches at the root
+# them as flags (`plain.launch_args`, `orcaargv.launch_args`); a session the owner launches at the root
 # takes no flag of steward's, so it reads them from its file there (`init`). Probed on Claude Code 2.1.316
 # and Codex 0.166.
 NO_ASK_CLAUDE = {"permissions": {"deny": ["AskUserQuestion"]}}

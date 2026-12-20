@@ -413,7 +413,7 @@ RECORD = {
     **dict.fromkeys(("task", "dispatch", "run", "terminal"), str),
     **dict.fromkeys(("model", "effort", "resolved", "gitdir", "source"), Path),
     # `identity`: the tree's directory as its Orca start made it, or, before #574, as its first retire found
-    # it, `<st_dev>:<st_ino>` (`orcabackend.restored`)
+    # it, `<st_dev>:<st_ino>` (`orcatree.restored`)
     "identity": str,
     "server": Path,  # the socket of steward's tmux server for a plain lane (`plain.server`), since #449
     "tmp": [Path],
@@ -421,7 +421,7 @@ RECORD = {
     "tmp_env": dict.fromkeys(TMP_NAMES, Path),
     # Whether the start made the agent its own temporary directory (`lanestart.start`), unrecorded before #427
     # `parking`: whether `handoff --park` told the lane to park (`handoffpark.park_lanes`)
-    # `opened`: whether steward opened the lane's terminal, an Orca lane's (`orcabackend._launch`)
+    # `opened`: whether steward opened the lane's terminal, an Orca lane's (`orcastart.OrcaStart._launch`)
     **dict.fromkeys(("launched", "retired", "exited", "tmp_own", "parking", "opened"), bool),
     "argv": [events.ARGUMENT],
     # A pid, as a C int, and whether ps could not tell its start time (`plain._identified`); `sent`, the epoch

@@ -16,6 +16,7 @@ from steward import (
     agenttmp,
     bitcheck,
     blobs,
+    claudedialogs,
     clock,
     config,
     environment,
@@ -32,6 +33,7 @@ from steward import (
     linkcheck,
     mcp,
     orca,
+    orcaargv,
     orcabackend,
     owngit,
     park,
@@ -155,7 +157,7 @@ def start(
     chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
     if chosen == "orca":
         orcabackend.require(environ, reason)  # never falls back to plain
-        if agent == "claude" and (warned := orcabackend.bypass_unaccepted(environ)):
+        if agent == "claude" and (warned := claudedialogs.bypass_unaccepted(environ)):
             raise Refused(warned)
         executable = None  # `steward launch` in the lane's terminal finds it
     else:
@@ -166,12 +168,12 @@ def start(
     servers = mcp.rendered(project, args.kind, agent)
     backend = laneaction.BACKENDS[chosen](root, environ)
     # Read before the lane id, so a Run Orca refuses to name makes nothing; one is bound only as the task is
-    # made (`OrcaBackend.start`), as no command of Orca's unbinds it again (#580)
+    # made (`orcastart.OrcaStart.start`), as no command of Orca's unbinds it again (#580)
     if chosen == "orca":
         try:
             orca.current_run(environ)
         except orca.OrcaError as error:
-            raise Refusal("Orca: ", *orcabackend.said(error)) from None
+            raise Refusal("Orca: ", *orca.said(error)) from None
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
     # A start again of a lane whose new-session gave no answer would run a second agent beside the one that
     # may still start there (#231): refused until a retire or resume of it finds out, or `--agent-stopped`.
@@ -315,9 +317,7 @@ def start(
             session = None
             rendered = mcp.arguments(project, servers, agent, worktree)  # on its role's servers (DESIGN §7)
             if chosen == "orca":  # what `steward launch` runs in the lane's terminal
-                argv = orcabackend.launch_args(
-                    project, lane, agent, servers, rendered, args.model, args.effort
-                )
+                argv = orcaargv.launch_args(project, lane, agent, servers, rendered, args.model, args.effort)
             else:
                 if agent == "claude":
                     session = events.uuid4()
@@ -368,7 +368,7 @@ def start(
                 "effort": args.effort,
                 "session": session,
                 "mcp": [server.name for server in servers],
-                **({"agent_mcp": orcabackend.CODEX_OWN} if chosen == "orca" and agent == "codex" else {}),
+                **({"agent_mcp": orcaargv.CODEX_OWN} if chosen == "orca" and agent == "codex" else {}),
                 "argv": blobs.ref(contents[0]),
                 "spec": blobs.ref(spec.encode()),
                 "brief": brief,

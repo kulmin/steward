@@ -13,7 +13,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import environment, events, log, orcabackend, syncrules
+from steward import codexhome, environment, events, log, syncrules
 from steward.project import ProjectError, resolve, working_dir
 from steward.refusals import Refused, parts
 
@@ -50,13 +50,13 @@ def export(root: Path) -> tuple[Path, int]:
     """Write the project's facts where a Codex root loads them, returning the file and how many notes it
     holds: each note in `<root>/memory/`, the store a Claude coordinator's memory links to (DESIGN §6.4),
     whole and as its bytes, under its name, the index `MEMORY.md` first, into `AGENTS.md` of the root's Codex
-    home (`orcabackend.codex_home`), which codex-cli 0.167.2 loads whole at each start, ahead of the
+    home (`codexhome.codex_home`), which codex-cli 0.167.2 loads whole at each start, ahead of the
     project's own (C7, #524). A note is a file named `*.md` there; a folder (init's `unmerged-<host>-<UTC
     date>/`), a link and a Syncthing conflict copy, which doctor names, are none. It reads the notes and
     writes the file below the root alone, through no link (`events.contents`, `events.replace`), so nothing
     else is read or written. A home holding `AGENTS.override.md`, which Codex loads in place of `AGENTS.md`,
     is refused, as a root started there would run without the notes."""
-    shared, home = root / "memory", orcabackend.codex_home(root, "root")
+    shared, home = root / "memory", codexhome.codex_home(root, "root")
     descriptor = events.beneath(home.parents[1], home, make=True)
     try:
         os.stat("AGENTS.override.md", dir_fd=descriptor, follow_symlinks=False)

@@ -24,7 +24,7 @@ from steward.refusals import Refusal
 # base of a split index (core.splitIndex), kept after it is rewritten until git expires it,
 # `fsmonitor--daemon.ipc` the socket of the core.fsmonitor daemon, which outlives the lane's agent, and the
 # rest is git's bookkeeping. And what steward refuses on apart: the lock of a tree git keeps (`locked`,
-# `laneremove.remove`) and a stale index.lock, which no git reads, a detach naming it (`orcabackend`); and all
+# `laneremove.remove`) and a stale index.lock, which no git reads, a detach naming it (`orcatree`); and all
 # below `modules` (`submodules.checked_out`).
 CLEAN = re.compile(
     r"FETCH_HEAD|COMMIT_EDITMSG|MERGE_RR|EDIT_DESCRIPTION|REPLACE_EDITOBJ|gc\.log(\.lock)?"

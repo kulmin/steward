@@ -118,7 +118,7 @@ def test_the_orca_inbox_watcher_holds_the_run_mailbox_while_it_waits_out_the_int
 ):
     # Taking that heartbeat and returning at once would leave nothing holding the mailbox until the next
     # tick, so a report sent well within the interval would wake the coordinator. One sent during the take
-    # itself, before the pull waits again, still can (`OrcaBackend.inbox`).
+    # itself, before the pull waits again, still can (`orcainbox.OrcaInbox.inbox`).
     lab = orca
     lab.set_behaviour("exec sleep 60")
     lab.started("--kind", "investigate")

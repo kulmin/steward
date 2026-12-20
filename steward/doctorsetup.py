@@ -27,7 +27,7 @@ from steward.config import Config
 from steward.init import ORCA_REMOVE, guard_root, quoted
 from steward.memory import UNMERGED, claude_memory, memory_overrides
 from steward.move import MOVED, claude_dirs, move_record, moved_from, own_gits
-from steward.orcabackend import said
+from steward.orca import said
 from steward.project import ProjectError, registered
 from steward.refusals import Marked, Written
 from steward.repositories import made_by_steward, root_git

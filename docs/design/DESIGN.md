@@ -4316,7 +4316,7 @@ How to handle it flexible?"*
      connector had to be listed twice, while the coordinator is the owner's own session, not a lane steward
      confines, and its servers are those the owner set up. So the bound now holds for lanes alone. Codex's interactive command takes no
      `--ignore-user-config`, so a Codex root session starts as a Codex Orca lane does (C3, #516,
-     `orcabackend.codex_args`), at the root as a Claude root is: on `<root>/local/codex/root` as its
+     `orcaargv.codex_args`), at the root as a Claude root is: on `<root>/local/codex/root` as its
      `CODEX_HOME`, which holds none of the user config and whose `auth.json` links the owner's (a file
      there that is no such link refuses the start, as steward neither deletes a login nor runs on a copy)
      and whose `AGENTS.md` holds the project's notes, exported again at each start (§6.4), with
@@ -4328,7 +4328,7 @@ How to handle it flexible?"*
      lane's, its servers are those a plain `codex` at the root gets, with the coordinator's set on top
      (#649), as a Claude root's are: the servers of the root's own `.codex/config.toml`, which a lane's launch
      disables by name, are left on, and the owner's user servers come from the profile `-p owner`, the file
-     `owner.config.toml` in its home (`orcabackend.owner_servers`). Steward writes that file anew at each
+     `owner.config.toml` in its home (`codexhome.owner_servers`). Steward writes that file anew at each
      start, through no link, from the `[mcp_servers]` tables of the owner's `config.toml`
      (`dispatch.owner_codex_home`), as Codex reads them, so it holds what that config holds now, nothing
      reaches the owner's home (decision 24) and no table, which may hold a token, shows in argv. An owner's
@@ -4359,7 +4359,7 @@ How to handle it flexible?"*
    - **Where it plugs into Orca.** `orca-ide orchestration worker-start` takes no per-launch agent arguments
      or environment (verified in `--help`), so steward launches every Orca lane's agent and Orca dispatches
      into it (B3, #387, for Claude; C1, #512, for Codex). `steward lane start` renders the lane's set and records the launch
-     (`orcabackend.launch_args`) with the lane, as it does a plain lane's argv, in the launch record no lane
+     (`orcaargv.launch_args`) with the lane, as it does a plain lane's argv, in the launch record no lane
      writes and in `lane.started` (`argv`, `mcp`); creates the worktree; opens a terminal there with
      `terminal create --command "exec steward --project <root> launch --role <kind>"`, which Orca types into
      the login shell it starts; and dispatches with `worker-start --task <id> --terminal <handle> --worktree
@@ -4407,7 +4407,7 @@ How to handle it flexible?"*
        in a plain `claude --dangerously-skip-permissions`, or, where it shows none, add the key to the
        user's file by hand); the key only in `managed-settings.json` beside one of them counts for steward
        though Claude ignores it, and the lane stops at the warning. Steward reads the rest in
-       `orcabackend.bypass_unaccepted`, as init's memory check, `memory.claude_memory` and `trust` read them,
+       `claudedialogs.bypass_unaccepted`, as init's memory check, `memory.claude_memory` and `trust` read them,
        through one reader in `environment`: the config directory in NFC (`claude_dir`), where Claude reads its
        settings and the older `.config.json`, while its `.claude.json` is at the path as given
        (`claude_config`); the one list of settings files (`claude_settings`); and one reader
@@ -4440,7 +4440,7 @@ How to handle it flexible?"*
        root's trust does not reach it; Orca writes `projects[<folder>].hasTrustDialogAccepted` into Claude's
        config for every agent it launches (its `claude-folder-trust-file`), which is why every Orca lane's
        worktree on the owner's host has a record of its own, but not for `terminal create`. So steward
-       writes that one record before the launch (`orcabackend.trust`), the one write of steward's into
+       writes that one record before the launch (`claudedialogs.trust`), the one write of steward's into
        another tool's file (§2): in the file Orca picks (`$CLAUDE_CONFIG_DIR/.config.json` if there, else
        `$CLAUDE_CONFIG_DIR` or `$HOME`'s `.claude.json`), keyed by the folder's path and its real path,
        NFC, as Orca keys it, under the lock Claude and Orca take on that file (proper-lockfile's
@@ -4478,7 +4478,7 @@ How to handle it flexible?"*
      must (the rows below hold the evidence):
      - **no user config, the login kept.** Interactive `codex` skips no user config by flag, and a `-c
        mcp_servers={}` empties nothing, as `-c` tables merge into the user config's. So the lane runs on a
-       `CODEX_HOME` of its own, `<root>/local/codex/<lane>` (`orcabackend.codex_home`, mode 700), which
+       `CODEX_HOME` of its own, `<root>/local/codex/<lane>` (`codexhome.codex_home`, mode 700), which
        `steward launch` gives it: the start makes it once the worktree is made, its `auth.json` a symlink to
        the owner's (`auth.json` in the owner's Codex home, below), never a copy, so it has no user
        config to skip, and Codex rotated a fake login through the link, in the one file (C1; the owner's own
@@ -4496,13 +4496,13 @@ How to handle it flexible?"*
      - **one owner's home, wherever steward runs.** The owner's Codex home is `$CODEX_HOME`, else
        `~/.codex` (`dispatch.owner_codex_home`), but a Codex steward runs on a home of its own, a lane's or
        the root's, has steward's in `$CODEX_HOME`. So steward hands that Codex the owner's as well, in
-       `STEWARD_OWNER_CODEX_HOME` (`orcabackend.codex_env`), which the steward commands it runs read first
+       `STEWARD_OWNER_CODEX_HOME` (`codexhome.codex_env`), which the steward commands it runs read first
        (#517): a lane it starts links the owner's `auth.json`, never the root's link, a plain lane runs on
        the owner's home (`dispatch.lane_env`), and a root started inside it finds its home's link the
        owner's. That home comes from the command that starts a lane alone: the tmux server a Codex root
        starts keeps neither name in the global environment its sessions inherit (`plain._run_tmux`), so a
        later lane runs on the home its own start gives. A login link is made only to a file that, its links
-       followed, lies outside steward's homes in `<root>/local/codex/` (`orcabackend.link_login`): one that
+       followed, lies outside steward's homes in `<root>/local/codex/` (`codexhome.link_login`): one that
        would chain through a home of steward's, or dangle at a stale or wrong home, refuses the start;
      - **the folder trusted by flag.** A home with no trust record for the folder shows Codex's trust
        dialog, `--dangerously-bypass-approvals-and-sandbox` or not; typed text there is lost and its Enter
@@ -4646,7 +4646,7 @@ How to handle it flexible?"*
 | A message Orca nudges for survives the root's agent quitting | **No** (C5's spike): with Codex quit and the terminal's bash at its prompt, Orca still typed its nudge there; bash ran its backticked `orca orchestration check --run <run>` as a command substitution, which took the message (read, its delivery acknowledged) and discarded it ("bash: You: command not found"), and the restarted root never saw it. So a watcher's line is carried by its inbox entry, and the Orca message only wakes |
 | `--retry-request` with a UUID of the caller's own makes a send idempotent | **Yes, not relied on** (C5's spike): a first send with a fresh uuid5 went through, and the same again answered the same message id, one message and one nudge. Its help documents it only for reissuing a request Orca reported, so steward's no-double rests on the entry instead |
 | `allowedMcpServers` keeps a claude.ai connector the root lists by its name (`claude.ai Google Drive`) | **No** (B5's live check, claude 2.1.322, 2026-11-13): an entry by name, display name or tool prefix printed "blocked by enterprise policy"; `{"serverUrl": "https://*.anthropic.com/*"}` admitted the Claude Docs connector and kept the user's servers out. Read in the bundle: once one entry is a `serverUrl`, every remote server is matched by URL alone. So the root listed each connector by its URL, until #648 dropped the root's allowlist. The live recheck on #505 admitted the one exact URL listed, beside the root's servers, and kept the user's other servers out; a server at a URL of the set under another name came in too |
-| A Claude root started by `steward root` loads the root's `.mcp.json` and the owner's user servers, and a lane's flags load neither | **Verified** (#648, claude 2.1.348, Linux, 2026-12-16; a scratch project, HOME and XDG dirs under a temporary directory, `env -i`, no Orca reachable, a stdio probe server as both the root's `.mcp.json` server and a user server, the project servers approved in the user settings). `claude -p --output-format stream-json` with the exact argv `steward root` built listed both servers connected, from the root and from a folder below it. Started from a `src/<repo>` checkout holding its own `.mcp.json`, with every project server approved, `steward root` ran claude at the root, which listed the same two and not the checkout's; the same argv run in the checkout added it. With the root's old flags and with an author lane's (`orcabackend.launch_args`, run in a worktree holding the same `.mcp.json`) it listed none. claude.ai connectors were not shown: they need the owner's login, which no isolated run has. Not run on a Mac |
+| A Claude root started by `steward root` loads the root's `.mcp.json` and the owner's user servers, and a lane's flags load neither | **Verified** (#648, claude 2.1.348, Linux, 2026-12-16; a scratch project, HOME and XDG dirs under a temporary directory, `env -i`, no Orca reachable, a stdio probe server as both the root's `.mcp.json` server and a user server, the project servers approved in the user settings). `claude -p --output-format stream-json` with the exact argv `steward root` built listed both servers connected, from the root and from a folder below it. Started from a `src/<repo>` checkout holding its own `.mcp.json`, with every project server approved, `steward root` ran claude at the root, which listed the same two and not the checkout's; the same argv run in the checkout added it. With the root's old flags and with an author lane's (`orcaargv.launch_args`, run in a worktree holding the same `.mcp.json`) it listed none. claude.ai connectors were not shown: they need the owner's login, which no isolated run has. Not run on a Mac |
 | A Codex root started by `steward root` gets the owner's user servers and its root's `.codex/config.toml` servers with the set on top, a Codex lane neither, and an unattended restart of it stops at no trust or approval prompt | **Verified** (#649, codex-cli 0.177.4, Linux, 2026-12-16; `env -i`, a scratch HOME, owner Codex home and project, fake `orca`/`orca-ide` that refuse and were never called, a stdio probe server as an owner's user server and as a root `.codex/config.toml` server, and an owner's server named as the set's `dokploy-staging`). `codex mcp list` with `steward root`'s options at the root listed `user-probe`, `project-probe` and the set's `dokploy-staging` (the owner's same-named one left out); with an author lane's options in a worktree whose checkout tracks the same `.codex/config.toml`, only `project-probe`, disabled; with the root options of a8f7955, `project-probe` disabled and no `user-probe`. Typed into a tmux pane as `watch restart` types it, `steward root --again ""` and then `--again <id>` each took the restart prompt straight into the session, which stopped only at the dummy login's 401, and both probes started; no dialog showed, and the owner's home was not written |
 
 ## 8. Rules carry-over

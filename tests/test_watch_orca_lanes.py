@@ -12,7 +12,7 @@ import pytest
 from helpers import LATER, T0, logged, report, steward
 from lanefixtures import data_of, fake_orca, git
 
-from steward import inbox, lanes, lanewatch, orcaterminals, watch
+from steward import inbox, lanerecord, lanes, lanewatch, orcaterminals, watch
 from steward.log import fitted
 from steward.orcabackend import OrcaBackend
 from steward.refusals import Written
@@ -22,7 +22,7 @@ def test_an_orca_lane_a_reply_wakes_before_the_lock_is_dead_once_its_worker_is_g
     # Nothing relaunches an Orca lane, so the reply it can no longer read leaves it DEAD on this tick.
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "orca"})
     record = {"backend": "orca", "dispatch": "ctx_1", "worktree": str(project / "removed")}
-    lanes.write_record(project, "lane_1", record)
+    lanerecord.write_record(project, "lane_1", record)
     report(project, "lane_1", "lane.ask", {"question": "Which way?", "options": []})
     rows = lanes.history(project, "lane_1")
     reply = {"ask": rows[-1]["id"], "text": "left"}
@@ -201,7 +201,7 @@ def test_an_orca_lane_whose_terminal_or_worker_orca_cannot_show_is_still_judged_
     lab.set_behaviour("git commit --quiet --allow-empty -m local; exec sleep 60")
     old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
     lane = lab.started("--kind", "author", env=old)
-    worktree = lanes.record(lab.root, lane)["worktree"]
+    worktree = lanerecord.record(lab.root, lane)["worktree"]
     lab.wait(lambda: git("log", "-1", "--format=%s", cwd=worktree) == "local", what="its commit", lane=lane)
     real = inbox.orca.call
 
@@ -213,7 +213,7 @@ def test_an_orca_lane_whose_terminal_or_worker_orca_cannot_show_is_still_judged_
     capsys.readouterr()
     with monkeypatch.context() as patched:
         if fails == "a stale handle":
-            lanes.update_record(lab.root, lane, terminal="term_forgotten")
+            lanerecord.update_record(lab.root, lane, terminal="term_forgotten")
         elif fails == "terminal show in time":
             patched.setattr(inbox.orca, "call", unanswered)
         else:
@@ -255,7 +255,7 @@ def test_a_prompt_is_said_once_per_wait_orca_stamps_with_a_secret_it_shows_withh
     # the command, which may hold a token: withheld, never refused, which would lose the PROMPT.
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "orca"})
     record = {"backend": "orca", "dispatch": "ctx_1", "terminal": "term_1", "worktree": str(project / "no")}
-    lanes.write_record(project, "lane_1", record)
+    lanerecord.write_record(project, "lane_1", record)
     token = "ghp_" + "S" * 36  # a stand-in
     preview = f"Bash command\n  curl -H 'Authorization: token {token}' https://example.com\nProceed?"
 
@@ -310,12 +310,12 @@ def test_a_worker_list_read_before_a_lanes_dispatch_was_recorded_never_judges_th
     lab = orca
     lab.set_behaviour("exec sleep 60")
     running, starting = lab.started("--kind", "investigate"), lab.started("--kind", "investigate")
-    record = lanes.record(lab.root, starting)
-    lanes.update_record(lab.root, starting, dispatch=None)  # still in `worker-start`
+    record = lanerecord.record(lab.root, starting)
+    lanerecord.update_record(lab.root, starting, dispatch=None)  # still in `worker-start`
     set_dispatch_status(lab, record["dispatch"], "pending")
     backend = OrcaBackend(lab.root, os.environ)
     assert backend.alive(running)  # the tick reads the Run's worker list
-    lanes.update_record(lab.root, starting, dispatch=record["dispatch"])  # recorded on its return
+    lanerecord.update_record(lab.root, starting, dispatch=record["dispatch"])  # recorded on its return
     set_dispatch_status(lab, record["dispatch"], "dispatched")
     assert backend.alive(starting)
 

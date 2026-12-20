@@ -6,7 +6,18 @@ import sys
 import pytest
 from helpers import steward, write_script
 
-from steward import cache, inbox, inboxlog, inboxwatch, init, lanes, safefiles, watch, watchcmd
+from steward import (
+    cache,
+    inbox,
+    inboxlog,
+    inboxwatch,
+    init,
+    lanelock,
+    lanerecord,
+    safefiles,
+    watch,
+    watchcmd,
+)
 from steward.expect import close_lane as expectations_close
 from steward.orca import call as orca_call
 from steward.orcaworkers import ensure_run
@@ -117,7 +128,7 @@ def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(
     top = tops.get(taker, safefiles.local_dir(project))
     top.mkdir(exist_ok=True)
     bit, mode, refused, cause = LOCKS[taker]
-    for directory in (cache.monitors_dir(project), lanes.state_dir(project)):
+    for directory in (cache.monitors_dir(project), lanerecord.state_dir(project)):
         directory.mkdir(parents=True, exist_ok=True)
     cache.refresh(project).close()
     if not (top / bit).exists():
@@ -128,7 +139,7 @@ def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(
     slow = {**os.environ, "ORCA_CLI_COMMAND": str(write_script(tmp_path / "orca-slow", "exec sleep 60"))}
 
     def lane_lock():
-        with lanes.locked(project, "lane_a"):
+        with lanelock.locked(project, "lane_a"):
             pass
 
     take = {
@@ -142,8 +153,8 @@ def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(
         "expectations": lambda: expectations_close(project, os.environ, "lane_a"),
         "watcher's probe": lambda: watch.running(project, "inbox"),
         "lane's lock": lane_lock,
-        "lane's probe": lambda: lanes.held(project, "lane_a"),
-        "launch record's lock": lambda: lanes.update_record(project, "lane_a", retired=True),
+        "lane's probe": lambda: lanelock.held(project, "lane_a"),
+        "launch record's lock": lambda: lanerecord.update_record(project, "lane_a", retired=True),
         "Orca lock": lambda: ensure_run(os.environ, project, "steward project"),
         "init lock": lambda: init.init(project, dict(os.environ)),
         "first init lock": lambda: init.init(project, {**os.environ, "XDG_CONFIG_HOME": str(top)}),

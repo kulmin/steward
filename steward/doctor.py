@@ -22,7 +22,7 @@ from steward import (
     doctortools,
     environment,
     eventread,
-    lanes,
+    lanerecord,
     log,
     orca,
     orcacoordinator,
@@ -80,7 +80,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         resolution = resolve(flag, environ, cwd)
         root = resolution.root
         project = {"root": str(root), "source": resolution.source}
-        launches = lanes.records(root)
+        launches = lanerecord.records(root)
         config = load(root)
         check("project", "OK", f"{root} (from {resolution.source})")
         for key in config.unknown_keys:
@@ -90,7 +90,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
 
     role, lane, why = environment.role(environ, cwd, root, launches)
     # Where this process's Orca terminal must be: its lane's recorded worktree, else the project root.
-    at = lanes.worktrees(launches).get(lane) if role == "lane" else config.root if config else None
+    at = lanerecord.worktrees(launches).get(lane) if role == "lane" else config.root if config else None
     in_terminal, terminal = orcacoordinator.in_terminal(environ, at)
     # Doctor checks what this caller's own commands use. A lane's use the backend it started on, which its
     # launch record holds (read without the cache, as the role is), whatever dispatch.backend says now, and
@@ -99,7 +99,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     # any backend. A caller of unknown role does neither, and none of its commands use Orca.
     refused = None
     if role == "lane":
-        launch, refused = lanes.write_gate(root, lane) if root else (None, None)
+        launch, refused = lanerecord.write_gate(root, lane) if root else (None, None)
         chosen, reason = (
             (launch["backend"], (Written(lane), " started on it"))
             if launch
@@ -110,7 +110,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             config.backend if config else DEFAULT_BACKEND, (in_terminal, terminal)
         )
     coordinator = config is not None and role == "coordinator"
-    runs = lanes.orca_runs(launches, kept(root)) if coordinator else {}
+    runs = lanerecord.orca_runs(launches, kept(root)) if coordinator else {}
     uses = chosen == "orca" and role != "unknown" and not refused
     needs_orca = uses or bool(runs)
     cli = orca.cli(environ)

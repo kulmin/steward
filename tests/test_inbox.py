@@ -6,7 +6,7 @@ from pathlib import Path
 
 from helpers import T0, forge, logged, masked, on_host, planted, report, steward
 
-from steward import blobs, events, filesystem, inbox, lanes
+from steward import blobs, events, filesystem, inbox, lanerecord, lanes
 from steward.log import fitted
 from steward.refusals import Written
 
@@ -75,7 +75,7 @@ def test_the_ack_of_a_lanes_done_retires_it_and_keeps_a_tree_that_holds_work_sto
     assert acked.returncode == 0 and lab.status(clean) == "done", acked.stderr
     (heading, *entries) = acked.stdout.splitlines()
     assert re.fullmatch(r"DELIVERY d_\w+ 2 worker_done", heading) and len(entries) == 2, acked.stdout
-    trees = {lane: Path(lanes.record(lab.root, lane)["worktree"]) for lane in (clean, dirty)}
+    trees = {lane: Path(lanerecord.record(lab.root, lane)["worktree"]) for lane in (clean, dirty)}
     done = steward("inbox", "drain", "--ack", heading.split()[1], cwd=lab.root)
     assert (done.returncode, done.stdout) == (0, f"retired {clean}\n"), done.stderr
     assert lab.status(clean) == "retired" and not trees[clean].exists()

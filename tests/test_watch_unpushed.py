@@ -10,7 +10,7 @@ import pytest
 from helpers import LATER, T0, logged
 from lanefixtures import git
 
-from steward import cache, children, lanes, lanewatch
+from steward import cache, children, lanerecord, lanewatch
 
 
 @pytest.mark.parametrize("plant", ["pointer", "worktree config"])
@@ -22,7 +22,7 @@ def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch,
     lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed"')
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
-    record = lanes.record(lab.root, lane)
+    record = lanerecord.record(lab.root, lane)
     worktree, gitdir, marker = Path(record["worktree"]), Path(record["gitdir"]), lab.tmp / "planted-ran"
     planted = worktree / "gpg.sh"
     planted.write_text(f"#!/bin/sh\ntouch {marker}\n")
@@ -72,7 +72,7 @@ def test_unpushed_runs_no_git_through_a_link_in_a_live_lanes_git_directory(plain
     lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed"')
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
-    record = lanes.record(lab.root, lane)
+    record = lanerecord.record(lab.root, lane)
     logs, other = Path(record["gitdir"]) / "logs", lab.tmp / "other"
     logs.rename(other)
     logs.symlink_to(other)
@@ -98,7 +98,7 @@ def test_unpushed_counts_the_commits_of_a_lane_whose_tree_holds_a_file_named_hea
     lab.set_behaviour('echo x > HEAD && git add HEAD && git commit --quiet -m "not pushed"')
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
-    record, written = lanes.record(lab.root, lane), []
+    record, written = lanerecord.record(lab.root, lane), []
     lanewatch._unpushed(
         lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(text), set()
     )
@@ -135,7 +135,7 @@ def test_a_lane_pushed_by_url_counts_only_its_commits_past_a_fresh_open_pr_head_
     old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
     lane = lab.started("--kind", "author", "--branch", "steward/work", env=old)
     lab.wait_unlocked(lane, "lane.exited")
-    worktree = lanes.record(lab.root, lane)["worktree"]
+    worktree = lanerecord.record(lab.root, lane)["worktree"]
     git("push", "--quiet", f"file://{lab.origin}", f"{mirrored}:refs/heads/steward/work", cwd=worktree)
     assert git("for-each-ref", "refs/remotes/origin/steward", cwd=worktree) == ""
     head = git("rev-parse", mirrored, cwd=worktree)

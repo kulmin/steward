@@ -10,7 +10,7 @@ import types
 import pytest
 from helpers import LATER, T0, logged, report
 
-from steward import blobs, lanes, lanewatch, process
+from steward import blobs, lanerecord, lanes, lanewatch, process
 
 
 def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(plain, capsys):
@@ -26,7 +26,7 @@ def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(
     sleeping = [sys.executable, "-c", "import time; time.sleep(60)", "lane", "supervise", lane]
     ending = subprocess.Popen(sleeping, start_new_session=True)
     try:
-        written = lanes.record_path(lab.root, lane)
+        written = lanerecord.record_path(lab.root, lane)
         found = json.loads(written.read_text())
         supervisor = found["supervisor"] | {"pid": ending.pid, "pid_start": process.start_time(ending.pid)}
         written.write_text(json.dumps(found | {"argv": [*found["argv"], "--x\0"], "supervisor": supervisor}))
@@ -54,7 +54,7 @@ def test_a_message_no_relaunch_delivers_any_more_is_said_once_with_its_step(plai
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
-    written = lanes.record_path(lab.root, lane)
+    written = lanerecord.record_path(lab.root, lane)
     found = json.loads(written.read_text())
     written.write_text(json.dumps(found | {"argv": [*found["argv"], "--x\0"]}))  # so every relaunch refuses
     watcher = watching("lanes", lab.root)
@@ -87,7 +87,7 @@ def test_a_message_no_relaunch_delivers_is_undelivered_exactly_when_nothing_runs
     runs, cause = SPENT[case]
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "plain"})
     record = {"backend": "plain", "supervisor": {"pid": 1}, "session": "s1", "worktree": str(project / "no")}
-    lanes.write_record(project, "lane_1", record)
+    lanerecord.write_record(project, "lane_1", record)
     report(project, "lane_1", "lane.heartbeat", {"phase": "implementing"})
     refused = case.endswith("refused")
     if refused:

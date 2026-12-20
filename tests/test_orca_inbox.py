@@ -11,7 +11,7 @@ import pytest
 from helpers import STEP, logged, steward
 from lanefixtures import DONE, OTHER, fake_orca, orca_send, run_mailbox, taken
 
-from steward import inbox, inboxcmd, inboxwatch, lanecmd, lanes
+from steward import inbox, inboxcmd, inboxwatch, lanecmd, lanelock, lanerecord, lanes
 from steward.refusals import Refusal, Written
 
 
@@ -24,8 +24,8 @@ def test_the_inbox_pulls_no_run_but_one_a_live_orca_lane_recorded(project, launc
     # A launch record stays after `lane retire`, and a plain lane reports to the log: were either counted,
     # every pull would ask Orca for a Run no lane reports to. A start records its Run once its task is made,
     # and a pull with no Run would read whatever mailbox the caller's terminal has.
-    lanes.write_record(project, "lane_x", launch)
-    assert lanes.orca_runs(lanes.records(project)) == {}
+    lanerecord.write_record(project, "lane_x", launch)
+    assert lanerecord.orca_runs(lanerecord.records(project)) == {}
 
 
 @pytest.mark.parametrize(
@@ -136,7 +136,7 @@ def test_a_pull_reads_the_run_its_terminal_coordinates_and_names_each_other_run(
     third = created["result"]["run"]["id"]
     send = ["orchestration", "send", "--to", f"run:{third}", "--type", "status", "--subject", "theirs"]
     subprocess.run(["orca-ide", *send, "--json"], env=env, check=True, capture_output=True)
-    run = {lane: lanes.record(lab.root, lane)["run"] for lane in started}
+    run = {lane: lanerecord.record(lab.root, lane)["run"] for lane in started}
     mine = None if reader is None else started[reader]
     coordinated = run[mine] if mine else third
     drain = steward("inbox", "drain", cwd=lab.root, env=terminal)
@@ -155,7 +155,7 @@ def test_a_pull_reads_the_run_its_terminal_coordinates_and_names_each_other_run(
 def test_a_watcher_says_a_run_it_cannot_pull_once_though_orca_once_did_not_answer(project, monkeypatch):
     # Gate r1's probe on PR #84: refused, then unanswered, then refused again was said twice, each a line
     # that wakes the coordinator. A pull Orca did not answer tells nothing about the Run.
-    lanes.write_record(project, "lane_x", {"backend": "orca", "run": "run_a"})
+    lanerecord.write_record(project, "lane_x", {"backend": "orca", "run": "run_a"})
     answers = iter(
         [inbox.orca.OrcaError("refused"), inbox.orca.Unanswered("none"), inbox.orca.OrcaError("refused")]
     )
@@ -173,7 +173,7 @@ def test_a_watcher_says_a_run_it_cannot_pull_once_though_orca_once_did_not_answe
 def test_a_refusal_of_orca_that_no_event_can_hold_is_said_once_with_its_remedy(project, monkeypatch):
     # Orca's refusal of a kept Run's pull holds a token and a surrogate: NOPULL withholds only what Orca said,
     # keeps steward's reason and the owner's remedy, and is recorded once, not refused on every tick.
-    lanes.write_record(project, "lane_x", {"backend": "orca", "run": "run_a", "retired": True})
+    lanerecord.write_record(project, "lane_x", {"backend": "orca", "run": "run_a", "retired": True})
     inbox.keep(project, "run_a", True)
 
     def check(*args, **kwargs):
@@ -200,7 +200,7 @@ def test_a_pull_says_what_orca_said_after_steward_s_words(project, monkeypatch, 
         )
 
     for run in ("run_a", "run_b") if answer == "another Run" else ("run_a",):
-        lanes.write_record(project, f"lane_{run}", {"backend": "orca", "run": run, "retired": True})
+        lanerecord.write_record(project, f"lane_{run}", {"backend": "orca", "run": run, "retired": True})
         inbox.keep(project, run, True)
     monkeypatch.setattr(inbox.orcamessages, "check", refuse)
     monkeypatch.setattr(
@@ -270,7 +270,7 @@ def test_a_report_the_pull_meets_before_its_lane_logged_it_is_logged_and_deliver
     pull = threading.Thread(
         target=lambda: said.append(inbox.deliver(lab.root, dict(os.environ), actor="root"))
     )
-    with lanes.locked(lab.root, lane):
+    with lanelock.locked(lab.root, lane):
         orca_send(lab, lane, "worker_done", *DONE)
         (message,) = run_mailbox(lab)
         pull.start()

@@ -12,16 +12,7 @@ import pytest
 from handofffixtures import drained, logged, park, refused, told, unchanged
 from lanefixtures import git, stop
 
-from steward import (
-    blobs,
-    cli,
-    filesystem,
-    handoffpark,
-    laneaction,
-    lanes,
-    process,
-    refusals,
-)
+from steward import blobs, cli, filesystem, handoffpark, laneaction, lanerecord, lanes, process, refusals
 from steward.move import PAUSED
 from steward.project import register
 
@@ -53,7 +44,7 @@ def test_a_handoff_parks_each_live_lane_or_refuses_by_name_handing_nothing_off(
     )
     lane = lab.started("--kind", "author")
     branch = f"steward/{lane.lower()}"
-    worktree = Path(lanes.record(lab.root, lane)["worktree"])
+    worktree = Path(lanerecord.record(lab.root, lane)["worktree"])
     try:
         # Named while it has not reported done
         assert told(lab, monkeypatch, capsys, lane).startswith(
@@ -150,8 +141,8 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
         if state in SECOND:
             told.append(second := lab.started("--kind", "author", spec="Do the other thing."))
             # Its supervisor on record, so no write of the start's comes after a case's
-            lab.wait(lambda: (lanes.record(lab.root, second).get("supervisor") or {}).get("pid"))
-            path = lanes.record_path(lab.root, second)
+            lab.wait(lambda: (lanerecord.record(lab.root, second).get("supervisor") or {}).get("pid"))
+            path = lanerecord.record_path(lab.root, second)
             record = json.loads(path.read_text())
         if state == "unbriefed":
             sha = blobs.ref(b"Do the other thing.").removeprefix(blobs.PREFIX)
@@ -161,11 +152,11 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
                 json.dumps({key: record[key] for key in record if key not in ("slug", "started")})
             )
         elif state == "exited":
-            lanes.update_record(lab.root, second, exited=True, session=None)
+            lanerecord.update_record(lab.root, second, exited=True, session=None)
         elif state == "unresolved":
-            lanes.update_record(lab.root, second, supervisor={"tmux": "steward-x"})
+            lanerecord.update_record(lab.root, second, supervisor={"tmux": "steward-x"})
         elif state == "undispatched":
-            lanes.update_record(lab.root, second, backend="orca")
+            lanerecord.update_record(lab.root, second, backend="orca")
         elif state == "code":
             (lab.tool / "README").write_text("changed\n")
         elif state == "vault":
@@ -179,17 +170,17 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
             if state == "inbox":
                 lanes.append(lab.root, "lane_2", "lane.retired", {}, environ, by="root")
         elif state == "unretired":
-            lanes.write_record(lab.root, "lane_2", {"backend": "plain", "kind": "author"})
+            lanerecord.write_record(lab.root, "lane_2", {"backend": "plain", "kind": "author"})
         elif state == "supervisor":
             sleeper = subprocess.Popen(["sleep", "60"])
             supervisor = {"pid": sleeper.pid, "pid_start": process.start_time(sleeper.pid)}
             record = {"backend": "plain", "retired": True, "supervisor": supervisor}
-            lanes.write_record(lab.root, "lane_2", record)
+            lanerecord.write_record(lab.root, "lane_2", record)
         elif state == "reappeared":
             tree = lab.root / "local" / "worktrees" / "lane_2"
             tree.mkdir(parents=True)
             record = {"backend": "plain", "retired": True, "parking": True, "parked": "ab" * 20}
-            lanes.write_record(lab.root, "lane_2", {**record, "worktree": str(tree)})
+            lanerecord.write_record(lab.root, "lane_2", {**record, "worktree": str(tree)})
             lanes.append(lab.root, "lane_2", "lane.parked", {"head": "ab" * 20}, environ, by="root")
         elif state == "unpausable":
             syncthing.configure(isolated_env, "127.0.0.1:1")  # no Syncthing answers there
@@ -212,9 +203,11 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
             assert status is None or said.endswith(f". The lanes: lane_2 ({status})\n")
         assert unchanged(lab) and not syncthing.patched
         for lane in told:  # each still live, untold, unstopped, its tree there
-            assert "lane.message" not in lab.kinds(lane) and not lanes.record(lab.root, lane).get("parking")
+            assert "lane.message" not in lab.kinds(lane) and not lanerecord.record(lab.root, lane).get(
+                "parking"
+            )
             assert not {"lane.stopped", "lane.retired"} & set(lab.kinds(lane))
-            assert Path(lanes.record(lab.root, lane)["worktree"]).is_dir()
+            assert Path(lanerecord.record(lab.root, lane)["worktree"]).is_dir()
     finally:
         if sleeper:
             sleeper.kill()
@@ -248,8 +241,8 @@ def test_a_park_of_a_lane_whose_record_names_no_repo_asks_the_origin_project_tom
         "steward lane done --outcome succeeded --body parked\n"
     )
     lane = lab.started("--kind", "author")
-    lab.wait(lambda: (lanes.record(lab.root, lane).get("supervisor") or {}).get("pid"))
-    path = lanes.record_path(lab.root, lane)  # as an older steward's names none (#125)
+    lab.wait(lambda: (lanerecord.record(lab.root, lane).get("supervisor") or {}).get("pid"))
+    path = lanerecord.record_path(lab.root, lane)  # as an older steward's names none (#125)
     path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "slug"}))
     try:
         told(lab, monkeypatch, capsys, lane)
@@ -270,7 +263,7 @@ def test_a_park_refuses_a_lane_it_cannot_tell_or_whose_head_it_cannot_read(
         else "steward lane done --outcome succeeded --body done\n"
     )
     lane = lab.started("--kind", "author")
-    launch = lanes.record(lab.root, lane)
+    launch = lanerecord.record(lab.root, lane)
     try:
         if state == "untellable":
 
@@ -280,7 +273,7 @@ def test_a_park_refuses_a_lane_it_cannot_tell_or_whose_head_it_cannot_read(
             monkeypatch.setattr(laneaction.BACKENDS["plain"], "send", unsent)
         else:  # told by an earlier run, it reported done, which the coordinator drained, an ack that leaves
             # it to the park; then its tree and git directory went
-            lanes.update_record(lab.root, lane, parking=True)
+            lanerecord.update_record(lab.root, lane, parking=True)
             lab.wait_kind(lane, "lane.exited")
             assert cli.main(["inbox", "drain"]) == 0
             delivery = capsys.readouterr().out.split()[1]
@@ -294,7 +287,9 @@ def test_a_park_refuses_a_lane_it_cannot_tell_or_whose_head_it_cannot_read(
                 f"steward handoff: lane {lane} cannot be told to park: tmux cannot reach it; retire it with "
                 f"`steward lane retire {lane}` instead, then hand off"
             )
-            assert "lane.message" not in lab.kinds(lane) and not lanes.record(lab.root, lane).get("parking")
+            assert "lane.message" not in lab.kinds(lane) and not lanerecord.record(lab.root, lane).get(
+                "parking"
+            )
         else:
             assert said.startswith(
                 f"steward handoff: lane {lane} is stopped, not parked: steward cannot read lane {lane}'s "

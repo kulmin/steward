@@ -9,14 +9,14 @@ from contextlib import closing
 import pytest
 from helpers import GITHUB_TOKEN, old_host_id, steward
 
-from steward import blobs, cache, lanes, report
+from steward import blobs, cache, lanerecord, report
 
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(8)
 
 
 def lane(root, ident):
     """The environment of `ident`, a live lane as this host's launch record holds it."""
-    lanes.write_record(root, ident, {"backend": "plain", "kind": "author"})
+    lanerecord.write_record(root, ident, {"backend": "plain", "kind": "author"})
     return {"STEWARD_LANE": ident}
 
 

@@ -37,6 +37,8 @@ from steward import (
     eventread,
     events,
     gitrun,
+    lanelive,
+    lanerecord,
     lanes,
     leaselog,
     log,
@@ -126,7 +128,7 @@ def sections(
             head = (state.parked or {}).get("head") if state else None
             at = f" at {head[:12]}" if isinstance(head, str) and gitrun.SHA.fullmatch(head) else ""
             # A command names a lane id alone: any other id is the log's text, which a lane may write
-            named = lanes.NAME.fullmatch(row["id"])
+            named = lanerecord.NAME.fullmatch(row["id"])
             then = (
                 f"steward lane redispatch {row['id']}"
                 if named
@@ -189,7 +191,7 @@ def _unfinished(root: Path, connection: sqlite3.Connection) -> dict[str, dict]:
     started = {row["id"] for row in connection.execute("SELECT id FROM lanes")}
     return {
         lane: record
-        for lane, record in lanes.records(root).items()
+        for lane, record in lanerecord.records(root).items()
         if lane not in started and not record.get("retired")
     }
 
@@ -238,7 +240,7 @@ def memory(
         available, total = host_memory(environ)
     except Refused as error:
         return [str(error)], str(error)
-    host = lanes.on_host(project.root, environ)
+    host = lanelive.on_host(project.root, environ)
     least, source = floor(project, total)
     young = sum(lane != besides and lanes.age(lane, environ) < RAMP for _, lane in host.live)
     needs = least + LANE_MB * (1 + young)

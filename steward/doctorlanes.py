@@ -13,6 +13,9 @@ from steward import (
     cache,
     dispatch,
     filesystem,
+    lanelive,
+    lanelock,
+    lanerecord,
     lanes,
     lanetree,
     log,
@@ -97,12 +100,12 @@ def agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, st
 def unlive_folders(root: Path) -> list[tuple[str, ...]]:
     """Each folder in `local/worktrees/` of no live lane, with what it takes on disk and the step that frees
     it (#687): a settled or stopped lane's, or one the log calls running that steward's own liveness test
-    finds nothing of (`lanes._lives`, #694), whose retire removes it once its work is pushed or says what it
+    finds nothing of (`lanelive.lives`, #694), whose retire removes it once its work is pushed or says what it
     keeps; or any other, whose work steward cannot tell, as no git of steward's runs in a tree a lane wrote
     (`lane_git`), a retired lane's too: its retire left nothing there, so the folder was made again after it.
     Never one a process works in (its working directory) or whose lane's lock is held, as a start holds it
-    until its agent works there (`lanes._lives`), nor a link. A tree Orca moved aside to delete is its lane's
-    only when that lane is its one owner (`orcatree.owners`), the rule a retire moves it back by. The
+    until its agent works there (`lanelive.lives`), nor a link. A tree Orca moved aside to delete is its
+    lane's only when that lane is its one owner (`orcatree.owners`), the rule a retire moves it back by. The
     records are read after the folders are listed: a start writes its record before it makes its tree, so a
     lane starting meanwhile is never taken for unrecorded."""
     try:
@@ -113,7 +116,7 @@ def unlive_folders(root: Path) -> list[tuple[str, ...]]:
         )
         with contextlib.closing(cache.refresh(root)) as connection:
             statuses = dict(connection.execute("SELECT id, status FROM lanes").fetchall())
-        launches = lanes.records(root)
+        launches = lanerecord.records(root)
     except FileNotFoundError:
         return []
     except log.ERRORS as error:  # a `local/` or cache this user cannot read, say
@@ -122,8 +125,10 @@ def unlive_folders(root: Path) -> list[tuple[str, ...]]:
     for folder in folders:
         owners = orcatree.owners(launches, folder)
         lane = owners[0] if len(owners) == 1 else folder.name  # `.orca-trash` names no lane
-        try:  # what steward cannot read counts as live, as in `lanes._lives`
-            if (lanes.NAME.fullmatch(lane) and lanes.held(root, lane)) or process.inside(str(folder))[0]:
+        try:  # what steward cannot read counts as live, as in `lanelive.lives`
+            if (lanerecord.NAME.fullmatch(lane) and lanelock.held(root, lane)) or process.inside(str(folder))[
+                0
+            ]:
                 continue
         except (OSError, refusals.Refused):
             continue
@@ -131,7 +136,8 @@ def unlive_folders(root: Path) -> list[tuple[str, ...]]:
         if launch and not launch.get("retired"):
             if status in lanes.TERMINAL:
                 state = f"is {status}"
-            elif status in ("starting", "running") and not lanes._lives(root, lane):  # a reboot or kill, say
+            # a reboot or kill, say
+            elif status in ("starting", "running") and not lanelive.lives(root, lane):
                 state = f"is {status} by the log, but nothing of it runs (no lock, supervisor or process)"
             else:
                 continue

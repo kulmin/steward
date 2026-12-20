@@ -9,7 +9,7 @@ from doctorfixtures import IN_ORCA, READS, in_orca, orca_path
 from helpers import GITHUB_TOKEN, ORCA_FAKES, WITHHELD, steward, write_script
 from lanefixtures import DEEP, git
 
-from steward import claudedialogs, doctor, environment, eventread, events, lanes, orca
+from steward import claudedialogs, doctor, environment, eventread, events, lanerecord, orca
 
 # Doctor's own project root, in place of conftest's
 project = doctorfixtures.project
@@ -90,7 +90,7 @@ def test_orca_reachability(project, fake_bin, monkeypatch, fake, cli_command, re
 )
 def test_role(project, environ, where, role):
     # The role line gives the role's own reason, so an unknown one says why the cwd was refused.
-    lanes.write_record(project, "lane_1", {"backend": "plain", "kind": "author"})
+    lanerecord.write_record(project, "lane_1", {"backend": "plain", "kind": "author"})
     cwd = (project / where).resolve()
     cwd.mkdir(parents=True, exist_ok=True)
     environ = {**os.environ, **environ}
@@ -98,7 +98,7 @@ def test_role(project, environ, where, role):
     line = next(check for check in report["checks"] if check["name"] == "role")
     assert (report["role"], line["detail"]) == (
         role,
-        f"{role} ({''.join(environment.role(environ, cwd, project, lanes.records(project))[2])})",
+        f"{role} ({''.join(environment.role(environ, cwd, project, lanerecord.records(project))[2])})",
     )
 
 
@@ -168,7 +168,7 @@ def test_only_the_coordinator_has_an_inbox_line_and_a_lane_needs_the_backend_it_
     write_script(fake_bin / "orca-ide", ORCA_FAKES[fake])
     toml = project / "project.toml"
     toml.write_text(toml.read_text().replace('backend = "auto"', f'backend = "{configured}"'))
-    lanes.write_record(project, "lane_01O", {"backend": started, "kind": "author", "run": "run_x"})
+    lanerecord.write_record(project, "lane_01O", {"backend": started, "kind": "author", "run": "run_x"})
     cwd = (project / where).resolve()
     cwd.mkdir(parents=True, exist_ok=True)
     report = doctor.diagnose(str(project), {**os.environ, **IN_ORCA, **environ}, cwd)
@@ -193,7 +193,7 @@ def test_a_lanes_doctor_fails_while_the_write_gate_refuses_its_commands(
     # run (#89).
     if retired:
         record = {"backend": "orca", "kind": "author", "run": "run_x", "retired": True}
-        lanes.write_record(project, lane, record)
+        lanerecord.write_record(project, lane, record)
     report = doctor.diagnose(str(project), {**os.environ, "STEWARD_LANE": lane}, project)
     checks = {check["name"]: (check["status"], check["detail"]) for check in report["checks"]}
     assert checks["role"] == ("FAIL", f"lane (STEWARD_LANE={lane}); {refusal.format(root=project)}")
@@ -289,7 +289,7 @@ def test_only_the_coordinators_doctor_registers_in_orca_and_checks_every_lanes_w
     kept.mkdir(parents=True)
     for lane, worktree in (("lane_01K", kept), ("lane_01G", tmp_path / "gone")):
         record = {"backend": "plain", "kind": "author", "worktree": str(worktree)}
-        lanes.write_record(project, lane, record)
+        lanerecord.write_record(project, lane, record)
     write_script(fake_bin / "orca-ide", ORCA_FAKES["stateful"])
     monkeypatch.setenv("FAKE_ORCA_STATE", str(tmp_path / "orca"))
     monkeypatch.chdir(project / where)  # in the coordinator's terminal

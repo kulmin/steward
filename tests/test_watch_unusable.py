@@ -20,7 +20,7 @@ from steward import (
     expectwatch,
     inbox,
     inboxwatch,
-    lanes,
+    lanerecord,
     locks,
     safefiles,
     watch,
@@ -221,7 +221,7 @@ def test_a_refusal_a_watcher_meets_is_one_line(project, monkeypatch, capsys, sur
         watch.attempt("lanes", refuse)
         prefix = "steward watch lanes"
     else:
-        lanes.write_record(project, "lane_x", {"backend": "orca", "run": "run_a"})
+        lanerecord.write_record(project, "lane_x", {"backend": "orca", "run": "run_a"})
         monkeypatch.setattr(inbox.orcamessages, "check", refuse)
         inboxwatch._tick(project, dict(os.environ), 0.0)
         prefix = "steward: the Orca inbox"

@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
 
-from steward import events, lanes, secretrequest, secretsocket, secrettool, totpcode
+from steward import events, lanerecord, lanes, secretrequest, secretsocket, secrettool, totpcode
 from steward.config import Config
 from steward.filesystem import probe
 from steward.refusals import Marked, Refusal, Refused, Written
@@ -86,7 +86,7 @@ class KeePassXC:
             refused = Marked(("refused: the vault's agent serves no request of these names",))
             raise Refusal(*refused.marked("The request names", Written(", ".join(unknown))))
         lane = request["lane"]
-        if lane is not None and not lanes.NAME.fullmatch(secretrequest.text(lane)):
+        if lane is not None and not lanerecord.NAME.fullmatch(secretrequest.text(lane)):
             raise ValueError("a request names no lane")
         if "list" in request:
             group = secretrequest.text(request["list"])

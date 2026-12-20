@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import environment, lanes, samefile
+from steward import environment, lanerecord, samefile
 from steward.project import working_dir
 from steward.refusals import Written
 
@@ -62,7 +62,7 @@ def coordinator(environ: Mapping[str, str], pull: bool = False) -> tuple[Path | 
         cwd = working_dir()
     except FileNotFoundError:
         return None, ("the cwd no longer exists",)
-    role, _, reason = environment.role(environ, cwd, root, lanes.records(root))
+    role, _, reason = environment.role(environ, cwd, root, lanerecord.records(root))
     if role != "coordinator":
         return None, (f"the role here is {role} (", *reason, ")")
     return root, why

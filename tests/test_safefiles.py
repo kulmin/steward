@@ -19,6 +19,7 @@ from steward import (
     events,
     inbox,
     lanebrief,
+    lanerecord,
     lanes,
     mcp,
     orca,
@@ -142,7 +143,7 @@ def test_a_fifo_or_link_planted_at_a_writers_pid_named_staging_file_neither_hang
     root, outside, pid = tmp_path / "root", tmp_path / "outside", os.getpid()
     cursor, kept = cache.monitors_dir(root) / "lanes.json", cache.monitors_dir(root) / inbox.KEPT
     registry = registry_path(os.environ)
-    lanes.write_record(root, "lane_a", {"backend": "plain"})
+    lanerecord.write_record(root, "lane_a", {"backend": "plain"})
     target, write, read, expected = {
         "watcher cursor": (
             cursor,
@@ -152,9 +153,9 @@ def test_a_fifo_or_link_planted_at_a_writers_pid_named_staging_file_neither_hang
         ),
         "kept runs": (kept, lambda: inbox.keep(root, "run_a", True), lambda: inbox.kept(root), {"run_a"}),
         "launch record": (
-            lanes.record_path(root, "lane_a"),
-            lambda: lanes.update_record(root, "lane_a", session="s"),
-            lambda: (lanes.record(root, "lane_a") or {}).get("session"),
+            lanerecord.record_path(root, "lane_a"),
+            lambda: lanerecord.update_record(root, "lane_a", session="s"),
+            lambda: (lanerecord.record(root, "lane_a") or {}).get("session"),
             "s",
         ),
         "registry": (
@@ -214,7 +215,7 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
     # first.
     record = {"backend": "plain", "worktree": str(worktree), "argv": ["true"], "supervisor": {"via": "tmux"}}
     for lane in ("lane_a", "lane_b"):
-        lanes.write_record(root, lane, record)
+        lanerecord.write_record(root, lane, record)
     (root / "project.toml").write_text("")
     (root / "local" / "host-id").write_text("host-0123abcd\n")  # as `init` makes it
 
@@ -240,8 +241,8 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
         ),
         ".gitignore": (root / ".gitignore", lambda: repositories.make_root(root)),
         "launch record lock": (
-            lanes.record_path(root, "lane_a").with_name("lane_a.launch.lock"),
-            lambda: lanes.update_record(root, "lane_a", session="s"),
+            lanerecord.record_path(root, "lane_a").with_name("lane_a.launch.lock"),
+            lambda: lanerecord.update_record(root, "lane_a", session="s"),
         ),
         "kept runs lock": (
             cache.monitors_dir(root) / f"{inbox.KEPT}.lock",
@@ -331,7 +332,7 @@ def test_a_file_planted_where_steward_only_reads_neither_hangs_nor_is_read_throu
         ),
         "watcher lock": (cache.monitors_dir(root) / "inbox.lock", lambda: watch.running(root, "inbox"), None),
         "lane lock": (
-            lanes.state_dir(root) / "lane_1.lock",
+            lanerecord.state_dir(root) / "lane_1.lock",
             OrcaBackend(root, os.environ)._dispatching,
             None,
         ),
@@ -346,7 +347,7 @@ def test_a_file_planted_where_steward_only_reads_neither_hangs_nor_is_read_throu
     if reader == "rule snippet":
         (root / "project.toml").write_text('[rules]\nauthor = ["cpu"]\n')
     elif reader == "lane lock":  # as `lane start` records it before its `worker-start`
-        lanes.record_path(root, "lane_1").write_text(json.dumps({"backend": "orca", "run": "run_1"}))
+        lanerecord.record_path(root, "lane_1").write_text(json.dumps({"backend": "orca", "run": "run_1"}))
     outside.write_text("")
     if planted == "fifo":
         os.mkfifo(path)

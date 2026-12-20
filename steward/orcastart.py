@@ -12,6 +12,7 @@ from pathlib import Path
 from steward import (
     blobs,
     claudedialogs,
+    lanerecord,
     lanes,
     log,
     orca,
@@ -37,7 +38,7 @@ class OrcaStart:
         """Dispatch the lane's task to its agent, which steward starts first in a terminal of its own at the
         worktree, on the lane's recorded launch (`_launch`), so it runs on its role's MCP servers alone
         (DESIGN §7 item 4)."""
-        record = lanes.owned(self.root, lane)
+        record = lanerecord.owned(self.root, lane)
         brief = blobs.get(self.root, record["brief"]).decode()
         title = f"{lane} {record['kind']} {record['repo']}"
         self._orca(
@@ -55,8 +56,8 @@ class OrcaStart:
                     terminal = self._launch(lane, record)
                     # The Run and the task only once the agent sits at its prompt, so a start refused before
                     # makes neither: no command of Orca's unbinds a Run (#580). The task's Run is recorded
-                    # first: the inbox pulls a Run only once a live lane records it (`lanes.orca_runs`), and
-                    # the worker may report before `worker-start` returns.
+                    # first: the inbox pulls a Run only once a live lane records it (`lanerecord.orca_runs`),
+                    # and the worker may report before `worker-start` returns.
                     try:
                         run, made = orcaworkers.ensure_run(
                             self.environ, self.root, f"steward {self.root.name}"
@@ -68,8 +69,8 @@ class OrcaStart:
                             unread = True
                             raise
                         tasks[task] = False
-                        lanes.update_record(self.root, lane, run=run)
-                        record = lanes.owned(self.root, lane)
+                        lanerecord.update_record(self.root, lane, run=run)
+                        record = lanerecord.owned(self.root, lane)
                     except (orca.OrcaError, *log.ERRORS) as error:
                         if isinstance(error, orcaworkers.Unbound):  # Orca may have bound a Run all the same
                             bound = bound or None
@@ -91,14 +92,15 @@ class OrcaStart:
                             "run": worker.run,
                             "terminal": worker.terminal or terminal,
                         }
-                        lanes.update_record(self.root, lane, **data)  # first: what the coordinator acts on
+                        # first: what the coordinator acts on
+                        lanerecord.update_record(self.root, lane, **data)
                         break
                     except orca.OrcaError as error:
                         dispatch = error.dispatch if isinstance(error, orcaworkers.StartFailed) else None
                         running = self._fence(lane, record, error, dispatch)
                         failed = Marked(("Orca: ", *orca.said(error)))
                         if running is None:
-                            lanes.update_record(self.root, lane, launched=False)
+                            lanerecord.update_record(self.root, lane, launched=False)
                             # An agent that load kept from becoming ready in time starts on a second try
                             # (#461), a fresh one, as nothing of the first runs now: steward's own terminal is
                             # closed too.
@@ -113,7 +115,7 @@ class OrcaStart:
                         # Under the lock: `lane retire` stops that dispatch, or refuses while none names one.
                         if dispatch:
                             unnamed = dispatch
-                            lanes.update_record(
+                            lanerecord.update_record(
                                 self.root, lane, dispatch=dispatch, terminal=error.terminal or terminal
                             )
                             unnamed = None  # `running` names it
@@ -149,9 +151,9 @@ class OrcaStart:
             ready.unlink(missing_ok=True)  # an earlier launch's, as on a second try
         launch = [str(STEWARD), "--project", str(self.root), "launch"]
         command = shlex.join(["exec", *launch, "--role", record["kind"]])
-        lanes.update_record(self.root, lane, launched=True)  # first: an agent may run there from now on
+        lanerecord.update_record(self.root, lane, launched=True)  # first: an agent may run there from now on
         terminal = self._orca(orcaterminals.create_terminal, worktree, lane, command)
-        lanes.update_record(self.root, lane, terminal=terminal, opened=True)
+        lanerecord.update_record(self.root, lane, terminal=terminal, opened=True)
         deadline = time.monotonic() + PROMPT_WAIT
         while not (claude and ready.exists()):
             try:
@@ -205,7 +207,7 @@ class OrcaStart:
         except orca.OrcaError:
             closed = False
         if closed:  # nothing runs there now: the start's refusal removes the worktree
-            lanes.update_record(self.root, lane, launched=False, terminal=None, opened=None)
+            lanerecord.update_record(self.root, lane, launched=False, terminal=None, opened=None)
             return Refusal(*failed)
         kept = Marked(("; and steward could not close its terminal, which `steward lane retire` closes",))
         return Refusal(*Marked(failed).then(*kept).marked("The terminal", Written(terminal)))

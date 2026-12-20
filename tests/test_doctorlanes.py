@@ -8,7 +8,18 @@ import doctorfixtures
 import pytest
 from lanefixtures import git
 
-from steward import agenttmp, dispatch, doctor, doctorlanes, environment, filesystem, lanes, orcatree
+from steward import (
+    agenttmp,
+    dispatch,
+    doctor,
+    doctorlanes,
+    environment,
+    filesystem,
+    lanelock,
+    lanerecord,
+    lanes,
+    orcatree,
+)
 from steward.orcabackend import OrcaBackend
 from steward.plainspawn import _identified
 
@@ -43,11 +54,11 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
     ):
         tree = tmp_path / "worktrees" / lane
         record = {"backend": "plain", "kind": "author", "agent": agent, "worktree": str(tree), **more}
-        lanes.write_record(project, lane, record)
+        lanerecord.write_record(project, lane, record)
         claude[lane].mkdir(parents=True)
     (linked := tmp_path / top.name).symlink_to(top)
     record = {"backend": "orca", "kind": "author", "agent": "claude", "worktree": str(tmp_path / "gone")}
-    lanes.write_record(project, "lane_01K", {**record, "tmp": [str(linked / "-gone")], "retired": True})
+    lanerecord.write_record(project, "lane_01K", {**record, "tmp": [str(linked / "-gone")], "retired": True})
     scratchpads = {}
     for lane, session in (
         ("lane_01R", f"{0:08}-0000-4000-8000-{1:012}"),
@@ -128,21 +139,21 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
             continue
         record = {"backend": "plain"} if lane != "lane_01O" else {"agent": "claude", "argv": ["claude"]}
         tree = {"worktree": str(worktrees / lane)} if lane != "lane_01C" else {}
-        lanes.write_record(project, lane, record | tree)
+        lanerecord.write_record(project, lane, record | tree)
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root")
     moved = {"backend": "orca", "worktree": str(worktrees / "lane_01T")}
-    lanes.write_record(project, "lane_01T", moved | {"identity": orcatree._identity(worktrees / trash)})
+    lanerecord.write_record(project, "lane_01T", moved | {"identity": orcatree._identity(worktrees / trash)})
     # A filesystem may give a gone tree's freed inode to another lane's folder: that one stays its own lane's
     reused = {"backend": "orca", "identity": orcatree._identity(worktrees / "lane_01S")}
-    lanes.write_record(project, "lane_01B", reused | {"worktree": str(worktrees / "lane_01B")})
+    lanerecord.write_record(project, "lane_01B", reused | {"worktree": str(worktrees / "lane_01B")})
     # and to two gone trees: the one Orca's moved-aside name says keeps it
     shared = {"backend": "orca", "identity": orcatree._identity(worktrees / restored)}
     for lane in ("lane_01E", "lane_01F"):
-        lanes.write_record(project, lane, shared | {"worktree": str(worktrees / lane)})
+        lanerecord.write_record(project, lane, shared | {"worktree": str(worktrees / lane)})
     # and to two gone trees Orca moved to its trash, whose name says neither: it stays no lane's
     held_twice = {"backend": "orca", "identity": orcatree._identity(worktrees / shared_trash)}
     for lane in ("lane_01V", "lane_01W"):
-        lanes.write_record(project, lane, held_twice | {"worktree": str(worktrees / lane)})
+        lanerecord.write_record(project, lane, held_twice | {"worktree": str(worktrees / lane)})
     orca_lanes = ("lane_01T", "lane_01B", "lane_01E", "lane_01F", "lane_01V", "lane_01W")
     for lane in orca_lanes:
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "orca"}, os.environ, by="root")
@@ -160,7 +171,7 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
     for lane in ("lane_01S", *orca_lanes):
         lanes.append(project, lane, "lane.stopped", {"reason": "kept"}, os.environ, by="root")
     for lane in ("lane_01R", "lane_01C"):
-        lanes.update_record(project, lane, retired=True)
+        lanerecord.update_record(project, lane, retired=True)
         lanes.append(project, lane, "lane.retired", {}, os.environ, by="root")
     (tmp_path / "elsewhere").mkdir()
     (worktrees / "lane_01L").symlink_to(tmp_path / "elsewhere")
@@ -180,7 +191,7 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
 
         def scandir(self, *where):
             monkeypatch.setattr(doctorlanes, "os", os)
-            lanes.write_record(
+            lanerecord.write_record(
                 project, "lane_01N", {"backend": "plain", "worktree": str(worktrees / "lane_01N")}
             )
             (worktrees / "lane_01N").mkdir()
@@ -252,7 +263,7 @@ def test_a_tree_orca_moved_aside_with_a_gone_trees_identity_is_taken_back_by_its
         (folder / "ro").chmod(0o555)
     launch = {"backend": "orca", "identity": orcatree._identity(tree)}
     for lane in ("lane_01A", "lane_01B"):
-        lanes.write_record(project, lane, launch | {"worktree": str(worktrees / lane)})
+        lanerecord.write_record(project, lane, launch | {"worktree": str(worktrees / lane)})
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "orca"}, os.environ, by="root")
         lanes.append(project, lane, "lane.stopped", {"reason": "kept"}, os.environ, by="root")
     backend, remove = OrcaBackend(project, {}), orcatree.remove_worktree
@@ -263,10 +274,10 @@ def test_a_tree_orca_moved_aside_with_a_gone_trees_identity_is_taken_back_by_its
     try:
         if first != "retired before #702":
             if first == "left its git directory":
-                lanes.update_record(project, "lane_01A", gitdir=str(gitdir))
+                lanerecord.update_record(project, "lane_01A", gitdir=str(gitdir))
             removed = [
                 "".join(leftover)
-                for leftover in backend.remove("lane_01A", project, lanes.owned(project, "lane_01A"))
+                for leftover in backend.remove("lane_01A", project, lanerecord.owned(project, "lane_01A"))
             ]
             kept = [leftover for leftover in removed if "its git directory could not be deleted" in leftover]
             assert removed == kept and len(kept) == (first == "left its git directory"), removed
@@ -281,7 +292,7 @@ def test_a_tree_orca_moved_aside_with_a_gone_trees_identity_is_taken_back_by_its
                 return remove(launch)
 
             monkeypatch.setattr(orcatree, "remove_worktree", aside)
-        (left,) = backend.remove("lane_01B", project, lanes.owned(project, "lane_01B"))
+        (left,) = backend.remove("lane_01B", project, lanerecord.owned(project, "lane_01B"))
         assert "steward could not delete all of it" in "".join(left), left
         assert (tree / "ro" / "f").exists() and not trash.exists()
         (said,) = doctorlanes.unlive_folders(project)
@@ -312,16 +323,16 @@ def test_doctor_never_names_a_folder_a_process_works_in_or_whose_lanes_lock_is_h
     for lane in ("lane_01P", "lane_01Q", "lane_01R", "lane_01U", "lane_01A", "lane_01V"):
         (worktrees / lane).mkdir(parents=True)
     older = {"agent": "claude", "argv": ["claude"], "worktree": str(worktrees / "lane_01P")}
-    lanes.write_record(project, "lane_01P", older)
+    lanerecord.write_record(project, "lane_01P", older)
     for lane in ("lane_01R", "lane_01U", "lane_01A", "lane_01V"):
-        lanes.write_record(project, lane, {"backend": "plain", "worktree": str(worktrees / lane)})
+        lanerecord.write_record(project, lane, {"backend": "plain", "worktree": str(worktrees / lane)})
     for lane in ("lane_01P", "lane_01R", "lane_01U", "lane_01A", "lane_01V"):
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root")
     for lane in ("lane_01A", "lane_01V"):
         lanes.append(project, lane, "lane.heartbeat", {"phase": "x"}, os.environ, by=lanes.actor(lane))
     settled = {"outcome": "succeeded", "body": "ok"}
     lanes.append(project, "lane_01P", "lane.done", settled, os.environ, by=lanes.actor("lane_01P"))
-    lanes.update_record(project, "lane_01R", retired=True)
+    lanerecord.update_record(project, "lane_01R", retired=True)
     lanes.append(project, "lane_01R", "lane.retired", {}, os.environ, by="root")
     lanes.append(project, "lane_01U", "lane.stopped", {"reason": "kept"}, os.environ, by="root")
     supervisor = subprocess.Popen(["sleep", "60"])
@@ -330,8 +341,8 @@ def test_doctor_never_names_a_folder_a_process_works_in_or_whose_lanes_lock_is_h
         for lane in ("lane_01P", "lane_01Q", "lane_01R")
     ]
     try:
-        lanes.update_record(project, "lane_01V", supervisor=_identified(supervisor.pid))
-        with lanes.locked(project, "lane_01U"), lanes.locked(project, "lane_01A"):
+        lanerecord.update_record(project, "lane_01V", supervisor=_identified(supervisor.pid))
+        with lanelock.locked(project, "lane_01U"), lanelock.locked(project, "lane_01A"):
             assert folder_lines() == []
         for worker in workers:
             worker.kill()
@@ -369,10 +380,12 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
     kept, gone = tmp_path / "kept", tmp_path / "gone"
     kept.mkdir()
     for lane, worktree in (("lane_01K", kept), ("lane_01G", gone)):
-        lanes.write_record(project, lane, {"backend": "plain", "kind": "author", "worktree": str(worktree)})
+        lanerecord.write_record(
+            project, lane, {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+        )
     # A plain start records its worktree before `git worktree add` makes it, and has launched no agent yet.
     record = {"backend": "plain", "kind": "author", "worktree": str(tmp_path / "starting"), "launched": False}
-    lanes.write_record(project, "lane_01S", record)
+    lanerecord.write_record(project, "lane_01S", record)
     ok, found = checks("lane.worktree")
     assert not ok and found == [
         (
@@ -381,7 +394,7 @@ def test_doctor_fails_on_a_lane_whose_worktree_is_gone_until_it_is_retired(proje
             "accounted for, run `steward lane retire lane_01G`",
         )
     ]
-    lanes.update_record(project, "lane_01G", retired=True)
+    lanerecord.update_record(project, "lane_01G", retired=True)
     assert checks("lane.worktree") == (True, [])
 
     assert checks("local")[1] == [

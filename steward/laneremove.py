@@ -13,7 +13,7 @@ from steward import (
     agenttmp,
     dispatch,
     filesystem,
-    lanes,
+    lanerecord,
     lanetree,
     linkcheck,
     refusals,
@@ -44,7 +44,7 @@ def completed(root: Path, lane: str, launch: dict) -> dict:
             with contextlib.suppress(OSError):
                 if safefiles.contents(lock := gitdir / "locked").strip() == b"initializing":
                     lock.unlink()
-            return lanes.update_record(root, lane, gitdir=str(gitdir))
+            return lanerecord.update_record(root, lane, gitdir=str(gitdir))
     return launch
 
 
@@ -68,10 +68,10 @@ def remove(
         return [(f"the worktree {worktree}: ", *cleared(cause, ", then retire the lane"))]
     if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git and Orca refuse it, and so does steward
         return [lanetree.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]
-    lanes.update_record(root, lane, removing=head)
+    lanerecord.update_record(root, lane, removing=head)
     left = backend.remove(lane, root / "src" / launch["repo"], launch)
     if left and lanetree.whole(Path(worktree), gitdir):
-        lanes.update_record(root, lane, removing=None)
+        lanerecord.update_record(root, lane, removing=None)
     if not left:  # the MCP config steward rendered beside it (`mcp.arguments`), no lane's work
         with contextlib.suppress(OSError):
             Path(worktree).with_name(f"{Path(worktree).name}.mcp.json").unlink()

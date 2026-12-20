@@ -8,7 +8,7 @@ import time
 import pytest
 from helpers import bounded_call, fed_after, needs, steward
 
-from steward import gitrun, lanes
+from steward import gitrun, lanerecord
 from steward.project import ProjectError, registered, registry_path, resolve, stored
 
 SOURCES = ["--project", "STEWARD_PROJECT", "cwd", "git remote"]
@@ -274,7 +274,7 @@ def test_a_lane_its_watchers_doctor_and_retire_keep_everything_under_the_project
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
 
     assert not (isolated_env / ".local").exists() and not (isolated_env / ".cache").exists()
-    assert lanes.record(lab.root, lane)["worktree"] == str(local / "worktrees" / lane)
+    assert lanerecord.record(lab.root, lane)["worktree"] == str(local / "worktrees" / lane)
     assert not (local / "worktrees" / lane).exists()
     assert (local / "worktrees" / f"{lane}.log").is_file()
     assert {f"{lane}.lock", f"{lane}.launch.json"} <= {path.name for path in (local / "lanes").iterdir()}

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from helpers import CHECKOUT, ORCA_FAKES, SAMPLES, TIMEOUT, steward, unbound, write_script
 
-from steward import cache, dispatch, lanes, lease, plainspawn, plaintmux, process
+from steward import cache, dispatch, lanelock, lanerecord, lanes, lease, plainspawn, plaintmux, process
 
 HAS_TMUX = shutil.which("tmux") is not None
 # How long Lab.wait waits once nothing it waits for runs, and the most it waits on a lane however long the
@@ -233,7 +233,7 @@ class Lab:
         cache."""
         connection = cache.refresh(self.root)
         try:
-            ident = lanes.resolve(self.root, lane, owner=False)
+            ident = lanerecord.resolve(self.root, lane, owner=False)
             row = connection.execute("SELECT status FROM lanes WHERE id = ?", (ident,)).fetchone()
         finally:
             connection.close()
@@ -257,7 +257,7 @@ class Lab:
                 said = f"timed out waiting for {what} after {now - began:.0f} s"
                 if lane is None:
                     raise AssertionError(said)
-                worker = self.worker(lanes.record(self.root, lane) or {}) or {}
+                worker = self.worker(lanerecord.record(self.root, lane) or {}) or {}
                 logs = [
                     dispatch.worktrees_dir(self.root) / f"{lane}.log",
                     self.tmp / "orca" / f"{worker.get('terminal')}.log",
@@ -275,13 +275,13 @@ class Lab:
         """Wait for the lane's `count`-th `kind`, then until the supervisor that wrote it under the lane's
         lock lets go of it: a relaunch or a tick that finds the lock held does nothing (#324)."""
         self.wait_kind(lane, kind, count)
-        with lanes.locked(self.root, lane):
+        with lanelock.locked(self.root, lane):
             pass
 
     def running(self, lane):
         """Whether the lane's plain supervisor (as steward judges it) or the fake Orca's worker of it still
         runs, from the moment the lane exists, though its record names no supervisor pid or dispatch yet."""
-        record = lanes.record(self.root, lane) or {}
+        record = lanerecord.record(self.root, lane) or {}
         worker = self.worker(record)
         return plainspawn.running(record) or (
             worker is not None and process.start_time(worker["pid"]) is not None

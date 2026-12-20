@@ -15,7 +15,18 @@ from lanefixtures import CLAUDE_CONFIG, COORDINATOR, Session, accept_bypass, cla
 from leasefixtures import commit
 from resumefixtures import PARKS, coordinating, logged, resume, sync
 
-from steward import arming, cli, config, dispatch, doctor, handoffsync, lanes, lease, resumelease, watch
+from steward import (
+    arming,
+    cli,
+    config,
+    dispatch,
+    doctor,
+    handoffsync,
+    lanerecord,
+    lease,
+    resumelease,
+    watch,
+)
 from steward import relay as relay_module
 from steward.memory import claude_memory
 
@@ -88,9 +99,9 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
         (parked,) = [event for event in logged(lab.root, "lane.parked")]
         (report,) = [event["id"] for event in logged(lab.root, "report.opened")]
         assert parked["data"] == {"head": head, "report": report}
-        assert not os.path.lexists(lanes.record(lab.root, lane)["worktree"])
+        assert not os.path.lexists(lanerecord.record(lab.root, lane)["worktree"])
         # Its release vouches for it, by its start's digest, which the next machine starts it from alone
-        assert f"parked: {lane}:{lanes.record(lab.root, lane)['started']}" in commit(lab.origin)[1]
+        assert f"parked: {lane}:{lanerecord.record(lab.root, lane)['started']}" in commit(lab.origin)[1]
         # B, with what A synced: the root's synced parts, and the tool's project, whose clone B makes
         (b / ".codex").mkdir(parents=True)
         shutil.copy(isolated_env / ".gitconfig", b)  # its maintenance off, and GitHub's URLs to the lab's

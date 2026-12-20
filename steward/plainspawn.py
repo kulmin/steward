@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import BinaryIO
 
-from steward import agenttmp, lanes, plaintmux, process, refusals, safefiles
+from steward import agenttmp, lanerecord, lanes, plaintmux, process, refusals, safefiles
 from steward.dispatch import CHECKOUT, TMP_NAMES, lane_env, worktrees_dir
 from steward.log import ERRORS
 from steward.refusals import Marked, Refusal, Refused, Written
@@ -81,7 +81,7 @@ def resolve(root: Path, lane: str, environ: Mapping[str, str]) -> None:
     that ended before it recorded anything (`lanewatch._relaunch`). Refused, leaving it unresolved, while the
     server gives no answer, none answers at its socket, or the one that answers started since: an earlier one
     whose socket was deleted may still run the session."""
-    record = lanes.owned(root, lane)
+    record = lanerecord.owned(root, lane)
     if not unresolved(record):
         return
     session, sent = record["supervisor"]["tmux"], record["supervisor"].get("sent", 0)
@@ -108,7 +108,7 @@ def resolve(root: Path, lane: str, environ: Mapping[str, str]) -> None:
             f"lane's agent and whatever it left yourself, then retire or resume {lane} with `--agent-stopped`"
         )
     found = {**_identified(pid), "tmux": session} if pid else {}
-    lanes.update_record(root, lane, supervisor={"via": "tmux", **found})
+    lanerecord.update_record(root, lane, supervisor={"via": "tmux", **found})
     # As spawn's: a relaunch's counts should its supervisor have ended before it recorded anything (#251), so
     # not once it recorded its resume after the lane's last event at the send (one that recorded its exit is
     # not unresolved).
@@ -181,7 +181,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         "supervise",
     ]
     supervise += [lane, "--relaunch"] if relaunch else [lane]
-    record = lanes.owned(root, lane)
+    record = lanerecord.owned(root, lane)
     if relaunch:  # a session it leaves closes as it ends, which new-session waits for (SESSION_RETRY)
         end_supervisor(lane, record)
     if any("\0" in part for part in record.get("argv") or ()):  # project.toml escapes one; Popen takes none
@@ -209,7 +209,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         if own := record.get("tmp"):
             pinned |= dict.fromkeys(("CLAUDE_CODE_TMPDIR", "TMPDIR"), own[0])
         tmp = own or list(map(str, agenttmp.agent_tmp(record, pinned)))
-        lanes.update_record(root, lane, tmp_env=pinned, tmp=tmp)
+        lanerecord.update_record(root, lane, tmp_env=pinned, tmp=tmp)
     try:
         # Opened here on both backends, so a log the supervisor could not open is a refusal while nothing
         # started (#234): a supervisor in tmux opens it again itself, where its failure would record nothing.
@@ -241,7 +241,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         sent = {"via": "tmux", "tmux": session, "sent": int(time.time()), "relaunch": relaunch}
         if relaunch:  # the lane's last event: what its supervisor records follows it (`resolve`)
             sent["after"] = lanes.history(root, lane)[-1]["id"]
-        lanes.update_record(root, lane, supervisor=sent, exited=False)
+        lanerecord.update_record(root, lane, supervisor=sent, exited=False)
         # Only a relaunch meets a session still closing: a first start's is named after its new lane.
         deadline = time.monotonic() + (SESSION_RETRY if relaunch else 0)
         try:
@@ -257,14 +257,14 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         except plaintmux.Unanswered:  # it may still make the session: unresolved, as on record
             raise
         except Refused:  # tmux refused, or could not run: nothing started
-            lanes.update_record(root, lane, **before)
+            lanerecord.update_record(root, lane, **before)
             raise
         pid, via = int(out.split()[0]), {"via": "tmux", "tmux": session}
     else:
         pid, via = child.pid, {"via": "background"}
     data = {**_identified(pid), **via}
     try:
-        lanes.update_record(root, lane, supervisor=data, exited=False)  # what a stop may end
+        lanerecord.update_record(root, lane, supervisor=data, exited=False)  # what a stop may end
     except BaseException as error:  # off its record, it would run on unseen (#489): ended
         unended = ()
         try:

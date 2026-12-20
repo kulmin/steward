@@ -15,16 +15,7 @@ from handofffixtures import logged, refused, unchanged
 from helpers import ORCA_FAKES, write_script
 from lanefixtures import COORDINATOR, git
 
-from steward import (
-    cli,
-    dispatch,
-    inbox,
-    lanes,
-    linkcheck,
-    orcaterminals,
-    owngit,
-    process,
-)
+from steward import cli, dispatch, inbox, lanerecord, lanes, linkcheck, orcaterminals, owngit, process
 
 # The fixtures of handoff's tests
 lab = handofffixtures.lab
@@ -36,7 +27,7 @@ def test_a_handoff_refuses_on_a_lane_not_retired_naming_it(lab, syncthing, capsy
     for lane, last in (("lane_1", "lane.stopped"), ("lane_2", "lane.retired")):
         lanes.append(lab.root, lane, "lane.started", {"lane": lane, "backend": "plain"}, environ, by="root")
         lanes.append(lab.root, lane, last, {}, environ, by="root")
-    lanes.write_record(lab.root, "lane_3", {"backend": "plain"})  # retired in no log, nor on this host
+    lanerecord.write_record(lab.root, "lane_3", {"backend": "plain"})  # retired in no log, nor on this host
     said = refused(capsys, "--to", "peer")
     assert said.endswith(
         "then hand off; `steward handoff` again is safe. The lanes: lane_1 (stopped), lane_3 (not retired on "
@@ -228,9 +219,9 @@ def test_a_handoff_refuses_what_steward_cannot_look_at_naming_it_and_its_cause(l
         shutil.copy(looked, older)
         closed = [(looked.parent, 0o000)]
     elif probe in ("local", "lanes", "record"):  # with a lane not retired on this host
-        lanes.write_record(lab.root, "lane_3", {"backend": "plain"})
-        looked = {"local": local, "lanes": lanes.state_dir(lab.root)}.get(
-            probe, lanes.record_path(lab.root, "lane_3")
+        lanerecord.write_record(lab.root, "lane_3", {"backend": "plain"})
+        looked = {"local": local, "lanes": lanerecord.state_dir(lab.root)}.get(
+            probe, lanerecord.record_path(lab.root, "lane_3")
         )
         closed = [(looked, 0o300 if probe == "local" else 0o000)]
     elif probe in ("monitors", "kept"):  # with a kept Run, which may hold a message
@@ -311,7 +302,7 @@ def test_a_handoff_refuses_while_a_retired_lanes_supervisor_or_terminal_still_ru
     sleeper = subprocess.Popen(["sleep", "60"])
     try:
         supervisor = {"pid": sleeper.pid, "pid_start": process.start_time(sleeper.pid)}
-        lanes.write_record(
+        lanerecord.write_record(
             lab.root, "lane_1", {"backend": "plain", "retired": True, "supervisor": supervisor}
         )
         assert f"lane lane_1's supervisor (pid {sleeper.pid}) still runs; end it" in refused(capsys)
@@ -333,7 +324,7 @@ def test_a_handoff_refuses_while_a_retired_lanes_supervisor_or_terminal_still_ru
     (orca_state / "state.json").write_text(json.dumps({"dispatches": dispatches}))
     for lane in ("lane_2", "lane_3"):
         record = {"backend": "orca", "retired": True, "terminal": f"term_{lane[-1]}"}
-        lanes.write_record(lab.root, lane, record)
+        lanerecord.write_record(lab.root, lane, record)
     said = refused(capsys)
     assert "lane lane_3's Orca terminal still runs; close it, then hand off" in said
     assert said.endswith(". The terminal: term_3\n")
@@ -373,7 +364,7 @@ def test_a_handoff_refuses_a_parked_lanes_worktree_that_is_there_again(lab, sync
     tree = lab.root / "local" / "worktrees" / "lane_1"
     tree.mkdir(parents=True)
     record = {"backend": "plain", "retired": True, "parked": "ab" * 20, "worktree": str(tree)}
-    lanes.write_record(lab.root, "lane_1", record)
+    lanerecord.write_record(lab.root, "lane_1", record)
     assert refused(capsys).startswith(
         f"steward handoff: lane lane_1 is parked, but its worktree {tree} is there again, which steward does "
         "not check; push what it holds to the lane's branch, then remove it and hand off"

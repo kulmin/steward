@@ -27,7 +27,7 @@ from helpers import (
     write_script,
 )
 
-from steward import events, lanes, lanewatch, process, watch
+from steward import events, lanelock, lanerecord, lanes, lanewatch, process, watch
 from steward.log import CUT, fitted
 from steward.plain import PlainBackend
 from steward.refusals import Written
@@ -41,7 +41,7 @@ def test_a_watcher_meeting_a_held_lane_lock_prints_nothing(plain, watching):
     lane = lab.started("--kind", "author")
     watcher = watching("lanes", lab.root)
     assert watcher.line().startswith("START lanes ")
-    with lanes.locked(lab.root, lane):
+    with lanelock.locked(lab.root, lane):
         time.sleep(1)  # several ticks' worth: each meets the held lock
     watcher.quiet()
     watcher.stop()
@@ -149,7 +149,7 @@ def test_a_lane_past_the_walks_bound_is_said_once_and_the_tick_checks_the_other_
     )
     for lane in (filled, other):
         lab.wait_kind(lane, "lane.exited")
-    gitdir = Path(lanes.record(lab.root, filled)["gitdir"])
+    gitdir = Path(lanerecord.record(lab.root, filled)["gitdir"])
     (gitdir / "filled").mkdir()
     for name in range(10_001):
         (gitdir / "filled" / str(name)).touch()
@@ -173,7 +173,9 @@ def test_a_supervisor_no_tmux_server_can_name_is_said_once_and_the_tick_still_ch
     old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
     lane = lab.started("--kind", "author", env=old)
     lab.wait_unlocked(lane, "lane.exited")
-    lanes.update_record(lab.root, lane, supervisor={"via": "tmux", "tmux": f"steward-{lane}"}, exited=False)
+    lanerecord.update_record(
+        lab.root, lane, supervisor={"via": "tmux", "tmux": f"steward-{lane}"}, exited=False
+    )
     monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-fails", "exit 1").name)
     capsys.readouterr()
     for _ in range(3):
@@ -204,7 +206,7 @@ def test_a_lane_id_a_lane_forged_never_names_a_file_outside_the_lane_state(proje
     lane = "../../escape"  # a lane.started under `lane:../../escape`, as a lane may write
     report(project, lane, "lane.started", {"lane": lane, "kind": "author", "backend": "plain"})
     lanewatch._tick_lanes(project, dict(os.environ))
-    state = lanes.state_dir(project)
+    state = lanerecord.state_dir(project)
     assert not (state / f"{lane}.lock").exists() and not list(state.parent.parent.glob("escape*"))
 
 
@@ -216,7 +218,7 @@ def test_a_stall_or_dead_whose_text_a_lane_forged_long_with_the_blob_store_plant
     # STALL or DEAD moved that text to a blob, which raised, so it was never recorded (#291). Cut to fit.
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "orca"})
     record = {"backend": "orca", "dispatch": "ctx_1", "worktree": str(project / "removed")}
-    lanes.write_record(project, "lane_1", record)
+    lanerecord.write_record(project, "lane_1", record)
     said = "w" * 5000
     if kind == "lane.stall":
         forge(project, "lane.heartbeat", (T0, {"phase": said}))
@@ -269,7 +271,7 @@ RACES = {
 def test_a_lane_running_in_the_snapshot_is_judged_dead_as_its_events_under_the_lock_leave_it(project, event):
     report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "plain"})
     record = {"backend": "plain", "supervisor": {"pid": 1}, "session": "s1", "worktree": str(project / "no")}
-    lanes.write_record(project, "lane_1", record)
+    lanerecord.write_record(project, "lane_1", record)
     report(project, "lane_1", "lane.heartbeat", {"phase": "implementing"})
     rows = lanes.history(project, "lane_1")
     for by, kind, data in RACES[event]:
@@ -314,7 +316,7 @@ def test_low_memory_is_said_once_per_episode_with_the_lanes_that_hold_most_and_e
     hold = "import time; held = b'x' * (120 << 20); time.sleep(60)"
     lab.set_behaviour(f'cd / && exec {sys.executable} -c "{hold}"')
     lane = lab.started("--kind", "author")
-    tree = lanes.owned(lab.root, lane)["worktree"]
+    tree = lanerecord.owned(lab.root, lane)["worktree"]
     lab.wait(lambda: process.resident([tree]).get(tree, 0) > 120, what="the lane's memory", lane=lane)
     for available in (60000, 8191, 8000, 8200, 8000, 60000, 8000):  # the floor is 8192, a start needs 12288
         said.append(len(rows := ticks(available)))
@@ -342,7 +344,7 @@ def test_a_lane_whose_supervisor_ps_cannot_tell_about_is_said_once_and_judged_st
     ended = subprocess.Popen(["true"])
     ended.wait()
     supervisor = {"via": "background", "pid": ended.pid, "pid_start": None, "unlisted": True}
-    lanes.update_record(lab.root, lane, supervisor=supervisor, exited=False)
+    lanerecord.update_record(lab.root, lane, supervisor=supervisor, exited=False)
     lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, {**os.environ, **old}, by="root")
     stand_ins = lab.tmp / "stand-ins"
     stand_ins.mkdir()

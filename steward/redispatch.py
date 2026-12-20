@@ -6,7 +6,18 @@ import argparse
 import shlex
 from pathlib import Path
 
-from steward import config, eventread, gitrun, laneaction, lanes, lanestart, park, shapes
+from steward import (
+    config,
+    eventread,
+    gitrun,
+    laneaction,
+    lanelock,
+    lanerecord,
+    lanes,
+    lanestart,
+    park,
+    shapes,
+)
 from steward.refusals import Marked, Refusal, Refused, Written
 
 # What a `lane.parked` holds, each also None, as `laneretire._parked` writes it: the commit origin's branch of
@@ -28,15 +39,15 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
     lock, so one redispatch of it runs at a time here; the lease lets one machine at a time start lanes."""
     if args.head is not None and not gitrun.SHA.fullmatch(args.head):
         raise laneaction.UsageError(f"--head must be a full commit SHA, not {args.head!r}")
-    old = lanes.resolve(root, args.lane, owner=False)
-    if not lanes.NAME.fullmatch(old):  # before its lock, a file of its name, and any line that names it
+    old = lanerecord.resolve(root, args.lane, owner=False)
+    if not lanerecord.NAME.fullmatch(old):  # before its lock, a file of its name, and any line that names it
         lists = "; name one that `steward now` lists"
         named = Marked((f"steward redispatches only a lane id it writes, which this is not{lists}",))
         raise Refusal(*named.marked("The id", Written(shlex.quote(old))))
-    with lanes.locked(root, old):
+    with lanelock.locked(root, old):
         state, (digest, used) = laneaction.state(root, old), park.vouched(root).get(old, (None, None))
         if used:  # its start, which holds this lock, launched an agent or never will (`launched`)
-            launched = (lanes.record(root, used) or {}).get("launched", True)
+            launched = (lanerecord.record(root, used) or {}).get("launched", True)
             if launched and not any(  # a start cut off before its `lane.redispatched`: logged now
                 row["kind"] == "lane.redispatched"
                 and row["actor"] == "root"
@@ -54,7 +65,7 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
         # A start of its redispatch cut off before it used the vouch, so before it launched an agent
         if left := sorted(
             (lane, launch["launched"])
-            for lane, launch in lanes.records(root).items()
+            for lane, launch in lanerecord.records(root).items()
             if launch.get("redispatching") == old and not launch.get("retired")
         ):
             (new, launched), *_ = left
@@ -67,7 +78,7 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
             follow = (
                 f"its park was cut off before it recorded it parked; `steward lane retire {old}` records "
                 "that, then redispatch it again"
-                if park.unrecorded(root, old, lanes.record(root, old))
+                if park.unrecorded(root, old, lanerecord.record(root, old))
                 else f"follow it with `steward lane show {old}`, which shows the lane redispatched in its "
                 "place too, and, for a lane parked on another machine, its park once Syncthing has brought it"
             )

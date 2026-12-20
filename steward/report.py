@@ -27,6 +27,7 @@ from steward import (
     config,
     environment,
     events,
+    lanerecord,
     lanes,
     log,
     now,
@@ -97,7 +98,7 @@ def _write(root: Path, args: argparse.Namespace) -> list[str]:
     """Log the event of `args.action` and return what it prints: a new report's id, else nothing. The
     coordinator writes as root, to any report; a lane appends to and attaches to only a report its own lane
     opened; any other caller is refused, as `gate record` refuses one."""
-    role, lane, why = environment.role(os.environ, working_dir(), root, lanes.records(root))
+    role, lane, why = environment.role(os.environ, working_dir(), root, lanerecord.records(root))
     if not lane and role != "coordinator":
         raise Refusal(
             f"refused: only a lane or the coordinator writes a report, and the caller is {role} (", *why, ")"

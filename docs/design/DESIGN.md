@@ -400,9 +400,9 @@ Everything that changes over time is an event (§3).
 
 **The host's memory limit** (#595). The lanes of every project on a host share its memory, so each `lane
 start` counts them all: it refuses unless the host has available its floor, 2 GiB for the new lane, and 2 GiB
-for each live lane of any project (`lanes.on_host`) that started there in the last 30 minutes, as no reading
-shows yet what such a lane will need. An older lane counts by what it uses alone, which the reading shows, so
-one whose coordinator ended before it retired the lane keeps nothing for good.
+for each live lane of any project (`lanelive.on_host`) that started there in the last 30 minutes, as no
+reading shows yet what such a lane will need. An older lane counts by what it uses alone, which the reading
+shows, so one whose coordinator ended before it retired the lane keeps nothing for good.
 - The floor is the project's `[lanes] min_available_mb`, else an eighth of the host's memory, worked out on
   the host that starts the lane, as project.toml syncs between hosts of other sizes: 2, 4 and 8 GiB on hosts
   of 16, 32 and 64 GiB, where a first lane so starts with 4, 6 and 10 GiB available.
@@ -797,7 +797,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   removal is confirmed. The start holds the lane's lock from before
   its launch record exists to its launch and its `worker_done` expectation, or its refusal, so a `lane
   retire` meanwhile waits for it. So which lanes live on the host, of every project registered there, is read
-  without any log (`lanes.on_host`): one not retired whose supervisor runs, in whose worktree a process
+  without any log (`lanelive.on_host`): one not retired whose supervisor runs, in whose worktree a process
   works, or whose lock is held, as while it starts; what steward cannot read counts as live. A command that waits for a lane's lock refuses after 60 s, in one line naming the lane,
   as Orca's discovery and readiness may take longer, so the coordinator never hangs on a start; it says it waits only when its stderr is
   a terminal, so a wait that gets the lock wakes no Monitor and adds nothing to a refusal. A retire records
@@ -1550,10 +1550,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `lane.parked` and `lane.redispatched` count only from root, everywhere (`lanes.ROOT_KINDS`): one of a lane's
   actor is no event, so no lane makes itself parked, or another lane started in its place; but a lane can
   write either in root's form, so neither vouches for anything. A command steward prints names a lane id alone
-  (`lanes.NAME`): `steward now`'s re-dispatch list shows any other id the log names quoted, with no command,
-  `lane redispatch` refuses one, quoted, before its lock, and a `lane.redispatched` naming one names no lane:
-  `lane show`, where a redispatch's remedy sends the owner, prints a `lane.redispatched`'s lane, a
-  `lane.parked`'s report and `steward now` a park's head only as steward writes each (`lanes.NAME`,
+  (`lanerecord.NAME`): `steward now`'s re-dispatch list shows any other id the log names quoted, with no
+  command, `lane redispatch` refuses one, quoted, before its lock, and a `lane.redispatched` naming one names
+  no lane: `lane show`, where a redispatch's remedy sends the owner, prints a `lane.redispatched`'s lane, a
+  `lane.parked`'s report and `steward now` a park's head only as steward writes each (`lanerecord.NAME`,
   `eventread.ID`, a full SHA). A park records the latest report the lane opened itself, never one another lane
   opened in its name, and counts a lane told only by root's park message.
 - **The agent's environment** drops every `ORCA_*` variable and the agent markers

@@ -104,7 +104,8 @@ def _write(root: Path, args: argparse.Namespace) -> list[str]:
         )
     subject = f"report:{args.id}"
     if args.action == "append":
-        section = _read(Path(args.file) if args.file else None)
+        # an empty section means nothing, an empty attachment (a log, an output) is a result
+        section = cli.filled(_read(Path(args.file)), "--file") if args.file else _read(None)
         section.decode()  # a section is text, shown as text
         _append(
             root,

@@ -552,36 +552,71 @@ def merged(lab, record=RECORD):
     return result, json.loads(ran.read_text()) if ran.exists() else None
 
 
-# Each command that reads a value from stdin, and what it says to pass instead when stdin is closed.
-READS_STDIN = {
-    "blob put": (("blob", "put"), "give blob put a file"),
-    "lane start": (("lane", "start", "--kind", "author", "--spec", "-"), "give --spec a file"),
+# Each command that reads a value where empty means nothing: its argv reading stdin, what it says to pass
+# instead when stdin is closed or empty, and its argv reading a file (`<file>`) instead, but lane done's.
+READS = {
+    "blob put": (("blob", "put"), "give blob put a file", ("blob", "put", "<file>")),
+    "lane start": (
+        ("lane", "start", "--kind", "author", "--spec", "-"),
+        "give --spec a file",
+        ("lane", "start", "--kind", "author", "--spec", "<file>"),
+    ),
     "gate record": (
         ("gate", "record", "7", "--head", "0" * 40, "--verdict", "clean", "--body-file", "-"),
         "give --body-file a file",
+        ("gate", "record", "7", "--head", "0" * 40, "--verdict", "clean", "--body-file", "<file>"),
     ),
-    "pr merge": (("pr", "merge", "7", "--record", "-"), "give --record a file"),
-    "lane done": (("lane", "done", "--outcome", "succeeded", "--body", "-"), "give --body the text itself"),
-    "report append": (("report", "append", "<id>"), "give --file a file"),
+    "pr merge": (
+        ("pr", "merge", "7", "--record", "-"),
+        "give --record a file",
+        ("pr", "merge", "7", "--record", "<file>"),
+    ),
+    "lane done": (
+        ("lane", "done", "--outcome", "succeeded", "--body", "-"),
+        "give --body the text itself",
+        None,
+    ),
+    "report append": (
+        ("report", "append", "<id>"),
+        "give --file a file",
+        ("report", "append", "<id>", "--file", "<file>"),
+    ),
 }
+SOURCES = [
+    pytest.param(command, source, id=f"{command}-{source}")
+    for command, (_, _, from_file) in READS.items()
+    for source in ("closed stdin", "empty stdin", "empty file")
+    if source != "empty file" or from_file
+]
 
 
-@pytest.mark.parametrize("command", READS_STDIN)
-def test_a_value_read_from_a_closed_stdin_refuses_on_one_line_saying_how_to_pass_it(lab, command):
-    argv, instead = READS_STDIN[command]
+@pytest.mark.parametrize("command, source", SOURCES)
+def test_a_value_read_closed_or_empty_refuses_on_one_line_naming_how_to_pass_it(lab, command, source):
+    argv, instead, from_file = READS[command]
+    if source == "empty file":  # what the file stands for is what stdin's refusal says to give a file to
+        argv = from_file
+        said = f"{instead.removeprefix('give ').removesuffix(' a file')} names an empty file"
+    else:
+        said = f"stdin is {source.split()[0]}"
     if "<id>" in argv:
         opened = steward("report", "write", "--kind", "record", "--title", "Notes", cwd=lab.root)
         argv = tuple(opened.stdout.strip() if part == "<id>" else part for part in argv)
-    # Python itself, not the launcher's `env` shebang: some `env`s open a closed stdin on /dev/null
-    result = subprocess.run(
-        ["sh", "-c", 'exec "$0" "$@" <&-', sys.executable, CHECKOUT / "bin" / "steward", *argv],
-        cwd=lab.root,
-        capture_output=True,
-        text=True,
-        timeout=TIMEOUT,
-    )
-    assert result.returncode == 1
-    assert result.stderr == f"steward {command}: stdin is closed, so there is nothing to read: {instead}\n"
+    empty = lab.tmp / "empty"
+    empty.touch()
+    command_line = [
+        sys.executable,
+        CHECKOUT / "bin" / "steward",
+        *(str(empty) if part == "<file>" else part for part in argv),
+    ]
+    if source == "closed stdin":
+        # Python itself, not the launcher's `env` shebang: some `env`s open a closed stdin on /dev/null
+        command_line = ["sh", "-c", 'exec "$0" "$@" <&-', *command_line]
+    with empty.open("rb") as piped:
+        result = subprocess.run(
+            command_line, cwd=lab.root, stdin=piped, capture_output=True, text=True, timeout=TIMEOUT
+        )
+    refusal = f"{said}, so there is nothing to read" + (f": {instead}" if "stdin" in source else "")
+    assert (result.returncode, result.stderr) == (1, f"steward {command}: {refusal}\n")
 
 
 def test_pr_merge_squashes_a_ready_pr_pinned_to_its_head_with_its_title_and_the_record(lab):

@@ -250,6 +250,9 @@ def test_set_takes_a_value_typed_at_a_terminal_without_echo(vault, project, tmp_
 
 
 ONE_LINE = "refused: the value must be one line of 1 to 65536 bytes, without a NUL"
+EMPTY = "stdin is empty, so there is nothing to read: pipe the value or type it at a terminal"
+# Refused once stdin is read, with the vault unlocked
+READ = (EMPTY, ONE_LINE)
 
 
 @pytest.mark.parametrize(
@@ -269,19 +272,28 @@ ONE_LINE = "refused: the value must be one line of 1 to 65536 bytes, without a N
             "refused: keepassxc-cli writes an entry's password, TOTP secret or URL only. The field: notes",
         ),
         ("keepassxc", ["agents/app/api"], SHAPED, LOCKED),
-        ("keepassxc", ["agents/app/api"], "", ONE_LINE),
+        ("keepassxc", ["agents/app/api"], "", EMPTY),
+        ("keepassxc", ["agents/app/api"], "\n", ONE_LINE),
         ("keepassxc", ["agents/app/api"], f"{SHAPED}\nmore\n", ONE_LINE),
         ("keepassxc", ["agents/app/api"], "a" * 65537, ONE_LINE),
     ],
-    ids=["secret-service", "another field", "a locked vault", "empty", "two lines", "too long"],
+    ids=[
+        "secret-service",
+        "another field",
+        "a locked vault",
+        "empty",
+        "a line break alone",
+        "two lines",
+        "too long",
+    ],
 )
 def test_set_refuses_before_it_asks_the_agent(vault, project, tmp_path, backend, argv, stdin, refusal):
     # Secret Service, which steward does not write through; a field keepassxc-cli cannot write; a locked
-    # vault, each before stdin is read, so its offset is unmoved; and then, with the vault unlocked, a value
-    # keepassxc-cli cannot take as one line. None reaches the agent.
+    # vault, each before stdin is read, so its offset is unmoved; and then, with the vault unlocked, an empty
+    # stdin or a value keepassxc-cli cannot take as one line. None reaches the agent: the vault is unchanged.
     configure(project, backend)
     (tmp_path / "stdin").write_text(stdin)
-    agent = unlocked(project, tmp_path) if refusal == ONE_LINE else contextlib.nullcontext()
+    agent = unlocked(project, tmp_path) if refusal in READ else contextlib.nullcontext()
     with agent, (tmp_path / "stdin").open("rb") as piped:
         command = [CHECKOUT / "bin" / "steward", "secret", "set", *argv]
         done = subprocess.run(
@@ -289,11 +301,9 @@ def test_set_refuses_before_it_asks_the_agent(vault, project, tmp_path, backend,
         )
         offset = os.lseek(piped.fileno(), 0, os.SEEK_CUR)
     assert (done.returncode, done.stdout, done.stderr) == (1, "", f"steward secret set: {refusal}\n")
-    assert refusal == ONE_LINE or offset == 0, "stdin was read"
+    assert refusal in READ or offset == 0, "stdin was read"
     calls = vault.read_text() if vault.exists() else ""
-    assert calls == (keepassxc(project, "ls", "") if refusal == ONE_LINE else "") and not secret_events(
-        project
-    )
+    assert calls == (keepassxc(project, "ls", "") if refusal in READ else "") and not secret_events(project)
 
 
 def test_set_refuses_a_closed_stdin_whatever_file_took_its_descriptor(vault, project, tmp_path):

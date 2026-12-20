@@ -250,16 +250,28 @@ def global_options() -> argparse.ArgumentParser:
 
 
 def read(name: str, flag: str) -> bytes:
-    """The file `name`'s bytes, or stdin's for -; `flag` is the option that took `name`."""
-    return stdin(f"give {flag} a file") if name == "-" else Path(name).read_bytes()
+    """The file `name`'s bytes, or stdin's for -; `flag` is the option that took `name`. Each value read here
+    means nothing when empty, so an empty one is refused (`filled`, `stdin`)."""
+    return stdin(f"give {flag} a file") if name == "-" else filled(Path(name).read_bytes(), flag)
+
+
+def filled(content: bytes, flag: str) -> bytes:
+    """`content`, read from the file that `flag` named, refused as an OSError when empty."""
+    if not content:
+        raise OSError(f"{flag} names an empty file, so there is nothing to read")
+    return content
 
 
 def stdin(instead: str, size: int = -1) -> bytes:
-    """Up to `size` of stdin's bytes, all for -1. A closed stdin is refused as each caller refuses a file it
-    cannot read, an OSError, saying `instead`, how to pass the value otherwise."""
+    """Up to `size` of stdin's bytes, all for -1. A closed or empty stdin is refused as each caller refuses a
+    file it cannot read, an OSError, saying `instead`, how to pass the value otherwise: each value read here
+    means nothing when empty, and some `env`s reopen a closed stdin on /dev/null, which reads empty."""
     if sys.stdin is None:  # Python's stdin when its descriptor is closed
         raise OSError(f"stdin is closed, so there is nothing to read: {instead}")
-    return sys.stdin.buffer.read(size)
+    content = sys.stdin.buffer.read(size)
+    if not content:
+        raise OSError(f"stdin is empty, so there is nothing to read: {instead}")
+    return content
 
 
 class Dispatched(argparse.ArgumentParser):

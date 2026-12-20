@@ -78,9 +78,9 @@ def resolve(root: Path, lane: str, environ: Mapping[str, str]) -> None:
     """Under the lane lock: settle an `unresolved` supervisor once steward's tmux server answers. Its
     session's pane is the supervisor, recorded as `spawn` records one; a server that started before the call
     was sent and has no such session runs none, and a relaunch's that recorded no resume then counts as one
-    that ended before it recorded anything (`lanewatch._relaunch`). Refused, leaving it unresolved, while the
-    server gives no answer, none answers at its socket, or the one that answers started since: an earlier one
-    whose socket was deleted may still run the session."""
+    that ended before it recorded anything (`plainrelaunch.relaunch`). Refused, leaving it unresolved, while
+    the server gives no answer, none answers at its socket, or the one that answers started since: an earlier
+    one whose socket was deleted may still run the session."""
     record = lanerecord.owned(root, lane)
     if not unresolved(record):
         return

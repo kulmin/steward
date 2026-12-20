@@ -20,6 +20,10 @@ BACKENDS = ("auto", "orca", "plain")
 AGENTS = ("claude", "codex")
 REPO_ROLES = ("primary", "submodule", "ops", "reference")
 SECRET_BACKENDS = ("keepassxc", "secret-service")
+# The values a project.toml without the key gets, and the ones `steward init` spells out.
+DEFAULT_BACKEND = "auto"
+DEFAULT_AGENT = "claude"
+DEFAULT_SECRET_BACKEND = "keepassxc"
 # The vault group every agent_prefix lies in, the one KeePassXC serves on Secret Service (DESIGN §6.5).
 SECRET_GROUP = "agents/"
 # A gate runs `/code-review` through the Skill tool, which `dontAsk` denies unless it is listed.
@@ -313,8 +317,8 @@ def load(root: Path) -> Config:
         timezone=timezone,
         repos=tuple(repos),
         checks=tuple(checks),
-        backend=dispatch.choice("backend", BACKENDS, "auto"),
-        agent=dispatch.choice("agent", AGENTS, "claude"),
+        backend=dispatch.choice("backend", BACKENDS, DEFAULT_BACKEND),
+        agent=dispatch.choice("agent", AGENTS, DEFAULT_AGENT),
         claude_args=plain.strings("claude_args"),
         codex_args=plain.strings("codex_args"),
         codex_model=plain.get("codex_model", str, ""),
@@ -326,7 +330,7 @@ def load(root: Path) -> Config:
         lanes_max=bounds.get("max"),
         min_available_mb=bounds.get("min_available_mb"),
         agent_prefix=agent_prefix,
-        secret_backend=secrets.choice("backend", SECRET_BACKENDS, "keepassxc"),
+        secret_backend=secrets.choice("backend", SECRET_BACKENDS, DEFAULT_SECRET_BACKEND),
         secret_tool=secret_tools["secret_tool"],
         keepassxc_cli=secret_tools["keepassxc_cli"],
         mcp_servers=mcp.strings("servers"),

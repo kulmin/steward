@@ -214,8 +214,8 @@ timezone = "{local_timezone()}"
 # timeout = {config.DEFAULT_CHECK_TIMEOUT}                  # seconds a run may take, then its group is killed
 
 [dispatch]
-backend = "auto"  # auto (orca in an Orca terminal, else plain), orca or plain
-agent = "claude"  # claude or codex, for lanes started without --agent
+backend = "{config.DEFAULT_BACKEND}"  # auto (orca in an Orca terminal, else plain), orca or plain
+agent = "{config.DEFAULT_AGENT}"  # claude or codex, for lanes started without --agent
 
 # The plain backend's agents. The *_args are appended to steward's own arguments for every lane.
 [plain]
@@ -250,7 +250,7 @@ codex = {config.DEFAULT_ASK_WAIT["codex"]}
 # or "~/…" under each machine's own home, when the system's default path lacks it (never PATH).
 [secrets]
 agent_prefix = ""
-backend = "keepassxc"
+backend = "{config.DEFAULT_SECRET_BACKEND}"
 
 # The MCP servers of steward's catalog (catalog/mcp.toml) the project's agents may reach. A role [mcp.roles]
 # does not set gets those of them it would by default: the coordinator all; an author docs and read; a gate

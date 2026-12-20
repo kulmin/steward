@@ -34,7 +34,7 @@ from steward import (
 )
 from steward.claudedialogs import bypass_unaccepted
 from steward.codexhome import owner_config
-from steward.config import ConfigError, load
+from steward.config import DEFAULT_BACKEND, ConfigError, load
 from steward.inbox import kept
 from steward.init import init_step
 from steward.project import ProjectError, resolve, working_dir
@@ -106,7 +106,9 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             else ("plain", ("no launch record of ", Written(lane), " here"))
         )
     else:
-        chosen, reason = environment.backend(config.backend if config else "auto", (in_terminal, terminal))
+        chosen, reason = environment.backend(
+            config.backend if config else DEFAULT_BACKEND, (in_terminal, terminal)
+        )
     coordinator = config is not None and role == "coordinator"
     runs = lanerecord.orca_runs(launches, kept(root)) if coordinator else {}
     uses = chosen == "orca" and role != "unknown" and not refused

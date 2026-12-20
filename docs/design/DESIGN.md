@@ -1649,9 +1649,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   returns within 50 ms, and whatever a cancelled group did or raised is recorded nowhere (#135).
 - **Identical in both modes.** A lane reports with `steward lane done|ask|heartbeat|escalate|check` in both
   modes, and the coordinator reads `steward watch inbox` in both. Every Orca call lives in `orca.py`, which
-  runs the CLI and reads its envelope (`orca.call`), and in the four modules of Orca's commands that its
-  docstring names (`orcarepos`, `orcaworkers`, `orcaterminals`, `orcamessages`), which alone build Orca's
-  command lines and read the fields of its answers. They are the only place the Orca CLI's version drift can
+  runs the CLI and reads its envelope (`orca.call`) and makes the read-only calls (`orca.probe`,
+  `orca.version`, `orca.running`), and in the four modules of Orca's commands that its docstring names
+  (`orcarepos`, `orcaworkers`, `orcaterminals`, `orcamessages`); these five alone build Orca's command lines
+  and read the fields of its answers. They are the only place the Orca CLI's version drift can
   break, but for a message's payload, which the inbox pull reads as Orca hands it over (`orcainbox`), and
   Orca's error codes and the start of one error of its (`orca.REFUSED`), which `orca.py` names and the Orca
   backend compares. They read the answers of the Orca `orca.PROVEN` names, and `orca.call` passes each
@@ -4843,8 +4844,8 @@ Memory defects found (to fix during the switch, not now):
 - *Path-derived identities* (Claude memory, Codex trust, Orca repo path) → the same `~/Projects/...` paths
   on every machine (the home differs on macOS, §6.1), the memory symlink each machine makes, and the explicit
   steps in §5.
-- *Version drift in Orca or Codex* → one wrapper module, plus a `doctor` contract test (`worker-list`,
-  `check --peek`).
+- *Version drift in Orca or Codex* → `orca.py` and the four modules of Orca's commands (§2), plus a `doctor`
+  contract test (`worker-list`, `check --peek`).
 - *Rules lost in the rewrite* → the §8 list is generated from the classification and reviewed by the owner
   before the skills ship.
 - *MCP drift* (a new user-global server silently reaching lanes) → strict launch flags for Claude, `--ignore-user-config` for Codex, and a `doctor` diff of the global configs against the catalog.

@@ -1,15 +1,16 @@
 """Running the Orca CLI and reading its answer (DESIGN §2): `call` runs one command and returns its result,
-and `get` reads one field of it. Every Orca call lives here and in the four modules of Orca's commands, which
-alone build Orca's command lines and read the fields of its answers: `orcarepos` (repos and their worktrees),
-`orcaworkers` (the coordinator's Run, its tasks and their workers), `orcaterminals` (terminals) and
-`orcamessages` (messages and mailboxes). So Orca's version drift can break only these five, but for a
-message's payload, which the inbox pull reads as Orca hands it over, and Orca's error codes and the start of
-one error of its (`REFUSED`), named below and compared by the Orca backend.
+and `get` reads one field of it. Every Orca call lives in `orca.py`, which runs the CLI and reads its envelope
+(`call`) and makes the read-only calls (`probe`, `version`, `running`), and in the four modules of Orca's
+commands: `orcarepos` (repos and their worktrees), `orcaworkers` (the coordinator's Run, its tasks and their
+workers), `orcaterminals` (terminals) and `orcamessages` (messages and mailboxes); these five alone build
+Orca's command lines and read the fields of its answers. So Orca's version drift can break only these five,
+but for a message's payload, which the inbox pull reads as Orca hands it over, and Orca's error codes and the
+start of one error of its (`REFUSED`), named below and compared by the Orca backend.
 
 Every call but one (`orcarepos._request`) runs the command `name` chooses (never a bare `orca`), with
 `--json`, and reads Orca's envelope `{"ok": …, "result": …, "error": …}`; an `orchestration` call also
 passes `--full`, as orca-ide (1.4.256 on) otherwise answers a compact view that leaves fields steward reads
-out (`worker-list`'s `dispatchStatus`, `run-current`'s `run`). The readers of those four modules take only
+out (`worker-list`'s `dispatchStatus`, `run-current`'s `run`). The readers of these five take only
 the fields steward uses and name the one that is missing (`get`), so `doctor` can check the installed CLI's
 real output against them (the contract). The shapes were recorded from orca-ide 1.4.310 on a scratch serve
 (`tests/fixtures/orca/`, #630), but for `terminal read --screen` and `terminal send --enter`, whose fake

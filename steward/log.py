@@ -129,7 +129,7 @@ def recordable(*parts: str) -> str:
     """The reason `parts` make, which may name a lane's paths and what git, Orca or the owner wrote, as the
     record lands and shows no secret: the one form of every refusal steward prints, and of a lane command's
     (`lanecmd.run`), which `lane start`, `lane retire` and `lane start --resume` record cut to fit
-    (`plain.fitted`), and of each text of a message read from Orca (`orcabackend._scrubbed`). Here, which
+    (`plain.fitted`), and of each text of a message read from Orca (`orcainbox.scrubbed`). Here, which
     every command loads before its first step, so a refusal at the open-file limit loads nothing to word
     itself (#425). A path's bytes that are not UTF-8 (surrogate escapes) show as backslash escapes. When
     it holds a secret-shaped string, or a surrogate that stands for no byte (Orca's JSON may hold one),

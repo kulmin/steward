@@ -229,7 +229,7 @@ out and the known limit stays as DESIGN states it.
 - DESIGN: §7 item 4, the root session; §2 Known limits.
 
 **Built (#516), on C1's answers and C2's launch.** The root starts as a Codex Orca lane does, by the same
-`orcabackend.codex_args`, at the root whatever the cwd, on `<root>/local/codex/root` as its `CODEX_HOME`,
+`orcaargv.codex_args`, at the root whatever the cwd, on `<root>/local/codex/root` as its `CODEX_HOME`,
 whose `auth.json` links the owner's (a file there that is no such link refuses the start): the coordinator's
 set, `NO_SERVERS_CODEX`, the question tools off, the root trusted by `-c projects`, each server the root's
 `.codex/config.toml` names disabled (#649 later left them on and added the owner's user servers, by a

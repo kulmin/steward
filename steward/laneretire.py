@@ -381,7 +381,7 @@ def _stop(
     """Stop the lane's agent, first, so nothing writes to its worktree after the checks that follow; returns
     why its agent may still write, as the backend's `stop`. Refused while its start may have launched an
     agent nothing on record here names, until the owner stopped it (`agent_stopped`): a terminal steward
-    opened for it names it (`orcabackend._launch`)."""
+    opened for it names it (`orcastart.OrcaStart._launch`)."""
     launched = launch.get("launched", True)
     named = launch.get("supervisor") or launch.get("dispatch") or launch.get("opened")
     if launched and not named and not agent_stopped:

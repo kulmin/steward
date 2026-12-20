@@ -90,7 +90,7 @@ class OrcaError(Parted):
     and any of it not Orca's answer (the system's words, what ORCA_* say) behind a marker (`Marked`, #356).
     `said`, when Orca's answer holds words, ends them: those words and only them, never steward's for a
     field Orca left out, which its raiser says before them in steward's voice. The raiser names it, so a
-    refusal puts Orca's words behind their marker (`orcabackend.said`) without a guess at where they start.
+    refusal puts Orca's words behind their marker (`said`) without a guess at where they start.
     `code` is Orca's error code, if any."""
 
     def __init__(self, *parts: str, said: Written | None = None, code: object = None):
@@ -136,6 +136,16 @@ class StartFailed(OrcaError):
     ):
         super().__init__(*parts, said=said)
         self.dispatch, self.terminal, self.stage, self.state = dispatch, terminal, stage, state
+
+
+def said(error: OrcaError) -> Marked:
+    """`error`'s parts in the one form (`Marked`, #322): steward's words, which name the Orca call that
+    failed, then, behind `Orca said`, what Orca answered, the part its raiser named so (`OrcaError.said`),
+    so a refusal adds its step before Orca's words (`Marked.then`), never after them. An error without words
+    of Orca's (an `Uncalled` one, a timeout, an answer of none, a duplicate reply) stays as it is."""
+    if error.said is None:
+        return Marked(error.args)
+    return Marked(("".join(error.args[:-1]).removesuffix(": "),)).marked("Orca said", error.said)
 
 
 def cli(environ: Mapping[str, str]) -> str | None:
@@ -911,7 +921,7 @@ def wake(environ: Mapping[str, str], *, run: str, line: str, entry: str) -> str:
     """The coordinator's message to its own Run, which Orca nudges an idle agent there for, as for a lane's
     (C5, #519): a `status`, which orca-ide 1.4.256 nudges for as for `merge_ready`, never a `heartbeat`,
     which no take returns. Its payload names the inbox entry (`entry`) that carries `line`, so a pull logs
-    it as nothing more (`OrcaBackend._log`)."""
+    it as nothing more (`orcainbox.OrcaInbox._log`)."""
     args = ["orchestration", "send", "--to", f"run:{run}", "--type", "status", "--subject", line]
     args += ["--body", "a watcher line: `steward inbox drain` prints it"]
     args += ["--payload", json.dumps({"line": entry})]

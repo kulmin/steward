@@ -250,7 +250,7 @@ def _run(root: Path, project: config.Config, previous: lease.Lease | None, envir
         try:
             run = orca.fresh_run(environ, root, f"steward {root.name}", kept and kept.get("run"))
         except orca.OrcaError as error:
-            raise Refusal("Orca: ", *orcabackend.said(error)) from None
+            raise Refusal("Orca: ", *orca.said(error)) from None
     else:
         run = None
     if kept is None or kept.get("run") != run or kept.get("backend") != chosen:

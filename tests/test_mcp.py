@@ -13,13 +13,13 @@ from helpers import CHECKOUT, codex_root_env, steward, write_script
 from steward import (
     arming,
     cache,
+    codexhome,
     config,
     doctor,
     events,
     init,
     mcp,
     noask,
-    orcabackend,
     plain,
     process,
 )
@@ -267,14 +267,14 @@ def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a
     write_script(fake_bin / "codex", f'{{ pwd; printf "%s\\n" "$CODEX_HOME" "$@"; }} > "{called}"')
     checkout = project / "src" / "app"
     checkout.mkdir(parents=True)
-    stale = orcabackend.codex_home(project, "root") / "owner.config.toml"
+    stale = codexhome.codex_home(project, "root") / "owner.config.toml"
     stale.parent.mkdir(parents=True)
     stale.write_text('mcp_servers.stale = {url = "https://stale.example"}\n')
     for _ in range(2):
         started = steward("root", "--agent", "codex", cwd=checkout)
         assert started.returncode == 0, started.stderr
     cwd, home, *argv = called.read_text().splitlines()
-    assert Path(cwd) == project and home == str(orcabackend.codex_home(project, "root"))
+    assert Path(cwd) == project and home == str(codexhome.codex_home(project, "root"))
     assert sorted(os.listdir(home)) == ["AGENTS.md", "auth.json", "owner.config.toml"]
     assert os.readlink(Path(home, "auth.json")) == str(login)
     assert tomllib.loads(Path(home, "owner.config.toml").read_text()) == {"mcp_servers": owners}
@@ -341,7 +341,7 @@ def test_the_memory_export_holds_the_index_and_every_note_whole_and_nothing_else
     (memory / "draft.txt").write_text("DRAFT")
     exported = steward("memory", "export", cwd=project)
     assert exported.returncode == 0, exported.stderr
-    path = orcabackend.codex_home(project, "root") / "AGENTS.md"
+    path = codexhome.codex_home(project, "root") / "AGENTS.md"
     assert exported.stdout == f"exported: 3 notes from {memory} to {path}\n"
     _, *sections = path.read_bytes().split(b"\n## ")
     ended = {name: body if body.endswith(b"\n") else body + b"\n" for name, body in notes.items()}
@@ -355,7 +355,7 @@ def test_the_memory_export_writes_the_root_s_codex_home_alone_never_the_owner_s_
     # in its file's place rather than writing through it to the owner's Codex home, which stays as it was.
     owner = isolated_env / ".codex"
     (owner / "AGENTS.md").write_text("the owner's own")
-    home = orcabackend.codex_home(project, "root")
+    home = codexhome.codex_home(project, "root")
     home.mkdir(parents=True)
     (home / "AGENTS.md").symlink_to(owner / "AGENTS.md")
     (project / "memory" / "fact.md").write_text("a fact")
@@ -390,7 +390,7 @@ def test_a_codex_root_starts_on_the_notes_or_not_at_all(project, fake_bin, tmp_p
     # memory/ gone), stops the root before Codex starts.
     called = tmp_path / "called"
     write_script(fake_bin / "codex", f'touch "{called}"')
-    home = orcabackend.codex_home(project, "root")
+    home = codexhome.codex_home(project, "root")
     if cause == "override":
         home.mkdir(parents=True)
         named = home / "AGENTS.override.md"
@@ -408,7 +408,7 @@ def test_a_codex_root_started_inside_a_codex_root_runs_on_the_owner_s_login(proj
     # login, as the first made it, so it starts, on that home.
     inside = codex_root_env(project, tmp_path / "first")
     again = codex_root_env(project, tmp_path / "second", env=inside)
-    home = orcabackend.codex_home(project, "root")
+    home = codexhome.codex_home(project, "root")
     assert again["CODEX_HOME"] == inside["CODEX_HOME"] == str(home)
     assert os.readlink(home / "auth.json") == str(Path.home() / ".codex" / "auth.json")
 
@@ -416,7 +416,7 @@ def test_a_codex_root_started_inside_a_codex_root_runs_on_the_owner_s_login(proj
 def test_a_codex_root_never_runs_on_a_login_that_is_no_link_to_the_owner_s(project, fake_bin, tmp_path):
     # A file in the link's place is a copy of a login, or another one, which steward neither deletes nor runs
     # on: the start is refused before Codex runs or the start is recorded.
-    home = orcabackend.codex_home(project, "root")
+    home = codexhome.codex_home(project, "root")
     home.mkdir(parents=True)
     (home / "auth.json").write_text('{"tokens": "a copy"}')
     called = tmp_path / "called"

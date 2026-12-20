@@ -27,7 +27,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import blobs, cache, clock, events, lanecmd, lanes, locks, log, orca, plain, renewal, watch
-from steward.orcabackend import OrcaBackend, cut, said
+from steward.orca import said
+from steward.orcabackend import OrcaBackend, cut
 from steward.project import resolve, working_dir
 from steward.refusals import Marked, Refusal, Refused, Written, parts
 
@@ -111,7 +112,7 @@ def run(args: argparse.Namespace) -> int:
         for orca_run in args.drop:
             _drop(root, environ, orca_run)
         # While this host's inbox watcher runs it is the mailbox's one consumer: a drain's pull would take
-        # what wakes the watcher's wait (`OrcaBackend.inbox`).
+        # what wakes the watcher's wait (`orcainbox.OrcaInbox.inbox`).
         unpulled, _, _ = deliver(root, environ, actor="root", pull=not watch.running(root, "inbox"))
         for orca_run, why in unpulled.items():
             why = log.recordable(*why)
@@ -193,13 +194,13 @@ def wake(root: Path, environ: Mapping[str, str], *, event: str, line: str, actor
     names that entry, which Orca nudges the idle root for. The entry carries the line, never the Orca
     message: once the root's agent quits, Orca types its nudge into the terminal's shell, which runs the
     nudge's `orca orchestration check` and discards what it took (#519). A pull takes the wake and logs
-    nothing of it (`OrcaBackend._note`), so the line is delivered once, however often its wake is sent. The
-    Run is kept once the wake is sent, so a drain pulls it, as it pulls no Run without lanes otherwise. The
-    wake is best effort, as the entry already holds the line: one Orca refuses is tried WAKE_TRIES times, then
-    given up with a note on stderr, the watcher's log, so it never holds the watcher before its later lines.
-    Orca shows the line as its subject, as a terminal shows it (`log.shown`) and cut as a lane message's
-    subject is (`orcabackend.cut`): the line is a check's output, a lane's text, which an argv may not
-    carry as it is (a NUL)."""
+    nothing of it (`orcainbox.OrcaInbox._note`), so the line is delivered once, however often its wake is
+    sent. The Run is kept once the wake is sent, so a drain pulls it, as it pulls no Run without lanes
+    otherwise. The wake is best effort, as the entry already holds the line: one Orca refuses is tried
+    WAKE_TRIES times, then given up with a note on stderr, the watcher's log, so it never holds the watcher
+    before its later lines. Orca shows the line as its subject, as a terminal shows it (`log.shown`) and cut
+    as a lane message's subject is (`orcabackend.cut`): the line is a check's output, a lane's text, which an
+    argv may not carry as it is (a NUL)."""
     entry = watch.entry(root, environ, "inbox.line", event=event, line=line, actor=actor)
     shown = cut(log.shown(line))
     for tries in range(1, WAKE_TRIES + 1):
@@ -269,8 +270,8 @@ def _pull(
 
 def kept(root: Path) -> set[str]:
     """The Runs that may hold a message no pull logged: a Run is kept from each batch a pull of it is
-    handed (`OrcaBackend.inbox`), and from the retire that ends its last live lane on this host, once that
-    lane's agent is stopped (`lanecmd`), until a pull of it is handed none or the owner drops it
+    handed (`orcainbox.OrcaInbox.inbox`), and from the retire that ends its last live lane on this host, once
+    that lane's agent is stopped (`lanecmd`), until a pull of it is handed none or the owner drops it
     (`--drop`); nothing else (an Orca error, a refusal, no answer) changes that. Each is pulled, whether a
     live lane records it or not, so a message a lane sent before its retire is logged, however late a pull
     reads it (#140, #143)."""

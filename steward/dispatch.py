@@ -39,7 +39,7 @@ NO_MAINTENANCE = "'maintenance.auto'='false'"
 # (`agenttmp.agent_tmp`), which a plain lane's agent gets as its record pins them (`plain.spawn`, #427).
 TMP_NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")
 # The owner's Codex home (`owner_codex_home`), which steward hands every Codex it runs on a home of its own
-# (`orcabackend.codex_env`), whose `$CODEX_HOME` is then steward's: the steward commands that Codex runs find
+# (`codexhome.codex_env`), whose `$CODEX_HOME` is then steward's: the steward commands that Codex runs find
 # the owner's here, and the plain lanes they start run on it (`lane_env`).
 OWNER_CODEX_HOME = "STEWARD_OWNER_CODEX_HOME"
 CHECKOUT = Path(__file__).resolve().parent.parent

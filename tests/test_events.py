@@ -620,7 +620,7 @@ def test_a_file_planted_where_steward_only_reads_neither_hangs_nor_is_read_throu
     # no watcher can hold (`locks.locked` refuses it), reads as free, so `now`, `doctor` and the viewer still
     # finish (#206): never as the lock of what it names, held here. A held lock with a second name is held:
     # b2e2a15 read it as free, so `inbox drain` and `lane retire` pulled beside the live inbox watcher, and
-    # the inbox missed a lane start still in `worker-start` (`OrcaBackend._dispatching`).
+    # the inbox missed a lane start still in `worker-start` (`orcainbox.OrcaInbox._dispatching`).
     secret = planted.endswith("secret-shaped name")
     root, outside = tmp_path / "root", tmp_path / (GITHUB_TOKEN if secret else "outside")
     path, read, whose = {

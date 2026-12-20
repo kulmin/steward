@@ -8,7 +8,8 @@ import doctorfixtures
 import pytest
 from lanefixtures import git
 
-from steward import dispatch, doctor, doctorlanes, environment, filesystem, lanes, orcabackend, plain
+from steward import dispatch, doctor, doctorlanes, environment, filesystem, lanes, orcatree, plain
+from steward.orcabackend import OrcaBackend
 
 # Doctor's own project root, in place of conftest's
 project = doctorfixtures.project
@@ -129,16 +130,16 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         lanes.write_record(project, lane, record | tree)
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root")
     moved = {"backend": "orca", "worktree": str(worktrees / "lane_01T")}
-    lanes.write_record(project, "lane_01T", moved | {"identity": orcabackend._identity(worktrees / trash)})
+    lanes.write_record(project, "lane_01T", moved | {"identity": orcatree._identity(worktrees / trash)})
     # A filesystem may give a gone tree's freed inode to another lane's folder: that one stays its own lane's
-    reused = {"backend": "orca", "identity": orcabackend._identity(worktrees / "lane_01S")}
+    reused = {"backend": "orca", "identity": orcatree._identity(worktrees / "lane_01S")}
     lanes.write_record(project, "lane_01B", reused | {"worktree": str(worktrees / "lane_01B")})
     # and to two gone trees: the one Orca's moved-aside name says keeps it
-    shared = {"backend": "orca", "identity": orcabackend._identity(worktrees / restored)}
+    shared = {"backend": "orca", "identity": orcatree._identity(worktrees / restored)}
     for lane in ("lane_01E", "lane_01F"):
         lanes.write_record(project, lane, shared | {"worktree": str(worktrees / lane)})
     # and to two gone trees Orca moved to its trash, whose name says neither: it stays no lane's
-    held_twice = {"backend": "orca", "identity": orcabackend._identity(worktrees / shared_trash)}
+    held_twice = {"backend": "orca", "identity": orcatree._identity(worktrees / shared_trash)}
     for lane in ("lane_01V", "lane_01W"):
         lanes.write_record(project, lane, held_twice | {"worktree": str(worktrees / lane)})
     orca_lanes = ("lane_01T", "lane_01B", "lane_01E", "lane_01F", "lane_01V", "lane_01W")
@@ -248,12 +249,12 @@ def test_a_tree_orca_moved_aside_with_a_gone_trees_identity_is_taken_back_by_its
         (folder / "ro").mkdir(parents=True)
         (folder / "ro" / "f").touch()
         (folder / "ro").chmod(0o555)
-    launch = {"backend": "orca", "identity": orcabackend._identity(tree)}
+    launch = {"backend": "orca", "identity": orcatree._identity(tree)}
     for lane in ("lane_01A", "lane_01B"):
         lanes.write_record(project, lane, launch | {"worktree": str(worktrees / lane)})
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "orca"}, os.environ, by="root")
         lanes.append(project, lane, "lane.stopped", {"reason": "kept"}, os.environ, by="root")
-    backend, remove = orcabackend.OrcaBackend(project, {}), orcabackend.remove_worktree
+    backend, remove = OrcaBackend(project, {}), orcatree.remove_worktree
     step = (
         "lane_01B is stopped, and its worktree {0} takes {1}; run `steward lane retire lane_01B`, which "
         "removes it once its work is pushed, or says why not"
@@ -274,11 +275,11 @@ def test_a_tree_orca_moved_aside_with_a_gone_trees_identity_is_taken_back_by_its
         else:  # Orca moves it aside once, as steward's deletion first looks at its path
 
             def aside(launch):
-                monkeypatch.setattr(orcabackend, "remove_worktree", remove)
+                monkeypatch.setattr(orcatree, "remove_worktree", remove)
                 tree.rename(trash)
                 return remove(launch)
 
-            monkeypatch.setattr(orcabackend, "remove_worktree", aside)
+            monkeypatch.setattr(orcatree, "remove_worktree", aside)
         (left,) = backend.remove("lane_01B", project, lanes.owned(project, "lane_01B"))
         assert "steward could not delete all of it" in "".join(left), left
         assert (tree / "ro" / "f").exists() and not trash.exists()

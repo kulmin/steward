@@ -56,7 +56,9 @@ from lanefixtures import (
 from steward import (
     blobs,
     cache,
+    claudedialogs,
     cli,
+    codexhome,
     dispatch,
     doctor,
     environment,
@@ -72,6 +74,9 @@ from steward import (
     noask,
     orca,
     orcabackend,
+    orcainbox,
+    orcastart,
+    orcatree,
     plain,
     process,
     refusals,
@@ -299,7 +304,7 @@ def test_no_dispatch_reaches_a_lane_before_its_agent_sits_at_its_prompt(
     # of Orca's unbinds a Run (#580). The refusal names the causes it may have, a dialog, or for Claude a
     # setting that keeps the hook from running.
     monkeypatch.setenv(f"FAKE_{agent.upper()}_DIALOG", "1")
-    monkeypatch.setattr(orcabackend, "PROMPT_WAIT", 1.0)
+    monkeypatch.setattr(orcastart, "PROMPT_WAIT", 1.0)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     start = ["lane", "start", "--kind", "author", "--agent", agent, "--spec", str(lab.tmp / "spec.md")]
@@ -314,7 +319,7 @@ def test_no_dispatch_reaches_a_lane_before_its_agent_sits_at_its_prompt(
     (terminal,) = json.loads((lab.orca / "state.json").read_text())["terminals"]
     assert not (lab.orca / f"{terminal}.input").exists() and not worker_running(lab)
     assert not list(dispatch.worktrees_dir(lab.root).iterdir())
-    assert not orcabackend.codex_home(lab.root, lane).exists()
+    assert not codexhome.codex_home(lab.root, lane).exists()
 
 
 def test_a_plain_retire_closes_the_terminal_a_refused_claude_start_could_not_close_before_any_dispatch(
@@ -325,7 +330,7 @@ def test_a_plain_retire_closes_the_terminal_a_refused_claude_start_could_not_clo
     # it and removes the tree, with no `--agent-stopped`.
     monkeypatch.setenv("FAKE_CLAUDE_DIALOG", "1")
     monkeypatch.setenv("FAKE_ORCA_CLOSE_FAILS", "1")
-    monkeypatch.setattr(orcabackend, "PROMPT_WAIT", 1.0)
+    monkeypatch.setattr(orcastart, "PROMPT_WAIT", 1.0)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
@@ -382,16 +387,16 @@ def test_claude_s_config_lock_is_taken_by_claude_s_own_rule(lab, monkeypatch, wr
     fake = types.SimpleNamespace(
         monotonic=lambda: clock["now"], time=lambda: clock["base"] + clock["now"], sleep=sleep
     )
-    monkeypatch.setattr(orcabackend, "time", fake)
+    monkeypatch.setattr(claudedialogs, "time", fake)
     lock.mkdir()
     os.utime(lock, (clock["base"], clock["base"]))
     tree, refusal = lab.tmp / "tree", f"{re.escape(str(lock))} stayed held, and fresh, for 20.4 s"
     if taken is None:
         with pytest.raises(refusals.Refused, match=refusal):
-            orcabackend.trust(os.environ, tree)
+            claudedialogs.trust(os.environ, tree)
         assert config.read_bytes() == before and lock.is_dir() and 20.4 < clock["now"] <= 20.5
         return
-    orcabackend.trust(os.environ, tree)
+    claudedialogs.trust(os.environ, tree)
     assert taken < clock["now"] <= taken + 0.1
     assert json.loads(config.read_text())["projects"][str(tree)] == {"hasTrustDialogAccepted": True}
     assert not lock.exists()
@@ -423,7 +428,7 @@ def test_a_claude_config_steward_cannot_read_refuses_and_is_left_as_it_was(lab, 
     config.write_bytes(held if isinstance(held, bytes) else held.encode())
     before = config.read_bytes()
     with pytest.raises(refusals.Refused, match=re.escape(f"Claude's config {config}, as Claude would show")):
-        orcabackend.trust(os.environ, lab.tmp / "tree")
+        claudedialogs.trust(os.environ, lab.tmp / "tree")
     assert config.read_bytes() == before
     if case == "it is no JSON":  # where Claude stops at its "Configuration error" dialog: refused at once
         refused = lab.start("--kind", "author")
@@ -449,7 +454,7 @@ def test_whatever_claude_read_in_its_config_before_trust_it_reads_after_with_onl
     # its "Configuration error" dialog on every start; a lone surrogate as its escape, never refused.
     config, tree = Path(os.environ["HOME"]) / ".claude.json", lab.tmp / "tree"
     config.write_text(f'{{"x": {held}, "projects": {{}}}}')
-    orcabackend.trust(os.environ, tree)
+    claudedialogs.trust(os.environ, tree)
     written = json.loads(config.read_text(), parse_constant=lambda constant: pytest.fail(f"{constant} kept"))
     trusted = {key: {"hasTrustDialogAccepted": True} for key in (str(tree), os.path.realpath(tree))}
     assert written == {"x": read, "projects": trusted}
@@ -462,7 +467,7 @@ def test_a_folder_whose_path_is_not_utf8_is_refused_by_name_and_claude_s_config_
     config = Path(os.environ["HOME"]) / ".claude.json"
     before = config.read_bytes()
     with pytest.raises(refusals.Refused, match=f"{re.escape(str(config))}, .* its path is not UTF-8"):
-        orcabackend.trust(os.environ, Path(os.fsdecode(os.fsencode(lab.tmp) + b"/caf\xe9/tree")))
+        claudedialogs.trust(os.environ, Path(os.fsdecode(os.fsencode(lab.tmp) + b"/caf\xe9/tree")))
     assert config.read_bytes() == before
 
 
@@ -609,7 +614,7 @@ def test_steward_tells_whether_claude_would_stop_a_lane_at_its_bypass_warning(tm
     for name in locked:
         (tmp_path / name).chmod(0)
     try:
-        said = orcabackend.bypass_unaccepted(environ)
+        said = claudedialogs.bypass_unaccepted(environ)
     finally:
         for name in locked:
             (tmp_path / name).chmod(0o700)
@@ -653,7 +658,7 @@ def test_a_drop_in_gone_or_turned_into_a_fifo_after_its_listing_is_read_as_it_th
         os.mkfifo(drop_in)
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude" / "settings.json").write_text(ACCEPTED)
-    said = orcabackend.bypass_unaccepted({"HOME": str(tmp_path)})
+    said = claudedialogs.bypass_unaccepted({"HOME": str(tmp_path)})
     assert said == (
         None
         if case == "gone"
@@ -759,7 +764,7 @@ def test_a_claude_lane_start_refuses_at_once_while_claude_would_stop_at_its_bypa
     before = (home / ".claude.json").read_bytes()
     refused = lab.start("--kind", "author")
     assert refused.returncode == 1
-    assert refused.stderr.strip() == f"steward lane start: {orcabackend.bypass_unaccepted(os.environ)}"
+    assert refused.stderr.strip() == f"steward lane start: {claudedialogs.bypass_unaccepted(os.environ)}"
     assert not {"orchestration run-current", "orchestration run-create", "terminal create"} & set(
         commands(lab)
     )
@@ -809,7 +814,7 @@ def test_a_codex_orca_lane_runs_on_its_role_s_servers_alone_on_a_home_of_its_own
     lane = lab.started("--kind", "author", "--agent", "codex", "--effort", "high")
     call = lab.wait(lambda: lab.call(1), what="the agent", lane=lane)
     argv, started = call["argv"], data_of(lab, lane, "lane.started")
-    worktree, home = started["worktree"], orcabackend.codex_home(lab.root, lane)
+    worktree, home = started["worktree"], codexhome.codex_home(lab.root, lane)
     assert (started["mcp"], started["agent_mcp"]) == (["dokploy-staging"], ["codex_tui"])
     assert argv[:7] == ["--dangerously-bypass-approvals-and-sandbox", *plain.NO_SERVERS_CODEX]
     assert "-p" not in argv  # no profile: the owner's servers stay out
@@ -926,14 +931,14 @@ def test_a_codex_home_links_only_the_owner_s_own_login_file(project, tmp_path, n
     # the root's here, whose link it would chain to and which a retire deletes, nor to what is no file, a
     # stale or wrong owner's home, where it would dangle and leave Codex at its login screen. Each is refused
     # by name, before anything is made.
-    root = orcabackend.codex_home(project, "root")
-    orcabackend.link_login(os.environ, root)  # the root's, a link to the owner's login
+    root = codexhome.codex_home(project, "root")
+    codexhome.link_login(os.environ, root)  # the root's, a link to the owner's login
     if owner == "directory":
         (tmp_path / owner / "auth.json").mkdir(parents=True)
     value = str(root if owner == "root" else tmp_path / owner)
-    home = orcabackend.codex_home(project, "lane")
+    home = codexhome.codex_home(project, "lane")
     with pytest.raises(refusals.Refused) as refused:
-        orcabackend.link_login({**os.environ, name: value}, home)
+        codexhome.link_login({**os.environ, name: value}, home)
     assert str(refused.value).startswith(f"the owner's Codex login, {value}/auth.json, {said}")
     assert not home.exists()
 
@@ -946,7 +951,7 @@ def test_retire_removes_a_codex_lane_s_home_and_keeps_the_owner_s_login(lab):
     lab.set_behaviour("steward lane done --outcome succeeded --body done; exec sleep 60")
     lane = lab.started("--kind", "investigate", "--agent", "codex")
     lab.wait_kind(lane, "lane.done")
-    home = orcabackend.codex_home(lab.root, lane)
+    home = codexhome.codex_home(lab.root, lane)
     assert (home / "auth.json").read_text() == login.read_text()
     (home / "config.toml").write_text("[tui]\nscreen_reader_detection_done = true\n")  # as Codex writes it
     terminal = data_of(lab, lane, "lane.dispatched")["terminal"]
@@ -1166,7 +1171,7 @@ def test_text_from_orca_no_event_can_hold_is_logged_withheld_and_taken(lab):
 def test_a_list_from_orca_keeps_each_item_its_one_bad_item_does_not_hold():
     # An ask's options: one escaped or withheld item leaves the others as they are, one option each.
     token = "ghp_" + "A1b2" * 9
-    (yes, escaped, withheld) = orcabackend._scrubbed({"options": ["yes", "n\udce9", token]})["options"]
+    (yes, escaped, withheld) = orcainbox.scrubbed({"options": ["yes", "n\udce9", token]})["options"]
     assert (yes, escaped) == ("yes", "n\\xe9") and "withheld" in withheld and token not in withheld
 
 
@@ -1231,7 +1236,7 @@ def test_an_orca_refusal_shows_what_orca_said_and_withholds_only_that(out, err, 
     # only Orca's go behind its marker (#322).
     with pytest.raises(orca.OrcaError) as refused:
         orca._result("worker-start", 1, out, err)
-    assert lanecmd.recordable(*orcabackend.said(refused.value)) == said
+    assert lanecmd.recordable(*orca.said(refused.value)) == said
 
 
 def test_a_start_orca_names_no_stage_of_shows_its_state_alone(monkeypatch):
@@ -1241,7 +1246,7 @@ def test_a_start_orca_names_no_stage_of_shows_its_state_alone(monkeypatch):
     monkeypatch.setattr(orca, "call", lambda *_, **__: answer)
     with pytest.raises(orca.StartFailed) as refused:
         orca.start_worker({}, "task_1", Path("/w"), "term_1")
-    assert lanecmd.recordable(*orcabackend.said(refused.value)) == (
+    assert lanecmd.recordable(*orca.said(refused.value)) == (
         "worker-start: the worker is not ready. Orca said: failed"
     )
 
@@ -1806,7 +1811,7 @@ def test_an_orca_start_whose_agent_was_not_ready_is_tried_once_more(lab, monkeyp
     (_, first), (dispatched, second) = state["dispatches"].items()
     assert state["terminals"][first["terminal"]]["closed"] and first["task"] != second["task"]
     assert first["terminal"] != second["terminal"]
-    assert second["answered"] - first["answered"] >= orcabackend.RESTART_WAIT
+    assert second["answered"] - first["answered"] >= orcastart.RESTART_WAIT
     order = commands(lab)
     starts = [index for index, command in enumerate(order) if command == "orchestration worker-start"]
     assert len(starts) == 2 and starts[0] < order.index("orchestration worker-release") < starts[1]
@@ -1859,13 +1864,13 @@ def test_an_orca_start_whose_agent_was_ready_once_orca_answered_starting_is_not_
 def test_a_checkout_that_fails_once_git_made_the_tree_leaves_no_tree(lab, monkeypatch):
     # `git worktree add` may fail once it made part of the tree: recorded first, the tree is the refusal's
     # to remove (#47 F11, M11).
-    made = orcabackend.add_worktree
+    made = orcatree.add_worktree
 
     def fails(source, path, target):
         made(source, path, target)
         raise refusals.Refused("git worktree add failed")
 
-    monkeypatch.setattr(orcabackend, "add_worktree", fails)
+    monkeypatch.setattr(orcatree, "add_worktree", fails)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
@@ -1979,7 +1984,7 @@ def test_a_start_whose_retry_started_a_worker_records_it_whatever_failing_the_fi
     # for the retire (#582).
     lab.set_behaviour("exec sleep 60")
     monkeypatch.setenv("FAKE_ORCA_START_FAILS", orca.READINESS)
-    monkeypatch.setattr(orcabackend, "RESTART_WAIT", 0)
+    monkeypatch.setattr(orcastart, "RESTART_WAIT", 0)
     evidence, raised = orca.coordinator, []
 
     def fails(environ, pull=False):  # once, at the first Orca call after the second worker started
@@ -2328,7 +2333,7 @@ def test_a_removal_orca_has_not_finished_is_named_rather_than_raced(lab, monkeyp
     monkeypatch.setattr(orca, "call", removing)
     (left,) = OrcaBackend(lab.root, dict(os.environ)).remove(lane, lab.source, launch)
     why, step = {
-        "unanswered": ("worktree rm did not answer within 120 s", orcabackend.RETRY),
+        "unanswered": ("worktree rm did not answer within 120 s", orcatree.RETRY),
         "removing": (
             "worktree rm: Orca still removes it in the background (result.removing)",
             f"run Orca {orca.PROVEN}, whose answers steward reads, or a steward that reads this Orca's",
@@ -2564,7 +2569,7 @@ def test_a_call_whose_answer_steward_cannot_read_gives_the_system_s_words_last(t
     environ = {**os.environ, "ORCA_CLI_COMMAND": str(cli)}
     with pytest.raises(orca.Unanswered) as failed:
         orca.call(environ, "orchestration", "check", own=True)
-    told = "".join(orcabackend.said(failed.value).then("; drain again"))
+    told = "".join(orca.said(failed.value).then("; drain again"))
     unread = "orchestration check: steward could not read its answer; drain again"
     assert told == f"{unread}. The system said: [Errno 5] {STEP}"
 
@@ -2693,7 +2698,7 @@ def test_a_batch_the_watcher_holds_is_logged_once_after_a_pull_of_the_run_the_co
     assert lab.kinds(lane).count("lane.escalation") == 1
 
 
-SLOW = str(orcabackend.REPLAY_WAIT + 0.5)  # seconds Orca's CLI takes to start a `check`, past a drain's bound
+SLOW = str(orcainbox.REPLAY_WAIT + 0.5)  # seconds Orca's CLI takes to start a `check`, past a drain's bound
 
 
 @pytest.mark.parametrize("record", ["no wait", "waiting"])
@@ -2742,13 +2747,13 @@ def test_a_pull_with_no_interval_asks_a_wait_on_record_again_briefly_and_the_nex
     # cut off and logs the message that came since (#547).
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
-    record = cache.monitors_dir(lab.root) / orcabackend.REQUEST
+    record = cache.monitors_dir(lab.root) / orcainbox.REQUEST
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps({"run_test": [events.uuid4(), 60_000]}))
     monkeypatch.setenv("FAKE_ORCA_CHECK_DELAY", SLOW)
     begun = time.monotonic()
     pulled = steward(*(["inbox", "drain"] if pull == "drain" else ["lane", "retire", lane]), cwd=lab.root)
-    assert pulled.returncode == 0 and time.monotonic() - begun < 3 * float(SLOW) + orcabackend.REPLAY_WAIT
+    assert pulled.returncode == 0 and time.monotonic() - begun < 3 * float(SLOW) + orcainbox.REPLAY_WAIT
     held = r"a later pull asks Orca for its batch again, as the check on record did not answer in [\d.]+ s"
     assert re.search(held + r" \(drain again\)\n\Z", pulled.stderr)
     raw("orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "since")
@@ -2770,7 +2775,7 @@ def test_a_request_on_record_steward_did_not_write_is_none(lab, request_on_recor
     dispatched = data_of(lab, lane, "lane.dispatched")
     ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
     raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
-    record = cache.monitors_dir(lab.root) / orcabackend.REQUEST
+    record = cache.monitors_dir(lab.root) / orcainbox.REQUEST
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(f'{{"run_test": {request_on_record}}}')
     drained = steward("inbox", "drain", cwd=lab.root)
@@ -2808,7 +2813,7 @@ def test_a_check_on_record_that_another_cli_asks_is_logged_from_the_runs_history
             patched.setattr(orca, "_run", cut_off)
             inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
         raw(*done, *ids)
-    record = cache.monitors_dir(lab.root) / orcabackend.REQUEST
+    record = cache.monitors_dir(lab.root) / orcainbox.REQUEST
     asked = json.loads(record.read_text())["run_test"]
     monkeypatch.setenv("FAKE_ORCA_CLI", "another")
     inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
@@ -3243,10 +3248,10 @@ def test_a_retire_as_orca_still_removes_the_tree_ends_only_once_it_is_gone(tmp_p
     (tree / "src").mkdir(parents=True)
     (tree / ".git").write_text("gitdir: gone\n")
     trash = tree.with_name(".orca-trash-0f5a3c1e-8d2b-4e6f-9a7c-1b3d5e7f9a0c")
-    gitdir, identity = tmp_path / "gone", orcabackend._identity(tree)
+    gitdir, identity = tmp_path / "gone", orcatree._identity(tree)
     launch = {"worktree": str(tree), "resolved": str(tree), "gitdir": str(gitdir), "identity": identity}
     lanes.write_record(tmp_path, "lane_x", {"backend": "orca", **launch})
-    remove, restored = orcabackend.remove_worktree, orcabackend.restored
+    remove, restored = orcatree.remove_worktree, orcatree.restored
     moves = ["aside", "back"] if move == "back once steward found none" else ["aside"]  # Orca's, in order
 
     def deleting(launch):
@@ -3263,8 +3268,8 @@ def test_a_retire_as_orca_still_removes_the_tree_ends_only_once_it_is_gone(tmp_p
             trash.rename(tree)
         return restored(*args)
 
-    monkeypatch.setattr(orcabackend, "remove_worktree", deleting)
-    monkeypatch.setattr(orcabackend, "restored", looking)
+    monkeypatch.setattr(orcatree, "remove_worktree", deleting)
+    monkeypatch.setattr(orcatree, "restored", looking)
     assert OrcaBackend(tmp_path, {}).remove("lane_x", tmp_path, launch) == []
     assert not moves and not list(tree.parent.iterdir())
 
@@ -3278,7 +3283,7 @@ def test_a_retire_moves_back_only_the_lanes_own_tree_from_where_orca_moved_it(tm
     foreign, tree = tmp_path / ".orca-trash-0f5a3c1e-8d2b-4e6f-9a7c-1b3d5e7f9a0c", tmp_path / "lane_x"
     (foreign / "keep").mkdir(parents=True)
     tree.mkdir()
-    launches = {"lane_x": {"worktree": str(tree), "identity": orcabackend._identity(tree)}}
+    launches = {"lane_x": {"worktree": str(tree), "identity": orcatree._identity(tree)}}
     if aside == "another tree's":
         tree.rmdir()
     else:
@@ -3287,7 +3292,7 @@ def test_a_retire_moves_back_only_the_lanes_own_tree_from_where_orca_moved_it(tm
         if aside == "deleted as steward moves it":
             rename = os.rename
             patched.setattr(os, "rename", lambda found, to: (shutil.rmtree(found), rename(found, to)))
-        assert orcabackend.restored(tree, "lane_x", launches) is None
+        assert orcatree.restored(tree, "lane_x", launches) is None
     assert (foreign / "keep").is_dir() and tree.exists() == (aside == "its own, restored")
 
 
@@ -3300,7 +3305,7 @@ def test_a_retire_leaves_a_tree_orca_moved_aside_when_another_lanes_record_names
     worktrees = tmp_path / "local" / "worktrees"
     tree, theirs = worktrees / "lane_01X", worktrees / "lane_01O"
     (theirs / "work").mkdir(parents=True)
-    launch = {"backend": "orca", "worktree": str(tree), "identity": orcabackend._identity(theirs)}
+    launch = {"backend": "orca", "worktree": str(tree), "identity": orcatree._identity(theirs)}
     lanes.write_record(tmp_path, "lane_01X", launch)
     retired = other == "retired"
     lanes.write_record(tmp_path, "lane_01O", {**launch, "worktree": str(theirs), "retired": retired})

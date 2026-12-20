@@ -9,7 +9,7 @@ from doctorfixtures import IN_ORCA, READS, in_orca, orca_path
 from helpers import GITHUB_TOKEN, ORCA_FAKES, WITHHELD, steward, write_script
 from lanefixtures import DEEP, git
 
-from steward import doctor, environment, events, lanes, orca, orcabackend
+from steward import claudedialogs, doctor, environment, events, lanes, orca
 
 # Doctor's own project root, in place of conftest's
 project = doctorfixtures.project
@@ -341,6 +341,6 @@ def test_doctor_tells_whether_claude_would_stop_an_orca_lane_at_its_bypass_warni
         assert checked == []
     else:
         assert checked == [
-            ("OK", ok) if accepted is True else ("FAIL", orcabackend.bypass_unaccepted(environ))
+            ("OK", ok) if accepted is True else ("FAIL", claudedialogs.bypass_unaccepted(environ))
         ]
     assert [path.exists() and path.read_bytes() for path in files] == before

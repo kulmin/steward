@@ -76,44 +76,38 @@ def test_a_checkout_cut_off_by_its_bound_leaves_no_registration_holding_its_bran
     assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == "steward/cut"
 
 
-@pytest.fixture
-def heap():
-    """At most 1 GiB of heap for the row and every git it runs, as on main, which bounds none, so a row that
-    fails never takes the host's memory."""
-    needs("a heap bound")
-    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
-    resource.setrlimit(resource.RLIMIT_DATA, (1 << 30, hard))
-    yield
-    resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
-
-
 @pytest.mark.parametrize("by", ["fetch", "worktree list", "rev-parse"])
-def test_no_git_of_stewards_reads_a_ref_a_lane_linked_to_a_device(lab, heap, by):
+def test_no_git_of_stewards_reads_a_ref_a_lane_linked_to_a_device(lab, by):
     # A lane that writes the shared refs and its own registration (`git_dirs`) links a loose ref to /dev/zero
     # and names it as its tree's HEAD: the start's fetch and `worktree list`, which resolve every tree's HEAD,
     # and a rev-parse of that ref by name would read it to its end, taking the host's memory (#216). Each
-    # refuses in one line, naming the link, before that git runs.
+    # refuses in one line, naming the link, before that git runs. Each runs in a Python of its own, its
+    # heap bound at 1 GiB and its gits' at 64 MiB (`bounded_call`), so a row that fails, in steward's Python
+    # or in a git, never takes the host's memory, whatever its worker ran before (#767).
+    needs("a heap bound")
     owngit.own_common(lab.source)
     git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)  # another lane's
     common = Path(os.path.realpath(lab.source / ".git"))
     at = common / "refs" / "heads" / "zz"
     at.symlink_to("/dev/zero")
     (common / "worktrees" / "another" / "HEAD").write_text("ref: refs/heads/zz\n")
-    url, main = "https://github.com/kulmin/app.git", ("refs/heads/main",)
-    run = {
-        "fetch": lambda: gitfetch.fetch(lab.source, url, main, ("refs/remotes/origin/main",)),
-        "worktree list": lambda: gitfetch._local(lab.source, "x", "main", "main"),
-        "rev-parse": lambda: owngit.source_git(lab.source, "rev-parse", "--verify", "refs/heads/zz"),
+    call = {
+        "fetch": (
+            "gitfetch.fetch(Path(sys.argv[1]), sys.argv[2], ('refs/heads/main',), "
+            "('refs/remotes/origin/main',))"
+        ),
+        "worktree list": "gitfetch._local(Path(sys.argv[1]), 'x', 'main', 'main')",
+        "rev-parse": "owngit.source_git(Path(sys.argv[1]), 'rev-parse', '--verify', 'refs/heads/zz')",
     }
-    with pytest.raises(refusals.Refused) as refused:
-        run[by]()
-    assert str(refused.value) == f"{common / 'refs'} holds a link{FOUND}. The link: {at}"
+    refused = bounded_call(call[by], lab.source, "https://github.com/kulmin/app.git")
+    assert refused == f"Refusal: {common / 'refs'} holds a link{FOUND}. The link: {at}"
 
 
-def test_a_git_of_stewards_reads_a_file_a_lane_made_endless_within_its_heap_bound(lab, heap):
+def test_a_git_of_stewards_reads_a_file_a_lane_made_endless_within_its_heap_bound(lab):
     # A lane may make its registration's HEAD, no link, a sparse file of any size, which `worktree list`, as
     # every git that resolves each tree's HEAD, reads to its end (#216): that git fails at its heap bound, in
     # one line, never taking the host's memory.
+    needs("a heap bound")
     owngit.own_common(lab.source)
     git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)
     os.truncate(Path(os.path.realpath(lab.source / ".git")) / "worktrees" / "another" / "HEAD", 256 << 20)

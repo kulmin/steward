@@ -193,8 +193,7 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
     finally:
         stop(lab)
         if other:
-            other.server.shutdown()
-            other.server.server_close()
+            other.stop()
 
 
 @pytest.mark.parametrize("project", ["home/Projects/project"], indirect=True)

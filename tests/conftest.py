@@ -156,8 +156,7 @@ def shared(isolated_env):
     (isolated_env / "Projects").mkdir(exist_ok=True)
     fake = FakeSyncthing(isolated_env, isolated_env / "Projects")
     yield fake
-    fake.server.shutdown()
-    fake.server.server_close()
+    fake.stop()
 
 
 @pytest.fixture

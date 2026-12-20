@@ -150,12 +150,14 @@ def limited(event, where, *args, cwd=None, env=None):
     )
 
 
-# `bounded_call`'s script: `call`, steward's, with every git's heap bound at 64 MiB, printing what it raised.
+# `bounded_call`'s script: `call`, steward's, its own heap bound at 1 GiB and every git's at 64 MiB, printing
+# what it raised.
 BOUNDED_CALL = """
-import os, sys
+import os, resource, sys
+resource.setrlimit(resource.RLIMIT_DATA, (1 << 30, resource.getrlimit(resource.RLIMIT_DATA)[1]))
 sys.path.insert(0, sys.argv.pop(1))
 from pathlib import Path
-from steward import gitfetch, gitrun, project
+from steward import gitfetch, gitrun, owngit, project
 gitrun.GIT_MEMORY = 64 << 20
 try:
     {call}
@@ -165,10 +167,11 @@ except Exception as error:
 
 
 def bounded_call(call, *args):
-    """What `call`, Python on `sys.argv[1:]` (`args`), raised, run in a Python of its own with the heap bound
-    of every git of steward's at 64 MiB; "" when it raised nothing. `gitrun.bounded` sets that bound on the
-    process that starts each git, for the start, and a test's own process, at some 80 MiB, would have its
-    allocations refused there: a fresh one uses some 14 MiB."""
+    """What `call`, Python on `sys.argv[1:]` (`args`), raised, run in a Python of its own whose heap is bound
+    at 1 GiB, and every git of steward's at 64 MiB; "" when it raised nothing. So neither steward's own Python
+    nor a git it starts can take the host's memory. `gitrun.bounded` sets the gits' bound on the process that
+    starts each git, for the start, and a test's own process, at some 80 MiB, would have its allocations
+    refused there: a fresh one uses some 14 MiB."""
     script = BOUNDED_CALL.format(call=call)
     child = subprocess.run(
         [sys.executable, "-c", script, CHECKOUT, *map(str, args)],

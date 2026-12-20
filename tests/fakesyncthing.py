@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -17,6 +18,94 @@ SYNCTHING = {"darwin": "Library/Application Support/Syncthing", "linux": ".confi
 
 
 ZONE = datetime.timezone(datetime.timedelta(hours=1))  # Syncthing names a time in its host's zone
+
+
+class Handler(BaseHTTPRequestHandler):
+    """How the fake Syncthing answers each request, from the `FakeSyncthing` its server holds as `fake`."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.answer()
+
+    def do_POST(self):
+        self.answer()
+
+    def do_PATCH(self):
+        self.answer()
+
+    def answer(self):
+        fake = self.server.fake
+        path, _, query = self.path.partition("?")
+        fake.requests.append((self.command, path, dict(urllib.parse.parse_qsl(query))))
+        if self.headers.get("X-API-Key") != KEY:
+            return self.send(403, b"forbidden")
+        if self.command == "PATCH":  # one field of one folder, as Syncthing's `PATCH .../:id` does
+            id, fields = path.rpartition("/")[2], self.rfile.read(int(self.headers["Content-Length"]))
+            folder = next(f for f in fake.folders if f["id"] == urllib.parse.unquote(id))
+            folder.update(json.loads(fields))
+            ignores = Path(folder["path"]) / ".stignore"
+            held = ignores.read_text() if ignores.exists() else None
+            fake.patched.append((folder["id"], folder["paused"], held))
+            return self.send(200, b"")
+        if path == "/rest/db/browse":
+            asked = dict(urllib.parse.parse_qsl(query))
+            tree = fake.tree(asked.get("prefix", ""), int(asked.get("levels", -1)))
+            time.sleep(fake.slow)
+            return self.send(200, fake.unscanned or fake.browsed or json.dumps(tree).encode())
+        if path == "/rest/config/folders" and self.command == "POST":  # adds one, as Syncthing does
+            folder = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            ignores = Path(folder["path"]) / ".stignore"
+            fake.posted.append((folder, ignores.read_bytes() if ignores.exists() else None))
+            fake.folders.append({"paused": False, **folder})
+            return self.send(200, b"")
+        if path == "/rest/db/need":  # Syncthing's pages: progress, queued, rest, in that order
+            asked = dict(urllib.parse.parse_qsl(query))
+            page, per = int(asked.get("page", 1)), int(asked.get("perpage", 65536))
+            shown = [{"name": name} for name in fake.need[(page - 1) * per : page * per]]
+            body = {"progress": shown[:1], "queued": shown[1:2], "rest": shown[2:], "page": page}
+            return self.send(200, json.dumps(body | {"perpage": per}).encode())
+        if path == "/rest/db/scan":
+            if fake.scan_fails:
+                return self.send(500, b"folder error")
+            fake.unscanned = None
+        body = {
+            "/rest/system/status": {"myID": ME},
+            "/rest/config/folders": fake.folders,
+            "/rest/config/devices": [
+                {"deviceID": ME, "name": "here"},
+                {"deviceID": PEER, "name": "peer"},
+            ],
+            "/rest/system/connections": {"connections": {PEER: {"connected": fake.connected}}},
+            "/rest/db/scan": None,
+            "/rest/db/ignores": {"ignore": [], "expanded": [], "error": fake.unloaded},
+            "/rest/db/status": {
+                "localTotalItems": 4 + (fake.held == "deleted"),
+                "globalTotalItems": 4 + len(fake.need) + (fake.browsed is not None),
+                "needTotalItems": len(fake.need) + (fake.browsed is not None) - (fake.held == "ignored"),
+            },
+            "/rest/db/completion": {
+                "completion": fake.completion[0][0],
+                "globalBytes": 4096,
+                "globalItems": 4,
+                "needBytes": 0,
+                "needDeletes": 0,
+                "needItems": fake.completion[0][1],
+                "remoteState": fake.remote,
+                "sequence": 42,
+            },
+        }[path]
+        scanned = fake.asked("/rest/db/scan")
+        if path == "/rest/db/completion" and scanned and len(fake.completion) > 1:
+            fake.completion.pop(0)
+        self.send(200, b"" if body is None else json.dumps(body).encode())
+
+    def send(self, code, body):
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 class FakeSyncthing:
@@ -54,99 +143,18 @@ class FakeSyncthing:
                 "devices": [{"deviceID": ME}, {"deviceID": PEER}],
             }
         ]
-        fake = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
-
-            def do_GET(self):
-                self.answer()
-
-            def do_POST(self):
-                self.answer()
-
-            def do_PATCH(self):
-                self.answer()
-
-            def answer(self):
-                path, _, query = self.path.partition("?")
-                fake.requests.append((self.command, path, dict(urllib.parse.parse_qsl(query))))
-                if self.headers.get("X-API-Key") != KEY:
-                    return self.send(403, b"forbidden")
-                if self.command == "PATCH":  # one field of one folder, as Syncthing's `PATCH .../:id` does
-                    id, fields = path.rpartition("/")[2], self.rfile.read(int(self.headers["Content-Length"]))
-                    folder = next(f for f in fake.folders if f["id"] == urllib.parse.unquote(id))
-                    folder.update(json.loads(fields))
-                    ignores = Path(folder["path"]) / ".stignore"
-                    held = ignores.read_text() if ignores.exists() else None
-                    fake.patched.append((folder["id"], folder["paused"], held))
-                    return self.send(200, b"")
-                if path == "/rest/db/browse":
-                    asked = dict(urllib.parse.parse_qsl(query))
-                    tree = fake.tree(asked.get("prefix", ""), int(asked.get("levels", -1)))
-                    time.sleep(fake.slow)
-                    return self.send(200, fake.unscanned or fake.browsed or json.dumps(tree).encode())
-                if path == "/rest/config/folders" and self.command == "POST":  # adds one, as Syncthing does
-                    folder = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                    ignores = Path(folder["path"]) / ".stignore"
-                    fake.posted.append((folder, ignores.read_bytes() if ignores.exists() else None))
-                    fake.folders.append({"paused": False, **folder})
-                    return self.send(200, b"")
-                if path == "/rest/db/need":  # Syncthing's pages: progress, queued, rest, in that order
-                    asked = dict(urllib.parse.parse_qsl(query))
-                    page, per = int(asked.get("page", 1)), int(asked.get("perpage", 65536))
-                    shown = [{"name": name} for name in fake.need[(page - 1) * per : page * per]]
-                    body = {"progress": shown[:1], "queued": shown[1:2], "rest": shown[2:], "page": page}
-                    return self.send(200, json.dumps(body | {"perpage": per}).encode())
-                if path == "/rest/db/scan":
-                    if fake.scan_fails:
-                        return self.send(500, b"folder error")
-                    fake.unscanned = None
-                body = {
-                    "/rest/system/status": {"myID": ME},
-                    "/rest/config/folders": fake.folders,
-                    "/rest/config/devices": [
-                        {"deviceID": ME, "name": "here"},
-                        {"deviceID": PEER, "name": "peer"},
-                    ],
-                    "/rest/system/connections": {"connections": {PEER: {"connected": fake.connected}}},
-                    "/rest/db/scan": None,
-                    "/rest/db/ignores": {"ignore": [], "expanded": [], "error": fake.unloaded},
-                    "/rest/db/status": {
-                        "localTotalItems": 4 + (fake.held == "deleted"),
-                        "globalTotalItems": 4 + len(fake.need) + (fake.browsed is not None),
-                        "needTotalItems": (
-                            len(fake.need) + (fake.browsed is not None) - (fake.held == "ignored")
-                        ),
-                    },
-                    "/rest/db/completion": {
-                        "completion": fake.completion[0][0],
-                        "globalBytes": 4096,
-                        "globalItems": 4,
-                        "needBytes": 0,
-                        "needDeletes": 0,
-                        "needItems": fake.completion[0][1],
-                        "remoteState": fake.remote,
-                        "sequence": 42,
-                    },
-                }[path]
-                scanned = fake.asked("/rest/db/scan")
-                if path == "/rest/db/completion" and scanned and len(fake.completion) > 1:
-                    fake.completion.pop(0)
-                self.send(200, b"" if body is None else json.dumps(body).encode())
-
-            def send(self, code, body):
-                self.send_response(code)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.fake = weakref.proxy(self)  # no cycle, so the fake goes when its test ends
         # Polled each 0.05 s, so its shutdown at each row's end waits that long, not serve_forever's 0.5 s
         self.thread = threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True)
         self.thread.start()
         self.configure(home, f"127.0.0.1:{self.server.server_address[1]}")
+
+    def stop(self):
+        """Stop serving and join the thread: one never joined keeps its stack, 8 MiB of heap (#767)."""
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
 
     def configure(self, home, address):
         self.config = home / SYNCTHING[sys.platform] / "config.xml"

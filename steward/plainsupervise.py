@@ -91,9 +91,9 @@ def unstarted(
 ) -> None:
     """Under the lane lock: write the `lane.exited` of a launch whose agent could not start, on either backend
     (#237): its supervisor's, which could not read its log, brief or a message (#245) or `_run` the agent, or
-    its spawn's, or a supervisor's that ended before it recorded anything (#251), both `lanewatch._relaunch`;
-    a relaunch's counts the `delivered` ids toward MAX_DELIVERIES. Its `error` with no `code` is what the
-    watcher says once (`Lane.unstarted`), as `log.fitted` records its parts."""
+    its spawn's, or a supervisor's that ended before it recorded anything (#251), both
+    `plainrelaunch.relaunch`; a relaunch's counts the `delivered` ids toward MAX_DELIVERIES. Its `error` with
+    no `code` is what the watcher says once (`Lane.unstarted`), as `log.fitted` records its parts."""
     lanerecord.update_record(root, lane, exited=True)  # so a reply starts a new supervisor
     data = {"code": None, "error": log.fitted(*error), "delivered": delivered}
     lanes.append(root, lane, "lane.exited", data, environ, by=by)
@@ -134,7 +134,7 @@ def _resume(
             said = ("the agent could not start: a message to it cannot be read: ", *refusals.parts(error))
             unstarted(root, state.id, said, environ, by=by, delivered=[message["id"] for message in batch])
             return None, None
-        if not batch:  # `lanewatch._relaunch` relaunches the lane once that blob is here
+        if not batch:  # `plainrelaunch.relaunch` relaunches the lane once that blob is here
             reason = "its next message's blob has not synced here yet"
     if reason:
         lanerecord.update_record(root, state.id, exited=True)  # so a reply starts a new supervisor

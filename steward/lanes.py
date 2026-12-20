@@ -84,7 +84,7 @@ class Lane:
         self.unstarted: tuple[str, str] | None = None
         # Whether the latest launch is a relaunch whose supervisor recorded neither `lane.resumed` nor
         # `lane.exited` yet: one that ended so counts as one whose agent could not start
-        # (`lanewatch._relaunch`).
+        # (`plainrelaunch.relaunch`).
         self.relaunching = False
         self.phase: str | None = None  # the last heartbeat's
         self.parked: dict | None = None  # its `lane.parked` data: what `steward lane redispatch` starts again
@@ -186,7 +186,7 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.asks[key] = data
         elif kind in MESSAGE_KINDS:
             lane.messages[key] = {"id": key, "kind": kind, "data": data}
-        # an exit's are a refused relaunch's (`lanewatch._relaunch`)
+        # an exit's are a refused relaunch's (`plainrelaunch.relaunch`)
         if kind in ("lane.resumed", "lane.exited"):
             delivered = data.get("delivered") or []  # a list of strs (`eventread.SHAPES`)
             for key in delivered:

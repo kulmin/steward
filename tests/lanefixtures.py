@@ -93,7 +93,6 @@ UNCARRIED = {
 }
 
 FAKE_AGENT = """\
-#!{python} -IS
 import json, os, subprocess, sys, time
 calls = {calls!r}
 os.makedirs(calls, exist_ok=True)
@@ -178,10 +177,8 @@ class Lab:
         self.tmux_socket = plaintmux.server(root)  # steward's own server's, which the root's lanes reach
         self.skeleton = (root / "project.toml").read_text()
         for agent in ("claude", "codex"):
-            script = FAKE_AGENT.format(
-                python=sys.executable, calls=str(self.calls), behaviour=str(self.behaviour), agent=agent
-            )
-            write_script(fake_bin / agent, "").write_text(script)
+            script = FAKE_AGENT.format(calls=str(self.calls), behaviour=str(self.behaviour), agent=agent)
+            write_script(fake_bin / agent, script, interpreter=f"{sys.executable} -IS")
         self.reviews = tmp_path / "reviews.json"
         write_script(fake_bin / "gh", GATE_GH.format(reviews=self.reviews))
 

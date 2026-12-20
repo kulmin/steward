@@ -16,6 +16,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -152,9 +153,15 @@ class MacSocket(socket.socket):
         super().connect(address)
 
 
-def write_script(path, body):
-    path.write_text(f"#!/bin/sh\n{body}\n")
-    path.chmod(0o755)
+def write_script(path, body, interpreter="/bin/sh"):
+    """Make `body` the executable script at `path`, run by `interpreter`. Written beside it and renamed into
+    place, so a process that starts it while another rewrites it runs one whole script, never an empty or a
+    half-written one (#744)."""
+    descriptor, staging = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    with os.fdopen(descriptor, "w") as file:
+        file.write(f"#!{interpreter}\n{body}\n")
+    os.chmod(staging, 0o755)
+    os.replace(staging, path)
     return path
 
 
@@ -208,8 +215,10 @@ def codex_root_env(root: Path, directory: Path, env=None) -> dict[str, str]:
     in it finds the test's fakes."""
     recorded = directory / "environ.json"
     directory.mkdir()
-    write_script(directory / "codex", "").write_text(
-        f"#!{sys.executable}\nimport json, os\njson.dump(dict(os.environ), open({str(recorded)!r}, 'w'))\n"
+    write_script(
+        directory / "codex",
+        f"import json, os\njson.dump(dict(os.environ), open({str(recorded)!r}, 'w'))",
+        interpreter=sys.executable,
     )
     path = {"PATH": f"{directory}{os.pathsep}{os.environ['PATH']}"}
     started = steward("root", "--agent", "codex", cwd=root, env={**(env or {}), **path})

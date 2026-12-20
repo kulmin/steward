@@ -103,8 +103,6 @@ def start(
     spec = (
         redispatched.spec if redispatched else cli.read(args.spec, "--spec").decode(errors="surrogateescape")
     )
-    if not spec.strip():
-        raise Refused("the brief (--spec) is empty")
     rules = lanebrief.snippets(project, args.kind)
     for text in [spec, *(text for _, text in rules)]:
         scrub.check(text)

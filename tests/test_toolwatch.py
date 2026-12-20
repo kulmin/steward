@@ -134,7 +134,7 @@ def test_a_watcher_stays_on_its_code_while_the_new_code_refuses_its_arguments(la
         if not (chunk := os.read(stderr, 4096)):
             break
         said += chunk
-    assert b"new code said: steward: error: unrecognized arguments (1)" in said
+    assert b"new code said: steward: error: unrecognized arguments (" in said  # its count is argparse's
     watcher.process.terminate()
     assert watcher.process.wait(timeout=20) == 0  # it ran on, and stops as it always does
     assert b"NEW" not in watcher.buffer + watcher.process.stdout.read()

@@ -83,9 +83,7 @@ def _init(root: Path, environ: dict[str, str], new: bool, unattended: bool) -> i
         )
     toml = root / "project.toml"
     if toml.exists() and new:
-        raise ProjectError(
-            f"{root} has a project.toml already, so it is no new project; run `steward init {quoted(root)}`"
-        )
+        raise ProjectError(f"{root} has a project.toml already, so it is no new project; {init_step(root)}")
     if not toml.exists():
         # Only `--new` writes one under ~/Projects or in a Syncthing folder: a second machine waits for the
         # one that syncs in, with steward's block of ~/Projects/.stignore written before it accepts the
@@ -208,6 +206,11 @@ def _blocked(
     return text
 
 
+def init_step(root: Path) -> str:
+    """The step that sends the owner to `steward init` at `root`, worded once for every message naming it."""
+    return f"run `steward init {quoted(root)}`"
+
+
 def quoted(root: Path) -> str:
     """`root` as one shell word that any POSIX shell reads back as that directory and a terminal shows as it
     is, so a command naming it runs as printed (#175): single-quoted, with each run of characters that do not
@@ -237,7 +240,7 @@ def guard_root(root: Path, *, write: bool = True) -> dict[str, tuple[bool, str]]
     (`noask.CODEX_ROOT`): whether the file holds it all, and a line that says so, or what was written and
     gives the agent, then each step that mends the rest. What nothing sets is written, beside what the file
     holds (`noask.guarded`), unless the caller only looks (`write`); all else in it stays as it is."""
-    found, init = {}, f"run `steward init {quoted(root)}` from a normal shell"
+    found, init = {}, f"{init_step(root)} from a normal shell"
     for agent, name in noask.NO_ASK_FILES.items():
         path, text, did, steps = root / name, None, [], []
         lacks: dict[str, str | None] = {}  # none named of a file steward cannot read

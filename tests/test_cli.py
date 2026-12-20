@@ -8,7 +8,8 @@ import prfixtures
 import pytest
 from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, limited, steward
 
-from steward import __version__, cli
+from steward import __version__, cli, commands
+from steward.commands import LANE, READ, WRITE, Command
 
 # The fixtures of the PR tests
 lab = prfixtures.lab
@@ -72,7 +73,7 @@ def frobnicate(monkeypatch):
         return 7
 
     monkeypatch.setitem(sys.modules, "steward.frobnicate", types.SimpleNamespace(run=run))
-    command = cli.Command("frobnicate", "frobnicate the project", "frobnicate", cli.READ, configure=None)
+    command = Command("frobnicate", "frobnicate the project", "frobnicate", READ, configure=None)
     monkeypatch.setattr(cli, "COMMANDS", [command])
     return seen
 
@@ -175,7 +176,7 @@ ONE_PER_COMMAND = [
 def test_every_command_shows_the_project_path_it_names_inert(tmp_path, argv):
     # A path names no project (init makes it one), so the refusal, or each line init prints, names it: never
     # a forged line or an escape a terminal acts on, and never another path (its trailing space kept).
-    assert {argv[0] for argv in ONE_PER_COMMAND} == {command.name for command in cli.COMMANDS}
+    assert {argv[0] for argv in ONE_PER_COMMAND} == {command.name for command in commands.COMMANDS}
     at = argv.index("--") if "--" in argv else len(argv)  # past it, `--project` is the command's own
     result = steward(
         *argv[:at], "--project", str(tmp_path / "no\n\x1b[31mFORGED\u202e\u2028\u2029 "), *argv[at:]
@@ -191,22 +192,22 @@ def test_a_write_whose_gate_fails_without_a_message_still_refuses(frobnicate, mo
     def unresolvable(*args):
         raise RuntimeError()
 
-    monkeypatch.setattr(cli, "COMMANDS", [cli.COMMANDS[0]._replace(access=cli.WRITE)])
+    monkeypatch.setattr(cli, "COMMANDS", [cli.COMMANDS[0]._replace(access=WRITE)])
     monkeypatch.setattr(cli, "resolve", unresolvable)
     assert cli.main(["frobnicate"]) == 1
     assert frobnicate == [] and capsys.readouterr().err == "steward frobnicate: \n"
 
 
 def test_every_command_and_action_declares_who_runs_it():
-    for command in cli.COMMANDS:
+    for command in commands.COMMANDS:
         parser = argparse.ArgumentParser()
         command.load(parser)
         subparsers = [action for action in parser._actions if isinstance(action, argparse._SubParsersAction)]
         if subparsers:
             assert command.access.keys() == subparsers[0].choices.keys(), command.name
-            assert set(command.access.values()) <= {cli.READ, cli.WRITE, cli.LANE}, command.name
+            assert set(command.access.values()) <= {READ, WRITE, LANE}, command.name
         else:
-            assert command.access in (cli.READ, cli.WRITE, cli.LANE), command.name
+            assert command.access in (READ, WRITE, LANE), command.name
 
 
 @pytest.mark.parametrize(

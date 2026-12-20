@@ -5,18 +5,22 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import json
 import os
 import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from steward import cache, children, dispatch, locks, safefiles, shapes, watch
+from steward import cache, children, dispatch, locks, log, safefiles, shapes, watch
 from steward.refusals import Refusal, Written
 
 RENEWED = "STEWARD_RENEWED"  # names the lock's descriptor to the process a watcher execs (`Renewal`)
+# The arguments a watcher's exec will pass, as JSON, which the trial (`starts`) has the new code's command
+# line parse before it prints its help (`cli.main`), so no watcher goes over to code that refuses them (#756)
+TRIED = "STEWARD_TRIED"
 # What `watch --help` says of code that takes a stop held over a watcher's exec (`Renewal.go`), which a
 # trial requires (`starts`): code from before would ignore every stop after the exec
 HOLDS = "a stop sent meanwhile waits for the new code"
@@ -54,13 +58,16 @@ class Later(Refusal):
     """What failed for now, which says nothing of the tool's code and the next try may find gone."""
 
 
-def starts(checkout: Path) -> str | None:
+def starts(checkout: Path, given: Sequence[str] = ()) -> str | None:
     """Why no watcher may go over to the steward in `checkout`, as it said, or None once its launcher loaded
-    every module a watcher runs on and its help said `HOLDS`, by which it takes a hand-over. Told of no
-    project, Orca or home of this host's, it reads none. `Later` unless it ran and ended by itself."""
+    every module a watcher runs on, its command line took the arguments `given` (`TRIED`), when there are
+    any, and its help said `HOLDS`, by which it takes a hand-over. Told of no project, Orca or home of this
+    host's, it reads none. `Later` unless it ran and ended by itself."""
     argv = [sys.executable, str(checkout / "bin" / "steward"), "watch", "--help"]
     how = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
     how["env"] = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(checkout)}
+    if given:
+        how["env"][TRIED] = json.dumps([*given])
     try:
         with children.group(argv, cwd=checkout, **how) as child:
             said = child.communicate(timeout=STARTS)[0].decode(errors="replace").strip()
@@ -108,13 +115,19 @@ class Renewal:
         (`starts`), asked here too as a hand may change the checkout, the watcher `rests`, and the code is
         still what was tried, handing over `lock`, `KEPT` and its `own`. Whatever fails on the way, the
         process stays on its code and does all its work: it tries the same code again RETRIED after its last
-        trial, and changed code at the next tick. A stop meanwhile is held, over the exec too, until the
-        code that runs on catches it (`watch.stopped`), so it always records its stop (#749)."""
+        trial, and changed code at the next tick. What a failed trial said, it says on stderr, its log: the
+        tool's own watcher tries the code with none of this watcher's arguments. A stop meanwhile is held,
+        over the exec too, until the code that runs on catches it (`watch.stopped`), so it always records its
+        stop (#749)."""
         code = changed()
         if code and (code != self.judged or time.monotonic() >= self.again):
             self.judged, self.passed = code, False
             with contextlib.suppress(*watch.ERRORS, children.Cancelled):
-                self.passed = starts(dispatch.CHECKOUT) is None
+                said = starts(dispatch.CHECKOUT, sys.argv[1:])  # what its exec passes (#756)
+                self.passed = said is None
+                if said:
+                    why = log.recordable("it stays on its code, as the tool's new code said: ", Written(said))
+                    print(log.shown(f"steward watch: {why}"), file=sys.stderr, flush=True)
             self.again = time.monotonic() + RETRIED
         goes = bool(code) and self.passed  # a change undone holds nothing back
         if not (rests(goes) and goes):

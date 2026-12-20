@@ -120,6 +120,29 @@ def test_a_watcher_that_ends_as_it_goes_over_to_new_code_stops_with_its_stop_eve
     assert [len(logged(lab.root, kind)) for kind in ("monitor.started", "monitor.stopped")] == [1, 1]
 
 
+def test_a_watcher_stays_on_its_code_while_the_new_code_refuses_its_arguments(lab, launcher, watching):
+    # The new code takes no --parent, which the watcher's exec would pass: its trial refuses it, and the
+    # watcher says why in its log (#756)
+    root = subprocess.Popen(["sleep", "600"])
+    watcher = watching(f"lanes --parent {root.pid}", lab.root, launcher=(launcher,))
+    assert watcher.line().startswith("START ")
+    command_line = lab.tool / "steward" / "watchcmd.py"
+    command_line.write_text(command_line.read_text().replace('"--parent",', '"--claude-root",'))
+    (lab.tool / "steward" / "renewal.py").write_text(renewing(lab))
+    said, stderr = b"", watcher.process.stderr.fileno()
+    while b"it stays on its code" not in said and select.select([stderr], [], [], 60)[0]:
+        if not (chunk := os.read(stderr, 4096)):
+            break
+        said += chunk
+    assert b"new code said: steward: error: unrecognized arguments (1)" in said
+    watcher.process.terminate()
+    assert watcher.process.wait(timeout=20) == 0  # it ran on, and stops as it always does
+    assert b"NEW" not in watcher.buffer + watcher.process.stdout.read()
+    root.kill()
+    root.wait()
+    assert [len(logged(lab.root, kind)) for kind in ("monitor.started", "monitor.stopped")] == [1, 1]
+
+
 @pytest.mark.parametrize("state", ["detached", "diverged", "dirty", "install", "mode", "revert", "untracked"])
 def test_a_tool_that_cannot_follow_its_branch_is_left_as_it_is_and_said_once_per_state(lab, capfd, state):
     def tick():

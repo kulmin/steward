@@ -1,6 +1,5 @@
 import json
 import os
-import time
 from pathlib import Path
 
 import doctorfixtures
@@ -69,10 +68,10 @@ def test_orca_reachability(project, fake_bin, monkeypatch, fake, cli_command, re
     write_script(fake_bin / (cli_command or "orca-ide"), ORCA_FAKES[fake])
     if cli_command:
         monkeypatch.setenv("ORCA_CLI_COMMAND", cli_command)
-    monkeypatch.setenv("STEWARD_ORCA_TIMEOUT", "2")  # room for a busy CI runner, still under 5
-    started = time.monotonic()
-    result = steward("doctor", "--json", "--project", str(project))
-    assert time.monotonic() - started < 5
+    monkeypatch.setenv("STEWARD_ORCA_TIMEOUT", "1")
+    # Half the 60 s the hanging fake sleeps: a doctor that waits on it with no timeout runs past this bound
+    # however fast the runner is, and one that gives up runs far inside it however slow the runner is.
+    result = steward("doctor", "--json", "--project", str(project), timeout=30)
     assert json.loads(result.stdout)["orca"]["reachable"] is reachable
 
 

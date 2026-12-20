@@ -46,11 +46,12 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SLUG = re.compile(r"[A-Za-z0-9-]+/(?!\.\.?\Z)[A-Za-z0-9._-]+")
 DURATION = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
 # A new lane branch (#53): the project's prefix ([lanes] branch_prefix), then lowercase letters and digits
-# joined by -, _ or /: an allowlist, a name that no file git writes itself, no object id and no shorthand
-# git expands ever has. A prefix is such words ending in / (#738), any the project chooses, so its first word
-# is the project's own, never one a lane chose, and a prefix and a lane id (`lanes.new_id`) make such a name
-# too. No first word is refused: steward names a lane branch by its full ref (`startchecks.check_names`), so
-# no ref of its short name changes what steward reads, and a start asks git for room (`startchecks.crowded`).
+# joined by -, _ or /: an allowlist, a name that no object id and no shorthand git expands ever has (a file
+# git writes in .git, such as info/refs, may share it; steward reads the branch by full ref, so that is moot).
+# A prefix is such words ending in / (#738), any the project chooses, so its first word is the project's
+# own, never one a lane chose, and a prefix and a lane id (`lanes.new_id`) make such a name too. No first
+# word is refused: steward names a lane branch by its full ref (`startchecks.check_names`), so no ref of its
+# short name changes what steward reads, and a start asks git for room (`startchecks.crowded`).
 DEFAULT_BRANCH_PREFIX = "steward/"
 LANE_BRANCH_MOST = 100  # characters
 LANE_BRANCH_RULES = f"lowercase letters and digits joined by -, _ or /, at most {LANE_BRANCH_MOST} characters"

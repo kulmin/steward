@@ -187,9 +187,11 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _body(text: str) -> str:
-    # UTF-8 under any locale, as the brief is (`lanestart.start`), and a byte that is not stays a surrogate
-    # escape
-    return cli.stdin("give --body the text itself").decode(errors="surrogateescape") if text == "-" else text
+    """The body, refused when empty or only whitespace (`cli.filled`). Read from stdin for -, as UTF-8 under
+    any locale, as the brief is (`lanestart.start`), and a byte that is not stays a surrogate escape."""
+    if text == "-":
+        return cli.stdin("give --body the text itself").decode(errors="surrogateescape")
+    return cli.filled(text, "--body")
 
 
 def _backend(root: Path, lane: str, environ: Mapping[str, str]) -> dispatch.DispatchBackend:
@@ -259,22 +261,20 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def send(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    lane = lanes.resolve(root, args.lane)
-    print(
-        log.inert(laneaction.owner_backend(root, lane, environ).send(lane, _body(args.body)))
-    )  # Orca's message id
+    body, lane = _body(args.body), lanes.resolve(root, args.lane)  # a blank body is refused whatever the lane
+    print(log.inert(laneaction.owner_backend(root, lane, environ).send(lane, body)))  # Orca's message id
     return 0
 
 
 def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    lane = lanes.resolve(root, args.lane)
+    body, lane = _body(args.body), lanes.resolve(root, args.lane)
     state = laneaction.state(root, lane)
     ask = args.ask or state.open_ask()
     if ask is None:
         raise Refused(f"lane {args.lane} has no unanswered ask")
     if ask not in state.asks:
         raise Refused(f"lane {args.lane} has no ask {ask}")
-    print(log.inert(laneaction.owner_backend(root, lane, environ).reply(lane, ask, _body(args.body))))
+    print(log.inert(laneaction.owner_backend(root, lane, environ).reply(lane, ask, body)))
     return 0
 
 

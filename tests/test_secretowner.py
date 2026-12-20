@@ -250,7 +250,9 @@ def test_set_takes_a_value_typed_at_a_terminal_without_echo(vault, project, tmp_
 
 
 ONE_LINE = "refused: the value must be one line of 1 to 65536 bytes, without a NUL"
-EMPTY = "stdin is empty, so there is nothing to read: pipe the value or type it at a terminal"
+EMPTY = (
+    "stdin is empty or only whitespace, so there is nothing to read: pipe the value or type it at a terminal"
+)
 # Refused once stdin is read, with the vault unlocked
 READ = (EMPTY, ONE_LINE)
 
@@ -273,7 +275,7 @@ READ = (EMPTY, ONE_LINE)
         ),
         ("keepassxc", ["agents/app/api"], SHAPED, LOCKED),
         ("keepassxc", ["agents/app/api"], "", EMPTY),
-        ("keepassxc", ["agents/app/api"], "\n", ONE_LINE),
+        ("keepassxc", ["agents/app/api"], " \n", EMPTY),
         ("keepassxc", ["agents/app/api"], f"{SHAPED}\nmore\n", ONE_LINE),
         ("keepassxc", ["agents/app/api"], "a" * 65537, ONE_LINE),
     ],
@@ -282,7 +284,7 @@ READ = (EMPTY, ONE_LINE)
         "another field",
         "a locked vault",
         "empty",
-        "a line break alone",
+        "blank",
         "two lines",
         "too long",
     ],

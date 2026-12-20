@@ -552,71 +552,73 @@ def merged(lab, record=RECORD):
     return result, json.loads(ran.read_text()) if ran.exists() else None
 
 
-# Each command that reads a value where empty means nothing: its argv reading stdin, what it says to pass
-# instead when stdin is closed or empty, and its argv reading a file (`<file>`) instead, but lane done's.
+def from_file(*argv, flag):
+    """`argv` reading `flag`'s value from stdin, what its refusal says to pass instead, `argv` given a file
+    (`<value>`) instead, and what its refusal names that file."""
+    return (*argv, flag, "-"), f"give {flag} a file", (*argv, flag, "<value>"), f"the file {flag} names"
+
+
+def lane_body(*argv):
+    """`argv` reading --body from stdin, what its refusal says to pass instead, and `argv` given the text
+    itself (`<value>`) instead, and what its refusal names it."""
+    return (*argv, "--body", "-"), "give --body the text itself", (*argv, "--body", "<value>"), "--body"
+
+
+# Each command that reads a value where blank (empty or only whitespace) means nothing, as `from_file` or
+# `lane_body` lays it out
 READS = {
-    "blob put": (("blob", "put"), "give blob put a file", ("blob", "put", "<file>")),
-    "lane start": (
-        ("lane", "start", "--kind", "author", "--spec", "-"),
-        "give --spec a file",
-        ("lane", "start", "--kind", "author", "--spec", "<file>"),
+    "blob put": (
+        ("blob", "put"),
+        "give blob put a file",
+        ("blob", "put", "<value>"),
+        "the file blob put names",
     ),
-    "gate record": (
-        ("gate", "record", "7", "--head", "0" * 40, "--verdict", "clean", "--body-file", "-"),
-        "give --body-file a file",
-        ("gate", "record", "7", "--head", "0" * 40, "--verdict", "clean", "--body-file", "<file>"),
+    "lane start": from_file("lane", "start", "--kind", "author", flag="--spec"),
+    "gate record": from_file(
+        "gate", "record", "7", "--head", "0" * 40, "--verdict", "clean", flag="--body-file"
     ),
-    "pr merge": (
-        ("pr", "merge", "7", "--record", "-"),
-        "give --record a file",
-        ("pr", "merge", "7", "--record", "<file>"),
-    ),
-    "lane done": (
-        ("lane", "done", "--outcome", "succeeded", "--body", "-"),
-        "give --body the text itself",
-        None,
-    ),
+    "pr merge": from_file("pr", "merge", "7", flag="--record"),
     "report append": (
         ("report", "append", "<id>"),
-        "give --file a file",
-        ("report", "append", "<id>", "--file", "<file>"),
+        *from_file("report", "append", "<id>", flag="--file")[1:],
     ),
+    "lane send": lane_body("lane", "send", "lane_01X"),
+    "lane reply": lane_body("lane", "reply", "lane_01X"),
+    "lane done": lane_body("lane", "done", "--outcome", "succeeded"),
+    "lane escalate": lane_body("lane", "escalate"),
 }
-SOURCES = [
-    pytest.param(command, source, id=f"{command}-{source}")
-    for command, (_, _, from_file) in READS.items()
-    for source in ("closed stdin", "empty stdin", "empty file")
-    if source != "empty file" or from_file
-]
+BLANK = " \t\n\u00a0\u3000\n"  # ASCII and non-ASCII whitespace
+SOURCES = ("closed stdin", "empty stdin", "blank stdin", "blank otherwise")
 
 
-@pytest.mark.parametrize("command, source", SOURCES)
-def test_a_value_read_closed_or_empty_refuses_on_one_line_naming_how_to_pass_it(lab, command, source):
-    argv, instead, from_file = READS[command]
-    if source == "empty file":  # what the file stands for is what stdin's refusal says to give a file to
-        argv = from_file
-        said = f"{instead.removeprefix('give ').removesuffix(' a file')} names an empty file"
+@pytest.mark.parametrize("source", SOURCES)
+@pytest.mark.parametrize("command", READS)
+def test_a_value_closed_empty_or_blank_refuses_on_one_line_naming_how_to_pass_it(lab, command, source):
+    argv, instead, otherwise, named = READS[command]
+    if source == "blank otherwise":
+        argv, said = otherwise, f"{named} is empty or only whitespace, so there is nothing to read"
     else:
-        said = f"stdin is {source.split()[0]}"
+        state = "closed" if source == "closed stdin" else "empty or only whitespace"
+        said = f"stdin is {state}, so there is nothing to read: {instead}"
     if "<id>" in argv:
         opened = steward("report", "write", "--kind", "record", "--title", "Notes", cwd=lab.root)
         argv = tuple(opened.stdout.strip() if part == "<id>" else part for part in argv)
-    empty = lab.tmp / "empty"
-    empty.touch()
+    value = lab.tmp / "value"
+    value.write_text("" if source == "empty stdin" else BLANK)
+    given = BLANK if named == "--body" else str(value)
     command_line = [
         sys.executable,
         CHECKOUT / "bin" / "steward",
-        *(str(empty) if part == "<file>" else part for part in argv),
+        *(given if p == "<value>" else p for p in argv),
     ]
     if source == "closed stdin":
         # Python itself, not the launcher's `env` shebang: some `env`s open a closed stdin on /dev/null
         command_line = ["sh", "-c", 'exec "$0" "$@" <&-', *command_line]
-    with empty.open("rb") as piped:
+    with value.open("rb") as piped:
         result = subprocess.run(
             command_line, cwd=lab.root, stdin=piped, capture_output=True, text=True, timeout=TIMEOUT
         )
-    refusal = f"{said}, so there is nothing to read" + (f": {instead}" if "stdin" in source else "")
-    assert (result.returncode, result.stderr) == (1, f"steward {command}: {refusal}\n")
+    assert (result.returncode, result.stderr) == (1, f"steward {command}: {said}\n")
 
 
 def test_pr_merge_squashes_a_ready_pr_pinned_to_its_head_with_its_title_and_the_record(lab):

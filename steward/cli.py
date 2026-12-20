@@ -12,7 +12,7 @@ import signal
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import NamedTuple
+from typing import AnyStr, NamedTuple
 
 from steward import __version__, environment, lanes, log, process, project
 from steward.project import ProjectError, resolve, stored, working_dir
@@ -251,27 +251,31 @@ def global_options() -> argparse.ArgumentParser:
 
 def read(name: str, flag: str) -> bytes:
     """The file `name`'s bytes, or stdin's for -; `flag` is the option that took `name`. Each value read here
-    means nothing when empty, so an empty one is refused (`filled`, `stdin`)."""
-    return stdin(f"give {flag} a file") if name == "-" else filled(Path(name).read_bytes(), flag)
+    means nothing when empty or only whitespace, so such a one is refused (`filled`)."""
+    return (
+        stdin(f"give {flag} a file")
+        if name == "-"
+        else filled(Path(name).read_bytes(), f"the file {flag} names")
+    )
 
 
-def filled(content: bytes, flag: str) -> bytes:
-    """`content`, read from the file that `flag` named, refused as an OSError when empty."""
-    if not content:
-        raise OSError(f"{flag} names an empty file, so there is nothing to read")
+def filled(content: AnyStr, source: str, instead: str = "") -> AnyStr:
+    """`content`, from `source`, refused as an OSError when empty or only whitespace, where every value
+    steward reads means nothing; saying `instead`, how to pass the value otherwise, when there is another
+    way. Bytes are read as UTF-8, so a non-ASCII space (U+00A0, U+3000) is whitespace in a file too."""
+    if not (content.decode(errors="surrogateescape") if isinstance(content, bytes) else content).strip():
+        hint = f": {instead}" if instead else ""
+        raise OSError(f"{source} is empty or only whitespace, so there is nothing to read{hint}")
     return content
 
 
 def stdin(instead: str, size: int = -1) -> bytes:
-    """Up to `size` of stdin's bytes, all for -1. A closed or empty stdin is refused as each caller refuses a
-    file it cannot read, an OSError, saying `instead`, how to pass the value otherwise: each value read here
-    means nothing when empty, and some `env`s reopen a closed stdin on /dev/null, which reads empty."""
+    """Up to `size` of stdin's bytes, all for -1. A closed, empty or blank stdin is refused as each caller
+    refuses a file it cannot read, an OSError, saying `instead`, how to pass the value otherwise; some `env`s
+    reopen a closed stdin on /dev/null, which reads empty."""
     if sys.stdin is None:  # Python's stdin when its descriptor is closed
         raise OSError(f"stdin is closed, so there is nothing to read: {instead}")
-    content = sys.stdin.buffer.read(size)
-    if not content:
-        raise OSError(f"stdin is empty, so there is nothing to read: {instead}")
-    return content
+    return filled(sys.stdin.buffer.read(size), "stdin", instead)
 
 
 class Dispatched(argparse.ArgumentParser):

@@ -15,8 +15,8 @@ from steward import (
     config,
     events,
     expect,
-    handoff,
     lease,
+    log,
     owngit,
     repositories,
     resumecode,
@@ -26,7 +26,7 @@ from steward.refusals import Marked, Refusal, Refused, parts
 
 STEAL = "only with the owner's explicit OK, `steward resume --steal --reason \"<the owner's words>\"`"
 WITHOUT = "taken over without it, by --steal"  # the warning of what the owner's steal goes on without
-_say = handoff._say
+_say = log.say
 
 
 def held_refusal(error: Exception, epoch: int) -> Refusal:

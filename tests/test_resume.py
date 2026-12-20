@@ -1,8 +1,9 @@
 """`steward resume` on a second root under the test's `~/Projects`, which a lab's root syncs to: local bare
-origins for the project's repo and the tool's, the fake Syncthing REST API on loopback (`test_handoff`), the
-fake Orca and stand-ins for the secret tools, never GitHub, a real device, the owner's Syncthing, keyring or
-Orca. Every run makes every step, and each refusal names what fails and its remedy, before what follows. The
-tests of step 1, the synced folder, the lease and step 4 sit in the files of their modules."""
+origins for the project's repo and the tool's, the fake Syncthing REST API on loopback
+(`helpers.FakeSyncthing`), the fake Orca and stand-ins for the secret tools, never GitHub, a real device, the
+owner's Syncthing, keyring or Orca. Every run makes every step, and each refusal names what fails and its
+remedy, before what follows. The tests of step 1, the synced folder, the lease and step 4 sit in the files of
+their modules."""
 
 import datetime
 import json
@@ -14,10 +15,10 @@ import stat
 
 import pytest
 import resumefixtures
+from handofffixtures import linked
 from helpers import LOCKED, ORCA_FAKES, MacSocket, write_script
 from lanefixtures import COORDINATOR, git
 from resumefixtures import AGAIN, HELD, TAKER, installs, logged, resume, sync, toml
-from test_handoff import linked
 from test_lease import commit, host
 
 from steward import (
@@ -27,7 +28,7 @@ from steward import (
     events,
     expect,
     filesystem,
-    handoff,
+    handoffsync,
     noask,
     project,
     refusals,
@@ -47,7 +48,7 @@ def test_a_resume_takes_over_a_root_handed_off_on_another_and_runs_again_safely(
     # The lab's machine hands off, its Syncthing folder holding its root, then Syncthing brings the root here
     syncthing.folders[0]["path"], syncthing.top = str(lab.tmp), lab.tmp
     monkeypatch.chdir(lab.root)
-    monkeypatch.setattr(handoff, "POLL", 0.05)
+    monkeypatch.setattr(handoffsync, "POLL", 0.05)
     assert cli.main(["note", "the last word of the machine handing off"]) == 0
     capsys.readouterr()
     need = ["--need", "the bucket's key", "--why", "the backup", "--step", "`steward secret set k`"]

@@ -109,6 +109,11 @@ def inert(line: str) -> str:
     )
 
 
+def say(line: str) -> None:
+    """One line of handoff's or resume's on stdout, inert, flushed so it shows before the next step waits."""
+    print(inert(line), flush=True)
+
+
 def unrecordable(text: str) -> str | None:
     """What in `text` no record can hold, or None: a secret-shaped string, or a surrogate that stands for no
     byte (Orca's JSON may hold one). The scrub reads the bytes, since an escape's last digit, right before a

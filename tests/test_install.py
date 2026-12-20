@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from helpers import TIMEOUT, write_script
 
-from steward import __version__, config, dispatch, syncblock, syncplan
+from steward import __version__, dispatch, init, syncblock, syncplan
 
 CHECKOUT = Path(__file__).resolve().parent.parent
 LAUNCHER = CHECKOUT / "bin" / "steward"
@@ -184,7 +184,7 @@ def test_install_runs_init_and_doctor_on_the_project_root_its_checkout_is_in(iso
     # Steward's own project left ~/Projects/steward (#646); any owner's may be anywhere under any home
     root = isolated_env / place
     at = checkout(root / "src" / "steward")
-    (root / "project.toml").write_text(config.skeleton())
+    (root / "project.toml").write_text(init.skeleton())
     result = install(at)
     assert result.returncode == 0
     assert f"registered: {root}\n" in result.stdout
@@ -199,7 +199,7 @@ def test_a_tool_root_elsewhere_adds_no_line_to_a_project_s_block(tmp_path, monke
     tool_root, foo = tmp_path / "work" / "acme", tmp_path / "Projects" / "foo"
     for root in (tool_root, foo):
         root.mkdir(parents=True)
-        (root / "project.toml").write_text(config.skeleton())
+        (root / "project.toml").write_text(init.skeleton())
     monkeypatch.setattr(dispatch, "CHECKOUT", tool_root / "src" / "steward")
     paths = anchored(syncplan.planned(foo.parent, foo)[2].decode())
     assert paths and all(line.startswith("/foo/") for line in paths)

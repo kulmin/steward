@@ -107,7 +107,7 @@ def _init(root: Path, environ: dict[str, str], new: bool, unattended: bool) -> i
             )
         root.mkdir(parents=True, exist_ok=True)
         with toml.open("x", encoding="utf-8") as file:
-            file.write(config.skeleton())
+            file.write(skeleton())
         print(log.inert(f"created: {toml}"))
     # Every directory steward writes to, on a new root and on one that synced in, where nothing is: a link
     # there, `rules` one to shared rules too, is left as it is, and one on the way refuses (#208, #227).
@@ -166,6 +166,101 @@ def _init(root: Path, environ: dict[str, str], new: bool, unattended: bool) -> i
         unasked = f"todo: Orca was not asked, so it may still have a repo of {old}"
         print(log.inert(f"{unasked}; run `steward init` in an Orca terminal at {root}, which names each"))
     return 0
+
+
+def local_timezone() -> str:
+    """The host's IANA zone from `/etc/localtime`, else UTC: the skeleton's guess at the owner's zone."""
+    target = os.path.realpath("/etc/localtime")
+    _, marker, name = target.partition("zoneinfo/")
+    return name if marker and name else "UTC"
+
+
+def skeleton() -> str:
+    """The `project.toml` that `steward init` writes; every value is the default spelled out."""
+    tools = {
+        kind: ", ".join(f'"{tool}"' for tool in config.DEFAULT_ALLOWED_TOOLS[kind])
+        for kind in config.LANE_KINDS
+    }
+    per_kind = {
+        "allowed_tools": "".join(f"{kind} = [{tools[kind]}]\n" for kind in config.LANE_KINDS),
+        "rules": "".join(f"{kind} = []\n" for kind in config.LANE_KINDS),
+        "due": "".join(f'{kind} = "{config.DEFAULT_DUE[kind]}"\n' for kind in config.LANE_KINDS),
+    }
+    return f"""\
+# Steward project config (DESIGN §2). The project root holds no code; each repo is checked out at src/<name>.
+
+# The owner's time zone (an IANA name), for times shown to the owner.
+timezone = "{local_timezone()}"
+
+# One [[repos]] entry per code repo:
+# [[repos]]
+# name = "steward"              # the checkout at src/<name>, and the name `--repo` takes
+# slug = "kulmin/steward"       # the GitHub owner/name
+# role = "primary"              # primary, submodule, ops or reference
+# default_branch = "main"
+# setup = ""                    # the lane runs it first in its new worktree (a Codex lane in its sandbox,
+#                               # which writes neither HOME nor the repo's shared git config: DESIGN §2)
+# watch = false                 # true: `steward watch github` polls its open PRs
+# checks = []                   # the checks CI on a head must pass; none: every check seen must, once none
+# checks_settle = {config.DEFAULT_CHECKS_SETTLE}            # has appeared or completed for this many seconds
+
+# One [[checks]] entry per health check of the project's own, which `steward watch checks <group>` runs:
+# [[checks]]
+# name = "api"                  # the line's subject: ALERT api <the first line of its output>, CLEAR api
+#                               # exit 0: ok; 2: unable to check (UNCHECKED api <that line>); else failing
+# group = "prod"                # the runner that runs it
+# command = ["sh", "checks/api.sh"]  # an argv, run in the project root with stdin closed, never by a shell
+# interval = {config.DEFAULT_CHECK_INTERVAL}                 # seconds from one start to the next
+# timeout = {config.DEFAULT_CHECK_TIMEOUT}                  # seconds a run may take, then its group is killed
+
+[dispatch]
+backend = "auto"  # auto (orca in an Orca terminal, else plain), orca or plain
+agent = "claude"  # claude or codex, for lanes started without --agent
+
+# The plain backend's agents. The *_args are appended to steward's own arguments for every lane.
+[plain]
+claude_args = []
+codex_args = []
+codex_model = ""  # Codex lanes skip ~/.codex/config.toml; empty uses Codex's built-in default model
+codex_effort = "{config.DEFAULT_CODEX_EFFORT}"
+
+[plain.ask_wait]  # seconds `steward lane ask` waits for a reply before it exits 3
+claude = {config.DEFAULT_ASK_WAIT["claude"]}
+codex = {config.DEFAULT_ASK_WAIT["codex"]}
+
+[plain.allowed_tools]  # Claude's --allowedTools per lane kind
+{per_kind["allowed_tools"]}
+# Rule snippets (rules/<name>.md) appended to every brief of a lane kind, in order.
+[rules]
+{per_kind["rules"]}
+# How long a lane of each kind has before its worker_done is overdue.
+[due]
+{per_kind["due"]}
+# `steward lane start` refuses past `max` lanes live or starting (unset: no cap), or when the new lane and
+# those every project started on this host in the last 30 minutes, 2 GiB (2048 MiB) for each, could take its
+# available memory in MiB (the available column of `free -m` on Linux; vm_stat's pages free, inactive and
+# speculative on macOS) below `min_available_mb` (unset: an eighth of each host's own memory).
+[lanes]
+# max = 4
+# min_available_mb = 15000
+
+# The vault group agents may read through `steward secret`, for example "agents/<project>/"; empty: none.
+# backend: keepassxc (keepassxc-cli, on every OS, read by the agent `steward secret unlock` starts) or
+# secret-service (secret-tool, KeePassXC serving it). secret_tool, keepassxc_cli: the tool's absolute path,
+# or "~/…" under each machine's own home, when the system's default path lacks it (never PATH).
+[secrets]
+agent_prefix = ""
+backend = "keepassxc"
+
+# The MCP servers of steward's catalog (catalog/mcp.toml) the project's agents may reach. A role [mcp.roles]
+# does not set gets those of them it would by default: the coordinator all; an author docs and read; a gate
+# docs; an investigator docs and read; acceptance docs and read, none on prod. The coordinator's come on top
+# of the servers and claude.ai connectors a plain `claude` gets at the root; a lane gets its role's alone.
+[mcp]
+servers = []
+
+[mcp.roles]  # coordinator, author, gate, accept, investigate: each a list of servers, within its hard limit
+"""
 
 
 def _synced(root: Path, environ: Mapping[str, str], unattended: bool) -> None:

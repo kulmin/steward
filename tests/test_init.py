@@ -980,7 +980,7 @@ def test_init_on_a_second_machine_writes_the_stignore_block_before_the_share_the
     root = projects / "steward"
     (root / "src").mkdir(parents=True)
     (projects / "reference" / "src" / "legacy" / ".git").mkdir(parents=True)  # a registered project's own
-    (projects / "reference" / "project.toml").write_text(config.skeleton())
+    (projects / "reference" / "project.toml").write_text(init.skeleton())
     held = (projects / "FreightCheck", projects / "TheBannonReport" / "src" / "app")
     for checkout in held:
         (checkout / ".git").mkdir(parents=True)
@@ -1010,7 +1010,7 @@ def test_init_new_starts_a_project_in_the_synced_projects_folder_and_only_once(s
     root = projects / "clients" / "claims"
     made = steward("init", "--new", str(root))
     assert made.returncode == 0, made.stderr
-    assert (root / "project.toml").read_text() == config.skeleton()
+    assert (root / "project.toml").read_text() == init.skeleton()
     assert all((root / path).is_dir() for path in init.LAYOUT)
     assert git("symbolic-ref", "HEAD", cwd=root) == "refs/heads/main"
     assert git("ls-files", cwd=root).split() == [".gitignore", "project.toml"]
@@ -1065,10 +1065,10 @@ def test_init_new_writes_nothing_in_the_synced_folder_for_a_root_its_sync_refuse
     projects = isolated_env / "Projects"
     (projects / ".stfolder").mkdir()
     (projects / "acme").mkdir()
-    (projects / "acme" / "project.toml").write_text(config.skeleton())
+    (projects / "acme" / "project.toml").write_text(init.skeleton())
     if held:  # with no link the sync refuses, so the head made the root and exited 0
         (projects / under / held).parent.mkdir(parents=True)
-        (projects / under / held).write_text(config.skeleton())
+        (projects / under / held).write_text(init.skeleton())
     else:
         (projects / "acme" / "src").symlink_to(tmp_path / "acme-src")
     root = projects / under if under else projects
@@ -1087,7 +1087,7 @@ def test_init_makes_its_directories_through_no_link_and_leaves_a_link_at_their_n
     root, outside = tmp_path / "project", tmp_path / "outside"
     root.mkdir()
     outside.mkdir()
-    (root / "project.toml").write_text(config.skeleton())
+    (root / "project.toml").write_text(init.skeleton())
     (root / "rules").symlink_to(root / "src" / "rules")
     made = steward("init", str(root))
     assert made.returncode == 0, made.stderr

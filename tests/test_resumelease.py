@@ -10,10 +10,10 @@ import pytest
 import resumefixtures
 from helpers import Cut, cut, steward
 from lanefixtures import git
+from leasefixtures import OTHER, SINCE, commit, host
 from resumefixtures import AGAIN, HELD, TAKER, change, logged, resume, sync
-from test_lease import OTHER, SINCE, commit, host
 
-from steward import cli, expect, lanes, lease, park, refusals, repositories, resumelease
+from steward import cli, expect, lanes, lease, leasechange, park, refusals, repositories, resumelease
 
 # The fixtures of resume's tests
 lab = resumefixtures.lab
@@ -41,12 +41,12 @@ def test_resume_resolves_each_owner_request_its_release_does_not_carry_and_reviv
 
 # Each write of `steward resume` that B12 adds, in order, by where a row cuts it off just after it
 # (`helpers.cut`, at the call that makes the next write), as `test_redispatch.REDISPATCH_CUTS`: the take's,
-# which empties the vouch record and logs its event (`lease.take`, as `lease take` makes it), its push, and
-# the vouch record filled from the release the take took over from (`resumelease.record_vouched`). Every
+# which empties the vouch record and logs its event (`leasechange.take`, as `lease take` makes it), its push,
+# and the vouch record filled from the release the take took over from (`resumelease.record_vouched`). Every
 # write after them is B11's, which
 # `test_resume.test_a_resume_takes_over_a_root_handed_off_on_another_and_runs_again_safely` runs again
 RESUME_CUTS = {
-    "emptied": (lease, "_push"),
+    "emptied": (leasechange, "_push"),
     "taken": (resumelease, "record_vouched"),
     "vouched": (repositories, "make_root"),
 }
@@ -66,14 +66,14 @@ def test_a_resume_cut_off_after_any_write_of_its_take_or_vouch_is_finished_by_a_
     change(lab, host(lab.root), 1, released=True, parked=((lane, digest),))
     sync(lab)
     monkeypatch.chdir(lab.taker)
-    with lease.vouching(lab.taker) as found:  # what an earlier lease of this host's vouched for
+    with park.vouching(lab.taker) as found:  # what an earlier lease of this host's vouched for
         found["lane_01EARLIER"] = ("ab" * 32, None)
     with monkeypatch.context() as patched:
         cut(patched, *RESUME_CUTS[cut_at])
         with pytest.raises(Cut):
             cli.main(["resume"])
     out = resume(capsys).out
-    assert lease.vouched(lab.taker) == {lane: (digest, None)}
+    assert park.vouched(lab.taker) == {lane: (digest, None)}
     assert f"parked: the lease's release vouches for {lane}\n" in out
     assert f"\n  {lane}  author  {branch} at {tip[:12]}: steward lane redispatch {lane}\n" in out
     assert commit(lab.origin)[1][2:4] == [f"host: {TAKER}", "epoch: 2"]
@@ -140,10 +140,12 @@ def test_a_resume_takes_only_the_lease_its_sync_check_read(lab, taker, capsys, m
 def test_a_resume_names_the_lease_in_each_refusal_once_its_take_landed(
     lab, taker, capsys, monkeypatch, state
 ):
-    take, current, once = lease.take, lease.current, lease._once
+    take, current, once = leasechange.take, lease.current, lease.log_once
     if state == "read":  # the read of the lease after the take fails, as origin stops answering
         taken = []
-        monkeypatch.setattr(lease, "take", lambda *args, **kwargs: taken.append(1) or take(*args, **kwargs))
+        monkeypatch.setattr(
+            leasechange, "take", lambda *args, **kwargs: taken.append(1) or take(*args, **kwargs)
+        )
 
         def read(*args, **kwargs):
             if taken:
@@ -157,11 +159,15 @@ def test_a_resume_names_the_lease_in_each_refusal_once_its_take_landed(
         def unwritten(*args):
             raise OSError(errno.EIO, "Input/output error")
 
-        monkeypatch.setattr(lease, "_once", unwritten)
+        monkeypatch.setattr(lease, "log_once", unwritten)
         cause = "[Errno 5] Input/output error"
     assert resume(capsys, code=1).err == f"steward resume: {cause}{HELD}{AGAIN}\n"
     assert commit(lab.origin)[1][2:4] == [f"host: {TAKER}", "epoch: 2"]
-    for name, original in (("take", take), ("current", current), ("_once", once)):
-        monkeypatch.setattr(lease, name, original)
+    for module, name, original in (
+        (leasechange, "take", take),
+        (lease, "current", current),
+        (lease, "log_once", once),
+    ):
+        monkeypatch.setattr(module, name, original)
     resume(capsys)  # here already: its change logged once
     assert len(logged(taker, "lease.taken")) == 1

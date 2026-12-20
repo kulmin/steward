@@ -399,7 +399,7 @@ def start(
                 contents=contents,
             )
             if redispatched:  # its vouch used up first: a start cut off after this leaves it used, so none
-                with lease.vouching(root) as found:
+                with park.vouching(root) as found:
                     found[redispatched.lane] = (redispatched.digest, lane)
             unlogged = backend.start(lane)
         except ERRORS as error:

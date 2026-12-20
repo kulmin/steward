@@ -10,7 +10,7 @@ import subprocess
 import pytest
 from helpers import CHECKOUT, SAMPLES, FakeSyncthing, write_script
 from lanefixtures import build, git
-from test_lease import commit, host
+from leasefixtures import commit, host
 
 from steward import cache, cli, dispatch, lease
 from steward import renewal as renewal_module

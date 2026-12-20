@@ -8,7 +8,7 @@ import re
 import pytest
 from helpers import FakeSyncthing
 from lanefixtures import build, git
-from test_lease import commit
+from leasefixtures import commit
 
 from steward import cli, dispatch, handoffpark, handoffsync
 

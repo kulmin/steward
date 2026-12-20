@@ -15,6 +15,7 @@ import pytest
 import resumefixtures
 from helpers import CHECKOUT, signal_self, soon, write_script
 from lanefixtures import WAIT, git
+from leasefixtures import commit
 from resumefixtures import (
     TAKER,
     Execed,
@@ -27,7 +28,6 @@ from resumefixtures import (
     tool_kinds,
     untaken,
 )
-from test_lease import commit
 
 from steward import cli, owngit, toolupdate, toolwatch
 from steward import renewal as renewal_module

@@ -44,6 +44,9 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         ('[lanes]\nbranch_prefix = ""', "lanes.branch_prefix"),
         # And room for a lane id in 100 characters
         (f'[lanes]\nbranch_prefix = "{"a" * 69}/"', "lanes.branch_prefix"),
+        # And a first word git reads before a branch: one of its namespaces, and refs itself
+        ('[lanes]\nbranch_prefix = "heads/"', "lanes.branch_prefix"),
+        ('[lanes]\nbranch_prefix = "refs/"', "lanes.branch_prefix"),
     ],
     ids=[
         "not-toml",
@@ -73,6 +76,8 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         "lanes-branch-prefix-no-slash",
         "lanes-branch-prefix-empty",
         "lanes-branch-prefix-too-long",
+        "lanes-branch-prefix-git-namespace",
+        "lanes-branch-prefix-refs",
     ],
 )
 def test_an_invalid_project_toml_names_the_bad_key(tmp_path, text, names):

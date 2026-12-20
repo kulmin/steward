@@ -122,7 +122,7 @@ def check_names(
     and `refs/remotes/origin/<branch>`, or where git reads only a branch name, so no other ref of its short
     name, now or once a fetch or the lane makes one, changes what steward reads. Nor does a ref of another
     case or normalization: each ref the start reads or writes is the one of its bytes, as on a case-sensitive
-    store."""
+    store. And a new lane branch has room in the repo (`crowded`)."""
     lane_branch, lane_branch_is = config.lane_branch(prefix)
     if args.branch is not None and not lane_branch.fullmatch(args.branch):
         refusal = Marked((f"--branch is not a new lane branch: {lane_branch_is}",))
@@ -143,6 +143,8 @@ def check_names(
         if read != name:
             refusal = Marked((f"{option} is not taken as given",)).marked("The branch", Written(name))
             raise Refusal(*refusal.marked("Git reads it as", Written(read)))
+    if args.kind != "gate" and pr is None:  # a new lane branch, or a redispatch's
+        crowded(source, args.branch or prefix)
     # No ref the start or the lane reads or writes opens another's loose file or directory, nor does its
     # reflog (`gitfetch.unfolded`): the lane's branch, a new <prefix><lane id> by its prefix's directory as
     # its id is made later, the ref its push writes under the upstream `add_worktree` sets, and what it
@@ -190,6 +192,30 @@ def check_names(
             refusal = refusal.marked("The branch", Written(branch))
             raise Refusal(*refusal.marked("The local branch", Written(name)))
     gitfetch.unfolded(source, {*refs, ("refs/remotes/origin/HEAD",)})
+
+
+def crowded(source: Path, name: str) -> None:
+    """Refuse the lane branch `name`, or each branch under the prefix `name` (ending in /), when the repo
+    has a ref git reads before it, any under refs/<its first word>/ (refs/<name> in gitrevisions(7)'s order:
+    a tool's, such as GitHub's refs/pull/), or a branch, local or origin's, at one of its directories or
+    below it, beside which git cannot make it (`git branch steward` leaves no room for steward/<lane id>)."""
+    first = name.split("/", 1)[0]
+    homes = ("refs/heads/", "refs/remotes/origin/")
+    listed = owngit.source_git(
+        source,
+        "for-each-ref",
+        "--format=%(refname)%00",
+        f"refs/{first}/",
+        *(f"{home}{first}" for home in homes),
+        errors="surrogateescape",
+    )
+    for ref in (each.lstrip("\n") for each in listed.split("\0")[:-1]):  # NUL-ended, the last one too
+        branch = next((ref.removeprefix(home) for home in homes if ref.startswith(home)), None)
+        if branch is None or name.startswith(f"{branch}/") or branch.startswith(f"{name}/"):
+            cause = "the lane branch has no room in this repo: git reads this ref before it, or the ref sits"
+            refusal = Marked((cause, " at one of the branch's directories or below it"))
+            refusal = refusal.marked("The prefix" if name.endswith("/") else "The branch", Written(name))
+            raise Refusal(*refusal.marked("The ref", Written(ref)))
 
 
 class Checked(NamedTuple):

@@ -4,6 +4,7 @@ started on."""
 
 import os
 
+import pytest
 import resumefixtures
 from helpers import steward
 from lanefixtures import git, stop
@@ -43,6 +44,51 @@ def test_a_projects_branch_prefix_makes_retires_and_finds_its_lane_branches(lab)
     rule = config.lane_branch("fix/")[1]
     assert refused.returncode == 1 and f"--branch is not a new lane branch: {rule}" in refused.stderr
     assert (lanerecord.records(lab.root), git("for-each-ref", cwd=lab.source)) == made
+
+
+@pytest.mark.parametrize(
+    ("prefix", "blocker", "args", "told"),
+    [
+        # A tool's namespace git reads before a branch, as GitHub clones fetch refs/pull/
+        pytest.param(
+            "pull/",
+            ("update-ref", "refs/pull/1/head", "main"),
+            (),
+            "The prefix: pull/. The ref: refs/pull/1/head",
+            id="a-tools-namespace",
+        ),
+        # A branch at the prefix's directory: git makes no steward/<lane id> beside a branch steward
+        pytest.param(
+            "steward/",
+            ("branch", "steward", "main"),
+            (),
+            "The prefix: steward/. The ref: refs/heads/steward",
+            id="a-branch-at-the-prefixs-directory",
+        ),
+        # And one below a --branch, which git makes no branch at either
+        pytest.param(
+            "fix/",
+            ("branch", "fix/x/y", "main"),
+            ("--branch", "fix/x"),
+            "The branch: fix/x. The ref: refs/heads/fix/x/y",
+            id="a-branch-below-the-branch",
+        ),
+    ],
+)
+def test_a_lane_branch_without_room_in_the_repo_is_refused_naming_what_blocks_it(
+    lab, prefix, blocker, args, told
+):
+    # Before anything is made: no lane, no record, no ref
+    lab.configure()
+    prefixed(lab, prefix)
+    git(*blocker, cwd=lab.source)
+    before = lanerecord.records(lab.root), git("for-each-ref", cwd=lab.source)
+    refused = lab.start("--kind", "author", *args)
+    assert refused.returncode == 1 and "the lane branch has no room in this repo" in refused.stderr
+    assert told in refused.stderr
+    assert (
+        lab.events() == [] and (lanerecord.records(lab.root), git("for-each-ref", cwd=lab.source)) == before
+    )
 
 
 def test_a_redispatch_keeps_its_lanes_branch_after_the_project_changes_its_prefix(lab):

@@ -25,13 +25,15 @@ def relay(root: Path, environ: dict[str, str], interval: float, renewal: Renewal
     that does not run (`_rearm`), so a re-arm brings back one that stopped. It starts after its cursor
     (`_relay_start`), and goes on with the tool's new code once that is here (`Renewal`), which is no start:
     it arms none then, as `steward handoff` may have stopped them."""
+    # the Monitor's end, which between a line and its cursor would repeat that line; first, so no stop takes
+    # the signal's default action (#746)
+    stopped = watch.stopped()
     renewal = renewal or Renewal()
     local, file = safefiles.local_dir(root), cache.monitors_dir(root) / RELAY
     host = renewal.own.get("host") or events.host_id(root, environ, create=True)
     watchers = {f"monitor:{name}": watch.WATCHERS[name] for name in watch.names()}
     kinds = sorted({watch.LINE, *(kind for watcher in watchers.values() for kind in watcher.tags)})
     cause = "steward cannot take the relay's lock, so it does not run"
-    stopped = watch.stopped()  # the Monitor's end: between a line and its cursor, it would repeat that line
     with renewal.lock(root, "relay", cause, shared=True) as lock:
         if renewal.handed is None:
             watch.attempt("relay", lambda: _rearm(root, environ))

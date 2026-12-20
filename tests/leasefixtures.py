@@ -6,7 +6,6 @@ import argparse
 import json
 import os
 import shutil
-import signal
 
 import pytest
 from helpers import steward
@@ -97,15 +96,12 @@ def run_armed(root, monkeypatch, name, group, stopper, interval=None, every=0):
     action = argparse.Namespace(
         watcher=name, group=group, project=None, interval=interval, wake=None, parent=os.getpid()
     )
-    handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
     stopper.start()
     try:
         return watchcmd.run(action)
     finally:
         stopper.cancel()
         stopper.join()
-        for number, handler in handlers.items():
-            signal.signal(number, handler)
 
 
 def at(second):

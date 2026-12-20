@@ -2,6 +2,7 @@
 root's waits for it, and how it ticks and rests while its reads of the lease fail, hang or skip."""
 
 import argparse
+import contextlib
 import os
 import re
 import signal
@@ -10,11 +11,11 @@ import time
 
 import leasefixtures
 import pytest
-from helpers import signal_self, soon
+from helpers import TIMEOUT, signal_self, soon
 from lanefixtures import hold
 from leasefixtures import OTHER, SINCE, host, run_armed
 
-from steward import children, lease, process, renewal, watch, watchcmd
+from steward import children, lease, locks, process, renewal, safefiles, watch, watchcmd
 
 # The fixture of the lease's tests
 lab = leasefixtures.lab
@@ -179,7 +180,7 @@ def test_a_leased_watcher_that_hastens_rests_its_interval_after_a_tick_it_skippe
     # inbox's holder of its Run, #634), but not after a tick it skipped, as the lease is not held here, nor
     # after one that failed: each would read the lease from origin again at once, and fail again, without end.
     hold(lab.origin, host(lab.root) if held else OTHER)
-    reads, ticks, read = [], [], lease.hold
+    reads, ticks, skipped, read = [], [], [], lease.hold
 
     def counted(*args):
         reads.append(None)
@@ -189,17 +190,54 @@ def test_a_leased_watcher_that_hastens_rests_its_interval_after_a_tick_it_skippe
         ticks.append(None)
         raise ValueError("it fails")
 
-    def stop():
+    def stop():  # once its loop runs: a stop during its start would end it before its first tick
         deadline = time.monotonic() + 20
-        while not reads and time.monotonic() < deadline:
+        while not (ticks or skipped) and time.monotonic() < deadline:
             time.sleep(0.02)
         time.sleep(0.5)  # many reads' time, back to back
         signal_self(signal.SIGTERM)
 
     monkeypatch.setattr(lease, "hold", counted)
-    hastens = watch.Watcher("", {}, tick, interval=60, leased=True, hastens=lambda owned: True)
+    hastens = watch.Watcher(
+        "", {}, tick, interval=60, leased=True, hastens=lambda owned: True, unheld=skipped.append
+    )
     assert run_leased(lab, monkeypatch, hastens, threading.Timer(0, stop)) == 0
     assert (len(reads), len(ticks)) == (1, int(held)), capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "where", ["read", "lock"], ids=["in its first lease read", "while it waits for its lock"]
+)
+def test_a_watcher_stopped_while_it_starts_stops_cleanly(lab, monkeypatch, where):
+    # It caught a stop only once its first lease read, the monitor save and its start event were done, so a
+    # stop before took the signal's default action: no stop event, and in a test the pytest worker's end
+    # (#746). Each stop here is sent from inside the start, so it lands there however fast the host is.
+    hold(lab.origin, host(lab.root))
+    ticks, stuck, read = [], [], lease.hold
+
+    def stopping(step):
+        def stop(*args):
+            signal_self(signal.SIGTERM)
+            return step(*args)
+
+        return stop
+
+    if where == "read":
+        monkeypatch.setattr(lease, "hold", stopping(read))
+    else:  # another holds its lock, and past `watch.PROBED` it asks whether that one serves its root
+        monkeypatch.setattr(watch, "serves", stopping(lambda *_: False))
+    # a hang ends as its root's end would, and fails the test
+    monkeypatch.setattr(process, "ends", lambda pid: lambda: bool(stuck))
+    watcher = watch.Watcher("", {}, lambda *_: ticks.append(None), interval=0.05, leased=True)
+    monkeypatch.setitem(watch.WATCHERS, "leased", watcher)
+    lock = watch.lock_file(lab.root, "leased")
+    held = locks.locked(lock, top=safefiles.local_dir(lab.root), cause="") if where == "lock" else None
+    with held or contextlib.nullcontext():
+        hang = threading.Timer(TIMEOUT, stuck.append, (None,))
+        assert run_armed(lab.root, monkeypatch, "leased", None, hang) == 0
+    assert not (stuck or ticks)
+    kinds = [event["kind"] for event in lab.events() if event["kind"].startswith("monitor.")]
+    assert kinds == (["monitor.started", "monitor.stopped"] if where == "read" else [])
 
 
 def test_a_leased_watcher_whose_interval_outlasts_held_ticks_on_the_read_begun_with_the_tick_it_skipped(

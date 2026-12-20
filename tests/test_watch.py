@@ -78,12 +78,7 @@ def test_a_stop_mid_tick_prints_no_line_and_leaves_it_for_the_next_reader(projec
 
     monkeypatch.setattr(cache, "refresh", stopping)
     monkeypatch.setattr(children, "cancelled", False)  # which the stop sets
-    handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
-    try:
-        assert relay.relay(project, environ, 0.05) == 0
-    finally:
-        for number, handler in handlers.items():
-            signal.signal(number, handler)
+    assert relay.relay(project, environ, 0.05) == 0
     assert len(refreshes) == 2 and json.loads(cursor.read_text()) == ["0", "", ""]
     monitor = {"host": events.host_id(project, environ, create=False), "cursor": None}
     file = cache.monitors_dir(project) / "expectations.json"

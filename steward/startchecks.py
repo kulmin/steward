@@ -1,32 +1,55 @@
-"""What `steward lane start` checks before it makes anything, and the one form of its refusal: the base and
-branch it starts on (`check_names`), the text the agent's input carries (`uncarried`), the room for one more
-lane on this host (`room`), and a failed start's refusal (`denied`)."""
+"""What `steward lane start` checks before it makes anything, and the one form of its refusal: the checks
+themselves, which give the start what it makes the lane from (`checked`, `Checked`), the base and branch it
+starts on (`check_names`), the text the agent's input carries (`uncarried`), the room for one more lane on
+this host (`room`), and a failed start's refusal (`denied`)."""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
 import re
+import shutil
 from collections.abc import Iterator, Mapping
 from pathlib import Path
+from typing import NamedTuple
 
 from steward import (
     bitcheck,
     cache,
+    claudedialogs,
+    cli,
     config,
+    dispatch,
+    environment,
     filesystem,
     gitfetch,
     gitrun,
+    laneaction,
+    lanebrief,
     lanelock,
+    lanerecord,
+    lanes,
+    lease,
     linkcheck,
     locks,
     log,
+    mcp,
     now,
+    orca,
+    orcabackend,
+    orcacoordinator,
+    orcaworkers,
     owngit,
+    park,
+    plainspawn,
     process,
     refusals,
     safefiles,
+    scrub,
+    syncplan,
 )
+from steward.config import parse_duration
+from steward.gate import breaker
 from steward.project import registry_path
 from steward.refusals import Marked, Refusal, Refused, Written
 
@@ -166,3 +189,156 @@ def check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: s
             refusal = refusal.marked("The branch", Written(branch))
             raise Refusal(*refusal.marked("The local branch", Written(name)))
     gitfetch.unfolded(source, {*refs, ("refs/remotes/origin/HEAD",)})
+
+
+class Checked(NamedTuple):
+    """What `lane start` makes its lane from, once `checked` passed it."""
+
+    project: config.Config
+    due: int  # seconds from the start to its expectation's due time
+    repo: config.Repo
+    spec: str  # the brief
+    rules: list[tuple[str, str]]  # the kind's rule snippets, by name
+    source: Path  # the repo's source checkout
+    url: str  # origin's, the repo of the slug on GitHub
+    pr: str | None  # the PR's branch, of a lane with --pr but a gate
+    resumed: str | None  # the lane a resume stops
+    agent: str
+    executable: str | None  # a plain lane's agent, found on PATH
+    servers: tuple[mcp.Server, ...]  # the lane's MCP servers
+    backend: dispatch.DispatchBackend
+    refs: dict[str, str | int | None]  # the kind, repo, PR and issue, which lane.started and a refusal name
+
+
+def checked(
+    root: Path, args: argparse.Namespace, environ: dict[str, str], redispatched: park.Redispatch | None
+) -> Checked:
+    """What `lane start` checks before it makes anything, or a resumed lane is stopped: its arguments, the
+    agent's input, the source and the names it starts on, a gate's breaker, the lease, the sync block it
+    keeps up to date (`syncplan.keep_out`), the room for one more lane, the backend and the agent, and an
+    earlier lane for the same work whose agent may still start."""
+    project = config.load(root)
+    if args.kind == "gate" and (args.pr is None or args.head is None):
+        raise laneaction.UsageError("a gate needs both --pr and --head, so it reviews an exact head")
+    if args.head is not None and not gitrun.SHA.fullmatch(args.head):
+        raise laneaction.UsageError(f"--head must be a full commit SHA, not {args.head!r}")
+    if args.head is not None and args.kind != "gate":
+        raise laneaction.UsageError("--head is for gates; an author with --pr checks out the PR's branch")
+    if args.branch is not None and args.pr is not None:
+        raise laneaction.UsageError("--branch is for a new branch; a lane with --pr works on the PR's own")
+    if args.resume is not None and (args.kind != "author" or args.pr is None):
+        raise laneaction.UsageError(
+            "--resume is for an author with --pr: it takes over a lane's commits on the PR's branch"
+        )
+    if args.agent_stopped and args.resume is None:
+        raise laneaction.UsageError(
+            "--agent-stopped is for --resume: it says the resumed lane's agent is stopped"
+        )
+    for option, value in (("--model", args.model), ("--effort", args.effort)):
+        if value is not None and refusals.escaped(value) != value:  # lane.started holds it, which is UTF-8
+            raise laneaction.UsageError(f"{option} {refusals.escaped(value)} is not UTF-8")
+    try:
+        due = parse_duration(args.due) if args.due else project.due[args.kind]
+    except ValueError as error:
+        raise laneaction.UsageError(f"--due: {error}") from None
+    repo = laneaction.repo(project, args.repo)
+    # UTF-8 under any locale; a byte that is not stays a surrogate escape, which `scrub.check` refuses
+    spec = (
+        redispatched.spec if redispatched else cli.read(args.spec, "--spec").decode(errors="surrogateescape")
+    )
+    rules = lanebrief.snippets(project, args.kind)
+    for text in [spec, *(text for _, text in rules)]:
+        scrub.check(text)
+    # What the agent is given holds no control character, which Orca's worker start fails on with no word of
+    # why (#193): checked before the start calls Orca, changes anything or stops a resumed lane. Here the
+    # brief, the snippets, and the setup and root the preamble names; the base and branch it names in
+    # `check_names`. Steward makes the rest, or config's patterns bound it; the lane contract is
+    # tracked text, which CI's scan checks.
+    texts = [
+        ("the brief (--spec)", spec),
+        *((f"the {args.kind} rule snippet {name}", text) for name, text in rules),
+        (f"repo {repo.name}'s setup", repo.setup),
+    ]
+    for what, text in texts:
+        if reason := uncarried(what, text):
+            raise Refused(f"{reason}: remove it, or write its escape")
+    if reason := uncarried("the project root", str(project.root)):
+        raise Refused(reason)
+    source = root / "src" / repo.name
+    owngit.repository(source)
+    # A resume's gits, this one first, read the shared store, where a lane may take bits off what git reads:
+    # refused before them with the owner's bits back, which keep the lane, once no link is there (#104); and
+    # again once the lane is stopped (`laneretire.hand_over`), as its agent may take them off as it stops.
+    if args.resume and (cause := linkcheck.planted(source) or bitcheck.unreadable_store(source)):
+        raise Refusal(*cause)
+    try:
+        # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
+        url = gitfetch.origin_url(source, repo.slug)
+        # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal
+        # makes nothing. A gate checks out the PR's head detached.
+        pr = gitfetch.pr_branch(source, url, args.pr) if args.kind != "gate" and args.pr is not None else None
+        check_names(source, repo, args, pr)
+    except gitrun.Failed as error:  # steward's own refusals pass as they are
+        raise Refusal(*denied(source, error)) from None
+    if args.kind == "gate":  # read from GitHub and the log, before anything changes
+        breaker(root, repo, args.pr)
+    # Dispatch: re-read from origin each time, once the source's own refusals are past, before anything
+    # changes or a Run is bound.
+    lease.hold(root, environ)
+    syncplan.keep_out(root, project, environ)  # so no lane's worktree syncs
+    # The lane slots and the host's memory, their lock and the cache the slots are counted from, before
+    # anything is made or a resumed lane is stopped, which frees what the resume takes; counted again as the
+    # launch record takes this lane's (`lanestart.start`), which a start that took the last meanwhile refuses
+    resumed = lanerecord.resolve(root, args.resume) if args.resume else None
+    with room(root, project, environ, resumed) as full:
+        if full:
+            raise Refused(full)
+    agent = args.agent or project.agent
+    chosen, reason = environment.backend(project.backend, orcacoordinator.in_terminal(environ, root))
+    if chosen == "orca":
+        orcabackend.require(environ, reason)  # never falls back to plain
+        if agent == "claude" and (warned := claudedialogs.bypass_unaccepted(environ)):
+            raise Refused(warned)
+        executable = None  # `steward launch` in the lane's terminal finds it
+    else:
+        executable = shutil.which(agent, path=environ.get("PATH"))
+        if executable is None:
+            raise Refused(f"{agent} is not on PATH")
+    # The lane's MCP servers, its role's (DESIGN §7), refused before anything is made
+    servers = mcp.rendered(project, args.kind, agent)
+    backend = laneaction.BACKENDS[chosen](root, environ)
+    # Read before the lane id, so a Run Orca refuses to name makes nothing; one is bound only as the task is
+    # made (`orcastart.OrcaStart.start`), as no command of Orca's unbinds it again (#580)
+    if chosen == "orca":
+        try:
+            orcaworkers.current_run(environ)
+        except orca.OrcaError as error:
+            raise Refusal("Orca: ", *orca.said(error)) from None
+    refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
+    # A start again of a lane whose new-session gave no answer would run a second agent beside the one that
+    # may still start there (#231): refused until a retire or resume of it finds out, or `--agent-stopped`.
+    for other, launch in lanerecord.records(root).items():
+        past = launch.get("retired") or launch.get("resumed_by")
+        earlier = lanes.read(root, other) if plainspawn.unresolved(launch) and not past else None
+        if other != resumed and earlier and {key: earlier.started.get(key) for key in refs} == refs:
+            raise Refused(
+                f"lane {other}, started for the same kind, repo, PR and issue, may still start its agent, "
+                "since its tmux new-session gave no answer: retire it first "
+                f"(`steward lane retire {other}`), which finds out and stops it"
+            )
+    return Checked(
+        project,
+        due,
+        repo,
+        spec,
+        rules,
+        source,
+        url,
+        pr,
+        resumed,
+        agent,
+        executable,
+        servers,
+        backend,
+        refs,
+    )

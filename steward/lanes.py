@@ -23,7 +23,7 @@ from collections.abc import Collection, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import cache, clock, eventread, events, locks, log, safefiles, samefile, shapes
+from steward import cache, cacheingest, clock, eventread, events, locks, log, safefiles, samefile, shapes
 from steward.dispatch import TMP_NAMES
 from steward.project import ProjectError, registered
 from steward.refusals import Refusal, Refused, Written, parts
@@ -719,4 +719,4 @@ for _kind in (
     "lane.parked",
     "lane.redispatched",
 ):
-    cache.PROJECTIONS[_kind] = _project
+    cacheingest.PROJECTIONS[_kind] = _project

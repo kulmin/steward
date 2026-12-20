@@ -30,6 +30,7 @@ from pathlib import Path
 
 from steward import (
     cache,
+    cacheingest,
     clock,
     config,
     eventread,
@@ -229,4 +230,4 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
 
 
 for _kind in ("expect.added", "expect.met", "expect.overdue", "expect.closed"):
-    cache.PROJECTIONS[_kind] = _project
+    cacheingest.PROJECTIONS[_kind] = _project

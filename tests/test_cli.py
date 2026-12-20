@@ -253,7 +253,7 @@ def test_every_command_and_action_declares_who_runs_it():
         ),
         (
             "call",
-            "steward.cache.run",
+            "steward.cachecmd.run",
             ["cache", "rebuild", "--project", "nowhere"],
             {},
             1,

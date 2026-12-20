@@ -65,12 +65,12 @@ def test_a_lane_s_reads_are_logged_as_the_lane_and_make_no_host_id(vault, projec
 def test_a_file_binding_is_a_file_of_its_own_that_no_name_reaches(vault, project, monkeypatch, capfd, macos):
     # Each `--file` value is in a file of mode 600 the command inherits on a descriptor above 0-2, read from
     # its start, beside an `--env` value of another entry, each name with its own entry's value. The file is
-    # in local/secret/, outside every root a Codex lane may write (test_lanes pins those), and no name reaches
-    # it while the command runs, so nothing is left once it ends. On Linux the command reads it at the path in
-    # its NAME as often as it likes, as each open there opens the file anew. Without O_TMPFILE, as on macOS,
-    # mkstemp names it until the unlink that follows; and an open of /dev/fd/<n> there is a dup that shares
-    # the descriptor's offset, so the value reads once, as DESIGN states. A leftover of a dead run and a
-    # folder named for the run's PID stay as they were, and stop nothing. The exec is faked, so it runs
+    # in local/secret/, outside every root a Codex lane may write (test_plainargv pins those), and no name
+    # reaches it while the command runs, so nothing is left once it ends. On Linux the command reads it at the
+    # path in its NAME as often as it likes, as each open there opens the file anew. Without O_TMPFILE, as on
+    # macOS, mkstemp names it until the unlink that follows; and an open of /dev/fd/<n> there is a dup that
+    # shares the descriptor's offset, so the value reads once, as DESIGN states. A leftover of a dead run and
+    # a folder named for the run's PID stay as they were, and stop nothing. The exec is faked, so it runs
     # in-process.
     if not macos and not hasattr(os, "O_TMPFILE"):
         pytest.skip("this system has no O_TMPFILE")

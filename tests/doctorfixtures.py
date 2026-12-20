@@ -28,7 +28,7 @@ def project(isolated_env, shared, made, monkeypatch):
     and the cwd, as the coordinator's; its Claude memory linked, as `steward init` links it, and synced as
     init sets it up: under ~/Projects, a Syncthing folder shared with another device (`shared`), whose
     .stignore holds steward's block. No tmux, as in the lane fixtures: at a root this deep, the host's tmux
-    would fail `tmux.server` (#449), whose row in test_lanes runs at a root of a chosen length. The owner
+    would fail `tmux.server` (#449), whose row in test_plaintmux runs at a root of a chosen length. The owner
     accepted Claude's Bypass Permissions warning, as in an Orca lab (#572)."""
     root = initialised(isolated_env / "Projects" / "my project", made)
     accept_bypass(isolated_env)

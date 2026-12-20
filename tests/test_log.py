@@ -1,5 +1,6 @@
 """`steward log`'s filters, and what a lane or another host forges in the log: shown inert, and never taken
-for an id of steward's."""
+for an id of steward's; and an event's text cut to fit its line (`log.fitted`), withholding a secret before
+the cut and making none at its joint."""
 
 import datetime
 import json
@@ -7,11 +8,12 @@ import os
 import re
 
 import pytest
-from helpers import LATER, T0, logged, report, steward
+from helpers import GITHUB_TOKEN, LATER, T0, WITHHELD, logged, report, steward
 from test_cache import foreign_line, other_host_file
 
-from steward import cache, clock, events
+from steward import cache, clock, events, log, refusals
 from steward.clock import Hlc
+from steward.safefiles import REMEDY
 
 # As a lane may write them: a CSI that clears the screen, an OSC 8 link, a carriage return, a C1 CSI, a bidi
 # override and a zero-width space.
@@ -209,3 +211,89 @@ def test_a_bad_since_is_a_usage_error(project, since):
     result = steward("log", "--since", since, cwd=project)
     assert (result.returncode, result.stdout) == (2, "")
     assert result.stderr.startswith("steward log: --since") and "Traceback" not in result.stderr
+
+
+CUT_KEEPS = (log.ERROR_BYTES - 30) // 2  # of a line's start and of its end, beside a 27-byte cause and CUT
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # Its first and last ERROR_BYTES characters, joined, would make a GitHub token of two harmless words.
+        "x" * 1991 + " ghp_A1b2" + " " * 1000 + "A1b2" * 8 + " " + "y" * 1967,
+        # The start the cut keeps would end in AKIA and 16, the mark meeting the pattern's right guard.
+        "a" * (CUT_KEEPS - 21) + " AKIAABCDEFGHIJKLMNOPQRST " + "a" * log.ERROR_BYTES,
+        # The same right after a byte that is not UTF-8, whose escape is 5 bytes in JSON.
+        os.fsdecode(b"a" * (CUT_KEEPS - 25) + b"\xffAKIAABCDEFGHIJKLMNOPQ" + b"a" * log.ERROR_BYTES),
+        # The end the cut keeps would start a GitHub token, the mark meeting its left guard.
+        "b" * log.ERROR_BYTES + "a" + GITHUB_TOKEN + "c" * (CUT_KEEPS - len(GITHUB_TOKEN)),
+    ],
+    ids=["first-and-last", "start-ends-a-token", "after-an-escape", "end-starts-a-token"],
+)
+def test_the_cut_of_a_harmless_line_makes_no_secret_and_withholds_nothing(line):
+    cause = "the agent could not start: "
+    said = log.fitted(cause, refusals.Written(line))
+    assert log.unrecordable(line) is None and log.unrecordable(said) is None
+    assert said.startswith(cause + line[:9]) and log.CUT in said and said.endswith(line[-9:])
+
+
+def test_the_cut_of_a_line_withholds_a_secret_where_it_cuts_the_line():
+    line = "x" * log.ERROR_BYTES + " " + GITHUB_TOKEN + " " + "y" * log.ERROR_BYTES
+    said = "the agent could not start: "
+    assert log.fitted(said, refusals.Written(line)) == WITHHELD + said + "withheld"
+
+
+MIDDLE_KEEPS = ((log.ERROR_BYTES - 33) // 2 - 3) // 2  # of each of two lines' start and end, by " then "
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        # The end the cut keeps of the first would start a GitHub token right after the mark.
+        ("b" * log.ERROR_BYTES + "a" + GITHUB_TOKEN + "c" * (MIDDLE_KEEPS - len(GITHUB_TOKEN)), "d" * 3000),
+        # The start the cut keeps of the second would end in AKIA and 16 right before the mark.
+        ("b" * 3000, "a" * (MIDDLE_KEEPS - 21) + " AKIAABCDEFGHIJKLMNOPQRST " + "a" * log.ERROR_BYTES),
+    ],
+    ids=["middle-starts-a-token", "middle-ends-a-token"],
+)
+def test_the_cut_of_two_harmless_lines_keeps_the_text_between_their_cuts(first, second):
+    cause, between = "the agent could not start: ", " then "
+    said = log.fitted(cause, refusals.Written(first), between, refusals.Written(second))
+    assert log.unrecordable(first + between + second) is None and log.unrecordable(said) is None
+    assert said.startswith(cause + first[:9]) and said.endswith(second[-9:])
+    assert first[-9:] + between + second[:9] in said
+
+
+@pytest.mark.parametrize(
+    ("dirs", "target"),
+    [
+        (8, "x" * 4000),
+        (12, "x" * 2400),
+        (12, chr(0x1F600) * 1000),
+        (1, chr(1) * 3000),  # each 6 bytes in JSON
+        (8, "x" * 10),
+        (1, "./" * 3000),
+        (12, "./" * 1000 + GITHUB_TOKEN + "/." * 1000),
+    ],
+    ids=["2008-and-4000", "3012-and-2400", "wide", "escaped", "path-only", "target-only", "secret"],
+)
+def test_an_exit_whose_parts_are_long_shows_each_whole_or_its_start_and_end(dirs, target):
+    # However long each part, a project's path of `dirs` 250-character directories or a target, each that is
+    # cut keeps its start and its end around the mark, so the cause, the words around the target and the
+    # remedy still show; a target that holds a secret is withheld before any cut, which could split it.
+    cause = "the agent could not start: its brief cannot be read: "
+    project = "/" + "/".join(["p" * 250] * dirs)
+    rest = f" is a link, so steward does not use it: {REMEDY}"
+    parts = (cause, f"{project}/state/blobs", rest, ". It leads to: ", refusals.Written(target))
+    said = log.fitted(*parts)
+    assert len(json.dumps(said, ensure_ascii=False).encode()) <= log.ERROR_BYTES + 2  # and its quotes
+    assert cause in said and f"/state/blobs{rest}. It leads to: " in said
+    for part in log.withheld(*parts):
+        if said.startswith(part):
+            said = said[len(part) :]
+            continue
+        start, cut, said = said.partition(log.CUT)
+        end = next((said[:size] for size in range(len(said), 0, -1) if part.endswith(said[:size])), "")
+        assert cut and start and end and part.startswith(start)
+        said = said[len(end) :]
+    assert not said

@@ -12,7 +12,7 @@ import pytest
 from helpers import on_host, steward
 from leasefixtures import OTHER, SINCE, T0, at, host, machine, read, sync
 
-from steward import cache, checks, events, expect, githubwatch, inbox
+from steward import cache, checks, events, expectwatch, githubwatch, inbox
 from steward.view import Viewer
 
 # The fixture of the lease's tests
@@ -54,7 +54,7 @@ SUBJECT = f"lane:{LANE}"
 
 
 def met(root):
-    expect.tick(root, at(9))
+    expectwatch.tick(root, at(9))
     return read(root, lambda connection: connection.execute("SELECT state FROM expectations").fetchone()[0])
 
 

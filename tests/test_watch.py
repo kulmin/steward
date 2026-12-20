@@ -18,7 +18,7 @@ from helpers import ADOPT, CHECKOUT, LATER, expect, logged, on_host, signal_self
 from lanefixtures import Session
 
 from steward import adopt, cache, children, environment, events, locks, relay, safefiles, watch, watchcmd
-from steward.expect import tick as expectations_tick
+from steward.expectwatch import tick as expectations_tick
 
 
 @pytest.mark.parametrize("name", ["inbox", "github"])

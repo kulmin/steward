@@ -39,7 +39,7 @@ class Watcher(NamedTuple):
     grouped: bool = False  # one runs per group project.toml declares: `steward watch <name> <group>`
     leased: bool = False  # it acts on shared external state, so it starts only where the lease is held
     # The lines it gives by `deliver` alone, not as events of its own, by key, as this host's own record holds
-    # them (`expect`'s owner requests): the only lines of a `LINE` a relay prints, so one a lane logs in that
+    # them (`owner`'s requests): the only lines of a `LINE` a relay prints, so one a lane logs in that
     # form prints nothing it did not give.
     lines: Callable[[Path], dict[str, str]] = lambda root: {}
     # Whether it may leave for the tool's new code (`renewal.Renewal.go`), as nothing it started runs, given
@@ -79,7 +79,7 @@ def told(root: Path, environ: Mapping[str, str], name: str) -> set[str]:
 
 def names() -> list[str]:
     """Every watcher's name, sorted: the ones `steward watch` takes."""
-    from steward import checks, expect, githubwatch, inbox, lanewatch, restart, syncplan, toolwatch  # noqa: F401 - register theirs, import this
+    from steward import checks, expectwatch, githubwatch, inbox, lanewatch, restart, syncplan, toolwatch  # noqa: F401 - register theirs, import this
 
     return sorted(WATCHERS)
 

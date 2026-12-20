@@ -2253,7 +2253,7 @@ and never repeats an unchanged state:
   `steward now` (Owner requests, with why and the step) and on doctor's `owner.requests` line (WARN while
   any is open). `steward watch expectations`, which root already arms, prints `OWNER <id> <need>: <step>`
   for each open request 1 h after it was recorded, 4 h after that reminder, then every 24 h
-  (`expect.REMIND`, counted by the record's `reminders`), so root repeats it to the owner without polling
+  (`owner.REMIND`, counted by the record's `reminders`), so root repeats it to the owner without polling
   and a request nobody answers for days wakes root daily, not hourly (#541). `steward owner resolve <id>
   --reason <how>` ends it, given or withdrawn (`owner.resolved`): it leaves `now` and doctor and is
   reminded of no more. A request given `--check <command>` is also ended by the watcher once that command

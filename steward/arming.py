@@ -29,7 +29,7 @@ from steward.refusals import Refusal, Refused
 ROOT = "root.armed"  # this host's last root (`claim`), which the watchers run for and a relay re-arms for
 # What that file holds; `adopted`: whether `steward adopt` recorded it, not `steward root`; `home`: the
 # agent's directory that holds its files; for Codex `session`: the conversation it resumes, and `version`: the
-# one `steward root` started (`restart.Session`)
+# one `steward root` started (`restartwatch.Session`)
 ARMED = {
     "pid": range(1, 2**31),
     "started": str,

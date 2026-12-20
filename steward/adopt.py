@@ -72,9 +72,9 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _resumes(agent: str, environ: Mapping[str, str]) -> dict:
-    """What a restart reads of the session whose tool runs this (`restart.Session`): the agent's home, where
-    its files are, and for Codex the conversation it resumes, as Codex names it to its tools; Claude names the
-    one that runs in its home itself."""
+    """What a restart reads of the session whose tool runs this (`restartwatch.Session`): the agent's home,
+    where its files are, and for Codex the conversation it resumes, as Codex names it to its tools; Claude
+    names the one that runs in its home itself."""
     if agent == "claude":
         return {"home": str(environment.claude_dir(environ))}
     return {"session": environ.get("CODEX_THREAD_ID"), "home": dispatch.codex_dir(environ)}

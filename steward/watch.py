@@ -79,7 +79,7 @@ def told(root: Path, environ: Mapping[str, str], name: str) -> set[str]:
 
 def names() -> list[str]:
     """Every watcher's name, sorted: the ones `steward watch` takes."""
-    from steward import checks, expectwatch, githubwatch, inbox, lanewatch, restart, syncplan, toolwatch  # noqa: F401 - register theirs, import this
+    from steward import checks, expectwatch, githubwatch, inbox, lanewatch, restartwatch, syncplan, toolwatch  # noqa: F401 - register theirs, import this
 
     return sorted(WATCHERS)
 

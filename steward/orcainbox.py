@@ -11,7 +11,7 @@ import re
 import time
 from collections.abc import Callable
 
-from steward import cache, events, lanes, locks, log, orca, orcamessages, plain
+from steward import cache, events, lanes, locks, log, orca, orcamessages
 from steward.refusals import Marked, Refusal, Written, parts
 
 # Orca message type → the steward event a lane's message of that type is.
@@ -32,7 +32,7 @@ REQUEST_WAIT = range(2**31)
 # start and round trip, which it times first; the check stays on record after
 REPLAY_WAIT = 3.0
 # Bytes of a field's JSON that a report cut to fit a line keeps as it is (`_written`): with its text cut to
-# plain.ERROR_BYTES, the four other fields an `inbox.message` has at most and the event around them fit
+# log.ERROR_BYTES, the four other fields an `inbox.message` has at most and the event around them fit
 # events.MAX_LINE
 FIELD = 300
 
@@ -277,7 +277,7 @@ def _written(write: Callable[[dict], bool | dict], data: dict) -> bool | dict:
     Its text, the one field a reader shows whole, keeps its start and its end, and after them each field over
     FIELD bytes or that no JSON holds as `<field>: <value>`, as `scrubbed` leaves it, since its JSON text
     would hide a token from the scrub (`events.strings`), then why it is cut and the Orca message that holds
-    it whole, all cut together (`plain.fitted`); the other fields, the outcome a lane's status comes from
+    it whole, all cut together (`log.fitted`); the other fields, the outcome a lane's status comes from
     among them, stay as they are."""
     try:
         return write(data)
@@ -300,7 +300,7 @@ def _written(write: Callable[[dict], bool | dict], data: dict) -> bool | dict:
             *parts(error),
             "; the whole is Orca message ",
         )
-        text = plain.fitted(Written(data[key] or ""), *folded, *why, Written(data["message"]), ")")
+        text = log.fitted(Written(data[key] or ""), *folded, *why, Written(data["message"]), ")")
         return write({**kept, key: text})
 
 

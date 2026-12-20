@@ -8,8 +8,9 @@ import doctorfixtures
 import pytest
 from lanefixtures import git
 
-from steward import dispatch, doctor, doctorlanes, environment, filesystem, lanes, orcatree, plain
+from steward import agenttmp, dispatch, doctor, doctorlanes, environment, filesystem, lanes, orcatree
 from steward.orcabackend import OrcaBackend
+from steward.plainspawn import _identified
 
 # Doctor's own project root, in place of conftest's
 project = doctorfixtures.project
@@ -22,7 +23,7 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
     # Code's own for a lane retired before #427, whose record names none, and that of a lane stopped once a
     # retire removed its worktree (`removing`), where no work was lost (#427). Never a Codex lane's: it keeps
     # none. A live lane with none of its own in the root is named by what its start recorded (`tmp_own`): a
-    # steward before #427 started it, or its own, within the bound (`plain.TMP_MOST`, here the test root's
+    # steward before #427 started it, or its own, within the bound (`agenttmp.TMP_MOST`, here the test root's
     # own path), could not be made; never one whose start has not launched its agent yet (`launched`). And a
     # retired lane's session's scratchpad, which its transcript still names (#589), never a live lane's, nor
     # a lane with nothing left there, under a link too; and once, why steward could not look them up.
@@ -60,8 +61,8 @@ def test_doctor_warns_of_each_agents_temporary_directory_a_retire_left_never_of_
         scratchpads[lane].mkdir(parents=True)
     (tmp_path / "worktrees" / "lane_01M").mkdir(parents=True)
     tmp.mkdir()
-    own = os.path.realpath(plain.own_tmp(project, "lane_01M"))
-    monkeypatch.setattr(plain, "TMP_MOST", len(os.fsencode(own)))
+    own = os.path.realpath(agenttmp.own_tmp(project, "lane_01M"))
+    monkeypatch.setattr(agenttmp, "TMP_MOST", len(os.fsencode(own)))
     report = doctor.diagnose(str(project), dict(os.environ), project)
     left = claude["lane_01R"]
     warned = [check["detail"] for check in report["checks"] if check["name"] == "lane.tmp"]
@@ -329,7 +330,7 @@ def test_doctor_never_names_a_folder_a_process_works_in_or_whose_lanes_lock_is_h
         for lane in ("lane_01P", "lane_01Q", "lane_01R")
     ]
     try:
-        lanes.update_record(project, "lane_01V", supervisor=plain._identified(supervisor.pid))
+        lanes.update_record(project, "lane_01V", supervisor=_identified(supervisor.pid))
         with lanes.locked(project, "lane_01U"), lanes.locked(project, "lane_01A"):
             assert folder_lines() == []
         for worker in workers:

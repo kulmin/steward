@@ -43,7 +43,7 @@ from steward import (
     lease,
     log,
     move,
-    plain,
+    plainspawn,
     process,
     project,
     refusals,
@@ -661,7 +661,7 @@ def test_no_config_turns_on_detached_maintenance_in_stewards_git_or_a_lanes(tmp_
         monkeypatch.setenv(f"GIT_CONFIG_{name}", value)  # as Orca's terminals export GIT_CONFIG_COUNT
     assert gitrun.git("config", "maintenance.auto", cwd=repo) == "false"
     assert repositories.root_git(repo, "config", "maintenance.auto") == "false"
-    agent = plain.agent_env(tmp_path, "lane_1", os.environ)
+    agent = plainspawn.agent_env(tmp_path, "lane_1", os.environ)
     assert subprocess.check_output(["git", "config", "maintenance.auto"], cwd=repo, env=agent) == b"false\n"
 
 

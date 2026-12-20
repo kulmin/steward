@@ -14,7 +14,7 @@ from helpers import LATER, REMINDER, T0, expect, forge, logged, owner_request, p
 from steward import cache, events, inbox, lanes, locks, orcamessages, orcaworkers, relay, watch
 from steward import expect as expect_module
 from steward.expect import tick as expectations_tick
-from steward.plain import CUT, fitted
+from steward.log import CUT, fitted
 from steward.refusals import Written
 
 

@@ -36,7 +36,7 @@ import zoneinfo
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import cache, clock, config, events, lanes, locks, log, plain, process, scrub, watch
+from steward import cache, clock, config, events, lanes, locks, log, process, scrub, watch
 from steward.config import parse_duration
 from steward.lanes import as_text
 from steward.project import resolve, working_dir
@@ -393,12 +393,12 @@ def _requests_tick(
             count = each.get("reminders") or 0
             due = clock.iso(now - datetime.timedelta(seconds=REMIND[min(count, len(REMIND) - 1)]))
             if each["id"] in passed:
-                text = plain.fitted('"', Written(each["need"]), f'": {PASSED}')
+                text = log.fitted('"', Written(each["need"]), f'": {PASSED}')
                 line = f"MET {each['id']} {text}"
                 key = events.ulid(clock.millis(now))
                 each |= {"state": "resolved", "reason": PASSED, "resolve": [key, "monitor:expectations"]}
             elif (each.get("reminded_at") or each["at"]) <= due:
-                text = plain.fitted(Written(each["need"]), ": ", Written(each["step"]))
+                text = log.fitted(Written(each["need"]), ": ", Written(each["step"]))
                 line = f"OWNER {each['id']} {text}"
                 each |= {"reminded_at": clock.iso(now), "reminders": count + 1}
             else:
@@ -483,9 +483,9 @@ def tick(
                 state = _state(root, row["id"])
                 what = Written(row["what"])  # a lane may forge it, a few KB long: cut to fit, with no blob
                 if met and state in ("open", "overdue"):
-                    _write(root, environ, "expect.met", row["id"], plain.fitted('"', what, f'": {met}'))
+                    _write(root, environ, "expect.met", row["id"], log.fitted('"', what, f'": {met}'))
                 elif not met and state == "open" and row["due_at"] and row["due_at"] <= now:
-                    text = plain.fitted('"', what, '" was due ', Written(row["due_at"]))
+                    text = log.fitted('"', what, '" was due ', Written(row["due_at"]))
                     _write(root, environ, "expect.overdue", row["id"], text)
         except cache.Busy:
             raise  # the cache's, not the expectation's: every other one would wait for it too

@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import config, events, keepassxc, log
+from steward import config, events, keepassxc, log, secret
 from steward.config import AGENTS, MCP_ROLES, Config, ConfigError
 from steward.dispatch import CHECKOUT, worktrees_dir
 from steward.project import _string, resolve, working_dir
@@ -70,9 +70,6 @@ class Server(NamedTuple):
 def catalog() -> dict[str, Server]:
     """The catalog's servers by name, validated, so no set holds one its agent cannot start, nor one that
     reads a vault field no steward command fills (#661)."""
-    # Here: it imports secretowner, which imports lease, which imports expect, plain and so this module
-    from steward import secret
-
     try:
         top = config._Table(CATALOG, "", tomllib.loads(CATALOG.read_text(encoding="utf-8")))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:

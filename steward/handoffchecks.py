@@ -29,7 +29,7 @@ from steward import (
     orca,
     orcaterminals,
     owngit,
-    plain,
+    plainspawn,
     syncrules,
 )
 from steward.orca import said
@@ -239,7 +239,7 @@ def _resources(root: Path, environ: dict[str, str], parking: set[str]) -> None:
     parked one's too; and no parked lane's worktree is there (DESIGN §6.6 names what `heavy` adds)."""
     records = {lane: launch for lane, launch in lanes.records(root).items() if lane not in parking}
     for lane, launch in records.items():
-        if launch["backend"] == "plain" and plain.running(launch):
+        if launch["backend"] == "plain" and plainspawn.running(launch):
             pid = (launch.get("supervisor") or {}).get("pid")
             raise Refused(f"lane {lane}'s supervisor (pid {pid}) still runs; end it, then hand off")
     terminals = {

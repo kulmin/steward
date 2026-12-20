@@ -19,7 +19,7 @@ from pathlib import Path
 
 from helpers import CHECKOUT, ORCA_FAKES, SAMPLES, TIMEOUT, steward, unbound, write_script
 
-from steward import cache, dispatch, lanes, lease, plain, process
+from steward import cache, dispatch, lanes, lease, plainspawn, plaintmux, process
 
 HAS_TMUX = shutil.which("tmux") is not None
 # How long Lab.wait waits once nothing it waits for runs, and the most it waits on a lane however long the
@@ -175,7 +175,7 @@ class Lab:
         self.calls = tmp_path / "calls"
         self.behaviour = tmp_path / "behaviour.sh"
         self.behaviour.write_text("exit 0\n")
-        self.tmux_socket = plain.server(root)  # steward's own server's, which the root's lanes reach
+        self.tmux_socket = plaintmux.server(root)  # steward's own server's, which the root's lanes reach
         self.skeleton = (root / "project.toml").read_text()
         for agent in ("claude", "codex"):
             script = FAKE_AGENT.format(
@@ -283,7 +283,9 @@ class Lab:
         runs, from the moment the lane exists, though its record names no supervisor pid or dispatch yet."""
         record = lanes.record(self.root, lane) or {}
         worker = self.worker(record)
-        return plain.running(record) or (worker is not None and process.start_time(worker["pid"]) is not None)
+        return plainspawn.running(record) or (
+            worker is not None and process.start_time(worker["pid"]) is not None
+        )
 
     def worker(self, record):
         """The fake Orca's last worker in the launch record's worktree, which Orca knows before the record

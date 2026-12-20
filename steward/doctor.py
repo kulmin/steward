@@ -26,7 +26,7 @@ from steward import (
     log,
     orca,
     orcacoordinator,
-    plain,
+    plaintmux,
     refusals,
     secretclient,
     secretstart,
@@ -181,8 +181,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("lane.tmp", "WARN", *left)
         for left in doctorlanes.unlive_folders(config.root):
             check("lane.folder", "WARN", *left)
-        why = plain.unlistenable(plain.server(config.root))
-        if why and chosen == "plain" and plain.tmux(environ):  # what `plain.spawn` refuses
+        why = plaintmux.unlistenable(plaintmux.server(config.root))
+        if why and chosen == "plain" and plaintmux.tmux(environ):  # what `plainspawn.spawn` refuses
             check("tmux.server", "FAIL", why, "; until then, `lane start` refuses")
     if coordinator and reachable:
         check(

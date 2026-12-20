@@ -15,7 +15,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from steward import cache, ci, clock, config, events, github, lanes, log, plain, renewal, watch
+from steward import cache, ci, clock, config, events, github, lanes, log, renewal, watch
 from steward.gate import latest_on, verdict_reviews, verdicts_of
 from steward.refusals import Marked, Refusal, Written, parts
 
@@ -254,13 +254,13 @@ def _transitions(
         for node, (said, commit, author, body, _) in zip(nodes, reviews, strict=True):
             if said != "PENDING" and commit == head and node["id"] not in prior["reviews"]:
                 line = Written(body.split("\n", 1)[0])
-                text = plain.fitted(f"{said} by ", Written(author), f" on {head}: ", line)
+                text = log.fitted(f"{said} by ", Written(author), f" on {head}: ", line)
                 write("github.review", text, head=head, review=node["id"])
         judged, said = ci.judge(checks, repo, moment.timestamp())
         if judged != prior["ci"]:
             write(
                 "github.ci",
-                plain.fitted(f"{judged} on {head}", *said[1:] if judged == "failed" else ()),
+                log.fitted(f"{judged} on {head}", *said[1:] if judged == "failed" else ()),
                 head=head,
                 ci=judged,
             )

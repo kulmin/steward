@@ -139,7 +139,7 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
             git("merge", "--ff-only", "--quiet", tip, writes=[ref])
     except gitrun.Failed as failed:  # git's words name the cause: each kind's step is here, no guess at it
         but = ", but for what steward could not put back: first `git restore <file>`, or delete an added one"
-        words = (  # in parts, so that none is cut, however long what follows is (`plain.fitted`)
+        words = (  # in parts, so that none is cut, however long what follows is (`log.fitted`)
             f"{tool}, the tool's own checkout, cannot fast-forward to its branch on origin, for the cause "
             f"git names, and is as it was{but if left else ''}",
             ". Commits of its own, or a change or a merge there in the way: finish what is under way; commit "

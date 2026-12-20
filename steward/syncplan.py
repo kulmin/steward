@@ -20,7 +20,7 @@ from steward import (
     filesystem,
     ignorefile,
     locks,
-    plain,
+    log,
     refusals,
     repositories,
     syncblock,
@@ -355,8 +355,8 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
         lead = f"steward cannot keep all out of the sync that its block of {path} should; clear the cause: "
         why = Marked((lead, *refusals.parts(error)))
         # An owner's line is told by itself, as its number moves with the lines above it
-        cause = plain.fitted(*([refusals.Written(place)] if isinstance(place, str) else why.split()[0]))
-        causes.setdefault(cause, plain.fitted(*why))
+        cause = log.fitted(*([refusals.Written(place)] if isinstance(place, str) else why.split()[0]))
+        causes.setdefault(cause, log.fitted(*why))
     for cause in told - causes.keys():
         _say(root, environ, "sync.cleared", cause=cause)
     for cause, why in causes.items():

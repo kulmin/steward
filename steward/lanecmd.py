@@ -23,7 +23,8 @@ from steward import (
     lanes,
     lanestart,
     log,
-    plain,
+    plainsupervise,
+    plaintmux,
     redispatch,
     refusals,
     startchecks,
@@ -245,7 +246,7 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = dict(row) if row else {"id": ident}
     launch = lanes.record(root, ident) or {}
     if (launch.get("supervisor") or {}).get("tmux"):  # its server, an earlier steward's lane's too (#228)
-        lane["server"] = str(plain.socket(launch, environ))
+        lane["server"] = str(plaintmux.socket(launch, environ))
     # Each fenced event marked (`cache.FENCED`), as `steward log` and the viewer mark it: never applied
     if args.json:
         shown = [{**events.parsed(event["line"]), "fenced": bool(event["fenced"])} for event in history]
@@ -376,7 +377,7 @@ def _said(text: str) -> str:
 
 
 def supervise(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    return plain.supervise(root, args.lane, environ, relaunch=args.relaunch)
+    return plainsupervise.supervise(root, args.lane, environ, relaunch=args.relaunch)
 
 
 ACTIONS = {

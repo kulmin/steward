@@ -19,7 +19,7 @@ import pytest
 from helpers import ADOPT, CHECKOUT, TIMEOUT, declare, soon, steward, transitions, write_script
 
 from steward import cache, checks, events, gitrun, process, renewal, watch, watchcmd
-from steward.plain import CUT, ERROR_BYTES
+from steward.log import CUT, ERROR_BYTES
 
 WAITID = getattr(os, "waitid", None)  # Linux's; macOS's Python has none
 

@@ -11,18 +11,25 @@ import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from steward import dispatch, environment, linkcheck
+from steward import dispatch, environment, events, linkcheck, plaintmux
 from steward.refusals import Marked, Refusal, Written
 
 # A Claude Code session's id, which names its transcript and its directory under its tree's slug
 CLAUDE_SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+# The most bytes of a plain lane's agent's own temporary directory (`own_tmp`), so the longest socket path
+# found under one fits plaintmux.SOCKET_MOST. The socket makers, each with the bytes it binds past the
+# directory: Chromium's ProcessSingleton (Playwright's and Puppeteer's full Chromium, which aborts on a longer
+# path), `/org.chromium.Chromium.XXXXXX/SingletonSocket`, 45; Claude Code 2.1.316's sandbox,
+# `/claude-socks-<16 hex>.sock`, 35; Python's multiprocessing, `/pymp-XXXXXXXX/listener-XXXXXXXX`, 32. tmux
+# and ssh-agent bind elsewhere (`plaintmux.server`, `~/.ssh/agent/`).
+TMP_MOST = plaintmux.SOCKET_MOST - 45
 
 
 def agent_tmp(launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
     """The lane's agent's temporary directories, which a retire deletes: those its launch record names
     (`tmp`); else Claude Code's own for the tree, by 2.1.316's rule (DESIGN §2, `lane retire`), relative to
     the tree, under each temp root its environment may name, none for Codex, which keeps none, each by its
-    backend's rule. A plain lane's agent has the environment its spawn gives it (`plain.spawn`), as
+    backend's rule. A plain lane's agent has the environment its spawn gives it (`plainspawn.spawn`), as
     `environ` holds it, so its root is the one Claude Code takes. An Orca lane's has the Orca app's, as
     `worker-start` passes none, which `environ` holds but for what Claude Code's sandbox changed
     (`SANDBOX_RUNTIME`): on macOS, the per-user directory launchd gives every app as `TMPDIR`, by `confstr`,
@@ -54,6 +61,12 @@ def agent_tmp(launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
         slug = f"{slug[:200]}-{digits}"
     tops = {os.path.realpath(os.path.join(tree, root, f"claude-{os.getuid()}")): None for root in roots}
     return [Path(top, slug) for top in tops]
+
+
+def own_tmp(root: Path, lane: str) -> Path:
+    """The plain lane's agent's own temporary directory, inside the root, short enough at most roots
+    (`TMP_MOST`): `<root>/local/t/` and the lane id's last 8 characters, 40 of its random bits."""
+    return events.local_dir(root) / "t" / lane[-8:]
 
 
 def scratchpads(tmp: Path, environ: Mapping[str, str], *, restore: bool = False) -> list[Path]:

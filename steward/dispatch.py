@@ -36,7 +36,7 @@ TMUX_NAMES = ("TMUX", "TMUX_PANE")
 # entry, and which reaches every git that git runs.
 NO_MAINTENANCE = "'maintenance.auto'='false'"
 # The names an agent's temporary root comes from, first to last: Claude Code's own, then Node's `os.tmpdir()`
-# (`agenttmp.agent_tmp`), which a plain lane's agent gets as its record pins them (`plain.spawn`, #427).
+# (`agenttmp.agent_tmp`), which a plain lane's agent gets as its record pins them (`plainspawn.spawn`, #427).
 TMP_NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")
 # The owner's Codex home (`owner_codex_home`), which steward hands every Codex it runs on a home of its own
 # (`codexhome.codex_env`), whose `$CODEX_HOME` is then steward's: the steward commands that Codex runs find

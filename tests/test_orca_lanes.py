@@ -82,7 +82,7 @@ from steward import (
     orcaterminals,
     orcatree,
     orcaworkers,
-    plain,
+    plainargv,
     process,
     refusals,
     watch,
@@ -821,7 +821,7 @@ def test_a_codex_orca_lane_runs_on_its_role_s_servers_alone_on_a_home_of_its_own
     argv, started = call["argv"], data_of(lab, lane, "lane.started")
     worktree, home = started["worktree"], codexhome.codex_home(lab.root, lane)
     assert (started["mcp"], started["agent_mcp"]) == (["dokploy-staging"], ["codex_tui"])
-    assert argv[:7] == ["--dangerously-bypass-approvals-and-sandbox", *plain.NO_SERVERS_CODEX]
+    assert argv[:7] == ["--dangerously-bypass-approvals-and-sandbox", *plainargv.NO_SERVERS_CODEX]
     assert "-p" not in argv  # no profile: the owner's servers stay out
     given = settings(argv)
     servers = {setting.split(".")[1] for setting in given if setting.startswith("mcp_servers.")}

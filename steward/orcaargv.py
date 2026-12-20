@@ -11,7 +11,7 @@ import stat
 import tomllib
 from pathlib import Path
 
-from steward import codexhome, events, plain
+from steward import codexhome, events, plainargv
 from steward.config import Config
 from steward.dispatch import worktrees_dir
 from steward.mcp import Server, claude_flags
@@ -84,13 +84,13 @@ def codex_args(
 ) -> list[str]:
     """Interactive Codex's argv in `folder`, a lane's worktree or the root, on a home that holds no user
     config (`codexhome.codex_home`): the permission mode Orca gives the agents it launches, which the owner's
-    skipped config sets too (C1, #512), the features that bring in servers off (`plain.NO_SERVERS_CODEX`), the
-    role's servers (`mcp`), the question tools off, `folder` trusted by the one override that skips Codex's
-    trust dialog and writes no trust record, and the model and effort the skipped user config would have set,
-    project.toml's unless given. A lane's has each server its checkout's tracked `.codex/config.toml` names
-    disabled (`_disabled_tracked`); the `root`'s has the servers a plain `codex` there starts (#649): the
-    owner's user servers, by the profile in its home (`codexhome.owner_servers`), and those of its own
-    `.codex/config.toml`, left on, refused only where one is named as a server of the set."""
+    skipped config sets too (C1, #512), the features that bring in servers off (`plainargv.NO_SERVERS_CODEX`),
+    the role's servers (`mcp`), the question tools off, `folder` trusted by the one override that skips
+    Codex's trust dialog and writes no trust record, and the model and effort the skipped user config would
+    have set, project.toml's unless given. A lane's has each server its checkout's tracked
+    `.codex/config.toml` names disabled (`_disabled_tracked`); the `root`'s has the servers a plain `codex`
+    there starts (#649): the owner's user servers, by the profile in its home (`codexhome.owner_servers`), and
+    those of its own `.codex/config.toml`, left on, refused only where one is named as a server of the set."""
     folders = dict.fromkeys((str(folder), os.path.realpath(folder)))
     trusted = ", ".join(f'{_string(each)}={{trust_level="trusted"}}' for each in folders)
     settings = [
@@ -99,7 +99,7 @@ def codex_args(
         f"projects={{{trusted}}}",
         f"model_reasoning_effort={effort or project.codex_effort}",
     ]
-    argv = ["codex", "--dangerously-bypass-approvals-and-sandbox", *plain.NO_SERVERS_CODEX, *mcp]
+    argv = ["codex", "--dangerously-bypass-approvals-and-sandbox", *plainargv.NO_SERVERS_CODEX, *mcp]
     argv += ["-p", codexhome.OWNER] if root else []
     argv += ["-m", model or project.codex_model] if model or project.codex_model else []
     return [*argv, *(argument for setting in settings for argument in ("-c", setting))]

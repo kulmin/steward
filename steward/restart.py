@@ -39,10 +39,10 @@ from steward import (
     events,
     lanes,
     locks,
+    log,
     orca,
     orcacoordinator,
     orcaterminals,
-    plain,
     process,
     watch,
 )
@@ -448,7 +448,7 @@ def _relaunch(app: tuple[int, str | None], argv: list[str], version: str, enviro
 
 
 def _failed(root: Path, environ: Mapping[str, str], what: str, said: str, error: Exception) -> None:
-    text = plain.fitted(f"{said}; steward tries again only for a newer version. The cause: ", *parts(error))
+    text = log.fitted(f"{said}; steward tries again only for a newer version. The cause: ", *parts(error))
     _log(root, environ, "restart.failed", f"restart:{what}", text)
 
 

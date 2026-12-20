@@ -13,8 +13,8 @@ from helpers import LATER, T0, logged, report, steward
 from lanefixtures import data_of, fake_orca, git
 
 from steward import inbox, lanes, lanewatch, orcaterminals, watch
+from steward.log import fitted
 from steward.orcabackend import OrcaBackend
-from steward.plain import fitted
 from steward.refusals import Written
 
 

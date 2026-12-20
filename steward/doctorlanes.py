@@ -17,7 +17,6 @@ from steward import (
     lanetree,
     log,
     orcatree,
-    plain,
     process,
     refusals,
 )
@@ -53,7 +52,7 @@ def missing_worktrees(launches: dict[str, dict]) -> list[str]:
 def agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, str]) -> list[tuple[str, ...]]:
     """Each live plain lane whose start launched its agent (`launched`) with no temporary directory of its own
     inside the root, by what its record shows (`tmp_own`): its start found the root too deep for one
-    (`plain.TMP_MOST`) or could not make it, or a steward before #427 started it, with what it uses instead
+    (`agenttmp.TMP_MOST`) or could not make it, or a steward before #427 started it, with what it uses instead
     once a spawn recorded that; and
     each lane this host retired, or stopped once a removal of steward's took its worktree (`removing`), whose
     agent's temporary directory (`agenttmp.agent_tmp`) or a scratchpad of its sessions'
@@ -64,12 +63,13 @@ def agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, st
         gone = launch.get("retired") or (launch.get("removing") and not os.path.lexists(launch["worktree"]))
         live = not gone and launch.get("launched", True) and launch.get("backend") == "plain"
         if live and not launch.get("tmp_own"):
-            own = os.path.realpath(plain.own_tmp(root, lane))
+            own = os.path.realpath(agenttmp.own_tmp(root, lane))
             size = len(os.fsencode(own))
             past = (
-                f"would be {size} bytes, past the {plain.TMP_MOST} that leave a socket's path under it room"
+                f"would be {size} bytes, past the {agenttmp.TMP_MOST} that leave a socket's path under "
+                "it room"
             )
-            why = f"{own} {past if size > plain.TMP_MOST else 'could not be made'}"
+            why = f"{own} {past if size > agenttmp.TMP_MOST else 'could not be made'}"
             if launch.get("tmp_own") is None:  # its start tried none
                 why = "a steward before #427 started it"
             uses = f", {', '.join(launch['tmp'])}, which its retire deletes" if launch.get("tmp") else ""

@@ -28,7 +28,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import IO, NamedTuple
 
-from steward import cache, config, events, log, plain, process, renewal, watch
+from steward import cache, config, events, log, process, renewal, watch
 from steward.refusals import Refusal, Written
 
 SUMMARY_BYTES = 4096  # of a run's output its reader keeps, for its first line; it drops the rest
@@ -67,7 +67,7 @@ class _Reader(threading.Thread):
         """Once the run's leader has exited or was killed: the first line of its output that is not blank, or
         "". No bound cuts a secret: what was kept is scrubbed before the line is taken from it, and when the
         output went on past it, a last line the bound cut short of its line break is not read at all. When
-        what is kept holds a secret anywhere, the summary is all of it, which `plain.fitted` withholds."""
+        what is kept holds a secret anywhere, the summary is all of it, which `log.fitted` withholds."""
         self.ended.set()
         self.join()
         lines = self.kept.decode(errors="replace").splitlines(keepends=True)
@@ -241,7 +241,7 @@ def _judge(
             return
         data = {"check": check.name, "group": group}
         if said:
-            data["text"] = plain.fitted(*said)  # with no secret, and cut to fit with no blob
+            data["text"] = log.fitted(*said)  # with no secret, and cut to fit with no blob
         events.append(
             root, kind, actor="monitor:checks", subject=f"check:{check.name}", data=data, environ=environ
         )

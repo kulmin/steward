@@ -38,7 +38,6 @@ from steward import (
     orca,
     orcamessages,
     orcaworkers,
-    plain,
     renewal,
     watch,
 )
@@ -194,7 +193,7 @@ def deliver(
             ident = "d_" + events.ulid(clock.millis(clock.now(environ)))
             # An inbox.message's type a lane may forge, a few KB long: cut to fit, with no blob (#291).
             types = Written(",".join(dict.fromkeys(_type(row) for row in batch)))
-            text = plain.fitted(f"{len(batch)} ", types)
+            text = log.fitted(f"{len(batch)} ", types)
             data = {"id": ident, "entries": [row["id"] for row in batch], "text": text}
             events.append(
                 root, "inbox.delivery", actor=actor, subject=f"delivery:{ident}", data=data, environ=environ
@@ -421,7 +420,7 @@ def _list(root: Path, row: sqlite3.Row, key: str) -> list[str]:
     line is a blob of its JSON (BlobError or OSError until that blob syncs)."""
     value = lanes.event_data(row).get(key)
     if isinstance(value, str):
-        value = events.parsed(plain.text_of(root, value))
+        value = events.parsed(blobs.text_of(root, value))
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
@@ -454,7 +453,7 @@ def _describe(root: Path, row: sqlite3.Row) -> str:
 
 
 def _text(root: Path, value: object) -> str:
-    return plain.text_of(root, value).strip()
+    return blobs.text_of(root, value).strip()
 
 
 # The Runs this watcher said it cannot pull, and still cannot, with their remedy

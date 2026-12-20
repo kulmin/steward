@@ -121,7 +121,7 @@ The later slices build on answers, not assumptions. On Linux, launching Codex on
   still sees the owner's `code-review` skill; and which C6 then builds on: a review skill steward ships, the
   owner's linked read-only, or the built-in review;
 - whether `steward watch inbox` runs in a Codex root launched with exactly the root's own flags: today's
-  `steward root --agent codex` (`steward/launch.py:123`, with `plain.NO_SERVERS_CODEX`, so
+  `steward root --agent codex` (`steward/launch.py:123`, with `plainargv.NO_SERVERS_CODEX`, so
   `-c features.plugins=false`), and C3's launch too if C1 finds one that differs. It tests the native
   no-waiter loop, and `$monitors` only as it runs with no plugin or marketplace registered: one line per
   event, and a re-arm at the monitor's 30-minute end without losing a line.

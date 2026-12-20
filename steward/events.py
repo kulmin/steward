@@ -34,7 +34,7 @@ CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 # An id a log line holds, which a lane may forge (#289): an event's own or one an event names (an Orca
 # message, an expectation, a delivery, a pin). Every one steward makes (a ULID, alone or after `exp_`, `d_` or
 # `pin_`) and Orca's message ids (`msg_` and 12 hex digits) have this shape; the bound keeps BATCH of them
-# and an error cut to ERROR_BYTES within one line (`plain.unstarted`), so none moves to a blob.
+# and an error cut to ERROR_BYTES within one line (`plainsupervise.unstarted`), so none moves to a blob.
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,30}")
 CHUNK = 8192
 # bytes: the longest line a reader takes from a day file (`complete_lines`, `_last_hlc`); a longer one is
@@ -619,7 +619,7 @@ def replace(path: Path, text: str | bytes, *, top: Path) -> None:
 
 
 # A shape (`fits`): an item of an argv, a str as `Path` is that may also hold a NUL: project.toml can escape
-# one into an agent's argument, and `plain.spawn` refuses it before `Popen` meets it.
+# one into an agent's argument, and `plainspawn.spawn` refuses it before `Popen` meets it.
 ARGUMENT = object()
 
 # Each kind's data fields that a reader uses as it finds them (`fits`), from a cache row or a projection's

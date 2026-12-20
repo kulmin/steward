@@ -11,8 +11,9 @@ import subprocess
 
 import plainfixtures
 import pytest
-from helpers import CHECKOUT, old_host_id, steward
+from helpers import CHECKOUT, steward
 from plainfixtures import supervise, worktree_of
+from rootfixtures import old_host_id
 
 from steward import blobs, cache, dispatch, lanerecord, lanes
 from steward.safefiles import CACHE_REMEDY

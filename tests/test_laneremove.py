@@ -13,9 +13,10 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from gitfixtures import FOUND
-from helpers import CHECKOUT, TIMEOUT, needs, steward
+from helpers import CHECKOUT, TIMEOUT, steward
 from lanefixtures import git
 from plainfixtures import AS_STEP, worktree_of
+from systemfixtures import needs
 
 from steward import cli, filesystem, lanerecord, linkcheck
 

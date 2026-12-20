@@ -8,9 +8,10 @@ import sys
 
 import pytest
 import secretfixtures
-from helpers import CHECKOUT, LOCKED, TIMEOUT, steward
+from helpers import CHECKOUT, TIMEOUT, steward
 from secretagentfixtures import LOOKS, keepassxc, nowhere, on_path, os_keyring, terminal, unlocked
 from secretfixtures import PASSWORD, SEEN, SHAPED, configure, logged, owned, secret_events
+from wording import LOCKED
 
 from steward import cli, safefiles, secretsocket
 

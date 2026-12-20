@@ -4,7 +4,7 @@ A terminal coordinates no Run until its `run-create`, which makes a new Run (the
 rebinds that terminal to it, and `task-create` refuses `run_required` until then, as Orca does.
 
 `worker-start --terminal` types the task spec into the fake agent `terminal create` started there, which
-records it as its stdin (`lanefixtures.FAKE_AGENT`), and `terminal show` names a terminal's agent once that
+records it as its stdin (`faketools.FAKE_AGENT`), and `terminal show` names a terminal's agent once that
 agent marked its prompt reached, as Orca names it there (`agentIdentity`). `worker-start` records when it
 answered, as its dispatch's `answered` (`time.time()`), so a row ordered by FAKE_ORCA_START_DELAY can tell
 that load lost that order.

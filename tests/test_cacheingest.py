@@ -6,7 +6,9 @@ import resource
 import subprocess
 
 import pytest
-from helpers import CHECKOUT, TIMEOUT, needs, on_host, steward
+from helpers import CHECKOUT, TIMEOUT, steward
+from rootfixtures import on_host
+from systemfixtures import needs
 from test_cache import cached, foreign_line, note, other_host_file
 
 from steward import cache, cacheingest, eventread

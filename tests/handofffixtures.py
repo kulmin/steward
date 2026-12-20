@@ -1,12 +1,12 @@
 """What the tests of `steward handoff` share, and the tests of resume that hand a project off first: the lab,
 whose root holds the lease at epoch 1 beside the tool's own checkout, a local bare origin (`lanefixtures`),
-the fake Syncthing REST API on loopback (`helpers.FakeSyncthing`), and the helpers two or more files use.
-Each test file binds the fixtures it takes."""
+the fake Syncthing REST API on loopback (`fakesyncthing.FakeSyncthing`), and the helpers two or more files
+use. Each test file binds the fixtures it takes."""
 
 import re
 
 import pytest
-from helpers import FakeSyncthing
+from fakesyncthing import FakeSyncthing
 from lanefixtures import build, git
 from leasefixtures import commit
 

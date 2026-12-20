@@ -9,7 +9,9 @@ import unicodedata
 import urllib.parse
 
 import test_view
-from helpers import limit_lanes, set_memory, steward
+from helpers import steward
+from rootfixtures import limit_lanes
+from systemfixtures import set_memory
 from test_view import PAGES, T0, at, fetch, lane, started
 
 from steward import blobs, cache, events, lanerecord, lanes, locks, now, safefiles

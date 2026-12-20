@@ -13,8 +13,9 @@ import tempfile
 import time
 from pathlib import Path
 
-from helpers import CHECKOUT, TIMEOUT, soon, write_script
+from helpers import CHECKOUT, TIMEOUT, soon
 from secretfixtures import PASSWORD, UNLOCKED, agents
+from systemfixtures import write_script
 
 from steward import process
 

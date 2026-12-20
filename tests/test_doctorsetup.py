@@ -6,8 +6,10 @@ from pathlib import Path
 
 import doctorfixtures
 import pytest
-from helpers import GITHUB_TOKEN, NO_ORCA, STEP, WITHHELD, steward
-from lanefixtures import DEEP, GIT_ENV, git
+from faketools import DEEP, NO_ORCA
+from helpers import steward
+from lanefixtures import GIT_ENV, git
+from wording import GITHUB_TOKEN, STEP, WITHHELD
 
 from steward import doctor, doctorsetup, environment, init, move
 from steward.config import load

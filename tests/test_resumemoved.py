@@ -7,10 +7,13 @@ from pathlib import Path
 
 import pytest
 import resumefixtures
+from fakesyncthing import ME, PEER
+from faketools import ORCA_FAKES
 from handofffixtures import drained, told
-from helpers import CHECKOUT, ME, ORCA_FAKES, PEER, folds, steward, write_script
+from helpers import CHECKOUT, steward
 from lanefixtures import COORDINATOR, git, stop
 from resumefixtures import PARKS, coordinating, resume
+from systemfixtures import folds, write_script
 
 from steward import cli, doctor, init
 from steward.memory import claude_memory

@@ -6,8 +6,8 @@ import json
 import tomllib
 
 import pytest
+from faketools import DEEP
 from helpers import steward
-from lanefixtures import DEEP
 
 from steward import init
 

@@ -11,8 +11,8 @@ from pathlib import Path
 
 import orcafixtures
 import pytest
-from lanefixtures import CLAUDE_CONFIG, DEEP, claude_config, data_of
-from orcafixtures import commands
+from faketools import CLAUDE_CONFIG, DEEP, claude_config
+from orcafixtures import commands, data_of
 
 from steward import claudedialogs, dispatch, refusals
 

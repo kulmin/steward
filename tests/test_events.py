@@ -6,7 +6,8 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import TIMEOUT, on_host, steward
+from helpers import TIMEOUT, steward
+from rootfixtures import on_host
 
 from steward import (
     blobs,

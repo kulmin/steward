@@ -8,7 +8,7 @@ import sys
 import types
 
 import pytest
-from helpers import LATER, T0, logged, report
+from logfixtures import LATER, T0, logged, report
 
 from steward import blobs, lanerecord, lanes, lanewatch, process
 

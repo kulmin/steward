@@ -14,8 +14,11 @@ from pathlib import Path
 
 import orcafixtures
 import pytest
-from helpers import FIXTURES, ORCA_FAKES, STEP, TIMEOUT, write_script
+from faketools import FIXTURES, ORCA_FAKES
+from helpers import TIMEOUT
 from orcafixtures import KEY, KEY_WITHHELD, commands, flag, orca_calls
+from systemfixtures import write_script
+from wording import STEP
 
 from steward import children, cli, doctor, lanecmd, lanerecord, lanewatch, orca, orcaworkers, process
 

@@ -7,8 +7,9 @@ from pathlib import Path
 
 import plainfixtures
 import pytest
-from helpers import needs, steward
+from helpers import steward
 from plainfixtures import worktree_of
+from systemfixtures import needs
 
 # The fixtures of the plain lane tests
 lab = plainfixtures.lab

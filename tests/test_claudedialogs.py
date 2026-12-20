@@ -8,9 +8,9 @@ from pathlib import Path
 
 import orcafixtures
 import pytest
-from helpers import needs
-from lanefixtures import DEEP
+from faketools import DEEP
 from orcafixtures import author_set, commands
+from systemfixtures import needs
 
 from steward import claudedialogs, dispatch, environment, safefiles
 

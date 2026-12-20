@@ -2,7 +2,9 @@
 the fake `orca-ide` logged (`orca_calls`, `commands`, `flag`) and the reads and waits on its state (`raw`,
 `mailbox`, `worker_running`, `keeps`, `answered`), the author's set of servers (`author_set`), a refusal's
 words (`KEY`, `KEY_WITHHELD`, `STAYS`), and the inbox line doctor shows while a watcher holds the pull
-(`inbox_line`, `NO_RUN`, `watcher_runs`)."""
+(`inbox_line`, `NO_RUN`, `watcher_runs`); a lane's event data (`data_of`), the fake Orca's state
+(`fake_orca`), the run's mailbox and whether all of it was taken (`run_mailbox`, `taken`), and a message a
+lane's agent sends (`orca_send`, `DONE`)."""
 
 import contextlib
 import json
@@ -11,8 +13,8 @@ import re
 import subprocess
 
 import pytest
-from helpers import WITHHELD
 from lanefixtures import orca_lab
+from wording import WITHHELD
 
 from steward import cache, doctor, locks, safefiles
 
@@ -109,3 +111,31 @@ def watcher_runs(lab):
 
 
 STAYS = "so the worktree stays: stop the worker first"
+
+
+def fake_orca(lab):
+    return json.loads((lab.orca / "state.json").read_text())
+
+
+def data_of(lab, lane, kind):
+    return next(event["data"] for event in lab.events(lane) if event["kind"] == kind)
+
+
+def run_mailbox(lab):
+    return [entry for entry in fake_orca(lab)["messages"].values() if entry["to_handle"] == "run:run_test"]
+
+
+def taken(lab):
+    return all(entry["read"] for entry in run_mailbox(lab))
+
+
+def orca_send(lab, lane, kind, *args):
+    ids = data_of(lab, lane, "lane.dispatched")
+    ids = ["--task-id", ids["task"], "--dispatch-id", ids["dispatch"], "--from", ids["terminal"]]
+    sent = subprocess.run(
+        ["orca-ide", "orchestration", "send", "--type", kind, *ids, *args, "--json"], capture_output=True
+    )
+    assert sent.returncode == 0, sent.stdout
+
+
+DONE = ["--subject", "done", "--body", "found it", "--outcome", "succeeded"]

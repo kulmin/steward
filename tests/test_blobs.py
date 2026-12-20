@@ -9,7 +9,8 @@ import socket
 import subprocess
 
 import pytest
-from helpers import CHECKOUT, TIMEOUT, needs, steward
+from helpers import CHECKOUT, TIMEOUT, steward
+from systemfixtures import needs
 
 from steward import blobs, safefiles
 

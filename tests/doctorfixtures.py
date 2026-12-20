@@ -6,8 +6,8 @@ import os
 import sys
 
 import pytest
-from helpers import FIXTURES, initialised
-from lanefixtures import accept_bypass
+from faketools import FIXTURES, accept_bypass
+from rootfixtures import initialised
 
 from steward import syncplan
 from steward.memory import link_memory

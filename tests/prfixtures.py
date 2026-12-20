@@ -7,8 +7,9 @@ import json
 import sys
 
 import pytest
-from helpers import steward, write_script
+from helpers import steward
 from lanefixtures import build, git
+from systemfixtures import write_script
 
 from steward import cache, githubwatch, locks, safefiles
 

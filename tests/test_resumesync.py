@@ -10,9 +10,10 @@ from pathlib import PurePosixPath
 
 import pytest
 import resumefixtures
-from helpers import SYNCTHING, write_script
+from fakesyncthing import SYNCTHING
 from leasefixtures import OTHER, host
 from resumefixtures import AGAIN, change, resume, untaken
+from systemfixtures import write_script
 
 from steward import project, resumesync
 from steward.memory import claude_memory

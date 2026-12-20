@@ -15,8 +15,9 @@ import time
 
 import plainfixtures
 import pytest
-from helpers import needs, soon, write_script
+from helpers import soon
 from lanefixtures import WAIT
+from systemfixtures import needs, write_script
 
 from steward import cli, lanerecord, plainspawn, process, refusals
 

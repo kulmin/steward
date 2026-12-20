@@ -9,15 +9,20 @@ import signal
 import threading
 import time
 
+import checkfixtures
 import leasefixtures
-from helpers import TIMEOUT, declare, signal_self, soon, transitions, write_script
+from checkfixtures import declare, transitions
+from helpers import TIMEOUT, soon
 from lanefixtures import hold
 from leasefixtures import OTHER, SINCE, host, machine, run_armed, sync
+from systemfixtures import signal_self, write_script
 
-from steward import checks, children, lease, renewal, watch, watchcmd
+from steward import checks, children, lease, watch, watchcmd
 
 # The fixture of the lease's tests
 lab = leasefixtures.lab
+# Each test's runner keeps nothing of another's (`checkfixtures.own_process`)
+own_process = checkfixtures.own_process
 
 
 def declare_check(root, script):
@@ -32,7 +37,6 @@ def test_only_the_lease_holder_runs_the_checks_so_a_host_that_cannot_reach_the_t
     # 2026-12-16 (#663): a host without the lease, whose ssh to the target failed, logged an ALERT every
     # minute, and the holder, whose check passed, cleared each one, its relay waking the coordinator for each
     # CLEAR. Only the holder runs the checks now; a runner a root armed elsewhere waits for the lease.
-    monkeypatch.setattr(renewal, "KEPT", {})
     failing = "ssh exit 255: sign_and_send_pubkey: signing failed"
     declare_check(lab.root, f"echo run >> runs\nif [ -e unreachable ]; then echo '{failing}'; exit 1; fi")
     other = machine(lab, OTHER)
@@ -73,7 +77,6 @@ def test_a_check_runner_that_loses_the_lease_ends_its_runs_unjudged_and_runs_aga
 ):
     # As `github` and `inbox` do, it skips each tick while another host holds the lease; and a run it had in
     # flight goes on there no longer, nor is it judged, as the holder's runner judges the target now.
-    monkeypatch.setattr(renewal, "KEPT", {})
     declare_check(lab.root, "echo $$ >> runs\n[ $(wc -l < runs) -eq 1 ] && exec sleep 600\necho down; exit 1")
     hold(lab.origin, host(lab.root))
     runs, failed = lab.root / "runs", []
@@ -120,7 +123,6 @@ def test_a_check_runner_started_by_hand_that_loses_the_lease_stops_with_nothing_
     # the lease was taken elsewhere, its outcome not yet written, is judged no more at its stop than at a
     # skipped tick, as the holder's runner judges the target now (#663). The read runs beside the ticks, so
     # the run exits once the tick that took none has rested, and the next tick waits on the read in flight.
-    monkeypatch.setattr(renewal, "KEPT", {})
     monkeypatch.setattr(watch, "INTERVAL", 0)  # it reads the lease as often as it ticks
     declare_check(lab.root, "until [ -e go ]; do sleep 0.05; done\necho down; exit 1")
     hold(lab.origin, host(lab.root))
@@ -167,7 +169,6 @@ def test_a_check_runner_reads_the_lease_on_its_own_clock_so_a_hung_read_delays_n
     # a read of the lease asks GitHub: about a second, and a minute or more where https hangs (#663). So it
     # reads at most once per `watch.INTERVAL`, one read at a time, beside its ticks, which act on the last
     # answer: here it ticks every 0.2 s and reads at most once a second, and its second read hangs.
-    monkeypatch.setattr(renewal, "KEPT", {})
     declare_check(lab.root, "echo run >> runs")
     hold(lab.origin, host(lab.root))
     began, ticks, failed, read, tick = [], [], [], lease.hold, watch.WATCHERS["checks"].tick

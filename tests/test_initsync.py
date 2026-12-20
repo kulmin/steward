@@ -6,7 +6,8 @@ import json
 import os
 
 import pytest
-from helpers import ME, steward
+from fakesyncthing import ME
+from helpers import steward
 from initfixtures import block_of, origin, ours, synced_in
 from lanefixtures import git
 

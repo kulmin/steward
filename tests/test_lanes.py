@@ -14,10 +14,11 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from gitfixtures import TOKEN
-from helpers import GITHUB_TOKEN, WITHHELD, skill, steward
+from helpers import steward
 from lanefixtures import RULE, git
 from plainfixtures import use_tmux
-from startfixtures import assert_retired_again_closes
+from startfixtures import assert_retired_again_closes, skill
+from wording import GITHUB_TOKEN, WITHHELD
 
 from steward import blobs, lanecmd, lanerecord, lanes, owngit, refusals
 from steward.safefiles import REMEDY

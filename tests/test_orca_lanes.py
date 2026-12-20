@@ -4,9 +4,10 @@
 import json
 
 import orcafixtures
-from helpers import skill, steward
-from lanefixtures import RULE, WAIT_CAP, data_of, git
-from orcafixtures import commands, flag, orca_calls
+from helpers import steward
+from lanefixtures import RULE, WAIT_CAP, git
+from orcafixtures import commands, data_of, flag, orca_calls
+from startfixtures import skill
 
 from steward import blobs, dispatch, lanerecord
 

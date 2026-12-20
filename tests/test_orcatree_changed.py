@@ -11,8 +11,10 @@ from pathlib import Path
 
 import orcafixtures
 import pytest
-from helpers import FIXTURES, ORCA_FAKES, steward, write_script
+from faketools import FIXTURES, ORCA_FAKES
+from helpers import steward
 from lanefixtures import git
+from systemfixtures import write_script
 
 from steward import dispatch, lanerecord, laneremove, orca, orcarepos, orcatree
 from steward.orcabackend import OrcaBackend

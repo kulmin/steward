@@ -8,8 +8,8 @@ import shutil
 import threading
 
 import pytest
-from helpers import initialised
 from initfixtures import QUOTED, block_of, ours, put, synced_in, unattended
+from rootfixtures import initialised
 
 from steward import init, refusals, safefiles, syncblock, syncplan
 

@@ -1,6 +1,6 @@
 """What the tests of `steward resume` and `steward watch tool` share: the lab, whose root a second root under
 the test's `~/Projects` syncs from (`taker`), local bare origins for the project's repo and the tool's, and
-the fake Syncthing REST API on loopback (`helpers.FakeSyncthing`). Each test file binds the fixtures it
+the fake Syncthing REST API on loopback (`fakesyncthing.FakeSyncthing`). Each test file binds the fixtures it
 takes."""
 
 import json
@@ -8,9 +8,12 @@ import shutil
 import subprocess
 
 import pytest
-from helpers import CHECKOUT, SAMPLES, FakeSyncthing, write_script
+from fakesyncthing import FakeSyncthing
+from helpers import CHECKOUT
 from lanefixtures import build, git
 from leasefixtures import commit, host
+from rootfixtures import SAMPLES
+from systemfixtures import write_script
 
 from steward import cache, cli, dispatch, lease
 from steward import renewal as renewal_module

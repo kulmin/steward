@@ -10,9 +10,10 @@ import subprocess
 
 import leasefixtures
 import pytest
-from helpers import CHECKOUT, limited, steward, write_script
+from helpers import CHECKOUT, steward
 from lanefixtures import git, hold
 from leasefixtures import OTHER, SINCE, commit, host, logged_leases, machine, sync
+from systemfixtures import limited, write_script
 
 from steward import gitrun, lease, leasecmd, owngit
 

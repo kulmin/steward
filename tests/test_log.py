@@ -8,8 +8,10 @@ import os
 import re
 
 import pytest
-from helpers import GITHUB_TOKEN, LATER, T0, WITHHELD, logged, report, steward
+from helpers import steward
+from logfixtures import LATER, T0, logged, report
 from test_cache import foreign_line, other_host_file
+from wording import GITHUB_TOKEN, WITHHELD
 
 from steward import cache, clock, events, log, refusals
 from steward.clock import Hlc

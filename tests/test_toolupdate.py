@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 import resumefixtures
-from helpers import CHECKOUT, signal_self, soon, write_script
+from helpers import CHECKOUT, soon
 from lanefixtures import WAIT, git
 from leasefixtures import commit
 from resumefixtures import (
@@ -28,6 +28,7 @@ from resumefixtures import (
     tool_kinds,
     untaken,
 )
+from systemfixtures import signal_self, write_script
 
 from steward import cli, owngit, toolupdate, toolwatch
 from steward import renewal as renewal_module

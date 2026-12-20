@@ -11,7 +11,8 @@ import sys
 import time
 
 import pytest
-from helpers import CHECKOUT, LATER, expect, logged, masked, planted, report, steward
+from helpers import CHECKOUT, steward
+from logfixtures import LATER, expect, logged, masked, planted, report
 
 from steward import (
     cache,

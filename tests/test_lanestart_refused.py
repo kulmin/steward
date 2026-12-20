@@ -9,9 +9,11 @@ from pathlib import Path
 
 import plainfixtures
 import pytest
-from helpers import GITHUB_TOKEN, WITHHELD, fed_after, steward, write_script
+from helpers import steward
 from lanefixtures import git
 from plainfixtures import worktree_of
+from systemfixtures import fed_after, write_script
+from wording import GITHUB_TOKEN, WITHHELD
 
 from steward import blobs, cli, dispatch, gitrun, lanerecord, log, plain, refusals
 from steward.eventread import log_files

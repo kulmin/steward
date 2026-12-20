@@ -13,10 +13,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 import handofffixtures
 import pytest
+from fakesyncthing import PEER
 from handofffixtures import logged, refused
-from helpers import PEER, write_script
 from lanefixtures import git
 from leasefixtures import OTHER, commit, host
+from systemfixtures import write_script
 
 from steward import (
     blobs,

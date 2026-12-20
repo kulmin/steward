@@ -7,9 +7,9 @@ from pathlib import Path
 
 import orcafixtures
 import pytest
-from helpers import STEP, steward
-from lanefixtures import data_of
-from orcafixtures import KEY, KEY_WITHHELD, STAYS, commands, orca_calls, worker_running
+from helpers import steward
+from orcafixtures import KEY, KEY_WITHHELD, STAYS, commands, data_of, orca_calls, worker_running
+from wording import STEP
 
 from steward import lanecmd, lanerecord, orca, orcaterminals, orcaworkers
 from steward.orcabackend import OrcaBackend

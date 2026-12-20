@@ -6,7 +6,8 @@ import threading
 import time
 
 import pytest
-from helpers import bounded_call, fed_after, needs, steward
+from helpers import steward
+from systemfixtures import bounded_call, fed_after, needs
 
 from steward import gitrun, lanerecord
 from steward.project import ProjectError, registered, registry_path, resolve, stored

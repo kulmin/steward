@@ -8,8 +8,9 @@ import threading
 from pathlib import Path
 
 import pytest
-from helpers import GITHUB_TOKEN, steward
+from helpers import steward
 from test_events import log_lines
+from wording import GITHUB_TOKEN
 
 from steward import (
     cache,

@@ -7,8 +7,10 @@ from pathlib import Path
 import doctorfixtures
 import pytest
 from doctorfixtures import FIXTURE_RUN, blocked, in_orca, orca_path
-from helpers import FIXTURES, ORCA_FAKES, STEP, needs, write_script
+from faketools import FIXTURES, ORCA_FAKES
 from lanefixtures import git
+from systemfixtures import needs, write_script
+from wording import STEP
 
 from steward import doctor, gitrun, orca, safefiles
 from steward.refusals import RESTORE

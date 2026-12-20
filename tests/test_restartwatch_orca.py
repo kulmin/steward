@@ -8,8 +8,9 @@ import types
 
 import pytest
 import restartfixtures
-from helpers import initialised, soon
+from helpers import soon
 from restartfixtures import NEW, app_in, logged, root_in
+from rootfixtures import initialised
 
 from steward import arming, lanerecord, orca, process, restart, restartwatch
 from steward.project import registry_path

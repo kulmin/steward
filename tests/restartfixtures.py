@@ -16,8 +16,9 @@ import sys
 import types
 
 import pytest
-from helpers import CHECKOUT, soon, unbound, write_script
+from helpers import CHECKOUT, soon, unbound
 from restartfakes import AGENT, APP, BEGIN, ORCA, SYSTEMCTL, SYSTEMD_RUN, UNTOLD, WRITE
+from systemfixtures import write_script
 
 from steward import cache, orca, process
 

@@ -8,9 +8,10 @@ import subprocess
 import time
 
 import pytest
-from helpers import fed_after, steward, write_script
+from helpers import steward
 from initfixtures import origin, snapshot
 from lanefixtures import git
+from systemfixtures import fed_after, write_script
 
 from steward import config, doctor, doctorcoordinator, gitrun, lease, plainspawn, repositories
 

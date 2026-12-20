@@ -8,8 +8,9 @@ import subprocess
 import time
 
 import pytest
-from helpers import CHECKOUT, masked, soon, steward
-from lanefixtures import DONE, data_of, fake_orca, orca_send, run_mailbox, taken
+from helpers import CHECKOUT, soon, steward
+from logfixtures import masked
+from orcafixtures import DONE, data_of, fake_orca, orca_send, run_mailbox, taken
 
 from steward import inbox, lanelock, lanes, process
 

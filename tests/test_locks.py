@@ -4,7 +4,8 @@ import os
 import sys
 
 import pytest
-from helpers import steward, write_script
+from helpers import steward
+from systemfixtures import write_script
 
 from steward import (
     cache,

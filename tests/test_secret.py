@@ -10,7 +10,7 @@ import sys
 
 import pytest
 import secretfixtures
-from helpers import CHECKOUT, TIMEOUT, soon, steward, write_script
+from helpers import CHECKOUT, TIMEOUT, soon, steward
 from secretagentfixtures import keepassxc, unlocked
 from secretfixtures import (
     OTHER,
@@ -26,6 +26,7 @@ from secretfixtures import (
     revealed,
     secret_events,
 )
+from systemfixtures import write_script
 
 from steward import cli
 

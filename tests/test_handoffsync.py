@@ -10,9 +10,9 @@ from pathlib import PurePosixPath
 
 import handofffixtures
 import pytest
+from fakesyncthing import KEY, ME
+from faketools import DEEP
 from handofffixtures import linked, logged, refused, unchanged
-from helpers import KEY, ME
-from lanefixtures import DEEP
 from leasefixtures import commit, host
 
 from steward import (

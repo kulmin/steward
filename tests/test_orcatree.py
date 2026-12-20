@@ -11,9 +11,10 @@ from pathlib import Path
 
 import orcafixtures
 import pytest
-from helpers import STEP, steward
+from helpers import steward
 from lanefixtures import git
 from orcafixtures import commands
+from wording import STEP
 
 from steward import filesystem, lanerecord, lanewatch, orca, orcarepos, orcatree
 from steward.orcabackend import OrcaBackend

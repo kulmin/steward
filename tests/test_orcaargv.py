@@ -12,8 +12,8 @@ from pathlib import Path
 import orcafixtures
 import pytest
 from helpers import steward
-from lanefixtures import data_of, git
-from orcafixtures import author_set, commands, flag, orca_calls
+from lanefixtures import git
+from orcafixtures import author_set, commands, data_of, flag, orca_calls
 
 from steward import blobs, codexhome, dispatch, noask, plainargv, refusals
 

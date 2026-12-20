@@ -7,9 +7,10 @@ import re
 
 import prfixtures
 import pytest
-from helpers import old_host_id, steward
+from helpers import steward
 from lanefixtures import git
 from prfixtures import NO_VERDICT, commit, ready, review
+from rootfixtures import old_host_id
 
 from steward import blobs, cache, lanerecord
 

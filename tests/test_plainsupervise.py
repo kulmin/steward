@@ -10,8 +10,10 @@ import subprocess
 
 import plainfixtures
 import pytest
-from helpers import GITHUB_TOKEN, WITHHELD, needs, steward
+from helpers import steward
 from plainfixtures import use_tmux
+from systemfixtures import needs
+from wording import GITHUB_TOKEN, WITHHELD
 
 from steward import (
     blobs,

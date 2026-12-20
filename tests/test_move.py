@@ -9,7 +9,9 @@ import subprocess
 import sys
 
 import pytest
-from helpers import CHECKOUT, NO_ORCA, folds, steward, write_script
+from faketools import NO_ORCA
+from helpers import CHECKOUT, steward
+from systemfixtures import folds, write_script
 
 from steward import config, doctorsetup, init, move, process, project, samefile
 from steward.memory import claude_memory

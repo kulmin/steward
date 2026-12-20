@@ -16,9 +16,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import secretfixtures
-from helpers import LOCKED, TIMEOUT, needs, soon, steward, write_script
+from helpers import TIMEOUT, soon, steward
 from secretagentfixtures import OLDER, on_path, os_keyring, terminal, unlocked
 from secretfixtures import READ, READ_ONLY, VALUE, agents, configure, kinds, located, logged, refused_on
+from systemfixtures import needs, write_script
+from wording import LOCKED
 
 from steward import cli, doctor, process, renewal, secretagent, secretclient, secretsocket
 from steward.refusals import RESTORE, Refusal

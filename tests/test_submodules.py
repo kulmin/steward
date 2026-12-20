@@ -10,9 +10,10 @@ import time
 
 import pytest
 from gitfixtures import RESTORE
-from helpers import CHECKOUT, TIMEOUT, needs
+from helpers import CHECKOUT, TIMEOUT
 from lanefixtures import GIT_ENV, git
 from plainfixtures import AS_STEP
+from systemfixtures import needs
 
 from steward import changes, lanetree, refusals, submodules
 

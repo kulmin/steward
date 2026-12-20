@@ -2037,9 +2037,11 @@ and never repeats an unchanged state:
   interval (the Orca inbox's pull).
 - The first line on start is `START <watcher> <cursor>` (the id of the last line's event, or `-`), which
   proves the watcher emits. Start and stop are `monitor.started` and `monitor.stopped` events, as
-  information only: a SIGHUP's default action or a kill -9 ends a watcher before it records its stop, so
-  whether a watcher runs is read from its lock alone, which the kernel releases however the watcher ends
-  (#174). `steward now`, the viewer and the coordinator's `doctor` (`watchers`) say running or stopped by it.
+  information only: a SIGHUP's default action, a kill -9, or the tool's new code that a watcher went over
+  to ending it before its loop runs (a refusal of its start, whatever refuses it) leaves a start with no
+  stop, so whether a watcher runs, and so whether a start of it has ended, is read from its lock alone,
+  which the kernel releases however the watcher ends (#174, #761). `steward now`, the viewer and the
+  coordinator's `doctor` (`watchers`) say running or stopped by it.
 - A second copy of a watcher for the project on the same host refuses to start. It retries the first's
   lock for a second before it refuses, since `inbox drain` probes that lock for an instant. One armed for a
   root (below) waits for the lock however long another holds it, as the one its root's predecessor armed may

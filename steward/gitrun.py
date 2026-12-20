@@ -13,7 +13,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Literal
 
-from steward import filesystem, process
+from steward import children, filesystem
 from steward.refusals import Marked, Refusal, Written
 
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -113,7 +113,7 @@ def git(
     destination, did not change at all (`_changed`: the bytes of its objects and packs, a pack in progress
     too, which git writes as they come, whatever it says, up or down, as the owner's gc may delete there
     meanwhile, and its newest mtime), so one that progresses runs to its end, however long, and one that
-    stalls refuses; nor does it outlive its call, however it is left (`process.group`). Nor does any read a
+    stalls refuses; nor does it outlive its call, however it is left (`children.group`). Nor does any read a
     file a lane made endless to its end: each, and what it runs, takes at most `heap`, past which it fails at
     once (#216), or, on a host that refuses that bound, runs without it (#229). One that exits with a code not
     `ok` refuses as `Failed`, git's words behind a marker. A git that cannot be set up refuses in one line
@@ -172,7 +172,7 @@ def git(
         named = (" ".join(("git", *(word for (word,) in mine))),)
 
     try:  # its group too: the ssh or credential helper it started, which would outlive it
-        with process.group(
+        with children.group(
             ["git", *(word for setting in settings for word in ("-c", setting)), *map("".join, words)],
             starting=bounded,
             cwd=cwd,
@@ -233,11 +233,11 @@ def bounded() -> Iterator[bool]:
     (`heap`), which a git started there keeps, as a child keeps every limit of the process that starts it, and
     however it is left, steward's own is back. A `preexec_fn` would set the bound in the child instead, but
     makes Python fork the whole of steward and run Python there, where without one it vforks: 2.8 ms of CPU
-    for each git against 0.95 (#416). It holds the lock of every start (`process.STARTING`) from its set to
+    for each git against 0.95 (#416). It holds the lock of every start (`children.STARTING`) from its set to
     its restore, so no other start, on any thread, interleaves them or keeps the bound. It yields whether the
     bound holds: a host may refuse it, as XNU does, and a git then starts without it (`doctor`); any other
     failure to set it is the git's failure to be set up, as SubprocessError."""
-    with process.STARTING:
+    with children.STARTING:
         own = resource.getrlimit(resource.RLIMIT_DATA)
         try:
             resource.setrlimit(resource.RLIMIT_DATA, heap())

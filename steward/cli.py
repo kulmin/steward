@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import AnyStr, NamedTuple
 
-from steward import __version__, environment, lanes, log, process, project
+from steward import __version__, children, environment, lanes, log, project
 from steward.project import ProjectError, resolve, stored, working_dir
 from steward.refusals import Refused, Written, parts
 
@@ -316,7 +316,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     # However steward is ended (a Ctrl-C, a `kill`, its terminal closed), no process group it started
     # outlives it; a signal the caller ignores, as nohup ignores SIGHUP, stays ignored.
-    process.catch(process.leave, signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    children.catch(children.leave, signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     parser = build_parser()
     args, unknown = parser.parse_known_args(argv)
     if unknown:  # never quoted: one may be a secret given where none is taken, as a value to `secret set` is

@@ -9,7 +9,7 @@ import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import gitrun, process, safefiles, samefile
+from steward import children, gitrun, safefiles, samefile
 from steward.config import ConfigError, read
 from steward.filesystem import listed
 from steward.refusals import Refused
@@ -217,11 +217,11 @@ def _git(cwd: Path, *args: str, errors: str) -> str | None:
     `surrogateescape`), or None where git cannot run or fails. It refuses once `GIT_WAIT` seconds pass, so no
     file a lane made (a FIFO a lane-written `include.path` names, in a clone under a project's `src/`) blocks
     a command (#141), and runs in a process group of its own, which never outlives the call
-    (`process.group`). Nor does it read such a file endless to its end: it takes at most the heap of every
+    (`children.group`). Nor does it read such a file endless to its end: it takes at most the heap of every
     git of steward's (`gitrun.bounded`), past which it fails at once (#216). A git that cannot be set up
     refuses in one line too."""
     try:
-        with process.group(
+        with children.group(
             ["git", *args],
             starting=gitrun.bounded,
             cwd=cwd,

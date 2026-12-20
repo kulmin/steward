@@ -32,6 +32,7 @@ from typing import NoReturn
 
 from steward import (
     cache,
+    children,
     config,
     dispatch,
     environment,
@@ -50,7 +51,6 @@ from steward import (
     orcabackend,
     orcacoordinator,
     orcaworkers,
-    process,
     repositories,
     resumecode,
     resumelease,
@@ -192,7 +192,7 @@ def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> Non
     argv = [tool, "lookup", "steward-resume", "probe"]  # no entry has it: an answer is no match
     pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE}
     try:
-        with process.group(argv, **pipes) as child:
+        with children.group(argv, **pipes) as child:
             _, err = child.communicate(timeout=secretsocket.WAIT)
         said = err.decode(errors="replace").strip() or (None if child.returncode in (0, 1) else "nothing")
     except subprocess.TimeoutExpired:  # its group is killed as the block is left

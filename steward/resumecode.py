@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 
 from steward import (
+    children,
     config,
     filesystem,
     gitfetch,
@@ -19,7 +20,6 @@ from steward import (
     log,
     move,
     owngit,
-    process,
     repositories,
     samefile,
 )
@@ -102,7 +102,7 @@ def set_up(root: Path, repo: config.Repo, environ: dict[str, str]) -> bool:
         )
         return False
     try:
-        with process.group(["sh", "-c", repo.setup], cwd=checkout, stdin=subprocess.DEVNULL) as child:
+        with children.group(["sh", "-c", repo.setup], cwd=checkout, stdin=subprocess.DEVNULL) as child:
             code = child.wait(timeout=SETUP_WAIT)
     except subprocess.TimeoutExpired:  # its group is killed as the block is left
         code = None

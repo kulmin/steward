@@ -12,7 +12,7 @@ import pytest
 from helpers import steward
 from lanefixtures import build, git
 
-from steward import cache, events, lease, leasecmd, process, watch, watchcmd
+from steward import cache, children, events, lease, leasecmd, watch, watchcmd
 from steward.project import register
 
 OTHER = "other-0000"
@@ -91,7 +91,7 @@ def run_armed(root, monkeypatch, name, group, stopper, interval=None, every=0):
     """The exit code of `steward watch <name> [<group>]` at `root`, run in this process as a root armed it,
     until `stopper`, a timer started beside it, stops it with SIGTERM. It reads the lease at most `every`
     seconds (`watch.INTERVAL`), by default as often as it ticks, so a test steps by its ticks."""
-    monkeypatch.setattr(process, "cancelled", False)  # which the stop sets
+    monkeypatch.setattr(children, "cancelled", False)  # which the stop sets
     monkeypatch.setattr(watch, "INTERVAL", every)
     monkeypatch.chdir(root)
     action = argparse.Namespace(

@@ -1648,11 +1648,15 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   group is left alone (git's credential cache). A watcher's stop kills the group in flight, whose call then
   returns within 50 ms, and whatever a cancelled group did or raised is recorded nowhere (#135).
 - **Identical in both modes.** A lane reports with `steward lane done|ask|heartbeat|escalate|check` in both
-  modes, and the coordinator reads `steward watch inbox` in both. Every Orca call lives in one wrapper
-  module, which is also the only place the Orca CLI's version drift can break. It reads the answers of the
-  Orca `orca.PROVEN` names, and passes each `orchestration` call `--full`: orca-ide 1.4.256 answers a compact
-  view otherwise, which leaves out fields steward reads (`worker-list`'s `dispatchStatus`, `run-current`'s
-  `run`).
+  modes, and the coordinator reads `steward watch inbox` in both. Every Orca call lives in `orca.py`, which
+  runs the CLI and reads its envelope (`orca.call`), and in the four modules of Orca's commands that its
+  docstring names (`orcarepos`, `orcaworkers`, `orcaterminals`, `orcamessages`), which alone build Orca's
+  command lines and read the fields of its answers. They are the only place the Orca CLI's version drift can
+  break, but for a message's payload, which the inbox pull reads as Orca hands it over (`orcainbox`), and
+  Orca's error codes and the start of one error of its (`orca.REFUSED`), which `orca.py` names and the Orca
+  backend compares. They read the answers of the Orca `orca.PROVEN` names, and `orca.call` passes each
+  `orchestration` call `--full`: orca-ide 1.4.256 answers a compact view otherwise, which leaves out fields
+  steward reads (`worker-list`'s `dispatchStatus`, `run-current`'s `run`).
 - **Orca lanes talk through Orca, and the log records it.** A lane's `done`, `heartbeat` and `escalate` are
   `orchestration send --type worker_done|heartbeat|escalation` with `--task-id`, `--dispatch-id` and
   `--from` the worker's terminal (all three from `lane.dispatched`); `lane ask` is `orchestration ask` with a
@@ -2317,9 +2321,9 @@ and never repeats an unchanged state:
   brief it types into the agent's prompt a draft, so the agent never starts a turn and nothing but `STALL`
   would say so, 25 minutes on (#562). It presses Enter only on Orca's own unsubmitted input, never on silence:
   the draft Orca reads in the prompt (`draft` of `terminal read --screen`, composer text, never output) must
-  start with the line Orca types before the brief it pastes (`orca.LEAD`; Orca types it for Claude, not for
-  Codex, and with no other input), so other text there, the owner's or an agent's that is slow to its first
-  event, is never pressed. It looks for that draft from a minute (`UNSENT`) after the lane's
+  start with the line Orca types before the brief it pastes (`orcaterminals.LEAD`; Orca types it for Claude,
+  not for Codex, and with no other input), so other text there, the owner's or an agent's that is slow to its
+  first event, is never pressed. It looks for that draft from a minute (`UNSENT`) after the lane's
   `lane.dispatched`, while its worker runs and until its agent writes an event of its own. It presses Enter
   there once (`terminal send --enter`, a carriage return alone, never the brief again), and the line names
   its terminal and the remedy should no heartbeat follow: read that terminal, and retire the lane and start
@@ -4365,8 +4369,8 @@ How to handle it flexible?"*
      writes and in `lane.started` (`argv`, `mcp`); creates the worktree; opens a terminal there with
      `terminal create --command "exec steward --project <root> launch --role <kind>"`, which Orca types into
      the login shell it starts; and dispatches with `worker-start --task <id> --terminal <handle> --worktree
-     path:<p>`, without `--from`, as `orca.start_worker` dispatches every Orca lane: Orca 1.4.256 takes the
-     sender from root's `ORCA_TERMINAL_HANDLE`. `steward launch` runs in that terminal as its lane (Orca's
+     path:<p>`, without `--from`, as `orcaworkers.start_worker` dispatches every Orca lane: Orca 1.4.256 takes
+     the sender from root's `ORCA_TERMINAL_HANDLE`. `steward launch` runs in that terminal as its lane (Orca's
      `ORCA_WORKTREE_ID`) and execs the recorded argv, refusing a role other than the lane's kind, so a lane
      that runs it gets its own launch alone. Orca takes that terminal as it is: it starts no agent of its
      own (`launch.effective.agent: null`, the terminal `reused`), types its worker preamble and the task

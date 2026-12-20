@@ -9,7 +9,7 @@ import os
 import zoneinfo
 from pathlib import Path
 
-from steward import arming, cache, clock, events, expect, lease, log, now, orca, refusals, watch
+from steward import arming, cache, clock, events, expect, lease, log, now, orca, orcaworkers, refusals, watch
 from steward.config import Config
 from steward.inbox import cannot_pull, coordinates
 from steward.orca import said
@@ -27,7 +27,7 @@ def inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool) 
     if not reachable:
         return "FAIL", f"orca (Runs {', '.join(runs)}); Orca does not answer, so every pull fails"
     try:
-        current = orca.current_run(environ, pull=True)
+        current = orcaworkers.current_run(environ, pull=True)
         why = coordinates(current)
     except orca.OrcaError as error:
         current, why = None, said(error)

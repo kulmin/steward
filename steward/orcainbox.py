@@ -11,7 +11,7 @@ import re
 import time
 from collections.abc import Callable
 
-from steward import cache, events, lanes, locks, log, orca, plain
+from steward import cache, events, lanes, locks, log, orca, orcamessages, plain
 from steward.refusals import Marked, Refusal, Written, parts
 
 # Orca message type → the steward event a lane's message of that type is.
@@ -25,7 +25,7 @@ INBOX_KINDS = {
 WAITS = 12
 REQUEST = "inbox.request"  # the pull's check of each Run on record (`OrcaInbox._request`)
 # A check on record as steward writes it: a UUID as `events.uuid4` makes it, and its wait in the milliseconds
-# `orca.check` sends, below a JavaScript timer's bound
+# `orcamessages.check` sends, below a JavaScript timer's bound
 REQUEST_ID = re.compile("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 REQUEST_WAIT = range(2**31)
 # Seconds of a waiting check on record that a pull with no interval (a drain's) asks again, after the CLI's
@@ -46,14 +46,14 @@ class OrcaInbox:
         interval: float,
         undelivered: Callable[[], bool],
         keep: Callable[[bool], None],
-        spare: orca.Spare | None = None,
+        spare: orcamessages.Spare | None = None,
     ) -> Marked | None:
         """Pull the mailbox of `run`, the coordinator's Run, into the log; returns why it holds a message it
         read, or None when it logged every message it read. Orca gives a Run's mailbox only to its
-        coordinator's terminal and refuses any other caller before it reads anything (`orca.check`); that
-        refusal, like no answer, is OrcaError. Each wait takes the batch at its arrival, so the batch is read
-        before Orca's nudge for it is due (#547), under a request id the pull puts on record first and forgets
-        once it logged every message of the batch, a lane's as the lane's event and any other as an
+        coordinator's terminal and refuses any other caller before it reads anything (`orcamessages.check`);
+        that refusal, like no answer, is OrcaError. Each wait takes the batch at its arrival, so the batch is
+        read before Orca's nudge for it is due (#547), under a request id the pull puts on record first and
+        forgets once it logged every message of the batch, a lane's as the lane's event and any other as an
         `inbox.message` (`_request`). A message it holds, a wait cut off (`orca.Ended`) and a pull that dies
         before it logged the batch leave the id on record, and the next pull asks Orca again under it, which
         answers the same batch, and logs what no event records yet, or, when Orca refuses it as asked with
@@ -70,12 +70,12 @@ class OrcaInbox:
 
         Orca nudges the coordinator's terminal for a message no waiter waits for, so the inbox watcher's pull
         (`interval`, its tick) keeps a waiter there: it waits up to WAITS intervals for each message, with a
-        holder (`orca.check`), and each batch it is handed starts a holder at once, which holds the Run as the
-        batch is logged and into the next tick, which starts at once (`inbox._tick`, #634). Once the log holds
-        an entry no delivery holds (`undelivered`), however it got there, the pull returns on the first batch
-        that holds a message other than a heartbeat; until one comes, it waits on only until one interval
-        after it started, when the watcher's next tick is due. An entry no Orca message brings (a plain lane's
-        report) ends the long wait at the next interval, so it too is delivered within one."""
+        holder (`orcamessages.check`), and each batch it is handed starts a holder at once, which holds the
+        Run as the batch is logged and into the next tick, which starts at once (`inbox._tick`, #634). Once
+        the log holds an entry no delivery holds (`undelivered`), however it got there, the pull returns on
+        the first batch that holds a message other than a heartbeat; until one comes, it waits on only until
+        one interval after it started, when the watcher's next tick is due. An entry no Orca message brings (a
+        plain lane's report) ends the long wait at the next interval, so it too is delivered within one."""
         due, deadline = False, time.monotonic() + interval
         wait = lanes.LOCK_WAIT if interval else None  # only the watcher's pull (`interval`) holds quietly
         while True:
@@ -85,10 +85,12 @@ class OrcaInbox:
             every = interval
             if replay and span and not interval:  # a wait on record, maybe the watcher's long one
                 begun = time.monotonic()
-                orca.check(self.environ, run=run, peek=True)  # how long the CLI takes to start and answer
+                orcamessages.check(
+                    self.environ, run=run, peek=True
+                )  # how long the CLI takes to start and answer
                 until, every = (lambda: True), time.monotonic() - begun + REPLAY_WAIT
             try:
-                messages = orca.check(
+                messages = orcamessages.check(
                     self.environ,
                     run=run,
                     wait=span,
@@ -108,7 +110,9 @@ class OrcaInbox:
                 # the Run's history now. Log it as a batch, oldest first; the check is then forgotten, and the
                 # pull takes anew under a new id. A heartbeat is left out: a `worker_done` marks its
                 # dispatch's heartbeats read, so the history holds ones no pull took.
-                messages = [m for m in reversed(orca.messages(self.environ, run)) if m.type != "heartbeat"]
+                messages = [
+                    m for m in reversed(orcamessages.messages(self.environ, run)) if m.type != "heartbeat"
+                ]
             if messages:
                 if spare:  # what wakes no wait as the batch is logged, nor as the next tick starts (#634)
                     spare.hold(self.environ, run, interval * WAITS)
@@ -132,9 +136,9 @@ class OrcaInbox:
     def _request(self, run: str, wait: float) -> tuple[str, float, bool]:
         """The request id and wait of the pull's next check of `run`, and whether it repeats one on record: a
         check a pull did not log all of, asked again as it was first asked, so Orca answers its batch again
-        (`orca.check`); else a new one, on record before Orca sees it. Each Run keeps its own, as Orca answers
-        one only to the terminal that asked it, and the coordinator moves terminals: a pull of one Run leaves
-        another's for the pull of that one. The pull's lock keeps any other pull from them."""
+        (`orcamessages.check`); else a new one, on record before Orca sees it. Each Run keeps its own, as Orca
+        answers one only to the terminal that asked it, and the coordinator moves terminals: a pull of one Run
+        leaves another's for the pull of that one. The pull's lock keeps any other pull from them."""
         if request := self._requests().get(run):
             return request[0], request[1] / 1000, True
         request = [events.uuid4(), min(round(wait * 1000), REQUEST_WAIT.stop - 1)]
@@ -166,7 +170,7 @@ class OrcaInbox:
             cause = "steward cannot record its Orca inbox pull, so it pulls nothing"
             raise Refusal(*locks.refused(cause, local, error)) from None
 
-    def _log(self, message: orca.Message, wait: float | None) -> Marked | None:
+    def _log(self, message: orcamessages.Message, wait: float | None) -> Marked | None:
         """Log one mailbox message unless an event already records it; else why it is held, in the one form
         (`Marked`): the dispatch id a worker sends with it (`--dispatch-id`) behind its marker. `wait` is how
         long it waits for its lane's lock (`_record`)."""
@@ -187,7 +191,7 @@ class OrcaInbox:
         self._note(message, lane)
         return None
 
-    def _note(self, message: orca.Message, lane: str | None) -> None:
+    def _note(self, message: orcamessages.Message, lane: str | None) -> None:
         """Log `message` as an `inbox.message` unless one already records it, or it is the wake of a
         watcher's line, whose `inbox.line` the log holds (`inbox.wake`), so that line is delivered once."""
         subject = f"orca:{message.id}"
@@ -229,7 +233,7 @@ class OrcaInbox:
             for lane, record in lanes.records(self.root).items()
         )
 
-    def _lane_of(self, message: orca.Message) -> str | None:
+    def _lane_of(self, message: orcamessages.Message) -> str | None:
         dispatch = message.payload.get("dispatchId")
         if not isinstance(dispatch, str):
             return None
@@ -237,7 +241,7 @@ class OrcaInbox:
         return lane if lane != dispatch else None
 
     @staticmethod
-    def _data(kind: str, message: orca.Message) -> dict:
+    def _data(kind: str, message: orcamessages.Message) -> dict:
         payload = message.payload
         if kind == "lane.done":
             return {"outcome": payload.get("outcome"), "body": message.body, "message": message.id}

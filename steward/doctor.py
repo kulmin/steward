@@ -25,6 +25,7 @@ from steward import (
     lanes,
     log,
     orca,
+    orcacoordinator,
     plain,
     refusals,
     secretclient,
@@ -90,7 +91,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     role, lane, why = environment.role(environ, cwd, root, launches)
     # Where this process's Orca terminal must be: its lane's recorded worktree, else the project root.
     at = lanes.worktrees(launches).get(lane) if role == "lane" else config.root if config else None
-    in_terminal, terminal = orca.in_terminal(environ, at)
+    in_terminal, terminal = orcacoordinator.in_terminal(environ, at)
     # Doctor checks what this caller's own commands use. A lane's use the backend it started on, which its
     # launch record holds (read without the cache, as the role is), whatever dispatch.backend says now, and
     # write nothing once it is retired or without a record, as the write gate refuses them then; only the

@@ -32,7 +32,20 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import arming, cache, dispatch, events, lanes, locks, orca, plain, process, watch
+from steward import (
+    arming,
+    cache,
+    dispatch,
+    events,
+    lanes,
+    locks,
+    orca,
+    orcacoordinator,
+    orcaterminals,
+    plain,
+    process,
+    watch,
+)
 from steward.project import ProjectError
 from steward.refusals import Refusal, Refused, Written, parts
 
@@ -254,10 +267,10 @@ def _again(root: Path, record: dict, version: str, environ: dict[str, str]) -> s
 def _terminal(root: Path, environ: Mapping[str, str]) -> str:
     """The terminal the root runs in, by what its environment names, while it runs: its Orca terminal's
     handle, its tmux pane; else "" when tmux can start one; refused when nothing can."""
-    if orca.in_terminal(environ, root)[0]:
+    if orcacoordinator.in_terminal(environ, root)[0]:
         handle = environ["ORCA_TERMINAL_HANDLE"]
         try:
-            if orca.terminal_worktree(environ, handle) is not None:
+            if orcaterminals.terminal_worktree(environ, handle) is not None:
                 return handle
         except orca.OrcaError as error:
             raise Refusal("Orca does not show the coordinator's terminal: ", *parts(error)) from None
@@ -277,11 +290,12 @@ def _type(root: Path, environ: Mapping[str, str], terminal: str, command: str) -
     commands, so it leaves that mode, and any other, first."""
     if _in_orca(terminal):
         with contextlib.suppress(orca.OrcaError):
-            if orca.terminal_worktree(environ, terminal) is not None:  # its shell, once the agent ended
-                orca.press_enter(environ, terminal, command)
+            # its shell, once the agent ended
+            if orcaterminals.terminal_worktree(environ, terminal) is not None:
+                orcaterminals.press_enter(environ, terminal, command)
                 return terminal
         try:
-            return orca.create_terminal(environ, root, f"{root.name} coordinator", command)
+            return orcaterminals.create_terminal(environ, root, f"{root.name} coordinator", command)
         except orca.OrcaError as error:
             raise Refusal("Orca did not open a terminal for the coordinator: ", *parts(error)) from None
     steps = (["copy-mode", "-q"], ["send-keys", "-l", command], ["send-keys", "Enter"])

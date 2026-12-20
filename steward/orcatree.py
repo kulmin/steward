@@ -11,7 +11,7 @@ import stat
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import codexhome, lanes, orca
+from steward import codexhome, lanes, orca, orcarepos
 from steward.dispatch import Target, new_tree, resolved
 from steward.lanetree import add_worktree, counts_as_worktrees, left, remove_worktree
 from steward.owngit import lane_git
@@ -28,7 +28,7 @@ class OrcaTree:
         last saw it is registered, and shows the worktree. A Codex lane's home (`codexhome.codex_home`) is
         made once the tree is, on its record as its agent's own directory (`tmp`), which every removal of the
         tree deletes (`laneremove.remove`), its login a link to the owner's (`codexhome.link_login`)."""
-        self._orca(orca.ensure_repo, self.root, source)
+        self._orca(orcarepos.ensure_repo, self.root, source)
         worktree = new_tree(self.root, lane)
         resolved = os.path.realpath(worktree)  # first, as plain's
         lanes.update_record(self.root, lane, worktree=str(worktree), resolved=resolved)
@@ -60,8 +60,8 @@ class OrcaTree:
         removal could not delete of a git directory, its HEAD or `gitdir` gone, which steward counts as no
         worktree's (`counts_as_worktrees`): without HEAD git cannot read it, so there is no branch to detach,
         and without `gitdir` git neither lists it nor keeps it. Orca's `worktree rm` answers once its removal
-        is done (`orca.remove_worktree`), so steward's deletion never runs while Orca's git still could find
-        no such tree, as once steward's took it, and prune every tree of the repo whose directory is gone
+        is done (`orcarepos.remove_worktree`), so steward's deletion never runs while Orca's git still could
+        find no such tree, as once steward's took it, and prune every tree of the repo whose directory is gone
         (#118). Orca answers a removal git refused (a `.git` the lane redirected, a file it cannot delete) as
         an error once it ended it, and a retry of it alike, and one of a tree whose `.git` is gone as done,
         what is in it left: so steward then deletes what is left, and names whatever neither deletion took,
@@ -100,7 +100,7 @@ class OrcaTree:
             except Refused as error:
                 return [left(worktree, gitdir, "git could not detach it from its branch: ", *parts(error))]
             try:
-                orca.remove_worktree(self.environ, worktree)
+                orcarepos.remove_worktree(self.environ, worktree)
             except orca.OrcaError as error:
                 # Whole, as Orca keeps it, or without the git link it took; not one whose removal Orca ended
                 if error.code != orca.NOT_FOUND and not (error.said or "").startswith(orca.REFUSED):

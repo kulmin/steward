@@ -32,6 +32,7 @@ from steward import (
     lanes,
     mcp,
     orca,
+    orcacoordinator,
     plain,
     refusals,
     repositories,
@@ -1035,10 +1036,10 @@ def test_a_path_through_a_chain_of_links_names_nothing_and_never_raises(project,
         lane = {"ORCA_WORKTREE_ID": f"repo::{chain / 'lane_01W'}"}
         assert environment.role(lane, project, project, {})[0] == "coordinator"
     elif reader == "in_terminal":
-        terminal, why = orca.in_terminal(named, project)
+        terminal, why = orcacoordinator.in_terminal(named, project)
         assert not terminal and why[0] == f"ORCA_* are not for {project}; they name ", why
     elif reader == "coordinator":
-        root, why = orca.coordinator(named)
+        root, why = orcacoordinator.coordinator(named)
         assert root is None and why[-1] == ", which is no project root", why
     elif reader == "STEWARD_PROJECT":
         with pytest.raises(ProjectError, match=r"which has no project\.toml"):
@@ -1052,7 +1053,7 @@ def test_a_path_through_a_chain_of_links_names_nothing_and_never_raises(project,
         initialised = steward("init", str(past.relative_to(tmp_path)), cwd=tmp_path)
         assert initialised.returncode == 1, initialised.stderr
         assert initialised.stderr.startswith("steward init: ") and initialised.stderr.count("\n") == 1
-        root, why = orca.coordinator({**named, "ORCA_WORKTREE_ID": f"repo::{past}"})
+        root, why = orcacoordinator.coordinator({**named, "ORCA_WORKTREE_ID": f"repo::{past}"})
         assert root is None and why[-1] == ", which is no project root", why
     else:
         assert Resolution(chain, "git remote").root == chain
@@ -1062,7 +1063,7 @@ def test_a_path_through_a_chain_of_links_names_nothing_and_never_raises(project,
 def test_a_path_past_a_chain_from_a_removed_cwd_names_nothing_and_never_raises(tmp_path, monkeypatch, path):
     # Python 3.11's `realpath` past a chain of links (#222), from a cwd that was removed (#247): an absolute
     # path comes back as it is, as `realpath`, which reads no cwd for it, gives it; a relative one names
-    # nothing. On `orca.coordinator`'s and `in_terminal`'s every call, so none dies in a traceback.
+    # nothing. On `orcacoordinator.coordinator`'s and `in_terminal`'s every call, so none dies in a traceback.
     def recursing(_):
         raise RecursionError
 

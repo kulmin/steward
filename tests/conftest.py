@@ -13,7 +13,7 @@ from helpers import ORCA_FAKES, FakeSyncthing, folds, initialised, set_memory, s
 from lanefixtures import Watching, orca_lab, plain_lab
 
 from steward import process
-from steward.orca import MULTIPLEXERS
+from steward.orcacoordinator import MULTIPLEXERS
 
 
 @pytest.fixture(autouse=True)

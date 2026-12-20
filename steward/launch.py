@@ -27,8 +27,8 @@ from steward import (
     log,
     mcp,
     memory,
-    orca,
     orcaargv,
+    orcacoordinator,
     restart,
 )
 from steward.config import AGENTS, LANE_KINDS
@@ -168,7 +168,7 @@ def _arm(command: str, project: config.Config, agent: str, pid: int) -> list[str
     their names: a Claude root's on either backend, whose lines its relay prints (#540), and a Codex root's
     in its Orca terminal, where their lines wake it (C5). Elsewhere nothing wakes an idle Codex root (DESIGN
     §2, Known limits), so none is armed, which it says on the plain backend, and `steward adopt` anywhere."""
-    terminal = orca.in_terminal(os.environ, project.root)
+    terminal = orcacoordinator.in_terminal(os.environ, project.root)
     chosen, reason = environment.backend(project.backend, terminal)
     if agent == "claude" or (chosen == "orca" and terminal[0]):
         return arming.arm(project.root, dict(os.environ), agent, pid)

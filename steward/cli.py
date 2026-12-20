@@ -249,9 +249,17 @@ def global_options() -> argparse.ArgumentParser:
     return parser
 
 
-def read(name: str) -> bytes:
-    """The file `name`'s bytes, or stdin's for -."""
-    return sys.stdin.buffer.read() if name == "-" else Path(name).read_bytes()
+def read(name: str, flag: str) -> bytes:
+    """The file `name`'s bytes, or stdin's for -; `flag` is the option that took `name`."""
+    return stdin(f"give {flag} a file") if name == "-" else Path(name).read_bytes()
+
+
+def stdin(instead: str, size: int = -1) -> bytes:
+    """Up to `size` of stdin's bytes, all for -1. A closed stdin is refused as each caller refuses a file it
+    cannot read, an OSError, saying `instead`, how to pass the value otherwise."""
+    if sys.stdin is None:  # Python's stdin when its descriptor is closed
+        raise OSError(f"stdin is closed, so there is nothing to read: {instead}")
+    return sys.stdin.buffer.read(size)
 
 
 class Dispatched(argparse.ArgumentParser):

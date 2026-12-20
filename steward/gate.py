@@ -100,7 +100,7 @@ def _record(root: Path, repo: config.Repo, args: argparse.Namespace) -> str:
             *why,
             ")",
         )
-    body = cli.read(args.body_file)
+    body = cli.read(args.body_file, "--body-file")
     scrub.check(body.decode())
     head = json.loads(github.gh("pr", "view", str(number), "-R", repo.slug, "--json", "headRefOid"))[
         "headRefOid"

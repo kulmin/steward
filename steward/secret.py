@@ -567,6 +567,8 @@ def _given() -> str:
     """The value on stdin, never quoted: typed without echo at a terminal, else piped, its one line break at
     the end dropped. keepassxc-cli reads it as one line, so a value that is empty, holds a line break or a
     NUL, is not UTF-8 or is over VALUE bytes refuses."""
+    from steward.cli import stdin
+
     if os.isatty(0):
         with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)  # its fallback reads with echo on
@@ -575,8 +577,8 @@ def _given() -> str:
             except (getpass.GetPassWarning, EOFError):
                 raise Refusal("refused: no value was typed without echo at the terminal") from None
     else:
-        with open(0, "rb", closefd=False) as stdin:
-            value = stdin.read(VALUE + 2).decode(errors="surrogateescape").removesuffix("\n")
+        piped = stdin("pipe the value or type it at a terminal", VALUE + 2)
+        value = piped.decode(errors="surrogateescape").removesuffix("\n")
     try:
         size = len(value.encode())
     except UnicodeEncodeError:

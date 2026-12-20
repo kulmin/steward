@@ -18,7 +18,7 @@ import zoneinfo
 from contextlib import closing
 from pathlib import Path
 
-from steward import blobs, cache, config, environment, events, lanes, log, now, plain
+from steward import blobs, cache, cli, config, environment, events, lanes, log, now, plain
 from steward.project import resolve, working_dir
 from steward.refusals import Refusal, Written, parts
 
@@ -151,7 +151,7 @@ def _read(path: Path | None) -> bytes:
     its descriptor (`events.regular`), or of stdin when `path` is None; refused for a link, a FIFO, a device
     or a directory, and for more than MAX_ATTACHMENT bytes."""
     if path is None:
-        content = sys.stdin.buffer.read(MAX_ATTACHMENT + 1)
+        content = cli.stdin("give --file a file", MAX_ATTACHMENT + 1)
         if len(content) > MAX_ATTACHMENT:
             raise Refusal(f"refused: stdin holds over the {MAX_ATTACHMENT} bytes a report may take")
         return content

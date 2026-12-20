@@ -98,7 +98,9 @@ def start(
         raise laneaction.UsageError(f"--due: {error}") from None
     repo = laneaction.repo(project, args.repo)
     # UTF-8 under any locale; a byte that is not stays a surrogate escape, which `scrub.check` refuses
-    spec = redispatched.spec if redispatched else cli.read(args.spec).decode(errors="surrogateescape")
+    spec = (
+        redispatched.spec if redispatched else cli.read(args.spec, "--spec").decode(errors="surrogateescape")
+    )
     if not spec.strip():
         raise Refused("the brief (--spec) is empty")
     rules = lanebrief.snippets(project, args.kind)

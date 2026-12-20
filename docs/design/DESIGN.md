@@ -670,8 +670,10 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   holds it, in any case, and `origin/<base>` has all its commits (an earlier lane kept it, holding nothing new); one holding other commits refuses the
   start. Before the lane id, the start refuses a `--branch` outside one allowlist, the prefix and lowercase
   letters and digits joined by `-`, `_` or `/`, a name that no ref or file git writes itself, no object id
-  and no shorthand ever has (a prefix is such words each ending in `-`, `_` or `/`, or empty, which
-  `project.toml`'s load checks); a lane's branch (a PR's too) or base that git does not take as given; and a
+  and no shorthand ever has: its first word, up to its first `/`, is never hex digits alone nor a name git
+  gives a ref, a ref namespace or a file in `.git`, which matters once a prefix holds no `/` (a prefix is
+  such words each ending in `-`, `_` or `/`, or empty, which `project.toml`'s load checks; a redispatch
+  keeps its parked lane's branch, whatever the prefix is now); a lane's branch (a PR's too) or base that git does not take as given; and a
   branch that is a base in any case. A refused start writes or moves no ref.
   Steward names a lane's branch as `refs/heads/<branch>` and `refs/remotes/origin/<branch>`, or where git
   reads only a branch name, so a tag or ref of the same short name never moves it. An existing branch

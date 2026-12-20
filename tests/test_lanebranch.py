@@ -281,13 +281,18 @@ def test_a_new_lane_branch_is_steward_and_lowercase_words_at_most_100_characters
     assert bool(config.lane_branch(config.DEFAULT_BRANCH_PREFIX)[0].fullmatch(name)) is allowed
 
 
+# An object id, as the gate found a 40-hex name to fail the checkout and leave its branch behind (#738)
+OBJECT_ID = "0123456789abcdef0123456789abcdef01234567"
+
+
 @pytest.mark.parametrize(
-    ("prefix", "outside"), [("fix/", "steward/fix"), ("", "Fix")], ids=["custom-prefix", "no-prefix"]
+    ("prefix", "outside"), [("fix/", "steward/fix"), ("", OBJECT_ID)], ids=["custom-prefix", "no-prefix"]
 )
 def test_a_projects_branch_prefix_makes_retires_and_finds_its_lane_branches(lab, prefix, outside):
     # A project whose public names hold no tooling word sets its own prefix, or none (#738): a new lane's
     # branch is the prefix and its id, its retire removes its worktree, and a --branch under the prefix
-    # finds the branch that lane left, while one outside it is refused, naming the rule.
+    # finds the branch that lane left, while one outside it is refused, naming the rule, before anything is
+    # made: no lane, no ref.
     lab.configure()
     toml = lab.root / "project.toml"
     toml.write_text(toml.read_text().replace("[lanes]\n", f'[lanes]\nbranch_prefix = "{prefix}"\n'))
@@ -298,6 +303,34 @@ def test_a_projects_branch_prefix_makes_retires_and_finds_its_lane_branches(lab,
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and lab.status(lane) == "retired"
     again = lab.started("--kind", "author", "--branch", branch)
     assert git("branch", "--show-current", cwd=worktree_of(lab, again)) == branch
+    made = lanerecord.records(lab.root), git("for-each-ref", cwd=lab.source)
     refused = lab.start("--kind", "author", "--branch", outside)
     rule = config.lane_branch(prefix)[1]
     assert refused.returncode == 1 and f"--branch is not a new lane branch: {rule}" in refused.stderr
+    assert (lanerecord.records(lab.root), git("for-each-ref", cwd=lab.source)) == made
+
+
+@pytest.mark.parametrize(
+    ("name", "allowed"),
+    [
+        # What steward/ kept out (the table above) a branch's own first word now may hold: refused where git
+        # reads it as an object id, a ref, a ref namespace, a file in .git or the remote
+        *(
+            pytest.param(name, False, id=name)
+            for name in (
+                *[OBJECT_ID, "deadbeef", "cafe", "head", "fetch_head", "fix_head", "refs", "refs/later"],
+                *["heads/main", "tags/later", "remotes/origin/feature", "notes/commits", "stash"],
+                *["bisect/bad", "rewritten/onto", "prefetch/remotes/origin/main", "original/refs/heads/main"],
+                *["replace/0123456789abcdef0123456789abcdef01234567", "worktrees/foo", "main-worktree/foo"],
+                *["logs/refs/heads/x", "info/refs", "config", "shallow", "objects/x", "hooks/x", "origin/x"],
+            )
+        ),
+        # and allowed where it only begins like one
+        *(
+            pytest.param(name, True, id=name)
+            for name in ("fix-login", "team/fix", "headsup", "tagsfix", "origin-fix", "cafe-x", "head-x")
+        ),
+    ],
+)
+def test_with_no_prefix_a_lane_branch_never_begins_with_a_word_git_reads_as_its_own(name, allowed):
+    assert bool(config.lane_branch("")[0].fullmatch(name)) is allowed

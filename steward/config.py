@@ -47,20 +47,34 @@ SLUG = re.compile(r"[A-Za-z0-9-]+/(?!\.\.?\Z)[A-Za-z0-9._-]+")
 DURATION = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
 # A new lane branch (#53): the project's prefix ([lanes] branch_prefix), then lowercase letters and digits
 # joined by -, _ or /: an allowlist, a name that no ref or file git writes itself, no object id and no
-# shorthand git expands ever has. A prefix is such words each ending in a join, or none, so a prefix and the
-# lane id (`lanes.new_id`, lane_ and a 26-character ULID) it leaves room for make such a name too (#738).
+# shorthand git expands ever has. Its first word, up to its first /, is none git reads as its own (`_GITS`),
+# which steward/ never is, but a word of the lane's may be under a prefix with no / (#738). A prefix is such
+# words each ending in a join, or none, so a prefix and a lane id (`lanes.new_id`) make such a name too.
 DEFAULT_BRANCH_PREFIX = "steward/"
 LANE_BRANCH_MOST = 100  # characters
-BRANCH_PREFIX_MOST = LANE_BRANCH_MOST - len("lane_") - 26
+# Hex digits alone, which git may read as an object id, and a name git gives a ref, a ref namespace or a file
+# in .git, or the clone gives its remote
+_GITS = "|".join(
+    (
+        *("[0-9a-f]+", "[a-z0-9_-]*_head", "head", "refs", "heads", "tags", "remotes", "notes", "stash"),
+        *("bisect", "rewritten", "prefetch", "original", "replace", "worktrees", "main-worktree", "logs"),
+        *("info", "config", "shallow", "objects", "hooks", "origin"),
+    )
+)
 _ENDING_IN_JOINS = r"(?:[a-z0-9]+[-_/])*"
-BRANCH_PREFIX = re.compile(rf"(?=.{{0,{BRANCH_PREFIX_MOST}}}\Z){_ENDING_IN_JOINS}")
+BRANCH_PREFIX = re.compile(_ENDING_IN_JOINS)
+_AS_LONG_AS_A_LANE_ID = "lane_" + "0" * 26  # lane_ and a ULID
 
 
 def lane_branch(prefix: str) -> tuple[re.Pattern[str], str]:
     """A new lane branch under `prefix`: its pattern, and what it is in words."""
-    pattern = re.compile(rf"(?=.{{1,{LANE_BRANCH_MOST}}}\Z){re.escape(prefix)}{_ENDING_IN_JOINS}[a-z0-9]+")
-    words = f"lowercase letters and digits joined by -, _ or /, at most {LANE_BRANCH_MOST} characters"
-    return pattern, f"{prefix} and {words}" if prefix else words
+    pattern = re.compile(
+        rf"(?=.{{1,{LANE_BRANCH_MOST}}}\Z)(?!(?:{_GITS})(?:/|\Z)){re.escape(prefix)}{_ENDING_IN_JOINS}[a-z0-9]+"
+    )
+    said = f"lowercase letters and digits joined by -, _ or /, at most {LANE_BRANCH_MOST} characters"
+    if "/" not in prefix:  # the first word is the lane's own, not the prefix's, which the config load checks
+        said += ", whose first word is no object id nor a name git reads as its own"
+    return pattern, f"{prefix} and {said}" if prefix else said
 
 
 class ConfigError(Exception):
@@ -329,11 +343,13 @@ def load(root: Path) -> Config:
         if value < 1:
             raise limits.error(key, f"must be 1 or more, not {value}")
     branch_prefix = limits.get("branch_prefix", str, DEFAULT_BRANCH_PREFIX)
-    if not BRANCH_PREFIX.fullmatch(branch_prefix):
+    shaped = BRANCH_PREFIX.fullmatch(branch_prefix)
+    if not shaped or not lane_branch(branch_prefix)[0].fullmatch(branch_prefix + _AS_LONG_AS_A_LANE_ID):
         raise limits.error(
             "branch_prefix",
-            "must be empty or lowercase letters and digits, each run ending in -, _ or /, at most "
-            f"{BRANCH_PREFIX_MOST} characters, not {branch_prefix!r}",
+            "must be empty or lowercase letters and digits, each run ending in -, _ or /, that leave a lane "
+            f"id room in {LANE_BRANCH_MOST} characters and whose first word is no object id nor a name git "
+            f"reads as its own, not {branch_prefix!r}",
         )
 
     return Config(

@@ -274,7 +274,9 @@ def checked(
         # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal
         # makes nothing. A gate checks out the PR's head detached.
         pr = gitfetch.pr_branch(source, url, args.pr) if args.kind != "gate" and args.pr is not None else None
-        check_names(source, repo, args, pr, project.branch_prefix)
+        # A redispatch keeps the branch its parked lane started on, under whatever prefix the project had
+        # then: only the rules every prefix shares bound it
+        check_names(source, repo, args, pr, "" if redispatched else project.branch_prefix)
     except gitrun.Failed as error:  # steward's own refusals pass as they are
         raise Refusal(*denied(source, error)) from None
     if args.kind == "gate":  # read from GitHub and the log, before anything changes

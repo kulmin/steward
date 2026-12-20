@@ -41,6 +41,10 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         ('[lanes]\nmin_available_mb = "15G"', "lanes.min_available_mb"),
         # A lane branch's own rule: lowercase words, each ending in -, _ or / (#738)
         ('[lanes]\nbranch_prefix = "Fix"', "lanes.branch_prefix"),
+        # And no name git reads as its own, here an object id, for the first word (#738)
+        ('[lanes]\nbranch_prefix = "cafe/"', "lanes.branch_prefix"),
+        # And room for a lane id in 100 characters
+        (f'[lanes]\nbranch_prefix = "{"a" * 69}/"', "lanes.branch_prefix"),
     ],
     ids=[
         "not-toml",
@@ -68,6 +72,8 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         "lanes-max-zero",
         "lanes-floor-type",
         "lanes-branch-prefix",
+        "lanes-branch-prefix-object-id",
+        "lanes-branch-prefix-too-long",
     ],
 )
 def test_an_invalid_project_toml_names_the_bad_key(tmp_path, text, names):

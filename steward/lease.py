@@ -29,6 +29,7 @@ from steward import (
     cache,
     clock,
     config,
+    eventread,
     events,
     expect,
     gitfetch,
@@ -37,6 +38,7 @@ from steward import (
     locks,
     log,
     owngit,
+    safefiles,
     scrub,
 )
 from steward.clock import Hlc
@@ -44,7 +46,7 @@ from steward.project import GITHUB_REMOTE, resolve, working_dir
 from steward.refusals import Refusal, Refused, Written, parts
 
 REF = "refs/steward/lease"
-EPOCH = re.compile(r"[1-9][0-9]{0,17}")  # below `events.MAX_EPOCH`
+EPOCH = re.compile(r"[1-9][0-9]{0,17}")  # below `eventread.MAX_EPOCH`
 DIGEST = re.compile(r"[0-9a-f]{64}")  # a parked lane's start's (`park.digested`)
 TAKE = "take it with `steward lease take`"
 RESUME = (  # a lease a machine released
@@ -206,12 +208,12 @@ def current(root: Path, source: Path, url: str, here: str, environ: dict[str, st
 
 def _seen(root: Path, lease: Lease | None, here: str, environ: dict[str, str]) -> None:
     """Raise this host's epoch to that of `lease`, read on origin, when another host's lease is above the
-    epoch the logs here hold (`events.latest`): with a `log.reserved` floor at that epoch and after the clock
-    its commit records (`events.append`'s `reserve`). So every event this host writes after it has seen
+    epoch the logs here hold (`eventread.latest`): with a `log.reserved` floor at that epoch and after the
+    clock its commit records (`events.append`'s `reserve`). So every event this host writes after it has seen
     another host's change, by a read or by a push it lost to it, carries that change's epoch and sorts after
     it, and is never fenced by it once its event syncs here (DESIGN §6.2). A lease of this host's own never
     fences its events (`cache.UNDER`)."""
-    if lease is None or lease.host == here or lease.epoch <= events.latest(root, environ)[1]:
+    if lease is None or lease.host == here or lease.epoch <= eventread.latest(root, environ)[1]:
         return
     after = Hlc.parse(lease.hlc)
     subject = f"lease:{lease.epoch}"
@@ -268,17 +270,17 @@ def _logged(root: Path, change: Lease) -> bool:
     clock, where its push writes it, or a later one, the host's newest when its reconcile wrote it
     (`events.append`), so only the files from its clock's day to the one that holds it are read. The last
     line counts too, as an event there that lacks only its newline is whole and the next append ends it in
-    place, which no cache read counts. Only a valid line counts (`events.accepted`), whatever its clock, as a
-    line the cache skips logs nothing."""
+    place, which no cache read counts. Only a valid line counts (`eventread.accepted`), whatever its clock, as
+    a line the cache skips logs nothing."""
     names = ("host", "epoch", "taken_at", "released_at")
     mark, key = f'"hlc":"{change.hlc}"'.encode(), tuple(getattr(change, name) for name in names)
     first = f"{Hlc.parse(change.hlc).date()}.jsonl"
-    for path in events.log_files(root):
+    for path in eventread.log_files(root):
         if path.parent.name != change.host or path.name < first:
             continue
         found = (
-            events.accepted(line, clock.MAX_WALL)
-            for line, _ in events.complete_lines(root, path, 0, last=True)
+            eventread.accepted(line, clock.MAX_WALL)
+            for line, _ in eventread.complete_lines(root, path, 0, last=True)
             if line and mark in line
         )
         if any(
@@ -430,7 +432,7 @@ def take(
     reason = " ".join(reason.split()) or "take"
     # Above origin's epoch and every one the logs hold, so a ref deleted on origin, or an arbiter moved to an
     # ops repo added later, never starts the epochs again under the ones already logged
-    epoch = max(lease.epoch if lease else 0, events.latest(root, environ)[1]) + 1
+    epoch = max(lease.epoch if lease else 0, eventread.latest(root, environ)[1]) + 1
     new = Lease("", here, epoch, reason, clock.iso(clock.now(environ)))
     kind = "lease.stolen" if held else "lease.taken"
     return _change(root, source, url, kind, new, lease, environ, zone), epoch
@@ -441,9 +443,9 @@ def vouched(root: Path) -> dict[str, tuple[str, str | None]]:
     (`park.digested`) of each parked lane a release of `handoff --park` vouched for, as `steward resume`
     took it over, or this host's park vouched for it, and the lane `lane redispatch` started in its place once
     one did, which uses the vouch up: never vouched for again, nor carried on. None before any."""
-    top = events.local_dir(root)
+    top = safefiles.local_dir(root)
     try:
-        text = events.contents(top / VOUCHED, whose="steward", top=top).decode()
+        text = safefiles.contents(top / VOUCHED, whose="steward", top=top).decode()
     except FileNotFoundError:
         return {}
     lines = (line.split(" ") for line in text.splitlines())
@@ -454,13 +456,13 @@ def vouched(root: Path) -> dict[str, tuple[str, str | None]]:
 def vouching(root: Path) -> Iterator[dict[str, tuple[str, str | None]]]:
     """The vouch record (`vouched`) to change, under its lock: what the caller leaves in it is written back
     whole, by rename, so a crash leaves it as it was before or after, never between."""
-    top = events.local_dir(root)
+    top = safefiles.local_dir(root)
     cause = "steward cannot take the lock of the record of the lanes it vouches for, so it leaves it as it is"
     with locks.locked(top / f"{VOUCHED}.lock", top=top, cause=cause):
         found = vouched(root)
         yield found
         lines = (f"{lane} {digest}{f' {used}' if used else ''}\n" for lane, (digest, used) in found.items())
-        events.replace(top / VOUCHED, "".join(sorted(lines)), top=top)
+        safefiles.replace(top / VOUCHED, "".join(sorted(lines)), top=top)
 
 
 def release(

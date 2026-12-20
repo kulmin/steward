@@ -18,6 +18,8 @@ from steward import (
     orca,
     orcarepos,
     refusals,
+    safefiles,
+    samefile,
     syncblock,
     syncplan,
     syncrules,
@@ -127,11 +129,11 @@ def memory(root: Path, environ: dict[str, str], synced: bool, repos: set[str]) -
     init, path = init_step(root), f"Claude's memory path {link}"
     overrides = [("WARN", warning) for warning in memory_overrides(root, environ)]
     unmerged = re.compile(UNMERGED.format(host=events.HOST_ID.pattern, day=r"\d{4}-\d{2}-\d{2}"))
-    if events.same(link, shared) and shared.is_dir() and not synced:
+    if samefile.same(link, shared) and shared.is_dir() and not synced:
         found = "WARN", f"{link} leads to {shared}, which syncs to no other machine, as the sync line says"
-    elif events.same(link, shared) and shared.is_dir():
+    elif samefile.same(link, shared) and shared.is_dir():
         found = "OK", f"{link} leads to {shared}"
-    elif events.same(link, shared):  # a link to a memory/ that is gone compares equal by its parent
+    elif samefile.same(link, shared):  # a link to a memory/ that is gone compares equal by its parent
         found = "WARN", f"{path} leads to {shared}, which is no directory; {init}, which makes it"
     elif not os.path.lexists(link):
         found = "WARN", f"{path} is missing; {init}, which links it to {shared}"
@@ -175,7 +177,7 @@ def moved(project: Config, environ: dict[str, str], reachable: bool) -> list[tup
     try:
         old, recorded, folders = moved_from(root), move_record(root), move.paused(root)
     except OSError as error:
-        return [("FAIL", f"{events.local_dir(root) / MOVED} cannot be read: ", *refusals.parts(error))]
+        return [("FAIL", f"{safefiles.local_dir(root) / MOVED} cannot be read: ", *refusals.parts(error))]
     finish = init
     if recorded == root:  # not moved yet: an init now resumes them with the block on this path
         finish = f"do the `mv` first, then run `steward init` at the new path; only to abandon it, {init}"
@@ -183,7 +185,7 @@ def moved(project: Config, environ: dict[str, str], reachable: bool) -> list[tup
     if old is None:
         return [("FAIL", detail) for detail in left]
     try:
-        if any(events.real(at) == events.real(old) for at in registered(environ)):
+        if any(samefile.real(at) == samefile.real(old) for at in registered(environ)):
             left.append(f"{old} is still registered; {init}")
     except ProjectError as error:
         unread = f"steward cannot tell whether {old} is still registered: "

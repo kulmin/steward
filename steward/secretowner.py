@@ -20,12 +20,12 @@ from pathlib import Path
 
 from steward import (
     config,
-    events,
     keepassxc,
     lease,
     locks,
     oskeyring,
     process,
+    safefiles,
     secretagent,
     secretclient,
     secretrequest,
@@ -277,8 +277,8 @@ def unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
     session, whose end would end the agent at once; a backend other than keepassxc; no keepassxc-cli where
     the caller has no say; the folder; an agent or another unlock holding the lock; the working directory and
     the chdir into the folder, each as its step (`secretsocket.within`); anything but a socket at the socket's
-    name, by `lstat` alone (`events.planted`), so a `lock` during the prompt still finds no socket or a killed
-    agent's; the vault (`secretagent._readable`) and its KDBX signature, then the key file
+    name, by `lstat` alone (`safefiles.planted`), so a `lock` during the prompt still finds no socket or a
+    killed agent's; the vault (`secretagent._readable`) and its KDBX signature, then the key file
     (`secretagent._readable`) and its size. After it come only the password's check, which refuses too for a
     vault damaged past its signature or a key file that does not load, as neither is read further here; then
     the socket's and the agent's making, which refuse there only for what no look before can foresee: a name
@@ -299,7 +299,7 @@ def unlock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
     with (  # retried as long as a caller's look at it (`secretsocket.connected`) holds it
         locks.locked(
             folder / secretsocket.LOCK,
-            top=events.local_dir(root),
+            top=safefiles.local_dir(root),
             cause=secretagent.UNSTARTED,
             timeout=watch.PROBED,
         ) as held,

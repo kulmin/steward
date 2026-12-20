@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
+from steward import safefiles
 from steward.filesystem import folded
 
 LANE_KINDS = ("author", "gate", "accept", "investigate")
@@ -179,13 +180,11 @@ def _unfolded(named: Iterable[tuple[str, _Table, str, str]]) -> None:
 
 def read(root: Path) -> dict:
     """`<root>/project.toml` parsed, not validated. The owner writes it, so a link, a FIFO or any other file
-    there refuses with the owner's remedy (`events.planted`), as does a file with another name too
-    (`events.linked`)."""
-    from steward.events import contents  # which imports this module
-
+    there refuses with the owner's remedy (`safefiles.planted`), as does a file with another name too
+    (`safefiles.linked`)."""
     path = root / "project.toml"
     try:
-        return tomllib.loads(contents(path, whose="owner").decode())
+        return tomllib.loads(safefiles.contents(path, whose="owner").decode())
     except OSError as error:  # planted's line names the path itself and keeps its parts (`refusals.parts`)
         raise ConfigError(f"{path}: {error.strerror}" if error.strerror else str(error)) from error
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:

@@ -25,6 +25,7 @@ from steward import (
     cache,
     cli,
     clock,
+    eventread,
     events,
     expect,
     filesystem,
@@ -179,7 +180,7 @@ def test_a_resume_reads_each_value_of_a_synced_or_owners_file_by_its_type(lab, t
     data = {"run": ["x"], "backend": "plain"}
     started = events.append(lab.root, "run.started", actor="root", data=data, environ=os.environ, epoch=1)
     sync(lab)
-    day = events.log_dir(taker) / host(lab.root) / f"{events.Hlc.parse(started['hlc']).date()}.jsonl"
+    day = eventread.log_dir(taker) / host(lab.root) / f"{events.Hlc.parse(started['hlc']).date()}.jsonl"
     assert f"steward: skipped an invalid line in {day}, line " in resume(capsys).err
     assert [event["data"] for event in logged(taker, "run.ended")] == [
         {"run": None, "host": host(lab.root), "epoch": 1}

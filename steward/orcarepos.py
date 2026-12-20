@@ -13,7 +13,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import events, orca
+from steward import orca, safefiles, samefile, shapes
 
 SCAN_TTL = 30.0  # seconds Orca keeps a repo's worktree scan before it looks for new worktrees again
 # How the name of a project's coordinators ends (`_share_heading`): no GitHub repo's name holds a space
@@ -39,7 +39,7 @@ def ensure_repo(
         verb = "repo add" if added else "repo list"
         if added:
             row = orca.get(orca.call(environ, "repo", "add", "--path", held), "repo", dict, verb)
-        if events.same(path, root):
+        if samefile.same(path, root):
             if slug:
                 _share_heading(environ, row, slug)
             return "added" if added else "ok"
@@ -95,7 +95,7 @@ def _request(environ: Mapping[str, str], method: str, params: dict) -> None:
     if sys.platform == "darwin":
         config = Path(environ["HOME"], "Library", "Application Support")
     data = Path(environ.get("ORCA_USER_DATA_PATH") or config / "orca")
-    runtime = events.parsed(events.contents(data / "orca-runtime.json"))
+    runtime = shapes.parsed(safefiles.contents(data / "orca-runtime.json"))
     endpoint = {way["kind"]: way for way in runtime["transports"]}["unix"]["endpoint"]
     directory = os.stat(os.path.dirname(endpoint))
     if directory.st_uid != os.getuid() or directory.st_mode & 0o022:
@@ -118,13 +118,13 @@ def repos_under(environ: Mapping[str, str], top: Path) -> list[str]:
 
 
 def _held(environ: Mapping[str, str], path: Path) -> tuple[dict | None, str]:
-    """Orca's row of the repo at `path`, by identity (`events.same`), and the text that selects it: the row's
-    path, which an owner may have added in another case, else `path`'s. Orca's `path:` selector of a repo
-    compares text, NFC-normalized, case and all, on Linux and macOS (orca-ide 1.4.245), so the selector of a
-    repo steward sends (`repo set`) names it by this one text (#228)."""
+    """Orca's row of the repo at `path`, by identity (`samefile.same`), and the text that selects it: the
+    row's path, which an owner may have added in another case, else `path`'s. Orca's `path:` selector of a
+    repo compares text, NFC-normalized, case and all, on Linux and macOS (orca-ide 1.4.245), so the selector
+    of a repo steward sends (`repo set`) names it by this one text (#228)."""
     verb = "repo list"
     for index, row in enumerate(orca.get(orca.call(environ, "repo", "list"), "repos", list, verb)):
-        if events.same(held := orca.get(row, "path", str, f"{verb}: repos[{index}]"), path):
+        if samefile.same(held := orca.get(row, "path", str, f"{verb}: repos[{index}]"), path):
             return row, held
     return None, str(path)
 

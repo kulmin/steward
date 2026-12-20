@@ -13,7 +13,7 @@ import time
 import pytest
 from helpers import CHECKOUT, LATER, expect, logged, masked, planted, report, steward
 
-from steward import cache, events, inbox, lanes, locks, watch, watchcmd
+from steward import cache, eventread, events, inbox, lanes, locks, safefiles, watch, watchcmd
 from steward.expect import tick as expectations_tick
 
 
@@ -58,7 +58,7 @@ def test_a_watcher_line_without_a_subject_is_skipped_with_a_warning(project, cap
         "subject": None,
         "data": {},
     }
-    day = events.log_dir(project) / host / "2026-10-16.jsonl"
+    day = eventread.log_dir(project) / host / "2026-10-16.jsonl"
     day.parent.mkdir(parents=True, exist_ok=True)
     day.write_text(json.dumps(line) + "\n")
     monitor, file = {"host": host, "cursor": None}, cache.monitors_dir(project) / "expectations.json"
@@ -125,12 +125,12 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(p
     # lock, then the deliver lock, which it holds through its refresh and so the cache's write lock.
     cache.refresh(project).close()  # the cache whose write lock the test holds
     monitors = cache.monitors_dir(project)
-    directory = events.log_dir(project) / "other-0000"
+    directory = eventread.log_dir(project) / "other-0000"
     directory.mkdir()
     unreadable = directory / "2026-10-16.jsonl"
 
     # The first tick waits.
-    with locks.locked(monitors / "inbox.pull.lock", top=events.local_dir(project), cause="held"):
+    with locks.locked(monitors / "inbox.pull.lock", top=safefiles.local_dir(project), cause="held"):
         watcher = watching("inbox", project)
         assert watcher.line() == "START inbox -"
         unreadable.touch(mode=0o000)
@@ -142,7 +142,7 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(p
             assert time.monotonic() < deadline, "the first tick never took the deliver lock"
             time.sleep(0.01)
         # The next tick waits.
-        with locks.locked(monitors / "inbox.pull.lock", top=events.local_dir(project), cause="held"):
+        with locks.locked(monitors / "inbox.pull.lock", top=safefiles.local_dir(project), cause="held"):
             holder.execute("COMMIT")
             assert select.select([watcher.process.stderr], [], [], 20)[0]  # the first tick ended
             said = os.read(watcher.process.stderr.fileno(), 4096).decode()
@@ -161,7 +161,7 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(p
 def test_a_watcher_that_cannot_read_a_log_file_says_so_at_start_and_stop_too_and_runs_on(project, watching):
     # Start-up and stop each append an event, which reads every host's newest file; each says so in one
     # line, as the tick between them does. The next tick is an hour away, so the first is the only one.
-    directory = events.log_dir(project) / "other-0000"
+    directory = eventread.log_dir(project) / "other-0000"
     directory.mkdir()
     unreadable = directory / "2026-10-16.jsonl"
     unreadable.touch(mode=0o000)

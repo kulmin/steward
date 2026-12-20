@@ -10,7 +10,7 @@ import os
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 
-from steward import events, ignorefile, syncrules
+from steward import ignorefile, samefile, syncrules
 from steward.refusals import Marked, Refusal, Refused, Written
 
 # The lines around steward's block in ~/Projects/.stignore (DESIGN §6.3); each line outside is the owner's
@@ -181,7 +181,7 @@ def unlisted(root: Path, environ: Mapping[str, str]) -> set[PurePosixPath]:
     that a line above the block may let back into the sync, as the whole file is read
     (`ignorefile.decides`)."""
     top = syncrules.projects(environ)
-    if not events.within(root, top):
+    if not samefile.within(root, top):
         return set()
     at, path = PurePosixPath(*syncrules.under(top, root).relative_to(top).parts), top / ".stignore"
     text = ignorefile.held(path)

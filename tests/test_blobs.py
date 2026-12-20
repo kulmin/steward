@@ -11,7 +11,7 @@ import subprocess
 import pytest
 from helpers import CHECKOUT, TIMEOUT, needs, steward
 
-from steward import blobs, events
+from steward import blobs, safefiles
 
 
 def stored(root):
@@ -63,7 +63,7 @@ def test_a_symlinked_store_is_refused_for_reads_and_writes_and_its_remedy_brings
 ):
     # A lane may link the store or a fan-out directory to another tool's content-addressed files: 4f1035d's
     # remedy had the owner copy each file named by the sha256 of its contents into the synced store, a secret
-    # there too. No remedy copies from what a link names (`events.REMEDY`).
+    # there too. No remedy copies from what a link names (`safefiles.REMEDY`).
     plan, secret = hashlib.sha256(b"the plan").hexdigest(), b"GITHUB_TOKEN=ghp_" + b"0" * 36  # a stand-in
     sha, store, other = hashlib.sha256(secret).hexdigest(), project / "state" / "blobs", tmp_path / "other"
     if link == "store":  # a cache of <xx>/<sha256> files
@@ -74,7 +74,7 @@ def test_a_symlinked_store_is_refused_for_reads_and_writes_and_its_remedy_brings
     held.parent.mkdir(parents=True)
     held.write_bytes(secret)
     linked.symlink_to(target)
-    line = f"{linked} is a link, so steward does not use it: {events.REMEDY}. It leads to: {target}"
+    line = f"{linked} is a link, so steward does not use it: {safefiles.REMEDY}. It leads to: {target}"
     for refused in (lambda: blobs.get(project, plan), lambda: blobs.put(project, b"the plan")):
         with pytest.raises(OSError) as said:
             refused()
@@ -294,7 +294,9 @@ def test_cat_refuses_a_symlink_out_of_the_store(project, tmp_path, link):
     result = steward("blob", "cat", sha, "--project", str(project))
     assert (result.returncode, result.stdout) == (1, "")
     shown = "withheld" if link.endswith("name") else outside
-    said = f"{target.parent} is a link, so steward does not use it: {events.REMEDY}. It leads to: {shown}\n"
+    said = (
+        f"{target.parent} is a link, so steward does not use it: {safefiles.REMEDY}. It leads to: {shown}\n"
+    )
     assert ("refused" if link == "blob" else said) in result.stderr
 
 

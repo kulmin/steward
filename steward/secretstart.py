@@ -14,7 +14,17 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
-from steward import config, events, keepassxc, locks, oskeyring, secretagent, secretsocket, secrettool, watch
+from steward import (
+    config,
+    keepassxc,
+    locks,
+    oskeyring,
+    safefiles,
+    secretagent,
+    secretsocket,
+    secrettool,
+    watch,
+)
 from steward.config import Config
 from steward.refusals import Marked, Refusal, Refused, Written, parts
 
@@ -74,7 +84,10 @@ def preflight(
     try:
         with (
             locks.locked(
-                folder / secretsocket.LOCK, top=events.local_dir(root), cause=secretagent.UNSTARTED, timeout=0
+                folder / secretsocket.LOCK,
+                top=safefiles.local_dir(root),
+                cause=secretagent.UNSTARTED,
+                timeout=0,
             ),
             socket.socket(socket.AF_UNIX),
             secretsocket.within(folder),
@@ -101,15 +114,16 @@ def remembered(
     only there, in a grandchild whose word this one waits for, so no command steward execs has it as a child
     to reap. While another holds the vault's lock, an agent starting or an unlock at its prompt, it waits
     secretsocket.WAIT seconds at most for an agent to listen. Every failure is a refusal with its remedy, so
-    resume's step 5 warns: a file planted at the lock's or the socket's name with its own (`events.planted`);
-    a pipe or a fork the system refuses, or a word cut short, with the terminal's unlock."""
+    resume's step 5 warns: a file planted at the lock's or the socket's name with its own
+    (`safefiles.planted`); a pipe or a fork the system refuses, or a word cut short, with the terminal's
+    unlock."""
     by = time.monotonic() + secretsocket.WAIT
     try:
         while True:
             with (
                 locks.locked(
                     folder / secretsocket.LOCK,
-                    top=events.local_dir(root),
+                    top=safefiles.local_dir(root),
                     cause=secretagent.UNSTARTED,
                     timeout=watch.PROBED,
                 ) as held,
@@ -147,7 +161,7 @@ def remembered(
 
 def _unstarted(error: Exception) -> Refusal:
     """A start's failure (`preflight`, `remembered`) as its refusal: steward's own, a planted file's
-    (`events.planted`), as it is; any other with the system's words and both remedies
+    (`safefiles.planted`), as it is; any other with the system's words and both remedies
     (`oskeyring.unremembered`)."""
     if isinstance(error, OSError) and error.errno is None:
         return Refusal(*parts(error))

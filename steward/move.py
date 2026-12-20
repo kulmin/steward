@@ -15,13 +15,14 @@ from pathlib import Path
 
 from steward import (
     config,
-    events,
     filesystem,
     ignorefile,
     log,
     memory,
     process,
     refusals,
+    safefiles,
+    samefile,
     syncplan,
     syncrules,
     syncthing,
@@ -39,7 +40,7 @@ def stranded(root: Path, repos: Collection[str], environ: Mapping[str, str]) -> 
     here and which steward's own rules would not exclude at the new path (`syncrules.excluded`), as a delisted
     repo's clone: the line stays at the old path, so the files would sync."""
     top = syncrules.projects(environ)
-    if not events.within(root, top):
+    if not samefile.within(root, top):
         return
     at, path, found = syncrules.under(top, root).relative_to(top).parts, top / ".stignore", []
     for number, line in enumerate(ignorefile.lines_of(ignorefile.held(path)), 1):
@@ -82,7 +83,7 @@ def pause(root: Path, environ: Mapping[str, str], *, check: bool = False) -> lis
         )
     if syncthing.config_file(environ) is None and not ignorefile.synced(root, below=True):
         return []
-    local = events.local_dir(root)
+    local = safefiles.local_dir(root)
     try:
         running = [
             str(each["id"]) for each in syncthing.rest(environ, "/rest/config/folders") if not each["paused"]
@@ -90,7 +91,7 @@ def pause(root: Path, environ: Mapping[str, str], *, check: bool = False) -> lis
         if check:
             return []
         held = sorted({*paused(root), *running})
-        events.replace(local / PAUSED, "\n".join(held), top=local)
+        safefiles.replace(local / PAUSED, "\n".join(held), top=local)
         for folder in running:
             _paused(environ, folder, True)
     except syncthing.SHAPE:
@@ -103,9 +104,9 @@ def pause(root: Path, environ: Mapping[str, str], *, check: bool = False) -> lis
 
 def paused(root: Path) -> list[str]:
     """The folders `pause` paused for a move of `root` that `unpause` has not resumed."""
-    local = events.local_dir(root)
+    local = safefiles.local_dir(root)
     try:
-        return events.contents(local / PAUSED, whose="steward", top=local).decode().splitlines()
+        return safefiles.contents(local / PAUSED, whose="steward", top=local).decode().splitlines()
     except FileNotFoundError:
         return []
 
@@ -114,7 +115,7 @@ def _moving(root: Path, environ: Mapping[str, str]) -> Path | None:
     """Another root whose move still holds folders paused (`paused`): of those registered and those on disk
     under ~/Projects, as a root moved, and not yet at its init, is registered at its old path alone."""
     others = (*registered(environ), *syncplan.scan(syncrules.projects(environ))[0])
-    return next((at for at in others if not events.same(at, root) and paused(at)), None)
+    return next((at for at in others if not samefile.same(at, root) and paused(at)), None)
 
 
 def unpause(root: Path, environ: Mapping[str, str]) -> tuple[list[str], dict[str, str]]:
@@ -137,9 +138,9 @@ def unpause(root: Path, environ: Mapping[str, str]) -> tuple[list[str], dict[str
     resumed = [str(each["id"]) for each in folders if str(each["id"]) not in kept]
     for folder in resumed:
         _paused(environ, folder, False)
-    local = events.local_dir(root)
+    local = safefiles.local_dir(root)
     if kept:
-        events.replace(local / PAUSED, "\n".join(kept), top=local)
+        safefiles.replace(local / PAUSED, "\n".join(kept), top=local)
     else:
         (local / PAUSED).unlink()
     return resumed, kept
@@ -149,9 +150,9 @@ def _exposes(folder: dict, root: Path, environ: Mapping[str, str]) -> str:
     """The step that keeps the Syncthing `folder` (as its config lists it) from sending what steward excludes
     of `root`, "" where it would not: it holds the root, is not ~/Projects, the one folder whose `.stignore`
     init writes the root's block in, and does not provably ignore the root (`ignorefile.ignore_step`)."""
-    at, top = Path(events.real(root)), Path(folder["path"]).expanduser()
-    up = next((up for up in (at, *at.parents) if events.same(up, top)), None)
-    if up is None or events.same(top, syncrules.projects(environ)):
+    at, top = Path(samefile.real(root)), Path(folder["path"]).expanduser()
+    up = next((up for up in (at, *at.parents) if samefile.same(up, top)), None)
+    if up is None or samefile.same(top, syncrules.projects(environ)):
         return ""
     return ignorefile.ignore_step(
         up, at.relative_to(up).parts, True, "add a line excluding the root to its .stignore"
@@ -171,15 +172,15 @@ def _paused(environ: Mapping[str, str], folder: str, on: bool) -> None:
 def moving(root: Path) -> None:
     """Record, in `local/`, the path the root is at as `handoff --here` hands it off to move, so that init
     and doctor at its new path find what still leads to this one (`moved_from`)."""
-    local = events.local_dir(root)
-    events.replace(local / MOVED, str(root), top=local)
+    local = safefiles.local_dir(root)
+    safefiles.replace(local / MOVED, str(root), top=local)
 
 
 def move_record(root: Path) -> Path | None:
     """The path the root was at as `handoff --here` handed it off to move (`moving`); None where none did."""
-    local = events.local_dir(root)
+    local = safefiles.local_dir(root)
     try:
-        return Path(events.contents(local / MOVED, whose="steward", top=local).decode())
+        return Path(safefiles.contents(local / MOVED, whose="steward", top=local).decode())
     except FileNotFoundError:
         return None
 
@@ -191,7 +192,7 @@ def moved_from(root: Path) -> Path | None:
     what leads there is no longer the root's."""
     if (old := move_record(root)) is None:
         return None
-    return old if not os.path.lexists(old) or (old != root and events.same(old, root)) else None
+    return old if not os.path.lexists(old) or (old != root and samefile.same(old, root)) else None
 
 
 def claude_dirs(
@@ -206,13 +207,13 @@ def claude_dirs(
         (memory.claude_memory(old / at, environ).parent, memory.claude_memory(root / at, environ).parent)
         for at in paths
     )
-    return [(gone, new) for gone, new in pairs if os.path.lexists(gone) and not events.same(gone, new)]
+    return [(gone, new) for gone, new in pairs if os.path.lexists(gone) and not samefile.same(gone, new)]
 
 
 def own_gits(root: Path, old: Path) -> list[Path]:
     """Steward's own git directories of the clones (`owngit.own_common`) whose links lead into `old`."""
     found = []
-    for own in sorted((events.local_dir(root) / "git").glob("*")):
+    for own in sorted((safefiles.local_dir(root) / "git").glob("*")):
         with contextlib.suppress(OSError):  # not one of steward's: `linkcheck.planted` names it
             if Path(os.readlink(own / "objects")).is_relative_to(old):
                 found.append(own)
@@ -229,7 +230,7 @@ def finish(root: Path, old: Path, project: config.Config, environ: Mapping[str, 
     once the root's are registered. Before any of it, each refusal `init._synced` would make of the new path,
     a move out of ~/Projects too, so a move that cannot finish changes nothing."""
     projects = syncrules.projects(environ)
-    if events.within(old, projects) or events.within(root, projects):
+    if samefile.within(old, projects) or samefile.within(root, projects):
         syncplan.planned(projects, root)
     pairs = claude_dirs(old, root, project, environ)
     for gone, new in pairs:
@@ -240,7 +241,7 @@ def finish(root: Path, old: Path, project: config.Config, environ: Mapping[str, 
                 " again"
             )
     try:
-        running, launchers = process.inside(events.real(root)) if pairs else ([], [])
+        running, launchers = process.inside(samefile.real(root)) if pairs else ([], [])
     except OSError as error:
         raise ProjectError(
             f"steward cannot tell whether a process works in {root}, as {error}, and a Claude session started"
@@ -265,7 +266,7 @@ def finish(root: Path, old: Path, project: config.Config, environ: Mapping[str, 
     if unregister(old, environ):
         print(log.inert(f"unregistered: {old}"))
     for own in own_gits(root, old):
-        if failed := filesystem.delete(Path(events.real(own))):
+        if failed := filesystem.delete(Path(samefile.real(own))):
             raise ProjectError(f"{own} leads into {old}, and init cannot delete {failed[0]}: {failed[1]}")
         print(log.inert(f"removed: {own}, which led into {old}; steward makes it again"))
 

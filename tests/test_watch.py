@@ -17,7 +17,7 @@ import pytest
 from helpers import ADOPT, CHECKOUT, LATER, expect, logged, on_host, signal_self, soon, steward
 from lanefixtures import Session
 
-from steward import adopt, cache, environment, events, locks, process, relay, watch, watchcmd
+from steward import adopt, cache, environment, events, locks, process, relay, safefiles, watch, watchcmd
 from steward.expect import tick as expectations_tick
 
 
@@ -28,7 +28,7 @@ def test_one_watcher_of_each_name_per_project(project, watching, name):
     # itself, as an `env` may open another in its place
     closed = ("sh", "-c", 'exec "$0" "$@" <&-', sys.executable, CHECKOUT / "bin" / "steward")
     with locks.locked(
-        cache.monitors_dir(project) / f"{name}.lock", top=events.local_dir(project), cause="held"
+        cache.monitors_dir(project) / f"{name}.lock", top=safefiles.local_dir(project), cause="held"
     ):
         first = watching(name, project, launcher=closed)
         time.sleep(0.8)  # past its start, within its retries (watch.PROBED)
@@ -46,7 +46,7 @@ def test_a_watcher_a_root_arms_waits_for_the_lock_an_ending_one_still_holds_whil
     # first, and the inbox's pull may wait for minutes. A watcher a root arms waits for the lock as long, but
     # no longer than its root runs: one behind a lock held for good would outlive it.
     with locks.locked(
-        cache.monitors_dir(project) / "lanes.lock", top=events.local_dir(project), cause="held"
+        cache.monitors_dir(project) / "lanes.lock", top=safefiles.local_dir(project), cause="held"
     ):
         armed = watching(f"lanes --parent {os.getpid()}", project)
         root = subprocess.Popen(["sleep", "60"])

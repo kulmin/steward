@@ -9,7 +9,22 @@ import os
 import zoneinfo
 from pathlib import Path
 
-from steward import arming, cache, clock, events, expect, lease, log, now, orca, orcaworkers, refusals, watch
+from steward import (
+    arming,
+    cache,
+    clock,
+    eventread,
+    events,
+    expect,
+    lease,
+    log,
+    now,
+    orca,
+    orcaworkers,
+    refusals,
+    safefiles,
+    watch,
+)
 from steward.config import Config
 from steward.inbox import cannot_pull, coordinates
 from steward.orca import said
@@ -134,7 +149,7 @@ def host_id(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
         return found
     adopted = True
     for each in roots:
-        local = events.local_dir(each)
+        local = safefiles.local_dir(each)
         try:
             text = events.first_line(local / "host-id", top=local)  # as `host_id` reads it
         except FileNotFoundError:
@@ -156,10 +171,11 @@ def host_id(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
 
 def ahead(root: Path, environ: dict[str, str]) -> tuple[str, ...] | None:
     """The detail of a WARN when the newest clock of the logs runs more than clock.AHEAD past this host's wall
-    clock, so steward skips its line (`events.accepted`): most likely, this host's clock is behind. None when
-    no clock does, or none it can read: a log doctor cannot read is the scan's WARN (`doctorsecrets.scan`)."""
+    clock, so steward skips its line (`eventread.accepted`): most likely, this host's clock is behind. None
+    when no clock does, or none it can read: a log doctor cannot read is the scan's WARN
+    (`doctorsecrets.scan`)."""
     try:
-        highest, _, where = events.latest(root, environ, bounded=False)
+        highest, _, where = eventread.latest(root, environ, bounded=False)
     except OSError:
         return None
     now = clock.now(environ)
@@ -167,7 +183,7 @@ def ahead(root: Path, environ: dict[str, str]) -> tuple[str, ...] | None:
         return None
     path, offset = where
     return (
-        f"line {events.line_number(root, path, offset)} of ",
+        f"line {eventread.line_number(root, path, offset)} of ",
         Written(str(path)),
         f" has the clock {highest}, more than a day past this host's {clock.iso(now)}, so steward skips it"
         " and every line as far ahead until this host's clock is within a day of it: this host's clock is"

@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import config, events, keepassxc, log, secret
+from steward import config, keepassxc, log, safefiles, secret
 from steward.config import AGENTS, MCP_ROLES, Config, ConfigError
 from steward.dispatch import CHECKOUT, worktrees_dir
 from steward.project import _string, resolve, working_dir
@@ -178,11 +178,13 @@ def arguments(project: Config, servers: tuple[Server, ...], agent: str, worktree
     lane = worktree.name if worktree else None
     launched = {server.name: (server.transport, _launched(project, server, lane)) for server in servers}
     if agent == "claude":
-        path = worktree.with_name(f"{lane}.mcp.json") if worktree else events.local_dir(project.root) / ROOT
+        path = (
+            worktree.with_name(f"{lane}.mcp.json") if worktree else safefiles.local_dir(project.root) / ROOT
+        )
         mcp = {name: {"type": transport, **how} for name, (transport, how) in launched.items()}
         # never into a FIFO or link a lane planted there (#208), nor through one on the way (#227)
-        events.replace(
-            path, json.dumps({"mcpServers": mcp}, indent=2) + "\n", top=events.local_dir(project.root)
+        safefiles.replace(
+            path, json.dumps({"mcpServers": mcp}, indent=2) + "\n", top=safefiles.local_dir(project.root)
         )
         return ["--mcp-config", str(path)]
     return [

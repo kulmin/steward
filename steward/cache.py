@@ -21,7 +21,7 @@ import urllib.parse
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from steward import clock, events, locks
+from steward import clock, eventread, locks, safefiles, shapes
 from steward.project import ProjectError, resolve, working_dir
 from steward.refusals import Parted, Written, parts
 
@@ -29,8 +29,8 @@ from steward.refusals import Parted, Written, parts
 # overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status); 5: gates projected;
 # 6: the prs mirror; 7: reports and attachments projected; 8: the lease projected, fenced events skipped;
 # 9: lane.parked (the `parked` status) and lane.redispatched projected, each only from root; 10: lines of a
-# shape no reader takes, or a clock far ahead, skipped (`events.accepted`), the latter read again once near;
-# 11: `line` the event re-encoded, every control and non-ASCII character escaped
+# shape no reader takes, or a clock far ahead, skipped (`eventread.accepted`), the latter read again once
+# near; 11: `line` the event re-encoded, every control and non-ASCII character escaped
 SCHEMA_VERSION = 11
 
 SCHEMA = """
@@ -125,7 +125,7 @@ class Unusable(Parted, OSError):
         self.args = (
             f"{path(root)} {problem} (",
             Written(said),
-            f"), so steward does not use it: while no steward process or lane runs, {events.CACHE_REMEDY}",
+            f"), so steward does not use it: while no steward process or lane runs, {safefiles.CACHE_REMEDY}",
         )
 
 
@@ -187,12 +187,12 @@ class _Cursor(sqlite3.Cursor):
 
 def path(root: Path) -> Path:
     """In a directory of its own, the one under `local/` a Codex lane may write (`plainargv.launch_args`)."""
-    return events.local_dir(root) / "cache" / "steward.db"
+    return safefiles.local_dir(root) / "cache" / "steward.db"
 
 
 def monitors_dir(root: Path) -> Path:
     """Machine-local watcher state, outside the disposable cache: `<root>/local/monitors/`."""
-    return events.local_dir(root) / "monitors"
+    return safefiles.local_dir(root) / "monitors"
 
 
 def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
@@ -200,27 +200,27 @@ def connect(root: Path, *, readonly: bool = False) -> sqlite3.Connection:
     (OSError) when anything but a regular file is at the database's name or one SQLite opens beside it (its
     rollback journal, its WAL and the WAL's index), as a lane may plant there (#208): SQLite follows a link,
     and opens a journal it finds without O_NONBLOCK, so a FIFO hangs it. So is a file with another name at any
-    of them, which SQLite writes through, with the cache's one remedy (`events.linked`, #238), and so is a
+    of them, which SQLite writes through, with the cache's one remedy (`safefiles.linked`, #238), and so is a
     cache SQLite reads as no database, wherever a statement meets it (`_Cursor`), or that holds what steward
-    cannot clear (`refresh`). Its directory is reached from `local/` (`events.beneath`), made first unless
+    cannot clear (`refresh`). Its directory is reached from `local/` (`safefiles.beneath`), made first unless
     `readonly`, so a link on the way refuses (#227); SQLite takes paths alone, so it then opens each file by
     its path (DESIGN §2). One the system refuses is Unreachable."""
-    database, local = path(root), events.local_dir(root)
+    database, local = path(root), safefiles.local_dir(root)
     try:
-        directory = events.beneath(local, database.parent, make=not readonly)
+        directory = safefiles.beneath(local, database.parent, make=not readonly)
         try:
             for name in (
                 database.name,
                 *(f"{database.name}-{suffix}" for suffix in ("journal", "wal", "shm")),
             ):
-                with contextlib.suppress(FileNotFoundError), events.named(database.with_name(name)):
+                with contextlib.suppress(FileNotFoundError), safefiles.named(database.with_name(name)):
                     found = os.lstat(name, dir_fd=directory)
                     if not stat.S_ISREG(found.st_mode):
-                        raise events.planted(database.with_name(name))
+                        raise safefiles.planted(database.with_name(name))
                     # SQLite removes the WAL and its index as its last connection closes, and a journal as a
                     # commit ends: an lstat that found the name just before reads the count after, 0, no name.
                     if found.st_nlink > 1:
-                        raise events.linked(database.with_name(name), "cache")
+                        raise safefiles.linked(database.with_name(name), "cache")
         finally:
             os.close(directory)
     except OSError as error:
@@ -351,7 +351,7 @@ def _read_monitors(connection: sqlite3.Connection, root: Path) -> None:
     """The `monitors` table: one row per watcher file of this host (DESIGN §2)."""
     connection.execute("DELETE FROM monitors")
     for file in sorted(monitors_dir(root).glob("*.json")):
-        monitor = events.stored(file, MONITOR, top=events.local_dir(root))
+        monitor = shapes.stored(file, MONITOR, top=safefiles.local_dir(root))
         if monitor is not None:  # else removed since the listing, or written by hand: no row
             connection.execute(
                 "INSERT OR REPLACE INTO monitors VALUES (?,?,?,?,?,?,?)",
@@ -387,9 +387,9 @@ def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str
     refusal's parts, and each line skipped for its clock alone once this host's clock is within clock.AHEAD
     of it, as one is after its NTP sync (`ahead`). False when a rebuild is needed instead."""
     known = {row["path"]: (row["offset"], row["size"]) for row in connection.execute("SELECT * FROM files")}
-    log, physical = events.log_dir(root), clock.millis(clock.now(os.environ))
+    log, physical = eventread.log_dir(root), clock.millis(clock.now(os.environ))
     seen, new = set(), []
-    for file in events.log_files(root):
+    for file in eventread.log_files(root):
         name = file.relative_to(log).as_posix()
         seen.add(name)
         size = file.stat().st_size
@@ -399,7 +399,7 @@ def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str
         if size == recorded == offset:
             continue  # nothing unread; a withheld tail is read again, as a hand may rewrite it
         rows, end, first, skipped = [], offset, 0, 0
-        for position, (line, after) in enumerate(events.complete_lines(root, file, offset), 1):
+        for position, (line, after) in enumerate(eventread.complete_lines(root, file, offset), 1):
             end = after
             if line is not None and not line.strip():
                 continue
@@ -425,7 +425,7 @@ def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str
     bound = (physical + clock.AHEAD,)
     due = connection.execute("SELECT path, offset FROM ahead WHERE wall <= ?", bound).fetchall()
     for name, offset in due:
-        line, _ = next(events.complete_lines(root, log / name, offset), (None, 0))
+        line, _ = next(eventread.complete_lines(root, log / name, offset), (None, 0))
         row = _row(line, physical)
         if row is not None and connection.execute(INSERT, row).rowcount:
             index(connection, [(row[7], row[0], row[9])] if row[9] else [])
@@ -461,9 +461,9 @@ def _last_projected(connection: sqlite3.Connection, new: set[str]) -> tuple:
 
 def _row(line: bytes | None, physical: int) -> tuple | None:
     """The `events` row for a log line, or None when it is not one (or None, a line past the bound): an
-    invalid line (`events.accepted` at this host's wall clock, `physical`), or one SQLite cannot hold. Other
-    hosts' lines are foreign input."""
-    event = events.accepted(line, physical)
+    invalid line (`eventread.accepted` at this host's wall clock, `physical`), or one SQLite cannot hold.
+    Other hosts' lines are foreign input."""
+    event = eventread.accepted(line, physical)
     if event is None:
         return None
     data = event.get("data")
@@ -489,7 +489,7 @@ def _row(line: bytes | None, physical: int) -> tuple | None:
         stored,
         encoded,
     )
-    return row if all(map(events.bindable, row)) else None
+    return row if all(map(shapes.bindable, row)) else None
 
 
 def query(

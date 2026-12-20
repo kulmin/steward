@@ -12,7 +12,6 @@ from pathlib import Path
 
 from steward import (
     config,
-    events,
     filesystem,
     gitfetch,
     gitrun,
@@ -22,6 +21,7 @@ from steward import (
     owngit,
     process,
     repositories,
+    samefile,
 )
 from steward.refusals import Marked, Refusal, Refused, Written
 
@@ -38,7 +38,7 @@ def stale_virtualenvs(root: Path, checkout: Path) -> bool:
     path or one with a space, the `VIRTUAL_ENV` of `activate`), none of whose scripts runs here (#626), named
     by a `todo:` line that gives no command; whether there is one. Resume changes none of them (#631). Never
     one a link below the root leads to."""
-    if (old := move.move_record(root)) is None or events.same(old, root):  # else its scripts run here still
+    if (old := move.move_record(root)) is None or samefile.same(old, root):  # else its scripts run here still
         return False
     # Where `checkout` was, as a whole path: never `/p/src/app` in `/home/u/p/src/app`, a root that moved
     # there from `/p`, nor `<old>` in the root's own paths, where `old` is above or below the root
@@ -54,7 +54,8 @@ def stale_virtualenvs(root: Path, checkout: Path) -> bool:
         return False
 
     found = []
-    if events.real(checkout) == os.path.join(events.real(root), checkout.relative_to(root)):  # else a link
+    # else a link
+    if samefile.real(checkout) == os.path.join(samefile.real(root), checkout.relative_to(root)):
         for top, dirs, files in filesystem.walk(checkout):  # enters no link, by a stack, so no depth raises
             if "pyvenv.cfg" in files and made(Path(top)):
                 found.append(top)

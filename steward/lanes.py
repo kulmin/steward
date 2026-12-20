@@ -23,7 +23,7 @@ from collections.abc import Collection, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import cache, clock, events, locks, log
+from steward import cache, clock, eventread, events, locks, log, safefiles, samefile, shapes
 from steward.dispatch import TMP_NAMES
 from steward.project import ProjectError, registered
 from steward.refusals import Refusal, Refused, Written, parts
@@ -204,7 +204,7 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.messages[key] = {"id": key, "kind": kind, "data": data}
         # an exit's are a refused relaunch's (`lanewatch._relaunch`)
         if kind in ("lane.resumed", "lane.exited"):
-            delivered = data.get("delivered") or []  # a list of strs (`events.SHAPES`)
+            delivered = data.get("delivered") or []  # a list of strs (`eventread.SHAPES`)
             for key in delivered:
                 lane.deliveries[key] = lane.deliveries.get(key, 0) + 1
             pending = delivered if kind == "lane.resumed" else pending
@@ -221,14 +221,15 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
 
 def message_id(row: sqlite3.Row, data: dict) -> str:
     """The id a lane's reply, message or ask goes by: the Orca message its event records, else the event's
-    own. Never one of another shape (`events.ID`), which a lane may forge: a relaunch lists BATCH of them."""
+    own. Never one of another shape (`eventread.ID`), which a lane may forge: a relaunch lists BATCH of
+    them."""
     message = data.get("message")
-    return message if isinstance(message, str) and events.ID.fullmatch(message) else row["id"]
+    return message if isinstance(message, str) and eventread.ID.fullmatch(message) else row["id"]
 
 
 def event_data(row: sqlite3.Row) -> dict:
     """An event row's `data`, or {} when a synced line's is not an object."""
-    data = events.parsed(row["data"])
+    data = shapes.parsed(row["data"])
     return data if isinstance(data, dict) else {}
 
 
@@ -320,18 +321,18 @@ def named(launches: Mapping[str, dict], lane: str) -> str:
 
 def at(launches: Mapping[str, dict], cwd: Path) -> str | None:
     """The lane whose recorded worktree holds `cwd`, if any: which lane a cwd is, for `environment.role`. The
-    cwd is physical (getcwd), so each worktree compares by identity past every link (`events.within`): a
+    cwd is physical (getcwd), so each worktree compares by identity past every link (`samefile.within`): a
     symlinked `local/`, or a worktree recorded in another case, still finds its lane, and one past a chain of
-    links Python cannot resolve holds none (`events.real`)."""
+    links Python cannot resolve holds none (`samefile.real`)."""
     return next(
-        (lane for lane, path in worktrees(launches).items() if events.within(cwd, path)),
+        (lane for lane, path in worktrees(launches).items() if samefile.within(cwd, path)),
         None,
     )
 
 
 def state_dir(root: Path) -> Path:
     """Machine-local lane state (the lane locks and launch records): `<root>/local/lanes/`."""
-    return events.local_dir(root) / "lanes"
+    return safefiles.local_dir(root) / "lanes"
 
 
 @contextlib.contextmanager
@@ -353,7 +354,7 @@ def locked(root: Path, lane: str, *, wait: float | None = None) -> Iterator[bool
     system refuses gives steward's cause first (`locks.locked`)."""
     cause = f"steward cannot take lane {lane}'s lock, so it leaves the lane as it is"
     lock = functools.partial(
-        locks.locked, _local(root, lane, ".lock"), top=events.local_dir(root), cause=cause
+        locks.locked, _local(root, lane, ".lock"), top=safefiles.local_dir(root), cause=cause
     )
     if wait is not None:
         with lock(timeout=wait) as free:
@@ -375,7 +376,7 @@ def locked(root: Path, lane: str, *, wait: float | None = None) -> Iterator[bool
 def held(root: Path, lane: str) -> bool:
     """Whether a process holds the lane's lock now; it is released when that process ends, however."""
     cause = f"steward cannot read lane {lane}'s lock, so it cannot tell whether a command holds it"
-    return locks.held(_local(root, lane, ".lock"), top=events.local_dir(root), cause=cause)
+    return locks.held(_local(root, lane, ".lock"), top=safefiles.local_dir(root), cause=cause)
 
 
 def _local(root: Path, lane: str, suffix: str) -> Path:
@@ -397,7 +398,7 @@ LEGACY = (
 
 # What a launch record holds (`lanestart.start`, the backends), each field also None, and no other key is
 # read: each as its writer, on main too, gives it. A path or an argv item as git or the file system gave it,
-# and an agent's option as an older steward wrote it (`events.fits`); every other str as UTF-8, the worktree
+# and an agent's option as an older steward wrote it (`shapes.fits`); every other str as UTF-8, the worktree
 # too, as the project root and the lane id are. A path holds no NUL; an argv item may, as project.toml gave
 # it.
 RECORD = {
@@ -424,7 +425,7 @@ RECORD = {
     # `parking`: whether `handoff --park` told the lane to park (`handoffpark.park_lanes`)
     # `opened`: whether steward opened the lane's terminal, an Orca lane's (`orcastart.OrcaStart._launch`)
     **dict.fromkeys(("launched", "retired", "exited", "tmp_own", "parking", "opened"), bool),
-    "argv": [events.ARGUMENT],
+    "argv": [shapes.ARGUMENT],
     # A pid, as a C int, and whether ps could not tell its start time (`plainspawn._identified`); `sent`, the
     # epoch second before a new-session was sent, whether it relaunched, and the id of the lane's last event
     # then (`plainspawn.resolve`).
@@ -449,8 +450,8 @@ def write_record(root: Path, lane: str, record: dict) -> None:
     """Write the lane's launch record once, at `lane start`."""
     flags = (
         os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    )  # never through a link, here or on the way (`events.regular`)
-    descriptor = events.regular(record_path(root, lane), flags, 0o600, top=events.local_dir(root))
+    )  # never through a link, here or on the way (`safefiles.regular`)
+    descriptor = safefiles.regular(record_path(root, lane), flags, 0o600, top=safefiles.local_dir(root))
     with os.fdopen(descriptor, "w", encoding="utf-8") as file:
         json.dump(record, file)
 
@@ -459,20 +460,20 @@ def update_record(root: Path, lane: str, **changes) -> dict:
     """Add `changes` to the lane's launch record, by temporary file and rename, under the record's own lock
     (callers may hold the lane's lock, which is not reentrant). Refused for a change not of RECORD, which
     `record` would read as none: an id or a session from Orca or an agent that UTF-8 cannot take."""
-    if wrong := next((key for key in changes if not events.fits({key: changes[key]}, RECORD)), None):
+    if wrong := next((key for key in changes if not shapes.fits({key: changes[key]}, RECORD)), None):
         raise Refusal(f"lane {lane}'s launch record cannot hold its {wrong} ", Written(repr(changes[wrong])))
-    path, local = record_path(root, lane), events.local_dir(root)
+    path, local = record_path(root, lane), safefiles.local_dir(root)
     cause = f"steward cannot take the lock of lane {lane}'s launch record, so it leaves the record as it is"
     with locks.locked(path.with_name(f"{lane}.launch.lock"), top=local, cause=cause):
         updated = {**owned(root, lane), **changes}
-        events.replace(path, json.dumps(updated), top=local)
+        safefiles.replace(path, json.dumps(updated), top=local)
     return updated
 
 
 def record(root: Path, lane: str) -> dict | None:
     """The lane's launch record on this host, or None when it has none (or only an older steward's, which
     named the agent, argv and worktree alone)."""
-    found = events.stored(record_path(root, lane), RECORD, top=events.local_dir(root)) or {}
+    found = shapes.stored(record_path(root, lane), RECORD, top=safefiles.local_dir(root)) or {}
     return found if found.get("backend") in ("plain", "orca") else None
 
 
@@ -568,10 +569,10 @@ def on_host(own: Path, environ: Mapping[str, str]) -> OnHost:
 
 def host_roots(own: Path, environ: Mapping[str, str]) -> list[Path]:
     """Every project root on this host, `own` the caller's first, registered or not, each once whatever names
-    an earlier steward registered it by (`events.same`). ProjectError when the registry cannot be read."""
+    an earlier steward registered it by (`samefile.same`). ProjectError when the registry cannot be read."""
     roots = [own]
     for root in registered(environ):
-        if not any(events.same(root, kept) for kept in roots):
+        if not any(samefile.same(root, kept) for kept in roots):
             roots.append(root)
     return roots
 
@@ -583,7 +584,7 @@ def _lives(root: Path, lane: str) -> bool:
         # First: a start that lets go of it after this has its agent on record or at work by then, for the
         # reads below, and one that let go before it too
         starts = held(root, lane)
-        launch = events.stored(record_path(root, lane), RECORD, top=events.local_dir(root))
+        launch = shapes.stored(record_path(root, lane), RECORD, top=safefiles.local_dir(root))
         if launch is None:
             return True
         if launch.get("retired"):
@@ -669,7 +670,7 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
     # each as the lane's report and the lane redispatched in its place
     elif kind == "lane.parked":
         report = as_text(data.get("report"))
-        report = report if report and events.ID.fullmatch(report) else None
+        report = report if report and eventread.ID.fullmatch(report) else None
         connection.execute("UPDATE lanes SET report_id = ? WHERE id = ?", (report, lane))
     elif kind == "lane.redispatched":
         new = as_text(data.get("as"))

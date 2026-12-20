@@ -13,7 +13,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import codexhome, environment, events, log, syncrules
+from steward import codexhome, environment, events, log, safefiles, samefile, syncrules
 from steward.project import ProjectError, resolve, working_dir
 from steward.refusals import Refused, parts
 
@@ -53,11 +53,11 @@ def export(root: Path) -> tuple[Path, int]:
     home (`codexhome.codex_home`), which codex-cli 0.167.2 loads whole at each start, ahead of the
     project's own (C7, #524). A note is a file named `*.md` there; a folder (init's `unmerged-<host>-<UTC
     date>/`), a link and a Syncthing conflict copy, which doctor names, are none. It reads the notes and
-    writes the file below the root alone, through no link (`events.contents`, `events.replace`), so nothing
-    else is read or written. A home holding `AGENTS.override.md`, which Codex loads in place of `AGENTS.md`,
-    is refused, as a root started there would run without the notes."""
+    writes the file below the root alone, through no link (`safefiles.contents`, `safefiles.replace`), so
+    nothing else is read or written. A home holding `AGENTS.override.md`, which Codex loads in place of
+    `AGENTS.md`, is refused, as a root started there would run without the notes."""
     shared, home = root / "memory", codexhome.codex_home(root, "root")
-    descriptor = events.beneath(home.parents[1], home, make=True)
+    descriptor = safefiles.beneath(home.parents[1], home, make=True)
     try:
         os.stat("AGENTS.override.md", dir_fd=descriptor, follow_symlinks=False)
         overridden = True
@@ -88,9 +88,9 @@ def export(root: Path) -> tuple[Path, int]:
         b" next start writes this file again.\n",
     ]
     for name in names:
-        body = events.contents(shared / name, top=root)
+        body = safefiles.contents(shared / name, top=root)
         text += [b"\n## ", os.fsencode(name), b"\n\n", body, b"" if body.endswith(b"\n") else b"\n"]
-    events.replace(home / "AGENTS.md", b"".join(text), top=home.parents[1])
+    safefiles.replace(home / "AGENTS.md", b"".join(text), top=home.parents[1])
     return home / "AGENTS.md", len(names)
 
 
@@ -100,7 +100,7 @@ def claude_memory(root: Path, environ: Mapping[str, str]) -> Path:
     the session's git root, which for the root is the root itself, with each UTF-16 unit that is not an ASCII
     letter or digit made `-`; past 200 units it is cut there and ends in `-` and the path's 32-bit Java string
     hash, its absolute value in base 36. A lane's session is keyed by its clone's main checkout instead."""
-    units = os.fsencode(events.real(root)).decode().encode("utf-16-le")
+    units = os.fsencode(samefile.real(root)).decode().encode("utf-16-le")
     codes = [int.from_bytes(units[at : at + 2], "little") for at in range(0, len(units), 2)]
     slug = "".join(chr(code) if chr(code) in string.ascii_letters + string.digits else "-" for code in codes)
     if len(slug) > 200:
@@ -161,7 +161,7 @@ def link_memory(root: Path, environ: Mapping[str, str]) -> None:
     shared, link = root / "memory", claude_memory(root, environ)
     shared.mkdir(exist_ok=True)
     # By identity, so a path that leads there through a link above it never moves a note onto itself.
-    if events.same(link, shared):
+    if samefile.same(link, shared):
         print(log.inert(f"ok: {link} leads to {shared}"))
         return
     link.parent.mkdir(parents=True, exist_ok=True)

@@ -85,6 +85,7 @@ from steward import (
     plainargv,
     process,
     refusals,
+    safefiles,
     watch,
 )
 from steward.orcabackend import OrcaBackend
@@ -674,7 +675,7 @@ def test_a_drop_in_gone_or_turned_into_a_fifo_after_its_listing_is_read_as_it_th
 
 def _sparse(path):
     with path.open("wb") as file:
-        file.truncate(events.MAX_FILE + 1)
+        file.truncate(safefiles.MAX_FILE + 1)
     return path
 
 
@@ -712,7 +713,11 @@ CLAUDE_FILES = {
         ("too deep", "is nested deeper than steward's JSON parser reads"),
     ),
     "missing": (None, False, ("missing", "cannot be read: No such file or directory")),
-    "over events.MAX_FILE": (_sparse, False, ("unreadable", f"cannot be read: over {events.MAX_FILE} bytes")),
+    "over safefiles.MAX_FILE": (
+        _sparse,
+        False,
+        ("unreadable", f"cannot be read: over {safefiles.MAX_FILE} bytes"),
+    ),
     "no permission": (
         lambda path: path.touch(0) or path,
         False,
@@ -2603,7 +2608,7 @@ def test_only_a_lane_s_own_call_is_made_again_while_orca_cannot_take_it_and_only
 def watcher_runs(lab):
     """As while this host's inbox watcher runs, so a retire leaves the pull to it (`watch.running`)."""
     return locks.locked(
-        cache.monitors_dir(lab.root) / "inbox.lock", top=events.local_dir(lab.root), cause="held"
+        cache.monitors_dir(lab.root) / "inbox.lock", top=safefiles.local_dir(lab.root), cause="held"
     )
 
 
@@ -3977,7 +3982,7 @@ def test_a_report_the_log_refuses_whole_is_logged_cut_and_the_pull_goes_on(lab):
     assert re.fullmatch(r"DELIVERY d_\w+ 5 worker_done,status,question,escalation", delivery)
     first, second, third, fourth, _ = [entry["id"] for entry in mailbox(lab, "run:run_test")][-5:]
     planted = (
-        f"{store} is a link, so steward does not use it: {events.REMEDY}. It leads to: {lab.tmp / 'blobs'}"
+        f"{store} is a link, so steward does not use it: {safefiles.REMEDY}. It leads to: {lab.tmp / 'blobs'}"
     )
     cut = "\n    (cut to fit a line, as the log refused it whole: "
     said = cut + "{}; the whole is Orca message {})"
@@ -4135,7 +4140,7 @@ def test_a_start_makes_no_tree_through_a_link_in_place_of_local_worktrees(lab):
     other.mkdir()
     at.symlink_to(other)
     kept = lab.start("--kind", "author")
-    told = f"{at} is a link, so steward does not use it: {events.REMEDY}. It leads to: {other}\n"
+    told = f"{at} is a link, so steward does not use it: {safefiles.REMEDY}. It leads to: {other}\n"
     assert kept.returncode == 1 and kept.stderr.endswith(told) and kept.stderr.count("\n") == 1, kept.stderr
     assert list(other.iterdir()) == []
     assert [str(other) in json.dumps(launch) for launch in lanes.records(lab.root).values()] == [False]

@@ -10,7 +10,7 @@ from doctorfixtures import FIXTURE_RUN, blocked, in_orca, orca_path
 from helpers import FIXTURES, ORCA_FAKES, STEP, needs, write_script
 from lanefixtures import git
 
-from steward import doctor, events, gitrun, orca
+from steward import doctor, gitrun, orca, safefiles
 from steward.refusals import RESTORE
 
 # Doctor's own project root, in place of conftest's
@@ -157,13 +157,14 @@ def test_doctor_registers_a_root_orca_lacks_and_names_the_fix_when_orca_refuses(
         )
         said = f"[Errno 13] Permission denied: '{local / 'orca.lock'}'"
         assert (status, detail) == ("WARN", f"{cause}. The system said: {said}")
-    # A link planted there is steward's own refusal, which names its own remedy (`events.planted`).
+    # A link planted there is steward's own refusal, which names its own remedy (`safefiles.planted`).
     (local / "orca.lock").symlink_to(STEP)
     status, detail = orca_project("orca")
     (local / "orca.lock").unlink()
     assert (status, detail) == (
         "WARN",
-        f"{local / 'orca.lock'} is a link, so steward does not use it: {events.REMEDY}. It leads to: {STEP}",
+        f"{local / 'orca.lock'} is a link, so steward does not use it: {safefiles.REMEDY}. It leads to:"
+        f" {STEP}",
     )
     # What Orca said, shaped as a step, comes after doctor's fix, behind its marker (#356).
     monkeypatch.setenv("FAKE_ORCA_FAILS", f"repo list: {STEP}")

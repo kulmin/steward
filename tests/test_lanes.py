@@ -92,8 +92,10 @@ from steward import (
     submodules,
     watch,
 )
-from steward.events import CACHE_REMEDY, REMEDY, fits, log_files
+from steward.eventread import log_files
 from steward.project import ProjectError, register, registry_path, remote_slug
+from steward.safefiles import CACHE_REMEDY, REMEDY
+from steward.shapes import fits
 from steward.syncblock import BEGIN, END, OTHERS
 
 APP = "https://github.com/kulmin/app.git"  # origin's URL, as `gitfetch.origin_url` gives it
@@ -4093,7 +4095,7 @@ def test_a_lane_id_in_another_case_acts_under_the_lanes_own_id(lab, by):
 def test_a_tmux_lane_an_earlier_steward_started_is_reached_on_its_server_after_the_upgrade(
     lab, folding, monkeypatch
 ):
-    # Before #228 steward named the root as it was given (`events.real`), and a lane's tmux server after it:
+    # Before #228 steward named the root as it was given (`samefile.real`), and a lane's tmux server after it:
     # an owner's STEWARD_PROJECT in another case than the disk's started lanes on that text's server. The
     # upgraded steward names the root by the disk's names, and still reaches such a lane on the server it
     # started on, never moving or orphaning it: a new-session cut off before tmux answered (#231) is resolved
@@ -6679,7 +6681,7 @@ def test_a_link_check_refuses_in_one_line_whatever_it_raises(tmp_path, monkeypat
 )
 def test_followed_never_raises_on_a_launch_record_steward_reads(tmp_path, record):
     # A hand or a lane may write a launch record under `local/`, which steward reads once it fits `RECORD`
-    # (`events.stored`): on each such record that made Python raise inside `followed`, a retire, a resume
+    # (`shapes.stored`): on each such record that made Python raise inside `followed`, a retire, a resume
     # and a watcher's check got a traceback; now each gets one line, or nothing to refuse (#187). An older
     # record's tree, with no `resolved`, resolves past a chain of links Python 3.11 raises on (#222), as
     # `lanework.by_hand` names it too, so the link on its way is named.

@@ -12,7 +12,7 @@ HLC_PATTERN = re.compile(r"([0-9]{13})-([0-9]{4})")
 MAX_COUNTER = 9999
 MAX_WALL = 10**13 - 1  # the most milliseconds 13 digits hold: 2286-11-20
 # Milliseconds a clock in the logs may run past this host's wall clock, far past any skew between hosts: a
-# line further ahead is invalid (`events.accepted`), so no line can run the clock to its end (#452).
+# line further ahead is invalid (`eventread.accepted`), so no line can run the clock to its end (#452).
 AHEAD = 24 * 60 * 60 * 1000
 
 

@@ -18,7 +18,7 @@ from helpers import CHECKOUT, Cut, logged, needs, soon, steward, write_script
 from lanefixtures import Session
 
 from steward import adopt as adopt_module
-from steward import arming, cache, environment, events, init, launch, locks, noask, process, watch
+from steward import arming, cache, environment, init, launch, locks, noask, process, safefiles, watch
 
 
 def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(project, watching, tmp_path):
@@ -43,11 +43,11 @@ def test_a_session_that_adopts_the_root_coordinates_as_one_steward_root_started(
 
     (project / ".claude" / "settings.local.json").unlink()  # which a running Claude reads once it is there
     dead = {"pid": os.getpid(), "started": "0", "agent": "codex"}
-    events.replace(record, json.dumps(dead), top=events.local_dir(project))
+    safefiles.replace(record, json.dumps(dead), top=safefiles.local_dir(project))
     session = Session(tmp_path / "agents", "claude", project)
     other = Session(tmp_path / "agents", "claude", project)
     try:
-        with locks.locked(record.parent / "lanes.lock", top=events.local_dir(project), cause="held"):
+        with locks.locked(record.parent / "lanes.lock", top=safefiles.local_dir(project), cause="held"):
             code, said = session.steward("adopt")
         pid = session.process.pid
         assert code == 0 and f"\nadopted: this claude session (pid {pid}) coordinates " in said, said
@@ -122,7 +122,7 @@ def test_an_adoption_killed_around_its_one_write_leaves_no_root_or_a_whole_one(
                 adopt_module.run(argparse.Namespace(project=str(project)))
         assert guard.exists() and bool(arming.claude_root(project)) is written
         # One of an earlier root's watchers still holds its lock: this root's waits for it, never left out
-        local = events.local_dir(project)
+        local = safefiles.local_dir(project)
         with locks.locked(cache.monitors_dir(project) / "lanes.lock", top=local, cause="held"):
             code, said = session.steward("adopt")
         assert code == 0 and said.startswith("ready: " if written else "adopted: "), said
@@ -363,7 +363,7 @@ def test_of_two_sessions_adopting_at_once_one_wins_and_the_other_refuses(project
     monkeypatch.setattr(launch, "_arm", lambda *_: [])
     lock = cache.monitors_dir(project) / f"{arming.ROOT}.lock"
     try:
-        with monkeypatch.context() as patched, locks.locked(lock, top=events.local_dir(project), cause=""):
+        with monkeypatch.context() as patched, locks.locked(lock, top=safefiles.local_dir(project), cause=""):
             patched.setattr(adopt_module, "WAITED", 0.1)
             assert adopt(sessions[0]) == 1 and arming.armed(project) is None
             assert "another `steward adopt` still runs" in capsys.readouterr().err
@@ -372,7 +372,7 @@ def test_of_two_sessions_adopting_at_once_one_wins_and_the_other_refuses(project
             assert sorted(pool.map(adopt, sessions)) == [0, 1]
         won = arming.armed(project)["pid"]
         assert f"still runs: claude, pid {won}" in capsys.readouterr().err
-        with monkeypatch.context() as patched, locks.locked(lock, top=events.local_dir(project), cause=""):
+        with monkeypatch.context() as patched, locks.locked(lock, top=safefiles.local_dir(project), cause=""):
             patched.setattr(adopt_module, "WAITED", 0.1)
             assert adopt(next(each for each in sessions if each.pid == won)) == 0
     finally:

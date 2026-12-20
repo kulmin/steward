@@ -13,7 +13,7 @@ import time
 import zoneinfo
 from pathlib import Path
 
-from steward import alarm, cache, clock, events, lease, log, refusals, watch
+from steward import alarm, cache, clock, events, lease, log, refusals, safefiles, shapes, watch
 from steward.config import load
 from steward.inbox import unacknowledged
 from steward.project import ProjectError, registered, resolve, working_dir
@@ -72,13 +72,13 @@ def _down(root: Path, environ: dict[str, str]) -> str | None:
     moment = clock.now(environ)
     lead = moment.timestamp() - time.monotonic()
     why = _why(root, moment, *read) if read else None
-    local = events.local_dir(root)
+    local = safefiles.local_dir(root)
     if why is None:
         (local / ALARMED).unlink(missing_ok=True)
         return None
-    streak = events.stored(local / ALARMED, (str, float), top=local)
+    streak = shapes.stored(local / ALARMED, (str, float), top=local)
     first = streak[0] if streak and abs(lead - streak[1]) <= SLEPT else clock.iso(moment)
-    events.replace(local / ALARMED, json.dumps([first, lead]), top=local)
+    safefiles.replace(local / ALARMED, json.dumps([first, lead]), top=local)
     return why if first <= clock.iso(moment - datetime.timedelta(seconds=DOWN)) else None
 
 

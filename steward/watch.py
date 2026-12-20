@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import cache, config, events, lanes, locks, log, process, refusals
+from steward import cache, config, events, lanes, locks, log, process, refusals, safefiles
 
 ERRORS = (*log.ERRORS, ValueError)
 INTERVAL = 10.0  # seconds between ticks
@@ -100,13 +100,13 @@ def running(root: Path, name: str) -> bool:
     """Whether this host's `steward watch <name>` runs (`instances`), by the lock it holds while it runs: the
     one test of a live watcher, as no event can record an end a kill -9 makes (#174)."""
     cause = f"steward cannot read the lock of `steward watch {name}`, so it cannot tell whether it runs"
-    return locks.held(lock_file(root, name), top=events.local_dir(root), cause=cause)
+    return locks.held(lock_file(root, name), top=safefiles.local_dir(root), cause=cause)
 
 
 def relaying(root: Path) -> bool:
     """Whether a relay runs on this host, by the lock each holds shared while it runs (`relay`)."""
     cause = "steward cannot read the relay's lock, so it cannot tell whether one runs"
-    return locks.held(lock_file(root, "relay"), top=events.local_dir(root), cause=cause, exclusive=True)
+    return locks.held(lock_file(root, "relay"), top=safefiles.local_dir(root), cause=cause, exclusive=True)
 
 
 def lock_file(root: Path, name: str) -> Path:
@@ -116,7 +116,7 @@ def lock_file(root: Path, name: str) -> Path:
 def serves(root: Path, name: str, pid: int) -> bool:
     """Whether the lock of `steward watch <name>` names the root `pid` as the one its last holder ran for."""
     with contextlib.suppress(OSError):
-        return events.contents(lock_file(root, name), top=events.local_dir(root)) == str(pid).encode()
+        return safefiles.contents(lock_file(root, name), top=safefiles.local_dir(root)) == str(pid).encode()
     return False
 
 

@@ -11,7 +11,7 @@ from helpers import needs, steward
 from secretagentfixtures import unlocked
 from secretfixtures import READ, TOKEN, configure, located, scanned, secret_events
 
-from steward import doctor, doctorsecrets, events, lanes, scrub, secretclient, secretrequest
+from steward import doctor, doctorsecrets, eventread, events, lanes, scrub, secretclient, secretrequest
 from steward.refusals import Refusal
 
 # The fixture of secret's tests
@@ -97,7 +97,7 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
     rotate = "rotate that secret, and remove it there"
     why = "which no write of steward's makes"
     if found == "a day file":
-        path = events.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
+        path = eventread.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({"kind": "note", "data": {"text": "a"}}) + "\n")
         assert clean(project)
@@ -107,11 +107,11 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
         data = {"text": BEFORE[found] + TOKEN}
         with pytest.raises(scrub.SecretError):
             events.append(project, "note", actor="root", data=data, environ=os.environ)
-        path = events.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
+        path = eventread.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({"kind": "note", "data": data}) + "\n")
     if found in STORED:
-        path = events.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
+        path = eventread.log_dir(project) / "otherhost" / "2026-11-06.jsonl"
         path.parent.mkdir(parents=True)
         path.write_text(STORED[found] + "\n")
     if found == "a moved list's blob":  # as `events.append` would move it, which refuses it
@@ -206,7 +206,9 @@ def test_doctor_tells_the_owner_to_remove_no_file_a_lane_names(vault, project, t
         assert clean(project)
         return
     if forged == "a day file's lines":
-        own = events.log_dir(project) / events.host_id(project, os.environ, create=True) / "2026-11-06.jsonl"
+        own = (
+            eventread.log_dir(project) / events.host_id(project, os.environ, create=True) / "2026-11-06.jsonl"
+        )
         own.parent.mkdir(parents=True, exist_ok=True)
         lines = [{"kind": "secret.read", "data": {"reads": [], "file": str(path)}} for path in kept]
         own.write_text("".join(json.dumps(line) + "\n" for line in lines))
@@ -253,7 +255,7 @@ def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read
 ):
     # A line with a lone surrogate's escape is scanned past; a memo entry without every key is dropped and its
     # file read again; a directory doctor cannot read is a WARN by its path. None stops doctor.
-    own = events.log_dir(project) / events.host_id(project, os.environ, create=True) / "2026-11-06.jsonl"
+    own = eventread.log_dir(project) / events.host_id(project, os.environ, create=True) / "2026-11-06.jsonl"
     own.parent.mkdir(parents=True, exist_ok=True)
     why = "which no write of steward's makes: rotate that secret, and remove it there"
     flagged = ("FAIL", f"{own} holds a secret-shaped string (GitHub token), {why}")
@@ -273,7 +275,9 @@ def test_doctor_scans_past_a_malformed_line_and_warns_for_a_place_it_cannot_read
     if os.geteuid() == 0:
         pytest.skip("root reads a mode-000 directory")
     unread = (
-        (project / "state" / "blobs" / "ab") if case == "a fan-out" else events.log_dir(project) / "otherhost"
+        (project / "state" / "blobs" / "ab")
+        if case == "a fan-out"
+        else eventread.log_dir(project) / "otherhost"
     )
     unread.mkdir(parents=True)
     unread.chmod(0)

@@ -9,7 +9,7 @@ import re
 from collections.abc import Collection, Mapping
 from pathlib import Path, PurePosixPath
 
-from steward import events, ignorefile
+from steward import ignorefile, samefile
 from steward.refusals import Marked, Written
 
 # §6.3's whole-tree exclusions, which `.stignore` writes first: each name at any depth (`(?d)**/<name>`), and
@@ -127,5 +127,7 @@ def projects(environ: Mapping[str, str]) -> Path:
 
 def under(projects: Path, path: Path) -> Path:
     """`path`, `projects` or below it, by its path under `projects`, as the walk names each directory."""
-    real = Path(events.real(path))
-    return projects / real.relative_to(next(up for up in (real, *real.parents) if events.same(up, projects)))
+    real = Path(samefile.real(path))
+    return projects / real.relative_to(
+        next(up for up in (real, *real.parents) if samefile.same(up, projects))
+    )

@@ -45,6 +45,7 @@ from steward import (
     config,
     doctor,
     environment,
+    eventread,
     events,
     expect,
     githubwatch,
@@ -554,7 +555,7 @@ def test_after_a_reconcile_past_a_dead_writer_s_line_this_host_s_log_still_says_
     assert steward("lease", "take", "--steal", "--reason", "dead", cwd=other, env=at(7)).returncode == 0
     sync(other, lab.root)
     assert steward("pin", "mine", cwd=lab.root, env=at(8)).returncode == 0  # under epoch 3
-    newest = max(day for day in events.log_files(lab.root) if day.parent.name == here)
+    newest = max(day for day in eventread.log_files(lab.root) if day.parent.name == here)
     with newest.open("ab") as day:
         day.write(b'{"v":1')  # a writer that died
     assert steward("lease", "show", cwd=lab.root, env=at(9)).returncode == 0  # logs epoch 2 after the line
@@ -568,7 +569,7 @@ def test_after_a_reconcile_past_a_dead_writer_s_line_this_host_s_log_still_says_
 
 def test_a_logged_change_whose_line_lacks_only_its_newline_is_not_logged_again(lab):
     assert steward("lease", "take", cwd=lab.root).returncode == 0
-    (day,) = [day for day in events.log_files(lab.root) if b"lease.taken" in day.read_bytes()]
+    (day,) = [day for day in eventread.log_files(lab.root) if b"lease.taken" in day.read_bytes()]
     day.write_bytes(day.read_bytes().removesuffix(b"\n"))  # the write stopped one byte short
     assert steward("lease", "show", cwd=lab.root).returncode == 0
     assert day.read_bytes().count(b'"kind":"lease.taken"') == 1
@@ -583,7 +584,7 @@ def test_a_line_the_cache_skips_does_not_count_as_the_change_logged(lab, monkeyp
     data = {"host": here, "epoch": 1, "reason": "dead", "taken_at": fields["taken_at"], "released_at": None}
     planted = {"v": 1, "id": "not an id", "ts": T0, "hlc": fields["hlc"], "host": here, "epoch": 1}
     planted |= {"actor": "root", "kind": "lease.taken", "subject": "lease:1", "data": data}
-    day = events.log_dir(lab.root) / here / f"{Hlc.parse(fields['hlc']).date()}.jsonl"
+    day = eventread.log_dir(lab.root) / here / f"{Hlc.parse(fields['hlc']).date()}.jsonl"
     with day.open("a") as file:
         file.write(json.dumps(planted, separators=(",", ":")) + "\n")  # as steward writes, which it matches
     assert steward("lease", "show", cwd=lab.root).returncode == 0

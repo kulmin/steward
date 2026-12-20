@@ -45,6 +45,7 @@ from steward import (
     plaintmux,
     refusals,
     restart,
+    safefiles,
     scrub,
     startchecks,
     syncplan,
@@ -305,7 +306,7 @@ def start(
                 tmp = list(map(str, agenttmp.agent_tmp(lanes.owned(root, lane), environ)))
             elif len(os.fsencode(os.path.realpath(mine))) <= agenttmp.TMP_MOST:
                 with contextlib.suppress(OSError):
-                    descriptor = events.beneath(events.local_dir(root), mine.parent, make=True)
+                    descriptor = safefiles.beneath(safefiles.local_dir(root), mine.parent, make=True)
                     try:
                         os.mkdir(mine.name, 0o700, dir_fd=descriptor)
                         tmp = [os.path.realpath(mine)]

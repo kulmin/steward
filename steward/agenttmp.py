@@ -11,7 +11,7 @@ import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from steward import dispatch, environment, events, linkcheck, plaintmux
+from steward import dispatch, environment, linkcheck, plaintmux, safefiles
 from steward.refusals import Marked, Refusal, Written
 
 # A Claude Code session's id, which names its transcript and its directory under its tree's slug
@@ -66,7 +66,7 @@ def agent_tmp(launch: Mapping, environ: Mapping[str, str]) -> list[Path]:
 def own_tmp(root: Path, lane: str) -> Path:
     """The plain lane's agent's own temporary directory, inside the root, short enough at most roots
     (`TMP_MOST`): `<root>/local/t/` and the lane id's last 8 characters, 40 of its random bits."""
-    return events.local_dir(root) / "t" / lane[-8:]
+    return safefiles.local_dir(root) / "t" / lane[-8:]
 
 
 def scratchpads(tmp: Path, environ: Mapping[str, str], *, restore: bool = False) -> list[Path]:

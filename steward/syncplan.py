@@ -23,6 +23,8 @@ from steward import (
     log,
     refusals,
     repositories,
+    safefiles,
+    samefile,
     syncblock,
     syncrules,
     watch,
@@ -114,9 +116,9 @@ def tool_root(projects: Path) -> Path | None:
     project.toml, where init would otherwise write one at a guess. None for every other checkout, a lane's
     tree among them, and for `projects` itself, which holds every project."""
     root = dispatch.CHECKOUT.parent.parent
-    if dispatch.CHECKOUT.parent.name != "src" or events.same(root, projects):
+    if dispatch.CHECKOUT.parent.name != "src" or samefile.same(root, projects):
         return None
-    return root if events.within(root, projects) or (root / "project.toml").is_file() else None
+    return root if samefile.within(root, projects) or (root / "project.toml").is_file() else None
 
 
 def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path], bytes, bytes]:
@@ -135,12 +137,12 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
     registers on this machine. Refused, too, where `root` is `projects` itself, which holds every project.
     With `new`, `root` is one init is about to write the skeleton project.toml in, a project that lists no
     repo, so each refusal comes before init writes anything in the folder."""
-    if not events.within(root, projects):
+    if not samefile.within(root, projects):
         raise Refused(
             f"{root} is not under {projects}, the Syncthing folder steward sets up (DESIGN §6.1), so it "
             "syncs to no other machine; move the project there"
         )
-    if events.same(root, projects):
+    if samefile.same(root, projects):
         raise Refused(
             f"{root} is the Syncthing folder that holds every project, so it is none itself; make the "
             "project in a directory under it"
@@ -194,7 +196,7 @@ def planned(projects: Path, root: Path, *, new: bool = False) -> tuple[list[Path
 
 def _reached(projects: Path, root: Path, roots: list[Path]) -> None:
     """Refused where `root` is none of `roots`, which the scan found."""
-    if not any(events.same(found, root) for found in roots):
+    if not any(samefile.same(found, root) for found in roots):
         raise Refused(
             f"steward's scan of {projects} does not reach {root}, as it enters no project, checkout, .git "
             "or node_modules on its way, so no block of .stignore would exclude what steward makes "
@@ -230,8 +232,8 @@ def added(projects: Path, root: Path, *, new: bool = False) -> tuple[dict[Path |
     left = None if has is None else faults  # a first block waits for each cause
     named = syncrules.under(projects, root) if new else None
     roots, others = scan(projects, named, out, left)
-    known = any(events.within(root, at) for at in (*faults, *map(projects.joinpath, out)))
-    if events.within(root, projects) and not known and (has is None or (root / "project.toml").is_file()):
+    known = any(samefile.within(root, at) for at in (*faults, *map(projects.joinpath, out)))
+    if samefile.within(root, projects) and not known and (has is None or (root / "project.toml").is_file()):
         with _left_out(left, root):
             _reached(projects, root, roots)
     blocks, others = _blocks(projects, roots, others, named, faults)
@@ -259,7 +261,7 @@ def _blocks(
     lists. A project.toml that does not load refuses, or leaves its project out (`_left_out`)."""
     blocks: dict[PurePosixPath, set[str]] = {}
     # The tool's clone syncs by no folder, its root's project.toml there or not (#471); no root outside it
-    if (tool := tool_root(projects)) and events.within(tool, projects):
+    if (tool := tool_root(projects)) and samefile.within(tool, projects):
         blocks[PurePosixPath(*syncrules.under(projects, tool).relative_to(projects).parts)] = {
             dispatch.CHECKOUT.name
         }
@@ -306,7 +308,7 @@ def write(projects: Path, environ: Mapping[str, str], plan: Callable[[], tuple[T
             found, kept, text = plan()
         if kept != text:
             repositories.written(
-                path, stat.S_IFREG, functools.partial(events.replace, path, text, top=projects)
+                path, stat.S_IFREG, functools.partial(safefiles.replace, path, text, top=projects)
             )
     return found, kept, text
 
@@ -324,12 +326,12 @@ def keep_out(root: Path, project: config.Config, environ: Mapping[str, str]) -> 
         """`added`'s plan, refused before `write` writes it."""
         faults, kept, text = added(projects, root)
         for place, fault in faults.items():
-            if isinstance(place, Path) and events.within(root, place):
+            if isinstance(place, Path) and samefile.within(root, place):
                 raise fault
         syncblock.keeps(projects, root, [repo.name for repo in project.repos], text)
         return faults, kept, text
 
-    if events.within(root, projects):
+    if samefile.within(root, projects):
         write(projects, environ, plan)
 
 
@@ -347,7 +349,7 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
     path, causes = projects / ".stignore", {}
     faults, kept, text = {}, b"", b""
     try:
-        if events.within(root, projects) or syncblock.block(path, ignorefile.held(path)) is not None:
+        if samefile.within(root, projects) or syncblock.block(path, ignorefile.held(path)) is not None:
             faults, kept, text = write(projects, environ, functools.partial(added, projects, root))
     except watch.ERRORS as error:
         faults = {path: error}

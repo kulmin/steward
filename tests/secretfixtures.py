@@ -16,7 +16,7 @@ import threading
 import pytest
 from helpers import CHECKOUT, TIMEOUT, write_script
 
-from steward import doctor, events, process
+from steward import doctor, eventread, process
 
 # Made at run time and shaped like no token the scrub knows, so only construction keeps it out of a record.
 VALUE = "correct-horse-" + "battery-staple"
@@ -201,7 +201,7 @@ def located(project, folder):
 
 
 def logged(project):
-    return b"".join(path.read_bytes() for path in events.log_files(project))
+    return b"".join(path.read_bytes() for path in eventread.log_files(project))
 
 
 def kinds(project):

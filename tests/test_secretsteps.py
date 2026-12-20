@@ -12,7 +12,7 @@ import secretfixtures
 from secretagentfixtures import terminal
 from secretfixtures import READ_ONLY, configure, refused_on
 
-from steward import cli, events, secretsocket
+from steward import cli, safefiles, secretsocket
 from steward.refusals import RESTORE
 
 # The fixture of secret's tests
@@ -89,7 +89,7 @@ def test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows(
     other = ": another user owns it; give it back to yours (`chown`), or remove it, and steward makes it anew"
     file = ": it, or a folder above it, is not a directory; move that away, and steward makes the folder anew"
     denied = f"; make {local}{RESTORE}. The system said: [Errno 13] Permission denied: '{folder}'"
-    linked = f": it is a link, so steward does not use it: {events.REMEDY}. It leads to: "
+    linked = f": it is a link, so steward does not use it: {safefiles.REMEDY}. It leads to: "
     inner = elsewhere / "inner"
     ruled = (
         ": the system does not permit it (EPERM), which no permission bit or flag gives here, as a sandbox "

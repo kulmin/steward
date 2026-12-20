@@ -6,7 +6,7 @@ import tracemalloc
 import pytest
 from helpers import steward
 
-from steward import doctorsecrets, events, scrub
+from steward import doctorsecrets, eventread, events, scrub
 
 # Built at run time, so no secret-shaped literal sits in the repo for a scanner to flag. Each starts with the
 # secret itself, so a test can put any character right before it.
@@ -62,7 +62,7 @@ def test_a_refused_note_names_the_pattern_never_the_value_and_writes_nothing(pro
     assert result.returncode == 1
     assert "GitHub token" in result.stderr
     assert token not in result.stderr + result.stdout
-    assert events.log_files(project) == []
+    assert eventread.log_files(project) == []
 
 
 def test_a_refused_blob_is_never_stored(project):
@@ -90,7 +90,7 @@ def test_a_secret_after_any_escaped_character_is_refused_and_writes_nothing(proj
             continue
         leaked.append(f"U+{ord(char):04X}")
     assert leaked == []
-    assert events.log_files(project) == []
+    assert eventread.log_files(project) == []
 
 
 # Terminal control sequences an agent prints, whose final byte is a letter or digit: a CSI by ESC or by its C1
@@ -142,7 +142,7 @@ def test_a_secret_after_a_terminal_control_sequence_is_refused_and_writes_nothin
             continue
         leaked.append(repr(sequence))
     assert leaked == []
-    assert events.log_files(project) == []
+    assert eventread.log_files(project) == []
 
 
 # The worst shapes for time and memory, of 0.5 to 2 MiB. A closing quote's UTF-8 read as Latin-1 holds U+009D,

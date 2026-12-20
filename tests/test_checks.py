@@ -18,7 +18,7 @@ from contextlib import closing
 import pytest
 from helpers import ADOPT, CHECKOUT, TIMEOUT, declare, soon, steward, transitions, write_script
 
-from steward import cache, checks, events, gitrun, process, renewal, watch, watchcmd
+from steward import cache, checks, eventread, events, gitrun, process, renewal, watch, watchcmd
 from steward.log import CUT, ERROR_BYTES
 
 WAITID = getattr(os, "waitid", None)  # Linux's; macOS's Python has none
@@ -180,7 +180,7 @@ def test_a_runner_prints_its_groups_line_past_one_nested_deeper_than_sqlite_read
     forged = {**real, "id": events.ulid(0), "hlc": "1000000000000-0000", "subject": "check:x"}
     del forged["data"]  # written as text, as a decoder may refuse to read it as deep as SQLite refuses
     deep = '"data": {"check": "x", "group": "h", "deep": ' + "[" * 1100 + "]" * 1100 + "}"
-    with next((events.log_dir(project) / real["host"]).glob("*.jsonl")).open("a") as log:
+    with next((eventread.log_dir(project) / real["host"]).glob("*.jsonl")).open("a") as log:
         log.write(json.dumps(forged)[:-1] + ", " + deep + "}\n")
     monitor = {"host": real["host"], "cursor": None}
     file = cache.monitors_dir(project) / "checks g.json"

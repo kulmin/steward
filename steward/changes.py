@@ -15,7 +15,18 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import dispatch, events, filesystem, gitrun, laneaction, linkcheck, noask, owngit
+from steward import (
+    dispatch,
+    filesystem,
+    gitrun,
+    laneaction,
+    linkcheck,
+    noask,
+    owngit,
+    safefiles,
+    samefile,
+    shapes,
+)
 from steward.refusals import Marked, Refusal
 
 # A tree's uncommitted changes but what its index stages (`changed`), read without a submodule's git, which
@@ -57,7 +68,7 @@ class Submodule(NamedTuple):
 @contextlib.contextmanager
 def scratch_common(source: Path, store: Path | None = None) -> Iterator[Path]:
     """A common directory of a check's own, in a scratch directory outside every lane's sandbox, reached with
-    no link on the way (`events.beneath`; what follows goes by path after the walk, DESIGN §2), which holds
+    no link on the way (`safefiles.beneath`; what follows goes by path after the walk, DESIGN §2), which holds
     the check's own index too and goes with it: steward's config (`own_common`), all else git reads there
     linked to `store`, steward's own common directory by default, or a submodule's git directory, whose
     objects a store of the scratch's own borrows instead (`objects/info/alternates`, by a fixed path through a
@@ -66,7 +77,7 @@ def scratch_common(source: Path, store: Path | None = None) -> Iterator[Path]:
     takes other text for HEAD's (`$Id: … $` for `$Id$`), so no attribute the tree or HEAD sets hides an edit
     there."""
     own = owngit.own_common(source)
-    os.close(events.beneath(events.local_dir(source.parent.parent), own.parent))
+    os.close(safefiles.beneath(safefiles.local_dir(source.parent.parent), own.parent))
     with tempfile.TemporaryDirectory(prefix=".index.", dir=own.parent) as scratch:
         common = Path(scratch, "common")
         (common / "info").mkdir(parents=True)
@@ -232,7 +243,7 @@ def changed(
         else:
             excludes = "" if home is None else f"{home}/.config/git/ignore"
         written = (dispatch.worktrees_dir(source.parent.parent), Path(launch["gitdir"]).parent.parent)
-        if not os.path.isabs(excludes) or any(events.within(excludes, at) for at in written):
+        if not os.path.isabs(excludes) or any(samefile.within(excludes, at) for at in written):
             excludes = ""
         compared = zip(rules.items(), hashed, strict=False)
         trusted = {path for (path, oid), raw in compared if raw == oid} | ({excludes} - {""})
@@ -265,7 +276,7 @@ def _foreign(worktree: Path, name: str, theirs: Callable[[bytes], bool]) -> bool
     cannot be read as a regular file below the tree (a link or a directory there or on the way counts); gone,
     it holds nothing."""
     try:
-        return not theirs(events.contents(worktree / name, whose="steward", top=worktree))
+        return not theirs(safefiles.contents(worktree / name, whose="steward", top=worktree))
     except FileNotFoundError:
         return False
     except OSError:
@@ -277,13 +288,13 @@ def _claude_lock(text: bytes) -> bool:
     its session id, pid, process start (optional) and acquisition time, as 2.1.322 writes it, and the hash of
     the machine it runs on (optional), which 2.1.346 adds as 64 hex digits, each of its type, in at most 512
     bytes (2.1.322 writes about 120, 2.1.346 about 200), so no text of the lane's hides there."""
-    record = events.parsed(text)
+    record = shapes.parsed(text)
     shape = {"sessionId": str, "pid": int, "procStart": str, "machineHash": str, "acquiredAt": int}
     return (
         len(text) <= 512
         and isinstance(record, dict)
         and {"sessionId", "pid", "acquiredAt"} <= record.keys() <= shape.keys()
-        and events.fits(record, shape)
+        and shapes.fits(record, shape)
     )
 
 

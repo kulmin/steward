@@ -16,7 +16,7 @@ from pathlib import Path
 
 # `locks` loads here, before any step: a lock's refusal at the open-file limit (`locks.refused`) can load no
 # module to word itself (#417)
-from steward import events, locks
+from steward import locks, safefiles
 from steward.refusals import Marked, Refusal, Written
 
 # What a `keepassxc` read says, before any event and any prompt, when no agent holds the vault
@@ -67,7 +67,7 @@ CAUSES = (  # (steps, errnos or None, check, cause and fix, whether the system's
         ("prepare", "chdir"),
         None,
         LINKED,
-        f": it is a link, so steward does not use it: {events.REMEDY}",
+        f": it is a link, so steward does not use it: {safefiles.REMEDY}",
         False,
     ),
     (

@@ -16,7 +16,6 @@ from steward import (
     config,
     dispatch,
     environment,
-    events,
     expect,
     laneaction,
     laneretire,
@@ -27,6 +26,7 @@ from steward import (
     plaintmux,
     redispatch,
     refusals,
+    shapes,
     startchecks,
 )
 from steward.log import ERRORS, recordable
@@ -249,7 +249,7 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         lane["server"] = str(plaintmux.socket(launch, environ))
     # Each fenced event marked (`cache.FENCED`), as `steward log` and the viewer mark it: never applied
     if args.json:
-        shown = [{**events.parsed(event["line"]), "fenced": bool(event["fenced"])} for event in history]
+        shown = [{**shapes.parsed(event["line"]), "fenced": bool(event["fenced"])} for event in history]
         print(json.dumps({"lane": lane, "events": shown}, indent=2))
         return 0
     for key, value in lane.items():

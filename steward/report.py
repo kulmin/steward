@@ -18,7 +18,7 @@ import zoneinfo
 from contextlib import closing
 from pathlib import Path
 
-from steward import blobs, cache, cli, config, environment, events, lanes, log, now
+from steward import blobs, cache, cli, config, environment, events, lanes, log, now, safefiles
 from steward.project import resolve, working_dir
 from steward.refusals import Refusal, Written, parts
 
@@ -149,15 +149,15 @@ def _append(root: Path, kind: str, actor: str, subject: str, data: dict, *conten
 
 def _read(path: Path | None) -> bytes:
     """The bytes of the regular file at `path`, opened never through a link and never blocking, and checked on
-    its descriptor (`events.regular`), or of stdin when `path` is None; refused for a link, a FIFO, a device
-    or a directory, and for more than MAX_ATTACHMENT bytes."""
+    its descriptor (`safefiles.regular`), or of stdin when `path` is None; refused for a link, a FIFO, a
+    device or a directory, and for more than MAX_ATTACHMENT bytes."""
     if path is None:
         content = cli.stdin("give --file a file", MAX_ATTACHMENT + 1)
         if len(content) > MAX_ATTACHMENT:
             raise Refusal(f"refused: stdin holds over the {MAX_ATTACHMENT} bytes a report may take")
         return content
     try:
-        descriptor = events.regular(path, os.O_RDONLY | os.O_NOFOLLOW)
+        descriptor = safefiles.regular(path, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError as error:
         if error.errno not in (errno.ELOOP, errno.EINVAL):  # a link, or fstat finds no regular file
             raise

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from steward import events, lanes, orca, orcaterminals, orcaworkers
+from steward import lanes, orca, orcaterminals, orcaworkers, samefile
 from steward.refusals import Marked, Refusal, Written, parts
 
 RELEASED = ("released", "already_released")  # worker-release states in which the agent's terminal is closed
@@ -93,7 +93,7 @@ class OrcaStop:
         kept = kept.marked("The terminal", Written(terminal))
         remedy = f"; close it, then retire or resume {lane} again, with `--agent-stopped` once it is stopped"
         recorded = (record.get("worktree"), record.get("resolved"))  # by identity: Orca may name it otherwise
-        if not at or not any(path and events.same(at, path) for path in recorded):
+        if not at or not any(path and samefile.same(at, path) for path in recorded):
             where = "elsewhere than at the lane's worktree" if at else "at no worktree"
             refusal = kept.then(f", and it runs {where}, so steward leaves it", remedy)
             return refusal.marked("It runs at", *((Written(at),) if at else ()))

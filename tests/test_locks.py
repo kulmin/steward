@@ -6,7 +6,7 @@ import sys
 import pytest
 from helpers import steward, write_script
 
-from steward import cache, events, inbox, init, lanes, watch, watchcmd
+from steward import cache, inbox, init, lanes, safefiles, watch, watchcmd
 from steward.expect import close_lane as expectations_close
 from steward.orca import call as orca_call
 from steward.orcaworkers import ensure_run
@@ -114,7 +114,7 @@ def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(
     # lock of the projects' registry, which `steward init` takes. The step names a directory the system lets
     # steward reach, so it recovers.
     tops = {"init lock": registry_path(os.environ).parent, "first init lock": tmp_path / "config"}
-    top = tops.get(taker, events.local_dir(project))
+    top = tops.get(taker, safefiles.local_dir(project))
     top.mkdir(exist_ok=True)
     bit, mode, refused, cause = LOCKS[taker]
     for directory in (cache.monitors_dir(project), lanes.state_dir(project)):

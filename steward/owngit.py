@@ -13,7 +13,7 @@ import tempfile
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
-from steward import dispatch, events, gitrun, linkcheck
+from steward import dispatch, gitrun, linkcheck, safefiles, samefile
 from steward.project import ProjectError, registered
 from steward.refusals import Marked, Refusal, Refused, Written, parts
 
@@ -125,10 +125,10 @@ def own_common(source: Path) -> Path:
             raise Refusal(*once.marked("The line", Written(f"{key} = {value or ''}")))
     partial = None
     try:
-        # made with no link on the way (`events.beneath`); what follows goes by path after the walk, steward's
-        # steps as git's (DESIGN §2), and `linkcheck.planted` checks again before the first git through the
-        # links
-        os.close(events.beneath(events.local_dir(source.parent.parent), own.parent, make=True))
+        # made with no link on the way (`safefiles.beneath`); what follows goes by path after the walk,
+        # steward's steps as git's (DESIGN §2), and `linkcheck.planted` checks again before the first git
+        # through the links
+        os.close(safefiles.beneath(safefiles.local_dir(source.parent.parent), own.parent, make=True))
         partial = Path(tempfile.mkdtemp(prefix=f".{source.name}.", dir=own.parent))  # whole, or never `own`
         config = str(partial / "config")
         for key, valued, value in (entry.partition("\n") for entry in found.split("\0") if entry):
@@ -265,26 +265,26 @@ def settings(
 def lane_written(roots: Iterable[Path], path: Path) -> bool:
     """Whether a lane that cannot write a git config may write the file `path`, as git names it, or swap it,
     or a directory on its way, for a link once git read it: whether `path` or any directory it names is,
-    by its real path and its identity (`events.identity`), so no link, nor a name in another case or form that
-    a filesystem folds, leads past it, where a Codex lane's sandbox grants it writes (`plainargv.launch_args`)
-    below each project root of `roots`, those steward runs lanes of on this host (`project.registered`):
-    `state/`, `local/cache`, every lane's tree and a plain lane's temporary directory (`local/t`); or, of any
-    git directory, all `lanetree.git_dirs` grants there (`linkcheck.GIT_WRITTEN`). Not /tmp nor the TMPDIR it
-    writes too, which every process of the host may write, nor a link of the owner's whose target a lane swaps
-    once git read it (DESIGN, known limits)."""
+    by its real path and its identity (`samefile.identity`), so no link, nor a name in another case or form
+    that a filesystem folds, leads past it, where a Codex lane's sandbox grants it writes
+    (`plainargv.launch_args`) below each project root of `roots`, those steward runs lanes of on this host
+    (`project.registered`): `state/`, `local/cache`, every lane's tree and a plain lane's temporary directory
+    (`local/t`); or, of any git directory, all `lanetree.git_dirs` grants there (`linkcheck.GIT_WRITTEN`). Not
+    /tmp nor the TMPDIR it writes too, which every process of the host may write, nor a link of the owner's
+    whose target a lane swaps once git read it (DESIGN, known limits)."""
     tops = [
         top
         for project in roots
-        for local in (events.local_dir(project),)
+        for local in (safefiles.local_dir(project),)
         for top in (project / "state", local / "cache", local / "t", dispatch.worktrees_dir(project))
     ]
-    keys = [events.identity(top) for top in tops]
+    keys = [samefile.identity(top) for top in tops]
     for named in (path, *path.parents):
-        real = Path(events.real(named))
-        if any(events.identity(up) in keys for up in (real, *real.parents)) or any(
+        real = Path(samefile.real(named))
+        if any(samefile.identity(up) in keys for up in (real, *real.parents)) or any(
             os.path.isdir(up / "objects")
             and os.path.lexists(up / "HEAD")
-            and any(events.same(below, up / name) for name in linkcheck.GIT_WRITTEN)
+            and any(samefile.same(below, up / name) for name in linkcheck.GIT_WRITTEN)
             for below, up in zip((real, *real.parents), real.parents, strict=False)
         ):
             return True

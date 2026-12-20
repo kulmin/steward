@@ -30,6 +30,7 @@ from steward import (
     blobs,
     cache,
     clock,
+    eventread,
     events,
     lanecmd,
     lanes,
@@ -39,6 +40,8 @@ from steward import (
     orcamessages,
     orcaworkers,
     renewal,
+    safefiles,
+    shapes,
     watch,
 )
 from steward.orca import said
@@ -175,7 +178,7 @@ def deliver(
     waits for a watcher's pull, which may wait for minutes. Returns why this process cannot pull, by Run (or,
     for a drain's pull, why it holds a batch it read), as a refusal's parts, the remedy that text names, by
     Run, and whether Orca answered a pull."""
-    directory, local = cache.monitors_dir(root), events.local_dir(root)
+    directory, local = cache.monitors_dir(root), safefiles.local_dir(root)
     unpulled: dict[str, tuple[str, ...]] = {}
     remedies: dict[str, str] = {}
     answered = False
@@ -290,22 +293,22 @@ def kept(root: Path) -> set[str]:
     live lane records it or not, so a message a lane sent before its retire is logged, however late a pull
     reads it (#140, #143)."""
     # None when there is none yet, or one cut off before its rename, unreachable or written by hand
-    return set(events.stored(cache.monitors_dir(root) / KEPT, [str], top=events.local_dir(root)) or ())
+    return set(shapes.stored(cache.monitors_dir(root) / KEPT, [str], top=safefiles.local_dir(root)) or ())
 
 
 def keep(root: Path, run: str, mark: bool) -> None:
     """Mark `run` kept, or clear it. Under a lock, as a retire marks a Run while a pull clears another. Both
     the lock and the file are under `local/`, so a refusal of either takes the one form (`locks.refused`)."""
-    path, local = cache.monitors_dir(root) / KEPT, events.local_dir(root)
+    path, local = cache.monitors_dir(root) / KEPT, safefiles.local_dir(root)
     keeps = "steward cannot record which Orca Runs it keeps pulling"
     try:
         with locks.locked(path.with_name(f"{KEPT}.lock"), top=local, cause=keeps):
             runs = kept(root)
             if (run in runs) != mark:
                 runs = runs | {run} if mark else runs - {run}
-                events.replace(path, json.dumps(sorted(runs)), top=local)
+                safefiles.replace(path, json.dumps(sorted(runs)), top=local)
     except OSError as error:
-        if error.errno is None:  # a planted or linked file's refusal, steward's own (`events.replace`)
+        if error.errno is None:  # a planted or linked file's refusal, steward's own (`safefiles.replace`)
             raise
         raise Refusal(*locks.refused(keeps, local, error)) from None
 
@@ -387,7 +390,7 @@ def _deliveries(
 ) -> list[tuple[dict, list[sqlite3.Row | None]]]:
     """Each delivery's data and entries, in log order, None for an entry (or the blob of an over-long entry
     list) not synced here yet; with `pending`, only those not acknowledged. One whose id steward never makes
-    (`events.ID`), which a lane may forge, is none, so no ack lists it."""
+    (`eventread.ID`), which a lane may forge, is none, so no ack lists it."""
     acked = set()
     for row in cache.query(connection, kind="inbox.acked"):
         with contextlib.suppress(blobs.BlobError, OSError):  # its blob not synced yet: nothing acked yet
@@ -396,7 +399,7 @@ def _deliveries(
     found = []
     for row in cache.query(connection, kind="inbox.delivery"):
         data = lanes.event_data(row)
-        known = isinstance(data.get("id"), str) and events.ID.fullmatch(data["id"])
+        known = isinstance(data.get("id"), str) and eventread.ID.fullmatch(data["id"])
         if known and not (pending and data["id"] in acked):
             try:
                 data["entries"] = _list(root, row, "entries")
@@ -420,7 +423,7 @@ def _list(root: Path, row: sqlite3.Row, key: str) -> list[str]:
     line is a blob of its JSON (BlobError or OSError until that blob syncs)."""
     value = lanes.event_data(row).get(key)
     if isinstance(value, str):
-        value = events.parsed(blobs.text_of(root, value))
+        value = shapes.parsed(blobs.text_of(root, value))
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 

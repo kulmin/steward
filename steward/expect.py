@@ -36,7 +36,21 @@ import zoneinfo
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import cache, clock, config, events, lanes, locks, log, process, scrub, watch
+from steward import (
+    cache,
+    clock,
+    config,
+    eventread,
+    events,
+    lanes,
+    locks,
+    log,
+    process,
+    safefiles,
+    scrub,
+    shapes,
+    watch,
+)
 from steward.config import parse_duration
 from steward.lanes import as_text
 from steward.project import resolve, working_dir
@@ -135,7 +149,7 @@ def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 def _write_check(root: Path, path: Path | None, command: str) -> None:
     """This host's copy of a check command, at its `_check_path`."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL  # never through a link, here or on the way
-    descriptor = events.regular(path, flags, 0o600, top=events.local_dir(root))
+    descriptor = safefiles.regular(path, flags, 0o600, top=safefiles.local_dir(root))
     with os.fdopen(descriptor, "w", encoding="utf-8") as file:
         file.write(command)
 
@@ -183,7 +197,7 @@ def _locked(root: Path) -> contextlib.AbstractContextManager[bool]:
     """The lock `expect close` and the watcher's MET or OVERDUE take, reached from `local/` (#227)."""
     judges = "steward cannot take the expectations' lock, so it neither closes nor judges one"
     path = cache.monitors_dir(root) / "expectations.state.lock"
-    return locks.locked(path, top=events.local_dir(root), cause=judges)
+    return locks.locked(path, top=safefiles.local_dir(root), cause=judges)
 
 
 def list_open(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
@@ -290,7 +304,7 @@ def _logged(
 def requests(root: Path) -> list[dict]:
     """Every owner request this host's record holds (`REQUESTS`), resolved ones too. A hand may write it, so
     an entry counts only with each field of its shape, and an id `owner request` makes."""
-    found = events.stored(cache.monitors_dir(root) / REQUESTS, [{}], top=events.local_dir(root)) or []
+    found = shapes.stored(cache.monitors_dir(root) / REQUESTS, [{}], top=safefiles.local_dir(root)) or []
     return [each for each in found if _shaped(each)]
 
 
@@ -298,7 +312,7 @@ def _shaped(each: object) -> bool:
     """Whether `each` is an owner request of its shape: each field a string, its id one `owner request`
     makes."""
     return (
-        events.fits(each, REQUEST)
+        shapes.fits(each, REQUEST)
         and all(isinstance(each.get(key), str) for key in (*LOGGED, "state"))
         and REQUEST_ID.fullmatch(each["id"]) is not None
     )
@@ -313,7 +327,7 @@ def open_requests(root: Path) -> list[dict]:
 
 
 def _store(root: Path, found: list[dict]) -> None:
-    events.replace(cache.monitors_dir(root) / REQUESTS, json.dumps(found), top=events.local_dir(root))
+    safefiles.replace(cache.monitors_dir(root) / REQUESTS, json.dumps(found), top=safefiles.local_dir(root))
 
 
 def _digest(request: Mapping) -> str:
@@ -516,10 +530,10 @@ def _passes(root: Path, check: Path | None, environ: Mapping[str, str]) -> bool:
     if check is None:
         return False
     try:
-        command = events.contents(check, top=events.local_dir(root)).decode()
+        command = safefiles.contents(check, top=safefiles.local_dir(root)).decode()
     except FileNotFoundError:
         return False
-    except (OSError, ValueError) as error:  # unreadable (`events.contents`), or not UTF-8
+    except (OSError, ValueError) as error:  # unreadable (`safefiles.contents`), or not UTF-8
         failure = error
     else:
         try:
@@ -562,7 +576,7 @@ watch.WATCHERS["expectations"] = watch.Watcher(
 def _project(connection: sqlite3.Connection, event: dict) -> None:
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
     ident, kind, at = data.get("id"), event["kind"], as_text(event.get("ts"))
-    if not isinstance(ident, str) or not events.ID.fullmatch(ident):  # a forged one, which `_close` names
+    if not isinstance(ident, str) or not eventread.ID.fullmatch(ident):  # a forged one, which `_close` names
         return
     if kind == "expect.added":  # the first: a lane's later one under the same id never rewrites it
         connection.execute(

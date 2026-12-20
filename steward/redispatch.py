@@ -6,7 +6,7 @@ import argparse
 import shlex
 from pathlib import Path
 
-from steward import config, events, gitrun, laneaction, lanes, lanestart, lease, park
+from steward import config, eventread, gitrun, laneaction, lanes, lanestart, lease, park, shapes
 from steward.refusals import Marked, Refusal, Refused, Written
 
 # What a `lane.parked` holds, each also None, as `laneretire._parked` writes it: the commit origin's branch of
@@ -90,7 +90,7 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
         # carries the start, so one this steward cannot run waits for one that can, never a `lane start`
         # while a release may carry the vouch on to a redispatch elsewhere
         if not (
-            events.fits(started, park.STARTED)
+            shapes.fits(started, park.STARTED)
             and kind in config.LANE_KINDS
             and started.get("agent") in config.AGENTS
         ):
@@ -106,9 +106,9 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
             )
         # A park steward never writes is a lane's, in root's form: no head or report is taken from it
         if not (
-            events.fits(parked, PARKED)
+            shapes.fits(parked, PARKED)
             and gitrun.SHA.fullmatch(parked.get("head") or "")
-            and (parked.get("report") is None or events.ID.fullmatch(parked["report"]))
+            and (parked.get("report") is None or eventread.ID.fullmatch(parked["report"]))
         ):
             if not gate and args.head is None:
                 raise Refused(

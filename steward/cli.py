@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import AnyStr
 
-from steward import __version__, children, environment, lanerecord, log, project
+from steward import __version__, children, environment, lanerecord, log, project, watchcmd
 from steward.commands import COMMANDS, LANE, READ, Command
 from steward.project import ProjectError, resolve, stored, working_dir
 from steward.refusals import Refused, Written, parts
@@ -114,7 +114,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # outlives it; a signal the caller ignores, as nohup ignores SIGHUP, stays ignored.
     children.catch(children.leave, signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     if tried := os.environ.get(TRIED):  # a running watcher's trial of this code, by what its exec passes
-        _parsed(json.loads(tried))
+        watchcmd.usage(_parsed(json.loads(tried)))
     args = _parsed(argv)
     action = getattr(args, "action", None)
     name = " ".join(filter(None, (args.command, action)))

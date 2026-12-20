@@ -19,7 +19,8 @@ from steward.refusals import Refusal, Written
 
 RENEWED = "STEWARD_RENEWED"  # names the lock's descriptor to the process a watcher execs (`Renewal`)
 # The arguments a watcher's exec will pass, as JSON, which the trial (`starts`) has the new code's command
-# line parse before it prints its help (`cli.main`), so no watcher goes over to code that refuses them (#756)
+# line parse and check (`cli.main`) before it prints its help, so no watcher goes over to code that refuses
+# them (#756)
 TRIED = "STEWARD_TRIED"
 # What `watch --help` says of code that takes a stop held over a watcher's exec (`Renewal.go`), which a
 # trial requires (`starts`): code from before would ignore every stop after the exec

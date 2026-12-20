@@ -96,21 +96,27 @@ def _interval(text: str) -> float:
     return seconds
 
 
+def usage(args: argparse.Namespace) -> None:
+    """A usage error, exit 2, for arguments argparse takes but the watcher does not; a running watcher's trial
+    of the tool's new code (`cli.main`) checks them too, so none goes over to code that refuses them."""
+    watcher = watch.WATCHERS.get(args.watcher)
+    if watcher is None and (args.group or args.wake or args.parent):
+        takes = "takes no group, --wake or --parent"
+    elif watcher and watcher.grouped != bool(args.group):
+        takes = "takes the group of checks it runs" if watcher.grouped else "takes no group"
+    else:
+        return
+    print(f"steward watch: usage error: `steward watch {args.watcher}` {takes}", file=sys.stderr)
+    raise SystemExit(2)
+
+
 def run(args: argparse.Namespace) -> int:
     # `ready` foresees the next start, which reads the cwd anew, so it reads it anew too, never this start's
     # (`working_dir`): a cwd removed since refuses that start (`cli._refusal`), which must not take over.
     renewal = Renewal(os.environ.pop(RENEWED, None), lambda: resolve(args.project, environ, Path.cwd()))
     environ, watcher, parent = dict(os.environ), watch.WATCHERS.get(args.watcher), args.wake or args.parent
-    if watcher is None and (args.group or parent):
-        takes = "takes no group, --wake or --parent"
-    elif watcher and watcher.grouped != bool(args.group):
-        takes = "takes the group of checks it runs" if watcher.grouped else "takes no group"
-    else:
-        takes = None
     try:
-        if takes:
-            print(f"steward watch: usage error: `steward watch {args.watcher}` {takes}", file=sys.stderr)
-            return 2
+        usage(args)
         ended = process.ends(parent) if parent else None  # the root that armed it has ended
         if ended and ended() and renewal.handed is None:  # gone over, it records its stop (#749)
             return 0

@@ -23,6 +23,7 @@ from steward import (
     init,
     launch,
     lease,
+    leasechange,
     locks,
     log,
     mcp,
@@ -208,7 +209,7 @@ def _lease(root: Path, project: config.Config, environ: dict[str, str]) -> tuple
     """Take the lease no machine ever held, and say who holds it (None for a project without one) and whether
     it is released. Refused while another machine holds it, never a steal, and where origin cannot say. One a
     machine released stays: `steward resume` takes over what a handoff parked, which a plain take gives up
-    (`lease.take`)."""
+    (`leasechange.take`)."""
     if (repo := lease.arbiter(project)) is None:
         return None, False
     zone, here = zoneinfo.ZoneInfo(project.timezone), events.host_id(root, environ, create=True)
@@ -217,8 +218,10 @@ def _lease(root: Path, project: config.Config, environ: dict[str, str]) -> tuple
         last = lease.current(root, source, url, here, environ)
         if last and last.released_at:
             return f"{last.line(zone)}: {lease.RESUME}", True
-        return lease.take(root, source, url, last, "", steal=False, environ=environ, zone=zone)[0], False
-    except lease.Landed as error:  # it is this machine's, and the next read of it logs that
+        return leasechange.take(root, source, url, last, "", steal=False, environ=environ, zone=zone)[
+            0
+        ], False
+    except leasechange.Landed as error:  # it is this machine's, and the next read of it logs that
         return f"taken (epoch {error.epoch}), not logged here yet: {log.recordable(*parts(error))}", False
 
 

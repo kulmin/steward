@@ -16,7 +16,7 @@ import pytest
 from handofffixtures import logged, refused
 from helpers import PEER, write_script
 from lanefixtures import git
-from test_lease import OTHER, commit, host
+from leasefixtures import OTHER, commit, host
 
 from steward import (
     blobs,
@@ -26,6 +26,7 @@ from steward import (
     lanes,
     lease,
     locks,
+    park,
     resumelease,
     safefiles,
     secretsocket,
@@ -248,7 +249,7 @@ def test_a_handoffs_release_vouches_for_each_lane_its_vouch_record_holds_unused_
         digests[lane] = digested(started)
     took = lease.Lease("", OTHER, 1, "", "2026-11-08T00:00:00Z", "2026-11-08T00:00:00Z")
     resumelease.record_vouched(lab.root, took._replace(parked=tuple(digests.items())))
-    with lease.vouching(lab.root) as found:  # as the redispatch's start records it
+    with park.vouching(lab.root) as found:  # as the redispatch's start records it
         found["lane_3"] = (digests["lane_3"], "lane_4")
     lanes.append(lab.root, "lane_3", "lane.redispatched", {"as": "lane_4"}, environ, by="root")
     started = {"lane": "lane_3", "kind": "author", "repo": "app", "backend": "plain", "agent": "claude"}

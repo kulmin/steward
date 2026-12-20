@@ -24,7 +24,6 @@ from steward import (
     lanes,
     lanetree,
     lanework,
-    lease,
     linkcheck,
     log,
     owngit,
@@ -354,12 +353,12 @@ def _parked(root: Path, lane: str, environ: Mapping[str, str]) -> None:
     """Record the lane parked (`lane.parked`), once, when a park (`retire`) recorded on this host's launch
     record the tip it checked (`parked`): with that tip and the latest report it opened, which a redispatch
     starts it again from, on any machine; vouched for first, by its start's digest, in the vouch record
-    (`lease.vouching`), which the release of `handoff --park` carries. The caller holds the lane's lock."""
+    (`park.vouching`), which the release of `handoff --park` carries. The caller holds the lane's lock."""
     launch = lanes.owned(root, lane)
     if not park.unrecorded(root, lane, launch):
         return
     if launch.get("started"):  # an older steward's record holds none, so nothing vouches for it
-        with lease.vouching(root) as found:
+        with park.vouching(root) as found:
             found.setdefault(lane, (launch["started"], None))
     connection = cache.refresh(root)
     try:  # the latest it opened itself, as another lane may open one in its name

@@ -2519,7 +2519,7 @@ that cannot be merged. **So the database is never synced.**
 
 - **Conflict-free by construction.** Each log file has exactly one writing machine. A blob's name is its
   hash, so two machines writing the same blob write identical bytes. Syncthing can therefore never
-  produce a conflict copy in `state/`; any such copy is a bug, which `events` never reads and `resume`
+  produce a conflict copy in `state/`; any such copy is a bug, which `eventread` never reads and `resume`
   refuses to move the root past (§6.6, resume's step 2), and `doctor` FAILs on one in the log with resume's
   step to merge it.
 - **One event per line:**
@@ -4122,7 +4122,7 @@ epoch, and that the owner corrects the cause on this machine.
    naming each one Syncthing did not carry, and resume goes on; without it, the first refuses, naming both
    remedies.
 3. **Lease.** Take it by CAS. A held lease refuses unless `--steal` is used with the owner's OK. It is taken
-   by `lease take`'s own path (`lease.take`), through the arbiter's checkout, cloned first where it is not
+   by `lease take`'s own path (`leasechange.take`), through the arbiter's checkout, cloned first where it is not
    here, and kept when this host holds it already. The CAS expects exactly the lease commit step 2 checked,
    never one read again, so a change that lands on origin between the two refuses the take, naming that the
    lease changed after the check; a run again checks it again. A held lease refuses with its holder and epoch, naming

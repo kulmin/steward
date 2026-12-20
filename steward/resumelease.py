@@ -16,8 +16,10 @@ from steward import (
     events,
     expect,
     lease,
+    leasechange,
     log,
     owngit,
+    park,
     repositories,
     resumecode,
     safefiles,
@@ -78,8 +80,8 @@ def take(
     zone: zoneinfo.ZoneInfo,
     checked: lease.Lease | None,
 ) -> tuple[int | None, lease.Lease | None]:
-    """Step 3: take the lease by compare-and-swap (`lease.take`) after exactly `checked`, the lease step 2
-    checked, never one read again, so a change that lands on origin after that check refuses the take, by
+    """Step 3: take the lease by compare-and-swap (`leasechange.take`) after exactly `checked`, the lease step
+    2 checked, never one read again, so a change that lands on origin after that check refuses the take, by
     name, and a run again checks it again; kept when this host holds it already. One held elsewhere refuses
     with its holder and epoch, unless the owner's `--steal`. Returns the epoch this host holds and the lease
     change it took over from, the parent of its lease commit, whose holder's run step 7 records as ended:
@@ -94,10 +96,10 @@ def take(
     remedy = f"; hand it off there with `steward handoff`, or, if that machine is gone for good, {STEAL}"
     reason = args.reason or "resume"
     try:
-        took, epoch = lease.take(
+        took, epoch = leasechange.take(
             root, source, url, checked, reason, steal=args.steal, environ=environ, zone=zone
         )
-    except lease.Moved as error:
+    except leasechange.Moved as error:
         moved = (
             f"LEASE: it changed on origin after resume checked it, so resume took nothing: it is "
             f"{error.lease.line(zone)} now; run resume again, which checks it again"
@@ -105,7 +107,7 @@ def take(
         raise Refused(moved) from None
     except lease.Unheld as error:
         raise Refusal(*Marked(parts(error)).then(remedy)) from None
-    except lease.Landed as error:
+    except leasechange.Landed as error:
         raise held_refusal(error, error.epoch) from None
     _say(f"lease: {took}")
     try:
@@ -121,7 +123,7 @@ def take(
 
 
 def record_vouched(root: Path, previous: lease.Lease | None) -> None:
-    """Step 3's last part: record in the vouch record, which no lane writes (`lease.vouching`), which a
+    """Step 3's last part: record in the vouch record, which no lane writes (`park.vouching`), which a
     take empties, the lanes that `previous`, the lease change step 3 took over from, by exact ref and
     compare-and-swap, vouched for as parked, each with its start's digest, the only lanes and starts `lane
     redispatch` starts again; none after any change but a release of `handoff --park`'s. A run again, from
@@ -129,11 +131,11 @@ def record_vouched(root: Path, previous: lease.Lease | None) -> None:
     parked = previous.parked if previous else ()
 
     def vouch() -> None:
-        with lease.vouching(root) as found:
+        with park.vouching(root) as found:
             for lane, digest in parked:
                 found.setdefault(lane, (digest, None))
 
-    repositories.written(safefiles.local_dir(root) / lease.VOUCHED, stat.S_IFREG, vouch)
+    repositories.written(safefiles.local_dir(root) / park.VOUCHED, stat.S_IFREG, vouch)
     _say(f"parked: the lease's release vouches for {', '.join(lane for lane, _ in parked) or 'no lane'}")
     if previous and previous.released_at:  # a steal takes over no request
         taken, skipped = expect.take(root, previous.requests, previous.released_at)

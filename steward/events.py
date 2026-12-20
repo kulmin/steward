@@ -138,7 +138,7 @@ def append(
     logged at that clock (`at`), whether its push is in flight or its process died, and the floor sorts after
     the lease it follows and before the change after it, whose clock is above it: so neither fences it. A read
     that finds another host's lease on origin above the epoch here takes the same floor, at that lease's epoch
-    and after its commit's clock (`lease._seen`), so this host's later events are under it. The lock is held
+    and after its commit's clock (`lease.seen`), so this host's later events are under it. The lock is held
     for local work alone, never across a network call, so a writer bound by a deadline (the secret agent's)
     waits on it only that long.
 

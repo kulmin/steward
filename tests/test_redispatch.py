@@ -198,7 +198,7 @@ def test_a_vouch_starts_one_redispatch_at_most_whatever_the_log_says_after(lab, 
         if case == "taken":
             assert f"lane {lane} is no lane this host's vouch record holds" in said.stderr
         else:  # by what its start launched: a cut one none, so a lane started for its work runs it once
-            used = lease.vouched(lab.root)[lane][1]
+            used = park.vouched(lab.root)[lane][1]
             follow = (
                 f"its start launched no agent, so retire it with `steward lane retire {used}`, then start a "
                 "lane for its work with `steward lane start`"
@@ -225,7 +225,7 @@ def _kind(kind):
 REDISPATCH_CUTS = {
     "nothing": (lanes, "write_record", lambda *args: True, "started"),
     "recorded": (laneaction.BACKENDS["plain"], "prepare", lambda *args: True, "retire"),
-    "started": (lease, "vouching", lambda *args: True, "retire"),  # its tree made and its `lane.started`
+    "started": (park, "vouching", lambda *args: True, "retire"),  # its tree made and its `lane.started`
     "vouched": (laneaction.BACKENDS["plain"], "start", lambda *args: True, "unlaunched"),
     "launched": (lanes, "append", _kind("lane.redispatched"), "follow"),
     "redispatched": (lanes, "append", _kind("expect.added"), "follow"),

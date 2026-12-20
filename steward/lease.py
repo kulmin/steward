@@ -1,4 +1,4 @@
-"""`steward lease show|take|release`: one coordinating machine per project at a time (DESIGN §6.2).
+"""The project lease: one coordinating machine per project at a time (DESIGN §6.2).
 
 The arbiter is `refs/steward/lease` on origin of the project's ops repo, else of its primary repo. Each lease
 is a commit whose message records its host, epoch and reason, and a release a commit after it that records
@@ -9,41 +9,25 @@ is fenced (`cache.FENCED`) unless its own host took that lease. Each commit reco
 next change's event is above it, so a change is after the one it replaced in log order whatever the hosts'
 clocks say. Every read but doctor's logs the changes of this host's on origin's lease history that its log
 lacks, as their pushes would have (`current`), and raises this host's epoch to that of another host's lease it
-finds there (`_seen`). `hold` is the check of every command only the holder runs.
+finds there (`seen`). `hold` is the check of every command only the holder runs.
+
+`steward lease` is `leasecmd`; a take and a release push in `leasechange`; the `lease` table is `leaselog`'s;
+the vouch record of parked lanes is `park`'s (`park.vouching`).
 """
 
 from __future__ import annotations
 
-import argparse
 import contextlib
-import os
 import re
-import sqlite3
-import sys
 import zoneinfo
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import (
-    cache,
-    clock,
-    config,
-    eventread,
-    events,
-    expect,
-    gitfetch,
-    gitrun,
-    lanes,
-    locks,
-    log,
-    owngit,
-    safefiles,
-    scrub,
-)
+from steward import clock, config, eventread, events, expect, gitfetch, gitrun, lanes, log, owngit
 from steward.clock import Hlc
-from steward.project import GITHUB_REMOTE, resolve, working_dir
-from steward.refusals import Refusal, Refused, Written, parts
+from steward.project import GITHUB_REMOTE
+from steward.refusals import Refusal, Written
 
 REF = "refs/steward/lease"
 EPOCH = re.compile(r"[1-9][0-9]{0,17}")  # below `eventread.MAX_EPOCH`
@@ -53,7 +37,6 @@ RESUME = (  # a lease a machine released
     "take it with `steward resume` after a handoff, which takes over the lanes it parked, else with"
     " `steward lease take`"
 )
-VOUCHED = "parked"  # in `local/`: the vouch record (`vouched`)
 
 
 class Lease(NamedTuple):
@@ -67,7 +50,7 @@ class Lease(NamedTuple):
     released_at: str | None = None
     hlc: str | None = None  # its event's clock: none on a commit not steward's own push made
     # Of a release by `handoff --park`: each lane parked, with its start's digest, which a redispatch on the
-    # next machine starts only from (`vouched`), as no lane writes the lease
+    # next machine starts only from (`park.vouched`), as no lane writes the lease
     parked: tuple[tuple[str, str], ...] = ()
     # Of every release: each owner request open on its host, with its digest, which `resume` takes over from
     # the log (`expect.carry`), as it takes over no request a lane wrote there
@@ -188,7 +171,7 @@ def current(root: Path, source: Path, url: str, here: str, environ: dict[str, st
     is the ref's read, one `git log` that returns this host's newest change, and the day files of this host's
     log from that change's clock's day to the one that holds its event (`_logged`), however long the lease's
     history and whoever made it. Then this host's epoch rises to the lease's, when another host's is above it
-    (`_seen`): one more read of each host's newest day file on a host that does not hold it."""
+    (`seen`): one more read of each host's newest day file on a host that does not hold it."""
     lease = read(source, url)
     walked = []
     for change, parent in _own(source, lease, here) if lease else ():
@@ -201,12 +184,12 @@ def current(root: Path, source: Path, url: str, here: str, environ: dict[str, st
             kind = "lease.released"
         else:
             kind = "lease.stolen" if prior and not prior.released_at else "lease.taken"
-        _once(root, kind, change, environ)
-    _seen(root, lease, here, environ)
+        log_once(root, kind, change, environ)
+    seen(root, lease, here, environ)
     return lease
 
 
-def _seen(root: Path, lease: Lease | None, here: str, environ: dict[str, str]) -> None:
+def seen(root: Path, lease: Lease | None, here: str, environ: dict[str, str]) -> None:
     """Raise this host's epoch to that of `lease`, read on origin, when another host's lease is above the
     epoch the logs here hold (`eventread.latest`): with a `log.reserved` floor at that epoch and after the
     clock its commit records (`events.append`'s `reserve`). So every event this host writes after it has seen
@@ -222,7 +205,7 @@ def _seen(root: Path, lease: Lease | None, here: str, environ: dict[str, str]) -
     )
 
 
-def _once(root: Path, kind: str, change: Lease, environ: dict[str, str]) -> None:
+def log_once(root: Path, kind: str, change: Lease, environ: dict[str, str]) -> None:
     """Log the landed `change` at the epoch and clock its commit records, unless this host's log holds it,
     checked again under the log's lock: by the push that landed it or by a read's reconcile, whichever is
     first, so it is logged exactly once."""
@@ -232,7 +215,7 @@ def _once(root: Path, kind: str, change: Lease, environ: dict[str, str]) -> None
             raise _Logged
 
     with contextlib.suppress(_Logged):
-        _log(root, kind, change, environ, before=unlogged)
+        log_change(root, kind, change, environ, before=unlogged)
 
 
 def _own(source: Path, tip: Lease, here: str) -> Iterator[tuple[Lease | None, str]]:
@@ -298,24 +281,6 @@ class Unheld(Refusal):
     """The LEASE line of a command only the holder runs, on a host that does not hold the lease."""
 
 
-class Moved(Unheld):
-    """The LEASE line of a change that origin refused because its lease is no longer the one the change was
-    made after: another change, `lease`, came first (`_push`)."""
-
-    def __init__(self, lease: Lease, *parts: str):
-        super().__init__(*parts)
-        self.lease = lease
-
-
-class Landed(Refusal):
-    """A refusal once a change landed on origin, at its `epoch`: the write of its event here failed (`_once`),
-    which the next read writes (`current`)."""
-
-    def __init__(self, epoch: int, *parts: str):
-        super().__init__(*parts)
-        self.epoch = epoch
-
-
 def refusal(lease: Lease | None, zone: zoneinfo.ZoneInfo) -> Unheld:
     if lease is None:
         return Unheld(f"LEASE: no machine holds it, as origin has no {REF}: {TAKE}")
@@ -348,172 +313,7 @@ def hold(root: Path, environ: dict[str, str], *, reconcile: bool = True) -> Leas
     return lease
 
 
-def configure(parser: argparse.ArgumentParser) -> None:
-    from steward.cli import global_options
-
-    actions = parser.add_subparsers(title="actions", dest="action", metavar="<action>", required=True)
-    actions.add_parser(
-        "show", parents=[global_options()], help="print who holds the lease, as origin has it now"
-    )
-    take = actions.add_parser(
-        "take",
-        parents=[global_options()],
-        help="take the lease for this machine; one held elsewhere only with --steal",
-    )
-    take.add_argument(
-        "--steal",
-        action="store_true",
-        help="take it from a machine that holds it, which needs the owner's explicit OK; needs --reason",
-    )
-    take.add_argument("--reason", default="", metavar="<why>", help="why, recorded with the lease")
-    actions.add_parser("release", parents=[global_options()], help="release the lease this machine holds")
-
-
-def run(args: argparse.Namespace) -> int:
-    environ = dict(os.environ)
-    if args.action == "take" and args.steal and not args.reason.strip():
-        print("steward lease take: usage error: --steal needs --reason <why>", file=sys.stderr)
-        return 2
-    try:
-        root = resolve(args.project, environ, working_dir()).root
-        project = config.load(root)
-        repo = arbiter(project)
-        if repo is None:
-            raise Refused("the project has no lease: project.toml names no ops or primary repo")
-        line = _act(root, repo, args, environ, zoneinfo.ZoneInfo(project.timezone))
-    except (*log.ERRORS, ValueError) as error:  # a refusal may quote what git or origin said
-        print(log.inert(f"steward lease {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
-        return 1
-    print(log.inert(line))
-    return 0
-
-
-def _act(
-    root: Path, repo: config.Repo, args: argparse.Namespace, environ: dict[str, str], zone: zoneinfo.ZoneInfo
-) -> str:
-    source, url = origin(root, repo)
-    here = events.host_id(root, environ, create=True)
-    lease = current(root, source, url, here, environ)
-    if args.action == "show":
-        return f"{lease.line(zone)}{', here' if lease.host == here else ''}" if lease else f"no lease: {TAKE}"
-    if args.action == "release":
-        if not holds(lease, here):
-            raise refusal(lease, zone)
-        return release(root, source, url, lease, environ, zone)
-    return take(root, source, url, lease, args.reason, steal=args.steal, environ=environ, zone=zone)[0]
-
-
-def take(
-    root: Path,
-    source: Path,
-    url: str,
-    lease: Lease | None,
-    reason: str,
-    *,
-    steal: bool,
-    environ: dict[str, str],
-    zone: zoneinfo.ZoneInfo,
-) -> tuple[str, int]:
-    """Take the lease after `lease`, origin's as the caller read it (`current`), for this host, by a push
-    of a commit after exactly `lease` that only a fast-forward passes: `lease take` and `resume`. One held
-    here already is kept; one held elsewhere only a `steal` takes, else it refuses with the LEASE line.
-    Returns the line that says what it did and the epoch this host holds."""
-    here = events.host_id(root, environ, create=True)
-    if holds(lease, here):
-        return f"{lease.line(zone)}, here already", lease.epoch
-    held = lease is not None and not lease.released_at
-    if held and not steal:
-        raise refusal(lease, zone)
-    # Each take is a new lease, which vouches for no lane an earlier one did (`resume` records what the
-    # release it took over from vouched for), emptied before the push, so a take cut off after it keeps none
-    # either; a steal takes one held elsewhere
-    with vouching(root) as found:
-        found.clear()
-    reason = " ".join(reason.split()) or "take"
-    # Above origin's epoch and every one the logs hold, so a ref deleted on origin, or an arbiter moved to an
-    # ops repo added later, never starts the epochs again under the ones already logged
-    epoch = max(lease.epoch if lease else 0, eventread.latest(root, environ)[1]) + 1
-    new = Lease("", here, epoch, reason, clock.iso(clock.now(environ)))
-    kind = "lease.stolen" if held else "lease.taken"
-    return _change(root, source, url, kind, new, lease, environ, zone), epoch
-
-
-def vouched(root: Path) -> dict[str, tuple[str, str | None]]:
-    """The vouch record, in `local/`, which no lane writes (DESIGN §6.6): lane id → the digest of the start
-    (`park.digested`) of each parked lane a release of `handoff --park` vouched for, as `steward resume`
-    took it over, or this host's park vouched for it, and the lane `lane redispatch` started in its place once
-    one did, which uses the vouch up: never vouched for again, nor carried on. None before any."""
-    top = safefiles.local_dir(root)
-    try:
-        text = safefiles.contents(top / VOUCHED, whose="steward", top=top).decode()
-    except FileNotFoundError:
-        return {}
-    lines = (line.split(" ") for line in text.splitlines())
-    return {lane: (digest, (used or [None])[0]) for lane, digest, *used in lines}
-
-
-@contextlib.contextmanager
-def vouching(root: Path) -> Iterator[dict[str, tuple[str, str | None]]]:
-    """The vouch record (`vouched`) to change, under its lock: what the caller leaves in it is written back
-    whole, by rename, so a crash leaves it as it was before or after, never between."""
-    top = safefiles.local_dir(root)
-    cause = "steward cannot take the lock of the record of the lanes it vouches for, so it leaves it as it is"
-    with locks.locked(top / f"{VOUCHED}.lock", top=top, cause=cause):
-        found = vouched(root)
-        yield found
-        lines = (f"{lane} {digest}{f' {used}' if used else ''}\n" for lane, (digest, used) in found.items())
-        safefiles.replace(top / VOUCHED, "".join(sorted(lines)), top=top)
-
-
-def release(
-    root: Path,
-    source: Path,
-    url: str,
-    lease: Lease,
-    environ: dict[str, str],
-    zone: zoneinfo.ZoneInfo,
-    parked: tuple[tuple[str, str], ...] = (),
-) -> str:
-    """Release `lease`, the one this host holds as origin has it now (`current`): `lease release` and
-    `handoff`, which releases the epoch its `handoff` event carries, vouching for the lanes it `parked`; each
-    carries this host's open owner requests (`expect.carry`)."""
-    released = clock.iso(clock.now(environ))
-    new = lease._replace(
-        commit="", released_at=released, hlc=None, parked=parked, requests=expect.carry(root)
-    )
-    return _change(root, source, url, "lease.released", new, lease, environ, zone)
-
-
-def _change(
-    root: Path,
-    source: Path,
-    url: str,
-    kind: str,
-    new: Lease,
-    lease: Lease | None,
-    environ: dict[str, str],
-    zone: zoneinfo.ZoneInfo,
-) -> str:
-    """Log and push `new`, the change `kind` after `lease`, origin's now; returns the line that says so. A
-    refusal once the push landed is `Landed`."""
-    # The event passes every check and takes its clock under the log's lock, and that clock is written as the
-    # floor of this host's later ones (`events.append`'s `reserve`), so a change whose event would refuse
-    # never reaches origin, the commit records the event's own clock, and this host's events written while it
-    # pushes, or after its process died, sort after it. The push runs with the lock free, as the lock is held
-    # for local work alone (#411's agent logs under it by a deadline), and the change is then logged as a
-    # read's reconcile logs it, once (`_once`)
-    after = Hlc.parse(lease.hlc) if lease else None
-    reserved = _log(root, kind, new, environ, after=after, reserve=lease.epoch if lease else 0)
-    new = new._replace(hlc=reserved["hlc"])
-    _push(root, source, url, new, lease, environ, zone)
-    try:
-        _once(root, kind, new, environ)
-    except (events.EventError, OSError) as error:
-        raise Landed(new.epoch, *parts(error)) from None
-    return f"{'released' if new.released_at else 'took'} the lease: {new.line(zone)}"
-
-
-def _log(
+def log_change(
     root: Path,
     kind: str,
     change: Lease,
@@ -540,99 +340,3 @@ def _log(
         before=before,
         reserve=reserve,
     )
-
-
-def _push(
-    root: Path,
-    source: Path,
-    url: str,
-    new: Lease,
-    parent: Lease | None,
-    environ: dict[str, str],
-    zone: zoneinfo.ZoneInfo,
-) -> None:
-    """Push `new` as a commit after `parent`, never forced; refuse with the LEASE line (`Moved`) when another
-    change came first, as origin then refuses this push, once this host's epoch has risen to that change's
-    (`_seen`). A push that fails once origin took it (the connection dropped after the update) has won; any
-    other way its event goes unwritten, the next read logs it (`current`)."""
-    message = new.message()
-    scrub.check(message)  # origin keeps it
-    tree = owngit.source_git(source, "mktree")  # the empty tree
-    # No `encoding` header of the owner's `i18n.commitEncoding`: every reader takes the message as UTF-8
-    settings = (
-        "-c",
-        "user.name=steward",
-        "-c",
-        f"user.email=steward@{new.host}",
-        "-c",
-        "i18n.commitEncoding=UTF-8",
-    )
-    after = ("-p", parent.commit) if parent else ()
-    commit = owngit.source_git(source, *settings, "commit-tree", "--no-gpg-sign", *after, tree, stdin=message)
-    push = ("push", "--quiet", "--no-signed", "--recurse-submodules=no")
-    try:
-        owngit.source_git(source, *push, url, f"{commit}:{REF}", remote=url)
-    except gitrun.Failed:
-        now = read(source, url)
-        _seen(root, now, new.host, environ)
-        # Won also when another change is stacked on it already (a steal right after it landed)
-        if (
-            now is not None
-            and owngit.source_git(source, "merge-base", commit, now.commit, check=False) == commit
-        ):
-            return
-        if now is not None and now.commit != (parent.commit if parent else None):
-            raise Moved(now, *refusal(now, zone).args) from None
-        raise
-
-
-# The `lease` table, projected from the events (DESIGN §3). A fenced event never reaches it (`cache._ingest`).
-def _project(connection: sqlite3.Connection, event: dict) -> None:
-    data = event.get("data") if isinstance(event.get("data"), dict) else {}
-    epoch, host = lanes.as_int(data.get("epoch")), lanes.as_text(data.get("host"))
-    if epoch is None or host is None:  # a synced line's: foreign input
-        return
-    if event["kind"] == "lease.released":
-        connection.execute(
-            "UPDATE lease SET released_at = ? WHERE epoch = ? AND host = ?",
-            (lanes.as_text(data.get("released_at")), epoch, host),
-        )
-    else:
-        connection.execute(
-            "INSERT OR REPLACE INTO lease VALUES (?, ?, ?, NULL, ?, ?)",
-            (
-                epoch,
-                host,
-                lanes.as_text(data.get("taken_at")),
-                lanes.as_text(data.get("reason")),
-                event["id"],
-            ),
-        )
-
-
-def logged(connection: sqlite3.Connection) -> Lease | None:
-    """The latest lease the log holds, its highest epoch: `steward now`'s, and `steward alarm`'s while origin
-    cannot be read."""
-    latest = connection.execute("SELECT * FROM lease ORDER BY epoch DESC LIMIT 1").fetchone()
-    if latest is None:
-        return None
-    return Lease("", *(latest[key] for key in ("host", "epoch", "reason", "taken_at", "released_at")))
-
-
-def view(connection: sqlite3.Connection, zone: zoneinfo.ZoneInfo) -> list[str]:
-    """`steward now`'s lines of the lease: the latest the log holds, then each fenced event."""
-    lease = logged(connection)
-    if lease is None:
-        return []
-    fenced = connection.execute(
-        f"SELECT *, {cache.UNDER} AS under FROM events WHERE {cache.FENCED} ORDER BY hlc, host, id"
-    ).fetchall()
-    return [lease.line(zone)] + [
-        f"fenced: {log.local(row['ts'], zone)}  {row['host']}  {row['kind']}  {row['subject'] or '-'}: epoch "
-        f"{row['epoch']}, written under epoch {row['under']}, never applied"
-        for row in fenced
-    ]
-
-
-for _kind in ("lease.taken", "lease.stolen", "lease.released"):
-    cache.PROJECTIONS[_kind] = _project

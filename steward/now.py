@@ -38,7 +38,7 @@ from steward import (
     expect,
     gitrun,
     lanes,
-    lease,
+    leaselog,
     log,
     shapes,
     watch,
@@ -154,7 +154,7 @@ def sections(
         state = "running" if watch.running(root, name) else "stopped"
         watchers.append(f"{name}  {state}  last beat {beat}  pid {pid}")
     found = {
-        "Lease": lease.view(connection, zone),
+        "Lease": leaselog.view(connection, zone),
         "Live lanes": live,
         "Lane budget": budget(config.load(root), connection, environ)[0],
         "Exited before done": exited,

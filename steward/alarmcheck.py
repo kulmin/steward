@@ -13,7 +13,7 @@ import time
 import zoneinfo
 from pathlib import Path
 
-from steward import alarm, cache, clock, events, lease, log, refusals, safefiles, shapes, watch
+from steward import alarm, cache, clock, events, lease, leaselog, log, refusals, safefiles, shapes, watch
 from steward.config import load
 from steward.inbox import unacknowledged
 from steward.project import ProjectError, registered, resolve, working_dir
@@ -95,7 +95,9 @@ def _read(root: Path, environ: dict[str, str]) -> tuple[list, str | None] | None
         offline = True
     connection = cache.refresh(root)
     try:
-        if offline and not lease.holds(lease.logged(connection), events.host_id(root, environ, create=True)):
+        if offline and not lease.holds(
+            leaselog.logged(connection), events.host_id(root, environ, create=True)
+        ):
             return None
         return connection.execute("SELECT started_at, last_beat FROM monitors").fetchall(), unacknowledged(
             root, connection

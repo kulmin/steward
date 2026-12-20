@@ -10,7 +10,20 @@ import subprocess
 import sys
 from pathlib import Path
 
-from steward import cache, config, dispatch, events, lanes, lease, process, refusals, safefiles, shapes, watch
+from steward import (
+    cache,
+    config,
+    dispatch,
+    events,
+    lanes,
+    lease,
+    leaselog,
+    process,
+    refusals,
+    safefiles,
+    shapes,
+    watch,
+)
 from steward.refusals import Refusal, Refused
 
 ROOT = "root.armed"  # this host's last root (`claim`), which the watchers run for and a relay re-arms for
@@ -75,7 +88,7 @@ def away(root: Path, environ: dict[str, str]) -> str | None:
     first one, which a root may take, nor in a project that has no lease now (`lease.arbiter`)."""
     here = events.host_id(root, environ, create=True)
     with contextlib.closing(cache.refresh(root)) as connection:
-        last = lease.logged(connection)
+        last = leaselog.logged(connection)
         rows = connection.execute(
             "SELECT kind, data FROM events WHERE host = ? AND actor = 'root'"
             " AND kind IN ('handoff', 'run.started', 'root.started', 'lease.taken', 'lease.stolen')"

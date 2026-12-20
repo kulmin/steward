@@ -9,7 +9,7 @@ import pytest
 from handofffixtures import park
 from helpers import Cut, cut
 from lanefixtures import WAIT, git, stop
-from test_lease import commit, read
+from leasefixtures import commit, read
 
 from steward import (
     cli,
@@ -20,8 +20,9 @@ from steward import (
     laneaction,
     laneremove,
     lanes,
-    lease,
+    leasechange,
 )
+from steward import park as park_module
 
 # The fixtures of handoff's tests
 lab = handofffixtures.lab
@@ -68,10 +69,10 @@ PARK_CUTS = {
     "removed": (lanes, "update_record", _field("parked")),  # its tree removed
     "tipped": (lanes, "update_record", _field("retired")),  # its record holds the tip checked (`parked`)
     "retired": (lanes, "append", _kind("lane.retired")),  # its record says retired
-    "receipted": (lease, "vouching", _any),  # root's `lane.retired`
+    "receipted": (park_module, "vouching", _any),  # root's `lane.retired`
     "vouched": (lanes, "append", _kind("lane.parked")),  # the vouch record holds it
     "parked": (handoff, "_stop_watchers", _any),  # root's `lane.parked`, every check made again
-    "logged": (lease, "release", _any),  # `run.ended` and `handoff`, fsynced and in the index
+    "logged": (leasechange, "release", _any),  # `run.ended` and `handoff`, fsynced and in the index
     "released": (handoffsync, "synced", _any),  # the release, which vouches for it
 }
 

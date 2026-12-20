@@ -6,7 +6,7 @@ import argparse
 import shlex
 from pathlib import Path
 
-from steward import config, eventread, gitrun, laneaction, lanes, lanestart, lease, park, shapes
+from steward import config, eventread, gitrun, laneaction, lanes, lanestart, park, shapes
 from steward.refusals import Marked, Refusal, Refused, Written
 
 # What a `lane.parked` holds, each also None, as `laneretire._parked` writes it: the commit origin's branch of
@@ -22,7 +22,7 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
     report its `lane.parked` records; on its branch, from its base, a PR's read from origin (`pr_branch`), at
     exactly the head that event records, or the one `--head` names; a gate on the head its brief names, which
     `--head` cannot change; in a fresh worktree (`lanestart.start`). Only a lane the vouch record vouches for
-    (`lease.vouched`), from the start whose digest it carries, as a lane may write the log, and only once:
+    (`park.vouched`), from the start whose digest it carries, as a lane may write the log, and only once:
     the start uses the vouch up before it starts the agent, recording the new lane on it; a start cut off
     before that refuses, by the new lane's record (`redispatching`), until that lane is retired. Under its
     lock, so one redispatch of it runs at a time here; the lease lets one machine at a time start lanes."""
@@ -34,7 +34,7 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
         named = Marked((f"steward redispatches only a lane id it writes, which this is not{lists}",))
         raise Refusal(*named.marked("The id", Written(shlex.quote(old))))
     with lanes.locked(root, old):
-        state, (digest, used) = laneaction.state(root, old), lease.vouched(root).get(old, (None, None))
+        state, (digest, used) = laneaction.state(root, old), park.vouched(root).get(old, (None, None))
         if used:  # its start, which holds this lock, launched an agent or never will (`launched`)
             launched = (lanes.record(root, used) or {}).get("launched", True)
             if launched and not any(  # a start cut off before its `lane.redispatched`: logged now

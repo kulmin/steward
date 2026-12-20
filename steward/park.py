@@ -1,15 +1,17 @@
-"""A parked lane: the digest of the start its park vouches for (`digested`), whether its park is recorded
-(`unrecorded`), and what a redispatch starts it again from (`briefed`, `Redispatch`)."""
+"""A parked lane: the digest of the start its park vouches for (`digested`), the record of the lanes vouched
+for (`vouched`, `vouching`), whether its park is recorded (`unrecorded`), and what a redispatch starts it
+again from (`briefed`, `Redispatch`)."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import blobs, lanes, refusals
+from steward import blobs, lanes, locks, refusals, safefiles
 from steward.refusals import Marked, Refusal, Refused
 
 # What `redispatch.redispatch` reads of a root `lane.started`, each also None, as `lanestart.start` writes it
@@ -18,6 +20,7 @@ STARTED = {
     "pr": int,
     "issue": int,
 }
+VOUCHED = "parked"  # in `local/`: the vouch record (`vouched`)
 
 
 def digested(started: Mapping) -> str:
@@ -42,7 +45,7 @@ class Redispatch(NamedTuple):
     """What `redispatch.redispatch` gives `lanestart.start` of the parked lane it starts a lane in place
     of."""
 
-    lane: str  # the parked lane, whose vouch the start uses up (`lease.vouching`)
+    lane: str  # the parked lane, whose vouch the start uses up (`vouching`)
     digest: str  # the digest of its start the vouch carries
     spec: str  # its brief, as its root `lane.started` names it, which the new lane's records as its own
     preamble: str  # the redispatch preamble, which the new lane's brief holds before `spec`
@@ -70,3 +73,30 @@ def briefed(root: Path, lane: str, digest: str | None, remedy: str) -> tuple[dic
     except (Refused, blobs.BlobError) as error:
         unread = Marked((f"lane {lane}'s brief cannot be read here: ",)).then(*refusals.parts(error))
         raise Refusal(*unread.then(remedy)) from None
+
+
+def vouched(root: Path) -> dict[str, tuple[str, str | None]]:
+    """The vouch record, in `local/`, which no lane writes (DESIGN §6.6): lane id → the digest of the start
+    (`digested`) of each parked lane a release of `handoff --park` vouched for, as `steward resume`
+    took it over, or this host's park vouched for it, and the lane `lane redispatch` started in its place once
+    one did, which uses the vouch up: never vouched for again, nor carried on. None before any."""
+    top = safefiles.local_dir(root)
+    try:
+        text = safefiles.contents(top / VOUCHED, whose="steward", top=top).decode()
+    except FileNotFoundError:
+        return {}
+    lines = (line.split(" ") for line in text.splitlines())
+    return {lane: (digest, (used or [None])[0]) for lane, digest, *used in lines}
+
+
+@contextlib.contextmanager
+def vouching(root: Path) -> Iterator[dict[str, tuple[str, str | None]]]:
+    """The vouch record (`vouched`) to change, under its lock: what the caller leaves in it is written back
+    whole, by rename, so a crash leaves it as it was before or after, never between."""
+    top = safefiles.local_dir(root)
+    cause = "steward cannot take the lock of the record of the lanes it vouches for, so it leaves it as it is"
+    with locks.locked(top / f"{VOUCHED}.lock", top=top, cause=cause):
+        found = vouched(root)
+        yield found
+        lines = (f"{lane} {digest}{f' {used}' if used else ''}\n" for lane, (digest, used) in found.items())
+        safefiles.replace(top / VOUCHED, "".join(sorted(lines)), top=top)

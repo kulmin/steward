@@ -1,8 +1,9 @@
-"""What the tests of the gits steward runs and the links it follows share, with each other and with
-`test_lanes.py`: origin's URL (`APP`), a refusal's words for a lane branch's name (`NOT_A_LANE_BRANCH`), for a
-link (`FOUND`, `HIDDEN`) and for a permission bit (`RESTORE`, `denied`), and for a git file steward cannot
-read (`UNCHECKED`), a person's removal of a tree as a refusal words it (`removed_as_told`), the lab's repo in
-a ref format (`ref_format`), and a reason shaped like keys the event log refuses (`TOKEN`)."""
+"""What the tests of the gits steward runs and the links it follows share, with each other and with the
+tests of a lane's start, retire and commands: origin's URL (`APP`), a refusal's words for a lane branch's
+name (`NOT_A_LANE_BRANCH`), for a link (`FOUND`, `HIDDEN`) and for a permission bit (`RESTORE`, `denied`),
+and for a git file steward cannot read (`UNCHECKED`), a person's removal of a tree as a refusal words it
+(`removed_as_told`), the lab's repo in a ref format (`ref_format`), and a reason shaped like keys the event
+log refuses (`TOKEN`)."""
 
 import os
 import re

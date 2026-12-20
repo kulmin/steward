@@ -2918,8 +2918,8 @@ a path to open, link, compare or lock.**
   each machine's own tool (§6.5).
 - Rules, notes and briefs are text: a path the owner or an agent writes into one is theirs to keep right.
 
-`tests/test_resume.py` hands a project between two such machines, users `a` and `b`, homes of different
-layout, over one root synced by its synced parts alone.
+`tests/test_resumehandoff.py` hands a project between two such machines, users `a` and `b`, homes of
+different layout, over one root synced by its synced parts alone.
 
 ### 6.2 The lease: one coordinating machine at a time
 

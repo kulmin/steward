@@ -21,7 +21,7 @@ from helpers import (
     write_script,
 )
 
-from steward import cache, events, resume, watch, watchcmd
+from steward import cache, events, toolwatch, watch, watchcmd
 from steward import project as project_module
 from steward import relay as relay_module
 from steward.expect import tick as expectations_tick
@@ -82,7 +82,7 @@ def test_a_claude_root_s_watchers_run_detached_and_its_one_relay_prints_their_li
     names = watch.instances(project)
     reminded = owner_request(project)  # at T0, an hour before the root's clock: its first tick reminds
     # The suite's checkout is no repo of a project, which `watch tool` says once: here, before any relay
-    resume._tick(project, {**os.environ, **LATER})
+    toolwatch._tick(project, {**os.environ, **LATER})
 
     def running():
         return [name for name in watch.instances(project) if watch.running(project, name)]

@@ -30,11 +30,12 @@ WAIT = 60  # seconds at most: the update's merge, which ends within them (`dispa
 
 
 def load():
-    """Load all of steward and return its `cli`. The tool's update (`resume._tool`) changes these files under
-    running processes, so each loads every module here, before its first step, and runs to its end on that one
-    version. It holds the checkout's lock, shared, meanwhile, which the update's merge takes alone: none loads
-    some modules from before it and some from after. Past WAIT, or where the lock cannot be taken, it loads
-    them all the same: whoever may read the checkout may hold its lock, and none may stop steward by it."""
+    """Load all of steward and return its `cli`. The tool's update (`toolupdate.update`) changes these files
+    under running processes, so each loads every module here, before its first step, and runs to its end on
+    that one version. It holds the checkout's lock, shared, meanwhile, which the update's merge takes alone:
+    none loads some modules from before it and some from after. Past WAIT, or where the lock cannot be taken,
+    it loads them all the same: whoever may read the checkout may hold its lock, and none may stop steward by
+    it."""
     descriptor, deadline = os.open(CHECKOUT, os.O_RDONLY), time.monotonic() + WAIT
     try:
         while time.monotonic() < deadline:

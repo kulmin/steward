@@ -51,8 +51,12 @@ def load():
         # (#621)
         if hasattr(sys, "set_lazy_imports_filter"):
             sys.set_lazy_imports_filter(lambda *_: False)
-        # `__main__` runs a command; the viewer's web stack is no other command's to pay for
-        code, skipped = os.path.join(CHECKOUT, "steward"), {"__main__"} | ({"view"} - {*sys.argv})
+        # `__main__` runs a command; the viewer's web stack and its pages (`viewpages`, which `view` imports)
+        # are no other command's to pay for
+        code, skipped = (
+            os.path.join(CHECKOUT, "steward"),
+            {"__main__", "viewpages"} | ({"view"} - {*sys.argv}),
+        )
         for module in pkgutil.iter_modules([code]):  # one that cannot be read is absent
             if module.name not in skipped and os.access(f"{code}/{module.name}.py", os.R_OK):
                 importlib.import_module(f"steward.{module.name}")

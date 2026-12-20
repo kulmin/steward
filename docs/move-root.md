@@ -10,7 +10,7 @@ handoff to another device.
 The example renames `~/Projects/freightclaims` to `~/Projects/FreightClaims`. A case-only rename is a move on
 Linux and macOS alike: init knows it by the same directory answering to both names where the filesystem folds
 case. `tests/test_skills.py` parses every `steward` command line in this file against the CLI, and
-`tests/test_resume.py` runs these steps on a temporary root.
+`tests/test_resumemoved.py` runs these steps on a temporary root.
 
 Move one root at a time: run every step below for one before you start the next. A second `steward handoff
 --here` refuses while another root's move holds Syncthing paused, as the init that ends that move resumes every

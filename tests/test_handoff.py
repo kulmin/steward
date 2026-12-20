@@ -39,7 +39,7 @@ from steward import (
     owngit,
     process,
     refusals,
-    resume,
+    resumelease,
     secret,
     watch,
 )
@@ -1509,7 +1509,7 @@ def test_a_handoffs_release_vouches_for_each_lane_its_vouch_record_holds_unused_
         lanes.append(lab.root, lane, "lane.parked", {"head": "ab" * 20}, environ, by="root")
         digests[lane] = digested(started)
     took = lease.Lease("", OTHER, 1, "", "2026-11-08T00:00:00Z", "2026-11-08T00:00:00Z")
-    resume._vouch(lab.root, took._replace(parked=tuple(digests.items())))
+    resumelease.record_vouched(lab.root, took._replace(parked=tuple(digests.items())))
     with lease.vouching(lab.root) as found:  # as the redispatch's start records it
         found["lane_3"] = (digests["lane_3"], "lane_4")
     lanes.append(lab.root, "lane_3", "lane.redispatched", {"as": "lane_4"}, environ, by="root")

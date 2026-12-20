@@ -14,7 +14,20 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, events, inbox, inboxlog, lanecmd, lanes, log, orca, orcaworkers, watch
+from steward import (
+    blobs,
+    cache,
+    events,
+    inbox,
+    inboxlog,
+    lanecmd,
+    lanerecord,
+    lanes,
+    log,
+    orca,
+    orcaworkers,
+    watch,
+)
 from steward.orca import said
 from steward.project import resolve, working_dir
 from steward.refusals import Refusal, Refused, parts
@@ -75,7 +88,7 @@ def run(args: argparse.Namespace) -> int:
             # not retired, is retired, as the coordinator retired it by hand (#544), unless a handoff parks
             # it (`parking`), whose park retires it. Its retire keeps a tree that holds work, the lane
             # stopped, and says so, as `lane retire` does; one lane's refusal is said, and the drain goes on.
-            launched = lanes.records(root)
+            launched = lanerecord.records(root)
             for lane in dict.fromkeys(
                 (row["subject"] or "").removeprefix("lane:")
                 for ident in args.ack

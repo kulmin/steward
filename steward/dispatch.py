@@ -13,14 +13,11 @@ import abc
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 
 from steward import safefiles, samefile
+from steward.lanes import Lane
 from steward.project import working_dir
-
-if TYPE_CHECKING:  # which imports this module
-    from steward.lanes import Lane
-
 
 # Environment the agent never inherits: Orca's (so a lane never acts as the Orca terminal it was
 # started from) and the agent markers `doctor` reads (so the lane detects its own agent, not the

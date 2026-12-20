@@ -15,7 +15,7 @@ import pytest
 from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, old_host_id, steward, write_script
 from lanefixtures import build, git
 
-from steward import blobs, cache, ci, config, githubwatch, lanes, locks, pr, safefiles
+from steward import blobs, cache, ci, config, githubwatch, lanerecord, locks, pr, safefiles
 
 # The reads `pr ready` makes, served from $FAKE_GH: each paginated one as its pages, of which a call without
 # --paginate gets the first alone. A page that is a string fails the read with it, after the pages before it,
@@ -371,7 +371,7 @@ def gate_lane(lab, kind="gate", pr=7, head=None):
     on this host."""
     lane = f"lane_{kind}_{pr}"
     launch = {"backend": "plain", "kind": kind, "repo": "app", "pr": pr, "checked_out": head or lab.head}
-    lanes.write_record(lab.root, lane, launch)
+    lanerecord.write_record(lab.root, lane, launch)
     return lane
 
 

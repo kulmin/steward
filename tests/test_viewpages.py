@@ -12,7 +12,7 @@ import test_view
 from helpers import limit_lanes, set_memory, steward
 from test_view import PAGES, T0, at, fetch, lane, started
 
-from steward import blobs, cache, events, lanes, locks, now, safefiles
+from steward import blobs, cache, events, lanerecord, lanes, locks, now, safefiles
 from steward.viewpages import LANE_GROUPS
 
 # The fixture of the viewer's tests
@@ -77,7 +77,7 @@ def test_reports_list_and_show_their_sections_as_text_with_attachments_and_lanes
     project, serve, tmp_path
 ):
     started(project, "lane_x")
-    lanes.write_record(project, "lane_x", {"backend": "plain", "kind": "author"})
+    lanerecord.write_record(project, "lane_x", {"backend": "plain", "kind": "author"})
     ident = written(
         project, "write", "--kind", "gate", "--title", "<b>verdict</b>", "--pr", "9", lane="lane_x"
     )

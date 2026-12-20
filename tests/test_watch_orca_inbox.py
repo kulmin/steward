@@ -11,7 +11,7 @@ import pytest
 from helpers import CHECKOUT, masked, soon, steward
 from lanefixtures import DONE, data_of, fake_orca, orca_send, run_mailbox, taken
 
-from steward import inbox, lanes, process
+from steward import inbox, lanelock, lanes, process
 
 
 def waiters(lab):
@@ -175,7 +175,7 @@ def test_the_orca_inbox_watcher_holds_the_run_from_a_batch_it_takes_until_its_ne
     inbox = watching("inbox", lab.root, interval=30)
     assert inbox.line() == "START inbox -"
     lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
-    with lanes.locked(lab.root, lane):
+    with lanelock.locked(lab.root, lane):
         orca_send(lab, lane, "worker_done", *DONE)
         lab.wait(lambda: taken(lab) and waiting(lab), what="the worker_done taken as a holder waits")
         status = ["orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "busy"]

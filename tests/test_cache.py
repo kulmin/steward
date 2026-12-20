@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, fed_after, steward
 
-from steward import cache, eventread, events, lanecmd, lanes, refusals, safefiles
+from steward import cache, eventread, events, lanecmd, lanerecord, lanes, refusals, safefiles
 
 
 def note(root, text, **env):
@@ -80,11 +80,11 @@ def cached(root):
 )
 def test_a_local_file_steward_cannot_use_reads_as_one_steward_did_not_write(project, garbled):
     # A lane can write under `local/`: its launch record reads as none, a watcher file gives no row.
-    lanes.record_path(project, "lane_1").parent.mkdir(parents=True, exist_ok=True)
-    lanes.record_path(project, "lane_1").write_bytes(garbled)
+    lanerecord.record_path(project, "lane_1").parent.mkdir(parents=True, exist_ok=True)
+    lanerecord.record_path(project, "lane_1").write_bytes(garbled)
     cache.monitors_dir(project).mkdir(parents=True, exist_ok=True)
     (cache.monitors_dir(project) / "inbox.json").write_bytes(garbled)
-    assert lanes.record(project, "lane_1") is None
+    assert lanerecord.record(project, "lane_1") is None
     connection = cache.refresh(project)
     try:
         assert connection.execute("SELECT * FROM monitors").fetchall() == []
@@ -109,12 +109,12 @@ def test_a_local_file_that_is_not_a_regular_file_reads_as_none_and_the_command_f
         "fifo at mode 000": lambda path: os.mkfifo(path, 0),
         "socket": bound,
     }.get(unusable, lambda path: path.symlink_to("/dev/zero"))
-    for path in (lanes.record_path(project, "lane_1"), monitors / "x.json", monitors / "inbox.lock"):
+    for path in (lanerecord.record_path(project, "lane_1"), monitors / "x.json", monitors / "inbox.lock"):
         path.parent.mkdir(parents=True, exist_ok=True)
         make(path)
     shown = steward("now", cwd=project, timeout=30)
     assert shown.returncode == 0, shown.stderr
-    assert lanes.record(project, "lane_1") is None
+    assert lanerecord.record(project, "lane_1") is None
     connection = cache.refresh(project)
     try:
         assert connection.execute("SELECT * FROM monitors").fetchall() == []
@@ -170,13 +170,13 @@ def test_a_wal_index_its_last_connection_removes_as_the_cache_opens_is_no_second
 def test_a_local_file_over_the_bound_reads_as_one_steward_did_not_write(project, monkeypatch):
     # No file under `local/` is read past the bound, so none exhausts memory (#206).
     text = '{"backend": "plain", "host": "h"}'
-    for path in (lanes.record_path(project, "lane_1"), cache.monitors_dir(project) / "x.json"):
+    for path in (lanerecord.record_path(project, "lane_1"), cache.monitors_dir(project) / "x.json"):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
     monkeypatch.setattr(safefiles, "MAX_FILE", len(text))
-    assert lanes.record(project, "lane_1") == json.loads(text)
+    assert lanerecord.record(project, "lane_1") == json.loads(text)
     monkeypatch.setattr(safefiles, "MAX_FILE", len(text) - 1)
-    assert lanes.record(project, "lane_1") is None
+    assert lanerecord.record(project, "lane_1") is None
     connection = cache.refresh(project)
     try:
         assert connection.execute("SELECT * FROM monitors").fetchall() == []

@@ -11,7 +11,7 @@ could not read (#582). Every Orca message a lane sends, and every one the coordi
 steward event as under the plain backend, with the Orca message id in `message`, so the log does not depend
 on the backend.
 
-The coordinator's side acts only on this host's launch record of the lane (`lanes.record`): the brief and
+The coordinator's side acts only on this host's launch record of the lane (`lanerecord.record`): the brief and
 worktree it dispatches, and the dispatch and Run it messages, judges and stops, which `start` adds there
 before it logs `lane.dispatched`. A lane may write the log, so a dispatch named only there is never stopped or
 messaged, and never maps a mailbox message to a lane.
@@ -29,7 +29,19 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import lanes, log, orca, orcainbox, orcamessages, orcaterminals, orcaworkers, plain, scrub
+from steward import (
+    lanelock,
+    lanerecord,
+    lanes,
+    log,
+    orca,
+    orcainbox,
+    orcamessages,
+    orcaterminals,
+    orcaworkers,
+    plain,
+    scrub,
+)
 from steward.dispatch import DispatchBackend
 from steward.lanes import Lane
 from steward.orcainbox import OrcaInbox
@@ -96,7 +108,7 @@ class OrcaBackend(OrcaTree, OrcaStart, OrcaStop, OrcaInbox, DispatchBackend):
 
     def _dispatched(self, lane: str) -> dict:
         """The lane's launch record, once `start` added the dispatch it made."""
-        record = lanes.owned(self.root, lane)
+        record = lanerecord.owned(self.root, lane)
         if not record.get("dispatch"):
             raise Refused(f"lane {lane} was never dispatched to an Orca worker from this host")
         return record
@@ -114,7 +126,7 @@ class OrcaBackend(OrcaTree, OrcaStart, OrcaStop, OrcaInbox, DispatchBackend):
 
     def send(self, lane: str, text: str) -> str:
         scrub.check(text)
-        with lanes.locked(self.root, lane):
+        with lanelock.locked(self.root, lane):
             state = self.deliverable(lane, "lane.message")
             record = self._dispatched(lane)
             subject = _subject("steward lane send", text)
@@ -136,7 +148,7 @@ class OrcaBackend(OrcaTree, OrcaStart, OrcaStop, OrcaInbox, DispatchBackend):
 
     def reply(self, lane: str, ask: str, text: str) -> str:
         scrub.check(text)
-        with lanes.locked(self.root, lane):
+        with lanelock.locked(self.root, lane):
             state = self.deliverable(lane, "lane.reply")
             if state.reply_to(ask) is not None:
                 raise Refused(f"ask {ask} of lane {lane} already has a reply")
@@ -153,24 +165,24 @@ class OrcaBackend(OrcaTree, OrcaStart, OrcaStop, OrcaInbox, DispatchBackend):
         run = record.get("run")
         recorded, workers = self._workers.get(run, (set(), []))
         if record["dispatch"] not in recorded:
-            recorded = {launch.get("dispatch") for launch in lanes.records(self.root).values()}
+            recorded = {launch.get("dispatch") for launch in lanerecord.records(self.root).values()}
             self._workers[run] = recorded, (workers := self._orca(orcaworkers.workers, run))
         return any(
             worker.dispatch == record["dispatch"] and worker.status == "dispatched" for worker in workers
         )
 
     def prompt(self, lane: str) -> tuple[int | float | None, str] | bool | None:
-        terminal = lanes.owned(self.root, lane).get("terminal")
+        terminal = lanerecord.owned(self.root, lane).get("terminal")
         return self._orca(orcaterminals.terminal_prompt, terminal) if terminal else None
 
     def unsent(self, lane: str) -> Written | None:
         """The brief Orca left unsubmitted in the lane's agent's prompt (`orcaterminals.unsent_brief`)."""
-        terminal = lanes.owned(self.root, lane).get("terminal")
+        terminal = lanerecord.owned(self.root, lane).get("terminal")
         return self._orca(orcaterminals.unsent_brief, terminal) if terminal else None
 
     def submit(self, lane: str) -> None:
         """Press Enter in the lane's terminal, submitting the brief its agent's prompt holds (`unsent`)."""
-        self._orca(orcaterminals.press_enter, lanes.owned(self.root, lane)["terminal"])
+        self._orca(orcaterminals.press_enter, lanerecord.owned(self.root, lane)["terminal"])
 
     # The lane's side, run in the worker's terminal: messages go out as that terminal (`--from`).
 
@@ -187,7 +199,7 @@ class OrcaBackend(OrcaTree, OrcaStart, OrcaStop, OrcaInbox, DispatchBackend):
             send = {"subject": "alive", "body": "", "phase": data["phase"]}
         else:
             send = {"subject": _subject("Blocked", data["body"]), "body": data["body"]}
-        with lanes.locked(self.root, lane):  # the coordinator's inbox waits, then sees the event
+        with lanelock.locked(self.root, lane):  # the coordinator's inbox waits, then sees the event
             # orca-ide 1.4.256 starts a new worker for the first unread `status`, `dispatch` or `handoff`
             # message, which a reply always is, once the `worker_done` lands (#477). Held, as `send` and
             # `reply` hold it, from this peek to the `worker_done`, after which Orca refuses them
@@ -210,7 +222,7 @@ class OrcaBackend(OrcaTree, OrcaStart, OrcaStop, OrcaInbox, DispatchBackend):
         if state.status in lanes.TERMINAL:
             raise Refused(f"lane {lane} is already {state.status}")
         scrub.check("\n".join([question, *options]))
-        with lanes.locked(self.root, lane):
+        with lanelock.locked(self.root, lane):
             asked = self._orca(
                 orcamessages.ask, question, options, state.terminal, orcamessages.ASK_TIMEOUT_MS
             )

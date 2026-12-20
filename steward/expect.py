@@ -35,6 +35,7 @@ from steward import (
     config,
     eventread,
     events,
+    lanerecord,
     lanes,
     locks,
     log,
@@ -96,7 +97,7 @@ def _duration(text: str) -> int:
 def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     now = clock.now(environ)
     ident = "exp_" + events.ulid(clock.millis(now))
-    lane = lanes.resolve(root, args.lane, owner=False) if args.lane else None  # only for MET
+    lane = lanerecord.resolve(root, args.lane, owner=False) if args.lane else None  # only for MET
     if lane and lanes.read(root, lane) is None:
         raise Refused(f"no lane {args.lane} in {root}")
     if args.check:

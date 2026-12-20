@@ -6,12 +6,7 @@ import pytest
 from helpers import chained, steward
 from test_events import log_lines
 
-from steward import (
-    environment,
-    lanes,
-    orcacoordinator,
-    samefile,
-)
+from steward import environment, lanerecord, orcacoordinator, samefile
 from steward.project import ProjectError, Resolution, resolve
 
 
@@ -36,7 +31,9 @@ def test_a_note_credits_who_runs_it_by_real_path(project, tmp_path, linked, wher
     worktree = project / "local" / "worktrees" / "lane_01W"  # as `lane start` records it, through local/
     (worktree / "src").mkdir(parents=True)
     (project / "src").mkdir(exist_ok=True)
-    lanes.write_record(project, "lane_01W", {"backend": "plain", "kind": "author", "worktree": str(worktree)})
+    lanerecord.write_record(
+        project, "lane_01W", {"backend": "plain", "kind": "author", "worktree": str(worktree)}
+    )
     cwd = {
         "root": project,
         "src": project / "src",
@@ -68,7 +65,7 @@ def test_a_symlink_loop_or_chain_leaves_the_coordinator_its_role(project, tmp_pa
         worktree = project / "local" / "worktrees" / "lane_01W"
         worktree.parent.mkdir(parents=True)
         worktree.symlink_to(chained(tmp_path, tmp_path / "elsewhere") if "chain" in looping else worktree)
-        lanes.write_record(
+        lanerecord.write_record(
             project, "lane_01W", {"backend": "plain", "kind": "author", "worktree": str(worktree)}
         )
     doctor = steward("doctor", "--json", cwd=project)

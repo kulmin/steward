@@ -9,7 +9,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import config, dispatch, lanes, log, orcabackend, plain
+from steward import config, dispatch, lanerecord, lanes, log, orcabackend, plain
 from steward.log import recordable
 from steward.refusals import Marked, Refused, Written
 
@@ -28,7 +28,7 @@ BACKENDS = {"plain": plain.PlainBackend, "orca": orcabackend.OrcaBackend}
 
 def owner_backend(root: Path, lane: str, environ: Mapping[str, str]) -> dispatch.DispatchBackend:
     """The coordinator's side: the backend of this host's launch record, never one a lane's event names."""
-    return BACKENDS[lanes.owned(root, lane)["backend"]](root, environ)
+    return BACKENDS[lanerecord.owned(root, lane)["backend"]](root, environ)
 
 
 def joined(reasons: list[tuple[str, ...]], by: str = "; ") -> Marked:

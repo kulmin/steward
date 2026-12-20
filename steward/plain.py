@@ -8,7 +8,7 @@ every unread reply and message on stdin, or writes `lane.exited`. `lane reply` a
 lane lock, so a reply is never lost between the two; after `lane.exited` they start a new supervisor.
 
 The supervisor runs as the owner, outside the agent's sandbox, so it launches only this host's launch record
-of the lane (`lanes.record`), which no lane may write: its argv, worktree, brief and session.
+of the lane (`lanerecord.record`), which no lane may write: its argv, worktree, brief and session.
 `plainspawn.spawn` adds the supervisor it started, and the supervisor adds a Codex session and its own exit,
 so every stop, relaunch and resume acts on what steward itself recorded here. The log says the same, but a
 Codex lane may write it.
@@ -24,7 +24,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, lanes, plainargv, plainspawn, plaintmux, refusals
+from steward import blobs, lanelock, lanerecord, lanes, plainargv, plainspawn, plaintmux, refusals
 from steward.dispatch import DispatchBackend, Target, new_tree
 from steward.lanes import Lane
 from steward.lanetree import add_worktree, remove_worktree
@@ -48,7 +48,7 @@ class PlainBackend(DispatchBackend):
         worktree = new_tree(self.root, lane)
         # Recorded first: a failed `worktree add` may leave part of it. With its real path, before any agent
         # runs, which every removal checks it still leads to (`linkcheck.followed`).
-        lanes.update_record(self.root, lane, worktree=str(worktree), resolved=os.path.realpath(worktree))
+        lanerecord.update_record(self.root, lane, worktree=str(worktree), resolved=os.path.realpath(worktree))
         add_worktree(source, worktree, target)
         return worktree
 
@@ -56,7 +56,7 @@ class PlainBackend(DispatchBackend):
         return remove_worktree(launch)
 
     def start(self, lane: str) -> Exception | None:
-        lanes.update_record(self.root, lane, launched=True)
+        lanerecord.update_record(self.root, lane, launched=True)
         try:
             return plainspawn.spawn(self.root, lane, self.environ, relaunch=False)
         except (
@@ -64,14 +64,14 @@ class PlainBackend(DispatchBackend):
         ):  # a supervisor may still run, or its new-session start one: launched, as on record
             raise
         except Refused:  # any other refusal of spawn's comes while nothing started
-            lanes.update_record(self.root, lane, launched=False)
+            lanerecord.update_record(self.root, lane, launched=False)
             raise
 
     def deliverable(self, lane: str, kind: str) -> Lane:
         state = self._lane(lane)
         if state.status in lanes.TERMINAL:
             raise Refused(f"lane {lane} is {state.status}; nothing reads a {kind.removeprefix('lane.')} now")
-        record = lanes.owned(self.root, lane)
+        record = lanerecord.owned(self.root, lane)
         if plainspawn.unresolved(
             record
         ):  # what a send that timed out recorded may still reach it: never twice
@@ -86,11 +86,11 @@ class PlainBackend(DispatchBackend):
 
     def _deliver(self, lane: str, kind: str, data: dict) -> str:
         """Append a reply or message under the lane lock, and relaunch a lane whose supervisor exited."""
-        with lanes.locked(self.root, lane):
+        with lanelock.locked(self.root, lane):
             state = self.deliverable(lane, kind)
             if kind == "lane.reply" and state.reply_to(data["ask"]) is not None:
                 raise Refused(f"ask {data['ask']} of lane {lane} already has a reply")
-            record = lanes.owned(self.root, lane)
+            record = lanerecord.owned(self.root, lane)
             event = lanes.append(self.root, lane, kind, data, self.environ, by="root")
             if record.get("exited"):
                 try:
@@ -145,7 +145,7 @@ class PlainBackend(DispatchBackend):
         lanes.mark_read(self.root, self._lane(lane), ids, via, self.environ)
 
     def alive(self, lane: str) -> bool:
-        return plainspawn.running(lanes.owned(self.root, lane))
+        return plainspawn.running(lanerecord.owned(self.root, lane))
 
     def prompt(self, lane: str) -> bool:
         """False: the agent runs headless (`plainargv.launch_args`), its stdin a pipe closed once its input is
@@ -160,7 +160,7 @@ class PlainBackend(DispatchBackend):
         said = None
         try:
             plainspawn.resolve(self.root, lane, self.environ)
-            record = lanes.owned(self.root, lane)
+            record = lanerecord.owned(self.root, lane)
             try:
                 plainspawn.end_supervisor(lane, record)
             except Refused as error:

@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import AnyStr, NamedTuple
 
-from steward import __version__, children, environment, lanes, log, project
+from steward import __version__, children, environment, lanerecord, log, project
 from steward.project import ProjectError, resolve, stored, working_dir
 from steward.refusals import Refused, Written, parts
 
@@ -363,10 +363,10 @@ def _refusal(
             return None  # no project: the command says so
         root = stored(cwd / os.path.expanduser(flag))  # `init` makes it one, unless a lane runs it (#124)
     args.project = str(root)  # resolved once: the command acts on this root
-    role, lane, why = environment.role(environ, cwd, root, lanes.records(root))
+    role, lane, why = environment.role(environ, cwd, root, lanerecord.records(root))
     if access == LANE:  # a live lane is one this host's launch record holds, never the log's or the cache's
         if name == "lane supervise":  # role unknown, under local/ or outside the root, is no coordinator
-            args.lane = lanes.resolve(root, args.lane)  # the record's own name, as it acts on it (#482)
+            args.lane = lanerecord.resolve(root, args.lane)  # the record's own name, as it acts on it (#482)
             if role != "coordinator" and lane != args.lane:
                 return (
                     f"refused: a lane supervises only itself, and only the coordinator of {root} another "
@@ -381,7 +381,7 @@ def _refusal(
                 *why,
                 f"); a lane runs steward from its worktree. {SCRATCH}",
             )
-        refused = lanes.write_gate(root, lane)[1] if lane else None
+        refused = lanerecord.write_gate(root, lane)[1] if lane else None
         return ("refused: ", *refused, f". {SCRATCH}") if refused else None
     if role == "coordinator" or (role == "unknown" and args.command == "init"):  # init names its own root
         return None

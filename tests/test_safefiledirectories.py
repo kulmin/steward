@@ -18,7 +18,8 @@ from steward import (
     expect,
     expectwatch,
     inbox,
-    lanes,
+    lanelock,
+    lanerecord,
     mcp,
     plainspawn,
     safefiles,
@@ -72,7 +73,7 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
     # the link leads behind its marker, and a read takes nothing from there.
     host, outside, root = events.host_id(project, os.environ, create=False), tmp_path / "outside", project
     directory = root / linked.replace("<host>", host)
-    lanes.write_record(root, "lane_a", {"backend": "plain", "kind": "author"})
+    lanerecord.write_record(root, "lane_a", {"backend": "plain", "kind": "author"})
     events.append(root, "test.first", actor="root", environ=os.environ)  # this host's log directory
     blob = blobs.put(root, b"the brief")
     cache.refresh(root).close()
@@ -104,7 +105,7 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
         return {path.relative_to(top): path.is_file() and path.read_bytes() for path in top.rglob("*")}
 
     def lock():
-        with lanes.locked(root, "lane_a"):
+        with lanelock.locked(root, "lane_a"):
             pass
 
     def ingested():
@@ -126,10 +127,13 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
         "blob": (lambda: blobs.put(root, b"another brief"), None),
         "blob, read": (lambda: blobs.get(root, blob), None),
         "lane lock": (lock, None),
-        "lane lock, probed": (lambda: lanes.held(root, "lane_a"), None),  # never "free" for a link's target
-        "launch record": (lambda: lanes.write_record(root, "lane_b", {"backend": "plain"}), None),
-        "launch record, updated": (lambda: lanes.update_record(root, "lane_a", session="s"), None),
-        "launch record, read": (lambda: lanes.record(root, "lane_a"), [None]),
+        "lane lock, probed": (
+            lambda: lanelock.held(root, "lane_a"),
+            None,
+        ),  # never "free" for a link's target
+        "launch record": (lambda: lanerecord.write_record(root, "lane_b", {"backend": "plain"}), None),
+        "launch record, updated": (lambda: lanerecord.update_record(root, "lane_a", session="s"), None),
+        "launch record, read": (lambda: lanerecord.record(root, "lane_a"), [None]),
         "lane log": (lambda: plainspawn.open_log(root, "lane_a").close(), None),
         "mcp config": (
             lambda: mcp.arguments(config.load(root), (), "claude", dispatch.worktrees_dir(root) / "lane_a"),

@@ -17,7 +17,7 @@ from steward import (
     filesystem,
     gitfetch,
     gitrun,
-    lanes,
+    lanelock,
     linkcheck,
     locks,
     log,
@@ -46,18 +46,18 @@ def room(
     (`now.memory`), `besides` the lane a resume stops. So two starts, of two projects too, never both take the
     last slot or the same free memory, which a start takes by its launch record before it lets go. The lock
     is on the registry's directory itself, which makes nothing more outside a root (decision 24). Every
-    project's starts wait on it, so past `lanes.LOCK_WAIT` one refuses, naming the process that holds it where
-    that can be told: it may be paused or stuck."""
+    project's starts wait on it, so past `lanelock.LOCK_WAIT` one refuses, naming the process that holds it
+    where that can be told: it may be paused or stuck."""
     home = registry_path(environ).parent
     try:
         descriptor = safefiles.beneath(home, home, make=True)
     except OSError as error:
         cause = "steward cannot take the lock of this host's lane starts, so it starts no lane"
         raise Refusal(*locks.refused(cause, home, error)) from None
-    with locks.flocked(descriptor, timeout=lanes.LOCK_WAIT) as held:
+    with locks.flocked(descriptor, timeout=lanelock.LOCK_WAIT) as held:
         if not held:
             said = "another `steward lane start` still holds the lock of this host's lane starts after "
-            said += f"{lanes.LOCK_WAIT:g} s, so this one starts no lane: try again later"
+            said += f"{lanelock.LOCK_WAIT:g} s, so this one starts no lane: try again later"
             pid, command = process.locking(home) or (None, "")
             if pid is None:
                 raise Refused(said)

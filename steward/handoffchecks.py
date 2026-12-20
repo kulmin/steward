@@ -24,7 +24,7 @@ from steward import (
     handoffsync,
     inbox,
     inboxlog,
-    lanes,
+    lanerecord,
     log,
     move,
     orca,
@@ -58,7 +58,7 @@ def checked(
     # its `lane.retired` or its `lane.parked`, which `handoffpark.park_lanes` records (`park.unrecorded`)
     told = {
         lane
-        for lane, launch in lanes.records(root).items()
+        for lane, launch in lanerecord.records(root).items()
         if launch.get("parking") and (not launch.get("retired") or unrecorded(root, lane, launch))
     }
     _checks(root, project, to, environ, {*live, *told}, staying)
@@ -93,10 +93,10 @@ def _checks(
 def readable(root: Path) -> None:
     """What the helpers handoff relies on read as absent when steward cannot look at it (#421) can be listed
     or opened: the log's host directories (`eventread.host_dirs`), and this host's launch records
-    (`lanes.records`), each one, and the Runs kept (`inbox.kept`), which `shapes.stored` reads through each
-    directory from `local/` on, each opened for reading; `local/monitors/` is listed by
+    (`lanerecord.records`), each one, and the Runs kept (`inbox.kept`), which `shapes.stored` reads through
+    each directory from `local/` on, each opened for reading; `local/monitors/` is listed by
     `handoff._stop_watchers`, before anything changes. Else refused, naming the path and its cause."""
-    records = lanes.state_dir(root)
+    records = lanerecord.state_dir(root)
     names_in(eventread.log_dir(root))
     names_in(safefiles.local_dir(root))
     launches = [records / name for name in names_in(records) if name.endswith(".launch.json")]
@@ -126,7 +126,7 @@ def _lanes(root: Path, parking: set[str]) -> None:
         unretired = {row["id"]: row["status"] for row in rows if row["id"] not in parking}
     finally:
         connection.close()
-    for lane, launch in lanes.records(root).items():
+    for lane, launch in lanerecord.records(root).items():
         if not launch.get("retired") and lane not in parking:
             unretired.setdefault(lane, "not retired on this host")
     if unretired:
@@ -240,7 +240,7 @@ def _resources(root: Path, environ: dict[str, str], parking: set[str]) -> None:
     """Nothing steward records of a lane but those `parking` still runs on this host: a plain lane's
     supervisor, an Orca lane's terminal, which one `terminal list` shows, however many lanes are on record, a
     parked one's too; and no parked lane's worktree is there (DESIGN §6.6 names what `heavy` adds)."""
-    records = {lane: launch for lane, launch in lanes.records(root).items() if lane not in parking}
+    records = {lane: launch for lane, launch in lanerecord.records(root).items() if lane not in parking}
     for lane, launch in records.items():
         if launch["backend"] == "plain" and plainspawn.running(launch):
             pid = (launch.get("supervisor") or {}).get("pid")

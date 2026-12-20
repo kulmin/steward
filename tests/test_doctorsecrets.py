@@ -11,7 +11,16 @@ from helpers import needs, steward
 from secretagentfixtures import unlocked
 from secretfixtures import READ, TOKEN, configure, located, scanned, secret_events
 
-from steward import doctor, doctorsecrets, eventread, events, lanes, scrub, secretclient, secretrequest
+from steward import (
+    doctor,
+    doctorsecrets,
+    eventread,
+    events,
+    lanerecord,
+    scrub,
+    secretclient,
+    secretrequest,
+)
 from steward.refusals import Refusal
 
 # The fixture of secret's tests
@@ -147,7 +156,7 @@ def test_doctor_flags_a_secret_in_the_logs_or_blobs_and_a_file_get_left(
         path.write_text(f"KEY={TOKEN}\n" if found == "a lane log" else f"KEY={ESC}[31m{TOKEN}{ESC}[0m\n")
         why = "which its lane's agent printed"
     if found == "a Codex lane log":  # `codex exec --json`
-        lanes.write_record(project, "lane_x", {"backend": "plain", "agent": "codex"})
+        lanerecord.write_record(project, "lane_x", {"backend": "plain", "agent": "codex"})
         printed = {"type": "item.completed", "item": {"aggregated_output": f"# deploy token\n{TOKEN}\n"}}
         path.write_text(json.dumps(printed) + "\n")
     if found not in ("a file left", "a long path", "a path through a link"):
@@ -233,7 +242,7 @@ def test_doctor_reads_json_a_claude_lane_or_a_text_blob_quotes_as_it_is(vault, p
     # token-shaped word after one is no finding, as its write passed. A blob is never removed, so a false FAIL
     # there would stay.
     quoted = '{"x":"a\\nsk-learn-compatible-estimators"}'
-    lanes.write_record(project, "lane_x", {"backend": "plain", "agent": "claude"})
+    lanerecord.write_record(project, "lane_x", {"backend": "plain", "agent": "claude"})
     log = project / "local" / "worktrees" / "lane_x.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text(quoted + "\n")

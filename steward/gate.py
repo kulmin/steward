@@ -26,6 +26,7 @@ from steward import (
     events,
     github,
     laneaction,
+    lanerecord,
     lanes,
     log,
     now,
@@ -91,8 +92,8 @@ def _record(root: Path, repo: config.Repo, args: argparse.Namespace) -> str:
     is neither root nor the gate lane on the PR that checked out `--head`, as this host's launch record names
     it, and for a head that is not the PR's head on GitHub now."""
     number = args.number
-    role, lane, why = environment.role(os.environ, working_dir(), root, lanes.records(root))
-    launch = (lane and lanes.record(root, lane)) or {}
+    role, lane, why = environment.role(os.environ, working_dir(), root, lanerecord.records(root))
+    launch = (lane and lanerecord.record(root, lane)) or {}
     gate = ("gate", number, repo.name, args.head)
     if role != "coordinator" and tuple(map(launch.get, ("kind", "pr", "repo", "checked_out"))) != gate:
         raise Refusal(

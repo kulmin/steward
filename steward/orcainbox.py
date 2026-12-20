@@ -11,7 +11,19 @@ import re
 import time
 from collections.abc import Callable
 
-from steward import cache, events, lanes, locks, log, orca, orcamessages, safefiles, shapes
+from steward import (
+    cache,
+    events,
+    lanelock,
+    lanerecord,
+    lanes,
+    locks,
+    log,
+    orca,
+    orcamessages,
+    safefiles,
+    shapes,
+)
 from steward.refusals import Marked, Refusal, Written, parts
 
 # Orca message type → the steward event a lane's message of that type is.
@@ -63,10 +75,10 @@ class OrcaInbox:
         stays on record, held. A
         message of a lane whose `lane.dispatched` is not written yet holds the batch, so it is never logged
         without its lane, and so does, in the watcher's pull, one of a lane whose lock is still held after its
-        wait (`_record`); a drain's refuses, naming the lane, as any command does (`lanes.locked`). It calls
-        `keep(True)` when a batch holds a message, before it logs any, and `keep(False)` only once Orca shows
-        none and leaves no holder (`spare`): so the Run stays kept (`inbox.kept`) while a message it read may
-        not be all logged, or more may wait behind it, until a pull finds the mailbox empty.
+        wait (`_record`); a drain's refuses, naming the lane, as any command does (`lanelock.locked`). It
+        calls `keep(True)` when a batch holds a message, before it logs any, and `keep(False)` only once Orca
+        shows none and leaves no holder (`spare`): so the Run stays kept (`inbox.kept`) while a message it
+        read may not be all logged, or more may wait behind it, until a pull finds the mailbox empty.
 
         Orca nudges the coordinator's terminal for a message no waiter waits for, so the inbox watcher's pull
         (`interval`, its tick) keeps a waiter there: it waits up to WAITS intervals for each message, with a
@@ -78,7 +90,7 @@ class OrcaInbox:
         brings (a plain lane's report) ends the long wait at the next interval, so it too is delivered within
         one."""
         due, deadline = False, time.monotonic() + interval
-        wait = lanes.LOCK_WAIT if interval else None  # only the watcher's pull (`interval`) holds quietly
+        wait = lanelock.LOCK_WAIT if interval else None  # only the watcher's pull (`interval`) holds quietly
         while True:
             span = max(0.0, deadline - time.monotonic()) if due else interval * WAITS
             until = None if due or not interval else undelivered  # a drain's pull (no interval) never waits
@@ -230,15 +242,15 @@ class OrcaInbox:
             record.get("backend") == "orca"
             and record.get("run")
             and not record.get("dispatch")
-            and lanes.held(self.root, lane)
-            for lane, record in lanes.records(self.root).items()
+            and lanelock.held(self.root, lane)
+            for lane, record in lanerecord.records(self.root).items()
         )
 
     def _lane_of(self, message: orcamessages.Message) -> str | None:
         dispatch = message.payload.get("dispatchId")
         if not isinstance(dispatch, str):
             return None
-        lane = lanes.resolve(self.root, dispatch)
+        lane = lanerecord.resolve(self.root, dispatch)
         return lane if lane != dispatch else None
 
     @staticmethod
@@ -259,9 +271,9 @@ class OrcaInbox:
     def _record(self, lane: str, kind: str, data: dict, by: str, *, wait: float | None = None) -> bool:
         """Write the message's event unless one of the lane's events already records it. Under the lane's
         lock, which a lane holds from its Orca send to its own event, so the two are never both written.
-        The inbox watcher says how long it waits (`wait`, `lanes.locked`) and gets False once that runs out:
-        it then holds the message for its next pull rather than refuse."""
-        with lanes.locked(self.root, lane, wait=wait) as free:
+        The inbox watcher says how long it waits (`wait`, `lanelock.locked`) and gets False once that runs
+        out: it then holds the message for its next pull rather than refuse."""
+        with lanelock.locked(self.root, lane, wait=wait) as free:
             if not free:
                 return False
             state = lanes.read(self.root, lane)

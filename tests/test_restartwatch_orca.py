@@ -11,7 +11,7 @@ import restartfixtures
 from helpers import initialised, soon
 from restartfixtures import NEW, app_in, logged, root_in
 
-from steward import arming, lanes, orca, process, restart, restartwatch
+from steward import arming, lanerecord, orca, process, restart, restartwatch
 from steward.project import registry_path
 
 # The fixtures of the restart watcher's tests
@@ -19,11 +19,11 @@ host = restartfixtures.host
 
 
 def lane_at(project, tmp_path, lane):
-    """A live lane of the project as `lanes.on_host` tells it: its launch record and its worktree."""
+    """A live lane of the project as `lanelive.on_host` tells it: its launch record and its worktree."""
     tree = tmp_path / lane
     tree.mkdir()
-    lanes.state_dir(project).mkdir(parents=True, exist_ok=True)
-    lanes.write_record(project, lane, {"backend": "orca", "worktree": str(tree)})
+    lanerecord.state_dir(project).mkdir(parents=True, exist_ok=True)
+    lanerecord.write_record(project, lane, {"backend": "orca", "worktree": str(tree)})
     return tree
 
 
@@ -65,11 +65,11 @@ def test_orca_s_app_is_restarted_onto_the_installed_orca_with_its_terminals_kept
         soon(lambda: process.start_time(inside) is None, "the lane in the app to end")
         restartwatch._tick(project, environ)
         assert len(host.apps()) == 1
-    lanes.state_dir(other).chmod(0)  # the other project's lanes cannot be told
+    lanerecord.state_dir(other).chmod(0)  # the other project's lanes cannot be told
     try:
         restartwatch._tick(project, environ)
     finally:
-        lanes.state_dir(other).chmod(0o700)
+        lanerecord.state_dir(other).chmod(0o700)
     assert len(host.apps()) == 1
     if platform == "linux":  # the other project's coordinator begins a turn as the user manager answers
         host.begin("systemctl", theirs)

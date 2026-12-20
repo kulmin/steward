@@ -14,7 +14,7 @@ import unicodedata
 import zoneinfo
 from collections.abc import Iterator
 
-from steward import blobs, cache, clock, config, environment, events, lanes, scrub
+from steward import blobs, cache, clock, config, environment, events, lanerecord, lanes, scrub
 from steward.config import ConfigError
 from steward.events import EventError
 from steward.project import ProjectError, resolve, working_dir
@@ -271,7 +271,7 @@ def configure_note(parser: argparse.ArgumentParser) -> None:
 def run_note(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, os.environ, working_dir()).root
-        lane = environment.role(os.environ, working_dir(), root, lanes.records(root))[1]
+        lane = environment.role(os.environ, working_dir(), root, lanerecord.records(root))[1]
         event = events.append(
             root,
             "note",

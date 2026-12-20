@@ -34,7 +34,8 @@ from typing import NamedTuple
 from steward import (
     arming,
     dispatch,
-    lanes,
+    lanelive,
+    lanerecord,
     orca,
     orcacoordinator,
     orcaterminals,
@@ -272,7 +273,7 @@ def _restart_orca(root: Path, environ: dict[str, str]) -> None:
     if app is None or not restart.newer(version, app[1]):
         return
     try:  # a root that moved or was removed, whose lock would make its path again, runs no coordinator
-        roots = [each for each in lanes.host_roots(root, environ) if os.path.isdir(each)]
+        roots = [each for each in lanelive.host_roots(root, environ) if os.path.isdir(each)]
     except ProjectError:  # it cannot tell which coordinators share the app
         return
     if any(restart.tried(each).get("orca") == version for each in roots):
@@ -305,7 +306,7 @@ def _restart_orca(root: Path, environ: dict[str, str]) -> None:
 
 
 def _quiet(roots: list[Path], environ: Mapping[str, str], app: int) -> bool:
-    """Whether Orca's app may be restarted now: every coordinator of `roots` (`lanes.host_roots`, the
+    """Whether Orca's app may be restarted now: every coordinator of `roots` (`lanelive.host_roots`, the
     caller's first) between turns, and none, nor any live lane of the host, with a process among the app's
     own, which the app's end would end: below the app, but not below Orca's terminal host, which outlives it
     (`orca.TERMINAL_HOST`); no while it cannot tell, but for a root with no directory at its path, where no
@@ -319,11 +320,11 @@ def _quiet(roots: list[Path], environ: Mapping[str, str], app: int) -> bool:
                 record["pid"] in inside or not ((found := _session(record)) and found.idle)
             ):
                 return False
-        told = lanes.on_host(roots[0], environ)
-        if told.unread or set(told.untold.values()) - {lanes.GONE}:
+        told = lanelive.on_host(roots[0], environ)
+        if told.unread or set(told.untold.values()) - {lanelive.GONE}:
             return False
         for root, lane in told.live:
-            tree = (lanes.record(root, lane) or {}).get("worktree")
+            tree = (lanerecord.record(root, lane) or {}).get("worktree")
             if not tree or inside & {pid for pid, _ in process.inside(tree)[0]}:
                 return False
     except (OSError, Refused):

@@ -14,7 +14,7 @@ import traceback
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-from steward import blobs, children, lanes, log, plainargv, plainspawn, refusals, shapes
+from steward import blobs, children, lanelock, lanerecord, lanes, log, plainargv, plainspawn, refusals, shapes
 from steward.dispatch import TMP_NAMES
 from steward.lanes import Lane
 from steward.refusals import Written
@@ -25,7 +25,7 @@ def supervise(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bo
     try:
         output = plainspawn.open_log(root, lane)
     except OSError as error:  # a lane replaced it since spawn opened it (#234), so nothing else says why
-        with lanes.locked(root, lane):
+        with lanelock.locked(root, lane):
             unread = lanes.read(root, lane).deliverable()[: lanes.BATCH] if relaunch else []
             delivered = [message["id"] for message in unread]
             said = ("the lane's supervisor could not start: ", *refusals.parts(error))
@@ -44,8 +44,8 @@ def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool
     # Its spawn holds the lane's lock until the launch record names it (or a new-session that gave no answer,
     # `plainspawn.unresolved`): one the record does not name, as its spawn could not write it (#489), starts
     # no agent, which nothing on record could stop and a relaunch would double.
-    with lanes.locked(root, lane):
-        record = lanes.owned(root, lane)
+    with lanelock.locked(root, lane):
+        record = lanerecord.owned(root, lane)
         if (record.get("supervisor") or {}).get("pid") != os.getpid() and not plainspawn.unresolved(record):
             output.write(
                 f"lane {lane}'s launch record does not name this supervisor: no agent starts\n".encode()
@@ -62,7 +62,7 @@ def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool
         try:
             stdin = blobs.get(root, record["brief"])
         except (blobs.BlobError, OSError) as error:  # a lane may rewrite the store after `lane start` (#245)
-            with lanes.locked(root, lane):
+            with lanelock.locked(root, lane):
                 said = ("the agent could not start: its brief cannot be read: ", *refusals.parts(error))
                 unstarted(root, lane, said, environ, by=by, delivered=[])
             return 1
@@ -70,7 +70,7 @@ def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool
             lanes.append(root, lane, "lane.session", {"session": record["session"]}, environ, by=by)
     while True:
         code, error = _run(root, lane, agent, argv, worktree, stdin, environ, output)
-        with lanes.locked(root, lane):
+        with lanelock.locked(root, lane):
             if code is None:  # `lane.resumed` counted its delivery: the watcher relaunches while one is left
                 unstarted(root, lane, error, environ, by=by, delivered=[])
                 return 1
@@ -94,7 +94,7 @@ def unstarted(
     its spawn's, or a supervisor's that ended before it recorded anything (#251), both `lanewatch._relaunch`;
     a relaunch's counts the `delivered` ids toward MAX_DELIVERIES. Its `error` with no `code` is what the
     watcher says once (`Lane.unstarted`), as `log.fitted` records its parts."""
-    lanes.update_record(root, lane, exited=True)  # so a reply starts a new supervisor
+    lanerecord.update_record(root, lane, exited=True)  # so a reply starts a new supervisor
     data = {"code": None, "error": log.fitted(*error), "delivered": delivered}
     lanes.append(root, lane, "lane.exited", data, environ, by=by)
 
@@ -108,7 +108,7 @@ def _resume(
     whose blob is not here yet ends the batch before it: one syncs apart from its event (DESIGN §2), so it
     counts no delivery. The exit of an agent that failed carries its `error` (`log.fitted`)."""
     by = lanes.actor(state.id)
-    session = lanes.owned(root, state.id).get("session")
+    session = lanerecord.owned(root, state.id).get("session")
     unread, deliverable = state.unread(), state.deliverable()
     batch, parts = deliverable[: lanes.BATCH], []  # the rest follow on the next relaunch
     reason = None
@@ -137,7 +137,7 @@ def _resume(
         if not batch:  # `lanewatch._relaunch` relaunches the lane once that blob is here
             reason = "its next message's blob has not synced here yet"
     if reason:
-        lanes.update_record(root, state.id, exited=True)  # so a reply starts a new supervisor
+        lanerecord.update_record(root, state.id, exited=True)  # so a reply starts a new supervisor
         said = log.fitted(*error) if code else None
         data = {"code": code, "reason": reason} | ({"error": said} if said else {})
         lanes.append(root, state.id, "lane.exited", data, environ, by=by)
@@ -158,7 +158,9 @@ def _run(
     lock, which `lane reply` and `lane send` wait for. An agent that could not start has no code, only the
     error."""
     env = plainspawn.agent_env(root, lane, environ)
-    if (pinned := lanes.owned(root, lane).get("tmp_env")) is not None:  # as its first spawn recorded (#427)
+    if (
+        pinned := lanerecord.owned(root, lane).get("tmp_env")
+    ) is not None:  # as its first spawn recorded (#427)
         env = {name: value for name, value in env.items() if name not in TMP_NAMES}
         env |= {name: pinned[name] for name in TMP_NAMES if pinned.get(name) is not None}
     try:
@@ -195,8 +197,8 @@ def _run(
         last = line if line.strip() else last
         if agent == "codex" and session is None:
             session = _thread_started(line)
-            if session and session != lanes.owned(root, lane).get("session"):
-                lanes.update_record(root, lane, session=session)  # the one a relaunch resumes
+            if session and session != lanerecord.owned(root, lane).get("session"):
+                lanerecord.update_record(root, lane, session=session)  # the one a relaunch resumes
                 lanes.append(root, lane, "lane.session", {"session": session}, environ, by=lanes.actor(lane))
     writer.join()
     code = child.wait()  # only a failure records the line, so only a failure scans it

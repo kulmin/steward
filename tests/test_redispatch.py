@@ -10,7 +10,19 @@ from helpers import CHECKOUT, Cut, cut, steward
 from lanefixtures import git, stop
 from resumefixtures import logged
 
-from steward import blobs, cli, dispatch, laneaction, lanes, lease, owngit, park, refusals, resumelease
+from steward import (
+    blobs,
+    cli,
+    dispatch,
+    laneaction,
+    lanerecord,
+    lanes,
+    lease,
+    owngit,
+    park,
+    refusals,
+    resumelease,
+)
 
 # The fixtures of resume's tests
 lab = resumefixtures.lab
@@ -223,7 +235,7 @@ def _kind(kind):
 # launched no agent to retire, then a `lane start` for the work, fail-closed (`unlaunched`), and one that
 # did to follow, after it logs the `lane.redispatched` the start was cut off before (`follow`)
 REDISPATCH_CUTS = {
-    "nothing": (lanes, "write_record", lambda *args: True, "started"),
+    "nothing": (lanerecord, "write_record", lambda *args: True, "started"),
     "recorded": (laneaction.BACKENDS["plain"], "prepare", lambda *args: True, "retire"),
     "started": (park, "vouching", lambda *args: True, "retire"),  # its tree made and its `lane.started`
     "vouched": (laneaction.BACKENDS["plain"], "start", lambda *args: True, "unlaunched"),
@@ -254,7 +266,7 @@ def test_a_redispatch_cut_off_after_any_of_its_writes_is_finished_by_a_run_again
             cut(patched, *where)
             with pytest.raises(Cut):
                 cli.main(["lane", "redispatch", lane])
-        new = [other for other in lanes.records(lab.root) if other != lane]
+        new = [other for other in lanerecord.records(lab.root) if other != lane]
         if cut_at == "launched":  # a redispatch logged by a lane, or naming another lane, logs none
             lanes.append(lab.root, lane, "lane.redispatched", {"as": new[0]}, environ, by=lanes.actor(new[0]))
             lanes.append(lab.root, lane, "lane.redispatched", {"as": "lane_01OTHER"}, environ, by="root")

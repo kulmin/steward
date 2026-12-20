@@ -31,6 +31,7 @@ from steward import (
     clock,
     events,
     inboxlog,
+    lanerecord,
     lanes,
     locks,
     log,
@@ -126,16 +127,16 @@ def wake(root: Path, environ: Mapping[str, str], *, event: str, line: str, actor
 def _pull(
     root: Path, environ: Mapping[str, str], interval: float, spare: orcamessages.Spare | None
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, str], bool]:
-    """Pull the Run, of those live Orca lanes recorded at their start (`lanes.orca_runs`) and those `kept`,
-    that this process's terminal coordinates, whatever `dispatch.backend` or the ORCA_* variables say: Orca
-    gives a Run only to its coordinator's terminal, which this process is when its ORCA_TERMINAL_HANDLE names
-    that terminal (a tmux started there inherits it), and refuses any other caller, so no other mailbox is
-    ever read. Lanes record several Runs once the coordinator moved terminals and got a new Run. With no such
-    Run there is nothing to pull, as a plain lane's reports are events already. Returns, by Run, why it is
-    not pulled (Orca's refusal, or the Run this terminal coordinates) or, for a drain, why it holds a batch
+    """Pull the Run, of those live Orca lanes recorded at their start (`lanerecord.orca_runs`) and those
+    `kept`, that this process's terminal coordinates, whatever `dispatch.backend` or the ORCA_* variables say:
+    Orca gives a Run only to its coordinator's terminal, which this process is when its ORCA_TERMINAL_HANDLE
+    names that terminal (a tmux started there inherits it), and refuses any other caller, so no other mailbox
+    is ever read. Lanes record several Runs once the coordinator moved terminals and got a new Run. With no
+    such Run there is nothing to pull, as a plain lane's reports are events already. Returns, by Run, why it
+    is not pulled (Orca's refusal, or the Run this terminal coordinates) or, for a drain, why it holds a batch
     it read (a watcher's next pull logs that quietly), the remedy that text names (`cannot_pull`), and
     whether Orca answered."""
-    runs = lanes.orca_runs(lanes.records(root), kept(root))
+    runs = lanerecord.orca_runs(lanerecord.records(root), kept(root))
     if not runs:
         return {}, {}, True
     unpulled: dict[str, tuple[str, ...]] = {}
@@ -206,9 +207,9 @@ def keep(root: Path, run: str, mark: bool) -> None:
 def cannot_pull(run: str, names: list[str], why: tuple[str, ...], mine: str | None) -> Marked:
     """Why this process cannot pull `run`, as NOPULL, a drain, a retire and doctor say it, in the one form
     (`Marked`): steward's words, `why`'s among them, naming the live lanes that report there
-    (`lanes.orca_runs`), or, for a kept Run with none, what the owner can do (`_remedy`), given the Run Orca
-    says this terminal coordinates (`mine`, None when it did not say); only then what Orca said, behind the
-    markers `why` holds (`said`, `coordinates`), `Written`, so `log.recordable` withholds it and keeps
+    (`lanerecord.orca_runs`), or, for a kept Run with none, what the owner can do (`_remedy`), given the Run
+    Orca says this terminal coordinates (`mine`, None when it did not say); only then what Orca said, behind
+    the markers `why` holds (`said`, `coordinates`), `Written`, so `log.recordable` withholds it and keeps
     the rest."""
     who = f"{', '.join(names)} report there" if names else "it is kept with no live lane"
     return Marked((f"{who}, and this process cannot pull it: ", *why)).then(_remedy(run, names, mine))

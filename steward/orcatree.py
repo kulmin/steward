@@ -11,7 +11,7 @@ import stat
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import codexhome, lanes, orca, orcarepos
+from steward import codexhome, lanerecord, orca, orcarepos
 from steward.dispatch import Target, new_tree, resolved
 from steward.lanetree import add_worktree, counts_as_worktrees, left, remove_worktree
 from steward.owngit import lane_git
@@ -31,12 +31,12 @@ class OrcaTree:
         self._orca(orcarepos.ensure_repo, self.root, source)
         worktree = new_tree(self.root, lane)
         resolved = os.path.realpath(worktree)  # first, as plain's
-        lanes.update_record(self.root, lane, worktree=str(worktree), resolved=resolved)
+        lanerecord.update_record(self.root, lane, worktree=str(worktree), resolved=resolved)
         add_worktree(source, worktree, target)
-        lanes.update_record(self.root, lane, identity=_identity(Path(resolved)))  # for `restored`
-        if lanes.owned(self.root, lane)["agent"] == "codex":
+        lanerecord.update_record(self.root, lane, identity=_identity(Path(resolved)))  # for `restored`
+        if lanerecord.owned(self.root, lane)["agent"] == "codex":
             home = codexhome.codex_home(self.root, lane)
-            lanes.update_record(self.root, lane, tmp=[str(home)])  # first, so a removal deletes it
+            lanerecord.update_record(self.root, lane, tmp=[str(home)])  # first, so a removal deletes it
             codexhome.link_login(self.environ, home)
         return worktree
 
@@ -76,12 +76,12 @@ class OrcaTree:
         # this one took, so it owns none of what Orca moves aside; one recorded later still may (#702).
         gone = {
             other
-            for other, record in lanes.records(self.root).items()
+            for other, record in lanerecord.records(self.root).items()
             if seen and record.get("identity") == seen
         }
         # A start before #574 recorded none: its first retire records it, before Orca may move the tree aside
         if identity is None and (identity := seen):
-            lanes.update_record(self.root, lane, identity=identity)
+            lanerecord.update_record(self.root, lane, identity=identity)
         if counts_as_worktrees(gitdir):
             # A tree whose directory is gone has no index to check out, and one with no index may hold the
             # `index.lock` of a git killed in its checkout (#608): its HEAD alone leaves the branch. The
@@ -112,7 +112,9 @@ class OrcaTree:
         # beside it as `-orca-restored-`. So a retire ends only after one round found nothing at the path,
         # then nothing Orca moved aside, then nothing at the path again (#574). A leftover of its git
         # directory alone, the tree not at its path, ends such a round too.
-        launches = {other: record for other, record in lanes.records(self.root).items() if other not in gone}
+        launches = {
+            other: record for other, record in lanerecord.records(self.root).items() if other not in gone
+        }
         launches[lane] = {**launch, "identity": identity}  # with this one's
         while True:
             leftover = remove_worktree(launch)  # what Orca left
@@ -122,7 +124,7 @@ class OrcaTree:
                 return [left(worktree, gitdir, *moved)]
             if not os.path.lexists(tree):
                 # Its tree is gone, so its record names no tree a later one may take the inode of (#702)
-                lanes.update_record(self.root, lane, identity=None)
+                lanerecord.update_record(self.root, lane, identity=None)
                 return leftover
 
 

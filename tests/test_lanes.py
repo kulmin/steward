@@ -69,6 +69,9 @@ from steward import (
     laneaction,
     lanebrief,
     lanecmd,
+    lanelive,
+    lanelock,
+    lanerecord,
     laneremove,
     laneretire,
     lanes,
@@ -231,7 +234,7 @@ def test_a_lane_round_trip(lab, monkeypatch, launch):
     # Every blob it names holds what it should: `lane start` names them, and the append stores them (#379).
     assert [blobs.get(lab.root, rule["blob"]).decode() for rule in started["rules"]] == parts[2:]
     assert blobs.get(lab.root, started["spec"]).decode() == spec
-    assert json.loads(blobs.get(lab.root, started["argv"])) == lanes.owned(lab.root, lane)["argv"]
+    assert json.loads(blobs.get(lab.root, started["argv"])) == lanerecord.owned(lab.root, lane)["argv"]
     assert blobs.get(lab.root, started["brief"]).decode() == stdin
 
 
@@ -362,10 +365,10 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
     scratch = lab.tmp / "scratch"
     scratch.mkdir()
     # A start cut off before lane.started: `now` reads it as unfinished, and `lane retire` would remove it.
-    lanes.write_record(lab.root, "lane_01X", {"backend": "plain", "kind": "author"})
+    lanerecord.write_record(lab.root, "lane_01X", {"backend": "plain", "kind": "author"})
     worktree = dispatch.worktrees_dir(lab.root) / "lane_01W"
     (worktree / "src").mkdir(parents=True)
-    lanes.write_record(
+    lanerecord.write_record(
         lab.root, "lane_01W", {"backend": "plain", "kind": "author", "worktree": str(worktree)}
     )
     blobs.put(lab.root, SEED)
@@ -415,7 +418,7 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
 def supervise(lab, lane, *args, cwd=None, env=None):
     """`steward lane supervise` with `args`, run as `plainspawn.spawn` runs it, which holds the lane's lock
     until the launch record names it: a supervisor no record names starts no agent (#489)."""
-    with lanes.locked(lab.root, lane):
+    with lanelock.locked(lab.root, lane):
         argv = [CHECKOUT / "bin" / "steward", "lane", "supervise", *args]
         child = subprocess.Popen(
             argv,
@@ -425,7 +428,7 @@ def supervise(lab, lane, *args, cwd=None, env=None):
             cwd=cwd,
             env={**os.environ, **(env or {})},
         )
-        lanes.update_record(lab.root, lane, supervisor=plainspawn._identified(child.pid))
+        lanerecord.update_record(lab.root, lane, supervisor=plainspawn._identified(child.pid))
     out, err = child.communicate(timeout=TIMEOUT)
     return subprocess.CompletedProcess(argv, child.returncode, out, err)
 
@@ -449,9 +452,9 @@ def test_a_lane_command_writes_only_as_a_live_lane_of_the_project(lab, command):
     # supervises only itself, and only the coordinator any lane of its project, but never a retired one: role
     # unknown, which an Orca lane under local/ or outside the root is too, is no coordinator.
     lanes.append(lab.root, "lane_01FOREIGN", "lane.started", {"backend": "plain"}, os.environ, by="root")
-    lanes.write_record(lab.root, "lane_01R", {"backend": "plain", "kind": "author", "retired": True})
+    lanerecord.write_record(lab.root, "lane_01R", {"backend": "plain", "kind": "author", "retired": True})
     for live in ["lane_01A", "lane_01B"]:
-        lanes.write_record(lab.root, live, {"backend": "plain", "kind": "author"})
+        lanerecord.write_record(lab.root, live, {"backend": "plain", "kind": "author"})
     scratch = lab.tmp / "scratch"
     scratch.mkdir()
     before = tree(lab)
@@ -597,7 +600,7 @@ def test_which_lane_a_cwd_is_rests_on_the_launch_records_alone(lab, tamper):
     # and an unreadable cache crashes none of them.
     worktree = dispatch.worktrees_dir(lab.root) / "lane_01W"
     (worktree / "src").mkdir(parents=True)
-    lanes.write_record(
+    lanerecord.write_record(
         lab.root, "lane_01W", {"backend": "plain", "kind": "author", "worktree": str(worktree)}
     )
     started = {"kind": "author", "worktree": str(worktree)}
@@ -800,7 +803,7 @@ def test_a_lane_that_exited_after_ask_is_resumed_in_its_session_by_the_reply(lab
             path for path, access in codex_profile(launch).items() if access == "write" and path[0] == "/"
         }
         common = lab.source / ".git"
-        gitdir = lanes.owned(lab.root, lane)["gitdir"]
+        gitdir = lanerecord.owned(lab.root, lane)["gitdir"]
         shared = [str(common / name) for name in ("objects", "refs", "logs", "lfs")]
         assert writable == {str(lab.root / "state"), str(lab.root / "local" / "cache"), *shared, gitdir}
         assert relaunch == [*launch, "resume", "thread-42", "-"]
@@ -844,7 +847,7 @@ def test_a_message_to_an_exited_lane_relaunches_it_and_a_settled_lane_refuses_on
     ending = subprocess.Popen(sleeping, start_new_session=True)
     try:
         stand_in = {"pid": ending.pid, "pid_start": process.start_time(ending.pid), "via": "background"}
-        lanes.update_record(lab.root, lane, supervisor=stand_in)
+        lanerecord.update_record(lab.root, lane, supervisor=stand_in)
         sent = steward("lane", "send", lane, "--body", "also do this", cwd=lab.root)
         assert sent.returncode == 0, sent.stderr
         assert ending.poll() is not None
@@ -880,9 +883,9 @@ def test_a_relaunch_stops_the_last_supervisor_before_it_starts_the_next(lab, mon
 
     try:
         stand_in = {"pid": ending.pid, "pid_start": process.start_time(ending.pid), "via": "background"}
-        lanes.update_record(lab.root, lane, supervisor=stand_in)
+        lanerecord.update_record(lab.root, lane, supervisor=stand_in)
         monkeypatch.setattr(subprocess, "Popen", started)
-        with lanes.locked(lab.root, lane):
+        with lanelock.locked(lab.root, lane):
             plainspawn.spawn(lab.root, lane, dict(os.environ), relaunch=True)
     finally:
         ending.kill()
@@ -1261,7 +1264,7 @@ def test_a_launch_record_change_it_cannot_hold_withholds_only_the_value(tmp_path
     # An id from Orca or a session from an agent that UTF-8 cannot take is refused, naming the field it was
     # for; a secret-shaped one withholds that value alone (#273).
     with pytest.raises(refusals.Refused) as refused:
-        lanes.update_record(tmp_path, "lane_1", run=GITHUB_TOKEN + chr(0xDC80))
+        lanerecord.update_record(tmp_path, "lane_1", run=GITHUB_TOKEN + chr(0xDC80))
     said = "lane lane_1's launch record cannot hold its run withheld"
     assert lanecmd.recordable(*refusals.parts(refused.value)) == WITHHELD + said
 
@@ -1294,7 +1297,7 @@ def test_a_stop_for_long_with_the_blob_store_planted_is_recorded_and_its_refusal
     lane = lab.started("--kind", "author", "--pr", "7")
     lab.wait_unlocked(lane, "lane.exited")
     deep = Path(*["d" * 250] * 14)
-    (gitdir := Path(lanes.owned(lab.root, lane)["gitdir"]) / deep).mkdir(parents=True)
+    (gitdir := Path(lanerecord.owned(lab.root, lane)["gitdir"]) / deep).mkdir(parents=True)
     (gitdir / "HEAD").symlink_to(lab.tmp)
     store = lab.root / "state" / "blobs"
     store.rename(store.with_name("elsewhere"))
@@ -1845,7 +1848,7 @@ def test_a_codex_lane_that_follows_its_preamble_ends_a_conflicted_operation_clea
 
     assert ran.returncode == 0, ran.stderr
     assert "packed-refs.lock" in ran.stderr  # the sandbox did keep git from deleting
-    gitdir = Path(lanes.owned(lab.root, lane)["gitdir"])
+    gitdir = Path(lanerecord.owned(lab.root, lane)["gitdir"])
     pseudo = ("CHERRY_PICK_HEAD", "REBASE_HEAD", "REVERT_HEAD", "AUTO_MERGE")
     assert [name for name in pseudo if (gitdir / name).exists()] == []
     assert git("log", "-1", "--format=%an", cwd=tree) == "lanebot"
@@ -2050,11 +2053,11 @@ def test_a_lane_whose_worktree_stays_is_retired_only_once_it_is_gone(lab, monkey
         expected = f"left for `steward lane retire {lane}`: the worktree"
     else:
         lane = lab.started("--kind", "investigate", "--branch", "steward/fix-it")
-        made = Path(lanes.owned(lab.root, lane)["worktree"]) / "cache" / "module"
+        made = Path(lanerecord.owned(lab.root, lane)["worktree"]) / "cache" / "module"
         lab.wait(made.exists, what="the lane's build", lane=lane)
         result = steward("lane", "retire", lane, cwd=lab.root)
         expected = "could not remove the worktree"
-    worktree = Path(lanes.owned(lab.root, lane)["worktree"])
+    worktree = Path(lanerecord.owned(lab.root, lane)["worktree"])
     expected += f" {worktree}, its git link gone: steward could not delete all of it; make what is left "
     expected += "deletable"
     assert result.returncode == 1 and expected in result.stderr
@@ -2089,7 +2092,7 @@ def test_a_removal_whose_git_gives_no_answer_still_ends_its_lane(lab, monkeypatc
         lab.set_behaviour("steward lane done --outcome succeeded --body done")
         lane = lab.started("--kind", "author")
         lab.wait_kind(lane, "lane.done")
-        fifo = Path(lanes.owned(lab.root, lane)["gitdir"]) / "gitdir"
+        fifo = Path(lanerecord.owned(lab.root, lane)["gitdir"]) / "gitdir"
         fifo.unlink()
         os.mkfifo(fifo)
         command = ["lane", "retire", lane]
@@ -2104,7 +2107,7 @@ def test_a_removal_whose_git_gives_no_answer_still_ends_its_lane(lab, monkeypatc
         assert retired["kind"] == "lane.retired"
     else:
         assert code == 0 and lab.status(lane) == "retired", capsys.readouterr().err
-    launch = lanes.owned(lab.root, lane)
+    launch = lanerecord.owned(lab.root, lane)
     assert not Path(launch["worktree"]).exists() and not Path(launch.get("gitdir") or "/nonexistent").exists()
 
 
@@ -2145,7 +2148,9 @@ def test_a_refused_lane_started_stores_no_blob_that_nothing_names(lab, monkeypat
     (lab.tmp / "spec.md").write_text("Do the thing.")
     assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 1
     assert "lane.started event is" in capsys.readouterr().err
-    named = "".join(path.read_text() for path in log_files(lab.root)) + json.dumps(lanes.records(lab.root))
+    named = "".join(path.read_text() for path in log_files(lab.root)) + json.dumps(
+        lanerecord.records(lab.root)
+    )
     stored = {path.name for path in (lab.root / "state" / "blobs").rglob("*") if path.is_file()}
     assert stored and {sha for sha in stored if blobs.PREFIX + sha not in named} == set()
 
@@ -2161,9 +2166,9 @@ def test_lane_start_refuses_past_the_lane_cap_and_a_resume_takes_the_slot_of_the
     limit_lanes(lab.root, max=1)
     refused = lab.start("--kind", "author")
     assert (refused.returncode, refused.stderr) == (1, f"steward lane start: {FULL}\n")
-    assert list(lanes.records(lab.root)) == [lane]
+    assert list(lanerecord.records(lab.root)) == [lane]
     resumed = lab.started("--kind", "author", "--pr", "7", "--resume", lane)
-    assert lanes.owned(lab.root, lane)["resumed_by"] == resumed
+    assert lanerecord.owned(lab.root, lane)["resumed_by"] == resumed
 
 
 def _resume(lab, lane):
@@ -2184,11 +2189,11 @@ def test_a_start_refused_for_the_lane_slots_stops_no_lane(lab, monkeypatch, caps
     monkeypatch.chdir(lab.root)
     status, lock = lab.status(lane), registry_path(os.environ).parent
     if cause == "cap":
-        lanes.write_record(lab.root, "lane_unfinished", {"backend": "plain", "kind": "author"})
+        lanerecord.write_record(lab.root, "lane_unfinished", {"backend": "plain", "kind": "author"})
     elif cause == "lock":  # no directory of steward's there to lock
         shutil.rmtree(lock)
         lock.write_text("")
-    records = lanes.records(lab.root)
+    records = lanerecord.records(lab.root)
 
     def busy(root, **_):
         raise cache.Busy("database is locked")
@@ -2201,14 +2206,14 @@ def test_a_start_refused_for_the_lane_slots_stops_no_lane(lab, monkeypatch, caps
     assert code == 1, said
     if cause == "cap":
         assert said == f"steward lane start: {FULL}\n"
-    assert lanes.records(lab.root) == records
+    assert lanerecord.records(lab.root) == records
     assert lab.status(lane) == status and "lane.stopped" not in lab.kinds(lane)
 
 
 def _stopped(lab, lane, retired="", launched=None):
     """The words of a resume refused once it has stopped `lane`: where its commits are, and how to run it
     again, once the lane it names is `retired` too; or what lists both lanes, once the new one `launched`."""
-    branch = lanes.owned(lab.root, lane)["branch"]
+    branch = lanerecord.owned(lab.root, lane)["branch"]
     tip = git("rev-parse", branch, cwd=lab.source)
     then = f": once the cause is put right{retired}, run `steward lane start --resume {lane}` again"
     if launched:
@@ -2243,11 +2248,11 @@ def test_a_start_that_takes_the_room_a_resume_freed_refuses_the_resume_with_how_
     held, asked, starting = threading.Event(), threading.Event(), contextlib.ExitStack()
 
     def other():
-        starting.enter_context(lanes.locked(root, taken))  # as its start holds it, till the resume refused
+        starting.enter_context(lanelock.locked(root, taken))  # as its start holds it, till the resume refused
         with locks.flocked(os.open(home, os.O_RDONLY)):
             held.set()
             asked.wait(TIMEOUT)  # until the resume asks for the lock, or ended without
-            lanes.write_record(root, taken, {"backend": "plain", "kind": "author"})
+            lanerecord.write_record(root, taken, {"backend": "plain", "kind": "author"})
 
     taker = threading.Thread(target=other)
 
@@ -2270,8 +2275,8 @@ def test_a_start_that_takes_the_room_a_resume_freed_refuses_the_resume_with_how_
     said = capsys.readouterr().err
     assert code == 1, said
     assert re.fullmatch(rf"steward lane start: lane_\w+: {re.escape(full + _stopped(lab, lane))}\n", said)
-    assert taken in lanes.records(root) and lab.status(lane) == "stopped"
-    assert set(lanes.records(lab.root)) - {taken} == {lane}
+    assert taken in lanerecord.records(root) and lab.status(lane) == "stopped"
+    assert set(lanerecord.records(lab.root)) - {taken} == {lane}
 
 
 @pytest.mark.parametrize("cause", ["hand-over", "fetch", "lane's lock", "lock", "cache", "checkout"])
@@ -2298,7 +2303,7 @@ def test_a_resume_refused_once_it_stopped_its_lane_says_how_to_run_it_again(lab,
         elif cause == "checkout":
             start.setattr(plain, "add_worktree", unmade)
         elif cause == "lane's lock":  # no file can be made there
-            lanes.state_dir(lab.root).chmod(0o500)
+            lanerecord.state_dir(lab.root).chmod(0o500)
         elif cause == "lock":  # no directory of steward's there to lock
             shutil.rmtree(lock)
             lock.write_text("")
@@ -2306,13 +2311,13 @@ def test_a_resume_refused_once_it_stopped_its_lane_says_how_to_run_it_again(lab,
             start.setattr(cache, "refresh", busy)
         return real(*args, **kwargs)
 
-    records = lanes.records(lab.root)
+    records = lanerecord.records(lab.root)
     with monkeypatch.context() as start:  # only for the start, never the lab's own steps
         start.setattr(gitfetch, "resolve_target", resolve_target)
         if cause == "hand-over":
             start.setattr(expect, "close_lane", busy)
         code = _resume(lab, lane)
-    lanes.state_dir(lab.root).chmod(0o700)
+    lanerecord.state_dir(lab.root).chmod(0o700)
     said = capsys.readouterr().err
     assert code == 1, said
     assert said.startswith("steward lane start: lane_") and _stopped(lab, lane) in said
@@ -2320,7 +2325,9 @@ def test_a_resume_refused_once_it_stopped_its_lane_says_how_to_run_it_again(lab,
         assert "database is locked" in said
     (refused,) = (event["data"]["reason"] for event in lab.events() if event["kind"] == "lane.refused")
     assert _stopped(lab, lane) in refused
-    left = {each: record for each, record in lanes.records(lab.root).items() if not record.get("retired")}
+    left = {
+        each: record for each, record in lanerecord.records(lab.root).items() if not record.get("retired")
+    }
     assert left == records and lab.status(lane) == "stopped"
 
 
@@ -2359,10 +2366,10 @@ def test_a_refused_resume_does_the_rest_of_its_end_when_one_step_fails(lab, monk
         elif failed == "log":
             start.setattr(lanes, "append", _full(lanes.append, "lane.refused"))
         elif failed == "removal":
-            start.setattr(lanes, "update_record", _full(lanes.update_record, "removing"))
+            start.setattr(lanerecord, "update_record", _full(lanerecord.update_record, "removing"))
         code = _resume(lab, lane)
     said = capsys.readouterr().err
-    (new,) = set(lanes.records(lab.root)) - {lane}
+    (new,) = set(lanerecord.records(lab.root)) - {lane}
     assert code == 1, said
     if failed == "print":
         assert lab.kinds(new) == ["lane.refused", "lane.retired"]
@@ -2390,11 +2397,12 @@ def test_a_start_that_cannot_record_all_once_its_agent_runs_warns_and_keeps_its_
     monkeypatch.chdir(lab.root)
     with monkeypatch.context() as start:
         start.setattr(lanes, "append", _full(lanes.append, unwritten))
-        start.setattr(lanes, "update_record", _full(lanes.update_record, unwritten))
+        start.setattr(lanerecord, "update_record", _full(lanerecord.update_record, unwritten))
         code = _resume(lab, lane)
     out, said = capsys.readouterr()
-    (new,) = set(lanes.records(lab.root)) - {lane}
-    plainspawn.end_supervisor(new, lanes.owned(lab.root, new))  # the fixture ends only what the log names
+    (new,) = set(lanerecord.records(lab.root)) - {lane}
+    # the fixture ends only what the log names
+    plainspawn.end_supervisor(new, lanerecord.owned(lab.root, new))
     cause = f"its {what} is not logged: [Errno 28] No space left on device"
     assert (code, out, said) == (0, f"{new}\n", f"steward lane start: {new}: it runs; {cause}\n")
     assert "lane.refused" not in lab.kinds(new) and lab.status(new) not in lanes.TERMINAL
@@ -2476,7 +2484,7 @@ def test_lane_start_leaves_the_floor_of_available_memory_free_once_its_lane_has_
         )
         refused += "starts leave free cannot be checked"
     assert (code, said) == ((1, f"steward lane start: {refused}\n") if refused else (0, ""))
-    assert bool(lanes.records(lab.root)) == (refused is None)
+    assert bool(lanerecord.records(lab.root)) == (refused is None)
 
 
 def test_a_lane_another_project_just_started_keeps_its_memory_until_it_ends_or_is_no_longer_young(lab):
@@ -2489,9 +2497,9 @@ def test_a_lane_another_project_just_started_keeps_its_memory_until_it_ends_or_i
     clock_then = {"STEWARD_CLOCK": "2026-01-01T00:00:00Z"}
     old, young = lanes.new_id(clock_then), lanes.new_id(os.environ)
     for lane in (old, young):
-        lanes.write_record(other, lane, {"backend": "plain", "kind": "author"})
-    with lanes.locked(other, old):  # as each one's start holds it
-        with lanes.locked(other, young):
+        lanerecord.write_record(other, lane, {"backend": "plain", "kind": "author"})
+    with lanelock.locked(other, old):  # as each one's start holds it
+        with lanelock.locked(other, young):
             refused = lab.start("--kind", "author")
         said = f"steward lane start: the host has 5000 MiB of memory available, and {ONE_STARTED}\n"
         assert (refused.returncode, refused.stderr) == (1, said)
@@ -2501,7 +2509,7 @@ def test_a_lane_another_project_just_started_keeps_its_memory_until_it_ends_or_i
 def test_a_start_refuses_once_another_held_the_lock_of_the_hosts_starts_too_long(lab, monkeypatch, capsys):
     # One paused or stuck in its count holds up the starts of every project on the host: each refuses in a
     # bounded time, in one line that names the process to end where the system tells which it is (#595).
-    monkeypatch.setattr(lanes, "LOCK_WAIT", 0.1)
+    monkeypatch.setattr(lanelock, "LOCK_WAIT", 0.1)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     with locks.flocked(os.open(registry_path(os.environ).parent, os.O_RDONLY)):
@@ -2512,7 +2520,7 @@ def test_a_start_refuses_once_another_held_the_lock_of_the_hosts_starts_too_long
         said += f", or end process {os.getpid()}, which holds it, if it is stuck. Its command: "
     err = capsys.readouterr().err
     assert code == 1 and err.startswith(said) and err.count("\n") == 1, err
-    assert lanes.records(lab.root) == {}
+    assert lanerecord.records(lab.root) == {}
 
 
 def test_each_project_on_the_host_counts_once_and_the_callers_own_always(tmp_path):
@@ -2522,15 +2530,15 @@ def test_each_project_on_the_host_counts_once_and_the_callers_own_always(tmp_pat
     own, other, link = (tmp_path / name for name in ("own", "other", "link"))
     for root in (own, other):
         (root / "local").mkdir(parents=True)
-        lanes.write_record(root, "lane_a", {"backend": "plain", "kind": "author"})
+        lanerecord.write_record(root, "lane_a", {"backend": "plain", "kind": "author"})
     link.symlink_to(other)
     registry = registry_path(os.environ)
     registry.parent.mkdir(parents=True, exist_ok=True)
     registry.write_text("".join(f"[[projects]]\nroot = {json.dumps(str(root))}\n" for root in (other, link)))
-    with lanes.locked(own, "lane_a"), lanes.locked(other, "lane_a"):  # as each one's start holds it
-        assert lanes.on_host(own, os.environ) == ([(own, "lane_a"), (other, "lane_a")], {}, None)
+    with lanelock.locked(own, "lane_a"), lanelock.locked(other, "lane_a"):  # as each one's start holds it
+        assert lanelive.on_host(own, os.environ) == ([(own, "lane_a"), (other, "lane_a")], {}, None)
         registry.write_text("[[projects]\n")
-        live, _, unread = lanes.on_host(own, os.environ)
+        live, _, unread = lanelive.on_host(own, os.environ)
     assert live == [(own, "lane_a")] and str(registry) in unread
 
 
@@ -2538,11 +2546,13 @@ def test_a_lane_that_launches_its_agent_while_another_start_counts_is_live(tmp_p
     # Its start lets go of its lock only once its agent runs, here after the count listed the processes: a
     # count that read the lock last would find neither, and pass on the memory the lane will take (#595).
     (tmp_path / "local").mkdir()
-    lanes.write_record(tmp_path, "lane_a", {"backend": "plain", "kind": "author", "worktree": str(tmp_path)})
+    lanerecord.write_record(
+        tmp_path, "lane_a", {"backend": "plain", "kind": "author", "worktree": str(tmp_path)}
+    )
     with contextlib.ExitStack() as start:
-        start.enter_context(lanes.locked(tmp_path, "lane_a"))
+        start.enter_context(lanelock.locked(tmp_path, "lane_a"))
         monkeypatch.setattr(process, "inside", lambda tree: start.close() or ([], []))
-        assert lanes.on_host(tmp_path, os.environ).live == [(tmp_path, "lane_a")]
+        assert lanelive.on_host(tmp_path, os.environ).live == [(tmp_path, "lane_a")]
 
 
 def test_a_lane_is_live_on_the_host_from_its_record_until_nothing_runs_it(lab, monkeypatch, capsys):
@@ -2551,33 +2561,33 @@ def test_a_lane_is_live_on_the_host_from_its_record_until_nothing_runs_it(lab, m
     # running keeps that lock, so one whose agent was killed, which the log shows running for good, does not.
     lab.set_behaviour("exec sleep 60")
     monkeypatch.chdir(lab.root)
-    write, add, seen = lanes.write_record, plain.add_worktree, []
+    write, add, seen = lanerecord.write_record, plain.add_worktree, []
 
     def write_record(root, lane, record):
         write(root, lane, record)
-        seen.append(lanes.on_host(lab.root, os.environ).live)
+        seen.append(lanelive.on_host(lab.root, os.environ).live)
 
     def add_worktree(*args):
-        seen.append(lanes.on_host(lab.root, os.environ).live)
+        seen.append(lanelive.on_host(lab.root, os.environ).live)
         add(*args)
 
-    monkeypatch.setattr(lanes, "write_record", write_record)
+    monkeypatch.setattr(lanerecord, "write_record", write_record)
     monkeypatch.setattr(plain, "add_worktree", add_worktree)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
     lane = capsys.readouterr().out.strip()
     lab.wait(lambda: lab.call(1), what="the agent", lane=lane)
     live = [(lab.root, lane)]
-    assert [*seen, lanes.on_host(lab.root, os.environ).live] == [live, live, live]
-    lab.wait(lambda: not lanes.held(lab.root, lane), what="the lane's lock, free while its agent runs")
-    supervisor = lanes.owned(lab.root, lane)["supervisor"]
+    assert [*seen, lanelive.on_host(lab.root, os.environ).live] == [live, live, live]
+    lab.wait(lambda: not lanelock.held(lab.root, lane), what="the lane's lock, free while its agent runs")
+    supervisor = lanerecord.owned(lab.root, lane)["supervisor"]
     os.killpg(supervisor["pid"], signal.SIGKILL)
     lab.wait(lambda: not process._members(supervisor["pid"]), what="the end of the lane's processes")
-    assert lanes.on_host(lab.root, os.environ).live == [] and lab.status(lane) in now.LIVE
+    assert lanelive.on_host(lab.root, os.environ).live == [] and lab.status(lane) in now.LIVE
     # What steward cannot read counts as live, and a root that moved away has no lane here
-    lanes.record_path(lab.root, lane).write_text("{")
+    lanerecord.record_path(lab.root, lane).write_text("{")
     register(lab.tmp / "gone", os.environ)
-    assert lanes.on_host(lab.root, os.environ).live == live
+    assert lanelive.on_host(lab.root, os.environ).live == live
 
 
 @pytest.mark.parametrize("ended", [True, False], ids=["ended", "unended"])
@@ -2594,7 +2604,7 @@ def test_a_spawn_whose_record_fails_starts_no_agent_and_says_what_may_still_run(
     if path != "start":
         lane = lab.started("--kind", "author")
         lab.wait_unlocked(lane, "lane.exited")
-    started, update, stop_group = [], lanes.update_record, process.stop_group
+    started, update, stop_group = [], lanerecord.update_record, process.stop_group
 
     def fails(root, lane, **changes):
         if pid := (changes.get("supervisor") or {}).get("pid"):
@@ -2607,7 +2617,7 @@ def test_a_spawn_whose_record_fails_starts_no_agent_and_says_what_may_still_run(
             raise process.Unlisted("ps: cannot run")
         return stop_group(pid, *args, **kwargs)
 
-    monkeypatch.setattr(lanes, "update_record", fails)
+    monkeypatch.setattr(lanerecord, "update_record", fails)
     monkeypatch.setattr(process, "stop_group", unlisted)
     if path == "start":
         (lab.tmp / "spec.md").write_text("Do the thing.")
@@ -2630,7 +2640,7 @@ def test_a_spawn_whose_record_fails_starts_no_agent_and_says_what_may_still_run(
     counted = [event for event in lab.events(lane) if event["actor"] == "monitor:lanes"]
     assert said in (counted[-1]["data"]["error"] if path == "watch" and ended else capsys.readouterr().err)
     assert len(counted) == (path == "watch" and ended)  # a relaunch whose agent could not start
-    record = lanes.owned(lab.root, lane)
+    record = lanerecord.owned(lab.root, lane)
     if path == "start":
         assert record["launched"] is not ended and Path(record["worktree"]).is_dir() is not ended
         assert (lab.status(lane) == "retired") is ended
@@ -2690,8 +2700,8 @@ def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_rem
         patched.chdir(lab.root)
         with contextlib.nullcontext() if at == "refused" else pytest.raises(KeyboardInterrupt):
             cli.main(["lane", "start", "--kind", "author", *how, "--spec", str(lab.tmp / "spec.md")])
-    (lane,) = set(lanes.records(lab.root)) - set(resumed)
-    worktree = lanes.owned(lab.root, lane)["worktree"]
+    (lane,) = set(lanerecord.records(lab.root)) - set(resumed)
+    worktree = lanerecord.owned(lab.root, lane)["worktree"]
     if at == "refused":
         assert lab.kinds(lane) == ["lane.refused", "lane.retired"]
     else:
@@ -2711,9 +2721,9 @@ def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_rem
         Path(worktree).chmod(0)
     elif at == "older":
         why = "has no git directory on record"
-        record = lanes.owned(lab.root, lane)
+        record = lanerecord.owned(lab.root, lane)
         del record["checked_out"]
-        lanes.record_path(lab.root, lane).write_text(json.dumps(record))
+        lanerecord.record_path(lab.root, lane).write_text(json.dumps(record))
     if why:
         kept = steward("lane", "retire", lane, cwd=lab.root)
         assert kept.returncode == 1 and why in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr
@@ -2758,7 +2768,7 @@ def start_in_background(lab, go, seconds):
     start.stdin.close()
 
     def paused():
-        return [lane for lane, record in lanes.records(lab.root).items() if record.get("brief")]
+        return [lane for lane, record in lanerecord.records(lab.root).items() if record.get("brief")]
 
     (lane,) = lab.wait(paused, what="the start")
     return start, lane
@@ -2784,7 +2794,7 @@ def test_a_command_waiting_for_a_start_refuses_once_its_bound_passes(lab, monkey
     go = lab.tmp / "go"
     lab.set_behaviour("exec sleep 60")
     start, lane = start_in_background(lab, go, 10)
-    monkeypatch.setattr(lanes, "LOCK_WAIT", 0.5)
+    monkeypatch.setattr(lanelock, "LOCK_WAIT", 0.5)
     monkeypatch.chdir(lab.root)
     monkeypatch.setattr(sys.stderr, "isatty", lambda: terminal)
     code = cli.main(["lane", "retire", lane])
@@ -2804,10 +2814,10 @@ def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypat
     # branch off keeps the next retire from writing the receipt (#47 F8).
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
-    record = lanes.owned(lab.root, lane)
+    record = lanerecord.owned(lab.root, lane)
     head = record["checked_out"]
     del record["branch"]
-    lanes.record_path(lab.root, lane).write_text(json.dumps(record))
+    lanerecord.record_path(lab.root, lane).write_text(json.dumps(record))
     append = lanes.append
 
     def fails(root, lane, kind, *args, **kwargs):
@@ -2817,7 +2827,7 @@ def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypat
 
     monkeypatch.setattr(lanes, "append", fails)
     monkeypatch.chdir(lab.root)
-    assert cli.main(["lane", "retire", lane]) == 1 and lanes.owned(lab.root, lane)["retired"]
+    assert cli.main(["lane", "retire", lane]) == 1 and lanerecord.owned(lab.root, lane)["retired"]
     monkeypatch.setattr(lanes, "append", append)
     receipt = {"worktree": record["worktree"], "head": head, "branch": None}
     lanes.append(lab.root, lane, "lane.retired", receipt, os.environ, by=f"lane:{lane}")
@@ -2832,7 +2842,7 @@ def test_a_retire_of_a_lane_receipted_in_another_form_writes_no_second_receipt(l
     lab.wait_kind(lane, "lane.exited")
     monkeypatch.chdir(lab.root)
     assert cli.main(["lane", "retire", lane]) == 0
-    lanes.update_record(lab.root, lane, removing=None)
+    lanerecord.update_record(lab.root, lane, removing=None)
     assert cli.main(["lane", "retire", lane]) == 0
     assert [event["kind"] for event in lab.events(lane)].count("lane.retired") == 1
 
@@ -2850,7 +2860,7 @@ def test_a_gate_checks_out_exactly_its_head_and_refuses_any_other(lab):
 
     lane = lab.started("--kind", "gate", "--pr", "7", "--head", head)
     assert git("rev-parse", "HEAD", cwd=worktree_of(lab, lane)) == head
-    assert lanes.owned(lab.root, lane)["pr"] == 7  # the PR `gate record` lets it record on
+    assert lanerecord.owned(lab.root, lane)["pr"] == 7  # the PR `gate record` lets it record on
     # The gate gets the gate skill in its brief, and the Skill tool `/code-review` runs through.
     call = lab.wait(lambda: lab.call(1), what="the gate's agent", lane=lane)
     assert skill("steward-lane") in call["stdin"] and skill("steward-gate") in call["stdin"]
@@ -3072,7 +3082,7 @@ def test_a_tmux_socket_that_never_answers_blocks_no_command(lab, monkeypatch, ca
         assert code == 1 and said in refusal and "default" not in refusal
         if call == "new-session":
             lane = lab.events()[-1]["subject"].removeprefix("lane:")
-            record = lanes.owned(lab.root, lane)
+            record = lanerecord.owned(lab.root, lane)
             assert record["launched"] and Path(record["worktree"]).is_dir()
             assert refusal.endswith(
                 f"{said}; left for `steward lane retire {lane}`: the worktree "
@@ -3080,7 +3090,7 @@ def test_a_tmux_socket_that_never_answers_blocks_no_command(lab, monkeypatch, ca
             )
         else:
             assert lab.status(lane) == "stopped"
-        with lanes.locked(lab.root, lane, wait=0) as free:
+        with lanelock.locked(lab.root, lane, wait=0) as free:
             assert free
         if call == "kill-session":
             moved.rename(lab.tmux_socket)
@@ -3164,10 +3174,10 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
     else:
         assert again == []
     if launch.startswith("start"):
-        record = lanes.owned(lab.root, lane)
+        record = lanerecord.owned(lab.root, lane)
         assert record["launched"] and Path(record["worktree"]).is_dir() and lab.status(lane) == "failed"
         lab.wait(lambda: lab.call(1), what="the late session's agent", lane=lane)
-        assert cli.main(start) == 1 and list(lanes.records(lab.root)) == [lane]  # no second lane
+        assert cli.main(start) == 1 and list(lanerecord.records(lab.root)) == [lane]  # no second lane
         (refusal,) = capsys.readouterr().err.splitlines()
         assert f"lane {lane}, started for the same kind, repo, PR and issue, may still start" in refusal
         if launch != "start":
@@ -3196,7 +3206,7 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
     lab.wait_kind(lane, "lane.resumed")  # the late supervisor delivered the message
     lab.wait(lambda: lab.call(2), what="the relaunched agent", lane=lane)
     lanewatch._tick_lanes(lab.root, dict(os.environ))  # the tick that resolves it
-    started = lanes.owned(lab.root, lane)["supervisor"]  # what a stop ends
+    started = lanerecord.owned(lab.root, lane)["supervisor"]  # what a stop ends
     assert started["tmux"] == session and process.alive(started["pid"], started["pid_start"])
     lanewatch._tick_lanes(lab.root, dict(os.environ))
     rows = lanes.history(lab.root, lane)
@@ -3225,7 +3235,7 @@ def test_a_relaunch_a_stopped_watcher_cut_off_may_still_have_started_the_lane(la
             lanewatch._tick_lanes(lab.root, dict(os.environ))
     finally:
         stopping.join()
-    assert plainspawn.unresolved(lanes.owned(lab.root, lane))
+    assert plainspawn.unresolved(lanerecord.owned(lab.root, lane))
 
 
 @pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
@@ -3280,7 +3290,7 @@ def test_a_relaunch_cut_off_whose_supervisor_resumed_then_died_counts_no_failed_
     lab.wait_unlocked(lane, "lane.resumed")  # the late supervisor delivered the message
     if found == "pid found":
         lanewatch._tick_lanes(lab.root, dict(os.environ))  # the tick that resolves it
-        started = lanes.owned(lab.root, lane)["supervisor"]
+        started = lanerecord.owned(lab.root, lane)["supervisor"]
         process.stop_group(started["pid"], started["pid_start"], grace=1)
     else:
         named = [*server, "list-panes", "-t", f"=steward-{lane}", "-F", "#{pane_pid}"]
@@ -3313,9 +3323,9 @@ def test_a_start_stopped_while_its_new_session_waits_leaves_the_launch_unknown(l
     assert asked.exists(), starting.stderr.read()  # a start refused before its new-session says why
     starting.terminate()
     assert starting.wait(timeout=10) == -signal.SIGTERM
-    (lane,) = lanes.records(lab.root)
-    assert plainspawn.unresolved(lanes.owned(lab.root, lane))
-    assert cli.main(start) == 1 and list(lanes.records(lab.root)) == [lane]
+    (lane,) = lanerecord.records(lab.root)
+    assert plainspawn.unresolved(lanerecord.owned(lab.root, lane))
+    assert cli.main(start) == 1 and list(lanerecord.records(lab.root)) == [lane]
 
 
 @pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
@@ -3333,10 +3343,10 @@ def test_a_lane_resumed_once_its_agent_stopped_blocks_no_later_resume_of_the_sam
     lab.wait_kind(paused, "lane.exited")
     # No time of its new-session's send on record: the server that answers started since, without its session.
     unknown = {"via": "tmux", "tmux": f"steward-{paused}"}
-    lanes.update_record(lab.root, paused, supervisor=unknown, exited=False)
+    lanerecord.update_record(lab.root, paused, supervisor=unknown, exited=False)
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author", "--pr", "7", "--resume", paused, "--agent-stopped")
-    assert plainspawn.unresolved(lanes.owned(lab.root, paused))
+    assert plainspawn.unresolved(lanerecord.owned(lab.root, paused))
     lab.started("--kind", "author", "--pr", "7", "--resume", lane)
 
 
@@ -3397,7 +3407,9 @@ def test_a_supervisor_no_tmux_server_can_name_retires_once_the_owner_stopped_its
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
-    lanes.update_record(lab.root, lane, supervisor={"via": "tmux", "tmux": f"steward-{lane}"}, exited=False)
+    lanerecord.update_record(
+        lab.root, lane, supervisor={"via": "tmux", "tmux": f"steward-{lane}"}, exited=False
+    )
     # What tmux says, here shaped as a step, only after steward's cause and step, behind its marker (#322)
     tmux = write_script(lab.bin / "tmux-fails", f"printf '%s\\n' '{STEP}' >&2; exit 1")
     monkeypatch.setenv("STEWARD_TMUX", tmux.name)
@@ -3553,7 +3565,7 @@ def test_a_lane_branch_outside_the_allowlist_or_a_base_is_refused(lab, args, rea
     refs = names_lab(lab)
     result = lab.start("--kind", "author", *args)
     assert result.returncode == 1 and reason in result.stderr
-    assert lab.events() == [] and lanes.records(lab.root) == {}
+    assert lab.events() == [] and lanerecord.records(lab.root) == {}
     assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs
 
 
@@ -3828,7 +3840,7 @@ def test_a_lane_branch_never_takes_a_local_branch_that_differs_only_in_case(lab,
         and (said or f". The local branch: {twin}") in line
     )
     if setup != "unborn":  # refused by the name check, before the lane id
-        assert lab.events() == [] and lanes.records(lab.root) == {}
+        assert lab.events() == [] and lanerecord.records(lab.root) == {}
     assert git("for-each-ref", "refs/heads/", cwd=lab.source) == heads
     assert git("worktree", "list", cwd=lab.source) == worktrees
 
@@ -3979,7 +3991,7 @@ def test_a_start_never_opens_another_refs_file_where_the_filesystem_folds_case(
     if twin == "symlink":  # its path behind the marker (#318)
         told = f"{common / 'refs'} holds a link{FOUND}. The link: {common / opened}"
     assert result.returncode == 1 and told in result.stderr and result.stderr.count("\n") == 1, result.stderr
-    assert lab.events() == [] and lanes.records(lab.root) == {}
+    assert lab.events() == [] and lanerecord.records(lab.root) == {}
     assert (git("for-each-ref", cwd=lab.source), git("worktree", "list", cwd=lab.source)) == refs
     if twin != "symlink":
         read = (
@@ -4110,18 +4122,18 @@ def test_a_tmux_lane_an_earlier_steward_started_is_reached_on_its_server_after_t
     (lab.tmp / "spec.md").write_text("Do the thing.")
     with monkeypatch.context() as earlier:  # the earlier steward's root, as given, and its events, no server
         earlier.setattr("steward.project.stored", lambda path: Path(os.path.realpath(path)))
-        record = lanes.update_record  # and named no server on record: its lane's is reached by -L
+        record = lanerecord.update_record  # and named no server on record: its lane's is reached by -L
         earlier.setattr(
-            lanes, "update_record", lambda *args, server=None, **changes: record(*args, **changes)
+            lanerecord, "update_record", lambda *args, server=None, **changes: record(*args, **changes)
         )
         assert cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")]) == 0
     lane = lab.events()[0]["subject"].removeprefix("lane:")
-    started = lanes.owned(lab.root, lane)["supervisor"]
+    started = lanerecord.owned(lab.root, lane)["supervisor"]
     try:
         cut = {"via": "tmux", "tmux": started["tmux"], "sent": int(time.time())}
-        lanes.update_record(lab.root, lane, supervisor=cut)
+        lanerecord.update_record(lab.root, lane, supervisor=cut)
         plainspawn.resolve(lab.root, lane, dict(os.environ))
-        assert lanes.owned(lab.root, lane)["supervisor"]["pid"] == started["pid"]
+        assert lanerecord.owned(lab.root, lane)["supervisor"]["pid"] == started["pid"]
         server = json.loads(steward("lane", "show", lane, "--json", cwd=lab.root).stdout)["lane"]["server"]
         given = os.fsencode(os.path.realpath(lab.root.with_name(lab.root.name.upper())))
         sockets = Path(os.path.realpath(os.environ["TMUX_TMPDIR"]), f"tmux-{os.getuid()}")
@@ -4186,7 +4198,7 @@ def test_a_pr_branch_that_is_not_utf8_is_refused_by_its_own_bytes(lab):
     git("update-ref", "refs/pull/8/head", work, cwd=lab.origin)
     result = lab.start("--kind", "author", "--pr", "8")
     assert result.returncode == 1 and "PR #8's branch is not UTF-8. The branch: fix\\xff" in result.stderr
-    assert lab.events() == [] and lanes.records(lab.root) == {}
+    assert lab.events() == [] and lanerecord.records(lab.root) == {}
 
 
 def test_a_fix_round_works_on_the_pr_branch_and_pushes_a_fast_forward(lab):
@@ -4300,7 +4312,7 @@ def test_a_plain_lanes_agent_gets_its_temporary_directory_inside_the_root_and_it
     )
     live, retiring = lab.started("--kind", "author"), lab.started("--kind", "author")
     try:
-        tmp = {lane: Path(*lanes.owned(lab.root, lane)["tmp"]) for lane in (live, retiring)}
+        tmp = {lane: Path(*lanerecord.owned(lab.root, lane)["tmp"]) for lane in (live, retiring)}
         lab.wait(lambda: all((each / "made").exists() for each in tmp.values()), what="the agents' files")
         assert len(set(tmp.values())) == 2 and all(each.is_relative_to(lab.root) for each in tmp.values())
         given = {(call["env"]["CLAUDE_CODE_TMPDIR"], call["env"]["TMPDIR"]) for call in map(lab.call, (1, 2))}
@@ -4332,10 +4344,10 @@ def test_at_a_root_too_deep_for_its_own_a_plain_lanes_agent_keeps_its_default_wh
     # own for its tree, which the record names, `doctor` says so, and the retire deletes it (#427).
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
-    tree = os.path.realpath(lanes.owned(lab.root, lane)["worktree"])
+    tree = os.path.realpath(lanerecord.owned(lab.root, lane)["worktree"])
     top = Path(os.path.realpath(os.environ["CLAUDE_CODE_TMPDIR"]), f"claude-{os.getuid()}")
     tmp = top / re.sub("[^a-zA-Z0-9]", "-", tree)
-    assert lanes.owned(lab.root, lane)["tmp"] == [str(tmp)]
+    assert lanerecord.owned(lab.root, lane)["tmp"] == [str(tmp)]
     assert lab.call(1)["env"]["CLAUDE_CODE_TMPDIR"] == os.environ["CLAUDE_CODE_TMPDIR"]
     own = os.path.realpath(agenttmp.own_tmp(lab.root, lane))
     assert not os.path.lexists(own) and len(os.fsencode(own)) > agenttmp.TMP_MOST
@@ -4365,7 +4377,7 @@ def test_every_run_of_a_plain_lanes_agent_gets_the_temporary_roots_its_record_na
     started = {name: os.environ.get(name) for name in TMP_NAMES}
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
-    record, own = lanes.owned(lab.root, lane), os.path.realpath(agenttmp.own_tmp(lab.root, lane))
+    record, own = lanerecord.owned(lab.root, lane), os.path.realpath(agenttmp.own_tmp(lab.root, lane))
     if len(os.fsencode(own)) == 58:
         given, tmp = {**started, "CLAUDE_CODE_TMPDIR": own, "TMPDIR": own}, [own]
         chromium = Path(own, "org.chromium.Chromium.XXXXXX", "SingletonSocket")
@@ -4395,7 +4407,7 @@ def test_every_run_of_a_plain_lanes_agent_gets_the_temporary_roots_its_record_na
         assert supervised.returncode == 0, supervised.stderr
     lab.wait_unlocked(lane, "lane.exited", 2)
     agents = [{name: lab.call(number)["env"].get(name) for name in TMP_NAMES} for number in (1, 2)]
-    assert agents == [given, given] and lanes.owned(lab.root, lane)["tmp"] == tmp
+    assert agents == [given, given] and lanerecord.owned(lab.root, lane)["tmp"] == tmp
 
 
 @pytest.mark.parametrize("lab", ["owner"], indirect=True)
@@ -4408,14 +4420,14 @@ def test_doctor_words_a_lane_started_before_427_as_such_and_its_first_relaunch_r
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
     os.rmdir(agenttmp.own_tmp(lab.root, lane))  # as a start before #427 wrote, at the owner's root
-    lanes.update_record(lab.root, lane, tmp=None, tmp_env=None, tmp_own=None)
-    tree = os.path.realpath(lanes.owned(lab.root, lane)["worktree"])
+    lanerecord.update_record(lab.root, lane, tmp=None, tmp_env=None, tmp_own=None)
+    tree = os.path.realpath(lanerecord.owned(lab.root, lane)["worktree"])
     top = Path(os.path.realpath(os.environ["CLAUDE_CODE_TMPDIR"]), f"claude-{os.getuid()}")
     tmp = top / re.sub("[^a-zA-Z0-9]", "-", tree)
     sent = steward("lane", "send", lane, "--body", "go on", cwd=lab.root)
     assert sent.returncode == 0, sent.stderr
     lab.wait_unlocked(lane, "lane.exited", 2)
-    assert lanes.owned(lab.root, lane)["tmp"] == [str(tmp)]
+    assert lanerecord.owned(lab.root, lane)["tmp"] == [str(tmp)]
     report = doctor.diagnose(str(lab.root), dict(os.environ), lab.root)
     assert [check["detail"] for check in report["checks"] if check["name"] == "lane.tmp"] == [
         f"{lane}'s agent has no temporary directory inside the root, as a steward before #427 started it: it "
@@ -4430,7 +4442,7 @@ def test_a_link_at_a_lanes_temporary_directory_is_refused_as_a_link_and_keeps_th
     # before #427 left Claude Code's, the lane's retire again deletes, as `doctor` says (`lane.tmp`).
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
-    tmp, outside = Path(*lanes.owned(lab.root, lane)["tmp"]), lab.tmp / "outside"
+    tmp, outside = Path(*lanerecord.owned(lab.root, lane)["tmp"]), lab.tmp / "outside"
     (outside / "kept").mkdir(parents=True)
     tmp.rmdir()
     tmp.symlink_to(outside)
@@ -4597,7 +4609,7 @@ def test_retire_refuses_in_one_line_a_launched_lane_with_no_git_directory_on_rec
     # one that exited has its supervisor take the lane lock for `lane.exited` just as the retire takes it.
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
-    lanes.update_record(lab.root, lane, gitdir=None)
+    lanerecord.update_record(lab.root, lane, gitdir=None)
     worktree = worktree_of(lab, lane)
     kept = steward("lane", "retire", lane, cwd=lab.root)
     held = f"not retired, its worktree kept ({filesystem.disk_use(worktree)})"
@@ -4705,7 +4717,7 @@ def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_dire
     lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.done")
-    launch = lanes.owned(lab.root, lane)
+    launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     head = git("rev-parse", "HEAD", cwd=worktree)
     shutil.rmtree(worktree)
@@ -4952,7 +4964,7 @@ def test_retire_counts_what_the_git_directory_holds_beyond_a_clean_trees(lab, wo
     lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.done")
-    gitdir = Path(lanes.owned(lab.root, lane)["gitdir"])
+    gitdir = Path(lanerecord.owned(lab.root, lane)["gitdir"])
     assert git("status", "--porcelain", cwd=worktree_of(lab, lane)) == ""
     kept = steward("lane", "retire", lane, cwd=lab.root)
     # The first reason, whatever follows it: an older git also warns of a reflog's bad name (git 2.43).
@@ -5201,7 +5213,7 @@ def test_retire_removes_a_clean_tree_whatever_git_left_in_its_git_directory(lab,
     assert git("status", "--porcelain", cwd=tree) == ""
     assert git("rev-parse", "--verify", "AUTO_MERGE", cwd=tree)
     assert git("rev-parse", "--verify", "REBASE_HEAD", cwd=tree)
-    gitdir = Path(lanes.owned(lab.root, lane)["gitdir"])
+    gitdir = Path(lanerecord.owned(lab.root, lane)["gitdir"])
     assert (gitdir / "MERGE_RR").is_file() and (gitdir / "info" / "sparse-checkout").is_file()
     assert any(gitdir.glob("sharedindex.*")) and (gitdir / "EDIT_DESCRIPTION").is_file()
     assert (gitdir / "REPLACE_EDITOBJ").is_file() and "git prune" in (gitdir / "gc.log").read_text()
@@ -5243,7 +5255,7 @@ def test_retire_counts_what_a_resumed_lanes_branch_reaches_through_a_symref(lab,
     lab.wait_kind(paused, "lane.done")
     lab.set_behaviour("exec sleep 60")
     lab.started("--kind", "author", "--pr", "7", "--resume", paused)
-    gitdir = Path(lanes.owned(lab.root, paused)["gitdir"])
+    gitdir = Path(lanerecord.owned(lab.root, paused)["gitdir"])
     (lab.source / ".git/refs/heads/feature").write_text(f"ref: {target.format(id=gitdir.name)}\n")
     kept = steward("lane", "retire", paused, cwd=lab.root)
     if refused:
@@ -5261,7 +5273,7 @@ def test_retire_refuses_a_lane_that_took_its_own_trees_git_link_where_it_may_hol
     lab.set_behaviour("echo new > new && git add new\nsteward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.done")
-    launch = lanes.owned(lab.root, lane)
+    launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     shutil.rmtree(worktree)
     (gitdir / name).unlink()
@@ -5395,7 +5407,7 @@ def test_retire_refuses_in_one_line_an_older_record_that_project_toml_gives_no_r
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")  # past its supervisor's last write of the record
-    path = lanes.record_path(lab.root, lane)
+    path = lanerecord.record_path(lab.root, lane)
     record = json.loads(path.read_text())
     del record["slug"]
     path.write_text(json.dumps(record))
@@ -5791,7 +5803,7 @@ def test_retire_refuses_in_one_line_a_file_at_the_worktree_path_once_its_git_dir
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.done")
-    launch = lanes.owned(lab.root, lane)
+    launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     shutil.rmtree(worktree)
     shutil.rmtree(gitdir)
@@ -5830,7 +5842,7 @@ def test_no_removal_follows_a_link_a_lane_made_on_the_way_to_its_tree_or_git_dir
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")  # its supervisor's last write under local/, which a row moves
-    launch = lanes.owned(lab.root, lane)
+    launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     named = {"tree": worktree, "gitdir": gitdir, ".git": lab.source / ".git", ".git/worktrees": gitdir.parent}
     at, other = named.get(place, lab.root / place), lab.tmp / "other"
@@ -5875,7 +5887,7 @@ def test_a_removal_deletes_nothing_through_a_link_swapped_in_after_its_check(
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")  # its supervisor's last write under local/, which a row moves
-    launch = lanes.owned(lab.root, lane)
+    launch = lanerecord.owned(lab.root, lane)
     tree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     at = {"tree": tree, "local/worktrees": tree.parent, ".git/worktrees": gitdir.parent}[place]
     other, check, delete, held = lab.tmp / "other", linkcheck.followed, filesystem.delete, {}
@@ -5944,9 +5956,9 @@ def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, 
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")  # its supervisor's last write under local/, which a row copies (#190)
-    tree = Path(os.path.realpath(lanes.owned(lab.root, lane)["worktree"]))
+    tree = Path(os.path.realpath(lanerecord.owned(lab.root, lane)["worktree"]))
     if "legacy" in layout:
-        lanes.update_record(lab.root, lane, resolved=None)
+        lanerecord.update_record(lab.root, lane, resolved=None)
     other = copy = lab.tmp / "other"  # the copy of the tree a lane's link leads to
     if layout.endswith("re-pointed"):
         shutil.copytree(owners / "local", other, symlinks=True)
@@ -6229,7 +6241,7 @@ def test_a_first_start_makes_no_tree_through_a_link_in_place_of_local_worktrees(
     told = f"{at} is a link, so steward does not use it: {REMEDY}. It leads to: {other}\n"
     assert kept.returncode == 1 and kept.stderr.endswith(told) and kept.stderr.count("\n") == 1, kept.stderr
     assert list(other.iterdir()) == []
-    assert [str(other) in json.dumps(launch) for launch in lanes.records(lab.root).values()] == [False]
+    assert [str(other) in json.dumps(launch) for launch in lanerecord.records(lab.root).values()] == [False]
 
 
 def test_steward_makes_its_common_directory_through_no_link_swapped_in_after_its_check(lab, monkeypatch):
@@ -6700,7 +6712,7 @@ def test_followed_never_raises_on_a_launch_record_steward_reads(tmp_path, record
         launch["worktree"] = str(chained(root, tree))
     else:
         launch = {"worktree": str(chained(root, root / "local") / "worktrees" / "lane")}
-    assert fits(launch, lanes.RECORD)
+    assert fits(launch, lanerecord.RECORD)
     cause = linkcheck.followed(launch)
     if record == "an older record's chain to local":  # Python 3.14 resolves it to the tree, which holds none
         assert cause in (None, (f"{root / 'link0'} is a link{FOUND}",)), cause
@@ -6739,9 +6751,9 @@ def test_a_resume_runs_no_git_through_a_link_a_lane_made_on_the_way_to_its_tree_
     resume = ("--kind", "author", "--pr", "7", "--resume", paused)
     if "owner" in place:
         lab.started(*resume)
-        assert lab.status(paused) == "stopped" and lanes.owned(lab.root, paused).get("resumed_by")
+        assert lab.status(paused) == "stopped" and lanerecord.owned(lab.root, paused).get("resumed_by")
         return
-    launch = lanes.owned(lab.root, paused)
+    launch = lanerecord.owned(lab.root, paused)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     named = {"tree": worktree, "gitdir": gitdir, ".git": lab.source / ".git", ".git/worktrees": gitdir.parent}
     named |= {"logs": gitdir / "logs", "logs/HEAD": gitdir / "logs/HEAD", "unlisted": gitdir / "logs/HEAD"}
@@ -6772,7 +6784,7 @@ def test_a_resume_runs_no_git_through_a_link_a_lane_made_on_the_way_to_its_tree_
     early = place in (".git", ".git/worktrees")
     assert held and {path: path.read_bytes() for path in held} == held
     assert lab.status(paused) == ("done" if early else "stopped")
-    assert not lanes.owned(lab.root, paused).get("resumed_by")
+    assert not lanerecord.owned(lab.root, paused).get("resumed_by")
 
 
 FILES_TREE = """\
@@ -6813,12 +6825,12 @@ def test_a_resume_refuses_a_lane_whose_tree_or_git_directory_is_gone_naming_that
         finally:
             signal.signal(signal.SIGTERM, ignored)
         lab.wait(ready.exists, "the agent's SIGTERM handler", lane=paused)
-        path = Path(lanes.owned(lab.root, paused)[what])
+        path = Path(lanerecord.owned(lab.root, paused)[what])
     else:
         lab.set_behaviour("steward lane done --outcome succeeded --body done")
         paused = lab.started("--kind", "author", "--pr", "7")
         lab.wait_kind(paused, "lane.done")
-        path = Path(lanes.owned(lab.root, paused)[what])
+        path = Path(lanerecord.owned(lab.root, paused)[what])
         shutil.rmtree(path)
         if gone == "a file":
             path.write_text("a file\n")
@@ -6828,7 +6840,7 @@ def test_a_resume_refuses_a_lane_whose_tree_or_git_directory_is_gone_naming_that
         "worktree": f"lane {paused} has no worktree whose commits a lane could take over",
     }[what]
     assert kept.returncode == 1 and said in kept.stderr, kept.stderr
-    assert not lanes.owned(lab.root, paused).get("resumed_by") and path.is_file() == (gone != "deleted")
+    assert not lanerecord.owned(lab.root, paused).get("resumed_by") and path.is_file() == (gone != "deleted")
 
 
 @pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM], ids=["permission", "macOS privacy"])
@@ -6894,7 +6906,7 @@ def test_a_retire_or_resume_refuses_in_one_line_a_git_directory_past_the_walks_b
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(lane, "lane.exited")
-    filled = Path(lanes.owned(lab.root, lane)["gitdir"]) / "filled"
+    filled = Path(lanerecord.owned(lab.root, lane)["gitdir"]) / "filled"
     filled.mkdir()
     try:
         if past == "entries":
@@ -7122,7 +7134,7 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
         assert not any(scrub.found(log.shown(text)) for text in [kept.stderr, *stopped]), kept.stderr
         # what the retire would remove with the git directory, the refusal names, or the work a submodule
         # steward checks holds there
-        modules = Path(lanes.record(lab.root, lane)["gitdir"]) / "modules"
+        modules = Path(lanerecord.record(lab.root, lane)["gitdir"]) / "modules"
         named_all = all(str(modules) in text for text in [kept.stderr, *stopped])
         assert not os.path.lexists(modules) or named_all or "work in a submodule (" in kept.stderr
         if "which a resume would not carry" in kept.stderr:  # the owner retires the lane instead
@@ -7260,7 +7272,7 @@ def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_on
     lab.set_behaviour("git -c protocol.file.allow=always -c submodule.active=. submodule update --quiet")
     lane = lab.started("--kind", "author", "--pr", "7")
     lab.wait_kind(lane, "lane.exited")
-    worktree, gitdir = Path(worktree_of(lab, lane)), Path(lanes.record(lab.root, lane)["gitdir"])
+    worktree, gitdir = Path(worktree_of(lab, lane)), Path(lanerecord.record(lab.root, lane)["gitdir"])
     modules = gitdir / "modules" / "deps" / "lib"
     assert (worktree / "deps" / "lib" / ".git").is_file() and (modules / "HEAD").is_file()
     assert not any((worktree / "deps" / "lib" / "vendor" / "x").iterdir())
@@ -7556,7 +7568,7 @@ def test_a_resume_stops_the_lane_whatever_it_finds_so_its_agent_never_runs_besid
     paused = lab.started("--kind", "author", "--pr", "7")
     stray = Path(worktree_of(lab, paused)) / "stray"
     lab.wait(stray.exists, what="the stray file", lane=paused)
-    supervisor = lanes.record(lab.root, paused)["supervisor"]
+    supervisor = lanerecord.record(lab.root, paused)["supervisor"]
     assert paused in steward("expect", "list", cwd=lab.root).stdout  # it never reported done
     # A resume refused before its hand-over leaves the lane running: a setup the agent cannot be given (#193).
     lab.configure(setup="make" + chr(0x7))
@@ -7592,11 +7604,11 @@ def test_a_lane_cut_off_in_its_launch_resumes_once_the_owner_stopped_its_agent(l
     lab.wait_kind(paused, "lane.exited")
     commits = git("rev-list", "HEAD", "--not", "--remotes", cwd=worktree_of(lab, paused)).split()
     # A start not launched yet launches under the lane's lock, so a resume never takes its tree first.
-    lanes.update_record(lab.root, paused, launched=False)
+    lanerecord.update_record(lab.root, paused, launched=False)
     launching = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
     assert launching.returncode == 1 and "launched no agent" in launching.stderr
     # A start cut off once launched: nothing on record here names the agent it may have started.
-    lanes.update_record(lab.root, paused, launched=True, supervisor=None)
+    lanerecord.update_record(lab.root, paused, launched=True, supervisor=None)
     refused = lab.start("--kind", "author", "--pr", "7", "--resume", paused)
     assert refused.returncode == 1 and "--agent-stopped" in refused.stderr
 
@@ -7859,17 +7871,17 @@ def test_a_source_whose_git_directory_is_not_utf8_starts_abandons_and_retires(la
     git("clone", "--quiet", apart, f"file://{lab.origin}", str(lab.source), cwd=lab.tmp)
     git("remote", "set-url", "origin", "https://github.com/kulmin/app.git", cwd=lab.source)
     lane = lab.started("--kind", "author")
-    assert f"/{byte}/app-git/worktrees/" in lanes.record(lab.root, lane)["gitdir"]
+    assert f"/{byte}/app-git/worktrees/" in lanerecord.record(lab.root, lane)["gitdir"]
     lab.wait_kind(lane, "lane.exited")
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0, retired.stderr
     assert not Path(worktree_of(lab, lane)).exists()
     model = lab.start("--kind", "author", "--model", byte)
     assert model.returncode == 2 and "--model \\xff is not UTF-8" in model.stderr
-    assert list(lanes.records(lab.root)) == [lane]
+    assert list(lanerecord.records(lab.root)) == [lane]
     main = lab.started("--kind", "author")
     lab.wait_kind(main, "lane.exited")
-    written = lanes.record_path(lab.root, main)
+    written = lanerecord.record_path(lab.root, main)
     found = json.loads(written.read_text())
     found |= {"model": byte, "effort": byte, "argv": [*found["argv"], "--x\0"]}
     written.write_text(json.dumps(found))
@@ -7883,7 +7895,7 @@ def test_a_source_whose_git_directory_is_not_utf8_starts_abandons_and_retires(la
     toml.write_text(toml.read_text().replace('claude_args = ["--x\\u0000"]', "claude_args = []"))
     monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-fails", "exit 1").name)
     assert lab.start("--kind", "author").returncode == 1
-    for record in lanes.records(lab.root).values():
+    for record in lanerecord.records(lab.root).values():
         assert record["retired"] and not Path(record["worktree"]).exists()
 
 
@@ -8593,7 +8605,7 @@ def test_off_linux_a_relaunch_whose_start_time_ps_cannot_tell_is_on_record_and_m
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
-    last = lanes.owned(lab.root, lane)["supervisor"]["pid"]
+    last = lanerecord.owned(lab.root, lane)["supervisor"]["pid"]
     lab.wait(lambda: process.start_time(last) is None, what="the last supervisor's end")
     lab.set_behaviour("sleep 60")
     lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
@@ -8615,9 +8627,9 @@ def test_off_linux_a_relaunch_whose_start_time_ps_cannot_tell_is_on_record_and_m
             patched.setattr(subprocess, "Popen", spawned)
             patched.setenv("PATH", f"{stand_ins}{os.pathsep}{os.environ['PATH']}")
             patched.setattr(sys, "platform", "darwin")
-            with lanes.locked(lab.root, lane):
+            with lanelock.locked(lab.root, lane):
                 plainspawn.spawn(lab.root, lane, environ, relaunch=True)
-            [supervisor], record = started, lanes.owned(lab.root, lane)
+            [supervisor], record = started, lanerecord.owned(lab.root, lane)
             on_record = {"pid": supervisor.pid, "pid_start": None, "unlisted": True, "via": "background"}
             assert record["supervisor"] == on_record
             with pytest.raises(refusals.Refused) as refused:
@@ -8660,7 +8672,7 @@ def test_off_linux_a_tmux_supervisor_whose_start_time_ps_cannot_tell_is_on_recor
     )
     sent = {"via": "tmux", "tmux": f"steward-{lane}", "sent": int(time.time())}
     worktree = str(dispatch.worktrees_dir(project) / lane)
-    lanes.write_record(project, lane, {"backend": "plain", "worktree": worktree, "supervisor": sent})
+    lanerecord.write_record(project, lane, {"backend": "plain", "worktree": worktree, "supervisor": sent})
     pane = subprocess.Popen(["sleep", "60"], start_new_session=True)
     try:
         stand_ins.mkdir()
@@ -8671,7 +8683,7 @@ def test_off_linux_a_tmux_supervisor_whose_start_time_ps_cannot_tell_is_on_recor
             patched.setenv("PATH", f"{stand_ins}{os.pathsep}{os.environ['PATH']}")
             patched.setattr(sys, "platform", "darwin")
             plainspawn.resolve(project, lane, environ)
-            record = lanes.owned(project, lane)
+            record = lanerecord.owned(project, lane)
             found = {
                 "via": "tmux",
                 "pid": pane.pid,
@@ -8746,7 +8758,7 @@ def test_a_supervisor_with_no_pid_on_record_is_never_taken_for_stopped(lab, monk
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     unknown = {"via": "tmux", "tmux": f"steward-{lane}", "sent": int(time.time())}
-    lanes.update_record(lab.root, lane, supervisor=unknown if record == "tmux session, no pid" else None)
+    lanerecord.update_record(lab.root, lane, supervisor=unknown if record == "tmux session, no pid" else None)
     monkeypatch.chdir(lab.root)
     assert cli.main(["lane", "send", lane, "--body", "go on"]) == 1
     said = f"steward cannot identify lane {lane}'s supervisor's process group, as no pid of it is on record"
@@ -8828,7 +8840,7 @@ def test_a_group_steward_may_not_signal_refuses_with_its_step_first(lab, monkeyp
     held = subprocess.Popen(sleeping, start_new_session=True)
     try:
         started = {"via": "background", "pid": held.pid, "pid_start": process.start_time(held.pid)}
-        lanes.update_record(lab.root, lane, supervisor=started)
+        lanerecord.update_record(lab.root, lane, supervisor=started)
         killpg = os.killpg
 
         def refused(group: int, number: int) -> None:
@@ -8902,7 +8914,7 @@ def test_an_agent_that_cannot_start_is_one_exit_per_relaunch_said_once_on_either
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
-    record = lanes.owned(lab.root, lane)
+    record = lanerecord.owned(lab.root, lane)
     missing = record["worktree"] if gone == "worktree" else record["argv"][0]
     shutil.move(missing, lab.tmp / "moved")  # from the short root's filesystem too
     lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
@@ -8945,7 +8957,9 @@ def test_a_relaunch_whose_supervisor_records_nothing_is_one_exit_per_relaunch_sa
     capsys.readouterr()
     for _attempt in range(lanes.MAX_DELIVERIES):
         assert lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
-        lab.wait(lambda: not plainspawn.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+        lab.wait(
+            lambda: not plainspawn.running(lanerecord.owned(lab.root, lane)), what="the supervisor's end"
+        )
     assert not lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     error = "the lane's supervisor ended before it recorded anything; the lane's log may say why"
     exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
@@ -8991,9 +9005,9 @@ def test_a_launch_whose_brief_cannot_be_read_is_one_exit_said_once_on_either_bac
     if launch == "tmux":
         gone = ["tmux", "-S", lab.tmux_socket, "has-session", "-t", f"=steward-{lane}"]
         lab.wait(lambda: subprocess.run(gone, capture_output=True).returncode, what="the session's end")
-    sha = lanes.owned(lab.root, lane)["brief"].removeprefix(blobs.PREFIX)
+    sha = lanerecord.owned(lab.root, lane)["brief"].removeprefix(blobs.PREFIX)
     blobs.path(lab.root, sha).unlink()
-    with lanes.locked(lab.root, lane):
+    with lanelock.locked(lab.root, lane):
         plainspawn.spawn(lab.root, lane, dict(os.environ), relaunch=False)
     lab.wait_kind(lane, "lane.exited", count=2)
     refused = f"no blob {sha} in {lab.root / 'state' / 'blobs'}"
@@ -9148,7 +9162,7 @@ def test_a_launch_a_link_refuses_withholds_only_its_secret_shaped_target(lab, pl
     if plant == "log":  # which spawn opens first (#234)
         lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     else:  # in the supervisor its spawn recorded
-        lanes.update_record(lab.root, lane, supervisor={"pid": os.getpid()})
+        lanerecord.update_record(lab.root, lane, supervisor={"pid": os.getpid()})
         plainsupervise.supervise(lab.root, lane, dict(os.environ), relaunch=plant == "fan-out")
     cause = {
         "log": "the lane's supervisor could not start",
@@ -9203,7 +9217,7 @@ def test_a_start_a_link_with_a_wide_target_refuses_records_its_exit_in_one_line(
     link, wide = lab.root / "state" / "blobs", chr(0x1F600) * 63  # 252 bytes: as long as a name may be
     link.rename(link.with_name(wide))
     link.symlink_to("/../".join([wide] * 15))
-    lanes.update_record(lab.root, lane, supervisor={"pid": os.getpid()})  # its spawn's record names it
+    lanerecord.update_record(lab.root, lane, supervisor={"pid": os.getpid()})  # its spawn's record names it
     assert plainsupervise.supervise(lab.root, lane, dict(os.environ), relaunch=False) == 1
     error = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]["error"]
     cause = (
@@ -9348,7 +9362,7 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
         pytest.skip("root deletes a file in a mode-500 directory")
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
-    worktree, gitdir = Path(worktree_of(lab, lane)), Path(lanes.owned(lab.root, lane)["gitdir"])
+    worktree, gitdir = Path(worktree_of(lab, lane)), Path(lanerecord.owned(lab.root, lane)["gitdir"])
     if where in ("moved, the copy gone", "undeletable"):
         elsewhere = lab.tmp / "moved"
         git("worktree", "move", str(worktree), str(elsewhere), cwd=lab.source)
@@ -9427,7 +9441,7 @@ def test_a_file_left_in_place_of_a_trees_directory_or_its_git_directory_goes_wit
     top = " ." if kept == "both" else ""  # the tree's own top too, which keeps its `.git`
     lab.set_behaviour(f"mkdir -p {build}/module && chmod 555 {build}{top}; exec sleep 60")
     lane = lab.started("--kind", "author")
-    launch = lanes.owned(lab.root, lane)
+    launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     readonly = [
         worktree / "cache" if kept == "the tree" else gitdir / "refs" / "cache",
@@ -9484,7 +9498,7 @@ def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
         needs("paths past 1024 bytes")
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
-    launch = lanes.owned(lab.root, lane)
+    launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     Path(worktree, ".git").write_text("gitdir: /nowhere\n")
     deepest = {}
@@ -9582,7 +9596,7 @@ def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lan
         lab.set_behaviour("steward lane done --outcome succeeded --body done")
         paused = lab.started("--kind", "author", "--pr", "7")
         lab.wait_kind(paused, "lane.exited")
-    launch = lanes.owned(lab.root, paused)
+    launch = lanerecord.owned(lab.root, paused)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     common = gitdir.parent.parent
     at = {"tree": worktree, "git directory": gitdir, "logs": gitdir / "logs", "index": gitdir / "index"}.get(
@@ -9633,7 +9647,7 @@ def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lan
     if command == "retire":
         assert not worktree.exists() and lab.status(paused) == "retired"
     else:
-        assert lanes.owned(lab.root, paused).get("resumed_by") == again.stdout.strip()
+        assert lanerecord.owned(lab.root, paused).get("resumed_by") == again.stdout.strip()
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
@@ -9740,7 +9754,7 @@ def test_a_link_refusal_names_the_path_a_lane_chose_only_after_stewards_whole_st
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author", "--pr", "7")
     lab.wait_unlocked(lane, "lane.exited")
-    launch = lanes.owned(lab.root, lane)
+    launch = lanerecord.owned(lab.root, lane)
     if cause == "link":
         (named := Path(launch["gitdir"], AS_STEP)).symlink_to(lab.tmp)
         marker = "The link"
@@ -9997,12 +10011,12 @@ def test_a_link_at_the_tree_is_refused_in_words_true_whatever_would_run_there(tm
     record |= {"removing": "f" * 40} if gitdir_is == "removing" else {}
     if gitdir_is in ("gone", "removing"):
         gitdir.rmdir()
-    lanes.write_record(root, "lane_01L", record)
+    lanerecord.write_record(root, "lane_01L", record)
     left = laneremove.remove(root, "lane_01L", laneaction.BACKENDS[backend](root, {}), record, None)
     assert ["".join(each) for each in left] == [
         f"the worktree {tree}: {tree} is a link{FOUND}; clear that, then retire the lane"
     ]
-    assert lanes.owned(root, "lane_01L") == record and (other / "file").read_text() == "kept\n"
+    assert lanerecord.owned(root, "lane_01L") == record and (other / "file").read_text() == "kept\n"
 
 
 @pytest.mark.parametrize("shape", ["a deep branch beside shallow ones", "a 2,100-level chain"])
@@ -10201,7 +10215,7 @@ def test_a_tree_git_keeps_locked_is_named_and_retires_once_unlocked(either_lab, 
     lab = either_lab
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author")
-    launch = lanes.owned(lab.root, lane)
+    launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     git("worktree", "lock", str(worktree), cwd=lab.source)
     head = (gitdir / "HEAD").read_text()
@@ -10230,7 +10244,7 @@ def test_a_lane_started_naming_another_lane_never_steers_the_supervisor_into_tha
     )
 
     assert "lane.exited" in lab.kinds(first) and "lane.exited" not in lab.kinds(second)
-    assert not lanes.owned(lab.root, second).get("exited")
+    assert not lanerecord.owned(lab.root, second).get("exited")
     assert steward("lane", "send", second, "--body", "hello", cwd=lab.root).returncode == 0
     assert lab.kinds(second).count("lane.supervisor") == 1  # never two agents in one tree
 
@@ -10239,7 +10253,7 @@ def test_a_lane_with_no_launch_record_here_is_refused_until_retired_by_hand(lab)
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     worktree = Path(started_data(lab, lane)["worktree"])
-    record = lanes.state_dir(lab.root) / f"{lane}.launch.json"
+    record = lanerecord.state_dir(lab.root) / f"{lane}.launch.json"
     record.unlink()  # started by an older steward, or on another host
 
     for action in (["retire", lane], ["send", lane, "--body", "hello"]):

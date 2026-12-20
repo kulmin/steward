@@ -25,6 +25,8 @@ from steward import (
     gitrun,
     laneaction,
     lanebrief,
+    lanelock,
+    lanerecord,
     laneremove,
     laneretire,
     lanes,
@@ -150,7 +152,7 @@ def start(
     # The lane slots and the host's memory, their lock and the cache the slots are counted from, before
     # anything is made or a resumed lane is stopped, which frees what the resume takes; counted again as the
     # launch record takes this lane's (below), which a start that took the last meanwhile refuses
-    resumed = lanes.resolve(root, args.resume) if args.resume else None
+    resumed = lanerecord.resolve(root, args.resume) if args.resume else None
     with startchecks.room(root, project, environ, resumed) as full:
         if full:
             raise Refused(full)
@@ -178,7 +180,7 @@ def start(
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}
     # A start again of a lane whose new-session gave no answer would run a second agent beside the one that
     # may still start there (#231): refused until a retire or resume of it finds out, or `--agent-stopped`.
-    for other, launch in lanes.records(root).items():
+    for other, launch in lanerecord.records(root).items():
         past = launch.get("retired") or launch.get("resumed_by")
         earlier = lanes.read(root, other) if plainspawn.unresolved(launch) and not past else None
         if other != resumed and earlier and {key: earlier.started.get(key) for key in refs} == refs:
@@ -195,12 +197,12 @@ def start(
     lane = lanes.new_id(environ)
     branch = args.branch or pr or f"steward/{lane.lower()}"
 
-    # The copy every owner-side action reads (lanes.record): the log's may be a lane.started a lane forged.
-    # Written before the start makes anything, and given the worktree as it is made, so whatever a refusal
-    # cannot remove, a plain `lane retire` can. `launched`: whether an agent may have run there (`start`);
-    # `checked_out`: the commit the start checks out, which is no one's work while none has; `source`: the
-    # source checkout's real path, which every git of steward's on the lane's repository runs in or against
-    # (`linkcheck.followed`), so an owner's link there a lane re-points later is never followed;
+    # The copy every owner-side action reads (lanerecord.record): the log's may be a lane.started a lane
+    # forged. Written before the start makes anything, and given the worktree as it is made, so whatever a
+    # refusal cannot remove, a plain `lane retire` can. `launched`: whether an agent may have run there
+    # (`start`); `checked_out`: the commit the start checks out, which is no one's work while none has;
+    # `source`: the source checkout's real path, which every git of steward's on the lane's repository runs in
+    # or against (`linkcheck.followed`), so an owner's link there a lane re-points later is never followed;
     # `redispatching`: the parked lane a redispatch starts it in place of, which a redispatch run again after
     # this start was cut off before it used the vouch finds (`redispatch.redispatch`).
     launch = {
@@ -220,7 +222,7 @@ def start(
         """The one end of a start refused from here on: remove the worktree it made unless an agent may have
         run there (`launched`), print why, whole, then log it, cut to fit (`log.fitted`), and retire the
         lane once nothing is left. A resume's lane is stopped by now: name its commits and what to run."""
-        record, left, step = lanes.record(root, lane) or {}, [], ()
+        record, left, step = lanerecord.record(root, lane) or {}, [], ()
         try:
             if record.get("launched"):  # `lane retire` stops what is on record first, or refuses if none is
                 left = [(f"the worktree {record['worktree']}, where its agent may still write",)]
@@ -256,7 +258,7 @@ def start(
 
     # Under the lane's lock from before its record exists to its expectation, so a `lane retire` meanwhile
     # waits for the start's end, a refusal's too, and never removes a tree the start is making; and a lane
-    # with a record and no process yet reads as starting by its lock (`lanes.on_host`).
+    # with a record and no process yet reads as starting by its lock (`lanelive.on_host`).
     with contextlib.ExitStack() as locks:
         try:
             locks.enter_context(restart.held_off(root))  # never while a restart runs, from the hand-over on
@@ -275,13 +277,13 @@ def start(
                 adopt=adopt,
                 at=redispatched.head if redispatched else None,
             )
-            locks.enter_context(lanes.locked(root, lane))
+            locks.enter_context(lanelock.locked(root, lane))
             with startchecks.room(root, project, environ, resumed) as full:
                 if full:
                     raise Refusal(full)
                 try:
                     checkout = {"branch": target.branch, "checked_out": target.sha}
-                    lanes.write_record(root, lane, launch | checkout)
+                    lanerecord.write_record(root, lane, launch | checkout)
                 except OSError as error:
                     raise Refusal(
                         "the launch record could not be written: ", *refusals.parts(error)
@@ -303,7 +305,7 @@ def start(
             # (`agent_tmp`).
             tmp, mine = None, agenttmp.own_tmp(root, lane)
             if chosen != "plain":
-                tmp = list(map(str, agenttmp.agent_tmp(lanes.owned(root, lane), environ)))
+                tmp = list(map(str, agenttmp.agent_tmp(lanerecord.owned(root, lane), environ)))
             elif len(os.fsencode(os.path.realpath(mine))) <= agenttmp.TMP_MOST:
                 with contextlib.suppress(OSError):
                     descriptor = safefiles.beneath(safefiles.local_dir(root), mine.parent, make=True)
@@ -315,7 +317,7 @@ def start(
             made = chosen == "plain" and tmp is not None
             # Where every tmux call of steward's for the lane reaches its server, whoever calls (#449)
             server = str(plaintmux.server(root)) if chosen == "plain" else None
-            lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=made, server=server)
+            lanerecord.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=made, server=server)
             session = None
             rendered = mcp.arguments(project, servers, agent, worktree)  # on its role's servers (DESIGN §7)
             if chosen == "orca":  # what `steward launch` runs in the lane's terminal
@@ -379,7 +381,7 @@ def start(
             }
             # `started`: the digest of the start a park vouches for (`park.digested`), which no lane can write
             # here
-            lanes.update_record(
+            lanerecord.update_record(
                 root,
                 lane,
                 model=args.model,
@@ -414,7 +416,7 @@ def start(
             )
         try:
             if resumed:  # its commits are on this lane's branch now, so `lane retire` may remove its worktree
-                lanes.update_record(root, resumed, resumed_by=lane)
+                lanerecord.update_record(root, resumed, resumed_by=lane)
             if redispatched:  # for every machine's view of the log alone, which a lane may write
                 lanes.append(root, redispatched.lane, "lane.redispatched", {"as": lane}, environ, by="root")
             expectation = {"id": "exp_" + events.ulid(clock.millis(clock.now(environ))), "lane": lane}

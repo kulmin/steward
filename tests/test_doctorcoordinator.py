@@ -17,6 +17,8 @@ from steward import (
     eventread,
     events,
     inbox,
+    lanelock,
+    lanerecord,
     lanes,
     now,
     process,
@@ -43,7 +45,7 @@ def test_now_and_doctor_show_the_lane_slots_and_the_memory_limit_the_projects_on
     (tmp_path / "shut" / "unread").mkdir(parents=True)
     (tmp_path / "shut").chmod(0)
     request.addfinalizer(lambda: (tmp_path / "shut").chmod(0o700))
-    lanes.write_record(tmp_path / "busy", "lane_d", {"backend": "plain", "kind": "author"})
+    lanerecord.write_record(tmp_path / "busy", "lane_d", {"backend": "plain", "kind": "author"})
     limit_lanes(project, max=2, min_available_mb=15000)
     for lane in ("lane_a", "lane_b", "lane_c"):
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root")
@@ -63,7 +65,7 @@ def test_now_and_doctor_show_the_lane_slots_and_the_memory_limit_the_projects_on
         "every lane slot is in use (2 of [lanes] max 2): wait for one to settle; the host has 12000 MiB "
     )
     refuses += f"of memory available, and {limit}"
-    with lanes.locked(tmp_path / "busy", "lane_d"):  # as its start holds it
+    with lanelock.locked(tmp_path / "busy", "lane_d"):  # as its start holds it
         with contextlib.closing(cache.refresh(project)) as connection:
             found = now.sections(project, connection, zoneinfo.ZoneInfo("UTC"), os.environ)
         checks = doctor.diagnose(None, dict(os.environ), project)["checks"]
@@ -122,7 +124,7 @@ def test_doctor_says_whether_this_process_can_pull_the_run_of_a_live_orca_lane(
     toml = project / "project.toml"
     toml.write_text(toml.read_text().replace('backend = "auto"', 'backend = "plain"'))
     for lane, run in zip(["lane_01O", "lane_01P"], runs, strict=False):
-        lanes.write_record(project, lane, {"backend": "orca", "kind": "author", "run": run})
+        lanerecord.write_record(project, lane, {"backend": "orca", "kind": "author", "run": run})
     report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
     checks = {check["name"]: check for check in report["checks"]}
     assert report["ok"] is (status == "OK")
@@ -145,9 +147,11 @@ def test_doctors_inbox_line_names_only_the_live_lanes_of_a_run_however_many_it_h
     write_script(fake_bin / "orca-ide", ORCA_FAKES["answers"])
     for n in range(300):
         record = {"backend": "orca", "kind": "author", "run": FIXTURE_RUN, "retired": True}
-        lanes.write_record(project, f"lane_{n:03}", record)
+        lanerecord.write_record(project, f"lane_{n:03}", record)
     if live:
-        lanes.write_record(project, "lane_live", {"backend": "orca", "kind": "author", "run": FIXTURE_RUN})
+        lanerecord.write_record(
+            project, "lane_live", {"backend": "orca", "kind": "author", "run": FIXTURE_RUN}
+        )
     inbox.keep(project, FIXTURE_RUN, True)
     report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
     checks = {check["name"]: check for check in report["checks"]}
@@ -173,7 +177,7 @@ def test_doctors_inbox_line_names_the_remedy_before_what_orca_said(project, fake
         fake_bin / "orca-ide", f'case "$*" in *run-current*) cat "{current}";; *) cat "{workers}";; esac'
     )
     for run in ("run_a", "run_b"):
-        lanes.write_record(project, f"lane_{run}", {"backend": "orca", "run": run, "retired": True})
+        lanerecord.write_record(project, f"lane_{run}", {"backend": "orca", "run": run, "retired": True})
         inbox.keep(project, run, True)
     report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
     (check,) = [check for check in report["checks"] if check["name"] == "inbox"]

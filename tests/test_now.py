@@ -6,7 +6,7 @@ import re
 
 from helpers import T0, expect, report, steward
 
-from steward import events, lanes
+from steward import events, lanerecord, lanes
 
 
 def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_cursor(project, watching):
@@ -50,7 +50,7 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
     report(project, "lane_forged", "lane.done", {"outcome": "succeeded", "body": "ok"})
     report(project, "lane_forged", "lane.parked", {"head": "ab" * 20})  # its own: still done
     # A start refused before its lane.started, which retired itself, is no unfinished start (#47 F11, M19).
-    lanes.write_record(project, "lane_gone", {"backend": "plain", "kind": "author", "retired": True})
+    lanerecord.write_record(project, "lane_gone", {"backend": "plain", "kind": "author", "retired": True})
     # A synced line's time is foreign input: a naive one shows no age rather than ending `now`.
     other = project / "state" / "log" / "otherhost-0badc0de"
     other.mkdir()

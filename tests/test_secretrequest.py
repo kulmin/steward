@@ -31,7 +31,7 @@ from secretfixtures import (
     secret_events,
 )
 
-from steward import cli, lanes, secret
+from steward import cli, lanerecord, secret
 
 # The fixture of secret's tests
 vault = secretfixtures.vault
@@ -42,7 +42,7 @@ def test_a_lane_s_reads_are_logged_as_the_lane_and_make_no_host_id(vault, projec
     # The actor decides whether a write may make the host id (#400): steward logs a Secret Service read as
     # its caller, and the agent each keepassxc read and list as the lane its caller names.
     configure(project, backend)
-    lanes.write_record(project, "lane_a", {"backend": "plain", "kind": "author"})
+    lanerecord.write_record(project, "lane_a", {"backend": "plain", "kind": "author"})
     commands = [["run", "--env", "T=agents/app/api", "--", "true"]]  # Secret Service has no list
     commands += [["list", "agents/app/"]] if backend == "keepassxc" else []
     host_id = project / "local" / "host-id"
@@ -162,7 +162,7 @@ def test_a_lane_s_own_run_makes_its_file_in_its_temp_dir(vault, project, tmp_pat
     # lane may (state/, local/cache/), the command reads each value, its own. No name is made in the dir at
     # any point, so no end of the run can leave one, even where $TMPDIR is a link (inotify sees each name).
     needs("inotify")
-    lanes.write_record(project, "lane_a", {"backend": "plain", "kind": "author"})
+    lanerecord.write_record(project, "lane_a", {"backend": "plain", "kind": "author"})
     temp, cache = tmp_path / "lane-tmp", project / "local" / "cache"
     temp.mkdir()
     cache.mkdir(exist_ok=True)

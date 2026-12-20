@@ -40,7 +40,7 @@ from steward import (
     events,
     handoffchecks,
     handoffsync,
-    lanes,
+    lanerecord,
     lease,
     leasechange,
     log,
@@ -126,7 +126,7 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str], st
     if staying and (folders := move.pause(root, environ)):  # the last that can refuse: none left paused
         _say(f"sync: Syncthing folders {', '.join(folders)} stay paused until `steward init` at the new path")
     if "run.ended" not in done:
-        runs = [launch["run"] for launch in lanes.records(root).values() if launch.get("run")]
+        runs = [launch["run"] for launch in lanerecord.records(root).values() if launch.get("run")]
         data = {"run": runs[-1] if runs else None}
         events.append(root, "run.ended", actor="root", data=data, environ=environ, epoch=epoch)
     _say("inbox: drained and acknowledged; the coordinator's run is recorded as ended")

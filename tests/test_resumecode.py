@@ -17,7 +17,7 @@ from helpers import needs, write_script
 from lanefixtures import git
 from resumefixtures import AGAIN, HELD, moved, pushed, resume, submodule, toml
 
-from steward import dispatch, filesystem, gitrun, init, lanes, move, project, repositories
+from steward import dispatch, filesystem, gitrun, init, lanerecord, move, project, repositories
 
 # `gitrun.GIT_STALL`, scaled. Each row it bounds runs gits that change nothing on disk (a submodule update
 # with nothing to move), which it bounds too: 0.03-0.05 s here, unloaded, but more than 0.5 s once on CI's
@@ -205,7 +205,7 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
     (taker / "local" / move.MOVED).write_text(str(old))
     parked, live = (dispatch.worktrees_dir(taker) / lane for lane in ("lane_parked", "lane_live"))
     for lane in (parked, live):
-        lanes.write_record(taker, lane.name, {"backend": "plain", "kind": "author", "repo": "app"})
+        lanerecord.write_record(taker, lane.name, {"backend": "plain", "kind": "author", "repo": "app"})
     trampoline = "#!/bin/sh\n'''exec' \"{}/bin/python3\" \"$0\" \"$@\"\n' '''\n"
     stale = (app / ".venv", app / "docs" / ".venv", app / "docs" / "my api" / ".venv", parked, parked / "sub")
     activate = "VIRTUAL_ENV='{}'\nexport VIRTUAL_ENV\n"
@@ -223,7 +223,7 @@ def test_a_resume_on_a_moved_root_names_each_virtualenv_made_at_the_old_path_and
     shutil.copytree(stale[3], elsewhere := lab.tmp / "elsewhere" / ".venv", symlinks=True)
     (dispatch.worktrees_dir(taker) / "lane_link").symlink_to(elsewhere.parent)
     (app / "linked").symlink_to(elsewhere.parent)
-    lanes.write_record(taker, "lane_link", {"backend": "plain", "kind": "author", "repo": "app"})
+    lanerecord.write_record(taker, "lane_link", {"backend": "plain", "kind": "author", "repo": "app"})
     setup = f"{sys.executable} -m venv --without-pip .venv && .venv/bin/tool"
     toml(lab, 'setup = ""', f"setup = {json.dumps(setup)}")
 

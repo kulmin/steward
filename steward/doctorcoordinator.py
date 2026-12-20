@@ -34,9 +34,9 @@ from steward.refusals import Written
 
 def inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool) -> tuple[str, ...]:
     """What the inbox pull reads: of the Runs live Orca lanes recorded and those it keeps
-    (`lanes.orca_runs`), the one this terminal coordinates (`run-current`), as Orca gives a Run only to its
-    coordinator's terminal; for each other one, why not (`cannot_pull`). A Run is named with its live lanes
-    only, so the line stays one readable line however many lanes it had (#149)."""
+    (`lanerecord.orca_runs`), the one this terminal coordinates (`run-current`), as Orca gives a Run only to
+    its coordinator's terminal; for each other one, why not (`cannot_pull`). A Run is named with its live
+    lanes only, so the line stays one readable line however many lanes it had (#149)."""
     if not runs:
         return "OK", "log (no live Orca lane and no kept Run, so no Orca Run to pull)"
     if not reachable:

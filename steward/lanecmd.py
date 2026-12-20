@@ -18,6 +18,7 @@ from steward import (
     environment,
     expect,
     laneaction,
+    lanerecord,
     laneretire,
     lanes,
     lanestart,
@@ -205,7 +206,7 @@ def _backend(root: Path, lane: str, environ: Mapping[str, str]) -> dispatch.Disp
 
 def _own_lane(root: Path, environ: Mapping[str, str]) -> str:
     """Inside a lane: the lane `environment.role` names."""
-    lane = environment.role(environ, working_dir(), root, lanes.records(root))[1]
+    lane = environment.role(environ, working_dir(), root, lanerecord.records(root))[1]
     if not lane:
         raise Refused("not in a lane: STEWARD_LANE is unset and the cwd is in no lane's worktree")
     return lane
@@ -232,7 +233,7 @@ def list_lanes(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
 
 
 def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    ident = lanes.resolve(root, args.lane, owner=False)
+    ident = lanerecord.resolve(root, args.lane, owner=False)
     connection = cache.refresh(root)
     try:
         row = connection.execute("SELECT * FROM lanes WHERE id = ?", (ident,)).fetchone()
@@ -244,7 +245,7 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     if row is None and not history:
         raise Refused(f"no lane {args.lane} in {root}")
     lane = dict(row) if row else {"id": ident}
-    launch = lanes.record(root, ident) or {}
+    launch = lanerecord.record(root, ident) or {}
     if (launch.get("supervisor") or {}).get("tmux"):  # its server, an earlier steward's lane's too (#228)
         lane["server"] = str(plaintmux.socket(launch, environ))
     # Each fenced event marked (`cache.FENCED`), as `steward log` and the viewer mark it: never applied
@@ -262,13 +263,14 @@ def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def send(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    body, lane = _body(args.body), lanes.resolve(root, args.lane)  # a blank body is refused whatever the lane
+    # a blank body is refused whatever the lane
+    body, lane = _body(args.body), lanerecord.resolve(root, args.lane)
     print(log.inert(laneaction.owner_backend(root, lane, environ).send(lane, body)))  # Orca's message id
     return 0
 
 
 def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    body, lane = _body(args.body), lanes.resolve(root, args.lane)
+    body, lane = _body(args.body), lanerecord.resolve(root, args.lane)
     state = laneaction.state(root, lane)
     ask = args.ask or state.open_ask()
     if ask is None:
@@ -280,7 +282,7 @@ def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    lane = lanes.resolve(root, args.lane)
+    lane = lanerecord.resolve(root, args.lane)
     try:
         print(laneretire.retire(root, lane, args.agent_stopped, environ, by_hand=args.by_hand))
         code = 0

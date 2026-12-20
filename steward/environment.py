@@ -12,7 +12,7 @@ import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import lanes, process, safefiles, samefile
+from steward import lanerecord, process, safefiles, samefile
 from steward.config import AGENTS
 from steward.dispatch import worktrees_dir
 from steward.refusals import Written
@@ -69,30 +69,30 @@ def role(
     here alone. The lane is `$STEWARD_LANE`, with which steward starts a plain lane, else the lane worktree
     (`<root>/local/worktrees/<lane>`) that `$ORCA_WORKTREE_ID` names, as Orca sets it (`<repo id>::<path>`) in
     an Orca lane's terminal, whose environment steward cannot set (#76); both hold wherever the lane cds. Else
-    it is the one whose worktree in `launches` (the root's `lanes.records`) holds the cwd (`lanes.at`); every
-    lane's worktree is under the root's `local/`, so that lookup comes first, and the rest of `local/` is
-    never the coordinator's: a lane may cd up out of its worktree. The cwd is physical (getcwd), and `local/`,
-    the root and the worktrees compare by identity past every link (`samefile.within`), so a symlinked
-    `local/` never moves a cwd out of its lane or `local/`, nor a lane out of the worktree `$ORCA_WORKTREE_ID`
-    names, in whatever case git recorded it. A linked
+    it is the one whose worktree in `launches` (the root's `lanerecord.records`) holds the cwd
+    (`lanerecord.at`); every lane's worktree is under the root's `local/`, so that lookup comes first, and the
+    rest of `local/` is never the coordinator's: a lane may cd up out of its worktree. The cwd is physical
+    (getcwd), and `local/`, the root and the worktrees compare by identity past every link
+    (`samefile.within`), so a symlinked `local/` never moves a cwd out of its lane or `local/`, nor a lane out
+    of the worktree `$ORCA_WORKTREE_ID` names, in whatever case git recorded it. A linked
     git worktree that `$ORCA_WORKTREE_ID` names is a lane's whatever root owns it or a command targets
     (`_linked`, #136). A lane that clears the variable may init a root, and #124 still leaves Orca alone. A
-    lane a variable names in another case is its record's own name (`lanes.named`, #482)."""
+    lane a variable names in another case is its record's own name (`lanerecord.named`, #482)."""
     if environ.get("STEWARD_LANE"):
-        lane = lanes.named(launches, environ["STEWARD_LANE"])
+        lane = lanerecord.named(launches, environ["STEWARD_LANE"])
         return "lane", lane, ("STEWARD_LANE=", Written(environ["STEWARD_LANE"]))
     path = Path(environ.get("ORCA_WORKTREE_ID", "").partition("::")[2])
-    if lanes.NAME.fullmatch(path.name) and (
+    if lanerecord.NAME.fullmatch(path.name) and (
         path.parent.parts[-2:] == ("local", "worktrees")
         or (root is not None and samefile.same(path.parent, worktrees_dir(root)))
         or _linked(path)
     ):
         return (
             "lane",
-            lanes.named(launches, path.name),
+            lanerecord.named(launches, path.name),
             ("ORCA_WORKTREE_ID names the lane worktree ", Written(str(path))),
         )
-    lane = lanes.at(launches, cwd)
+    lane = lanerecord.at(launches, cwd)
     if lane:
         return "lane", lane, (f"the cwd is the worktree of {lane}",)
     if root is not None and in_local(cwd, root):

@@ -7,13 +7,7 @@ import pytest
 from helpers import CHECKOUT, TIMEOUT, old_host_id, steward
 from test_events import log_lines
 
-from steward import (
-    doctor,
-    eventread,
-    events,
-    lanes,
-    safefiles,
-)
+from steward import doctor, eventread, events, lanerecord, safefiles
 from steward.project import registry_path
 
 
@@ -182,7 +176,7 @@ def test_a_lane_with_no_host_id_refuses_and_makes_none(project):
 
 def test_a_lane_notes_as_itself_and_makes_no_host_id(project):
     # The actor decides whether a write may make the host id (#400), so a lane's note logged as root would.
-    lanes.write_record(project, "lane_01X", {"backend": "plain", "kind": "author"})
+    lanerecord.write_record(project, "lane_01X", {"backend": "plain", "kind": "author"})
     host_id = safefiles.local_dir(project) / "host-id"
     host_id.unlink()
     old_host_id()

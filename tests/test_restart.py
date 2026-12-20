@@ -10,7 +10,7 @@ import pytest
 from helpers import CHECKOUT
 from lanefixtures import plain_lab
 
-from steward import lanes, restart
+from steward import lanerecord, restart
 
 
 @pytest.mark.parametrize(
@@ -40,10 +40,10 @@ def test_a_lane_start_and_retire_wait_while_a_restart_runs(lab):
     lane = []
 
     def started():
-        return list(lanes.state_dir(lab.root).glob("*.launch.json"))
+        return list(lanerecord.state_dir(lab.root).glob("*.launch.json"))
 
     def retired():
-        return lanes.record(lab.root, lane[0]).get("retired")
+        return lanerecord.record(lab.root, lane[0]).get("retired")
 
     for argv, done in [
         (["lane", "start", "--kind", "author", "--issue", "1", "--spec", "-"], started),

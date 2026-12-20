@@ -22,7 +22,7 @@ from steward import (
     environment,
     events,
     init,
-    lanes,
+    lanerecord,
     locks,
     log,
     mcp,
@@ -73,8 +73,8 @@ def run(args: argparse.Namespace) -> int:
     try:
         cwd = working_dir()
         root = resolve(args.project, os.environ, cwd).root
-        lane = environment.role(os.environ, cwd, root, lanes.records(root))[1]
-        record = lanes.record(root, lane) if lane else None
+        lane = environment.role(os.environ, cwd, root, lanerecord.records(root))[1]
+        record = lanerecord.record(root, lane) if lane else None
         if not (record and record.get("backend") == "orca" and record.get("argv")):
             raise Refused("steward launch runs an Orca lane's recorded launch, in the lane's terminal")
         if record["kind"] != args.role:

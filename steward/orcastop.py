@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from steward import lanes, orca, orcaterminals, orcaworkers, samefile
+from steward import lanerecord, orca, orcaterminals, orcaworkers, samefile
 from steward.refusals import Marked, Refusal, Written, parts
 
 RELEASED = ("released", "already_released")  # worker-release states in which the agent's terminal is closed
@@ -28,7 +28,7 @@ class OrcaStop:
         `dispatch_inactive` (`release`, #544), and a stop it refuses so: orca-ide 1.4.305 stops a worker
         once, and refuses a second stop of one it could not confirm stopped (`stop_unknown`), as every retire
         after one that kept the tree sends (#574)."""
-        record = lanes.owned(self.root, lane)
+        record = lanerecord.owned(self.root, lane)
         dispatch, terminal = record.get("dispatch"), record.get("terminal")
         # a start refused before its dispatch may leave the terminal it opened (`orcastart.OrcaStart._launch`)
         if not dispatch:

@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import BinaryIO
 
-from steward import environment, lanes, locks, safefiles, shapes
+from steward import environment, lanerecord, locks, safefiles, shapes
 from steward.project import working_dir
 from steward.refusals import Marked, Refusal, Written
 
@@ -90,7 +90,7 @@ def allowed(prefix: str, name: str, what: str) -> None:
 
 def caller_lane(root: Path, environ: dict[str, str]) -> str | None:
     """The caller's lane by §2's role rule, which the caller's environment and cwd decide."""
-    return environment.role(environ, working_dir(), root, lanes.records(root))[1]
+    return environment.role(environ, working_dir(), root, lanerecord.records(root))[1]
 
 
 def text(value: object) -> str:

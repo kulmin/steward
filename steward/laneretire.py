@@ -21,6 +21,8 @@ from steward import (
     gitfetch,
     inbox,
     laneaction,
+    lanelock,
+    lanerecord,
     laneremove,
     lanes,
     lanetree,
@@ -52,8 +54,8 @@ def hand_over(
     before it records the stop: a start refused from there on names them, and a second `--resume` goes on from
     there."""
     backend = laneaction.owner_backend(root, lane, environ)
-    with lanes.locked(root, lane):  # as `lane retire`, so neither acts on a tree the other changes
-        launch = lanes.owned(root, lane)
+    with lanelock.locked(root, lane):  # as `lane retire`, so neither acts on a tree the other changes
+        launch = lanerecord.owned(root, lane)
         worktree = Path(launch["worktree"]) if launch.get("worktree") else None
         if launch.get("retired") or launch.get("resumed_by"):
             raise Refused(f"lane {lane} is {'retired' if launch.get('retired') else 'resumed'} already")
@@ -144,21 +146,22 @@ def retire(
     report (`_parked`)."""
     # What is stopped and removed is this host's launch record's: a lane may forge its lane.started's worktree
     # and repo, its supervisor's pid and its dispatch, and even a lane.retired that would skip the stop.
-    launch = lanes.record(root, lane)
+    launch = lanerecord.record(root, lane)
     if launch is None:
         if laneaction.state(root, lane).status == "retired":
             return f"{lane} is already retired"
         if not by_hand:
             raise Refused(
-                lanes.LEGACY.format(lane=lane) + f"; stop its agent and remove its worktree yourself, then "
+                lanerecord.LEGACY.format(lane=lane)
+                + f"; stop its agent and remove its worktree yourself, then "
                 f"`steward lane retire {lane} --by-hand`"
             )
         lanes.append(root, lane, "lane.retired", {"by_hand": True}, environ, by="root")
         return f"retired {lane} (by hand: nothing stopped or removed)"
     backend = laneaction.BACKENDS[launch["backend"]](root, environ)
-    with restart.held_off(root), lanes.locked(root, lane):  # never while a restart runs
+    with restart.held_off(root), lanelock.locked(root, lane):  # never while a restart runs
         # As it is now: a start in flight, or another retire, records under this lock.
-        launch = lanes.owned(root, lane)
+        launch = lanerecord.owned(root, lane)
         if launch.get("retired"):
             # A retire cut off between its record and its event leaves the event to this one. Only root's
             # receipt counts, in whatever form an older steward wrote it; one the lane wrote does not.
@@ -265,7 +268,7 @@ def retire(
                 refusal.held = f", its worktree kept ({filesystem.disk_use(worktree)})"
             raise refusal
         if tip:  # before the retire, so one cut off after it is recorded parked again (above)
-            lanes.update_record(root, lane, parked=tip)
+            lanerecord.update_record(root, lane, parked=tip)
         run = retired(root, lane, environ)
         _parked(root, lane, environ)
 
@@ -288,9 +291,9 @@ def retired(root: Path, lane: str, environ: Mapping[str, str]) -> str | None:
     append failed. The caller holds the lane's lock. Once no live lane records the lane's Orca Run, that Run
     is kept, so a pull reads what the lane sent before its agent stopped (#143): after the record, so of two
     retires ending a Run's last two lanes at once, at least one keeps it. Returns that Run."""
-    record = lanes.update_record(root, lane, retired=True)
+    record = lanerecord.update_record(root, lane, retired=True)
     run = record.get("run") if record["backend"] == "orca" else None
-    if run and run not in lanes.orca_runs(lanes.records(root)):
+    if run and run not in lanerecord.orca_runs(lanerecord.records(root)):
         inbox.keep(root, run, True)
     else:
         run = None
@@ -352,7 +355,7 @@ def _parked(root: Path, lane: str, environ: Mapping[str, str]) -> None:
     record the tip it checked (`parked`): with that tip and the latest report it opened, which a redispatch
     starts it again from, on any machine; vouched for first, by its start's digest, in the vouch record
     (`park.vouching`), which the release of `handoff --park` carries. The caller holds the lane's lock."""
-    launch = lanes.owned(root, lane)
+    launch = lanerecord.owned(root, lane)
     if not park.unrecorded(root, lane, launch):
         return
     if launch.get("started"):  # an older steward's record holds none, so nothing vouches for it

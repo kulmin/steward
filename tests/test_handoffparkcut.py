@@ -18,6 +18,7 @@ from steward import (
     handoffpark,
     handoffsync,
     laneaction,
+    lanerecord,
     laneremove,
     lanes,
     leasechange,
@@ -61,13 +62,13 @@ def _field(key):
 # is written. A redispatch from where its park recorded the tip and no `lane.parked` names the retire that
 # records it (`UNRECORDED`), and from where its agent is stopped and no tip recorded, following the lane
 PARK_CUTS = {
-    "untold": (lanes, "update_record", _field("parking")),  # nothing
+    "untold": (lanerecord, "update_record", _field("parking")),  # nothing
     "parking": (laneaction.BACKENDS["plain"], "send", _any),  # its record says `parking`; not told
     "told": (laneaction, "state", _any),  # told (root's `lane.message`): its done waits
     "waited": (expect, "close_lane", _any),  # nothing: its done reported
     "stopped": (laneremove, "remove", _any),  # its expectations closed, its agent stopped, its tree checked
-    "removed": (lanes, "update_record", _field("parked")),  # its tree removed
-    "tipped": (lanes, "update_record", _field("retired")),  # its record holds the tip checked (`parked`)
+    "removed": (lanerecord, "update_record", _field("parked")),  # its tree removed
+    "tipped": (lanerecord, "update_record", _field("retired")),  # its record holds the tip checked (`parked`)
     "retired": (lanes, "append", _kind("lane.retired")),  # its record says retired
     "receipted": (park_module, "vouching", _any),  # root's `lane.retired`
     "vouched": (lanes, "append", _kind("lane.parked")),  # the vouch record holds it
@@ -88,7 +89,7 @@ def test_a_park_cut_off_after_any_of_its_writes_is_finished_once_by_a_run_again(
     go, look = lab.tmp / "go", laneaction.state
     lab.set_behaviour(PARKING.format(go=go))
     lane = lab.started("--kind", "author")
-    branch, worktree = f"steward/{lane.lower()}", Path(lanes.record(lab.root, lane)["worktree"])
+    branch, worktree = f"steward/{lane.lower()}", Path(lanerecord.record(lab.root, lane)["worktree"])
     lab.wait_kind(lane, "lane.heartbeat")
     monkeypatch.setattr(handoffpark, "PARK_WAIT", WAIT)
     # The lane finishes only once a park waits for it, after it decided whom to tell: so a run again after the
@@ -130,7 +131,7 @@ def test_a_park_cut_off_after_any_of_its_writes_is_finished_once_by_a_run_again(
         (parked,) = [event["data"] for event in roots if event["kind"] == "lane.parked"]
         (report,) = [event["id"] for event in lab.events(lane) if event["kind"] == "report.opened"]
         assert parked == {"head": git("rev-parse", branch, cwd=lab.origin), "report": report}
-        assert f"parked: {lane}:{lanes.record(lab.root, lane)['started']}" in commit(lab.origin)[1]
+        assert f"parked: {lane}:{lanerecord.record(lab.root, lane)['started']}" in commit(lab.origin)[1]
         assert not os.path.lexists(worktree)
         query = "SELECT state FROM expectations WHERE lane = ?"
         assert read(lab.root, lambda connection: [row[0] for row in connection.execute(query, (lane,))]) == [

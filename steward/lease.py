@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import clock, config, eventread, events, gitfetch, gitrun, lanes, log, owner, owngit
+from steward import clock, config, eventread, events, gitfetch, gitrun, lanerecord, log, owner, owngit
 from steward.clock import Hlc
 from steward.project import GITHUB_REMOTE
 from steward.refusals import Refusal, Written
@@ -144,7 +144,7 @@ def _parsed(sha: str, message: str) -> Lease | None:
     )
     if not all(
         len(pair) == 2 and name.fullmatch(pair[0]) and DIGEST.fullmatch(pair[1])
-        for pairs, name in ((parked, lanes.NAME), (requests, owner.REQUEST_ID))
+        for pairs, name in ((parked, lanerecord.NAME), (requests, owner.REQUEST_ID))
         for pair in pairs
     ):
         return None

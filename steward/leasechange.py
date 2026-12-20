@@ -9,7 +9,7 @@ from __future__ import annotations
 import zoneinfo
 from pathlib import Path
 
-from steward import clock, eventread, events, expect, gitrun, lease, owngit, park, scrub
+from steward import clock, eventread, events, gitrun, lease, owner, owngit, park, scrub
 from steward.clock import Hlc
 from steward.lease import Lease, Unheld, holds, refusal
 from steward.refusals import Refusal, parts
@@ -79,11 +79,9 @@ def release(
 ) -> str:
     """Release `lease`, the one this host holds as origin has it now (`lease.current`): `lease release` and
     `handoff`, which releases the epoch its `handoff` event carries, vouching for the lanes it `parked`; each
-    carries this host's open owner requests (`expect.carry`)."""
+    carries this host's open owner requests (`owner.carry`)."""
     released = clock.iso(clock.now(environ))
-    new = lease._replace(
-        commit="", released_at=released, hlc=None, parked=parked, requests=expect.carry(root)
-    )
+    new = lease._replace(commit="", released_at=released, hlc=None, parked=parked, requests=owner.carry(root))
     return _change(root, source, url, "lease.released", new, lease, environ, zone)
 
 

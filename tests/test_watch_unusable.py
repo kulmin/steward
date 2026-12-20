@@ -13,8 +13,7 @@ import time
 import pytest
 from helpers import CHECKOUT, LATER, expect, logged, masked, planted, report, steward
 
-from steward import cache, eventread, events, inbox, lanes, locks, safefiles, watch, watchcmd
-from steward.expect import tick as expectations_tick
+from steward import cache, eventread, events, expectwatch, inbox, lanes, locks, safefiles, watch, watchcmd
 
 
 @pytest.mark.parametrize(
@@ -76,7 +75,7 @@ def test_a_watcher_file_whose_cursor_id_holds_a_nul_resumes_from_it(project, wat
     # The cache takes any id, one holding a NUL too, and the watcher copies the id it printed into its file.
     expect(project, "--what", "printed", "--due", "1m")
     lost = expect(project, "--what", "lost", "--due", "1m", clock="2026-10-16T10:00:01Z")
-    expectations_tick(project, {**os.environ, **LATER})  # one tick writes both OVERDUEs
+    expectwatch.tick(project, {**os.environ, **LATER})  # one tick writes both OVERDUEs
     listed = steward("log", "--json", "--kind", "expect.overdue", cwd=project).stdout.splitlines()
     printed = json.loads(listed[0])
     after = printed["id"] + "\0"  # sorts right after the printed one

@@ -35,11 +35,11 @@ from steward import (
     config,
     eventread,
     events,
-    expect,
     gitrun,
     lanes,
     leaselog,
     log,
+    owner,
     shapes,
     watch,
 )
@@ -168,7 +168,7 @@ def sections(
         "Owner requests": [
             f"{each['id']}  since {log.local(each['at'], zone)}: {each['need']}; why: {each['why']}; "
             f"step: {each['step']}"
-            for each in expect.open_requests(root)
+            for each in owner.open_requests(root)
         ],
         "Open lane questions": questions,
         "Overdue expectations": [

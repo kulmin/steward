@@ -15,12 +15,12 @@ from steward import (
     clock,
     eventread,
     events,
-    expect,
     lease,
     log,
     now,
     orca,
     orcaworkers,
+    owner,
     refusals,
     safefiles,
     watch,
@@ -126,7 +126,7 @@ def budget(config: Config, environ: dict[str, str]) -> tuple[str, ...]:
 
 def requests(root: Path) -> tuple[str, ...]:
     """The owner requests root has not resolved, each to repeat to the owner until it is (#448)."""
-    if not (found := expect.open_requests(root)):
+    if not (found := owner.open_requests(root)):
         return "OK", "none open"
     named = "; ".join(f"{each['id']}: {each['need']}" for each in found)
     return "WARN", f"{len(found)} open ({named}); relay each step to the owner until `steward owner resolve`"

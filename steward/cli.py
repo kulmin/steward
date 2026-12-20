@@ -115,10 +115,8 @@ COMMANDS: list[Command] = [
     Command(
         "owner",
         "record what only the owner can give, instead of asking them, or resolve it",
-        "expect",
+        "owner",
         {"request": WRITE, "resolve": WRITE},
-        configure="configure_owner",
-        run="run_owner",
     ),
     Command(
         "now",

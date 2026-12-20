@@ -10,11 +10,11 @@ import re
 import subprocess
 from pathlib import Path
 
-from steward import config, dispatch, events, handoff, init, move, process, repositories
+from steward import config, dispatch, events, init, log, move, process, repositories
 from steward.dispatch import Marked, Refusal, Refused, Written
 
 SETUP_WAIT = 3600  # seconds a repo's `setup` may take, as long as a lane's whole checkout (`dispatch`)
-_say = handoff._say
+_say = log.say
 LOCKED = "steward cannot take its init lock, so it makes no repository here"  # `repositories.locked`
 
 
@@ -174,8 +174,9 @@ def _submodules(root: Path, checkout: Path, common: Path) -> None:
 def _kept(sub: Path, sha: str) -> str | None:
     """Why the owner keeps the checked-out submodule `sub` at its HEAD, which an update moves to its recorded
     commit `sha`: its HEAD is on a branch of theirs, named by its full ref less `refs/heads/`, never
-    `--short`'s, which reads `heads/<name>` when a tag has the branch's name (as `handoff._branch`), or holds
-    a commit that neither `sha` nor any remote-tracking branch there holds, their own work; else None."""
+    `--short`'s, which reads `heads/<name>` when a tag has the branch's name (as `handoffchecks.branch_of`),
+    or holds a commit that neither `sha` nor any remote-tracking branch there holds, their own work; else
+    None."""
     if ref := dispatch.git("symbolic-ref", "--quiet", "HEAD", cwd=sub, ok=(0, 1)):
         return f"its HEAD is on the owner's branch {ref.removeprefix('refs/heads/')}"
     head = dispatch.git("rev-parse", "--verify", "--quiet", "HEAD", cwd=sub, ok=(0, 1))

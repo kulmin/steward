@@ -9,13 +9,13 @@ from pathlib import Path
 
 import pytest
 import resumefixtures
-from helpers import CHECKOUT, ORCA_FAKES, SYNCTHING, soon, steward, write_script
+from handofffixtures import drained, told
+from helpers import CHECKOUT, ORCA_FAKES, SYNCTHING, FakeSyncthing, soon, steward, write_script
 from lanefixtures import CLAUDE_CONFIG, COORDINATOR, Session, accept_bypass, claude_config, git, stop
 from resumefixtures import PARKS, coordinating, logged, resume, sync
-from test_handoff import FakeSyncthing, drained, told
 from test_lease import commit
 
-from steward import arming, cli, config, dispatch, doctor, handoff, lanes, lease, resumelease, watch
+from steward import arming, cli, config, dispatch, doctor, handoffsync, lanes, lease, resumelease, watch
 from steward import relay as relay_module
 from steward.memory import claude_memory
 
@@ -60,7 +60,7 @@ def test_a_live_lane_is_parked_by_handoff_resumed_on_the_next_machine_and_redisp
     link = claude_memory(lab.root, os.environ)
     (link / "from-a.md").write_text("a's note\n")  # as Claude on A writes it
     assert memory(lab.root) == [("OK", f"{link} leads to {lab.root / 'memory'}")]
-    monkeypatch.setattr(handoff, "POLL", 0.05)
+    monkeypatch.setattr(handoffsync, "POLL", 0.05)
     lab.set_behaviour(PARKS)
     lane = lab.started("--kind", "author", "--issue", "396")
     branch = f"steward/{lane.lower()}"
@@ -191,7 +191,7 @@ def test_a_root_handed_off_gets_no_watcher_back_until_resume_or_steward_root_tak
     # or none to release. Neither the old root nor a new session adopting says that the move is abandoned.
     names, agents = watch.instances(lab.root), lab.tmp / "agents"
     monkeypatch.chdir(lab.root)
-    monkeypatch.setattr(handoff, "POLL", 0.05)
+    monkeypatch.setattr(handoffsync, "POLL", 0.05)
     if not leased:
         toml = lab.root / "project.toml"
         toml.write_text(

@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 from steward import (
     dispatch,
     events,
-    handoff,
+    handoffsync,
     ignorefile,
     laneaction,
     move,
@@ -66,9 +66,9 @@ def sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     `~/Projects/.stignore` must hold steward's block as init writes it now (`syncplan.planned`), but for a
     line of a path that is gone (`syncblock.current`), the root must sync correctly through ~/Projects
     (`syncshare.unsynced`, the predicate init and resume decide by too), and then the Syncthing folder that
-    holds it (`handoff._folder`, which also refuses one paused or sending nothing) must load that `.stignore`,
-    in Syncthing's own words where it cannot, and be shared with another device (`handoff._peers`). Each fix
-    is named; `steward init` writes the block and makes the folder."""
+    holds it (`handoffsync.folder_of`, which also refuses one paused or sending nothing) must load that
+    `.stignore`, in Syncthing's own words where it cannot, and be shared with another device
+    (`handoffsync.peers_of`). Each fix is named; `steward init` writes the block and makes the folder."""
     projects, init = syncrules.projects(environ), f"run `steward init {quoted(root)}`"
     found: list[tuple[str, ...]] = []
     try:
@@ -83,7 +83,7 @@ def sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
         reasons = syncshare.unsynced(projects, root, (roots, kept, text), folders, index, init)
         found += reasons
         if not reasons:  # so the folder that holds the root is ~/Projects
-            folder = handoff._folder(root, environ)[1]
+            folder = handoffsync.folder_of(root, environ)[1]
             # Read anew from disk, where the folder's own state says so only after its next scan
             if said := syncthing.rest(environ, "/rest/db/ignores", folder=folder["id"])["error"]:
                 unloaded = Marked(
@@ -93,7 +93,7 @@ def sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
                     )
                 )
                 found.append(unloaded.marked("Syncthing said", Written(said)))
-            if not handoff._peers(environ, folder):
+            if not handoffsync.peers_of(environ, folder):
                 found.append(
                     (
                         f"Syncthing folder {folder['id']} ({projects}) is shared with no other device, so it "

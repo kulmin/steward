@@ -12,7 +12,8 @@ from pathlib import Path, PurePosixPath
 from steward import (
     config,
     dispatch,
-    handoff,
+    handoffchecks,
+    handoffsync,
     init,
     lease,
     log,
@@ -27,25 +28,28 @@ from steward.dispatch import Refusal, Refused
 from steward.project import register, registry_path
 
 PAGE = 1000  # files of Syncthing's need list in one answer
-_say = handoff._say
+_say = log.say
 
 
 def synced(root: Path, project: config.Config, steal: bool, environ: dict[str, str]) -> lease.Lease | None:
     """Step 2: Syncthing has brought here what the previous holder left. No conflict copy is in what syncs
-    of the root (`handoff.walk`), the vault's named for the owner to merge (`handoff._vault`); the folder that
-    holds the root sends and is not paused (`handoff._folder`); Syncthing's need list holds no file the
-    next machine needs (`syncrules.needed`); and when origin's lease is a release of another host's that
-    steward made, that host's `lease.released` event is in the log here, the last it wrote before its handoff
-    waited for the sync, unless the owner's `steal` takes over without it. A device that shares the folder
-    and is offline, the previous holder among them, is a warning. Returns the lease it checked
-    (`resumelease.released`), the one step 3 takes after."""
-    handoff._vault(root)
+    of the root (`handoffsync.walk`), the vault's named for the owner to merge
+    (`handoffchecks.vault_unconflicted`); the folder that holds the root sends and is not paused
+    (`handoffsync.folder_of`); Syncthing's need list holds no file the next machine needs
+    (`syncrules.needed`); and when origin's lease is a release of another host's that steward made, that
+    host's `lease.released` event is in the log here, the last it wrote before its handoff waited for the
+    sync, unless the owner's `steal` takes over without it. A device that shares the folder and is offline,
+    the previous holder among them, is a warning. Returns the lease it checked (`resumelease.released`), the
+    one step 3 takes after."""
+    handoffchecks.vault_unconflicted(root)
     repos = {repo.name for repo in project.repos}
     # Its ancestors are what `walk` enters, so `excluded` of the copy alone says whether it syncs
-    copies = sorted(path for path, relative in handoff.walk(root, repos) if syncrules.copied(relative, repos))
+    copies = sorted(
+        path for path, relative in handoffsync.walk(root, repos) if syncrules.copied(relative, repos)
+    )
     if copies:
         raise Refusal(*syncrules.merge(copies[0]))
-    scan, folder = handoff._folder(root, environ)
+    scan, folder = handoffsync.folder_of(root, environ)
     prefix = f"{scan['sub']}/" if "sub" in scan else ""
     missing = []  # what the owner's `steal` takes over without
     try:
@@ -66,7 +70,7 @@ def synced(root: Path, project: config.Config, steal: bool, environ: dict[str, s
             if len(names) < PAGE:
                 break
         offline = sorted(
-            name for name, connected in handoff._peers(environ, folder).values() if not connected
+            name for name, connected in handoffsync.peers_of(environ, folder).values() if not connected
         )
     except syncthing.SHAPE:
         raise syncthing.Unreachable(syncthing.UNREAD) from None
@@ -90,8 +94,9 @@ def register_projects(root: Path, environ: dict[str, str]) -> None:
     excluded from the synced folder before it is there: Syncthing reads `.stignore` again before each scan, on
     Linux and macOS alike. Refused first, as `planned` refuses, and unless the root syncs correctly through
     ~/Projects (`syncshare.unsynced`, by the reason and fix init and doctor give), as no other folder reads
-    that `.stignore`; then where the folder that holds it is paused or sends nothing (`handoff._folder`).
-    Each `[[repos]]` checkout is then cloned or fetched in step 4 (`resumecode.set_up`)."""
+    that `.stignore`; then where the folder that holds it is paused or sends nothing
+    (`handoffsync.folder_of`). Each `[[repos]]` checkout is then cloned or fetched in step 4
+    (`resumecode.set_up`)."""
     projects = syncrules.projects(environ)
     roots, *_ = syncplan.planned(projects, root)
     plan = roots, *syncplan.added(projects, root)[1:]
@@ -103,7 +108,7 @@ def register_projects(root: Path, environ: dict[str, str]) -> None:
         raise syncthing.Unreachable(syncthing.UNREAD) from None
     if reasons:
         raise Refusal(*reasons[0])
-    handoff._folder(root, environ)
+    handoffsync.folder_of(root, environ)
     for found in [*roots, root]:
         if repositories.written(
             registry_path(environ), stat.S_IFREG, functools.partial(register, found, environ)

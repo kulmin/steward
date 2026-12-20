@@ -201,7 +201,6 @@ def _watch(
         monitor |= {"started_at": kept.get("started_at", beat), "last_beat": beat}
         monitor |= {"last_event": earlier.get("last_event"), "cursor": earlier.get("cursor")}
         _save(root, file, monitor)
-
         record = functools.partial(_record, root, kind, group, environ, monitor)
         if renewal.handed is None:
             record("monitor.started", pid=os.getpid())
@@ -345,13 +344,18 @@ def _holds(
 def _record(
     root: Path, kind: str, group: str | None, environ: dict[str, str], monitor: dict, event: str, **data: int
 ) -> None:
-    """Record the start or stop (`event`) of `steward watch <kind> [<group>]`, with its cursor: the last event
-    it printed, only an id steward makes (`eventread.ID`), as a hand or a lane may write the watcher's file, a
-    few KB long, and its event would then need a blob, whose store a lane may have planted (#291)."""
-    name, last = f"{kind} {group}" if group else kind, monitor.get("last_event")
-    data = {"watcher": name, **data, "cursor": last if last and eventread.ID.fullmatch(last) else None}
+    """Record the start or stop (`event`) of `steward watch <kind> [<group>]`, with its cursor (`_cursor`)."""
+    name = f"{kind} {group}" if group else kind
+    data = {"watcher": name, **data, "cursor": _cursor(monitor)}
     append = functools.partial(events.append, root, event, actor=f"monitor:{kind}", subject=f"monitor:{name}")
     watch.attempt(name, lambda: append(data=data, environ=environ))
+
+
+def _cursor(monitor: dict) -> str | None:
+    """The last event the watcher printed, as its start and stop record it: only an id steward makes
+    (`eventread.ID`), as a hand or a lane may write the watcher's file, a few KB long, and its event would
+    then need a blob, whose store a lane may have planted (#291)."""
+    return last if (last := monitor.get("last_event")) and eventread.ID.fullmatch(last) else None
 
 
 def _emit(

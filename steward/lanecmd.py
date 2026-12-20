@@ -190,7 +190,7 @@ def run(args: argparse.Namespace) -> int:
 
 def _body(text: str) -> str:
     """The body, refused when empty or only whitespace (`cli.filled`). Read from stdin for -, as UTF-8 under
-    any locale, as the brief is (`lanestart.start`), and a byte that is not stays a surrogate escape."""
+    any locale, as the brief is (`startchecks.checked`), and a byte that is not stays a surrogate escape."""
     if text == "-":
         return cli.stdin("give --body the text itself").decode(errors="surrogateescape")
     return cli.filled(text, "--body")

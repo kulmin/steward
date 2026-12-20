@@ -24,7 +24,7 @@ from steward import (
     filesystem,
     gitfetch,
     gitrun,
-    handoff,
+    handoffchecks,
     locks,
     owngit,
     process,
@@ -59,15 +59,15 @@ def tried(checkout: Path, where: str, fix: str) -> None:
 
 def update(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
     """Step 1, and each tick of `steward watch tool`: the tool's checkout, at its project's `src/<name>`
-    (`handoff._tool`), fast-forwarded to its branch on origin, through steward's own git directory for it and
-    asked of GitHub at its slug, never by what its own config names; then its `install` runs, its stdout
-    `output`, when the commit it is at is not the one this host last installed for the project (`INSTALLED`),
-    so a run again after an install that failed installs again. One at a time on this host, whichever project
-    runs it, by a lock beside the checkout, in its own project's `local/`. Returns what it found, whether this
-    run's code is the old one, as the tool's commit changed since this process looked first or its modules
-    since it loaded them, and whether `install` ran."""
+    (`handoffchecks.tool_checkout`), fast-forwarded to its branch on origin, through steward's own git
+    directory for it and asked of GitHub at its slug, never by what its own config names; then its `install`
+    runs, its stdout `output`, when the commit it is at is not the one this host last installed for the
+    project (`INSTALLED`), so a run again after an install that failed installs again. One at a time on this
+    host, whichever project runs it, by a lock beside the checkout, in its own project's `local/`. Returns
+    what it found, whether this run's code is the old one, as the tool's commit changed since this process
+    looked first or its modules since it loaded them, and whether `install` ran."""
     owngit.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
-    tool, slug = handoff._tool()
+    tool, slug = handoffchecks.tool_checkout()
     started = owngit.source_git(tool, "rev-parse", "HEAD")  # before the lock, which another's update holds
     local = events.local_dir(tool.parent.parent)
     cause = "steward cannot take the lock of the tool's update, so it does not update it"
@@ -100,7 +100,7 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
     from the checkout: it is tried from a copy of its own first (`tried`). Each step a refusal names leads
     back to the branch the checkout followed, as it would follow any other it is left on."""
     git = functools.partial(owngit.source_git, tool)
-    if not (branch := handoff._branch(tool)):
+    if not (branch := handoffchecks.branch_of(tool)):
         raise Refused(
             f"{tool}, the tool's own checkout, is on no branch, so steward cannot tell what to pull; "
             "finish or abort a rebase or a bisect there, if one is under way; else keep its commits on a "

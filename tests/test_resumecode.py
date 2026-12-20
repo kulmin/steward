@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 import resumefixtures
+from handofffixtures import linked
 from helpers import needs, write_script
 from lanefixtures import git
 from resumefixtures import AGAIN, HELD, moved, pushed, resume, submodule, toml
-from test_handoff import linked
 
 from steward import dispatch, filesystem, gitrun, init, lanes, move, project, repositories
 

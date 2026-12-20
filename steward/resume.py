@@ -6,13 +6,13 @@ again, so a run again after any refusal checks the state as it is then; there is
 sync, the lease, the code, memory and secrets, the cache, the run and the report. A step refuses at the first
 fact it checked that fails, naming it and a remedy that is safe in every state that reaches it, and what
 steward cannot look at is never read as absent: every probe is steward's (`filesystem.probe`, `unlooked` and
-`handoff._listed`), and so is the sync check's code, its one lookup of the Syncthing folder
-(`handoff._folder`) and of the devices sharing it (`handoff._peers`), with `syncthing`'s one needed set
-(`needed`) and matcher. No run mixes the tool's old code and its new: when step 1 changes the tool, resume
-runs again from the start, in a fresh process on the new code (`_again`), as every step is safe to make again.
-Nothing resume makes sits in the synced folder before its exclusion is in effect: step 4's registration and
-`.stignore` block come before step 1 (`resumesync.register_projects`), and a clone is made under a name that
-block excludes (`syncrules.STAGING`). A refusal once this host holds the lease says so, and how to go on.
+`handoffchecks.names_in`), and so is the sync check's code, its one lookup of the Syncthing folder
+(`handoffsync.folder_of`) and of the devices sharing it (`handoffsync.peers_of`), with `syncthing`'s one
+needed set (`needed`) and matcher. No run mixes the tool's old code and its new: when step 1 changes the tool,
+resume runs again from the start, in a fresh process on the new code (`_again`), as every step is safe to make
+again. Nothing resume makes sits in the synced folder before its exclusion is in effect: step 4's registration
+and `.stignore` block come before step 1 (`resumesync.register_projects`), and a clone is made under a name
+that block excludes (`syncrules.STAGING`). A refusal once this host holds the lease says so, and how to go on.
 
 Step 1 is `toolupdate`'s; the synced folder's checks, step 2's and step 4's first part, are `resumesync`'s;
 each read of origin's lease and step 3 are `resumelease`'s; step 4's code is `resumecode`'s; this module runs
@@ -37,7 +37,7 @@ from steward import (
     environment,
     events,
     filesystem,
-    handoff,
+    handoffchecks,
     init,
     lanes,
     lease,
@@ -59,7 +59,7 @@ from steward.project import resolve, working_dir
 from steward.refusals import Marked, Refusal, Refused, Written, parts
 
 AGAIN = "; `steward resume` again is safe"
-_say = handoff._say
+_say = log.say
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -89,7 +89,7 @@ def run(args: argparse.Namespace) -> int:
 
 def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> None:
     project = config.load(root)
-    handoff._readable(root)  # first, as the cache, the lanes and every check read what it covers
+    handoffchecks.readable(root)  # first, as the cache, the lanes and every check read what it covers
     zone = zoneinfo.ZoneInfo(project.timezone)
     # Before step 1, which writes `local/`, and the arbiter's clone in step 2
     resumesync.register_projects(root, environ)

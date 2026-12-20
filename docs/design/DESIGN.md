@@ -3287,7 +3287,7 @@ already, as a POST of an ID Syncthing has replaces that folder (Syncthing 2.1.7)
 The owner does the rest once per device: pairs the machines and shares the folder with the other one, which
 accepts it at `~/Projects` (`docs/second-machine.md`). Doctor's `sync` line FAILs, naming why, until the
 root syncs: `~/Projects/.stignore` does not hold steward's block as steward writes it now (above); a reason of the predicate;
-the folder that holds the root (`handoff._folder`) is paused or sends nothing, cannot load `~/Projects/.stignore`
+the folder that holds the root (`handoffsync.folder_of`) is paused or sends nothing, cannot load `~/Projects/.stignore`
 (a pattern that is not UTF-8 or that Syncthing cannot parse, an `#include` of a missing file, an `#escape=` line
 below a pattern), in Syncthing's own words (`/rest/db/ignores`, which reads the file now, where the folder's
 state says so only after its next scan), or is shared with no other device; Syncthing cannot be asked; or the

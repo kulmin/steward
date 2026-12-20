@@ -13,7 +13,7 @@ from steward import (
     config,
     dispatch,
     events,
-    handoff,
+    handoffchecks,
     owngit,
     plain,
     renewal,
@@ -67,7 +67,7 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
         head = ""
         with contextlib.suppress(*watch.ERRORS):  # none where the tool has no checkout steward may ask
             shown = ("rev-parse", "HEAD", "--symbolic-full-name", "HEAD")  # its commit, and its branch
-            head = owngit.source_git(handoff._tool()[0], *shown, check=False)
+            head = owngit.source_git(handoffchecks.tool_checkout()[0], *shown, check=False)
         cause = plain.fitted(Written(head), f" {written}: ", *why.split()[0])
         if cause in told:
             return

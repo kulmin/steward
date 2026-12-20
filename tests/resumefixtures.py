@@ -1,15 +1,15 @@
 """What the tests of `steward resume` and `steward watch tool` share: the lab, whose root a second root under
 the test's `~/Projects` syncs from (`taker`), local bare origins for the project's repo and the tool's, and
-the fake Syncthing REST API on loopback (`test_handoff`). Each test file binds the fixtures it takes."""
+the fake Syncthing REST API on loopback (`helpers.FakeSyncthing`). Each test file binds the fixtures it
+takes."""
 
 import json
 import shutil
 import subprocess
 
 import pytest
-from helpers import CHECKOUT, SAMPLES, write_script
+from helpers import CHECKOUT, SAMPLES, FakeSyncthing, write_script
 from lanefixtures import build, git
-from test_handoff import FakeSyncthing
 from test_lease import commit, host
 
 from steward import cache, cli, dispatch, lease

@@ -420,7 +420,7 @@ RECORD = {
     # What a plain lane's agent's temporary roots are, set or unset (`plain.spawn`)
     "tmp_env": dict.fromkeys(TMP_NAMES, Path),
     # Whether the start made the agent its own temporary directory (`lanestart.start`), unrecorded before #427
-    # `parking`: whether `handoff --park` told the lane to park (`handoff._park`)
+    # `parking`: whether `handoff --park` told the lane to park (`handoffpark.park_lanes`)
     # `opened`: whether steward opened the lane's terminal, an Orca lane's (`orcabackend._launch`)
     **dict.fromkeys(("launched", "retired", "exited", "tmp_own", "parking", "opened"), bool),
     "argv": [events.ARGUMENT],

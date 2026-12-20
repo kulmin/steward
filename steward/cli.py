@@ -80,7 +80,7 @@ COMMANDS: list[Command] = [
         configure="configure_note",
         run="run_note",
     ),
-    Command("cache", "manage the machine-local cache of the event logs", "cache", {"rebuild": READ}),
+    Command("cache", "manage the machine-local cache of the event logs", "cachecmd", {"rebuild": READ}),
     Command(
         "blob",
         "store content in the project's blob store, or print a stored blob",

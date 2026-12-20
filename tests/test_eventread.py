@@ -5,7 +5,7 @@ import tracemalloc
 
 import pytest
 from helpers import steward
-from test_cache import ARABIC_INDIC
+from test_cacheingest import ARABIC_INDIC
 from test_events import log_lines
 
 from steward import (

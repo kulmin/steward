@@ -6,10 +6,11 @@ from __future__ import annotations
 import sqlite3
 import zoneinfo
 
-from steward import cache, lanes, lease, log
+from steward import cache, cacheingest, lanes, lease, log
 
 
-# The `lease` table, projected from the events (DESIGN §3). A fenced event never reaches it (`cache._ingest`).
+# The `lease` table, projected from the events (DESIGN §3). A fenced event never reaches it
+# (`cacheingest.ingest`).
 def _project(connection: sqlite3.Connection, event: dict) -> None:
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
     epoch, host = lanes.as_int(data.get("epoch")), lanes.as_text(data.get("host"))
@@ -58,4 +59,4 @@ def view(connection: sqlite3.Connection, zone: zoneinfo.ZoneInfo) -> list[str]:
 
 
 for _kind in ("lease.taken", "lease.stolen", "lease.released"):
-    cache.PROJECTIONS[_kind] = _project
+    cacheingest.PROJECTIONS[_kind] = _project

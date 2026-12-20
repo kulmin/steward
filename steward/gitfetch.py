@@ -70,8 +70,10 @@ def resolve_target(
     without `pr`, refused unless the fetched tip, the one checked out, is exactly it; one without `pr` keeps
     the `base` it started from. Nothing in the source checkout's branches changes here."""
     if kind == "gate":
-        ref = f"refs/remotes/origin/pr/{pr}"
-        sha = fetch(source, url, (f"refs/pull/{pr}/head",), (ref,))
+        # Into no ref: steward keeps none of its own among origin's branches, where one at
+        # refs/remotes/origin/pr/<N> leaves no room for a branch pr/<N>/x (#771). The gate's worktree holds
+        # the commit.
+        sha = fetch(source, url, (f"refs/pull/{pr}/head",))
         if at is not None and sha != at:
             moved = Marked(
                 (
@@ -116,19 +118,20 @@ def resolve_target(
 
 
 def fetch(
-    source: Path, url: str, remote: tuple[str, ...], ref: tuple[str, ...], grows: Path | None = None
+    source: Path, url: str, remote: tuple[str, ...], ref: tuple[str, ...] = (), grows: Path | None = None
 ) -> str:
-    """Origin's ref of exactly the name `remote`, at `url`, as the ref `ref`, each given as its parts,
-    forced, refused when origin has none: fetched by the SHA of its line in `ls-remote`, as a refspec's
-    source is taken by git's rev-parse rules, so where origin lacks `refs/heads/<b>` it takes
-    `refs/tags/refs/heads/<b>`, and ls-remote lists each ref whose tail its pattern matches. The one ref
-    this writes, never through a link a lane made on its way or its reflog's (`linkcheck.planted`), no tag it
-    would follow, no FETCH_HEAD and no submodule's ref, so a fetch never moves a ref steward does not name and
-    walk (`unfolded`). As every git of steward's in the source, against steward's own common directory
-    (`owngit.source_git`), so it reads none of the source repository's config, which a lane may write (#128,
-    #132), and with the source's objects, refs and shallow file: origin sends only what is new, and a shallow
-    source gets what its boundary needs. With `grows`, bounded by its growth (`gitrun.git`), not by
-    `gitrun.GIT_WAIT`. Returns that SHA, origin's, which a lane cannot change as it may the ref (#450)."""
+    """Origin's ref of exactly the name `remote`, at `url`, as the ref `ref`, forced, or into no ref without
+    `ref`, each given as its parts, refused when origin has none: fetched by the SHA of its line in
+    `ls-remote`, as a refspec's source is taken by git's rev-parse rules, so where origin lacks
+    `refs/heads/<b>` it takes `refs/tags/refs/heads/<b>`, and ls-remote lists each ref whose tail its pattern
+    matches. The one ref this writes, if any, never through a link a lane made on its way or its reflog's
+    (`linkcheck.planted`), no tag it would follow, no FETCH_HEAD and no submodule's ref, so a fetch never
+    moves a ref steward does not name and walk (`unfolded`). As every git of steward's in the source, against
+    steward's own common directory (`owngit.source_git`), so it reads none of the source repository's config,
+    which a lane may write (#128, #132), and with the source's objects, refs and shallow file: origin sends
+    only what is new, and a shallow source gets what its boundary needs. With `grows`, bounded by its growth
+    (`gitrun.git`), not by `gitrun.GIT_WAIT`. Returns that SHA, origin's, which a lane cannot change as it may
+    the ref (#450)."""
     # Lines split on \n alone, which no ref name holds; names keep their bytes, as `pr_branch` reads them
     listed = owngit.source_git(source, "ls-remote", url, remote, errors="surrogateescape", remote=url).split(
         "\n"
@@ -140,8 +143,10 @@ def fetch(
             ("origin has no ref of the exact name steward fetches; push it, or name one origin has",)
         )
         raise Refusal(*missing.marked("The ref", *remote))
-    refspec = ("+", tip, ":", *ref)
-    owngit.source_git(source, *FETCH, url, refspec, remote=url, writes=[ref], registrations=True, grows=grows)
+    refspec, writes = (("+", tip, ":", *ref), [ref]) if ref else ((tip,), [])
+    owngit.source_git(
+        source, *FETCH, url, refspec, remote=url, writes=writes, registrations=True, grows=grows
+    )
     return tip
 
 

@@ -46,22 +46,16 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SLUG = re.compile(r"[A-Za-z0-9-]+/(?!\.\.?\Z)[A-Za-z0-9._-]+")
 DURATION = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
 # A new lane branch (#53): the project's prefix ([lanes] branch_prefix), then lowercase letters and digits
-# joined by -, _ or /: an allowlist, a name that no ref or file git writes itself, no object id and no
-# shorthand git expands ever has. A prefix is such words ending in / (#738), so its first word is the
-# project's own, never one a lane chose, and a prefix and a lane id (`lanes.new_id`) make such a name too.
-# Its first word is never one git reads before refs/heads/ (refs/<name>, gitrevisions(7)): refs, a namespace
-# git writes under refs/ (gitrepository-layout(5); git-worktree(1) REFS; git-notes(1), git-stash(1),
-# git-maintenance(1), git-filter-branch(1)), or a per-worktree ref path (git-worktree(1) REFS). A repo's own
-# refs under another first word, such as GitHub's refs/pull/, `startchecks.check_names` asks git for.
+# joined by -, _ or /: an allowlist, a name that no file git writes itself, no object id and no shorthand
+# git expands ever has. A prefix is such words ending in / (#738), any the project chooses, so its first word
+# is the project's own, never one a lane chose, and a prefix and a lane id (`lanes.new_id`) make such a name
+# too. No first word is refused: steward names a lane branch by its full ref (`startchecks.check_names`), so
+# no ref of its short name changes what steward reads, and a start asks git for room (`startchecks.crowded`).
 DEFAULT_BRANCH_PREFIX = "steward/"
 LANE_BRANCH_MOST = 100  # characters
 LANE_BRANCH_RULES = f"lowercase letters and digits joined by -, _ or /, at most {LANE_BRANCH_MOST} characters"
-_GIT_FIRST_WORDS = (
-    *["refs", "heads", "tags", "remotes", "replace", "bisect", "worktree", "rewritten"],
-    *["notes", "stash", "prefetch", "original", "main-worktree", "worktrees"],
-)
 _WORDS = r"[a-z0-9]+(?:[-_/][a-z0-9]+)*"
-BRANCH_PREFIX = re.compile(rf"(?!(?:{'|'.join(_GIT_FIRST_WORDS)})/){_WORDS}/")
+BRANCH_PREFIX = re.compile(rf"{_WORDS}/")
 _LANE_ID_LENGTH = len("lane_") + 26  # lane_ and a ULID
 
 
@@ -343,9 +337,7 @@ def load(root: Path) -> Config:
         raise limits.error(
             "branch_prefix",
             "must be lowercase letters and digits joined by -, _ or / and ending in /, at most "
-            f"{LANE_BRANCH_MOST - _LANE_ID_LENGTH} characters so a lane id fits, and its first word none of "
-            f"git's own ({', '.join(_GIT_FIRST_WORDS)}), which git reads before a branch, "
-            f"not {branch_prefix!r}",
+            f"{LANE_BRANCH_MOST - _LANE_ID_LENGTH} characters so a lane id fits, not {branch_prefix!r}",
         )
 
     return Config(

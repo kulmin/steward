@@ -240,8 +240,7 @@ codex = {config.DEFAULT_ASK_WAIT["codex"]}
 # those every project started on this host in the last 30 minutes, 2 GiB (2048 MiB) for each, could take its
 # available memory in MiB (the available column of `free -m` on Linux; vm_stat's pages free, inactive and
 # speculative on macOS) below `min_available_mb` (unset: an eighth of each host's own memory). A new lane's
-# branch is `branch_prefix`, ending in / and never starting with a word git reads first, such as heads/ or
-# refs/, and its id, and a `--branch` must start with it.
+# branch is `branch_prefix`, lowercase words ending in /, and its id, and a `--branch` must start with it.
 [lanes]
 # max = 4
 # min_available_mb = 15000

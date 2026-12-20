@@ -143,7 +143,9 @@ def check_names(
         if read != name:
             refusal = Marked((f"{option} is not taken as given",)).marked("The branch", Written(name))
             raise Refusal(*refusal.marked("Git reads it as", Written(read)))
-    if args.kind != "gate" and pr is None:  # a new lane branch, or a redispatch's
+    if args.kind == "gate":  # its head is fetched by SHA into no ref (`gitfetch.resolve_target`)
+        return
+    if pr is None:  # a new lane branch, or a redispatch's
         crowded(source, args.branch or prefix)
     # No ref the start or the lane reads or writes opens another's loose file or directory, nor does its
     # reflog (`gitfetch.unfolded`): the lane's branch, a new <prefix><lane id> by its prefix's directory as
@@ -151,21 +153,18 @@ def check_names(
     # starts from. Checked last, after the checks of its names below, which find a twin whatever the
     # filesystem. Each as its parts, so the refusal names the path the start reads only where that is
     # steward's own.
-    if args.kind == "gate":
-        refs = {(f"refs/remotes/origin/pr/{args.pr}",)}
-    else:
-        if args.branch is None:
-            own = (Written(pr),) if pr else (prefix.removesuffix("/"),)
-        elif prefix is None:  # a redispatch's, under whatever prefix its parked lane started
-            own = (Written(args.branch),)
-        else:  # the prefix is the project's: every new lane branch starts with it
-            own = (prefix, Written(args.branch.removeprefix(prefix)))
-        refs = {
-            ("refs/heads/", *own),
-            ("refs/remotes/origin/", *own),
-            ("refs/remotes/origin/", Written(pr or base[1])),
-        }
-    if branch is None:  # a gate, or <prefix><lane id>, a new lane branch by its id
+    if args.branch is None:
+        own = (Written(pr),) if pr else (prefix.removesuffix("/"),)
+    elif prefix is None:  # a redispatch's, under whatever prefix its parked lane started
+        own = (Written(args.branch),)
+    else:  # the prefix is the project's: every new lane branch starts with it
+        own = (prefix, Written(args.branch.removeprefix(prefix)))
+    refs = {
+        ("refs/heads/", *own),
+        ("refs/remotes/origin/", *own),
+        ("refs/remotes/origin/", Written(pr or base[1])),
+    }
+    if branch is None:  # <prefix><lane id>, a new lane branch by its id
         gitfetch.unfolded(source, refs)
         return
     # origin's default as the clone last saw it, read locally: no network round trip on a start. The full
@@ -195,24 +194,22 @@ def check_names(
 
 
 def crowded(source: Path, name: str) -> None:
-    """Refuse the lane branch `name`, or each branch under the prefix `name` (ending in /), when the repo
-    has a ref git reads before it, any under refs/<its first word>/ (refs/<name> in gitrevisions(7)'s order:
-    a tool's, such as GitHub's refs/pull/), or a branch, local or origin's, at one of its directories or
-    below it, beside which git cannot make it (`git branch steward` leaves no room for steward/<lane id>)."""
+    """Refuse the lane branch `name`, or each branch under the prefix `name` (ending in /), when a branch,
+    local or origin's, sits at one of its directories or below it, beside which git cannot make it (`git
+    branch steward` leaves no room for steward/<lane id>)."""
     first = name.split("/", 1)[0]
     homes = ("refs/heads/", "refs/remotes/origin/")
     listed = owngit.source_git(
         source,
         "for-each-ref",
         "--format=%(refname)%00",
-        f"refs/{first}/",
         *(f"{home}{first}" for home in homes),
         errors="surrogateescape",
     )
     for ref in (each.lstrip("\n") for each in listed.split("\0")[:-1]):  # NUL-ended, the last one too
-        branch = next((ref.removeprefix(home) for home in homes if ref.startswith(home)), None)
-        if branch is None or name.startswith(f"{branch}/") or branch.startswith(f"{name}/"):
-            cause = "the lane branch has no room in this repo: git reads this ref before it, or the ref sits"
+        branch = next(ref.removeprefix(home) for home in homes if ref.startswith(home))
+        if name.startswith(f"{branch}/") or branch.startswith(f"{name}/"):
+            cause = "the lane branch has no room in this repo: the ref sits"
             refusal = Marked((cause, " at one of the branch's directories or below it"))
             refusal = refusal.marked("The prefix" if name.endswith("/") else "The branch", Written(name))
             raise Refusal(*refusal.marked("The ref", Written(ref)))

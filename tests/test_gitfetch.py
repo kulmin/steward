@@ -50,13 +50,14 @@ def test_an_author_never_resets_an_existing_branch(lab):
     [
         pytest.param(["investigate"], "refs/remotes/origin/main", id="new-branch"),
         pytest.param(["author", "--pr", "7"], "refs/remotes/origin/feature", id="pr-branch"),
-        pytest.param(["gate", "--pr", "7", "--head"], "refs/remotes/origin/pr/7", id="gate"),
+        pytest.param(["gate", "--pr", "7", "--head"], None, id="gate-into-no-ref"),
     ],
 )
 def test_a_start_fetches_only_the_ref_it_names(lab, monkeypatch, start, named):
     # Never a tag origin has at what it fetches, which a folding filesystem writes through the owner's tag of
     # another case, nor a ref the owner's configured refspecs map it to, nor the owner's FETCH_HEAD, nor a ref
-    # in a submodule, which a recursive fetch writes in the submodule's repository.
+    # in a submodule, which a recursive fetch writes in the submodule's repository. A gate names none: a ref
+    # of steward's among origin's branches leaves no room for one named pr/<N>/x (#771).
     for each in ("main", "feature"):
         git("tag", f"at-{each}", each, cwd=lab.origin)
     lib = lab.tmp / "lib.git"
@@ -71,7 +72,7 @@ def test_a_start_fetches_only_the_ref_it_names(lab, monkeypatch, start, named):
 
     def others():
         listed = git("for-each-ref", "--format=%(refname) %(objectname)", cwd=lab.source).splitlines()
-        return [line for line in listed if not line.startswith(("refs/heads/", f"{named} "))]
+        return [line for line in listed if not line.startswith("refs/heads/") and line.split()[0] != named]
 
     git("push", "--quiet", str(lib), "feature:main", cwd=lab.seed)  # origin/main moves in lib's origin
     submodule = git("for-each-ref", cwd=lab.source / ".git" / "modules" / "lib")

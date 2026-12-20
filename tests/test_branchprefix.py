@@ -49,14 +49,6 @@ def test_a_projects_branch_prefix_makes_retires_and_finds_its_lane_branches(lab)
 @pytest.mark.parametrize(
     ("prefix", "blocker", "args", "told"),
     [
-        # A tool's namespace git reads before a branch, as GitHub clones fetch refs/pull/
-        pytest.param(
-            "pull/",
-            ("update-ref", "refs/pull/1/head", "main"),
-            (),
-            "The prefix: pull/. The ref: refs/pull/1/head",
-            id="a-tools-namespace",
-        ),
         # A branch at the prefix's directory: git makes no steward/<lane id> beside a branch steward
         pytest.param(
             "steward/",

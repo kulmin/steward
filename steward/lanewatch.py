@@ -17,13 +17,15 @@ from steward import (
     laneaction,
     lanes,
     log,
+    owngit,
     plain,
     process,
+    refusals,
     renewal,
     watch,
 )
-from steward.dispatch import Refusal, Refused, Written
 from steward.lanes import Lane
+from steward.refusals import Refusal, Refused, Written
 
 STALL = 25 * 60  # seconds a starting or running lane may show no sign of life
 UNSENT = 60  # seconds after its dispatch from which the watcher looks for an Orca lane's unsent brief
@@ -107,7 +109,7 @@ def _largest(host: lanes.OnHost) -> str:
     try:
         used = process.resident(trees)
     except OSError as error:
-        return f"which lanes hold most cannot be told: {log.recordable(*dispatch.parts(error))}"
+        return f"which lanes hold most cannot be told: {log.recordable(*refusals.parts(error))}"
     most = [f"{trees[tree]} {used[tree]} MiB" for tree in sorted(used, key=used.get, reverse=True)[:3]]
     others = f" (other projects' cannot be told: {host.unread})" if host.unread else ""
     return f"the lanes that hold most: {', '.join(most) or 'none'}{others}"
@@ -227,7 +229,7 @@ def _check_lane(
                     backend.submit(state.id)
                     did, then = ("pressed Enter there once; should no heartbeat follow, read",), "and"
                 except Refused as error:
-                    did = ("could not press Enter there (", *dispatch.parts(error), "): press it in")
+                    did = ("could not press Enter there (", *refusals.parts(error), "): press it in")
                     then = "or"
                 retire = f" {then} retire it (`steward lane retire {state.id}`), then start a new lane. "
                 terminal = Written(record["terminal"])
@@ -319,7 +321,7 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
                 waits = "its relaunch waits, however long, for message "
                 remedy = "'s blob to sync here (retire the lane should it never arrive): "
                 watch.say(
-                    state.id, Refusal(waits, dispatch.Written(first["id"]), remedy, *dispatch.parts(error))
+                    state.id, Refusal(waits, refusals.Written(first["id"]), remedy, *refusals.parts(error))
                 )
             return True
         except (blobs.BlobError, OSError):  # refused: a failed relaunch, which its supervisor counts
@@ -333,7 +335,7 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
             # open; a last supervisor's group it cannot end; in tmux a failed new-session; in the background
             # a supervisor Popen cannot start, as in a worktree that is gone) is a relaunch whose agent could
             # not start, as one whose supervisor could not start it.
-            return bool(_unstarted(root, environ, state, dispatch.parts(error)).deliverable())
+            return bool(_unstarted(root, environ, state, refusals.parts(error)).deliverable())
     return True
 
 
@@ -373,7 +375,7 @@ def _say_unstarted(state: Lane) -> None:
 
 
 def _unpushed(root: Path, now: float, record: dict, rows: list, write, pushed: set[tuple[str, str]]) -> None:
-    """UNPUSHED once per head: the lane's commits no remote has (`dispatch.unpushed`), nor a head of an open
+    """UNPUSHED once per head: the lane's commits no remote has (`owngit.unpushed`), nor a head of an open
     PR of its repo in a fresh snapshot of `watch github`'s mirror (`pushed`), the oldest past UNPUSHED: a lane
     that pushed by URL leaves its remote-tracking ref behind (#407). Read from those refs and the mirror,
     which a tick can afford, never asking origin: a lane that forges a ref, or points its `commondir` at refs
@@ -383,11 +385,11 @@ def _unpushed(root: Path, now: float, record: dict, rows: list, write, pushed: s
     if not worktree.is_dir():
         return
     # ended with `--`, so a top-level entry named HEAD (`head` where names fold) is never ambiguous (#369)
-    revisions = [*dispatch.unpushed(record), "--not", "--remotes", "--"]
+    revisions = [*owngit.unpushed(record), "--not", "--remotes", "--"]
     # The mirrored heads go on stdin, each one revision; one this clone does not hold is left out
     # (`--ignore-missing`), never fetched (`lane_git`), so its commits count as not pushed.
     heads = "\n".join(f"^{head}" for repo, head in pushed if repo == record["repo"])
-    log = dispatch.lane_git(
+    log = owngit.lane_git(
         root / "src" / record["repo"],
         record,
         *("log", "--format=%H %ct", "--ignore-missing", "--stdin", *revisions),

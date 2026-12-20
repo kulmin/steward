@@ -26,11 +26,13 @@ from steward import (
     locks,
     log,
     mcp,
+    noask,
     process,
+    refusals,
     watch,
 )
-from steward.dispatch import Refused, parts
 from steward.project import resolve, working_dir
+from steward.refusals import Refused, parts
 
 ARMED = 10.0  # seconds `steward adopt` gives the watchers it started to take their locks
 WAITED = 60.0  # seconds it waits for another one to end
@@ -114,7 +116,7 @@ def _adopt(
             data = {"agent": agent, "adopted": True}
             last = launch._record(root, data, environ, session, _resumes(agent, environ))
         except watch.ERRORS as error:
-            raise dispatch.Refusal(
+            raise refusals.Refusal(
                 *parts(error), f"; lease: {held}" if held and not released else ""
             ) from None
     elif all((resumes := _resumes(agent, environ)).values()) and resumes != {
@@ -157,12 +159,12 @@ def _fit(root: Path, agent: str, given: str, pid: int) -> None:
     that started before what it needs was there is refused too, and one whose tools run in a shared server,
     which outlives it and serves others, so no watcher could end with it. Each refusal names what did not
     hold."""
-    at, file = process.cwds().get(pid), root / dispatch.NO_ASK_FILES[agent]
+    at, file = process.cwds().get(pid), root / noask.NO_ASK_FILES[agent]
     here = at is not None and events.same(at, root)
     where = (
         ("this shell cannot read which folder it runs in, as in a sandbox",)
         if at is None
-        else ("it runs in ", dispatch.Written(at), ", not at the root")
+        else ("it runs in ", refusals.Written(at), ", not at the root")
     )
     if agent == "codex":
         if given.split()[:1] == ["app-server"]:  # first, as `pid`, so `at` too, is then the server's
@@ -178,24 +180,24 @@ def _fit(root: Path, agent: str, given: str, pid: int) -> None:
                 " Codex's start, and Codex is only known to read it as it starts",
             )
     elif not here:
-        raise dispatch.Refusal(
+        raise refusals.Refusal(
             f"this claude session is not known to read {file}, whose guard keeps it off the owner: ",
             *where,
             ". Start it again at the root, or with `steward root`",
         )
 
 
-def _again(root: Path, *why: str) -> dispatch.Refusal:
+def _again(root: Path, *why: str) -> refusals.Refusal:
     """The refusal of a Codex session, which says `why` it cannot coordinate, then the one step whatever the
     cause, once its file holds what steward can add (`launch._guards`): first each step that mends what the
     next one's still lacks."""
     launch._guards(root)
     guarded, said = init.guard_root(root, write=False)["codex"]
-    return dispatch.Refusal(
+    return refusals.Refusal(
         "this codex session cannot coordinate: ",
         *why,
         "; ",
-        dispatch.Written("" if guarded else f"{said}. Then "),
+        refusals.Written("" if guarded else f"{said}. Then "),
         "quit this Codex and start `codex --no-daemon` at the root, and trust the folder if it asks",
     )
 

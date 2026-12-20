@@ -9,8 +9,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import blobs, dispatch, lanes
-from steward.dispatch import Marked, Refusal, Refused
+from steward import blobs, lanes, refusals
+from steward.refusals import Marked, Refusal, Refused
 
 # What `redispatch.redispatch` reads of a root `lane.started`, each also None, as `lanestart.start` writes it
 STARTED = {
@@ -68,5 +68,5 @@ def briefed(root: Path, lane: str, digest: str | None, remedy: str) -> tuple[dic
             raise Refused("no `lane.started` in the log here is the start steward recorded of it")
         return started, blobs.get(root, started["spec"]).decode(errors="surrogateescape")
     except (Refused, blobs.BlobError) as error:
-        unread = Marked((f"lane {lane}'s brief cannot be read here: ",)).then(*dispatch.parts(error))
+        unread = Marked((f"lane {lane}'s brief cannot be read here: ",)).then(*refusals.parts(error))
         raise Refusal(*unread.then(remedy)) from None

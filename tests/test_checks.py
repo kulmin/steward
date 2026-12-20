@@ -18,7 +18,7 @@ from contextlib import closing
 import pytest
 from helpers import ADOPT, CHECKOUT, TIMEOUT, declare, soon, steward, transitions, write_script
 
-from steward import cache, checks, dispatch, events, process, renewal, watch, watchcmd
+from steward import cache, checks, events, gitrun, process, renewal, watch, watchcmd
 from steward.plain import CUT, ERROR_BYTES
 
 WAITID = getattr(os, "waitid", None)  # Linux's; macOS's Python has none
@@ -306,14 +306,14 @@ def test_nothing_the_runner_adds_changes_what_a_check_may_do_and_its_output_is_r
 
 def test_a_check_started_beside_a_git_s_start_never_keeps_the_git_s_heap_bound(project):
     # The runner reads the lease beside its ticks, and each git of that read starts within its heap bound, set
-    # on steward's own process for that start (`dispatch.bounded`): a check started then would keep it for its
+    # on steward's own process for that start (`gitrun.bounded`): a check started then would keep it for its
     # whole run, and one that needs more memory fail (#663). So each start waits for the bound's restore.
     write_script(project / "limit.sh", "ulimit -d > limit")
     declare(project, ("limit", "g", "limit.sh", 60, 5))
     entered, started = threading.Event(), threading.Event()
 
     def git_start():
-        with dispatch.bounded():
+        with gitrun.bounded():
             entered.set()
             started.wait(0.5)  # a git's start, which ends once the check has started, or half a second on
 

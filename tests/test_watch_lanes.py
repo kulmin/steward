@@ -28,8 +28,8 @@ from helpers import (
 )
 
 from steward import events, lanes, lanewatch, process, watch
-from steward.dispatch import Written
 from steward.plain import CUT, PlainBackend, fitted
+from steward.refusals import Written
 
 
 def test_a_watcher_meeting_a_held_lane_lock_prints_nothing(plain, watching):

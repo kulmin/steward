@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from steward import cache, dispatch, events, locks, process, watch
-from steward.dispatch import Refusal, Written
+from steward.refusals import Refusal, Written
 
 RENEWED = "STEWARD_RENEWED"  # names the lock's descriptor to the process a watcher execs (`Renewal`)
 STARTS = 120  # seconds the tool's new code may take to show that it starts, its wait for a merge among them

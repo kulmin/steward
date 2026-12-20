@@ -18,8 +18,20 @@ import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
-from steward import dispatch, events, handoff, locks, process, renewal, repositories
-from steward.dispatch import Marked, Refusal, Refused, Written, parts
+from steward import (
+    dispatch,
+    events,
+    filesystem,
+    gitfetch,
+    gitrun,
+    handoff,
+    locks,
+    owngit,
+    process,
+    renewal,
+    repositories,
+)
+from steward.refusals import Marked, Refusal, Refused, Written, parts
 
 INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `install` at for the project
 INSTALL_WAIT = 600  # seconds the tool's `install` may take
@@ -54,9 +66,9 @@ def update(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
     runs it, by a lock beside the checkout, in its own project's `local/`. Returns what it found, whether this
     run's code is the old one, as the tool's commit changed since this process looked first or its modules
     since it loaded them, and whether `install` ran."""
-    dispatch.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
+    owngit.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
     tool, slug = handoff._tool()
-    started = dispatch.source_git(tool, "rev-parse", "HEAD")  # before the lock, which another's update holds
+    started = owngit.source_git(tool, "rev-parse", "HEAD")  # before the lock, which another's update holds
     local = events.local_dir(tool.parent.parent)
     cause = "steward cannot take the lock of the tool's update, so it does not update it"
     with locks.locked(
@@ -72,7 +84,7 @@ def update(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
             installed = None
         except OSError as error:  # a link or a FIFO there refuses with its own line (`events.planted`)
             if error.strerror:
-                dispatch.unlooked(error)
+                filesystem.unlooked(error)
             raise
         if installs := installed != f"{head}\n".encode():
             _install(tool, output)
@@ -87,7 +99,7 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
     it when it does not yet. A commit that fails its trial is never merged, as each command of this host runs
     from the checkout: it is tried from a copy of its own first (`tried`). Each step a refusal names leads
     back to the branch the checkout followed, as it would follow any other it is left on."""
-    git = functools.partial(dispatch.source_git, tool)
+    git = functools.partial(owngit.source_git, tool)
     if not (branch := handoff._branch(tool)):
         raise Refused(
             f"{tool}, the tool's own checkout, is on no branch, so steward cannot tell what to pull; "
@@ -95,8 +107,8 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
             "branch (`git branch <name>`), then switch back to the branch it followed (`git switch <branch>`)"
         )
     ref = ("refs/heads/", Written(branch))
-    common = dispatch.common_dir(tool)
-    url = dispatch.origin_url(tool, slug)
+    common = owngit.common_dir(tool)
+    url = gitfetch.origin_url(tool, slug)
     # ls-remote lists each ref whose tail its pattern matches, a glob (`refs/heads/a/refs/heads/<branch>`):
     # only the line of the exact name is the branch's
     with _for_now():
@@ -113,7 +125,7 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
     with tempfile.TemporaryDirectory(prefix="steward-") as scratch:
         packed, copy = Path(scratch, "tar"), Path(scratch, "steward")
         with _for_now():
-            git(*dispatch.FETCH, url, tip, remote=url, grows=common)
+            git(*gitfetch.FETCH, url, tip, remote=url, grows=common)
             git("archive", "--format=tar", f"--output={packed}", tip)
             with tarfile.open(packed) as files:  # trusted, as what it holds is run: a link leads anywhere
                 files.extractall(copy, filter="fully_trusted")
@@ -125,7 +137,7 @@ def _pulled(tool: Path, slug: str) -> tuple[str, str]:
     try:
         with _swapping(tool), _restoring(index, *(tool / name for name in names)) as left:
             git("merge", "--ff-only", "--quiet", tip, writes=[ref])
-    except dispatch.Failed as failed:  # git's words name the cause: each kind's step is here, no guess at it
+    except gitrun.Failed as failed:  # git's words name the cause: each kind's step is here, no guess at it
         but = ", but for what steward could not put back: first `git restore <file>`, or delete an added one"
         words = (  # in parts, so that none is cut, however long what follows is (`plain.fitted`)
             f"{tool}, the tool's own checkout, cannot fast-forward to its branch on origin, for the cause "

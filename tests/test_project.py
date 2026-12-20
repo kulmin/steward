@@ -8,7 +8,7 @@ import time
 import pytest
 from helpers import bounded_call, fed_after, needs, steward
 
-from steward import dispatch, lanes
+from steward import gitrun, lanes
 from steward.project import ProjectError, registered, registry_path, resolve, stored
 
 SOURCES = ["--project", "STEWARD_PROJECT", "cwd", "git remote"]
@@ -182,7 +182,7 @@ def test_a_fifo_a_lane_names_in_a_clones_config_never_blocks_resolution(tmp_path
     fifo = tmp_path / "fifo"
     subprocess.run(["git", "-C", str(worktree), "config", "include.path", str(fifo)], check=True)
     os.mkfifo(fifo)
-    monkeypatch.setattr(dispatch, "GIT_WAIT", 1)
+    monkeypatch.setattr(gitrun, "GIT_WAIT", 1)
     began = time.monotonic()
     with fed_after(fifo, 10), pytest.raises(ProjectError, match="gave no answer in 1 s"):
         resolve(None, os.environ, worktree)
@@ -220,7 +220,7 @@ def test_a_value_a_lane_feeds_a_clones_config_is_read_within_the_heap_bound(tmp_
 
 
 def test_a_git_resolution_cannot_set_up_refuses_in_one_line(tmp_path, monkeypatch):
-    # Steward sets each git's heap bound on itself just before the git starts (`dispatch.bounded`): a failure
+    # Steward sets each git's heap bound on itself just before the git starts (`gitrun.bounded`): a failure
     # there other than a host's refusal, as a MemoryError, refuses the resolution's git in one line, never a
     # traceback, and the git never starts (#216).
     def failing(which, limits):

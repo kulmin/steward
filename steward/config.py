@@ -11,6 +11,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
+from steward.filesystem import folded
+
 LANE_KINDS = ("author", "gate", "accept", "investigate")
 MCP_ROLES = ("coordinator", *LANE_KINDS)  # each with its own MCP servers (DESIGN §7)
 BACKENDS = ("auto", "orca", "plain")
@@ -165,11 +167,9 @@ class _Table:
 
 
 def _unfolded(named: Iterable[tuple[str, _Table, str, str]]) -> None:
-    """Refuse two declared names that differ yet fold alike (`dispatch.folded`) and become paths in one
+    """Refuse two declared names that differ yet fold alike (`filesystem.folded`) and become paths in one
     directory, each given as `(directory, table, key, name)`: a filesystem that folds case, as macOS's default
     APFS does, opens both as one file (#405)."""
-    from steward.dispatch import folded  # which imports this module
-
     first: dict[tuple[str, str], str] = {}
     for directory, table, key, name in named:
         other = first.setdefault((directory, folded(name)), name)
@@ -186,7 +186,7 @@ def read(root: Path) -> dict:
     path = root / "project.toml"
     try:
         return tomllib.loads(contents(path, whose="owner").decode())
-    except OSError as error:  # planted's line names the path itself and keeps its parts (`dispatch.parts`)
+    except OSError as error:  # planted's line names the path itself and keeps its parts (`refusals.parts`)
         raise ConfigError(f"{path}: {error.strerror}" if error.strerror else str(error)) from error
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ConfigError(f"{path}: {error}") from error

@@ -24,11 +24,12 @@ from steward import (
     log,
     plain,
     redispatch,
+    refusals,
     startchecks,
 )
-from steward.dispatch import Refusal, Refused, Written
 from steward.log import ERRORS, recordable
 from steward.project import resolve, working_dir
+from steward.refusals import Refusal, Refused, Written
 
 LANE_HELP = "the lane id, or its Orca dispatch id"
 NO_REPLY = 3  # `lane ask` waited and no reply came: resume with `lane ask --resume <id>` later
@@ -180,7 +181,7 @@ def run(args: argparse.Namespace) -> int:
         root = resolve(args.project, environ, working_dir()).root
         return ACTIONS[args.action](root, args, environ)
     except (*ERRORS, ValueError) as error:  # it may name what a lane, git, Orca or the owner wrote
-        laneaction.say(args.action, *dispatch.parts(error))
+        laneaction.say(args.action, *refusals.parts(error))
         return 2 if isinstance(error, laneaction.UsageError) else 1
 
 
@@ -282,7 +283,7 @@ def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
         print(laneretire.retire(root, lane, args.agent_stopped, environ, by_hand=args.by_hand))
         code = 0
     except laneretire.Kept as kept:
-        said = recordable(*dispatch.parts(kept))
+        said = recordable(*refusals.parts(kept))
         print(
             log.inert(f"steward lane retire: stopped {lane}, not retired{kept.held}: {said}"), file=sys.stderr
         )

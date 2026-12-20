@@ -51,7 +51,7 @@ from steward import (
     scrub,
     secret,
 )
-from steward.dispatch import RESTORE, Refusal
+from steward.refusals import RESTORE, Refusal
 from steward.scrub import SecretError
 
 # Made at run time and shaped like no token the scrub knows, so only construction keeps it out of a record.

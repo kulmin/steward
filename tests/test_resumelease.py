@@ -13,7 +13,7 @@ from lanefixtures import git
 from resumefixtures import AGAIN, HELD, TAKER, change, logged, resume, sync
 from test_lease import OTHER, SINCE, commit, host
 
-from steward import cli, dispatch, expect, lanes, lease, park, repositories, resumelease
+from steward import cli, expect, lanes, lease, park, refusals, repositories, resumelease
 
 # The fixtures of resume's tests
 lab = resumefixtures.lab
@@ -147,7 +147,7 @@ def test_a_resume_names_the_lease_in_each_refusal_once_its_take_landed(
 
         def read(*args, **kwargs):
             if taken:
-                raise dispatch.Refused("origin does not answer")
+                raise refusals.Refused("origin does not answer")
             return current(*args, **kwargs)
 
         monkeypatch.setattr(lease, "current", read)

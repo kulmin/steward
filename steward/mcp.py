@@ -17,8 +17,9 @@ from typing import NamedTuple
 
 from steward import config, events, log
 from steward.config import AGENTS, MCP_ROLES, Config, ConfigError
-from steward.dispatch import CHECKOUT, Refused, escaped, parts, worktrees_dir
+from steward.dispatch import CHECKOUT, worktrees_dir
 from steward.project import _string, resolve, working_dir
+from steward.refusals import Refused, escaped, parts
 
 CATALOG = CHECKOUT / "catalog" / "mcp.toml"
 STEWARD = CHECKOUT / "bin" / "steward"  # what reads the vault for a server: `secret run`, `secret header`

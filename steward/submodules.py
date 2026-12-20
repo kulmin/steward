@@ -8,10 +8,10 @@ import os
 import stat
 from pathlib import Path
 
-from steward import changes, dispatch, laneaction, lanework
+from steward import bitcheck, changes, dispatch, laneaction, lanetree, lanework, linkcheck, owngit, refusals
 from steward.config import SLUG
-from steward.dispatch import Marked, Refusal, Refused
 from steward.project import GITHUB_REMOTE
+from steward.refusals import Marked, Refusal, Refused
 
 
 def checked_out(source: Path, lane: str, launch: dict, slug: str) -> list[changes.Submodule]:
@@ -34,8 +34,8 @@ def checked_out(source: Path, lane: str, launch: dict, slug: str) -> list[change
     deletes (`lanework.work`); only a `modules` that holds no submodule steward checks gets a step of its own,
     its words naming only the launch record's paths, never a lane's, and the lane's own retire or resume then
     checks and removes the rest, through its backend. So does what git reads there and the owner cannot, in
-    all of the tree (#310) or what its git directory holds (`dispatch.unreadable`, as for the shared store,
-    `dispatch.unreadable_store`), `modules` too once a submodule there is checked, refused before any git
+    all of the tree (#310) or what its git directory holds (`bitcheck.unreadable`, as for the shared store,
+    `bitcheck.unreadable_store`), `modules` too once a submodule there is checked, refused before any git
     reads it: its step, the chmod that gives the owner back their bits, keeps the lane, where the tree's
     removal would end one a resume takes over (#104).
     Each refusal takes the one form (`Marked`): steward's cause and whole step, what steward found wrong with
@@ -84,17 +84,17 @@ def checked_out(source: Path, lane: str, launch: dict, slug: str) -> list[change
     # already. A git directory the owner cannot search says nothing of `modules`, which its walk then names.
     searchable = os.access(gitdir, os.X_OK)
 
-    def denied(what: str, cause: dispatch.Denied) -> Refusal:
+    def denied(what: str, cause: refusals.Denied) -> Refusal:
         """The walk's refusal: `what`, then `cause` with its step, retrying once the bits are back."""
         refusal = cause.then(", then retire or resume the lane again")
         return Refusal(what, *(there(refusal, "Also there") if searchable else refusal))
 
-    if worktree.is_dir() and (cause := dispatch.unreadable(str(worktree), None)):
+    if worktree.is_dir() and (cause := bitcheck.unreadable(str(worktree), None)):
         raise denied(f"git cannot read all of the worktree {worktree}, so it may hide work there: ", cause)
-    if cause := dispatch.unreadable(str(gitdir), dispatch.GIT_DIR_ENTRIES, str(modules)):
+    if cause := bitcheck.unreadable(str(gitdir), linkcheck.GIT_DIR_ENTRIES, str(modules)):
         raise denied(f"git cannot read lane {lane}'s worktree {worktree}: ", cause)
     try:
-        listed = dispatch.lane_git(source, launch, "ls-files", "--stage", "-z", errors="surrogateescape")
+        listed = owngit.lane_git(source, launch, "ls-files", "--stage", "-z", errors="surrogateescape")
     except Refused as error:
         unlisted, quoted = lanework.could_not_check(
             f"steward cannot list lane {lane}'s worktree {worktree}", error
@@ -117,7 +117,7 @@ def checked_out(source: Path, lane: str, launch: dict, slug: str) -> list[change
     if checked:
         query = ("config", "--blob", "HEAD:.gitmodules", "-z", "--get-regexp", r"^submodule\.")
         with contextlib.suppress(Refused):
-            declared = dispatch.lane_git(source, launch, *query, ok=(0, 1), errors="surrogateescape")
+            declared = owngit.lane_git(source, launch, *query, ok=(0, 1), errors="surrogateescape")
             for each in declared.split("\0"):
                 key, _, value = each.partition("\n")
                 keys.setdefault(key, []).append(value)
@@ -138,7 +138,7 @@ def checked_out(source: Path, lane: str, launch: dict, slug: str) -> list[change
         tree = {"worktree": str(worktree / path), "resolved": str(dispatch.resolved(launch)[0] / path)}
         repo = _github(url[0], slug) if len(url) == 1 else None
         subs.append(changes.Submodule(path, {**tree, "gitdir": str(modules / name)}, repo))
-    if subs and (cause := dispatch.unreadable(str(modules), dispatch.GIT_DIR_ENTRIES)):
+    if subs and (cause := bitcheck.unreadable(str(modules), linkcheck.GIT_DIR_ENTRIES)):
         raise denied(
             f"git cannot read the submodules' git directories of lane {lane}'s worktree {worktree}: ", cause
         )
@@ -179,7 +179,7 @@ def checked_out(source: Path, lane: str, launch: dict, slug: str) -> list[change
     holds = f"lane {lane}'s worktree {worktree} holds submodules that steward cannot check"
     if held or subs:
         raise Refusal(*there(by_hand((holds,)), "It holds"))
-    removal = dispatch.removal([modules])
+    removal = lanetree.removal([modules])
     step = f"inspect them and keep what you need; {removal}; then retire or resume the lane again"
     if named:
         raise Refusal(*there(Marked((f"{holds}; {step}",)), "It holds"))

@@ -386,7 +386,7 @@ def group(
     **options,
 ) -> Iterator[subprocess.Popen]:
     """Run `argv` (with Popen's `options`) as the leader of a session and process group of its own for the
-    block, started within `starting` alone: `STARTING`, or `dispatch.bounded`, which holds it as it sets the
+    block, started within `starting` alone: `STARTING`, or `gitrun.bounded`, which holds it as it sets the
     limits a git keeps, so no other start, on any thread, keeps them too (a check's beside a watcher's lease
     read, #663). However the block is left (its end, an exception, a signal `leave` takes, `cancel`), the
     group of a call that never finished (a leader the block has not reaped, or one whose `communicate` has not
@@ -556,6 +556,6 @@ def catch(handler: Callable[[int, object], None], *numbers: int) -> None:
 
 
 _running: set[Leader] = set()  # the groups in flight, which `leave` and `cancel` end
-STARTING = threading.Lock()  # held by each start of a group (`group`), and by `dispatch.bounded` throughout
+STARTING = threading.Lock()  # held by each start of a group (`group`), and by `gitrun.bounded` throughout
 _held: list[int] | None = None  # while `group` starts one on the main thread, the signals `leave` holds
 cancelled = False

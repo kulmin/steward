@@ -5,7 +5,7 @@ Every run makes every step, in DESIGN's order, each against the state at that mo
 again, so a run again after any refusal checks the state as it is then; there is no shortcut: the tool, the
 sync, the lease, the code, memory and secrets, the cache, the run and the report. A step refuses at the first
 fact it checked that fails, naming it and a remedy that is safe in every state that reaches it, and what
-steward cannot look at is never read as absent: every probe is steward's (`dispatch.probe`, `unlooked` and
+steward cannot look at is never read as absent: every probe is steward's (`filesystem.probe`, `unlooked` and
 `handoff._listed`), and so is the sync check's code, its one lookup of the Syncthing folder
 (`handoff._folder`) and of the devices sharing it (`handoff._peers`), with `syncthing`'s one needed set
 (`needed`) and matcher. No run mixes the tool's old code and its new: when step 1 changes the tool, resume
@@ -36,6 +36,7 @@ from steward import (
     dispatch,
     environment,
     events,
+    filesystem,
     handoff,
     init,
     lanes,
@@ -54,8 +55,8 @@ from steward import (
     toolupdate,
     watch,
 )
-from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.project import resolve, working_dir
+from steward.refusals import Marked, Refusal, Refused, Written, parts
 
 AGAIN = "; `steward resume` again is safe"
 _say = handoff._say
@@ -158,7 +159,7 @@ def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> Non
             _say(f"WARN: secrets: {secret.UNMADE}")
             return
         key = root / "local" / "keys" / "agents.keyx"
-        if not dispatch.probe(stat.S_ISREG, key):
+        if not filesystem.probe(stat.S_ISREG, key):
             raise Refused(
                 f"the vault's key file {key} is not here, as it never syncs; copy it from a machine that has "
                 "it, out of band, mode 600"

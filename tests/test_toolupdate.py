@@ -29,7 +29,7 @@ from resumefixtures import (
 )
 from test_lease import commit
 
-from steward import cli, dispatch, toolupdate, toolwatch
+from steward import cli, owngit, toolupdate, toolwatch
 from steward import renewal as renewal_module
 
 # The fixtures of resume's tests
@@ -188,7 +188,7 @@ def test_a_merge_whose_write_fails_leaves_each_file_as_it_was_and_arrives_once_w
         assert "Not put back" not in text
         assert held() == before and git("rev-parse", "HEAD", cwd=lab.tool) == old
         assert not (lab.tool / "fresh").exists() and not left.exists()
-        run = dispatch.source_git
+        run = owngit.source_git
 
         def narrow(*args, **kwargs):  # git makes `thing`, then can make nothing in it
             mask = os.umask(0o222 if "merge" in args else 0o022)
@@ -198,7 +198,7 @@ def test_a_merge_whose_write_fails_leaves_each_file_as_it_was_and_arrives_once_w
                 os.umask(mask)
 
         with monkeypatch.context() as masked:
-            masked.setattr(dispatch, "source_git", narrow)
+            masked.setattr(owngit, "source_git", narrow)
             assert len(tick()) == 1
         assert held() == before and not (lab.tool / "fresh").exists()
 

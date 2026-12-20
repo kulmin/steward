@@ -21,6 +21,7 @@ from typing import BinaryIO, Literal
 from steward import blobs, clock, scrub
 from steward.clock import Hlc
 from steward.project import registry_path
+from steward.refusals import Marked, Planted, Written
 
 VERSION = 1
 MAX_LINE = 4096  # bytes, newline included
@@ -506,8 +507,6 @@ def planted(path: Path | str, whose: Literal["steward", "owner"] = "steward") ->
     may block on a hung mount or start an automount (#266). The target is the one part of the line that is
     `Written`, behind its marker after the remedy (`Marked`), so it never reads as a step of steward's, and a
     secret-shaped one withholds that alone (`log.recordable`), never the path or the remedy (`REMEDY`)."""
-    from steward.dispatch import Marked, Planted, Written  # which imports this module
-
     remedy = (
         REMEDY
         if whose == "steward"

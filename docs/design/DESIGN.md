@@ -365,7 +365,7 @@ link on its way now leads elsewhere before any comparison, so a link a lane swap
 directory. Each source's root, and `steward init`'s, is named as the listing of each directory above it holds
 it (`project.stored`), never as getcwd names it, which follows lookups, so the text steward hands git and Orca,
 which use paths as text, is one name however and whenever the root was typed. Every lookup of an entry by its
-name in a directory goes through one rule (`dispatch.listed`): a sibling that goes while the listing is walked
+name in a directory goes through one rule (`filesystem.listed`): a sibling that goes while the listing is walked
 is skipped, and what steward cannot tell is a refusal. Two texts steward hands on stay fixed where they
 would otherwise move: a lane's tmux server is the one the lane's own launch record names, or for a lane from
 before #449 is named from the root as that record holds it, so a lane an earlier steward started stays on its
@@ -440,7 +440,7 @@ then, and go by path after it, where a link swapped in after the walk still lead
   common directory's `mkdtemp`, the `git config --file` into it, its `info` directory, its links to the
   shared git directory, its rename into place, the check, when that rename fails, that another steward made
   it first (`is_dir`), and the partial's removal at the end of every first start (`shutil.rmtree`), all in
-  `dispatch.own_common`; `dispatch.planted` checks `local/git` again before every git through those links.
+  `owngit.own_common`; `linkcheck.planted` checks `local/git` again before every git through those links.
   And the work check's scratch in `local/git` (`changes.changed`): its directory and that directory's
   removal (`tempfile.TemporaryDirectory`), the `common` directory and its `info` directory in it, their links
   to steward's own common directory, the `info/attributes` written there, and the index of HEAD's tree git
@@ -842,7 +842,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   environment, and Claude Code 2.1.316 ignores both names in a project's settings, so an Orca lane's start
   records Claude Code's own directory for the tree, outside the root, under each temp root the Orca app's
   environment, which its agent has, may give; a retire or `doctor` derives a record's that names none, from
-  before #427, by its backend's rule, a plain lane's from its own environment (`dispatch.agent_tmp`):
+  before #427, by its backend's rule, a plain lane's from its own environment (`agenttmp.agent_tmp`):
   `<root>/claude-<uid>/<slug>/`, its root `CLAUDE_CODE_TMPDIR` where the environment has it, else for an Orca
   lane on macOS the per-user directory launchd gives every app as `TMPDIR`, by
   `confstr(_CS_DARWIN_USER_TEMP_DIR)`, under `/var/folders`, which no `TMPDIR` changes, and otherwise
@@ -855,7 +855,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   interactive session's scratchpad beside it, in `<root>/claude-<uid>/s/<12 digits>/`, a name that shows no
   tree (#589): the first 8 bytes of the SHA-256 of the session id, as a big-endian number, modulo 10^12. Its
   JavaScript ships compiled, so the rule was read from a host's directories, each matched to its session's
-  transcript, not from its source. A retire deletes those too (`dispatch.scratchpads`), for each session, by a
+  transcript, not from its source. A retire deletes those too (`agenttmp.scratchpads`), for each session, by a
   UUID, that the tree's slug names: in the slug's own directory, or in Claude's transcripts
   (`projects/<slug>/` in its config directory, by the retire's environment), which outlive it, so `doctor`
   finds what an earlier retire left. A session another slug names too, in either place, may be someone else's,
@@ -923,7 +923,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   any registration, or a `commondir` there that leads, as git reads it (trailing line ends dropped, relative
   to the registration or absolute, as a libgit2 tool writes it), elsewhere than to the common directory or
   through a link, in whose refs that tree's HEAD would resolve, each walked within the bounds below
-  (`dispatch.planted`). What is no directory in `worktrees`, such as a `.DS_Store`, git ignores, and so does
+  (`linkcheck.planted`). What is no directory in `worktrees`, such as a `.DS_Store`, git ignores, and so does
   steward. A registration's `gitdir` git only looks up, never opens or lists; and a retire refuses once `src/<repo>` leads elsewhere than at the lane's start,
   through an owner's link there a lane re-pointed (`source` on the launch record). Each path read from a link
   or a `.git` is marked as not steward's. Once none of steward's links leads where `.git` does, as when the
@@ -1022,7 +1022,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   read behind `The remote:`, and the system's error at a lock under `local/` behind `The system said:`,
   after steward's cause and, for a permission bit, the owner's bits back on `local/`. A permission bit is
   EACCES alone: every refusal that answers an error with the owner's bits back, or with a path to make
-  readable by them, decides so by `dispatch.restorable` (#440). No bit of theirs clears EPERM, which a
+  readable by them, decides so by `refusals.restorable` (#440). No bit of theirs clears EPERM, which a
   sandbox, a file's flags or macOS privacy controls raise, nor any other errno, so each keeps the system's
   words with no such step. A look decides the others: a mode the owner's bits lack, or a directory another
   user owns, whose `chown` clears its EPERM too; a step after git's warning reads no errno. The words come
@@ -1219,7 +1219,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   remove the tree; a held gitlink path, and an index steward cannot list, whatever refused, no step short of the tree's removal clears:
   the refusal names the cause, says so and gives that removal. Whatever refuses, the refusal names what
   `modules` holds, which that retire removes with the git directory. Each of these refusals takes one form
-  (`dispatch.Marked`): steward's words, a `modules` that is no directory or cannot be read among them, before
+  (`refusals.Marked`): steward's words, a `modules` that is no directory or cannot be read among them, before
   the first marker, and a lane's names and git's words only behind one, so no word of steward's but a marker
   follows a marker (#314). Steward goes by what the filesystem
   reports, opening each component in the one before, never by comparing names, which no rule makes agree with
@@ -1298,7 +1298,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   checkout or another lane. The owner's git in a lane's tree (`lane retire`'s checks, after the lane stopped,
   and `watch lanes`' `UNPUSHED`, while it runs) reads the git directory the launch record names, never the one
   the worktree's `.git` pointer names, and, as every git steward runs on a lane's repository, a git common
-  directory of steward's own (`<project>/local/git/<repo>`, `dispatch.own_common`), never the one its
+  directory of steward's own (`<project>/local/git/<repo>`, `owngit.own_common`), never the one its
   `commondir` names, which a lane may flip at any moment. Refs excepted: git's ref store takes its common
   directory from that `commondir` file, never from `GIT_COMMON_DIR`, so a lane that rewrites or deletes it
   makes that git read the shared refs and their reflogs, the tip of the branch HEAD names too, from a store
@@ -1309,7 +1309,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (the repo's format and extensions, and the settings that change only how a tree's files compare with its
   index, as `core.filemode`, copied by value once, when steward makes that directory, the latter as the
   owner's git in `src/<repo>` resolves the repository's config, each file it includes followed and judged as
-  every read of the owner's settings is (`dispatch.settings`, #429), so it sees a lane's tree as the lane's
+  every read of the owner's settings is (`owngit.settings`, #429), so it sees a lane's tree as the lane's
   git does; an include there by a condition, which may hold for some trees and not others, of a file that
   sets them, or another such include, refuses that copy, naming the file and the line, and a later change of
   the owner's applies once steward makes that directory again, as `planted`'s remedy says; one a steward
@@ -1361,7 +1361,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   account's plugins included, which Codex's default features would otherwise add (§7 item 4).
 - **No agent steward launches, nor a coordinator session at the root, can put an interactive question to
   the owner (#448).** Such a question blocks until the owner looks, so it is refused by what steward passes
-  or writes, never only by a skill's words (`dispatch.NO_ASK_*`). Claude Code's question tool is
+  or writes, never only by a skill's words (`noask.NO_ASK_*`). Claude Code's question tool is
   AskUserQuestion, denied by `{"permissions":{"deny":["AskUserQuestion"]}}`; Codex has two,
   `request_user_input` (Plan mode) and `request_user_input_async`, both offered even by `codex exec`, and
   both off with `tools.experimental_request_user_input = { enabled = false }` (Codex's parser refuses a
@@ -1384,14 +1384,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   another shape) stays as it is, with a line that says why and to mend it, then run `steward init`, and names no
   key, as steward does not know what the file sets; one it cannot add to stays too, with a line naming what to
   add; never a traceback. No agent edits either file by hand: that is the owner's (`steward-coordinator`).
-  Codex's also gets what a plain `codex` at the root needs to coordinate (`dispatch.CODEX_ROOT`, #593): `sandbox_mode =
+  Codex's also gets what a plain `codex` at the root needs to coordinate (`noask.CODEX_ROOT`, #593): `sandbox_mode =
   "danger-full-access"` and `approval_policy = "never"`, as `steward root --agent codex` passes, since the
   default sandbox hides the session's process from steward and a coordinator needs `gh`, git and the host
   outside the root; and `features.daemon_auto_start = false`, so it starts no shared server for its tools. So
   any Codex in the trusted root has full access and asks for no approval, which each command that writes it
   says once, in those words and at once, before anything slow. A value the owner set stays, and
   `default_permissions` counts as the sandbox's, beside which steward adds no `sandbox_mode`. Which keys the
-  file does not hold as needed, unset or set otherwise, is one answer (`dispatch.codex_lacks`), which init's
+  file does not hold as needed, unset or set otherwise, is one answer (`noask.codex_lacks`), which init's
   line, doctor and `steward adopt`'s refusal of a Codex read: each names the step that mends it, `steward init`
   from a normal shell or the keys and values to set by hand, which for a key set otherwise is the owner's
   alone to do. Steward never writes the owner's `~/.codex`, and
@@ -1861,7 +1861,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     or include line git reads from a file a Codex lane writes though it cannot write that config: below
     `state/`, `local/cache`, `local/t` or a lane's tree of any project registered on the host, or in a git
     directory's store, reflogs, LFS objects or worktrees, judged by each directory of the path git names as
-    well as the file (`dispatch.settings`, #429). It reads the registry for that only where the config git
+    well as the file (`owngit.settings`, #429). It reads the registry for that only where the config git
     reads holds an include line, matched or not, and then refuses while it cannot read it. It follows an
     include into a temporary directory every process may write, `/tmp` or macOS's per-user `TMPDIR`, which a
     Codex lane's sandbox writes too: the owner should keep no included git config there. And its gits that
@@ -1882,7 +1882,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     directory itself, never through a link (#214).
   - The check of a file an owner's include names comes after git read it (#429): a lane may swap that file,
     or a directory on its path, for a link once git read it, which is closed where that path passes a
-    directory a lane writes (`dispatch.lane_written` judges each), but not for a link of the owner's that
+    directory a lane writes (`owngit.lane_written` judges each), but not for a link of the owner's that
     leads into one: a lane may swap the file it leads to, or a directory on the way there, for a link to
     one of the owner's once git read the lane's, and the check then finds only the owner's. Nor, where git
     reads a `hasconfig:` include, for a file an owner's include names where a lane writes, which a lane
@@ -1907,7 +1907,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
     ext4 or tmpfs, or macOS's default APFS), two refs whose names differ only in case, such as `steward/x`
     and a kept `Steward/y`, share one loose file or directory, and so do their reflogs: git reads and writes
     the one through the other, while its packed lookup and its listings go by the bytes. A start refuses before it
-    makes anything when a ref it reads or writes, or its reflog, opens another's (`dispatch.unfolded`), and
+    makes anything when a ref it reads or writes, or its reflog, opens another's (`gitfetch.unfolded`), and
     steward starts no lane that needs such a ref until a person resolves the twin; a start that needs no such
     ref goes ahead. Steward gives no automatic fix, neither a command nor words to follow: every git command
     that repairs a twin (`pack-refs`, a ref deletion) or removes what no pack holds (a reflog, a symbolic
@@ -4001,7 +4001,7 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
 
 **What steward cannot look at is never absent.** Every probe of the filesystem handoff makes decides from a
 definite answer: nothing there is absent, and any other error refuses, naming the path and its cause, with
-the remedy to make it readable where a permission bit refused it (`dispatch.restorable`), else to clear
+the remedy to make it readable where a permission bit refused it (`refusals.restorable`), else to clear
 that, so no run skips what it could not see. The probes: whether a checkout is
 cloned here (past its link), whether the tool's project lists it (its `project.toml`), Syncthing's own
 `config.xml` in each place `syncthing.rest` looks for it, so an older one beyond is never asked in its
@@ -4144,7 +4144,7 @@ epoch, and that the owner corrects the cause on this machine.
    name, which steward never makes, refuses instead, and so does what the delete could not remove, naming
    the bits to restore; the clone names its remote `origin` (`--origin`), as every read after it does,
    whatever the owner's `clone.defaultRemoteName`. A checkout whose config names no URL for origin refuses,
-   naming the `git config` command that sets GitHub's (`dispatch.origin_url`), and one whose origin has
+   naming the `git config` command that sets GitHub's (`gitfetch.origin_url`), and one whose origin has
    several URLs, as the git there reads its config, refuses as ambiguous, since git resolves a submodule's
    relative URL against the last of them; one there already has its default branch fetched into its remote-tracking ref through steward's own git
    directory, by the SHA origin lists for exactly `refs/heads/<branch>` (a refspec's source would take a
@@ -4423,7 +4423,7 @@ How to handle it flexible?"*
        decoding never fails: UTF-8 with a UTF-8 BOM dropped and an invalid byte replaced, but UTF-16LE, an odd last byte dropped, for a settings file that starts
        with FF FE; a settings file that then holds only what `trim()` strips is `{}`. That decoding and
        parsing of the bytes is one function (`claude_value`), through which the root guard
-       (`dispatch.guarded`) reads `.claude/settings.local.json` too. The check skips
+       (`noask.guarded`) reads `.claude/settings.local.json` too. The check skips
        a file it finds no value in, as Claude does, but refuses by name where Claude stops at a dialog first:
        "Settings Error" for a managed file or drop-in folder that cannot be read, "Settings Warning" for a
        settings file nested too deep, "Configuration error" for a config that is no JSON (as one in UTF-16LE).
@@ -4487,7 +4487,7 @@ How to handle it flexible?"*
        `[tui.model_availability_nux]`), dialog or not, beside its runtime files. The home is on the launch
        record as the agent's own directory (`tmp`), at `local/` as it resolves, the owner's link there
        followed and no other, so every removal of the tree, a refused start's and a retire's, deletes it
-       whole (`dispatch.delete`) where `local/` is a link too, the link alone, never the owner's file it
+       whole (`filesystem.delete`) where `local/` is a link too, the link alone, never the owner's file it
        leads to, and `doctor`'s `lane.tmp` names one a retire left. It still needs `NO_SERVERS_CODEX`, as the login's
        `apps` and `plugins` bring servers of their own. It loses what the user config set (model, effort,
        sandbox and approval mode), so the launch passes the model and effort itself, `--model` and

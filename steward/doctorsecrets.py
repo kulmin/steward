@@ -12,7 +12,7 @@ from pathlib import Path
 
 from steward import dispatch, events, scrub, secret
 from steward.config import Config
-from steward.dispatch import Marked, Written
+from steward.refusals import Marked, Written
 
 # What the secret scan found in each file, in `local/`, which a file whose size, mtime and inode are unchanged
 # reuses while the scrub's patterns are too: a rescan of every log and blob takes seconds once they hold some

@@ -9,12 +9,12 @@ import os
 import zoneinfo
 from pathlib import Path
 
-from steward import arming, cache, clock, dispatch, events, expect, lease, log, now, orca, watch
+from steward import arming, cache, clock, events, expect, lease, log, now, orca, refusals, watch
 from steward.config import Config
-from steward.dispatch import Written
 from steward.inbox import cannot_pull, coordinates
 from steward.orcabackend import said
 from steward.project import ProjectError, registered, registry_path
+from steward.refusals import Written
 
 
 def inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool) -> tuple[str, ...]:
@@ -73,7 +73,7 @@ def watchers(root: Path, agent: str, environ: dict[str, str]) -> tuple[str, ...]
         relayed = codex or watch.relaying(root)
         away = arming.away(root, environ) if stopped and last else None
     except log.ERRORS as error:  # a `local/` that loops or that this user cannot read, say
-        return "WARN", *dispatch.parts(error)
+        return "WARN", *refusals.parts(error)
     said = [f"not running: {', '.join(stopped)}"] if stopped else []
     if stopped and not last:
         said.append(
@@ -103,7 +103,7 @@ def budget(config: Config, environ: dict[str, str]) -> tuple[str, ...]:
         with contextlib.closing(cache.refresh(config.root)) as connection:
             shown, refused = now.budget(config, connection, environ)
     except log.ERRORS as error:  # a cache this user cannot write, say
-        return "WARN", *dispatch.parts(error)
+        return "WARN", *refusals.parts(error)
     if refused:
         return "WARN", f"{'; '.join(shown)}; so `lane start` refuses: {'; '.join(refused)}"
     return "OK", "; ".join(shown)
@@ -124,7 +124,7 @@ def host_id(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     try:
         found = [("OK", events.host_id(root, environ, create=True))]
     except (events.EventError, OSError) as error:
-        found = [("FAIL", *dispatch.parts(error))]
+        found = [("FAIL", *refusals.parts(error))]
     old = registry_path(environ).with_name("host-id")
     if not os.path.lexists(old):
         return found
@@ -184,7 +184,7 @@ def lease_held(config: Config, environ: dict[str, str]) -> tuple[str, ...]:
     except lease.Unheld as error:
         return "FAIL", *error.args
     except watch.ERRORS as error:  # origin unread, or the host id the host-id line names
-        return "WARN", "steward cannot read the lease: ", *dispatch.parts(error)
+        return "WARN", "steward cannot read the lease: ", *refusals.parts(error)
     if held is None:
         return "WARN", "no lease arbiter: no ops or primary repo, so no lease check refuses"
     return "OK", f"{held.line(zoneinfo.ZoneInfo(config.timezone))}, here"

@@ -14,9 +14,9 @@ from lanefixtures import data_of, fake_orca, git
 
 from steward import inbox, lanes, lanewatch, watch
 from steward import orca as orca_module
-from steward.dispatch import Written
 from steward.orcabackend import OrcaBackend
 from steward.plain import fitted
+from steward.refusals import Written
 
 
 def test_an_orca_lane_a_reply_wakes_before_the_lock_is_dead_once_its_worker_is_gone(project):

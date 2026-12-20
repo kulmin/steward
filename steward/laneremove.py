@@ -9,16 +9,16 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import dispatch, events, lanes
-from steward.dispatch import Marked, Refusal, Written
+from steward import agenttmp, dispatch, events, filesystem, lanes, lanetree, linkcheck, refusals
+from steward.refusals import Marked, Refusal, Written
 
 
 def cleared(cause: tuple[str, ...], step: str) -> Marked:
-    """The refusal `cause` of a lane's link check (`dispatch.followed`) or the shared store's walk, with
+    """The refusal `cause` of a lane's link check (`linkcheck.followed`) or the shared store's walk, with
     `step`, what to do once it is cleared: after the owner's bits back for one a permission bit caused
     (`Denied`), else after a word to clear it; either before the paths a lane's names chose, behind their
     markers (`Marked`, #318)."""
-    clear = () if isinstance(cause, dispatch.Denied) else ("; clear that",)
+    clear = () if isinstance(cause, refusals.Denied) else ("; clear that",)
     return Marked(cause).then(*clear, step)
 
 
@@ -28,9 +28,9 @@ def completed(root: Path, lane: str, launch: dict) -> dict:
     (`add_worktree`), never the owner's, nor one it cannot read or delete, which `remove` then names. As it
     is for an older steward's, which has no `checked_out`."""
     cut_off = launch.get("launched") is False and launch.get("checked_out") and not launch.get("gitdir")
-    if cut_off and launch.get("worktree") and not dispatch.followed(launch, registrations=True):
-        gitdir = Path(dispatch._common(root / "src" / launch["repo"]), "worktrees", lane)
-        if (link := dispatch.recorded(gitdir)) and events.same(link.parent, dispatch.resolved(launch)[0]):
+    if cut_off and launch.get("worktree") and not linkcheck.followed(launch, registrations=True):
+        gitdir = Path(linkcheck.real_common(root / "src" / launch["repo"]), "worktrees", lane)
+        if (link := lanetree.recorded(gitdir)) and events.same(link.parent, dispatch.resolved(launch)[0]):
             with contextlib.suppress(OSError):
                 if events.contents(lock := gitdir / "locked").strip() == b"initializing":
                     lock.unlink()
@@ -53,14 +53,14 @@ def remove(
     if not worktree:
         return []
     gitdir = Path(launch["gitdir"]) if launch.get("gitdir") else None
-    # Before anything here reads through one, `dispatch.left` too, and Orca's `worktree rm` every registration
-    if cause := dispatch.followed(launch, registrations=True):
+    # Before anything here reads through one, `lanetree.left` too, and Orca's `worktree rm` every registration
+    if cause := linkcheck.followed(launch, registrations=True):
         return [(f"the worktree {worktree}: ", *cleared(cause, ", then retire the lane"))]
     if gitdir and os.path.lexists(locked := gitdir / "locked"):  # git and Orca refuse it, and so does steward
-        return [dispatch.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]
+        return [lanetree.left(Path(worktree), gitdir, f"git keeps it locked ({locked})")]
     lanes.update_record(root, lane, removing=head)
     left = backend.remove(lane, root / "src" / launch["repo"], launch)
-    if left and dispatch.whole(Path(worktree), gitdir):
+    if left and lanetree.whole(Path(worktree), gitdir):
         lanes.update_record(root, lane, removing=None)
     if not left:  # the MCP config steward rendered beside it (`mcp.arguments`), no lane's work
         with contextlib.suppress(OSError):
@@ -69,23 +69,23 @@ def remove(
 
 
 def agent_tmp(launch: dict, environ: Mapping[str, str]) -> list[tuple[str, ...]]:
-    """Delete each of the lane's agent's temporary directories (`dispatch.agent_tmp`), its sessions'
-    scratchpads beside it first (`dispatch.scratchpads`), giving the owner's bits back on each directory in
+    """Delete each of the lane's agent's temporary directories (`agenttmp.agent_tmp`), its sessions'
+    scratchpads beside it first (`agenttmp.scratchpads`), giving the owner's bits back on each directory in
     it, and nothing else (#427, #589). Stops at the first it cannot delete, or whose scratchpads it cannot
     tell, as the directory itself may be all that names them, and returns what is left of it, by its cause,
     as `remove` does: a link at or above any of them, before it deletes one, or the first entry it could not
     delete, a name the lane chose, behind its marker."""
-    for tmp in dispatch.agent_tmp(launch, environ):
+    for tmp in agenttmp.agent_tmp(launch, environ):
         try:
-            held = [*dispatch.scratchpads(tmp, environ, restore=True), tmp]
+            held = [*agenttmp.scratchpads(tmp, environ, restore=True), tmp]
         except Refusal as refused:
             return [Marked((f"its agent's temporary directory {tmp}: ", *refused.args))]
         held = [path for path in held if os.path.lexists(path)]
-        if at := dispatch.linked(held):
-            link = f"{at} is a link{dispatch.FOUND}; clear that, then retire the lane"
+        if at := linkcheck.linked(held):
+            link = f"{at} is a link{linkcheck.FOUND}; clear that, then retire the lane"
             return [(f"its agent's temporary directory {tmp}: ", link)]
         for path in held:
-            failed = dispatch.delete(path, restore=True)
+            failed = filesystem.delete(path, restore=True)
             if not os.path.lexists(path):
                 continue
             why = f" ({failed[1].strerror or failed[1]})" if failed else ""

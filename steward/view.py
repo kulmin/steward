@@ -26,8 +26,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from steward import cache, clock, config, events, lanes, log, now, report, watch
-from steward.dispatch import parts
 from steward.project import resolve, working_dir
+from steward.refusals import parts
 
 HOST = "127.0.0.1"
 PORT = 8765

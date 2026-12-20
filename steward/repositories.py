@@ -12,9 +12,9 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TypeVar
 
-from steward import config, dispatch, events, locks, log, syncrules
-from steward.dispatch import Denied, Marked, Refusal, Refused, Written, restorable
+from steward import config, events, filesystem, gitfetch, gitrun, locks, log, refusals, syncrules
 from steward.project import ProjectError, registry_path
+from steward.refusals import Denied, Marked, Refusal, Refused, Written, restorable
 
 # An allow-list: the code repos are their own clones, the state syncs by Syncthing and the rest (memory/,
 # local/, archive/, drop/) is no config, so the root's repository has none of them.
@@ -47,22 +47,22 @@ def clone(root: Path, repo: config.Repo) -> Path:
     checkout. What a clone cut off left there is deleted, never a link, nor through one: a link there, which
     steward never makes, refuses, and so does what the delete could not remove, with the owner's bits back as
     its step only where they clear the delete's error (`restorable`), and the first entry left behind its
-    marker. The clone is bounded by its progress, the growth of what it makes (`dispatch.git`'s `grows`)."""
+    marker. The clone is bounded by its progress, the growth of what it makes (`gitrun.git`'s `grows`)."""
     checkout = root / "src" / repo.name
     # Handoff's probe of whether a checkout is cloned here, a link at `src` or here refused before it
     # (`syncplan.unlinked`); a rename onto anything else that is there (a file) fails, so it is never
     # replaced
-    if not dispatch.probe(stat.S_ISDIR, checkout):
-        url = dispatch.https_url(repo.slug)
+    if not filesystem.probe(stat.S_ISDIR, checkout):
+        url = gitfetch.https_url(repo.slug)
         staging = checkout.with_name(syncrules.STAGING.format(repo.name))
         written(checkout.parent, stat.S_IFDIR, lambda: checkout.parent.mkdir(exist_ok=True))
-        if dispatch.probe(stat.S_ISLNK, staging, follow=False):
+        if filesystem.probe(stat.S_ISLNK, staging, follow=False):
             raise Refused(
                 f"{staging} is a link, which steward never makes there, so it neither deletes it nor clones "
                 "there; move it away"
             )
-        failed = dispatch.delete(Path(events.real(staging.parent)) / staging.name)
-        if dispatch.probe(bool, staging, follow=False):  # anything there still, as a mode is never 0
+        failed = filesystem.delete(Path(events.real(staging.parent)) / staging.name)
+        if filesystem.probe(bool, staging, follow=False):  # anything there still, as a mode is never 0
             why = f" ({failed[1].strerror or failed[1]})" if failed else ""
             left = (f"{staging} holds what a clone cut off left, which steward could not delete{why}",)
             restored = failed is not None and restorable(failed[1])
@@ -72,7 +72,7 @@ def clone(root: Path, repo: config.Repo) -> Path:
             raise Refusal(*(found.marked("The first entry left", Written(failed[0])) if failed else found))
         # Named origin, as every read after it names it, whatever the owner's `clone.defaultRemoteName`
         cloning = ("clone", "--no-recurse-submodules", "--origin", "origin", url, str(staging))
-        dispatch.git(*cloning, cwd=checkout.parent, remote=url, grows=staging)
+        gitrun.git(*cloning, cwd=checkout.parent, remote=url, grows=staging)
         written(checkout, stat.S_IFDIR, lambda: os.rename(staging, checkout))
         print(log.inert(f"cloned: {checkout}"), flush=True)
     return checkout
@@ -84,7 +84,7 @@ def made_by_steward(root: Path) -> bool:
     history git cannot read (a missing object, a damaged or unreadable .git) is not steward's either."""
     try:
         roots = root_git(root, "log", "--max-parents=0", "--format=%s", "HEAD", "--")
-    except dispatch.Refused:
+    except refusals.Refused:
         return False
     return set(roots.splitlines()) == {COMMIT}
 
@@ -95,7 +95,7 @@ def root_git(root: Path, *args: str, check: bool = True, errors: str = "replace"
     also turns off git's template). So no setting of the user's (a `GIT_DIR`, an author, an output encoding,
     a remote, a hook, an ignore pattern) changes what init makes there or what init and doctor read."""
     env = {"GIT_CONFIG_SYSTEM": os.devnull, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1"}
-    return dispatch.git(*UNSHARED, *args, cwd=root, check=check, env=env, errors=errors)
+    return gitrun.git(*UNSHARED, *args, cwd=root, check=check, env=env, errors=errors)
 
 
 def make_root(root: Path) -> None:
@@ -125,7 +125,7 @@ def make_root(root: Path) -> None:
     # inside one, without O_NONBLOCK: a FIFO a lane planted at one would hang it, and a link lead it (#208).
     # It adds a link under rules/ as a link, so neither walks the directory one names: a clone of shared
     # rules, which main added as a repository, inits once it is linked there instead.
-    rules = [] if (root / "rules").is_symlink() else dispatch.walk(root / "rules")
+    rules = [] if (root / "rules").is_symlink() else filesystem.walk(root / "rules")
     for directory in [root, *(Path(top) for top, _, _ in rules)]:
         if directory != root and os.path.lexists(directory / ".git"):  # of any kind, a link to nothing too
             raise ProjectError(
@@ -153,7 +153,7 @@ def make_root(root: Path) -> None:
 def written(path: Path, kind: int, write: Callable[[], T]) -> T:
     """`write`, a step of init's or resume's that makes `path` a `kind` or writes it anew, and its result;
     refused on an OSError, never with the system's words alone (B10's rule, a cause only where a check shows
-    it): something else there as a look shows it (`dispatch.other`), else the system's words behind
+    it): something else there as a look shows it (`filesystem.other`), else the system's words behind
     steward's cause, one the owner's bits clear (`restorable`) with them back as the step (`locks.refused`),
     any other's with the step to correct it. One of steward's own lines (`events.planted`'s) passes as it
     is."""
@@ -162,7 +162,7 @@ def written(path: Path, kind: int, write: Callable[[], T]) -> T:
     except OSError as error:
         if error.errno is None:
             raise
-        if (other := dispatch.other(path, kind)) is not None:
+        if (other := filesystem.other(path, kind)) is not None:
             raise other from None
         refusal = Marked(locks.refused(f"steward could not write {path}", path.parent, error))
         if not restorable(error):

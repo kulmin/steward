@@ -61,6 +61,7 @@ from steward import (
     doctor,
     environment,
     events,
+    filesystem,
     inbox,
     lanecmd,
     laneremove,
@@ -68,10 +69,12 @@ from steward import (
     lanewatch,
     locks,
     log,
+    noask,
     orca,
     orcabackend,
     plain,
     process,
+    refusals,
     watch,
 )
 from steward.orcabackend import OrcaBackend
@@ -254,7 +257,7 @@ def test_a_claude_orca_lane_runs_on_its_role_s_servers_alone_in_the_permission_m
     assert settings["allowedMcpServers"] == [{"serverName": "dokploy-staging"}]
     assert (
         settings["disableClaudeAiConnectors"] is True
-        and settings["permissions"] == dispatch.NO_ASK_CLAUDE["permissions"]
+        and settings["permissions"] == noask.NO_ASK_CLAUDE["permissions"]
         and "enableAllProjectMcpServers" not in settings  # the root's alone (#648)
     )
     assert call["env"]["CLAUDE_CODE_AUTO_CONNECT_IDE"] == "0" and call["cwd"] == worktree
@@ -384,7 +387,7 @@ def test_claude_s_config_lock_is_taken_by_claude_s_own_rule(lab, monkeypatch, wr
     os.utime(lock, (clock["base"], clock["base"]))
     tree, refusal = lab.tmp / "tree", f"{re.escape(str(lock))} stayed held, and fresh, for 20.4 s"
     if taken is None:
-        with pytest.raises(dispatch.Refused, match=refusal):
+        with pytest.raises(refusals.Refused, match=refusal):
             orcabackend.trust(os.environ, tree)
         assert config.read_bytes() == before and lock.is_dir() and 20.4 < clock["now"] <= 20.5
         return
@@ -419,7 +422,7 @@ def test_a_claude_config_steward_cannot_read_refuses_and_is_left_as_it_was(lab, 
     }[case]
     config.write_bytes(held if isinstance(held, bytes) else held.encode())
     before = config.read_bytes()
-    with pytest.raises(dispatch.Refused, match=re.escape(f"Claude's config {config}, as Claude would show")):
+    with pytest.raises(refusals.Refused, match=re.escape(f"Claude's config {config}, as Claude would show")):
         orcabackend.trust(os.environ, lab.tmp / "tree")
     assert config.read_bytes() == before
     if case == "it is no JSON":  # where Claude stops at its "Configuration error" dialog: refused at once
@@ -458,7 +461,7 @@ def test_a_folder_whose_path_is_not_utf8_is_refused_by_name_and_claude_s_config_
     # dialog. So trust refuses by name at once, and writes nothing.
     config = Path(os.environ["HOME"]) / ".claude.json"
     before = config.read_bytes()
-    with pytest.raises(dispatch.Refused, match=f"{re.escape(str(config))}, .* its path is not UTF-8"):
+    with pytest.raises(refusals.Refused, match=f"{re.escape(str(config))}, .* its path is not UTF-8"):
         orcabackend.trust(os.environ, Path(os.fsdecode(os.fsencode(lab.tmp) + b"/caf\xe9/tree")))
     assert config.read_bytes() == before
 
@@ -812,7 +815,7 @@ def test_a_codex_orca_lane_runs_on_its_role_s_servers_alone_on_a_home_of_its_own
     assert "-p" not in argv  # no profile: the owner's servers stay out
     given = settings(argv)
     servers = {setting.split(".")[1] for setting in given if setting.startswith("mcp_servers.")}
-    assert servers == {"dokploy-staging"} and dispatch.NO_ASK_CODEX in given
+    assert servers == {"dokploy-staging"} and noask.NO_ASK_CODEX in given
     assert "model_reasoning_effort=high" in given and "-m" not in argv
     trusted = tomllib.loads(next(setting for setting in given if setting.startswith("projects=")))
     assert trusted["projects"][worktree] == {"trust_level": "trusted"}
@@ -929,7 +932,7 @@ def test_a_codex_home_links_only_the_owner_s_own_login_file(project, tmp_path, n
         (tmp_path / owner / "auth.json").mkdir(parents=True)
     value = str(root if owner == "root" else tmp_path / owner)
     home = orcabackend.codex_home(project, "lane")
-    with pytest.raises(dispatch.Refused) as refused:
+    with pytest.raises(refusals.Refused) as refused:
         orcabackend.link_login({**os.environ, name: value}, home)
     assert str(refused.value).startswith(f"the owner's Codex login, {value}/auth.json, {said}")
     assert not home.exists()
@@ -1860,7 +1863,7 @@ def test_a_checkout_that_fails_once_git_made_the_tree_leaves_no_tree(lab, monkey
 
     def fails(source, path, target):
         made(source, path, target)
-        raise dispatch.Refused("git worktree add failed")
+        raise refusals.Refused("git worktree add failed")
 
     monkeypatch.setattr(orcabackend, "add_worktree", fails)
     monkeypatch.chdir(lab.root)
@@ -2201,7 +2204,7 @@ def test_a_worktree_orca_keeps_is_named_until_lane_retire_removes_it(lab, monkey
     # what steward left there is none.
     (worktree / "notes").write_text("the owner's\n")
     again = steward("lane", "retire", lane, cwd=lab.root)
-    held = f"its worktree kept ({dispatch.disk_use(worktree)}): the worktree {worktree} holds work; "
+    held = f"its worktree kept ({filesystem.disk_use(worktree)}): the worktree {worktree} holds work; "
     assert again.returncode == 1 and held in again.stderr and worktree.is_dir()
     assert "the work there (uncommitted changes); " in again.stderr
     (worktree / "notes").unlink()

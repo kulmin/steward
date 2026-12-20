@@ -15,7 +15,6 @@ from pathlib import Path, PurePosixPath
 
 from steward import (
     alarm,
-    dispatch,
     doctorcoordinator,
     doctorlanes,
     doctorsecrets,
@@ -27,15 +26,16 @@ from steward import (
     log,
     orca,
     plain,
+    refusals,
     secret,
     syncrules,
 )
 from steward.config import ConfigError, load
-from steward.dispatch import Written
 from steward.inbox import kept
 from steward.init import quoted
 from steward.orcabackend import bypass_unaccepted, owner_config
 from steward.project import ProjectError, resolve, working_dir
+from steward.refusals import Written
 from steward.repositories import clones
 
 
@@ -66,7 +66,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("git", *doctortools.git(git))
     if git:
         check("git.heap", *doctortools.heap())
-    with contextlib.suppress(dispatch.Refused):  # where no user manager answers, so it cannot be told
+    with contextlib.suppress(refusals.Refused):  # where no user manager answers, so it cannot be told
         if sys.platform != "darwin" and (files := alarm.placed()):
             why = alarm.fault(files)
             check("alarm", "WARN" if why else "OK", Written(why or "its timer runs and can notify"))
@@ -83,7 +83,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         for key in config.unknown_keys:
             check("project", "WARN", "project.toml: unknown key ", Written(key))
     except (ProjectError, ConfigError) as error:
-        check("project", "FAIL", *dispatch.parts(error))
+        check("project", "FAIL", *refusals.parts(error))
 
     role, lane, why = environment.role(environ, cwd, root, launches)
     # Where this process's Orca terminal must be: its lane's recorded worktree, else the project root.

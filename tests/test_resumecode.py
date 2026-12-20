@@ -17,9 +17,9 @@ from lanefixtures import git
 from resumefixtures import AGAIN, HELD, moved, pushed, resume, submodule, toml
 from test_handoff import linked
 
-from steward import dispatch, init, lanes, move, project, repositories
+from steward import dispatch, filesystem, gitrun, init, lanes, move, project, repositories
 
-# `dispatch.GIT_STALL`, scaled. Each row it bounds runs gits that change nothing on disk (a submodule update
+# `gitrun.GIT_STALL`, scaled. Each row it bounds runs gits that change nothing on disk (a submodule update
 # with nothing to move), which it bounds too: 0.03-0.05 s here, unloaded, but more than 0.5 s once on CI's
 # slow runner model (AMD EPYC 7763, run 42388537801), where the CPU part of a row takes 2.3x as long. 2 s is
 # four times that and twenty times their cost there; each row's timeline is scaled to it
@@ -296,7 +296,7 @@ def test_a_resume_walks_a_chain_of_directories_deeper_than_pythons_recursion_lim
         resume(capsys)
     finally:
         for at in chains:
-            dispatch.delete(at)
+            filesystem.delete(at)
 
 
 @pytest.mark.parametrize("limit", [None, "1000"])
@@ -321,7 +321,7 @@ def test_a_resume_runs_each_git_that_progresses_to_its_end_however_little_git_sa
     )
     hook = write_script(lab.tmp / "throttled", f'"$@" | {sys.executable} {throttle}')
     git("config", "--global", "uploadpack.packObjectsHook", str(hook), cwd=lab.tmp)
-    monkeypatch.setattr(dispatch, "GIT_STALL", STALL)
+    monkeypatch.setattr(gitrun, "GIT_STALL", STALL)
     app = taker / "src" / "app"
     resume(capsys)  # the app's clone
     (lab.seed / "big").write_bytes(big[1][1])
@@ -341,7 +341,7 @@ def test_a_resume_bounds_each_git_that_moves_a_whole_repository_by_its_progress(
 ):
     # A git whose git directory does not grow for a bound stalls, after it grew once in the first too
     # (`STALL`): its fake outlives two
-    monkeypatch.setattr(dispatch, "GIT_STALL", STALL)
+    monkeypatch.setattr(gitrun, "GIT_STALL", STALL)
     if state == "submodule":  # one to update, as resume updates none where there is none
         submodule(lab)
     if state == "tool":  # a commit to fetch, as resume fetches none while the tool is at origin's
@@ -370,7 +370,7 @@ def test_a_resume_counts_any_change_of_a_git_directory_as_progress(lab, taker, c
     # each fifth for 24, and 2 MB come at 2, which the owner's gc deletes at 8: the directory grows, shrinks,
     # then only its mtime moves; then for 13 each only a rename moves a directory's mtime, as git's rename of
     # a whole pack does: in the git directory itself, then in one in it
-    monkeypatch.setattr(dispatch, "GIT_STALL", STALL)
+    monkeypatch.setattr(gitrun, "GIT_STALL", STALL)
     changes = (
         'g="$PWD/.git"; o="$g/objects"; n=0; while [ $n -lt 52 ]; do '
         '[ $n = 2 ] && head -c 2000000 /dev/zero > "$o/old"; [ $n = 8 ] && rm "$o/old"; '

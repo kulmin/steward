@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import IO, NamedTuple
 
 from steward import cache, config, events, log, plain, process, renewal, watch
-from steward.dispatch import Refusal, Written
+from steward.refusals import Refusal, Written
 
 SUMMARY_BYTES = 4096  # of a run's output its reader keeps, for its first line; it drops the rest
 UNABLE = 2  # the exit status of a check that could not tell, as grep's and diff's trouble is theirs

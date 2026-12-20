@@ -10,7 +10,7 @@ from helpers import CHECKOUT, Cut, cut, steward
 from lanefixtures import git, stop
 from resumefixtures import logged
 
-from steward import blobs, cli, dispatch, laneaction, lanes, lease, park, resumelease
+from steward import blobs, cli, dispatch, laneaction, lanes, lease, owngit, park, refusals, resumelease
 
 # The fixtures of resume's tests
 lab = resumefixtures.lab
@@ -172,7 +172,7 @@ def test_a_vouch_starts_one_redispatch_at_most_whatever_the_log_says_after(lab, 
         if case == "cut":
 
             def cut(backend, lane):
-                raise dispatch.Refused("cut off")
+                raise refusals.Refused("cut off")
 
             monkeypatch.setattr(laneaction.BACKENDS["plain"], "start", cut)
             monkeypatch.setattr(dispatch, "CHECKOUT", CHECKOUT)  # whose lane contract the brief holds
@@ -357,7 +357,7 @@ def test_a_parked_lane_leaves_the_remedy_for_a_moved_repository_open_to_its_own_
     lanes.append(lab.root, lane, "lane.parked", {"head": tip}, environ, by="root")
     vouched(lab.root, started)
     own = lab.root / "local" / "git" / "app"
-    dispatch.own_common(lab.source)  # as the lane's start made it
+    owngit.own_common(lab.source)  # as the lane's start made it
     (lab.source / ".git").rename(lab.tmp / "app-git")
     (lab.source / ".git").write_text(f"gitdir: {lab.tmp / 'app-git'}\n")
     try:

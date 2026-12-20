@@ -27,9 +27,9 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import blobs, cache, clock, events, lanecmd, lanes, locks, log, orca, plain, renewal, watch
-from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.orcabackend import OrcaBackend, cut, said
 from steward.project import resolve, working_dir
+from steward.refusals import Marked, Refusal, Refused, Written, parts
 
 TYPES = {"lane.done": "worker_done", "lane.ask": "question", "lane.escalation": "escalation"}
 ENTRY_KINDS = (*TYPES, "inbox.message", "inbox.line")

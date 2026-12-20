@@ -35,29 +35,21 @@ from pathlib import Path
 from steward import blobs, cache, environment, events, lanes, locks, log, orca, plain, scrub
 from steward.config import Config
 from steward.dispatch import (
-    NO_ASK_CLAUDE,
-    NO_ASK_CODEX,
     OWNER_CODEX_HOME,
     DispatchBackend,
-    Marked,
-    Refusal,
-    Refused,
     Target,
-    Written,
-    add_worktree,
-    counts_as_worktrees,
-    lane_git,
-    left,
     new_tree,
     owner_codex_home,
-    parts,
-    remove_worktree,
     resolved,
     worktrees_dir,
 )
 from steward.lanes import Lane
+from steward.lanetree import add_worktree, counts_as_worktrees, left, remove_worktree
 from steward.mcp import STEWARD, Server, _toml, claude_flags
+from steward.noask import NO_ASK_CLAUDE, NO_ASK_CODEX
+from steward.owngit import lane_git
 from steward.project import _string
+from steward.refusals import Marked, Refusal, Refused, Written, parts
 
 # Orca message type → the steward event a lane's message of that type is.
 INBOX_KINDS = {
@@ -259,7 +251,7 @@ def _disabled_tracked(folder: Path, names: set[str], *, root: bool = False) -> l
 def codex_home(root: Path, name: str) -> Path:
     """The `CODEX_HOME` of a Codex Orca lane, by its id, or of the root session (`name` "root", which no lane
     id is), in the root's `local/` as it resolves, the owner's link there followed and no other
-    (`events.beneath`), so the path on record has no link a removal refuses (`dispatch.linked`) and none
+    (`events.beneath`), so the path on record has no link a removal refuses (`linkcheck.linked`) and none
     below `local/` leads it out: its login a link to the owner's, and no user config (`link_login`)."""
     return Path(os.path.realpath(events.local_dir(root)), "codex", name)
 

@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import cache, config, dispatch, events, lanes, locks, log, process
+from steward import cache, config, events, lanes, locks, log, process, refusals
 
 ERRORS = (*log.ERRORS, ValueError)
 INTERVAL = 10.0  # seconds between ticks
@@ -136,7 +136,7 @@ def attempt(name: str, *steps: Callable[[], object]) -> bool:
         except process.Cancelled:  # the watcher stops
             break
         except ERRORS as error:
-            failures[log.recordable(*dispatch.parts(error))] = None
+            failures[log.recordable(*refusals.parts(error))] = None
     for failure in failures:
         print(log.shown(f"steward watch {name}: {failure}"), file=sys.stderr, flush=True)
     return not failures
@@ -146,9 +146,9 @@ def say(subject: str, error: Exception, watcher: str = "lanes") -> None:
     """One line on stderr for what a tick met on one subject, a lane or an expectation: a refusal as it reads,
     any other error with its type."""
     if isinstance(error, ERRORS):
-        said = dispatch.parts(error)
+        said = refusals.parts(error)
     else:  # its type is steward's to name; only its arguments are what the error said
-        said = (name := type(error).__name__, dispatch.Written(repr(error).removeprefix(name)))
+        said = (name := type(error).__name__, refusals.Written(repr(error).removeprefix(name)))
     text = f"steward watch {watcher}: {subject}: {log.recordable(*said)}"
     print(log.shown(text), file=sys.stderr, flush=True)
 

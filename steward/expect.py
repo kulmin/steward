@@ -38,9 +38,9 @@ from pathlib import Path
 
 from steward import cache, clock, config, events, lanes, locks, log, plain, process, scrub, watch
 from steward.config import parse_duration
-from steward.dispatch import Refused, Written, parts
 from steward.lanes import as_text
 from steward.project import resolve, working_dir
+from steward.refusals import Refused, Written, parts
 
 CHECK_TIMEOUT = 60  # seconds a check command may run
 # Seconds from an open owner request to its first reminder, from that to the second, and between each later

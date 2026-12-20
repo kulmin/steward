@@ -130,7 +130,7 @@ def test_a_handoff_here_pauses_nothing_when_a_later_step_refuses(lab, syncthing,
     def unlocked(*args):
         raise refusals.Refused("the vault's agent stays unlocked")
 
-    monkeypatch.setattr(handoff.secret, "_lock", unlocked)
+    monkeypatch.setattr(handoff.secretclient, "lock", unlocked)
     assert "the vault's agent stays unlocked" in refused(capsys, "--here")
     assert not syncthing.patched and paused(lab.root) == []
 

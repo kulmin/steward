@@ -1,0 +1,267 @@
+"""The agent vault through `keepassxc-cli` (`KeePassXC`), which the agent answers each request with, and
+whether the project has a vault here yet (`unmade`)."""
+
+from __future__ import annotations
+
+import contextlib
+import csv
+import datetime
+import io
+import os
+import stat
+import tempfile
+import threading
+import time
+import xml.etree.ElementTree as ET
+from collections.abc import Callable
+from pathlib import Path
+
+from steward import events, lanes, secretrequest, secretsocket, secrettool, totpcode
+from steward.config import Config
+from steward.filesystem import probe
+from steward.refusals import Marked, Refusal, Refused, Written
+
+COLUMNS = ("Group", "Title", "Last Modified", "TOTP")  # what the agent reads of an export
+
+# The attributes, matched as keepassxc-cli matches them, regardless of case, that hold an entry's TOTP secret
+# in KeePassXC 2.8 (`Entry::updateTotp`): `otp`, the legacy `TOTP Settings` (an otpauth URI, KeeOTP's form
+# or a period beside `TOTP Seed`) and KeePass 2.x's `TimeOtp-Secret-Base32`. No read hands them out
+SEEDS = ("otp", "totp seed", "totp settings", "timeotp-secret-base32")
+# Each field `set` writes as an attribute through an import (`KeePassXC._attribute`), as keepassxc-cli takes
+# none on stdin and a value never goes in argv: the attribute's key, whether KeePassXC protects it, and each
+# attribute it replaces, matched regardless of case. The URL holds no secret, as KeePassXC publishes it on the
+# desktop path (DESIGN §6.5), but the MCP catalog reads it (#661)
+ATTRIBUTES = {totpcode.TOTP: ("otp", True, SEEDS), "url": ("URL", False, ("url",))}
+WRITTEN = ("password", *ATTRIBUTES)  # every field `set` writes, so every one the MCP catalog may read (`mcp`)
+VAULT = Path("vault", "agents.kdbx")  # below the root
+UNMADE = (  # what resume and doctor say while `unmade`
+    "the project has no vault here yet, so no lane reads a secret; where no other machine has one, the owner "
+    "makes it with `steward secret create` at their own terminal"
+)
+
+# A request's kind and what it may hold beside it and its lane: any other refuses by name (#664)
+KINDS = {"reads": ("file", "reveal"), "list": (), "write": ("value", *ATTRIBUTES)}
+
+
+def unmade(root: Path) -> bool:
+    """Whether nothing is at the vault's path, not even a link to nothing: what resume, doctor and `create`
+    ask (#584). A path steward cannot look at refuses (`filesystem.probe`), as does a folder that is a link to
+    nothing, such as one on a disk not mounted, through which any look finds nothing."""
+    vault = root / VAULT
+    if probe(stat.S_ISLNK, vault.parent, follow=False) and not probe(lambda mode: True, vault.parent):
+        raise Refused(
+            f"{vault.parent} is a link to nothing, so steward cannot tell whether the project has a vault; "
+            "restore what it links to"
+        )
+    return not probe(lambda mode: True, vault, follow=False)
+
+
+class KeePassXC:
+    """The agent vault (`<root>/vault/agents.kdbx`) through `keepassxc-cli`, with the machine's key file
+    (`<root>/local/keys/agents.keyx`, never synced) and the password the agent holds, on its stdin. Made at
+    unlock: its prefix and tool are project.toml's then, so a caller cannot widen or replace them."""
+
+    name = secrettool.KEEPASSXC_CLI
+
+    def __init__(self, project: Config):
+        self.path = secrettool.tool_path(self.name, "keepassxc_cli", project.keepassxc_cli)
+        self.root, self.prefix = project.root, project.agent_prefix
+        self.vault, self.key_file = self.root / VAULT, self.root / "local" / "keys" / "agents.keyx"
+        self.password = b""
+
+    def answer(self, request: dict, live: Callable[[], bool], by: float, held: int | None = None) -> dict:
+        """A caller's request: the values of entries' fields, its current TOTP code for the field `totp` and
+        never a TOTP secret (SEEDS), a group's names, modified times and TOTP marks, or an entry's field
+        written (WRITTEN), each logged by name before the read or the write, with the lane the caller
+        names, each call of it ended by the deadline `by`. No call starts once `live()` fails, as the agent's
+        session or idle hour ended: the answer then holds fewer values or no names; `secretagent.serve` sends
+        none. A read marked `fd` puts its value in a file the agent makes before the event
+        (`secretrequest.unnamed_file`), in a folder no lane may write, and `secretagent.serve` sends its
+        descriptor with the answer: its caller never writes there. The file a `get` made, which the caller
+        sent open on `held`, is recorded after the event (`secretrequest.recorded`). A request of no kind it
+        serves, or holding what its kind does not (KINDS), refuses by those names."""
+        kind = next((name for name in KINDS if name in request), None)
+        unknown = sorted(map(str, set(request) - {"lane", kind, *KINDS.get(kind, ())}))
+        if kind is None or unknown:
+            refused = Marked(("refused: the vault's agent serves no request of these names",))
+            raise Refusal(*refused.marked("The request names", Written(", ".join(unknown))))
+        lane = request["lane"]
+        if lane is not None and not lanes.NAME.fullmatch(secretrequest.text(lane)):
+            raise ValueError("a request names no lane")
+        if "list" in request:
+            group = secretrequest.text(request["list"])
+            secretrequest.allowed(self.prefix, f"{group}/", "group")
+            events.append(
+                self.root, "secret.list", actor=lanes.actor(lane), data={"group": group}, environ=os.environ
+            )
+            rows = self._rows("group", group, by) if live() else []
+            names = [[modified, path, *([totpcode.TOTP] if totp else [])] for path, modified, totp in rows]
+            return {"names": [name for name in names if name[1].startswith(f"{group}/")]}
+        if "write" in request:
+            entry = secretrequest.text(request["write"])
+            field = next((name for name in ATTRIBUTES if name in request), "password")
+            value = secretrequest.text(request[field if field in ATTRIBUTES else "value"])
+            secretrequest.allowed(self.prefix, entry, "entry")
+            # Its form refuses before the event
+            value = totpcode.stored(entry, value) if field == totpcode.TOTP else value
+            data = {"entry": entry, "field": field}
+            events.append(self.root, "secret.write", actor=lanes.actor(lane), data=data, environ=os.environ)
+            if not live():
+                return {}
+            if field in ATTRIBUTES:
+                self._attribute(entry, field, value, live, by)
+            else:
+                self._write(entry, value, live, by)
+            return {}
+        kind, data = secretrequest.logged(request)
+        for read in data["reads"]:
+            secretrequest.allowed(self.prefix, read["entry"], "entry")
+            if read["field"].casefold() in SEEDS:
+                refused = (
+                    f"refused: no read hands out a TOTP secret; `steward secret {totpcode.TOTP}` "
+                    "prints its code"
+                )
+                raise Refusal(*Marked((refused,)).marked("The field", Written(read["field"])))
+        filed = [read.get("fd") is True for read in request["reads"]]
+        files = [
+            secretrequest.unnamed_file(secretsocket.agent_folder(self.root)) for _ in range(filed.count(True))
+        ]
+        events.append(self.root, kind, actor=lanes.actor(lane), data=data, environ=os.environ)
+        if "file" in data:
+            secretrequest.recorded(self.root, data["file"], held)
+        values, made = [], iter(files)
+        for read, fd in zip(data["reads"], filed, strict=True):
+            if not live():
+                break
+            if read["field"].casefold() == totpcode.TOTP:
+                said = self._code(read["entry"], by).encode()
+            else:
+                entry, shown = read["entry"], ["show", "-s", "-a", read["field"]]
+                said = self.call(shown, [entry], "entry", entry, by).removesuffix(b"\n")  # its line break
+            if fd:
+                secretrequest.filled(next(made), said)
+            else:
+                values.append(os.fsdecode(said))
+        return {"values": values, "files": files}
+
+    def _write(self, entry: str, value: str, live: Callable[[], bool], by: float) -> None:
+        """Make `value` the entry's password: `edit -p` keeps the one it replaces in the entry's history; an
+        entry it cannot edit, as there is none, `add -p` makes in its path's group, which must exist, and
+        refuses where one is already. Each reads the value as the line after the vault's password: `add`
+        starts only while `live()` holds, as `edit` does (`answer`)."""
+        line = value.encode() + b"\n"
+        try:
+            self.call(["edit", "-p"], [entry], "entry", entry, by, line)
+        except Refusal:
+            if live():  # its session or idle hour may have ended while `edit` ran
+                self.call(["add", "-p"], [entry], "entry", entry, by, line)
+
+    def _code(self, entry: str, by: float) -> str:
+        """The entry's current TOTP code (`totpcode.code`), from the secret the export shows for it (`_rows`):
+        an otpauth URI, KeePassXC's own reading of whichever form it keeps the secret in. An entry the export
+        lacks, one without a secret and one whose secret is malformed each refuse, naming it and why."""
+        found = [totp for path, _, totp in self._rows("entry", entry, by) if path == entry]
+        why = "the vault holds no such entry"
+        if found and not found[0]:
+            why = (
+                "the entry has no TOTP secret, which "
+                f"`steward secret set <entry> --field {totpcode.TOTP}` stores"
+            )
+        elif found:
+            try:
+                return totpcode.code(found[0], time.time())
+            except ValueError as error:  # its words are steward's (`totpcode._otp`)
+                why = f"the entry's TOTP secret is malformed: {error}"
+        raise Refusal(*Marked((f"refused: {why}",)).marked("The entry", Written(entry)))
+
+    def _attribute(self, entry: str, field: str, value: str, live: Callable[[], bool], by: float) -> None:
+        """Make `value` the entry's `field` as KeePassXC's own setup keeps it (ATTRIBUTES): the URL in `URL`;
+        a TOTP secret, an otpauth URI, in the protected attribute `otp`, dropping every other attribute that
+        holds a secret (SEEDS): KeePassXC reads the legacy `TOTP Settings` first, and an old secret must not
+        stay beside the new one. keepassxc-cli writes no attribute, so the agent exports the vault as XML,
+        sets it on the entry with a later modified time, imports that into a vault of its own with the same
+        password and key file, and merges that in: the merge takes the newer entry alone, keeping the one it
+        replaces in the entry's history. The export reaches the import through a pipe alone, never a file,
+        whose blocks would keep the whole vault in plain text after its unlink; the imported vault is in a
+        folder of its own beside the socket, removed after. An entry the export lacks refuses: `set` makes
+        one with its password. The import and the merge each start only while `live()` holds, as the export
+        did (`answer`)."""
+        tree = ET.fromstring(self.call(["export", "-f", "xml"], [], "entry", entry, by))
+        *groups, title = entry.split("/")
+        nodes = tree.findall("Root/Group")  # the root group, whose name no path holds
+        for name in groups:
+            nodes = [one for node in nodes for one in node.iterfind("Group") if one.findtext("Name") == name]
+        titled = (node for group in nodes for node in group.iterfind("Entry"))
+        found = [node for node in titled if node.findtext("String[Key='Title']/Value") == title]
+        if not found:
+            refused = "refused: the vault holds no such entry; `steward secret set` makes it with a password"
+            raise Refusal(*Marked((refused,)).marked("The entry", Written(entry)))
+        key, protected, replaced = ATTRIBUTES[field]
+        for string in found[0].findall("String"):
+            if (string.findtext("Key") or "").casefold() in replaced:
+                found[0].remove(string)
+        added = ET.SubElement(found[0], "String")
+        ET.SubElement(added, "Key").text = key
+        ET.SubElement(added, "Value", {"ProtectInMemory": "True"} if protected else {}).text = value
+        modified, form = found[0].find("Times/LastModificationTime"), "%Y-%m-%dT%H:%M:%SZ"
+        then = datetime.datetime.strptime(modified.text or "", form) + datetime.timedelta(seconds=1)
+        modified.text = max(then, datetime.datetime.now(datetime.UTC).replace(tzinfo=None)).strftime(form)
+        xml, (read, write) = ET.tostring(tree), os.pipe()
+        with (
+            open(read, "rb") as source,
+            open(write, "wb") as pipe,
+            tempfile.TemporaryDirectory(dir=secretsocket.agent_folder(self.root)) as made,
+        ):
+
+            def fed() -> None:
+                with contextlib.suppress(BrokenPipeError), pipe:  # an import that ended reads no more
+                    pipe.write(xml)
+
+            feeder = threading.Thread(target=fed)  # the XML may be more than the pipe holds
+            feeder.start()
+            imported = str(Path(made, "entry.kdbx"))
+            argv = [self.path, "import", "-q", "--set-key-file", str(self.key_file), "-p", f"/dev/fd/{read}"]
+            try:
+                if live():  # import reads the password twice, as typed and repeated
+                    secrettool.called(
+                        self.name, [*argv, imported], self.password * 2, "entry", entry, by, "write", (read,)
+                    )
+            finally:
+                source.close()  # so a write the import never read ends, and the thread with it
+                feeder.join()
+            if live():
+                self.call(["merge", "-s"], [imported], "entry", entry, by)
+
+    def _rows(self, what: str, name: str, by: float) -> list[tuple[str, str, str]]:
+        """Each entry's path, modified time and TOTP secret, an otpauth URI or empty. `show` and `ls` print no
+        time, so this reads the vault's CSV export, values too, into the agent, and keeps only these from it.
+        An entry whose title holds a `/` is left out: its path would read as one in a group below (DESIGN
+        §6.5). An export that does not parse refuses in words of steward's alone, quoting none of it."""
+        said = self.call(["export", "-f", "csv"], [], what, name, by)
+        csv.field_size_limit(max(len(said), csv.field_size_limit()))  # a Notes field may hold a PEM bundle
+        try:
+            rows = csv.DictReader(io.StringIO(said.decode(errors="replace")))
+            if not set(COLUMNS) <= set(rows.fieldnames or ()):
+                raise csv.Error
+            listed = [[row[column] for column in COLUMNS] for row in rows]
+            if any(None in row for row in listed):  # a row short of a column
+                raise csv.Error
+        except csv.Error:
+            raise Refusal(
+                f"refused: the CSV {self.name} exported does not hold {', '.join(COLUMNS)} in every row"
+            ) from None
+        # Each path without the root group's name, which the export writes first
+        return [
+            ("/".join([*parent.split("/")[1:], title]), modified, totp)
+            for parent, title, modified, totp in listed
+            if "/" not in title
+        ]
+
+    def call(
+        self, command: list[str], after: list[str], what: str, name: str, by: float, entered: bytes = b""
+    ) -> bytes:
+        """What `keepassxc-cli <command> -q -k <key file> … <vault> <after>` printed by `by`, the password on
+        its stdin and then what is `entered`, the value `edit` and `add` write (`secrettool.called`)."""
+        argv = [self.path, command[0], "-q", "-k", str(self.key_file), *command[1:], str(self.vault), *after]
+        verb = "write" if command[0] in ("edit", "add", "mkdir", "merge") else "read"
+        return secrettool.called(self.name, argv, self.password + entered, what, name, by, verb)

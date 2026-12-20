@@ -27,7 +27,8 @@ from steward import (
     orca,
     plain,
     refusals,
-    secret,
+    secretclient,
+    secretstart,
     syncrules,
 )
 from steward.claudedialogs import bypass_unaccepted
@@ -131,8 +132,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
     check("agent", "OK", agent)
     if config:
         check("secret", *doctorsecrets.secret_tool(config))
-        check("secret.keyring", *secret.autonomy(config, environ))
-        check("secret.agent", *secret.agent(config))
+        check("secret.keyring", *secretstart.autonomy(config, environ))
+        check("secret.agent", *secretclient.agent(config))
         for status, *detail in doctorsecrets.scan(config.root, launches):
             check("secret.scan", status, *detail)
     status = "WARN" if role == "unknown" else "FAIL" if refused else "OK"

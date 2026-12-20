@@ -29,10 +29,10 @@ from steward import (
     expect,
     filesystem,
     handoffsync,
+    keepassxc,
     noask,
     project,
     refusals,
-    secret,
 )
 from steward.memory import claude_memory
 
@@ -316,7 +316,7 @@ def test_a_resume_checks_the_secrets_backend_and_never_prompts(lab, taker, capsy
         )
         return
     if state == "novault":  # no machine has its key file (#584): each later step is made, to the end
-        assert f"WARN: secrets: {secret.UNMADE}\n" in said.out and "key file" not in said.out + said.err
+        assert f"WARN: secrets: {keepassxc.UNMADE}\n" in said.out and "key file" not in said.out + said.err
         assert "run: started a coordinator run here (plain)\n" in said.out and logged(taker, "run.started")
         assert said.out.endswith("resumed: this machine coordinates the project now\n")
         return

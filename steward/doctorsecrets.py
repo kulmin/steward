@@ -10,7 +10,7 @@ import os
 import re
 from pathlib import Path
 
-from steward import dispatch, events, scrub, secret
+from steward import dispatch, events, scrub, secretrequest, secrettool
 from steward.config import Config
 from steward.refusals import Marked, Written
 
@@ -25,14 +25,14 @@ ESCAPE = re.compile(rb'\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])')
 
 
 def secret_tool(config: Config) -> tuple[str, ...]:
-    """The backend `secrets.backend` names, and where steward finds its tool (`secret.located`): for
+    """The backend `secrets.backend` names, and where steward finds its tool (`secrettool.located`): for
     keepassxc, the one `secret unlock` hands the agent. A missing tool fails only while
     `secrets.agent_prefix` lets an agent read anything."""
     named = f"{config.secret_backend} (secrets.backend): "
     keepassxc = config.secret_backend == "keepassxc"
     tool, key = ("keepassxc-cli", "keepassxc_cli") if keepassxc else ("secret-tool", "secret_tool")
     configured, command = getattr(config, key), "unlock" if keepassxc else "run"
-    found = secret.located(tool, configured)
+    found = secrettool.located(tool, configured)
     if found:
         return "OK", named, f"{tool} at ", Written(found)
     if not config.agent_prefix:
@@ -51,10 +51,10 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     writer's scrub read it (`_scanned`): each day file of the event log and each blob, which every write of
     steward's refuses one in (`scrub.check`), so it came from outside steward; and each lane's `<lane>.log`,
     its agent's output. And each file a `secret get --to-file` of this host made that is still there, by
-    this host's record of them in `local/` alone (`secret.left`), never a path a lane may write into the log
-    (#451). A file is read again only once it or the scrub's patterns changed since the last scan (SCANNED),
-    whose entries are untrusted: one without every key is dropped, and its file read again. A place that
-    cannot be read is a WARN by its path."""
+    this host's record of them in `local/` alone (`secretrequest.left`), never a path a lane may write into
+    the log (#451). A file is read again only once it or the scrub's patterns changed since the last scan
+    (SCANNED), whose entries are untrusted: one without every key is dropped, and its file read again. A place
+    that cannot be read is a WARN by its path."""
     local = events.local_dir(root)
     entries = events.stored(local / SCANNED, [SCAN], top=local) or []
     memo = {entry["path"]: entry for entry in entries if entry.keys() >= SCAN.keys()}
@@ -103,7 +103,9 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     with contextlib.suppress(OSError):  # a local/ this caller cannot write scans again next time
         events.replace(local / SCANNED, json.dumps(kept), top=local)
     remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
-    found += [("WARN", *Marked((remove,)).marked("The file", Written(file))) for file in secret.left(root)]
+    found += [
+        ("WARN", *Marked((remove,)).marked("The file", Written(file))) for file in secretrequest.left(root)
+    ]
     scanned = f"{len(logs)} day files of the log, {len(stored)} blobs and {len(printed)} lane logs"
     return found or [("OK", f"no secret-shaped string in {scanned}, and no file `secret get --to-file` left")]
 

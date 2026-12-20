@@ -28,7 +28,6 @@ from steward.refusals import Marked, Refusal, Refused, Written, parts
 SYNC_WAIT = 600.0  # seconds handoff waits for the folder to be in sync toward the devices
 POLL = 1.0  # seconds between its looks at the completion, and at the lanes it told to park (`handoffpark`)
 SENDS = ("sendreceive", "sendonly")  # the folder types whose local changes Syncthing sends
-_say = log.say
 
 
 class Left(Refusal):
@@ -225,4 +224,4 @@ def synced(scan: dict[str, str], devices: dict[str, str], to: str | None, enviro
     if behind:
         late = Marked((f"all but the sync is done; left: the sync, not done after {SYNC_WAIT:g} s; {again}",))
         raise Left(*late.marked("Behind", Written(", ".join(text for _, text in sorted(behind.items())))))
-    _say(f"sync: the Syncthing folder that holds the project is in sync toward {names}")
+    log.say(f"sync: the Syncthing folder that holds the project is in sync toward {names}")

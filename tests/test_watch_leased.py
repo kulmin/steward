@@ -240,6 +240,22 @@ def test_a_watcher_stopped_while_it_starts_stops_cleanly(lab, monkeypatch, where
     assert kinds == (["monitor.started", "monitor.stopped"] if where == "read" else [])
 
 
+def test_a_leased_watcher_gone_over_to_new_code_as_its_root_ended_stops_with_no_lease_read(lab, monkeypatch):
+    # Its first read, from origin, could hold its lock through the network's timeouts from the next root's
+    reads = []
+    monkeypatch.setattr(lease, "hold", lambda *_: reads.append(None))
+    monkeypatch.setattr(process, "ends", lambda pid: lambda: True)
+    monkeypatch.setattr(renewal, "KEPT", {})
+    monkeypatch.setitem(watch.WATCHERS, "leased", watch.Watcher("", {}, lambda *_: None, leased=True))
+    lock = watch.lock_file(lab.root, "leased")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    handed = os.open(lock, os.O_RDWR | os.O_CREAT)  # the lock its code before held over the exec
+    monkeypatch.setenv(renewal.RENEWED, str(handed))
+    assert run_armed(lab.root, monkeypatch, "leased", None, threading.Timer(TIMEOUT, lambda: None)) == 0
+    kinds = [event["kind"] for event in lab.events() if event["kind"].startswith("monitor.")]
+    assert not reads and kinds == ["monitor.stopped"]
+
+
 def test_a_leased_watcher_whose_interval_outlasts_held_ticks_on_the_read_begun_with_the_tick_it_skipped(
     lab, monkeypatch
 ):

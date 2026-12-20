@@ -184,7 +184,7 @@ def _watch(
         said: list[str] = []  # the line said for the last read of the lease that failed or refused (`_holds`)
         kept = renewal.own  # from the code before
         leased = None
-        if watcher.leased:
+        if watcher.leased and not done():  # one gone over as it ended reads no lease: it only stops
             read = functools.partial(_holds, root, name, environ, said, ended is not None)
             leased = _Lease(read, kept.get("since"), max(interval, watch.INTERVAL))
         file, actor = directory / f"{name}.json", f"monitor:{kind}"

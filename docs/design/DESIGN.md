@@ -3599,8 +3599,9 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     step, its errno and the line's check, an `st_uid`, a link or a probe of the lock, then the system's
     words behind their marker where the line says so. An errno the code does not tell apart gets the step
     and the system's words, with no guessed cause or fix. Each fix is safe in every state that reaches it.
-    A refusal imports no module and opens no file to word itself: all it needs is loaded with `secret`,
-    before the first step, so one at the open-file limit still names its own step
+    A refusal imports no module and opens no file to word itself: all it needs is loaded with
+    `secretsocket`, which every way to the agent imports, before the first step, so one at the open-file
+    limit still names its own step
     (`test_at_the_open_file_limit_each_step_to_the_agent_and_back_refuses_as_its_own`). Both tables are
     `secretsocket.STEPS` and `secretsocket.CAUSES`, which every refusal on the way reads
     (`secretsocket.refusal`): `test_design_s_tables_of_the_way_to_the_agent_are_the_ones_the_code_reads` fails

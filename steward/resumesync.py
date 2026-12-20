@@ -24,7 +24,7 @@ from steward import (
     syncshare,
     syncthing,
 )
-from steward.project import INIT_AT_ROOT, register, registry_path
+from steward.project import register, registry_path
 from steward.refusals import Refusal, Refused
 
 PAGE = 1000  # files of Syncthing's need list in one answer
@@ -103,7 +103,7 @@ def register_projects(root: Path, environ: dict[str, str]) -> None:
     try:
         folders = syncthing.rest(environ, "/rest/config/folders")
         index = syncshare.indexed(environ, projects, folders)
-        reasons = syncshare.unsynced(projects, root, plan, folders, index, INIT_AT_ROOT)
+        reasons = syncshare.unsynced(projects, root, plan, folders, index, init.init_step(root))
     except syncthing.SHAPE:
         raise syncthing.Unreachable(syncthing.UNREAD) from None
     if reasons:

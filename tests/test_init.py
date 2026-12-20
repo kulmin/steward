@@ -1173,10 +1173,10 @@ def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_fol
         "the home folder may sync it": f"todo: Syncthing folder home at {isolated_env} may sync {projects}, "
         f"and reads no {projects / '.stignore'}, so it would send what steward's block excludes; add the "
         f"line /Projects to {isolated_env / '.stignore'} (steward changes no folder of yours), then run "
-        f"`steward init` at the project root, which makes {projects} a folder of its own",
+        f"`steward init {projects / 'app'}`, which makes {projects} a folder of its own",
         "one inside": f"todo: Syncthing folder inside at {projects / 'synced'} lies inside {projects}, so it "
         f"never reads {projects / '.stignore'}; remove it in Syncthing's GUI (steward changes no folder of "
-        f"yours, and its files stay on disk), then run `steward init` at the project root, which makes "
+        f"yours, and its files stay on disk), then run `steward init {projects / 'app'}`, which makes "
         f"{projects} a folder of its own",
         "its ID taken": f"todo: Syncthing folder steward-projects is at {isolated_env}, and Syncthing would "
         f"replace it by a folder of that ID, so steward makes none; {steps}",

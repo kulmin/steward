@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
 from steward import dispatch, events, gitrun, linkcheck
-from steward.project import INIT_AT_ROOT, ProjectError, registered
+from steward.project import ProjectError, registered
 from steward.refusals import Marked, Refusal, Refused, Written, parts
 
 # What of the shared repository's config steward's own common directory (`own_common`) copies, by value: its
@@ -55,7 +55,10 @@ def repository(checkout: Path) -> None:
         os.lstat(checkout / ".git")
     except FileNotFoundError:
         if not os.path.lexists(checkout):  # a `[[repos]]` one this machine has yet to clone (#573)
-            raise Refused(f"{checkout} is not cloned here; {INIT_AT_ROOT}, which clones it") from None
+            # Only the checkout is at hand here, not its project's root, so the step names no root
+            raise Refused(
+                f"{checkout} is not cloned here; run `steward init` at the project root, which clones it"
+            ) from None
         raise Refused(
             f"{checkout} has no .git, so it is no checkout of a git repository; replace it with a clone of "
             "its repository"

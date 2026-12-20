@@ -178,7 +178,8 @@ def _synced(root: Path, environ: Mapping[str, str], unattended: bool) -> None:
         if not events.same(found, root) and register(found, environ):
             print(log.inert(f"registered: {found}"))
     text = _blocked(projects, root, environ, unattended)
-    print(log.inert(log.recordable(*syncshare.share(projects, root, (roots, text, text), environ))))
+    shared = syncshare.share(projects, root, (roots, text, text), environ, init_step(root))
+    print(log.inert(log.recordable(*shared)))
 
 
 def _blocked(

@@ -79,7 +79,16 @@ def told(root: Path, environ: Mapping[str, str], name: str) -> set[str]:
 
 def registered() -> dict[str, Watcher]:
     """`WATCHERS` with every watcher in it, whichever modules a caller imported before: read it here."""
-    from steward import checks, expectwatch, githubwatch, inboxwatch, lanewatch, restart, syncplan, toolwatch  # noqa: F401 - register theirs, import this
+    from steward import (  # noqa: F401 - register theirs, import this
+        checks,
+        expectwatch,
+        githubwatch,
+        inboxwatch,
+        lanewatch,
+        restartwatch,
+        syncplan,
+        toolwatch,
+    )
 
     return WATCHERS
 

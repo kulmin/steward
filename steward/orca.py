@@ -47,8 +47,8 @@ STALE = "terminal_handle_stale"  # its code for a terminal it forgot (recorded: 
 # Its code for a call its app cannot take now, as while it restarts and no app runs (orca-ide 1.4.310's CLI)
 UNAVAILABLE = "runtime_unavailable"
 # Seconds a lane's own call goes on trying while Orca answers UNAVAILABLE, every RETRY: past the gap of a
-# restart of its app (`restart`: its end, its start and READY_WAIT), so a lane's report reaches the Orca that
-# runs after it, though the lane holds nothing that keeps a restart off (#631)
+# restart of its app (`restartwatch`: its end, its start and READY_WAIT), so a lane's report reaches the Orca
+# that runs after it, though the lane holds nothing that keeps a restart off (#631)
 GAP, RETRY = 300.0, 2.0
 # How Orca's error starts when git refused its removal of a worktree, which Orca then ran to its end
 # (recorded: `worktree-rm-refused.json`; orca-ide 1.4.305 and 1.4.310 answer their own failure to delete what

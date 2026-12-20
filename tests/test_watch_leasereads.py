@@ -160,7 +160,7 @@ def test_a_signal_that_lands_while_the_lease_read_starts_a_git_acts_on_the_main_
             raised.append(error)
 
     monkeypatch.setattr(children, "_running", set())
-    handler = signal.signal(signal.SIGINT, children.leave)
+    signal.signal(signal.SIGINT, children.leave)
     reader = threading.Thread(target=read)
     try:
         with pytest.raises(KeyboardInterrupt):  # what `leave` makes of a SIGINT, at once
@@ -169,5 +169,4 @@ def test_a_signal_that_lands_while_the_lease_read_starts_a_git_acts_on_the_main_
     finally:
         handled.set()
         reader.join()
-        signal.signal(signal.SIGINT, handler)
     assert not raised

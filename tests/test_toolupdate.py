@@ -289,11 +289,8 @@ def test_the_tool_s_files_change_only_while_no_steward_loads_them_and_no_stop_cu
         os.close(descriptor)
     assert loading.wait(timeout=WAIT) == 0
     stops = []
-    handler = signal.signal(signal.SIGTERM, lambda *_: stops.append(None))
-    try:
-        with toolupdate._swapping(lab.tool):
-            signal_self(signal.SIGTERM)  # `steward watch tool` and `steward resume` have one thread alone
-            assert not stops
-        assert stops
-    finally:
-        signal.signal(signal.SIGTERM, handler)
+    signal.signal(signal.SIGTERM, lambda *_: stops.append(None))
+    with toolupdate._swapping(lab.tool):
+        signal_self(signal.SIGTERM)  # `steward watch tool` and `steward resume` have one thread alone
+        assert not stops
+    assert stops

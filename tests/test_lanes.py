@@ -5739,7 +5739,7 @@ def test_a_call_ends_on_time_though_a_detached_child_holds_its_output_and_kills_
             time.sleep(0.05)
         signal_self(signal.SIGUSR1)
 
-    stopping, handler = threading.Thread(target=stop), signal.getsignal(signal.SIGUSR1)
+    stopping = threading.Thread(target=stop)
     began = time.monotonic()
     try:
         if ended == "answered":
@@ -5766,7 +5766,6 @@ def test_a_call_ends_on_time_though_a_detached_child_holds_its_output_and_kills_
     finally:
         if stopping.is_alive():
             stopping.join()
-        signal.signal(signal.SIGUSR1, handler)
         for held in (member, escaped):
             with contextlib.suppress(FileNotFoundError, ProcessLookupError):
                 os.kill(int(held.read_text()), signal.SIGKILL)

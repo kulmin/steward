@@ -148,7 +148,7 @@ def _watch(
     printing it. Gone over to the tool's new code (`Renewal`), it is the same watcher to every reader: no
     event, no START, and its `started_at`, as `alarmcheck` reads it."""
     renewal = renewal or Renewal()
-    watcher, directory = watch.WATCHERS[kind], cache.monitors_dir(root)
+    watcher, directory = watch.registered()[kind], cache.monitors_dir(root)
     name = f"{kind} {group}" if group else kind
     runs = f"steward cannot take the lock of `steward watch {name}`, so it does not run"
     owns = watcher.owns(root, group, environ)  # first, so a group it refuses leaves no lock file behind

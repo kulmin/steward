@@ -55,7 +55,7 @@ class Watcher(NamedTuple):
     unheld: Callable[[object], None] = lambda owned: None
 
 
-WATCHERS: dict[str, Watcher] = {}  # each watcher's module registers it (`names`)
+WATCHERS: dict[str, Watcher] = {}  # each watcher's module registers it (`registered`)
 
 
 def told(root: Path, environ: Mapping[str, str], name: str) -> set[str]:
@@ -77,11 +77,16 @@ def told(root: Path, environ: Mapping[str, str], name: str) -> set[str]:
     return causes
 
 
-def names() -> list[str]:
-    """Every watcher's name, sorted: the ones `steward watch` takes."""
+def registered() -> dict[str, Watcher]:
+    """`WATCHERS` with every watcher in it, whichever modules a caller imported before: read it here."""
     from steward import checks, expectwatch, githubwatch, inboxwatch, lanewatch, restart, syncplan, toolwatch  # noqa: F401 - register theirs, import this
 
-    return sorted(WATCHERS)
+    return WATCHERS
+
+
+def names() -> list[str]:
+    """Every watcher's name, sorted: the ones `steward watch` takes."""
+    return sorted(registered())
 
 
 def instances(root: Path) -> list[str]:

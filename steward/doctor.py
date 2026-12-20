@@ -35,7 +35,7 @@ from steward.claudedialogs import bypass_unaccepted
 from steward.codexhome import owner_config
 from steward.config import ConfigError, load
 from steward.inbox import kept
-from steward.init import quoted
+from steward.init import init_step
 from steward.project import ProjectError, resolve, working_dir
 from steward.refusals import Written
 from steward.repositories import clones
@@ -184,10 +184,11 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         if why and chosen == "plain" and plain.tmux(environ):  # what `plain.spawn` refuses
             check("tmux.server", "FAIL", why, "; until then, `lane start` refuses")
     if coordinator and reachable:
-        init = f"run `steward init {quoted(config.root)}`"
         check(
             "orca.project",
-            *doctortools.orca_repo(config.root, config.root, environ, init, config.primary_slug),
+            *doctortools.orca_repo(
+                config.root, config.root, environ, init_step(config.root), config.primary_slug
+            ),
         )
         for source in clones(config):
             check(

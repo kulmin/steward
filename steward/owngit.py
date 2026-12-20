@@ -55,6 +55,7 @@ def repository(checkout: Path) -> None:
         os.lstat(checkout / ".git")
     except FileNotFoundError:
         if not os.path.lexists(checkout):  # a `[[repos]]` one this machine has yet to clone (#573)
+            # Only the checkout is at hand here, not its project's root, so the step names no root
             raise Refused(
                 f"{checkout} is not cloned here; run `steward init` at the project root, which clones it"
             ) from None

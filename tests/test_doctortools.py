@@ -218,7 +218,7 @@ def test_doctor_registers_a_clone_orca_lacks_and_warns_when_orca_refuses_or_hide
     (added, hidden, refused) = orca_repos()
     assert added == ("OK", f"{app}, registered now")
     # A diagnostic never overrides the owner's setting of a clone Orca had; it names the fix.
-    shows = f"`steward init '{project}'` shows them"
+    shows = f"run `steward init '{project}'`, which shows them"
     assert hidden == ("WARN", f"{lib} hides its lane worktrees in Orca; {shows}")
     assert refused[0] == "WARN" and f"Not a valid git repository: {broken}" in refused[1]
     assert orca_repos()[:2] == [("OK", str(app)), hidden]

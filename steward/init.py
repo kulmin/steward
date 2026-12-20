@@ -83,9 +83,7 @@ def _init(root: Path, environ: dict[str, str], new: bool, unattended: bool) -> i
         )
     toml = root / "project.toml"
     if toml.exists() and new:
-        raise ProjectError(
-            f"{root} has a project.toml already, so it is no new project; run `steward init {quoted(root)}`"
-        )
+        raise ProjectError(f"{root} has a project.toml already, so it is no new project; {init_step(root)}")
     if not toml.exists():
         # Only `--new` writes one under ~/Projects or in a Syncthing folder: a second machine waits for the
         # one that syncs in, with steward's block of ~/Projects/.stignore written before it accepts the
@@ -100,8 +98,8 @@ def _init(root: Path, environ: dict[str, str], new: bool, unattended: bool) -> i
             step := wait if under else ignorefile.synced(root, below=True, step=wait, keeps_out=False)
         ):
             raise ProjectError(
-                f"{root} has no project.toml yet; {step}, or, for a project on no other machine yet, run "
-                f"`steward init --new {quoted(root)}`"
+                f"{root} has no project.toml yet; {step}, or, for a project on no other machine yet, "
+                f"{init_step(root, new=True)}"
             )
         root.mkdir(parents=True, exist_ok=True)
         with toml.open("x", encoding="utf-8") as file:
@@ -180,7 +178,8 @@ def _synced(root: Path, environ: Mapping[str, str], unattended: bool) -> None:
         if not events.same(found, root) and register(found, environ):
             print(log.inert(f"registered: {found}"))
     text = _blocked(projects, root, environ, unattended)
-    print(log.inert(log.recordable(*syncshare.share(projects, root, (roots, text, text), environ))))
+    shared = syncshare.share(projects, root, (roots, text, text), environ, init_step(root))
+    print(log.inert(log.recordable(*shared)))
 
 
 def _blocked(
@@ -196,7 +195,7 @@ def _blocked(
         print(log.inert(f"written: steward's block of {path}"))
     elif unattended:  # which checked the projects' own lines alone
         own = f"ok: no project's line to add to steward's block of {path}"
-        print(log.inert(f"{own}; `steward init {quoted(root)}` adds each other checkout made since"))
+        print(log.inert(f"{own}; {init_step(root)}, which adds each other checkout made since"))
     else:
         print(log.inert(f"ok: steward's block of {path} is as steward writes it"))
     for line, syncs in syncblock.dropped(path, kept, text):
@@ -206,6 +205,11 @@ def _blocked(
     for fault in found.values() if unattended else ():
         print(log.inert(log.recordable(LEFT_OUT, *refusals.parts(fault))))
     return text
+
+
+def init_step(root: Path, *, new: bool = False) -> str:
+    """The step that sends the owner to `steward init` at `root`, worded once for every message naming it."""
+    return f"run `steward init {'--new ' if new else ''}{quoted(root)}`"
 
 
 def quoted(root: Path) -> str:
@@ -237,7 +241,7 @@ def guard_root(root: Path, *, write: bool = True) -> dict[str, tuple[bool, str]]
     (`noask.CODEX_ROOT`): whether the file holds it all, and a line that says so, or what was written and
     gives the agent, then each step that mends the rest. What nothing sets is written, beside what the file
     holds (`noask.guarded`), unless the caller only looks (`write`); all else in it stays as it is."""
-    found, init = {}, f"run `steward init {quoted(root)}` from a normal shell"
+    found, init = {}, f"{init_step(root)} from a normal shell"
     for agent, name in noask.NO_ASK_FILES.items():
         path, text, did, steps = root / name, None, [], []
         lacks: dict[str, str | None] = {}  # none named of a file steward cannot read

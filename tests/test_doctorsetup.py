@@ -306,6 +306,15 @@ def test_doctor_warns_instead_of_ok_while_an_override_moves_claudes_memory_away(
     )
 
 
+def test_doctor_names_init_at_the_root_for_a_root_that_is_no_git_repository(project):
+    shutil.rmtree(project / ".git")
+    assert doctorsetup.root_repo(project) == (
+        "WARN",
+        "not a git repository of its own, so Orca cannot host the coordinator here; "
+        f"run `steward init '{project}'`",
+    )
+
+
 @pytest.mark.parametrize("damage", ["a missing commit", "no HEAD", "commit text that is not UTF-8"])
 def test_doctor_names_the_fix_for_a_root_repository_it_cannot_read(project, monkeypatch, damage):
     # A damaged .git, or one a Syncthing folder synced in part: git fails on it, or does not take it for one.

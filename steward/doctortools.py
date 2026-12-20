@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 
 from steward import gitrun, orca, refusals
-from steward.init import quoted
+from steward.init import init_step
 from steward.orca import said
 from steward.refusals import Written
 
@@ -61,8 +61,7 @@ def orca_repo(
     except (refusals.Refusal, OSError) as error:  # the lock it takes (`orca._alone`), steward's cause first
         return "WARN", *refusals.parts(error)
     if outcome == "hidden":
-        shows = f"`steward init {quoted(root)}` shows them"
-        return "WARN", f"{path} hides its lane worktrees in Orca; {shows}"
+        return "WARN", f"{path} hides its lane worktrees in Orca; {init_step(root)}, which shows them"
     return "OK", f"{path}, registered now" if outcome == "added" else str(path)
 
 

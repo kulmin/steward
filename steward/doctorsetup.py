@@ -24,7 +24,7 @@ from steward import (
     syncthing,
 )
 from steward.config import Config
-from steward.init import ORCA_REMOVE, guard_root, quoted
+from steward.init import ORCA_REMOVE, guard_root, init_step
 from steward.memory import UNMERGED, claude_memory, memory_overrides
 from steward.move import MOVED, claude_dirs, move_record, moved_from, own_gits
 from steward.orca import said
@@ -39,7 +39,7 @@ def root_repo(root: Path) -> tuple[str, ...]:
     out, with no remote and a `.git` no Syncthing folder syncs, since it stays on this machine (§6.3). A
     remote's remedy is words, never a command: git writes a config through a link, a `.git` file or a
     `commondir`, which a lane may have made (§6.5), and a name may hold what no printed command can."""
-    init = f"run `steward init {quoted(root)}`"
+    init = init_step(root)
     if not (root / ".git").exists():  # none at all, or the working tree of a directory above
         return "WARN", f"not a git repository of its own, so Orca cannot host the coordinator here; {init}"
     if not made_by_steward(root):  # a code checkout's, none for Orca to check out, or one git cannot read
@@ -69,7 +69,7 @@ def sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
     holds it (`handoffsync.folder_of`, which also refuses one paused or sending nothing) must load that
     `.stignore`, in Syncthing's own words where it cannot, and be shared with another device
     (`handoffsync.peers_of`). Each fix is named; `steward init` writes the block and makes the folder."""
-    projects, init = syncrules.projects(environ), f"run `steward init {quoted(root)}`"
+    projects, init = syncrules.projects(environ), init_step(root)
     found: list[tuple[str, ...]] = []
     try:
         path = projects / ".stignore"
@@ -123,7 +123,7 @@ def memory(root: Path, environ: dict[str, str], synced: bool, repos: set[str]) -
     and each Syncthing conflict copy there, by resume's test (`syncrules.copied`) of a root whose `[[repos]]`
     are named `repos` (§6.3)."""
     shared, link = root / "memory", claude_memory(root, environ)
-    init, path = f"run `steward init {quoted(root)}`", f"Claude's memory path {link}"
+    init, path = init_step(root), f"Claude's memory path {link}"
     overrides = [("WARN", warning) for warning in memory_overrides(root, environ)]
     unmerged = re.compile(UNMERGED.format(host=events.HOST_ID.pattern, day=r"\d{4}-\d{2}-\d{2}"))
     if events.same(link, shared) and shared.is_dir() and not synced:
@@ -170,7 +170,7 @@ def moved(project: Config, environ: dict[str, str], reachable: bool) -> list[tup
     of steward's that leads into it, which `steward init` clears (`move.finish`); and each Orca repo there,
     which only the owner can remove. One that cannot be looked at is named, never read as nothing left."""
     root = project.root
-    init = f"run `steward init {quoted(root)}`"
+    init = init_step(root)
     try:
         old, recorded, folders = moved_from(root), move_record(root), move.paused(root)
     except OSError as error:

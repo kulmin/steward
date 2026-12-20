@@ -59,7 +59,6 @@ from steward.project import resolve, working_dir
 
 AGAIN = "; `steward resume` again is safe"
 _say = handoff._say
-_written = repositories.written
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -109,7 +108,9 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
             resumecode.stale_virtualenvs(root, tree)
         skipped = "" if all(ran) else ", but for each setup skipped above"
         _say(f"code: every repo is cloned or fetched, its submodules initialised and its setup run{skipped}")
-        _written(memory.claude_memory(root, environ), stat.S_IFLNK, lambda: memory.link_memory(root, environ))
+        repositories.written(
+            memory.claude_memory(root, environ), stat.S_IFLNK, lambda: memory.link_memory(root, environ)
+        )
         for warning in memory.memory_overrides(root, environ):
             _say(f"WARN: {warning}")
         # Each agent's guard at the root: Syncthing carries no dot name, and a root made before #448 has none

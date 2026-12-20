@@ -24,7 +24,6 @@ from steward.dispatch import Marked, Refusal, Refused, Written, parts
 INSTALLED = "installed"  # in `local/`: the tool's commit this host last ran `install` at for the project
 INSTALL_WAIT = 600  # seconds the tool's `install` may take
 LOADING = 60  # seconds its update waits for the stewards that load its code, each a moment
-_written = repositories.written
 
 
 @contextlib.contextmanager
@@ -77,7 +76,7 @@ def update(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
             raise
         if installs := installed != f"{head}\n".encode():
             _install(tool, output)
-            _written(record, stat.S_IFREG, lambda: events.replace(record, f"{head}\n", top=top))
+            repositories.written(record, stat.S_IFREG, lambda: events.replace(record, f"{head}\n", top=top))
     ran = "and installed again" if installs else "installed"
     said = f"tool: {tool} holds origin's {branch}, at {head[:12]}, {ran}"
     return said, head != started or bool(renewal.changed()), installs

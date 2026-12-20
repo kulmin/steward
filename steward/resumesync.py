@@ -28,7 +28,6 @@ from steward.project import register, registry_path
 
 PAGE = 1000  # files of Syncthing's need list in one answer
 _say = handoff._say
-_written = repositories.written
 
 
 def synced(root: Path, project: config.Config, steal: bool, environ: dict[str, str]) -> lease.Lease | None:
@@ -106,7 +105,9 @@ def register_projects(root: Path, environ: dict[str, str]) -> None:
         raise Refusal(*reasons[0])
     handoff._folder(root, environ)
     for found in [*roots, root]:
-        if _written(registry_path(environ), stat.S_IFREG, functools.partial(register, found, environ)):
+        if repositories.written(
+            registry_path(environ), stat.S_IFREG, functools.partial(register, found, environ)
+        ):
             _say(f"registered: {found}")
     faults, *_ = syncplan.write(projects, environ, functools.partial(syncplan.added, projects, root))
     _say(f"projects: {len(roots)} under {projects} registered, and steward's block of .stignore written")

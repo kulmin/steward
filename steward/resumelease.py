@@ -16,7 +16,6 @@ from steward.dispatch import Marked, Refusal, Refused, parts
 STEAL = "only with the owner's explicit OK, `steward resume --steal --reason \"<the owner's words>\"`"
 WITHOUT = "taken over without it, by --steal"  # the warning of what the owner's steal goes on without
 _say = handoff._say
-_written = repositories.written
 
 
 def held_refusal(error: Exception, epoch: int) -> Refusal:
@@ -122,7 +121,7 @@ def record_vouched(root: Path, previous: lease.Lease | None) -> None:
             for lane, digest in parked:
                 found.setdefault(lane, (digest, None))
 
-    _written(events.local_dir(root) / lease.VOUCHED, stat.S_IFREG, vouch)
+    repositories.written(events.local_dir(root) / lease.VOUCHED, stat.S_IFREG, vouch)
     _say(f"parked: the lease's release vouches for {', '.join(lane for lane, _ in parked) or 'no lane'}")
     if previous and previous.released_at:  # a steal takes over no request
         taken, skipped = expect.take(root, previous.requests, previous.released_at)

@@ -51,7 +51,6 @@ from steward import (
     secretclient,
     shapes,
     watch,
-    watchcmd,
 )
 from steward.project import resolve, working_dir
 from steward.refusals import Marked, Refused, parts
@@ -169,8 +168,10 @@ def _days(log: Path) -> list[Path]:
 
 def _stop_watchers(root: Path) -> dict[str, str | None]:
     """Stop each `steward watch` running on this host, found by the lock it holds, as project.toml may no
-    longer name its group, as a Monitor's stop does (SIGTERM, on which it logs its final cursor), and wait
-    until its lock is free; returns each one's final cursor."""
+    longer name its group, as a Monitor's stop does (SIGTERM), and wait until its lock is free; returns each
+    one's final cursor: the last event it printed, as its file holds it, and only an id steward makes
+    (`eventread.ID`), as a hand or a lane may write that file, a few KB long, and the `handoff` event would
+    then need a blob, whose store a lane may have planted (#291)."""
     cursors, kinds = {}, watch.names()
     for lock in sorted(handoffchecks.names_in(cache.monitors_dir(root))):
         name = lock.removesuffix(".lock")  # `checks <group>` too
@@ -188,7 +189,8 @@ def _stop_watchers(root: Path) -> dict[str, str | None]:
                 raise Refused(f"`steward watch {name}` (pid {pid}) did not stop; stop it yourself")
             time.sleep(0.05)
         monitor = shapes.stored(file, cache.MONITOR, top=safefiles.local_dir(root)) or {}
-        cursors[name] = watchcmd._cursor({"last_event": monitor.get("last_event")})
+        last = monitor.get("last_event")
+        cursors[name] = last if last and eventread.ID.fullmatch(last) else None
         _say(f"monitor: stopped `steward watch {name}`, its final cursor {cursors[name] or '-'}")
     return cursors
 

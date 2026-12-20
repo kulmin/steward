@@ -90,8 +90,7 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     checks.quiet()
     assert checks.process.poll() is None
     assert runs.read_text().split() == ["start", "end"]  # and knows that the next is due in a day
-    assert len(logged(lab.root, "monitor.started")) == 3 and not logged(lab.root, "monitor.stopped")
-    assert tool_kinds(lab) == ["monitor.started", "tool.stuck", *["tool.stuck", "tool.updated"] * 2]
+    assert tool_kinds(lab) == ["tool.stuck", *["tool.stuck", "tool.updated"] * 2]
 
 
 @pytest.mark.parametrize("ends", ["stopped", "root", "refused", "role"])
@@ -99,8 +98,8 @@ def test_a_watcher_that_ends_as_it_goes_over_to_new_code_reads_as_stopped(lab, l
     # The new code's first step sends the stop, before its handler is in place, so it lands in the exec, or
     # ends the root the watcher runs for, before its start checks that root (#749), or makes the new code
     # take a group for this watcher, which then refuses its start as a usage error (#753); or the new code's
-    # role gate refuses the watcher before its start runs at all (#761). However it ends, the start its code
-    # before recorded reads as stopped once its process is gone, by its lock (`watch.running`), and not before
+    # role gate refuses the watcher before its start runs at all (#761). However it ends, it reads as stopped
+    # once its process is gone, by its lock (`watch.running`), and not before
     root = subprocess.Popen(["sleep", "600"])
     watcher = watching(f"lanes --parent {root.pid}", lab.root, launcher=(launcher,))
     assert watcher.line().startswith("START ") and watch.running(lab.root, "lanes")
@@ -128,7 +127,7 @@ def test_a_watcher_that_ends_as_it_goes_over_to_new_code_reads_as_stopped(lab, l
         assert watcher.process.wait(timeout=20) == (2 if ends == "refused" else 0)
     root.kill()
     root.wait()
-    assert len(logged(lab.root, "monitor.started")) == 1 and not watch.running(lab.root, "lanes")
+    assert not watch.running(lab.root, "lanes")
 
 
 @pytest.mark.parametrize(
@@ -165,7 +164,6 @@ def test_a_watcher_stays_on_its_code_while_the_new_code_refuses_its_arguments(
     assert b"NEW" not in watcher.buffer + watcher.process.stdout.read()
     root.kill()
     root.wait()
-    assert [len(logged(lab.root, kind)) for kind in ("monitor.started", "monitor.stopped")] == [1, 1]
 
 
 @pytest.mark.parametrize("state", ["detached", "diverged", "dirty", "install", "mode", "revert", "untracked"])

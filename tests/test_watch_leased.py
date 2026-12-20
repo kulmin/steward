@@ -212,9 +212,9 @@ def test_a_leased_watcher_that_hastens_rests_its_interval_after_a_tick_it_skippe
     "where", ["read", "lock"], ids=["in its first lease read", "while it waits for its lock"]
 )
 def test_a_watcher_stopped_while_it_starts_stops_cleanly(lab, monkeypatch, where):
-    # It caught a stop only once its first lease read, the monitor save and its start event were done, so a
-    # stop before took the signal's default action: no stop event, and in a test the pytest worker's end
-    # (#746). Each stop here is sent from inside the start, so it lands there however fast the host is.
+    # It caught a stop only once its first lease read and the monitor save were done, so a stop before took
+    # the signal's default action: in a test, the pytest worker's end (#746). Each stop here is sent from
+    # inside the start, so it lands there however fast the host is.
     hold(lab.origin, host(lab.root))
     ticks, stuck, read = [], [], lease.hold
 
@@ -239,8 +239,6 @@ def test_a_watcher_stopped_while_it_starts_stops_cleanly(lab, monkeypatch, where
         hang = threading.Timer(TIMEOUT, stuck.append, (None,))
         assert run_armed(lab.root, monkeypatch, "leased", None, hang) == 0
     assert not (stuck or ticks)
-    kinds = [event["kind"] for event in lab.events() if event["kind"].startswith("monitor.")]
-    assert kinds == (["monitor.started", "monitor.stopped"] if where == "read" else [])
 
 
 def test_a_leased_watcher_gone_over_to_new_code_as_its_root_ended_ends_with_no_lease_read(lab, monkeypatch):

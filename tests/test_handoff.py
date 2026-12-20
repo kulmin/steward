@@ -21,6 +21,7 @@ from systemfixtures import write_script
 
 from steward import (
     blobs,
+    cache,
     cli,
     handoff,
     handoffsync,
@@ -89,19 +90,25 @@ def test_a_handoff_logs_its_event_releases_the_lease_at_its_epoch_and_waits_for_
 
 
 def test_a_handoff_stops_each_watcher_here_and_logs_its_final_cursor(lab, syncthing, watching, capsys):
-    # One of them runs the checks of a group project.toml no longer declares: it runs on all the same
+    # One of them runs the checks of a group project.toml no longer declares: it runs on all the same. The
+    # other's file, which a lane may write, names a last event a few KB long, which the cursor would carry
+    # into a blob (#291): only an id steward makes is named.
     toml = (lab.root / "project.toml").read_text()
     check = '\n[[checks]]\nname = "old"\ngroup = "old"\ncommand = ["true"]\ninterval = 60\ntimeout = 5\n'
     (lab.root / "project.toml").write_text(toml + check)
+    files = {name: cache.monitors_dir(lab.root) / f"{name}.json" for name in ("lanes", "checks old")}
+    files["lanes"].parent.mkdir(parents=True, exist_ok=True)
+    files["lanes"].write_text(json.dumps({"last_event": "e" * 5000}))
     watchers = [watching(name, lab.root) for name in ("lanes", "checks old")]
     assert [watcher.line().split()[:2] for watcher in watchers] == [["START", "lanes"], ["START", "checks"]]
     (lab.root / "project.toml").write_text(toml)
     assert cli.main(["handoff"]) == 0
     assert [watcher.process.wait(timeout=10) for watcher in watchers] == [0, 0]
     assert not watch.running(lab.root, "lanes") and not watch.running(lab.root, "checks old")
-    stopped = {event["data"]["watcher"]: event["data"]["cursor"] for event in logged(lab, "monitor.stopped")}
     (event,) = logged(lab, "handoff")
-    assert event["data"]["cursors"] == stopped and set(stopped) == {"lanes", "checks old"}
+    last = {name: json.loads(file.read_text())["last_event"] for name, file in files.items()}
+    assert last["lanes"] == "e" * 5000  # as each one's file holds it once it stopped
+    assert event["data"]["cursors"] == {"lanes": None, "checks old": last["checks old"]}
     assert "monitor: stopped `steward watch checks old`" in capsys.readouterr().out
 
 
@@ -153,8 +160,8 @@ def test_a_handoff_checks_the_state_now_in_each_state_a_run_starts_in(
     # and then a watcher started (`restarted`). Every other start refuses at the LEASE line before any check
     # (`…not_hold_the_lease`, `…new_work_and_a_release_by_hand`). In each, with the vault's agent unlocked
     # since, as commands without the lease may, a checkout dirtied since refuses; once it is clean, a run
-    # stops the watcher, locks the agent and writes each event once for the work before it: again after a
-    # watcher's start with no lease
+    # stops the watcher, locks the agent and writes each event once for the work before it: a watcher's start
+    # alone is no new work
     if not leased:
         monkeypatch.setattr(handoff.lease, "arbiter", lambda project: None)  # no ops or primary repo
     log = f"{lab.root.name}/state/log/{host(lab.root)}"
@@ -193,9 +200,8 @@ def test_a_handoff_checks_the_state_now_in_each_state_a_run_starts_in(
         assert cli.main(["handoff"]) == 0
         served.result()
     assert asked == [{"lock": True}] and not watch.running(lab.root, "lanes")
-    anew = before == "restarted" and not leased  # with no lease, the watcher's start is new work to hand off
     counts = [len(logged(lab, kind)) for kind in ("handoff", "run.ended", "lease.released")]
-    assert counts == [1 + anew, 1 + anew, int(leased)]
+    assert counts == [1, 1, int(leased)]
 
 
 def test_a_handoff_whose_release_fails_runs_again_writing_each_event_once(lab, syncthing, capsys):

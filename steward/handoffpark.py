@@ -8,8 +8,8 @@ import time
 from pathlib import Path
 
 from steward import expect, handoffsync, laneaction, laneretire, lanes, log
-from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.park import briefed
+from steward.refusals import Marked, Refusal, Refused, Written, parts
 
 PARK_WAIT = 600.0  # seconds `--park` waits for the lanes it told to report done
 # What `--park` tells each live lane (`steward lane send`)

@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from steward import events
-from steward.dispatch import Denied, Marked, Refusal, Written, restorable
+from steward.refusals import Denied, Marked, Refusal, Written, restorable
 
 
 @contextlib.contextmanager

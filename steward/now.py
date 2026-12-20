@@ -33,18 +33,18 @@ from steward import (
     checks,
     clock,
     config,
-    dispatch,
     events,
     expect,
+    gitrun,
     lanes,
     lease,
     log,
     plain,
     watch,
 )
-from steward.dispatch import Refused, parts
 from steward.lanes import as_text
 from steward.project import resolve, working_dir
+from steward.refusals import Refused, parts
 
 LIVE = ("starting", "running", "asked")
 # Where the host says how much memory is available, which the floor is held against (`host_memory`): Linux;
@@ -122,7 +122,7 @@ def sections(
         elif row["status"] == "parked":  # what `steward resume` lists for its re-dispatch (§6.6 step 8)
             # Its head only as steward writes one: a lane can write a park in root's form
             head = (state.parked or {}).get("head") if state else None
-            at = f" at {head[:12]}" if isinstance(head, str) and dispatch.SHA.fullmatch(head) else ""
+            at = f" at {head[:12]}" if isinstance(head, str) and gitrun.SHA.fullmatch(head) else ""
             # A command names a lane id alone: any other id is the log's text, which a lane may write
             named = lanes.NAME.fullmatch(row["id"])
             then = (

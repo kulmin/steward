@@ -8,8 +8,20 @@ import contextlib
 import time
 from pathlib import Path
 
-from steward import clock, config, dispatch, events, handoffchecks, plain, renewal, secret, toolupdate, watch
-from steward.dispatch import Marked, Refused, Written, parts
+from steward import (
+    clock,
+    config,
+    dispatch,
+    events,
+    handoffchecks,
+    owngit,
+    plain,
+    renewal,
+    secret,
+    toolupdate,
+    watch,
+)
+from steward.refusals import Marked, Refused, Written, parts
 
 LASTING = 3600  # seconds `watch tool` tries again before it says what keeps failing
 
@@ -55,7 +67,7 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
         head = ""
         with contextlib.suppress(*watch.ERRORS):  # none where the tool has no checkout steward may ask
             shown = ("rev-parse", "HEAD", "--symbolic-full-name", "HEAD")  # its commit, and its branch
-            head = dispatch.source_git(handoffchecks.tool_checkout()[0], *shown, check=False)
+            head = owngit.source_git(handoffchecks.tool_checkout()[0], *shown, check=False)
         cause = plain.fitted(Written(head), f" {written}: ", *why.split()[0])
         if cause in told:
             return

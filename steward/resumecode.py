@@ -10,8 +10,20 @@ import re
 import subprocess
 from pathlib import Path
 
-from steward import config, dispatch, events, init, log, move, process, repositories
-from steward.dispatch import Marked, Refusal, Refused, Written
+from steward import (
+    config,
+    events,
+    filesystem,
+    gitfetch,
+    gitrun,
+    init,
+    log,
+    move,
+    owngit,
+    process,
+    repositories,
+)
+from steward.refusals import Marked, Refusal, Refused, Written
 
 SETUP_WAIT = 3600  # seconds a repo's `setup` may take, as long as a lane's whole checkout (`dispatch`)
 _say = log.say
@@ -43,7 +55,7 @@ def stale_virtualenvs(root: Path, checkout: Path) -> bool:
 
     found = []
     if events.real(checkout) == os.path.join(events.real(root), checkout.relative_to(root)):  # else a link
-        for top, dirs, files in dispatch.walk(checkout):  # enters no link, by a stack, so no depth raises
+        for top, dirs, files in filesystem.walk(checkout):  # enters no link, by a stack, so no depth raises
             if "pyvenv.cfg" in files and made(Path(top)):
                 found.append(top)
             dirs[:] = [name for name in dirs if name != ".git"]
@@ -57,22 +69,22 @@ def stale_virtualenvs(root: Path, checkout: Path) -> bool:
 
 def set_up(root: Path, repo: config.Repo, environ: dict[str, str]) -> bool:
     """One `[[repos]]` checkout, cloned when it is not here (`repositories.clone`), else, through steward's
-    own git directory for it, its default branch fetched into its remote-tracking ref (`dispatch._fetch`);
+    own git directory for it, its default branch fetched into its remote-tracking ref (`gitfetch.fetch`);
     then its submodules initialised and updated but for those the owner keeps as they are (`_submodules`),
     refused first where origin has several URLs, and its `setup` run. Its fetch and submodule updates are
     bounded by the growth of its git directory, which holds its submodules' (`modules/`), and each repository
-    either makes is whole, as the owner's git needs it (`dispatch.git`'s `grows`). False where it skipped the
+    either makes is whole, as the owner's git needs it (`gitrun.git`'s `grows`). False where it skipped the
     setup, as the checkout holds a virtualenv made under the path the root moved from
     (`stale_virtualenvs`), whose scripts would end it with a bare exit 127 (#626)."""
     with repositories.locked(environ, LOCKED):
         checkout = repositories.clone(root, repo)
-    common = dispatch.common_dir(checkout)  # a checkout with no .git refuses
-    url = dispatch.origin_url(checkout, repo.slug)
+    common = owngit.common_dir(checkout)  # a checkout with no .git refuses
+    url = gitfetch.origin_url(checkout, repo.slug)
     branch = Written(repo.default_branch)
     refs = (("refs/heads/", branch), ("refs/remotes/origin/", branch))
-    dispatch._fetch(checkout, url, *refs, grows=common)
+    gitfetch.fetch(checkout, url, *refs, grows=common)
     # Git resolves a submodule's relative URL against origin's last URL, which of several is no clear choice
-    if len(urls := dispatch.settings(root, checkout, r"^remote\.origin\.url$")) > 1:
+    if len(urls := owngit.settings(root, checkout, r"^remote\.origin\.url$")) > 1:
         raise Refused(
             f"origin has {len(urls)} URLs in the config git reads in {checkout}, so which one a submodule's "
             f"relative URL resolves against is ambiguous; keep one, `git -C {checkout} config --show-origin "
@@ -109,16 +121,16 @@ def _submodules(root: Path, checkout: Path, common: Path) -> None:
     with no remote URL of steward's, bounded by the growth of `common`; then each of theirs the same way, as
     git's `--recursive` goes; but for each the owner keeps as it is, which resume leaves alone and names, with
     why, as git's init would turn one they turned off on again. By the owner's settings, as their git in
-    `checkout` reads them (`dispatch.settings`): one they turned off (`submodule.<name>.active` false, or
+    `checkout` reads them (`owngit.settings`): one they turned off (`submodule.<name>.active` false, or
     `submodule.active` set and not matching it), and one whose update mode, as git's update takes it (their
     `submodule.<name>.update`, else the `.gitmodules` one), is anything but checkout, but for merge or rebase
     on one not yet checked out, which git checks out (`none` keeps it; resume runs no rebase, merge or command
     of theirs), named by the key, its value and the file git reads it from, with no word of who wrote it,
     which git does not record. By its state (`_kept`): one whose HEAD is on a branch, or holds the owner's
     work."""
-    git = functools.partial(dispatch.git, cwd=checkout)
+    git = functools.partial(gitrun.git, cwd=checkout)
     gitmodules = str(checkout / ".gitmodules")  # one file alone, as git never follows its includes
-    found = dispatch.settings(root, Path("/"), r"^submodule\..+\.(path|update)$", "--file", gitmodules)
+    found = owngit.settings(root, Path("/"), r"^submodule\..+\.(path|update)$", "--file", gitmodules)
     declared = {key: (value or "", where) for key, value, where in found}
     names = {
         path: key.removeprefix("submodule.").removesuffix(".path")
@@ -133,13 +145,11 @@ def _submodules(root: Path, checkout: Path, common: Path) -> None:
         mode, sha, _ = meta.split(" ")
         if mode == "160000":  # a gitlink, which git checks out
             recorded[path] = sha
-    bools = dispatch.settings(root, checkout, r"^submodule\..+\.active$", kind="bool-or-str")
+    bools = owngit.settings(root, checkout, r"^submodule\..+\.active$", kind="bool-or-str")
     active = {key: value for key, value, *_ in bools}
-    updates = dispatch.settings(root, checkout, r"^submodule\..+\.update$")
+    updates = owngit.settings(root, checkout, r"^submodule\..+\.update$")
     modes = {key: (value or "", where) for key, value, where in updates}
-    specs = [
-        Written(spec) for _, spec, *_ in dispatch.settings(root, checkout, r"^submodule\.active$") if spec
-    ]
+    specs = [Written(spec) for _, spec, *_ in owngit.settings(root, checkout, r"^submodule\.active$") if spec]
     matched = git("ls-files", "-z", "--", *specs, errors="surrogateescape").split("\0") if specs else []
     updated = []
     for path, name in sorted(names.items()):
@@ -167,7 +177,7 @@ def _submodules(root: Path, checkout: Path, common: Path) -> None:
         sub = checkout / path
         if os.path.lexists(sub / ".gitmodules"):
             asked = ("rev-parse", "--path-format=absolute", "--git-common-dir")
-            own = dispatch.git(*asked, cwd=sub, errors="surrogateescape")
+            own = gitrun.git(*asked, cwd=sub, errors="surrogateescape")
             _submodules(root, sub, Path(own))
 
 
@@ -177,10 +187,10 @@ def _kept(sub: Path, sha: str) -> str | None:
     `--short`'s, which reads `heads/<name>` when a tag has the branch's name (as `handoffchecks.branch_of`),
     or holds a commit that neither `sha` nor any remote-tracking branch there holds, their own work; else
     None."""
-    if ref := dispatch.git("symbolic-ref", "--quiet", "HEAD", cwd=sub, ok=(0, 1)):
+    if ref := gitrun.git("symbolic-ref", "--quiet", "HEAD", cwd=sub, ok=(0, 1)):
         return f"its HEAD is on the owner's branch {ref.removeprefix('refs/heads/')}"
-    head = dispatch.git("rev-parse", "--verify", "--quiet", "HEAD", cwd=sub, ok=(0, 1))
+    head = gitrun.git("rev-parse", "--verify", "--quiet", "HEAD", cwd=sub, ok=(0, 1))
     listed = ("rev-list", "--max-count=1", "--ignore-missing", head, "--not", "--remotes", sha, "--")
-    if head and head != sha and dispatch.git(*listed, cwd=sub):
+    if head and head != sha and gitrun.git(*listed, cwd=sub):
         return f"its HEAD, {head[:12]}, holds commits no remote-tracking branch there has"
     return None

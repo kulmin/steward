@@ -11,8 +11,8 @@ from helpers import ADOPT, FIXTURES, ORCA_FAKES, STEP, limit_lanes, set_memory, 
 
 from steward import arming, cache, clock, doctor, events, inbox, lanes, now, process, watch
 from steward.config import load
-from steward.dispatch import RESTORE
 from steward.project import register, registry_path
+from steward.refusals import RESTORE
 
 # Doctor's own project root, in place of conftest's
 project = doctorfixtures.project

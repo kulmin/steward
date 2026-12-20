@@ -10,8 +10,19 @@ import stat
 import zoneinfo
 from pathlib import Path
 
-from steward import cache, config, dispatch, events, expect, lease, log, repositories, resumecode, watch
-from steward.dispatch import Marked, Refusal, Refused, parts
+from steward import (
+    cache,
+    config,
+    events,
+    expect,
+    lease,
+    log,
+    owngit,
+    repositories,
+    resumecode,
+    watch,
+)
+from steward.refusals import Marked, Refusal, Refused, parts
 
 STEAL = "only with the owner's explicit OK, `steward resume --steal --reason \"<the owner's words>\"`"
 WITHOUT = "taken over without it, by --steal"  # the warning of what the owner's steal goes on without
@@ -100,7 +111,7 @@ def take(
         mine = lease.current(root, source, url, here, environ)
         if lease.holds(mine, here):
             listed = ("rev-list", "--parents", "--max-count=1", mine.commit)
-            parent = dispatch.source_git(source, *listed).split()[1:]
+            parent = owngit.source_git(source, *listed).split()[1:]
             return epoch, lease._commit(source, parent[0]) if parent else None
     except watch.ERRORS as error:
         raise held_refusal(error, epoch) from None

@@ -17,6 +17,9 @@ from steward import (
     config,
     dispatch,
     events,
+    filesystem,
+    gitfetch,
+    gitrun,
     handoffpark,
     handoffsync,
     inbox,
@@ -24,12 +27,13 @@ from steward import (
     log,
     move,
     orca,
+    owngit,
     plain,
     syncrules,
 )
-from steward.dispatch import Marked, Refusal, Refused, Written, parts
 from steward.orcabackend import said
 from steward.park import unrecorded
+from steward.refusals import Marked, Refusal, Refused, Written, parts
 
 _say = log.say
 
@@ -96,16 +100,16 @@ def readable(root: Path) -> None:
         try:
             os.close(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
         except OSError as error:
-            dispatch.unlooked(error)
+            filesystem.unlooked(error)
 
 
 def names_in(directory: Path) -> list[str]:
     """The names in `directory`, none when it is not there; one steward cannot list refuses
-    (`dispatch.unlooked`)."""
+    (`filesystem.unlooked`)."""
     try:
         return os.listdir(directory)
     except OSError as error:
-        dispatch.unlooked(error)
+        filesystem.unlooked(error)
         return []
 
 
@@ -140,16 +144,16 @@ def _code(root: Path, project: config.Config) -> None:
     # may write the config of the repository it shares, and asked of GitHub at its slug's URL (`origin_url`)
     checkouts = [(root / "src" / repo.name, repo.slug) for repo in project.repos]
     if not any(events.same(dispatch.CHECKOUT, path) for path, _ in checkouts):
-        dispatch.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
+        owngit.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
         checkouts.append(tool_checkout())
     for path, slug in checkouts:
-        if not dispatch.probe(stat.S_ISDIR, path):  # not cloned here: nothing here to lose
+        if not filesystem.probe(stat.S_ISDIR, path):  # not cloned here: nothing here to lose
             continue
-        dispatch.common_dir(path)  # first: a checkout with no repository refuses, named
-        git = functools.partial(dispatch.source_git, path, registrations=True)
+        owngit.common_dir(path)  # first: a checkout with no repository refuses, named
+        git = functools.partial(owngit.source_git, path, registrations=True)
         try:  # git reads a directory it cannot open as one holding nothing, and only warns
             changed = git("status", "--porcelain", "-z", "--untracked-files=normal", quiet=True)
-        except dispatch.Warned as warned:
+        except gitrun.Warned as warned:
             unseen = f"git cannot see all of {path}, so it may hide changes there"
             step = Marked((f"{unseen}; make it readable by you, then hand off",))
             raise Refusal(*step.marked("Git said", warned.args[-1])) from None
@@ -163,7 +167,7 @@ def _code(root: Path, project: config.Config) -> None:
                 "commit yet, make one and push it, then hand off"
             )
         try:
-            url = dispatch.origin_url(path, slug)
+            url = gitfetch.origin_url(path, slug)
             listed = git("ls-remote", url, "refs/heads/*", remote=url)
             # Of HEAD's history, the commits no branch origin has holds: none when one holds HEAD. A tip this
             # checkout lacks holds none of it until it is fetched, with no ref written, as a checkout only
@@ -175,7 +179,7 @@ def _code(root: Path, project: config.Config) -> None:
             unheld = "\n".join(["HEAD", *(f"^{tip}" for tip in tips)])
             held = git("rev-list", "--count", "--ignore-missing", "--stdin", stdin=unheld) == "0"
             if not held and tips:
-                git(*dispatch.FETCH, url, *tips, remote=url)
+                git(*gitfetch.FETCH, url, *tips, remote=url)
                 held = git("rev-list", "--count", "--stdin", stdin=unheld) == "0"
         except Refusal as error:
             cannot = Marked((f"steward cannot ask origin whether it holds the head of {path}: ",))
@@ -191,7 +195,7 @@ def branch_of(checkout: Path) -> str:
     """The branch the checkout is on, through steward's own git directory for it, by HEAD's full ref less
     `refs/heads/`, never `--short`'s, which reads `heads/<name>` when a tag has the branch's name; empty when
     HEAD names no branch."""
-    head = dispatch.source_git(checkout, "symbolic-ref", "--quiet", "HEAD", check=False)
+    head = owngit.source_git(checkout, "symbolic-ref", "--quiet", "HEAD", check=False)
     return head.removeprefix("refs/heads/") if head.startswith("refs/heads/") else ""
 
 
@@ -200,7 +204,7 @@ def tool_checkout() -> tuple[Path, str]:
     `<project>/src/<name>`, that project's `[[repos]]` entry `<name>` (DESIGN §6.6 step 2). Refused anywhere
     else, as then only the checkout's own config names its origin, and a lane may write that (#122, #128)."""
     tool, top = dispatch.CHECKOUT, dispatch.CHECKOUT.parent.parent
-    found = tool.parent.name == "src" and dispatch.probe(stat.S_ISREG, top / "project.toml")
+    found = tool.parent.name == "src" and filesystem.probe(stat.S_ISREG, top / "project.toml")
     listed = config.load(top).repos if found else ()
     if slug := next((repo.slug for repo in listed if repo.name == tool.name), None):
         return tool, slug
@@ -246,7 +250,7 @@ def _resources(root: Path, environ: dict[str, str], parking: set[str]) -> None:
         if (
             launch.get("parked")
             and launch.get("worktree")
-            and dispatch.probe(bool, Path(launch["worktree"]), follow=False)
+            and filesystem.probe(bool, Path(launch["worktree"]), follow=False)
         ):
             raise Refused(
                 f"lane {lane} is parked, but its worktree {launch['worktree']} is there again, which steward "

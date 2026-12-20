@@ -14,8 +14,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import environment, events, log, orcabackend, syncrules
-from steward.dispatch import Refused, parts
 from steward.project import ProjectError, resolve, working_dir
+from steward.refusals import Refused, parts
 
 # The folder `link_memory` moves a machine's own notes aside into, by host id and UTC date; doctor finds it.
 UNMERGED = "unmerged-{host}-{day}"

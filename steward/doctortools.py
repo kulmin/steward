@@ -9,10 +9,10 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from steward import dispatch, orca
-from steward.dispatch import Written
+from steward import gitrun, orca, refusals
 from steward.init import quoted
 from steward.orcabackend import said
+from steward.refusals import Written
 
 # The oldest git steward runs on: `root_git` pins GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM (git 2.32), and
 # project discovery reads `rev-parse --path-format=absolute` (git 2.31).
@@ -58,8 +58,8 @@ def orca_repo(
         outcome = orca.ensure_repo(environ, root, path, slug=slug)
     except orca.OrcaError as error:
         return "WARN", *said(error).then("; ", fix)
-    except (dispatch.Refusal, OSError) as error:  # the lock it takes (`orca._alone`), steward's cause first
-        return "WARN", *dispatch.parts(error)
+    except (refusals.Refusal, OSError) as error:  # the lock it takes (`orca._alone`), steward's cause first
+        return "WARN", *refusals.parts(error)
     if outcome == "hidden":
         shows = f"`steward init {quoted(root)}` shows them"
         return "WARN", f"{path} hides its lane worktrees in Orca; {shows}"
@@ -98,10 +98,10 @@ def git(version: str | None) -> tuple[str, ...]:
 
 
 def heap() -> tuple[str, ...]:
-    """Which bound holds the heap of steward's gits on this host: `dispatch.heap`, set as `dispatch.bounded`
+    """Which bound holds the heap of steward's gits on this host: `gitrun.heap`, set as `gitrun.bounded`
     sets it, or, where the host refuses it, none (#216, #229)."""
     try:
-        with dispatch.bounded() as held:
+        with gitrun.bounded() as held:
             pass
     except subprocess.SubprocessError:
         held = False
@@ -112,14 +112,14 @@ def heap() -> tuple[str, ...]:
             "git reads whole, a sparse ref or a commit-graph chain, or an object a lane wrote that inflates "
             "can take all of its memory (#229)",
         )
-    return "OK", f"at most {dispatch.heap()[0] >> 20} MiB of heap for each git of steward's (RLIMIT_DATA)"
+    return "OK", f"at most {gitrun.heap()[0] >> 20} MiB of heap for each git of steward's (RLIMIT_DATA)"
 
 
 def git_version() -> str | None:
     if not shutil.which("git"):
         return None
     try:
-        with dispatch.bounded():
+        with gitrun.bounded():
             child = subprocess.Popen(
                 ["git", "--version"],
                 stdout=subprocess.PIPE,
@@ -127,6 +127,6 @@ def git_version() -> str | None:
                 text=True,
                 errors="replace",
             )
-    except subprocess.SubprocessError as error:  # its start failed (`dispatch.bounded`)
+    except subprocess.SubprocessError as error:  # its start failed (`gitrun.bounded`)
         return f"git could not be set up: {error}"
     return child.communicate()[0].strip() or None

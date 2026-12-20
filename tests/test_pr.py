@@ -349,7 +349,7 @@ def test_a_pr_that_fails_one_check_is_blocked_by_it_alone(lab, case):
 
 
 def test_a_commit_a_lane_forges_in_the_checkout_hides_no_shared_path(lab):
-    # A lane writes the shared repository's objects (`dispatch.git_dirs`), and git reads a loose object under
+    # A lane writes the shared repository's objects (`lanetree.git_dirs`), and git reads a loose object under
     # any SHA unchecked, as it reads a commit-graph: a commit forged under the PR head's SHA, whose parent is
     # the base's tip, would make the base look merged into the PR, and a fetch by that SHA keeps it (#450).
     renamed(lab)

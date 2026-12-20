@@ -10,8 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from steward import cache, config, dispatch, events, lanes, lease, process, watch
-from steward.dispatch import Refusal, Refused
+from steward import cache, config, dispatch, events, lanes, lease, process, refusals, watch
+from steward.refusals import Refusal, Refused
 
 ROOT = "root.armed"  # this host's last root (`claim`), which the watchers run for and a relay re-arms for
 # What that file holds; `adopted`: whether `steward adopt` recorded it, not `steward root`; `home`: the
@@ -140,6 +140,6 @@ def start(root: Path, environ: dict[str, str], names: list[str], flag: str, pid:
                     start_new_session=True,
                 )
         except watch.ERRORS as error:
-            failed += [f"`steward watch {name}` does not start: ", *dispatch.parts(error), "; "]
+            failed += [f"`steward watch {name}` does not start: ", *refusals.parts(error), "; "]
     if failed:
         raise Refusal(*failed[:-1])

@@ -14,17 +14,17 @@ from steward import (
     arming,
     cache,
     config,
-    dispatch,
     doctor,
     events,
     init,
     mcp,
+    noask,
     orcabackend,
     plain,
     process,
 )
 from steward.config import AGENTS, ConfigError
-from steward.dispatch import Refused
+from steward.refusals import Refused
 
 # One server of each access, a read one on prod, and one whose header comes from the vault
 CATALOG = """
@@ -212,7 +212,7 @@ def test_steward_root_starts_the_coordinator_at_the_root_on_the_owners_servers_a
         str(path),
         "--no-chrome",
         "--settings",
-        json.dumps({**dispatch.NO_ASK_CLAUDE, "enableAllProjectMcpServers": True}),
+        json.dumps({**noask.NO_ASK_CLAUDE, "enableAllProjectMcpServers": True}),
     ]
     servers = json.loads(path.read_text())["mcpServers"]
     assert list(servers) == ["dokploy-staging", "cloudflare"]
@@ -282,7 +282,7 @@ def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a
     assert argv[argv.index("-p") + 1] == "owner" and "TOKEN" not in json.dumps(argv)
     assert argv[argv.index("-m") + 1] == "gpt-test"
     given = [value for option, value in itertools.pairwise(argv) if option == "-c"]
-    assert dispatch.NO_ASK_CODEX in given and "model_reasoning_effort=low" in given
+    assert noask.NO_ASK_CODEX in given and "model_reasoning_effort=low" in given
     trusted = tomllib.loads(next(setting for setting in given if setting.startswith("projects=")))
     assert trusted["projects"][str(project)] == {"trust_level": "trusted"}
     overrides = tomllib.loads("\n".join(setting for setting in given if setting.startswith("mcp_servers.")))
@@ -454,7 +454,7 @@ def test_no_root_launch_can_put_a_question_to_the_owner_whatever_its_guard_files
     # #448: the root session's agent may never ask the owner. A root without its guard files (one made
     # before #448), started from a repo's checkout, its own git root, where Claude would not read the root's
     # file anyway, still launches with the question tool denied on its own command line.
-    for name in dispatch.NO_ASK_FILES.values():
+    for name in noask.NO_ASK_FILES.values():
         (project / name).unlink(missing_ok=True)
     argv_file = tmp_path / "argv"
     write_script(fake_bin / agent, f'printf "%s\\n" "$@" > "{argv_file}"')
@@ -469,9 +469,9 @@ def test_no_root_launch_can_put_a_question_to_the_owner_whatever_its_guard_files
     argv = argv_file.read_text().splitlines()
     if agent == "claude":
         settings = json.loads(argv[argv.index("--settings") + 1])
-        assert settings["permissions"] == dispatch.NO_ASK_CLAUDE["permissions"]
+        assert settings["permissions"] == noask.NO_ASK_CLAUDE["permissions"]
     else:
-        assert argv[argv.index(dispatch.NO_ASK_CODEX) - 1] == "-c"
+        assert argv[argv.index(noask.NO_ASK_CODEX) - 1] == "-c"
 
 
 def test_a_server_reads_only_vault_fields_that_steward_secret_set_writes(catalogued):

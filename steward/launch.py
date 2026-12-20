@@ -31,8 +31,9 @@ from steward import (
     restart,
 )
 from steward.config import AGENTS, LANE_KINDS
-from steward.dispatch import NO_ASK_CLAUDE, Refused, parts
+from steward.noask import NO_ASK_CLAUDE
 from steward.project import resolve, working_dir
+from steward.refusals import Refused, parts
 
 # Interactive Claude adds the IDE's MCP server past --strict-mcp-config and allowedMcpServers unless this is
 # falsy, which wins over `--ide`, `autoConnectIde` and the terminal it runs in (claude 2.1.322 bundle)

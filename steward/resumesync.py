@@ -11,12 +11,12 @@ from pathlib import Path, PurePosixPath
 
 from steward import (
     config,
-    dispatch,
     handoffchecks,
     handoffsync,
     init,
     lease,
     log,
+    refusals,
     repositories,
     resumelease,
     syncplan,
@@ -24,8 +24,8 @@ from steward import (
     syncshare,
     syncthing,
 )
-from steward.dispatch import Refusal, Refused
 from steward.project import register, registry_path
+from steward.refusals import Refusal, Refused
 
 PAGE = 1000  # files of Syncthing's need list in one answer
 _say = log.say
@@ -117,4 +117,4 @@ def register_projects(root: Path, environ: dict[str, str]) -> None:
     faults, *_ = syncplan.write(projects, environ, functools.partial(syncplan.added, projects, root))
     _say(f"projects: {len(roots)} under {projects} registered, and steward's block of .stignore written")
     for fault in faults.values():
-        _say(log.recordable(init.LEFT_OUT, *dispatch.parts(fault)))
+        _say(log.recordable(init.LEFT_OUT, *refusals.parts(fault)))

@@ -17,9 +17,9 @@ from contextlib import closing
 from pathlib import Path
 
 from steward import cache, ci, cli, clock, config, gate, github, githubwatch, laneaction, lease, log, scrub
-from steward.dispatch import Marked, Refusal, Written, parts
 from steward.expect import _duration
 from steward.project import resolve, working_dir
+from steward.refusals import Marked, Refusal, Written, parts
 
 FILES = 300  # the most files GitHub's compare API lists of a comparison, with no count of the rest
 # `pr wait`'s outcomes and their exit codes, none of which another steward command exits with: 1 refuses (and

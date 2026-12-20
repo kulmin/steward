@@ -12,8 +12,18 @@ import time
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
-from steward import config, dispatch, events, log, syncblock, syncplan, syncrules, syncthing, watch
-from steward.dispatch import Marked, Refusal, Refused, Written, parts
+from steward import (
+    config,
+    events,
+    filesystem,
+    log,
+    syncblock,
+    syncplan,
+    syncrules,
+    syncthing,
+    watch,
+)
+from steward.refusals import Marked, Refusal, Refused, Written, parts
 
 SYNC_WAIT = 600.0  # seconds handoff waits for the folder to be in sync toward the devices
 POLL = 1.0  # seconds between its looks at the completion, and at the lanes it told to park (`handoffpark`)
@@ -76,7 +86,7 @@ def folder_of(root: Path, environ: dict[str, str]) -> tuple[dict[str, str], dict
         holding = []
         for each in syncthing.rest(environ, "/rest/config/folders"):
             top = Path(each["path"]).expanduser() if each.get("path") else None
-            if top is None or not dispatch.probe(stat.S_ISDIR, top):  # one steward cannot look at refuses
+            if top is None or not filesystem.probe(stat.S_ISDIR, top):  # one steward cannot look at refuses
                 continue
             if (up := next((up for up in (at, *at.parents) if events.same(up, top)), None)) is not None:
                 holding.append((len(up.parts), up, each))
@@ -154,7 +164,7 @@ def _carried(root: Path, project: config.Config, environ: dict[str, str]) -> dic
     out = syncblock.unlisted(root, environ)
     for path, relative in walk(root, repos):
         needs = syncrules.needed(relative, repos) and out.isdisjoint((relative, *relative.parents))
-        if needs and dispatch.probe(stat.S_ISREG, path, follow=False):
+        if needs and filesystem.probe(stat.S_ISREG, path, follow=False):
             areas.setdefault(root / relative.parts[0] if len(relative.parts) > 1 else root, []).append(path)
     return areas
 
@@ -162,10 +172,10 @@ def _carried(root: Path, project: config.Config, environ: dict[str, str]) -> dic
 def walk(root: Path, repos: set[str]) -> Iterator[tuple[Path, PurePosixPath]]:
     """Each file of the root that its sync may carry, by its path and its path relative to the root, in one
     walk: it enters no directory `syncrules.needed` leaves out, refuses one it cannot list
-    (`dispatch.unlooked`) and passes by a name that starts with a dot. Its callers pick what they read of it
+    (`filesystem.unlooked`) and passes by a name that starts with a dot. Its callers pick what they read of it
     by `syncthing`'s rules (handoff's `_carried`, resume's conflict copies), then look at each they picked
-    (`dispatch.probe`)."""
-    for top, directories, files in dispatch.walk(root, onerror=dispatch.unlooked):
+    (`filesystem.probe`)."""
+    for top, directories, files in filesystem.walk(root, onerror=filesystem.unlooked):
         at = Path(top)
         relative = PurePosixPath(*at.relative_to(root).parts)
         directories[:] = sorted(name for name in directories if syncrules.needed(relative / name, repos))

@@ -10,7 +10,7 @@ from collections.abc import Collection, Mapping
 from pathlib import Path, PurePosixPath
 
 from steward import events, ignorefile
-from steward.dispatch import Marked, Written
+from steward.refusals import Marked, Written
 
 # §6.3's whole-tree exclusions, which `.stignore` writes first: each name at any depth (`(?d)**/<name>`), and
 # each file that ends in a suffix (`**/*<suffix>`)

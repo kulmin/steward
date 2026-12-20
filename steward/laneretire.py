@@ -11,26 +11,33 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from steward import (
+    bitcheck,
     cache,
     changes,
     config,
     dispatch,
     expect,
+    filesystem,
+    gitfetch,
     laneaction,
     laneremove,
     lanes,
+    lanetree,
     lanework,
     lease,
+    linkcheck,
     log,
+    owngit,
     park,
     plain,
+    refusals,
     restart,
     submodules,
     watch,
 )
 from steward.config import ConfigError
-from steward.dispatch import Marked, Refusal, Refused, Written
 from steward.log import ERRORS, recordable
+from steward.refusals import Marked, Refusal, Refused, Written
 
 
 @contextlib.contextmanager
@@ -73,7 +80,7 @@ def hand_over(
             # it stopped, which the walk before the stop missed (#104): refused here, before
             # `submodules.checked_out` reads the tree, so the refusal names its remedy.
             branch, source = launch["branch"], root / "src" / repo.name
-            if cause := dispatch.followed(launch) or dispatch.unreadable_store(source):
+            if cause := linkcheck.followed(launch) or bitcheck.unreadable_store(source):
                 raise Refusal(
                     f"lane {lane}'s worktree {worktree}: ", *laneremove.cleared(cause, ", then resume it")
                 )
@@ -94,18 +101,18 @@ def hand_over(
                     (f"lane {lane}'s worktree has ", *laneaction.joined([*changed, *said], ", "))
                 )
                 raise Refusal(*refusal.then(", which a resume would not carry"))
-            head = Written(dispatch.lane_git(source, launch, "rev-parse", "HEAD"))
+            head = Written(owngit.lane_git(source, launch, "rev-parse", "HEAD"))
             ref = ("refs/heads/", Written(branch))
-            tip = Written(dispatch.source_git(source, "rev-parse", "--verify", "--quiet", ref))
+            tip = Written(owngit.source_git(source, "rev-parse", "--verify", "--quiet", ref))
             if head != tip:
                 refusal = Marked((f"lane {lane}'s worktree is not at the tip of its branch",))
                 marked = refusal.marked("Its HEAD", head).marked("The tip", tip)
                 raise Refusal(*marked.marked("The branch", Written(branch)))
             # It reads HEAD's trees with no transport: `changes.changed` fetched them all just before, under
             # the lock with the agent stopped, so a partial clone lacks none (#144).
-            dispatch.lane_git(source, launch, "checkout", "--quiet", "--detach")
+            owngit.lane_git(source, launch, "checkout", "--quiet", "--detach")
         except Refused as error:
-            refused = dispatch.parts(error)
+            refused = refusals.parts(error)
             reason += (", which refused: ", *refused)
             raise Refused(recordable(*refused)) from None
         else:
@@ -174,14 +181,14 @@ def retire(
         # A tree a lane made a link on the way to or inside its git directory, or whose path leads elsewhere
         # than at its start, is never read, as no git of steward's runs there (`lane_git`): its removal
         # refuses, naming why (`laneremove.remove`).
-        followed = worktree is not None and dispatch.followed(launch) is not None
+        followed = worktree is not None and linkcheck.followed(launch) is not None
         # What of the shared store git reads and the owner cannot, after the stop above and before any git of
         # the retire's, as a resume (#104)
         if (
             not reasons
             and worktree
             and not followed
-            and (cause := dispatch.unreadable_store(root / "src" / launch["repo"]))
+            and (cause := bitcheck.unreadable_store(root / "src" / launch["repo"]))
         ):
             reasons.append((f"the worktree {worktree}: ", *cause.then(", then retire the lane")))
         present = not followed and worktree is not None and worktree.exists()
@@ -193,10 +200,10 @@ def retire(
         listed = (
             not followed
             and gitdir is not None
-            and (dispatch.counts_as_worktrees(gitdir) or (gitdir.is_dir() and not launch.get("removing")))
+            and (lanetree.counts_as_worktrees(gitdir) or (gitdir.is_dir() and not launch.get("removing")))
         )
         if not reasons and (present or listed):
-            linked = not present or dispatch.whole(worktree, gitdir)
+            linked = not present or lanetree.whole(worktree, gitdir)
             # A tree whose git link is gone, or was never recorded (a start cut off before it recorded the git
             # directory, or an older steward's record), is refused: the tree's own `.git` is the lane's to
             # redirect. Only a removal of steward's that took the link (`removing`, see `laneremove.remove`)
@@ -242,7 +249,7 @@ def retire(
                             (f"the worktree {worktree}{says}", *lanework.by_hand(launch, work, said))
                         )
                 except Refused as error:
-                    reasons.append(dispatch.parts(error))
+                    reasons.append(refusals.parts(error))
         tip = None
         if park and not reasons:  # after every check of the tree: its HEAD is the one checked
             tip, unparked = _on_branch(root, lane, launch, head)
@@ -256,7 +263,7 @@ def retire(
             lanes.append(root, lane, "lane.stopped", {"reason": plain.fitted(*reason)}, environ, by="root")
             refusal = Kept(*reason)
             if present and worktree.is_dir():  # never a tree that leads through a link (`followed`)
-                refusal.held = f", its worktree kept ({dispatch.disk_use(worktree)})"
+                refusal.held = f", its worktree kept ({filesystem.disk_use(worktree)})"
             raise refusal
         if tip:  # before the retire, so one cut off after it is recorded parked again (above)
             lanes.update_record(root, lane, parked=tip)
@@ -271,7 +278,7 @@ def retire(
         try:
             why = inbox.deliver(root, environ, actor="root")[0].get(run)
         except ERRORS as error:  # a message of a locked lane, say: the lane is retired all the same
-            why = ("its pull failed, so it stays kept for the next one: ", *dispatch.parts(error))
+            why = ("its pull failed, so it stays kept for the next one: ", *refusals.parts(error))
         if why:
             print(log.shown(f"steward lane retire: Orca's Run {run}: {recordable(*why)}"), file=sys.stderr)
     return f"retired {lane}"
@@ -310,7 +317,7 @@ def _slug(root: Path, lane: str, launch: dict) -> str:
     except (laneaction.UsageError, ConfigError) as error:
         raise Refusal(
             f"lane {lane}'s record names no GitHub repo, and project.toml has none for {launch['repo']}: ",
-            *dispatch.parts(error),
+            *refusals.parts(error),
         ) from None
 
 
@@ -332,11 +339,11 @@ def _on_branch(
     must, name = f"origin's branch of lane {lane} must hold its HEAD for a park: ", Written(branch)
     source = root / "src" / launch["repo"]
     try:
-        url = dispatch.origin_url(source, _slug(root, lane, launch))
-        tip = dispatch._fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
-        held = dispatch._contains(source, tip, head)
+        url = gitfetch.origin_url(source, _slug(root, lane, launch))
+        tip = gitfetch.fetch(source, url, ("refs/heads/", name), ("refs/remotes/origin/", name))
+        held = gitfetch.contains(source, tip, head)
     except Refused as error:
-        return None, (must, *dispatch.parts(error))
+        return None, (must, *refusals.parts(error))
     if not held:
         push = f"it does not; push its HEAD there from its worktree {launch['worktree']}, then park it again"
         unpushed = Marked((must, f"{push} with `steward handoff --park`"))

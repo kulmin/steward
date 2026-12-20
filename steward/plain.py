@@ -31,28 +31,23 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import BinaryIO
 
-from steward import blobs, cache, dispatch, events, lanes, process, project
+from steward import agenttmp, blobs, cache, events, lanes, noask, process, project, refusals
 from steward.config import Config
 from steward.dispatch import (
     CHECKOUT,
     OWNER_CODEX_HOME,
     TMP_NAMES,
     DispatchBackend,
-    Marked,
-    Refusal,
-    Refused,
     Target,
-    Written,
-    add_worktree,
-    escaped,
     lane_env,
     new_tree,
-    remove_worktree,
     worktrees_dir,
 )
 from steward.lanes import Lane
+from steward.lanetree import add_worktree, remove_worktree
 from steward.log import ERRORS, trimmed, withheld
 from steward.mcp import Server, claude_flags
+from steward.refusals import Marked, Refusal, Refused, Written, escaped
 
 SESSION_RETRY = 5.0  # seconds a relaunch waits for its exiting supervisor's tmux session to close
 TMUX_WAIT = 30  # seconds a tmux call of steward's may take (`_run_tmux`)
@@ -133,7 +128,7 @@ def launch_args(
             session,
             "--setting-sources",
             "",  # no user, project or local settings: a checkout's .claude/ cannot widen the lane
-            *claude_flags(servers, mcp, **dispatch.NO_ASK_CLAUDE),
+            *claude_flags(servers, mcp, **noask.NO_ASK_CLAUDE),
         ]
         argv += ["--model", model] if model else []
         argv += ["--effort", effort] if effort else []
@@ -155,7 +150,7 @@ def launch_args(
         "-c",
         "permissions.steward.network.enabled=true",
         "-c",
-        dispatch.NO_ASK_CODEX,
+        noask.NO_ASK_CODEX,
     ]
     return argv + list(config.codex_args)
 
@@ -289,7 +284,7 @@ class Unanswered(Refusal):
 
 
 def _run_tmux(record: dict, environ: Mapping[str, str], *command: str) -> tuple[int, bytes, bytes]:
-    """Run the tmux `command` on steward's server for the lane (`socket`) as `dispatch.git` runs git: in a
+    """Run the tmux `command` on steward's server for the lane (`socket`) as `gitrun.git` runs git: in a
     process group of its own that ends with the call (`process.group`), refused in one line once TMUX_WAIT
     seconds pass (`Unanswered`) or when it cannot run. Returns its exit code, stdout and stderr. A server it
     starts keeps its environment as the global one every session inherits, but never the owner's Codex home
@@ -310,7 +305,7 @@ def _run_tmux(record: dict, environ: Mapping[str, str], *command: str) -> tuple[
                 raise Unanswered(said) from None
     except OSError as error:  # tmux cannot run, so nothing started
         refusal = Marked((f"tmux {command[0]} could not run",))
-        raise Refusal(*refusal.marked("The system said", *dispatch.parts(error))) from None
+        raise Refusal(*refusal.marked("The system said", *refusals.parts(error))) from None
     return child.returncode, out, err
 
 
@@ -390,7 +385,7 @@ class PlainBackend(DispatchBackend):
     def prepare(self, lane: str, source: Path, target: Target) -> Path:
         worktree = new_tree(self.root, lane)
         # Recorded first: a failed `worktree add` may leave part of it. With its real path, before any agent
-        # runs, which every removal checks it still leads to (`dispatch.followed`).
+        # runs, which every removal checks it still leads to (`linkcheck.followed`).
         lanes.update_record(self.root, lane, worktree=str(worktree), resolved=os.path.realpath(worktree))
         add_worktree(source, worktree, target)
         return worktree
@@ -440,7 +435,7 @@ class PlainBackend(DispatchBackend):
                         "once the lane runs again: do not send it again"
                     )
                     if isinstance(error, (*ERRORS, ValueError)):  # what `lanecmd.run` refuses with
-                        raise Refusal(*Marked(dispatch.parts(error)).then(f"; {recorded}")) from None
+                        raise Refusal(*Marked(refusals.parts(error)).then(f"; {recorded}")) from None
                     error.add_note(recorded)  # any other, a bug among them, keeps its type and traceback
                     raise
         return event["id"]
@@ -503,12 +498,12 @@ class PlainBackend(DispatchBackend):
             try:
                 end_supervisor(lane, record)
             except Refused as error:
-                said = dispatch.parts(error)
+                said = refusals.parts(error)
             started = record.get("supervisor") or {}
             if started.get("tmux") and tmux(self.environ):
                 _run_tmux(record, self.environ, "kill-session", "-t", f"={started['tmux']}")
         except Refused as error:
-            said = (f"its tmux session steward-{lane} may still run: ", *dispatch.parts(error))
+            said = (f"its tmux session steward-{lane} may still run: ", *refusals.parts(error))
         return None if agent_stopped else said
 
 
@@ -592,7 +587,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
             path.parent.mkdir(mode=0o700, exist_ok=True)  # a socket there is the owner's alone
         except OSError as error:
             raise Refusal(
-                "steward's tmux server's directory could not be made: ", *dispatch.parts(error)
+                "steward's tmux server's directory could not be made: ", *refusals.parts(error)
             ) from None
     if record.get("tmp_env") is None:  # its first spawn, the start's, or a relaunch's of a record before #427
         # What its agent gets, set or unset, which every run of it gets again (`_run`): its own directory,
@@ -600,7 +595,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         pinned = {name: environ.get(name) for name in TMP_NAMES}
         if own := record.get("tmp"):
             pinned |= dict.fromkeys(("CLAUDE_CODE_TMPDIR", "TMPDIR"), own[0])
-        tmp = own or list(map(str, dispatch.agent_tmp(record, pinned)))
+        tmp = own or list(map(str, agenttmp.agent_tmp(record, pinned)))
         lanes.update_record(root, lane, tmp_env=pinned, tmp=tmp)
     try:
         # Opened here on both backends, so a log the supervisor could not open is a refusal while nothing
@@ -617,7 +612,7 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
                     start_new_session=True,  # its own group: stopping it never reaches the coordinator
                 )
     except OSError as error:  # nothing started: a refusal, so the lane is never left starting
-        raise Refusal("the lane's supervisor could not start: ", *dispatch.parts(error)) from None
+        raise Refusal("the lane's supervisor could not start: ", *refusals.parts(error)) from None
     if command:
         session = f"steward-{lane}"
         # The session inherits the tmux server's global environment, which may predate this shell's HOME,
@@ -662,14 +657,14 @@ def spawn(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bool) 
         try:
             end_supervisor(lane, {"supervisor": data})
         except Refused as refusal:  # it may run, though it starts no agent (`_supervise`): kept as live
-            unended = dispatch.parts(refusal)
+            unended = refusals.parts(refusal)
         if not isinstance(error, (OSError, Refused)):
             raise
         if not unended:
             said = "the lane's supervisor is stopped, as its launch record could not be written: "
-            raise Refusal(said, *dispatch.parts(error)) from None
+            raise Refusal(said, *refusals.parts(error)) from None
         said = f"the lane's supervisor {pid} may still run, as its launch record could not be written: "
-        raise Unanswered(*Marked((said,)).then(*dispatch.parts(error), "; ", *unended)) from None
+        raise Unanswered(*Marked((said,)).then(*refusals.parts(error), "; ", *unended)) from None
     # A relaunch's, which the watcher counts should its supervisor end before it records anything (#251).
     try:
         lanes.append(root, lane, "lane.supervisor", data | {"relaunch": relaunch}, environ, by="root")
@@ -688,7 +683,7 @@ def supervise(root: Path, lane: str, environ: Mapping[str, str], *, relaunch: bo
         with lanes.locked(root, lane):
             unread = lanes.read(root, lane).deliverable()[: lanes.BATCH] if relaunch else []
             delivered = [message["id"] for message in unread]
-            said = ("the lane's supervisor could not start: ", *dispatch.parts(error))
+            said = ("the lane's supervisor could not start: ", *refusals.parts(error))
             unstarted(root, lane, said, environ, by=lanes.actor(lane), delivered=delivered)
         return 1
     with output:
@@ -723,7 +718,7 @@ def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool
             stdin = blobs.get(root, record["brief"])
         except (blobs.BlobError, OSError) as error:  # a lane may rewrite the store after `lane start` (#245)
             with lanes.locked(root, lane):
-                said = ("the agent could not start: its brief cannot be read: ", *dispatch.parts(error))
+                said = ("the agent could not start: its brief cannot be read: ", *refusals.parts(error))
                 unstarted(root, lane, said, environ, by=by, delivered=[])
             return 1
         if agent == "claude":
@@ -791,7 +786,7 @@ def _resume(
         except blobs.Missing:
             batch = batch[: len(parts)]
         except (blobs.BlobError, OSError) as error:  # a lane may rewrite the store (#245): a failed relaunch
-            said = ("the agent could not start: a message to it cannot be read: ", *dispatch.parts(error))
+            said = ("the agent could not start: a message to it cannot be read: ", *refusals.parts(error))
             unstarted(root, state.id, said, environ, by=by, delivered=[message["id"] for message in batch])
             return None, None
         if not batch:  # `lanewatch._relaunch` relaunches the lane once that blob is here
@@ -832,7 +827,7 @@ def _run(
         )
     except OSError as error:  # its executable is gone, or its worktree: in tmux, which then starts the
         # supervisor in HOME, or since a background spawn, whose Popen refuses a worktree already gone
-        return None, ("the agent could not start: ", *dispatch.parts(error))
+        return None, ("the agent could not start: ", *refusals.parts(error))
 
     def feed() -> None:
         try:

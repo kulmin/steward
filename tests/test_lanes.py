@@ -49,6 +49,8 @@ from helpers import (
 from lanefixtures import GIT_ENV, HAS_TMUX, RULE, UNCARRIED, WAIT, git, plain_lab
 
 from steward import (
+    agenttmp,
+    bitcheck,
     blobs,
     cache,
     changes,
@@ -58,21 +60,29 @@ from steward import (
     doctor,
     events,
     expect,
+    filesystem,
     gitdirs,
+    gitfetch,
+    gitrun,
     laneaction,
+    lanebrief,
     lanecmd,
     laneremove,
     laneretire,
     lanes,
+    lanetree,
     lanewatch,
     lanework,
+    linkcheck,
     locks,
     log,
     now,
     orca,
     orcabackend,
+    owngit,
     plain,
     process,
+    refusals,
     scrub,
     startchecks,
     submodules,
@@ -82,7 +92,7 @@ from steward.events import CACHE_REMEDY, REMEDY, fits, log_files
 from steward.project import ProjectError, register, registry_path, remote_slug
 from steward.syncblock import BEGIN, END, OTHERS
 
-APP = "https://github.com/kulmin/app.git"  # origin's URL, as `dispatch.origin_url` gives it
+APP = "https://github.com/kulmin/app.git"  # origin's URL, as `gitfetch.origin_url` gives it
 CODEX = shutil.which("codex")  # the real one, found before the fixtures put the fake first on PATH
 
 
@@ -1008,7 +1018,7 @@ CUT_KEEPS = (plain.ERROR_BYTES - 30) // 2  # of a line's start and of its end, b
 )
 def test_the_cut_of_a_harmless_line_makes_no_secret_and_withholds_nothing(line):
     cause = "the agent could not start: "
-    said = plain.fitted(cause, dispatch.Written(line))
+    said = plain.fitted(cause, refusals.Written(line))
     assert log.unrecordable(line) is None and log.unrecordable(said) is None
     assert said.startswith(cause + line[:9]) and plain.CUT in said and said.endswith(line[-9:])
 
@@ -1016,7 +1026,7 @@ def test_the_cut_of_a_harmless_line_makes_no_secret_and_withholds_nothing(line):
 def test_the_cut_of_a_line_withholds_a_secret_where_it_cuts_the_line():
     line = "x" * plain.ERROR_BYTES + " " + GITHUB_TOKEN + " " + "y" * plain.ERROR_BYTES
     said = "the agent could not start: "
-    assert plain.fitted(said, dispatch.Written(line)) == WITHHELD + said + "withheld"
+    assert plain.fitted(said, refusals.Written(line)) == WITHHELD + said + "withheld"
 
 
 MIDDLE_KEEPS = ((plain.ERROR_BYTES - 33) // 2 - 3) // 2  # of each of two lines' start and end, by " then "
@@ -1034,7 +1044,7 @@ MIDDLE_KEEPS = ((plain.ERROR_BYTES - 33) // 2 - 3) // 2  # of each of two lines'
 )
 def test_the_cut_of_two_harmless_lines_keeps_the_text_between_their_cuts(first, second):
     cause, between = "the agent could not start: ", " then "
-    said = plain.fitted(cause, dispatch.Written(first), between, dispatch.Written(second))
+    said = plain.fitted(cause, refusals.Written(first), between, refusals.Written(second))
     assert log.unrecordable(first + between + second) is None and log.unrecordable(said) is None
     assert said.startswith(cause + first[:9]) and said.endswith(second[-9:])
     assert first[-9:] + between + second[:9] in said
@@ -1234,19 +1244,19 @@ def test_stewards_git_directory_that_cannot_be_made_withholds_only_the_os_errors
     git("init", "--quiet", f"--separate-git-dir={common}", str(source), cwd=real)
     shutil.rmtree(common / "logs", ignore_errors=True)
     (common / "logs").write_text("")  # where git's directory goes, so steward cannot make it
-    with pytest.raises(dispatch.Refused) as refused:
-        dispatch.own_common(source)
+    with pytest.raises(refusals.Refused) as refused:
+        owngit.own_common(source)
     said = f"steward's git directory {real / 'local' / 'git' / 'app'} could not be made: withheld"
-    assert lanecmd.recordable(*dispatch.parts(refused.value)) == WITHHELD + said
+    assert lanecmd.recordable(*refusals.parts(refused.value)) == WITHHELD + said
 
 
 def test_a_launch_record_change_it_cannot_hold_withholds_only_the_value(tmp_path):
     # An id from Orca or a session from an agent that UTF-8 cannot take is refused, naming the field it was
     # for; a secret-shaped one withholds that value alone (#273).
-    with pytest.raises(dispatch.Refused) as refused:
+    with pytest.raises(refusals.Refused) as refused:
         lanes.update_record(tmp_path, "lane_1", run=GITHUB_TOKEN + chr(0xDC80))
     said = "lane lane_1's launch record cannot hold its run withheld"
-    assert lanecmd.recordable(*dispatch.parts(refused.value)) == WITHHELD + said
+    assert lanecmd.recordable(*refusals.parts(refused.value)) == WITHHELD + said
 
 
 def test_a_start_refused_for_long_with_the_blob_store_planted_is_recorded_and_printed_whole(lab, monkeypatch):
@@ -1263,7 +1273,7 @@ def test_a_start_refused_for_long_with_the_blob_store_planted_is_recorded_and_pr
     refused = next(event for event in lab.events() if event["kind"] == "lane.refused")
     lane, reason = refused["subject"].removeprefix("lane:"), refused["data"]["reason"]
     assert f"{lane}: tmux new-session failed. Tmux said: {said.strip()}\n" in result.stderr
-    assert reason == plain.fitted("tmux new-session failed. Tmux said: ", dispatch.Written(said.strip()))
+    assert reason == plain.fitted("tmux new-session failed. Tmux said: ", refusals.Written(said.strip()))
     assert plain.CUT in reason and lab.kinds(lane)[-1] == "lane.retired"
 
 
@@ -1590,7 +1600,7 @@ UNSHOWN = {
         f'{EXCLUDES} "$mine" && echo notes > "$mine" && echo draft > notes',
         f"1 {IGNORED}",
     ),
-    # Settings in the shared config steward's git never reads (`dispatch.own_common`).
+    # Settings in the shared config steward's git never reads (`owngit.own_common`).
     "a mode core.fileMode hides": (
         "git config core.fileMode false && chmod +x README",
         "uncommitted changes",
@@ -1747,17 +1757,17 @@ def test_a_branch_is_made_or_fast_forwarded_only_from_what_the_start_checked(
     base = git("rev-parse", "HEAD", cwd=source)
     git("commit", "--quiet", "--allow-empty", "-m", "work", cwd=source)
     work = git("rev-parse", "HEAD", cwd=source)
-    dispatch.add_worktree(source, tmp_path / "made", dispatch.Target(base, "made", "main", "new-branch", APP))
+    lanetree.add_worktree(source, tmp_path / "made", dispatch.Target(base, "made", "main", "new-branch", APP))
     git("branch", "reused", base, cwd=source)
-    dispatch.add_worktree(
+    lanetree.add_worktree(
         source, tmp_path / "reused", dispatch.Target(work, "reused", "main", "new-branch", APP, base)
     )
     assert git("rev-parse", "made", "reused", cwd=source).split() == [base, work]
     git("branch", "changed", work, cwd=source)
     for checked in (None, base):  # it appeared since the check, or moved on since
-        with pytest.raises(dispatch.Refused):
+        with pytest.raises(refusals.Refused):
             target = dispatch.Target(base, "changed", "main", "new-branch", APP, checked)
-            dispatch.add_worktree(source, tmp_path / f"changed-{checked}", target)
+            lanetree.add_worktree(source, tmp_path / f"changed-{checked}", target)
         assert git("rev-parse", "changed", cwd=source) == work
 
 
@@ -1778,7 +1788,7 @@ def test_a_commit_and_push_in_a_lane_worktree_write_only_what_its_sandbox_grants
     git("remote", "add", "origin", str(tmp_path / "origin.git"), cwd=source)
     git("worktree", "add", "--quiet", "-b", "lane", str(tmp_path / "lane"), cwd=source)
     tree = tmp_path / "lane"
-    granted = dispatch.git_dirs(Path(git("rev-parse", "--absolute-git-dir", cwd=tree)))
+    granted = lanetree.git_dirs(Path(git("rev-parse", "--absolute-git-dir", cwd=tree)))
     common = source / ".git"
     before = {path: path.read_bytes() for path in common.rglob("*") if path.is_file()}
 
@@ -1966,7 +1976,7 @@ def test_a_codex_lane_s_profile_names_every_path_toml_can_hold_and_refuses_one_i
     paths = (project / "state", project / "git", plain.server(project).parent)
     assert [profile[str(path)] for path in paths] == ["write", "write", "deny"]
     undecodable = Path(os.fsdecode(b"/tmp/\xff/git"))
-    with pytest.raises(dispatch.Refused, match=f"cannot grant or deny {undecodable}: it is not UTF-8"):
+    with pytest.raises(refusals.Refused, match=f"cannot grant or deny {undecodable}: it is not UTF-8"):
         codex_launch(project, [undecodable])
 
 
@@ -1976,7 +1986,7 @@ def test_a_codex_lane_never_starts_at_a_root_codex_reads_as_a_glob(project):
     # refuses the start, where the legacy `--add-dir` took the path, and a deny on one denies nothing at that
     # path, such as steward's tmux server's directory under the root (#449). So the start refuses the root,
     # naming the path.
-    with pytest.raises(dispatch.Refused, match=re.escape(f"cannot grant or deny {project / 'state'}: Codex")):
+    with pytest.raises(refusals.Refused, match=re.escape(f"cannot grant or deny {project / 'state'}: Codex")):
         codex_launch(project, [])
 
 
@@ -2060,7 +2070,7 @@ def test_a_removal_whose_git_gives_no_answer_still_ends_its_lane(lab, monkeypatc
     # command reads: the removal's git is cut off once its bound passes, and steward deletes the rest, never
     # reading that FIFO itself, so a refused start still records its refusal and a retire still retires.
     lab.configure(backend="plain")
-    monkeypatch.setattr(dispatch, "GIT_WAIT", 1)
+    monkeypatch.setattr(gitrun, "GIT_WAIT", 1)
     monkeypatch.chdir(lab.root)
     if removal == "refused start":
         fifo = lab.source / ".git" / "worktrees" / "planted" / "gitdir"
@@ -2097,8 +2107,8 @@ def test_steward_git_never_reaches_a_repository_above_the_directory_it_names(tmp
     git("init", "--quiet", cwd=tmp_path)
     tree = dispatch.worktrees_dir(tmp_path) / "lane"
     tree.mkdir(parents=True)
-    with pytest.raises(dispatch.Refused, match="not a git repository"):
-        dispatch.git("checkout", "--quiet", "--detach", cwd=tree)
+    with pytest.raises(refusals.Refused, match="not a git repository"):
+        gitrun.git("checkout", "--quiet", "--detach", cwd=tree)
 
 
 def test_a_checkout_that_fails_once_git_made_the_tree_leaves_no_tree(lab, monkeypatch):
@@ -2108,7 +2118,7 @@ def test_a_checkout_that_fails_once_git_made_the_tree_leaves_no_tree(lab, monkey
 
     def fails(source, path, target):
         made(source, path, target)
-        raise dispatch.Refused("git worktree add failed")
+        raise refusals.Refused("git worktree add failed")
 
     monkeypatch.setattr(plain, "add_worktree", fails)
     monkeypatch.chdir(lab.root)
@@ -2222,7 +2232,7 @@ def test_a_start_that_takes_the_room_a_resume_freed_refuses_the_resume_with_how_
             lanes.new_id(os.environ),
             "the host has 5000 MiB of memory available, and " + ONE_STARTED,
         )
-    home, real, flocked = registry_path(os.environ).parent, dispatch.resolve_target, locks.flocked
+    home, real, flocked = registry_path(os.environ).parent, gitfetch.resolve_target, locks.flocked
     held, asked, starting = threading.Event(), threading.Event(), contextlib.ExitStack()
 
     def other():
@@ -2245,7 +2255,7 @@ def test_a_start_that_takes_the_room_a_resume_freed_refuses_the_resume_with_how_
         monkeypatch.setattr(locks, "flocked", asks)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(dispatch, "resolve_target", resolve_target)
+    monkeypatch.setattr(gitfetch, "resolve_target", resolve_target)
     with starting:
         code = _resume(lab, lane)
         asked.set()
@@ -2267,13 +2277,13 @@ def test_a_resume_refused_once_it_stopped_its_lane_says_how_to_run_it_again(lab,
     lane = lab.started("--kind", "author", "--pr", "7")
     limit_lanes(lab.root, max=1)
     monkeypatch.chdir(lab.root)
-    lock, real = registry_path(os.environ).parent, dispatch.resolve_target
+    lock, real = registry_path(os.environ).parent, gitfetch.resolve_target
 
     def busy(*_, **__):
         raise cache.Busy("database is locked")
 
     def unmade(*_):
-        raise dispatch.Refusal("no checkout")
+        raise refusals.Refusal("no checkout")
 
     def resolve_target(*args, **kwargs):  # once the resume has stopped its lane, before the second count
         if cause == "fetch":
@@ -2291,7 +2301,7 @@ def test_a_resume_refused_once_it_stopped_its_lane_says_how_to_run_it_again(lab,
 
     records = lanes.records(lab.root)
     with monkeypatch.context() as start:  # only for the start, never the lab's own steps
-        start.setattr(dispatch, "resolve_target", resolve_target)
+        start.setattr(gitfetch, "resolve_target", resolve_target)
         if cause == "hand-over":
             start.setattr(expect, "close_lane", busy)
         code = _resume(lab, lane)
@@ -2648,19 +2658,19 @@ def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_rem
         resumed = [lab.started("--kind", "author", "--pr", "7")]
         how, branch = ("--pr", "7", "--resume", *resumed), "feature"
 
-    name, last = {
-        "made": ("preamble", ()),
-        "work": ("git", ("rev-parse", "--absolute-git-dir")),  # the tree checked out
-        "refused": ("git", ("rev-parse", "--absolute-git-dir")),
-    }.get(at, ("source_git", ("worktree", "add")))
-    called = getattr(dispatch, name)
+    module, name, last = {
+        "made": (lanebrief, "preamble", ()),
+        "work": (gitrun, "git", ("rev-parse", "--absolute-git-dir")),  # the tree checked out
+        "refused": (gitrun, "git", ("rev-parse", "--absolute-git-dir")),
+    }.get(at, (owngit, "source_git", ("worktree", "add")))
+    called = getattr(module, name)
 
     def cut_off(*args, **kwargs):
         answer = called(*args, **kwargs)
         if any(word not in args for word in last):
             return answer
         if at == "refused":
-            raise dispatch.Refused("refused")
+            raise refusals.Refused("refused")
         if at in ("adding", "unreadable"):
             (registrations / Path(args[-2]).name / "locked").write_text("initializing\n")
         elif at == "checking out":
@@ -2669,7 +2679,7 @@ def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_rem
 
     (lab.tmp / "spec.md").write_text("Do the thing.")
     with monkeypatch.context() as patched:
-        patched.setattr(dispatch, name, cut_off)
+        patched.setattr(module, name, cut_off)
         patched.chdir(lab.root)
         with contextlib.nullcontext() if at == "refused" else pytest.raises(KeyboardInterrupt):
             cli.main(["lane", "start", "--kind", "author", *how, "--spec", str(lab.tmp / "spec.md")])
@@ -2970,7 +2980,7 @@ def test_a_fifo_a_lane_names_in_the_repositorys_config_blocks_no_command(lab, mo
     fifo = lab.tmp / "fifo"
     git("config", "include.path", str(fifo), cwd=lab.source)
     os.mkfifo(fifo)
-    monkeypatch.setattr(dispatch, "GIT_WAIT", 1)
+    monkeypatch.setattr(gitrun, "GIT_WAIT", 1)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     began = time.monotonic()
@@ -3384,7 +3394,7 @@ def test_a_supervisor_no_tmux_server_can_name_retires_once_the_owner_stopped_its
     monkeypatch.setenv("STEWARD_TMUX", tmux.name)
     monkeypatch.chdir(lab.root)
     assert cli.main(["lane", "retire", lane]) == 1 and lab.status(lane) == "stopped"
-    held = f"not retired, its worktree kept ({dispatch.disk_use(worktree_of(lab, lane))})"
+    held = f"not retired, its worktree kept ({filesystem.disk_use(worktree_of(lab, lane))})"
     assert capsys.readouterr().err == (
         f"steward lane retire: stopped {lane}, {held}: its tmux session steward-{lane} may still run: "
         f"no tmux server of steward's answered for lane {lane}'s session steward-{lane}, which a new-session "
@@ -3410,7 +3420,7 @@ def test_a_checkout_cut_off_by_its_bound_leaves_no_registration_holding_its_bran
     content = loose.read_bytes()
     loose.unlink()
     os.mkfifo(loose)
-    monkeypatch.setattr(dispatch, "CHECKOUT_WAIT", 1)
+    monkeypatch.setattr(gitrun, "CHECKOUT_WAIT", 1)
     monkeypatch.chdir(lab.root)
     spec = lab.tmp / "spec.md"
     spec.write_text("Do the thing.")
@@ -3603,7 +3613,7 @@ def test_a_refusal_with_no_step_names_what_a_lane_or_origin_chose_only_after_its
     git("update-ref", "refs/pull/9/head", pushed, cwd=lab.origin)
     repo = types.SimpleNamespace(default_branch="main")
     resumed = functools.partial(
-        dispatch.resolve_target, lab.source, repo, url, kind="author", pr=9, head=None, base=None, branch=STEP
+        gitfetch.resolve_target, lab.source, repo, url, kind="author", pr=9, head=None, base=None, branch=STEP
     )
 
     def checked(origins=STEP, **args):
@@ -3613,9 +3623,9 @@ def test_a_refusal_with_no_step_names_what_a_lane_or_origin_chose_only_after_its
         startchecks.check_names(lab.source, repo, named, origins)
 
     calls = {
-        "several-heads": functools.partial(dispatch.pr_branch, lab.source, url, 9),
-        "held": functools.partial(dispatch._local, lab.source, STEP, STEP, main),
-        "unpushed": functools.partial(dispatch._local, lab.source, STEP, STEP, main),
+        "several-heads": functools.partial(gitfetch.pr_branch, lab.source, url, 9),
+        "held": functools.partial(gitfetch._local, lab.source, STEP, STEP, main),
+        "unpushed": functools.partial(gitfetch._local, lab.source, STEP, STEP, main),
         "resumed-branch": functools.partial(resumed, adopt=("feature", main)),
         "resumed-tip": functools.partial(resumed, adopt=(STEP, main)),
         "not-a-lane-branch": functools.partial(checked, None, pr=None, branch=f"steward/{STEP}"),
@@ -3640,7 +3650,7 @@ def test_a_refusal_with_no_step_names_what_a_lane_or_origin_chose_only_after_its
         git("checkout", "--quiet", "main", cwd=lab.source)
     elif refusal == "case-twin":
         git("branch", STEP.upper(), "main", cwd=lab.source)
-    with pytest.raises(dispatch.Refused) as refused:
+    with pytest.raises(refusals.Refused) as refused:
         calls[refusal]()
     shown = told.format(
         step=STEP,
@@ -3650,7 +3660,7 @@ def test_a_refusal_with_no_step_names_what_a_lane_or_origin_chose_only_after_its
         main=main,
         rule=startchecks.LANE_BRANCH_IS,
     )
-    assert lanecmd.recordable(*dispatch.parts(refused.value)) == shown
+    assert lanecmd.recordable(*refusals.parts(refused.value)) == shown
 
 
 @pytest.mark.parametrize(
@@ -3981,7 +3991,7 @@ def test_a_withheld_twin_is_refused_without_its_name(lab, folding):
     result = lab.start("--kind", "author", "--branch", f"steward/{AWS.lower()}")
     withheld = WITHHELD.replace("GitHub token", "AWS access key id")
     assert result.returncode == 1 and result.stderr.startswith(f"steward lane start: {withheld}")
-    assert dispatch.folded(AWS) not in dispatch.folded(result.stderr)
+    assert filesystem.folded(AWS) not in filesystem.folded(result.stderr)
     common = lab.source / ".git"
     left_to_a_person(result.stderr, [common / "logs/refs/heads/steward", common / "refs/heads/steward"])
 
@@ -3997,10 +4007,10 @@ def test_a_repository_path_of_any_bytes_is_walked_by_them(tmp_path, folding, mon
     git("init", "--quiet", str(source), cwd=tmp_path)
     git("commit", "--quiet", "--allow-empty", "-m", "first", cwd=source)
     git("branch", "Steward/wip", cwd=source)
-    dispatch.unfolded(source, [("refs/heads/fix",)])
+    gitfetch.unfolded(source, [("refs/heads/fix",)])
     told = ". Steward needs: refs/heads/steward. It opens: refs/heads/Steward"
-    with pytest.raises(dispatch.Refused, match=re.escape(told)) as refused:
-        dispatch.unfolded(source, [("refs/heads/steward",), ("refs/heads/steward/wip",)])
+    with pytest.raises(refusals.Refused, match=re.escape(told)) as refused:
+        gitfetch.unfolded(source, [("refs/heads/steward",), ("refs/heads/steward/wip",)])
     read = [source / ".git/logs/refs/heads/steward", source / ".git/refs/heads/steward"]
     left_to_a_person(str(refused.value), read)
 
@@ -4017,8 +4027,8 @@ def test_a_case_twin_of_a_name_steward_did_not_write_is_named_only_after_the_cau
     git("init", "--quiet", str(source), cwd=tmp_path)
     git("commit", "--quiet", "--allow-empty", "-m", "first", cwd=source)
     git("branch", STEP.upper(), cwd=source)
-    with pytest.raises(dispatch.Refused) as refused:
-        dispatch.unfolded(source, [("refs/heads/", dispatch.Written(STEP))])
+    with pytest.raises(refusals.Refused) as refused:
+        gitfetch.unfolded(source, [("refs/heads/", refusals.Written(STEP))])
     found = "".join(
         f". Steward needs: {path}{STEP}. It opens: {path}{STEP.upper()}"
         for path in ("refs/heads/", "logs/refs/heads/")
@@ -4124,7 +4134,7 @@ def test_links_and_a_commondir_written_in_another_case_still_lead_into_the_repos
     lab.wait_unlocked(lane, "lane.exited")
     common = lab.root.with_name(lab.root.name.upper()) / "src" / "app" / ".git"
     own = lab.root / "local" / "git" / "app"
-    for name in dispatch.LINKED.split():
+    for name in linkcheck.LINKED.split():
         (own / name).unlink()
         (own / name).symlink_to(common / name)
     (lab.source / ".git" / "worktrees" / lane / "commondir").write_text(f"{common}\n")
@@ -4444,7 +4454,7 @@ def test_claude_codes_own_directory_for_a_tree_is_found_under_the_sandbox_and_re
     scratch = Path(os.path.realpath(tmp_path))
 
     def named(tree, environ, **given):
-        return dispatch.agent_tmp({"agent": "claude", "worktree": tree, "resolved": tree, **given}, environ)
+        return agenttmp.agent_tmp({"agent": "claude", "worktree": tree, "resolved": tree, **given}, environ)
 
     top, long = scratch / f"claude-{os.getuid()}", "/home/a/" + "x" * 250
     assert named("/home/\U0001f600/proj", {"CLAUDE_CODE_TMPDIR": str(scratch)}) == [top / "-home----proj"]
@@ -4486,7 +4496,7 @@ def test_claude_codes_own_directory_for_a_tree_is_found_under_the_sandbox_and_re
         (each / "session").mkdir(parents=True)
     os.chmod(mine / "session", 0)
     try:
-        assert dispatch.agent_tmp(launch, sandboxed) == [mine]
+        assert agenttmp.agent_tmp(launch, sandboxed) == [mine]
         assert named("/w", sandboxed, backend="plain") == plain_own
         assert laneremove.agent_tmp(launch, sandboxed) == []
     finally:
@@ -4581,7 +4591,7 @@ def test_retire_refuses_in_one_line_a_launched_lane_with_no_git_directory_on_rec
     lanes.update_record(lab.root, lane, gitdir=None)
     worktree = worktree_of(lab, lane)
     kept = steward("lane", "retire", lane, cwd=lab.root)
-    held = f"not retired, its worktree kept ({dispatch.disk_use(worktree)})"
+    held = f"not retired, its worktree kept ({filesystem.disk_use(worktree)})"
     refused = f"steward lane retire: stopped {lane}, {held}: the worktree {worktree} "
     assert kept.returncode == 1 and kept.stderr.startswith(refused) and kept.stderr.count("\n") == 1
     assert "lane.stopped" in lab.kinds(lane) and os.path.isdir(worktree)
@@ -4594,7 +4604,7 @@ def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_
     lab.wait_kind(lane, "lane.exited")
     kept = steward("lane", "retire", lane, cwd=lab.root)
     worktree = worktree_of(lab, lane)
-    held = f"not retired, its worktree kept ({dispatch.disk_use(worktree)}): "
+    held = f"not retired, its worktree kept ({filesystem.disk_use(worktree)}): "
     assert kept.returncode == 1 and kept.stderr.startswith(f"steward lane retire: stopped {lane}, {held}")
     assert "(1 commits not pushed, at HEAD " in kept.stderr
     assert os.path.isdir(worktree)
@@ -4972,7 +4982,7 @@ def test_a_fifo_in_place_of_a_reftable_file_counts_as_work_and_blocks_no_read(tm
     path.unlink()
     os.mkfifo(path)
     with pytest.raises(
-        dispatch.Refusal, match="a file in its git directory that is no file steward can read"
+        refusals.Refusal, match="a file in its git directory that is no file steward can read"
     ):
         gitdirs.unclean(repo, launch)
 
@@ -4992,7 +5002,7 @@ def test_a_reftable_list_git_reads_otherwise_or_refuses_counts_as_work(tmp_path,
     # as work, never a crash nor a list read otherwise (#334).
     repo, launch, listed = reftable_tree(tmp_path, monkeypatch)
     listed.write_text(listing(listed.read_text()))
-    with pytest.raises(dispatch.Refusal, match="a reftable table list steward cannot read"):
+    with pytest.raises(refusals.Refusal, match="a reftable table list steward cannot read"):
         gitdirs.unclean(repo, launch)
 
 
@@ -5084,7 +5094,7 @@ def test_a_reftable_table_git_reads_otherwise_or_refuses_counts_as_work(tmp_path
     forged = shape(table.read_bytes())
     assert forged != table.read_bytes()
     table.write_bytes(forged)
-    with pytest.raises(dispatch.Refusal, match="a reftable table steward cannot read"):
+    with pytest.raises(refusals.Refusal, match="a reftable table steward cannot read"):
         gitdirs._table(table)
 
 
@@ -5693,10 +5703,10 @@ def test_a_call_ends_on_time_though_a_detached_child_holds_its_output_and_kills_
         f"mv {member}.new {member}\n" + (f"echo '{said}'" if ended == "answered" else "wait"),
     )
     bound = 2 if ended == "time up" else WAIT
-    monkeypatch.setattr(dispatch, "GIT_WAIT", bound)
+    monkeypatch.setattr(gitrun, "GIT_WAIT", bound)
     monkeypatch.setattr(process, "cancelled", False)
     calls = {
-        "git": lambda: dispatch.git("status", cwd=tmp_path),
+        "git": lambda: gitrun.git("status", cwd=tmp_path),
         "checkout's git": lambda: remote_slug(tmp_path),
         "Orca call": lambda: orca.call(dict(os.environ), "orchestration", "check", own=True, timeout=bound),
     }
@@ -5713,7 +5723,7 @@ def test_a_call_ends_on_time_though_a_detached_child_holds_its_output_and_kills_
         if ended == "answered":
             assert calls[call]() == answer
         elif ended == "time up":
-            with pytest.raises((dispatch.Refusal, ProjectError, orca.Unanswered), match="answer"):
+            with pytest.raises((refusals.Refusal, ProjectError, orca.Unanswered), match="answer"):
                 calls[call]()
         else:
             signal.signal(signal.SIGUSR1, lambda *_: process.cancel())
@@ -5859,7 +5869,7 @@ def test_a_removal_deletes_nothing_through_a_link_swapped_in_after_its_check(
     launch = lanes.owned(lab.root, lane)
     tree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     at = {"tree": tree, "local/worktrees": tree.parent, ".git/worktrees": gitdir.parent}[place]
-    other, check, delete, held = lab.tmp / "other", dispatch.followed, dispatch.delete, {}
+    other, check, delete, held = lab.tmp / "other", linkcheck.followed, filesystem.delete, {}
 
     def swap():
         shutil.copytree(at, other, symlinks=True)
@@ -5880,7 +5890,9 @@ def test_a_removal_deletes_nothing_through_a_link_swapped_in_after_its_check(
             swap()
         delete(path)
 
-    monkeypatch.setattr(dispatch, *(("followed", checked) if when == "checked" else ("delete", deleting)))
+    monkeypatch.setattr(
+        *((linkcheck, "followed", checked) if when == "checked" else (filesystem, "delete", deleting))
+    )
     monkeypatch.chdir(lab.root)
     code = cli.main(["lane", "retire", lane])
     assert held and {path: path.read_bytes() for path in other.rglob("*") if path.is_file()} == held
@@ -6049,7 +6061,7 @@ def test_a_start_runs_no_git_in_another_repository_than_the_one_stewards_links_l
         clone = ["clone", "--quiet", f"--separate-git-dir={lab.tmp}/app-git", f"file://{lab.origin}"]
         git(*clone, str(lab.source), cwd=lab.tmp)
         git("remote", "set-url", "origin", "https://github.com/kulmin/app.git", cwd=lab.source)
-    dispatch.own_common(lab.source)  # as a first start makes it
+    owngit.own_common(lab.source)  # as a first start makes it
     moved = f"{lab.source / '.git'} leads elsewhere than the links of {own} do: "
     remedy = (
         "if its owner moved it, check that no lane of app is live and that no directory above "
@@ -6110,7 +6122,7 @@ def test_a_checkout_makes_nothing_through_a_link_at_stewards_common_directory(la
     # The checkout makes the shared `worktrees` directory, which git deletes once no tree is left, through
     # steward's own links (`add_worktree`): with local/git/app a link a lane made, to a directory whose
     # `worktrees` link names one outside the repository, it refuses before making that directory (#187).
-    dispatch.own_common(lab.source)
+    owngit.own_common(lab.source)
     own, crafted, outside = lab.root / "local" / "git" / "app", lab.tmp / "crafted", lab.tmp / "outside"
     crafted.mkdir()
     outside.mkdir()
@@ -6118,8 +6130,8 @@ def test_a_checkout_makes_nothing_through_a_link_at_stewards_common_directory(la
     shutil.rmtree(own)
     own.symlink_to(crafted)
     target = dispatch.Target(git("rev-parse", "HEAD", cwd=lab.source), None, None, "detached", APP)
-    with pytest.raises(dispatch.Refused, match=f"is a link{FOUND}"):
-        dispatch.add_worktree(lab.source, lab.root / "local" / "worktrees" / "x", target)
+    with pytest.raises(refusals.Refused, match=f"is a link{FOUND}"):
+        lanetree.add_worktree(lab.source, lab.root / "local" / "worktrees" / "x", target)
     assert not (outside / "worktrees").exists()
 
 
@@ -6133,7 +6145,7 @@ def test_a_refused_checkout_deletes_its_registration_never_through_a_link_swappe
     common, elsewhere = Path(os.path.realpath(lab.source / ".git")), lab.tmp / "elsewhere"
     (elsewhere / "x").mkdir(parents=True)
     (elsewhere / "x" / "precious").write_text("kept\n")
-    looks = dispatch.planted
+    looks = linkcheck.planted
 
     def transient(source):
         raise RuntimeError("transient")
@@ -6143,13 +6155,13 @@ def test_a_refused_checkout_deletes_its_registration_never_through_a_link_swappe
             (common / "worktrees").rename(lab.tmp / "moved")
             (common / "worktrees").symlink_to(elsewhere)
             if check == "raises":
-                monkeypatch.setattr(dispatch, "_common", transient)
+                monkeypatch.setattr(linkcheck, "real_common", transient)
         return looks(source, *refs, registrations=registrations)
 
-    monkeypatch.setattr(dispatch, "planted", swapped)
+    monkeypatch.setattr(linkcheck, "planted", swapped)
     target = dispatch.Target(git("rev-parse", "HEAD", cwd=lab.source), None, None, "detached", APP)
-    with pytest.raises(dispatch.Refused) as refused:
-        dispatch.add_worktree(lab.source, lab.root / "local" / "worktrees" / "x", target)
+    with pytest.raises(refusals.Refused) as refused:
+        lanetree.add_worktree(lab.source, lab.root / "local" / "worktrees" / "x", target)
     told = {
         "finds the link": f"{common} holds a link{FOUND}. The link: {common / 'worktrees'}",
         "raises": UNCHECKED.format(source=lab.source) + "RuntimeError: transient",
@@ -6163,7 +6175,7 @@ def test_stewards_own_common_directory_is_refused_unless_as_steward_made_it(lab,
     # local/git/app's `config` and `info` are steward's own, the rest its links into the repository
     # (`own_common`): a link a lane made at either, or anything but steward's link in place of one, would
     # lead steward's git elsewhere, and is refused (#187).
-    dispatch.own_common(lab.source)
+    owngit.own_common(lab.source)
     path = lab.root / "local" / "git" / "app" / at
     shutil.rmtree(path) if at == "info" else path.unlink()
     if at == "HEAD":
@@ -6172,7 +6184,7 @@ def test_stewards_own_common_directory_is_refused_unless_as_steward_made_it(lab,
     else:
         path.symlink_to(lab.tmp)
         told = f"{path} is a link{FOUND}"
-    assert dispatch.planted(lab.source) == (told,)
+    assert linkcheck.planted(lab.source) == (told,)
 
 
 @pytest.mark.parametrize("held", ["src/app/.git", "local/git"])
@@ -6217,7 +6229,7 @@ def test_steward_makes_its_common_directory_through_no_link_swapped_in_after_its
     # the directory with no link on the way, so that link refuses, and nothing is made there.
     at, other = lab.root / "local" / "git", lab.tmp / "other"
     other.mkdir()
-    common_dir = dispatch.common_dir
+    common_dir = owngit.common_dir
 
     def swapped(source):
         found = common_dir(source)
@@ -6225,9 +6237,9 @@ def test_steward_makes_its_common_directory_through_no_link_swapped_in_after_its
         at.symlink_to(other)
         return found
 
-    monkeypatch.setattr(dispatch, "common_dir", swapped)
-    with pytest.raises(dispatch.Refusal) as refused:
-        dispatch.own_common(lab.source)
+    monkeypatch.setattr(owngit, "common_dir", swapped)
+    with pytest.raises(refusals.Refusal) as refused:
+        owngit.own_common(lab.source)
     assert str(refused.value) == (
         f"steward's git directory {at / 'app'} could not be made: {at} is a link, so steward does not use it:"
         f" {REMEDY}. It leads to: {other}"
@@ -6317,7 +6329,7 @@ def test_no_git_of_stewards_reads_a_ref_a_lane_linked_to_a_device(lab, heap, by)
     # and names it as its tree's HEAD: the start's fetch and `worktree list`, which resolve every tree's HEAD,
     # and a rev-parse of that ref by name would read it to its end, taking the host's memory (#216). Each
     # refuses in one line, naming the link, before that git runs.
-    dispatch.own_common(lab.source)
+    owngit.own_common(lab.source)
     git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)  # another lane's
     common = Path(os.path.realpath(lab.source / ".git"))
     at = common / "refs" / "heads" / "zz"
@@ -6325,11 +6337,11 @@ def test_no_git_of_stewards_reads_a_ref_a_lane_linked_to_a_device(lab, heap, by)
     (common / "worktrees" / "another" / "HEAD").write_text("ref: refs/heads/zz\n")
     url, main = "https://github.com/kulmin/app.git", ("refs/heads/main",)
     run = {
-        "fetch": lambda: dispatch._fetch(lab.source, url, main, ("refs/remotes/origin/main",)),
-        "worktree list": lambda: dispatch._local(lab.source, "x", "main", "main"),
-        "rev-parse": lambda: dispatch.source_git(lab.source, "rev-parse", "--verify", "refs/heads/zz"),
+        "fetch": lambda: gitfetch.fetch(lab.source, url, main, ("refs/remotes/origin/main",)),
+        "worktree list": lambda: gitfetch._local(lab.source, "x", "main", "main"),
+        "rev-parse": lambda: owngit.source_git(lab.source, "rev-parse", "--verify", "refs/heads/zz"),
     }
-    with pytest.raises(dispatch.Refused) as refused:
+    with pytest.raises(refusals.Refused) as refused:
         run[by]()
     assert str(refused.value) == f"{common / 'refs'} holds a link{FOUND}. The link: {at}"
 
@@ -6338,10 +6350,10 @@ def test_a_git_of_stewards_reads_a_file_a_lane_made_endless_within_its_heap_boun
     # A lane may make its registration's HEAD, no link, a sparse file of any size, which `worktree list`, as
     # every git that resolves each tree's HEAD, reads to its end (#216): that git fails at its heap bound, in
     # one line, never taking the host's memory.
-    dispatch.own_common(lab.source)
+    owngit.own_common(lab.source)
     git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)
     os.truncate(Path(os.path.realpath(lab.source / ".git")) / "worktrees" / "another" / "HEAD", 256 << 20)
-    refused = bounded_call("dispatch._local(Path(sys.argv[1]), 'x', 'main', 'main')", lab.source)
+    refused = bounded_call("gitfetch._local(Path(sys.argv[1]), 'x', 'main', 'main')", lab.source)
     assert refused.startswith("Failed: ") and "Out of memory" in refused and "\n" not in refused, refused
 
 
@@ -6360,10 +6372,10 @@ def test_a_fetchs_index_pack_runs_on_few_threads_within_the_heap_bound(lab):
     git("config", "pack.threads", "1", cwd=lab.origin)
     git("config", "--global", "pack.threads", "20", cwd=lab.tmp)
     soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
-    resource.setrlimit(resource.RLIMIT_STACK, (dispatch.GIT_MEMORY // 16, hard))
+    resource.setrlimit(resource.RLIMIT_STACK, (gitrun.GIT_MEMORY // 16, hard))
     try:
         url, main = "https://github.com/kulmin/app.git", ("refs/heads/main",)
-        dispatch._fetch(lab.source, url, main, ("refs/remotes/origin/main",))
+        gitfetch.fetch(lab.source, url, main, ("refs/remotes/origin/main",))
     finally:
         resource.setrlimit(resource.RLIMIT_STACK, (soft, hard))
     fetched = git("rev-parse", "refs/remotes/origin/main", cwd=lab.source)
@@ -6371,15 +6383,15 @@ def test_a_fetchs_index_pack_runs_on_few_threads_within_the_heap_bound(lab):
 
 
 def test_a_git_steward_cannot_set_up_refuses_in_one_line(monkeypatch):
-    # Steward sets each git's heap bound on itself just before the git starts (`dispatch.bounded`): a failure
+    # Steward sets each git's heap bound on itself just before the git starts (`gitrun.bounded`): a failure
     # there other than a host's refusal, as a MemoryError, refuses that git in one line, never a traceback,
     # and the git never starts (#216).
     def failing(which, limits):
         raise MemoryError
 
     monkeypatch.setattr(resource, "setrlimit", failing)
-    with pytest.raises(dispatch.Refused) as refused:
-        dispatch.git("--version", cwd=Path("/"))
+    with pytest.raises(refusals.Refused) as refused:
+        gitrun.git("--version", cwd=Path("/"))
     assert (
         str(refused.value)
         == "git --version could not be set up in /: its heap bound could not be set (MemoryError)"
@@ -6389,18 +6401,18 @@ def test_a_git_steward_cannot_set_up_refuses_in_one_line(monkeypatch):
 @pytest.mark.parametrize("start", ["started", "refused"])
 def test_a_git_of_stewards_leaves_stewards_own_heap_limit_as_it_was(tmp_path, start):
     # Each git of steward's starts with its heap bound, which steward sets on itself for the start alone
-    # (`dispatch.bounded`, #416): once the git has started, or its start was refused, steward's own limit is
+    # (`gitrun.bounded`, #416): once the git has started, or its start was refused, steward's own limit is
     # back, so no later child of steward's, an agent or Orca's CLI, starts with a git's bound.
     needs("a heap bound")
     soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
-    resource.setrlimit(resource.RLIMIT_DATA, (dispatch.GIT_MEMORY * 2, hard))
+    resource.setrlimit(resource.RLIMIT_DATA, (gitrun.GIT_MEMORY * 2, hard))
     try:
         if start == "started":
-            assert dispatch.git("--version", cwd=Path("/")).startswith("git version ")
+            assert gitrun.git("--version", cwd=Path("/")).startswith("git version ")
         else:
-            with pytest.raises(dispatch.Refused, match="could not run in"):
-                dispatch.git("--version", cwd=tmp_path / "gone")
-        assert resource.getrlimit(resource.RLIMIT_DATA) == (dispatch.GIT_MEMORY * 2, hard)
+            with pytest.raises(refusals.Refused, match="could not run in"):
+                gitrun.git("--version", cwd=tmp_path / "gone")
+        assert resource.getrlimit(resource.RLIMIT_DATA) == (gitrun.GIT_MEMORY * 2, hard)
     finally:
         resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
 
@@ -6427,7 +6439,7 @@ def test_no_git_of_stewards_reads_through_what_a_lane_planted_where_every_git_re
     # other object stores, or a `commondir` leading to another common directory or through a link, it would
     # read out of the repository (#216). It refuses in one line before it runs, and so past the walk's bound,
     # each refusal of what the owner may have made with its remedy in words.
-    dispatch.own_common(lab.source)
+    owngit.own_common(lab.source)
     common, outside = Path(os.path.realpath(lab.source / ".git")), lab.tmp / "outside"
     outside.mkdir()
     (outside / "file").write_text("ref: refs/heads/main\n")
@@ -6474,7 +6486,7 @@ def test_no_git_of_stewards_reads_through_what_a_lane_planted_where_every_git_re
             told, marked = f"{told}through a link{FOUND}", f". The file: {commondir}. The link: {{at}}"
         commondir.write_text(f"{outside if at == commondir else at}\n")
     elif place == "refs past the bound":
-        monkeypatch.setattr(dispatch, "STORE_ENTRIES", 3)
+        monkeypatch.setattr(linkcheck, "STORE_ENTRIES", 3)
         at, marked = common / "refs", ""
         told = "{at} holds more than 3 entries, past which steward reads no further" + HIDDEN
         remedy = (
@@ -6482,7 +6494,7 @@ def test_no_git_of_stewards_reads_through_what_a_lane_planted_where_every_git_re
             "brings all git made there back under the bound"
         )
     else:  # a chain of directories no ref of git's lies in, which packing leaves where it is
-        monkeypatch.setattr(dispatch, "DEEPEST", 64)
+        monkeypatch.setattr(linkcheck, "DEEPEST", 64)
         at, marked = common / "refs", ""
         (at / "heads" / ("d" * 70)).mkdir()
         told = (
@@ -6491,8 +6503,8 @@ def test_no_git_of_stewards_reads_through_what_a_lane_planted_where_every_git_re
             + ": git makes and opens no path that long, so once no lane is live, deleting what lies that "
             "deep below it loses nothing git reads"
         )
-    with pytest.raises(dispatch.Refused) as refused:
-        dispatch._local(lab.source, "x", "main", "main")
+    with pytest.raises(refusals.Refused) as refused:
+        gitfetch._local(lab.source, "x", "main", "main")
     said = str(refused.value)
     assert said.startswith(told.format(at=at)) and remedy in said and "\n" not in said, said
     assert said.endswith(marked.format(at=at)), said
@@ -6503,19 +6515,19 @@ def test_a_registration_git_reads_as_the_repositorys_own_is_never_refused(lab, e
     # A tree a libgit2 tool made (GitKraken, gitui) names the common directory by its absolute path, with a
     # trailing slash, and a file among the registrations, such as a `.DS_Store`, git ignores: git reads the
     # repository's own refs for each, so `worktree list`, as every git that reads every registration, runs.
-    dispatch.own_common(lab.source)
+    owngit.own_common(lab.source)
     common = Path(os.path.realpath(lab.source / ".git"))
     git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)
     if entry == "an absolute commondir":
         (common / "worktrees" / "another" / "commondir").write_text(f"{common}/\n")
     else:
         (common / "worktrees" / ".DS_Store").write_bytes(b"\0")
-    assert dispatch._local(lab.source, "x", "main", "main") is None
+    assert gitfetch._local(lab.source, "x", "main", "main") is None
 
 
 @pytest.mark.parametrize("site", ["new branch", "parked branch", "local branch", "park"])
 def test_a_remote_ref_a_lane_rewrites_after_the_fetch_steers_no_start_and_no_park(lab, monkeypatch, site):
-    # A lane writes the shared repository's refs (`dispatch.git_dirs`): one that resets a remote-tracking ref
+    # A lane writes the shared repository's refs (`lanetree.git_dirs`): one that resets a remote-tracking ref
     # as soon as steward's fetch moved it would steer what is decided from that ref, so each decision takes
     # origin's SHA from the fetch itself (#450): the commit a new branch starts at, the head a parked lane's
     # branch must still be at, whether a local branch holds commits origin lacks, and whether origin holds a
@@ -6524,16 +6536,16 @@ def test_a_remote_ref_a_lane_rewrites_after_the_fetch_steers_no_start_and_no_par
     main, feature = (git("rev-parse", f"origin/{each}", cwd=lab.source) for each in ("main", "feature"))
     unpushed = git("commit-tree", "main^{tree}", "-p", "main", "-m", "local", cwd=lab.source)
     forged = {"new branch": feature, "parked branch": main, "local branch": unpushed, "park": unpushed}[site]
-    fetch = dispatch._fetch
+    fetch = gitfetch.fetch
 
     def rewritten(source, url, remote, ref, *rest, **named):
         tip = fetch(source, url, remote, ref, *rest, **named)
         git("update-ref", "".join(ref), forged, cwd=source)
         return tip
 
-    monkeypatch.setattr(dispatch, "_fetch", rewritten)
+    monkeypatch.setattr(gitfetch, "fetch", rewritten)
     start = functools.partial(
-        dispatch.resolve_target, lab.source, repo, url, kind="author", pr=None, head=None, base=None
+        gitfetch.resolve_target, lab.source, repo, url, kind="author", pr=None, head=None, base=None
     )
     if site == "new branch":
         assert start(branch="x").sha == main
@@ -6541,7 +6553,7 @@ def test_a_remote_ref_a_lane_rewrites_after_the_fetch_steers_no_start_and_no_par
         assert start(branch="feature", at=feature).sha == feature
     elif site == "local branch":
         git("branch", "x", unpushed, cwd=lab.source)
-        with pytest.raises(dispatch.Refusal) as refused:
+        with pytest.raises(refusals.Refusal) as refused:
             start(branch="x")
         assert str(refused.value).startswith("the local branch has commits that origin's branch lacks")
     else:
@@ -6555,12 +6567,12 @@ def test_a_source_steward_cannot_search_is_refused_in_one_line(lab):
     # Python 3.11's `Path.exists` and `Path.is_dir` raise on a path they cannot search: the start's own check
     # of src/app, and the one before every git of steward's there, a retire's and a watcher's too
     # (`followed`), each say why instead, and never raise (#187). A `.git` that may be there is never told
-    # to be replaced by a clone, as one that is absent is (`dispatch.repository`, before every `common_dir`).
-    dispatch.own_common(lab.source)
+    # to be replaced by a clone, as one that is absent is (`owngit.repository`, before every `common_dir`).
+    owngit.own_common(lab.source)
     lab.source.chmod(0o600)
     try:
         kept = lab.start("--kind", "author")
-        cause = dispatch.planted(lab.source)
+        cause = linkcheck.planted(lab.source)
     finally:
         lab.source.chmod(0o755)
     unread = f"{lab.source / '.git'} cannot be read as git reads it (Permission denied)"
@@ -6591,17 +6603,17 @@ UNCHECKED = (
 )
 def test_a_git_file_steward_cannot_use_is_refused_in_one_line(lab, where, value, told):
     # src/app/.git as a file (`--separate-git-dir`) names the git directory, and its `commondir` the common
-    # one (`_common`): either a lane may rewrite. A value git cannot use, empty or over PATH_MAX, is refused
-    # in one line, before any git of steward's runs there, and so is one that makes Python raise: a NUL
-    # byte, on which `os` raises ValueError, or a chain of links past the recursion limit, which Python
-    # 3.11's `realpath` recurses through, each said by `planted`'s own boundary; a retire's and a watcher's
-    # check never raises either (`followed`).
+    # one (`linkcheck.real_common`): either a lane may rewrite. A value git cannot use, empty or over
+    # PATH_MAX, is refused in one line, before any git of steward's runs there, and so is one that makes
+    # Python raise: a NUL byte, on which `os` raises ValueError, or a chain of links past the recursion limit,
+    # which Python 3.11's `realpath` recurses through, each said by `planted`'s own boundary; a retire's and a
+    # watcher's check never raises either (`followed`).
     shutil.rmtree(lab.source)
     gitdir = lab.tmp / "app-git"
     clone = ["clone", "--quiet", f"--separate-git-dir={gitdir}", f"file://{lab.origin}"]
     git(*clone, str(lab.source), cwd=lab.tmp)
     git("remote", "set-url", "origin", "https://github.com/kulmin/app.git", cwd=lab.source)
-    dispatch.own_common(lab.source)  # as a first start makes it
+    owngit.own_common(lab.source)  # as a first start makes it
     if value == b"<chain>\n":
         (lab.tmp / "chain").mkdir()
         value = os.fsencode(chained(lab.tmp / "chain", lab.tmp)) + b"\n"
@@ -6611,7 +6623,7 @@ def test_a_git_file_steward_cannot_use_is_refused_in_one_line(lab, where, value,
     kept = lab.start("--kind", "author")
     assert kept.returncode == 1 and kept.stderr.startswith(f"steward lane start: {told}"), kept.stderr
     assert kept.stderr.count("\n") == 1, kept.stderr
-    cause = dispatch.planted(lab.source)
+    cause = linkcheck.planted(lab.source)
     assert "".join(cause).startswith(told) and "\n" not in "".join(cause), cause
 
 
@@ -6620,7 +6632,7 @@ class Injected(Exception):
 
 
 @pytest.mark.parametrize("raised", [Injected, KeyboardInterrupt, SystemExit])
-@pytest.mark.parametrize("check, helper", [("planted", "_common"), ("followed", "resolved")])
+@pytest.mark.parametrize("check, helper", [("planted", "real_common"), ("followed", "resolved")])
 def test_a_link_check_refuses_in_one_line_whatever_it_raises(tmp_path, monkeypatch, check, helper, raised):
     # `planted` and `followed`, before every git of steward's in a lane's repository and its tree, never
     # raise on any input and any Python (#187): whatever their body raises is their one line of refusal, the
@@ -6633,11 +6645,11 @@ def test_a_link_check_refuses_in_one_line_whatever_it_raises(tmp_path, monkeypat
     def fail(*_):
         raise raised("injected")
 
-    monkeypatch.setattr(dispatch, helper, fail)
+    monkeypatch.setattr(linkcheck if check == "planted" else dispatch, helper, fail)
     run = (
-        (lambda: dispatch.planted(source))
+        (lambda: linkcheck.planted(source))
         if check == "planted"
-        else (lambda: dispatch.followed({"worktree": str(tmp_path / "local" / "worktrees" / "lane")}))
+        else (lambda: linkcheck.followed({"worktree": str(tmp_path / "local" / "worktrees" / "lane")}))
     )
     if raised is not Injected:
         with pytest.raises(raised):
@@ -6649,7 +6661,7 @@ def test_a_link_check_refuses_in_one_line_whatever_it_raises(tmp_path, monkeypat
         if check == "planted"
         else "steward cannot tell whether the tree leads through a link, so it touches nothing through one"
     )
-    assert marker == ". The error: " and why == "Injected: injected" and isinstance(why, dispatch.Written)
+    assert marker == ". The error: " and why == "Injected: injected" and isinstance(why, refusals.Written)
 
 
 @pytest.mark.parametrize(
@@ -6680,7 +6692,7 @@ def test_followed_never_raises_on_a_launch_record_steward_reads(tmp_path, record
     else:
         launch = {"worktree": str(chained(root, root / "local") / "worktrees" / "lane")}
     assert fits(launch, lanes.RECORD)
-    cause = dispatch.followed(launch)
+    cause = linkcheck.followed(launch)
     if record == "an older record's chain to local":  # Python 3.14 resolves it to the tree, which holds none
         assert cause in (None, (f"{root / 'link0'} is a link{FOUND}",)), cause
     else:
@@ -6814,9 +6826,10 @@ def test_a_resume_refuses_a_lane_whose_tree_or_git_directory_is_gone_naming_that
 def test_a_directory_the_link_check_cannot_list_gives_the_owners_bits_for_a_bit_alone(
     tmp_path, monkeypatch, code
 ):
-    # A directory in a git directory that steward can search but not list may hide a link (`dispatch.walked`):
-    # its refusal gives the owner's bits back as its step only when a permission bit refused the listing. No
-    # bit of the owner's clears the EPERM of macOS privacy controls, faked here, so it gets no step (#440).
+    # A directory in a git directory that steward can search but not list may hide a link
+    # (`linkcheck.walked`): its refusal gives the owner's bits back as its step only when a permission bit
+    # refused the listing. No bit of the owner's clears the EPERM of macOS privacy controls, faked here, so it
+    # gets no step (#440).
     gitdir = tmp_path / "gitdir"
     (gitdir / "refs").mkdir(parents=True)
     opened = os.open
@@ -6827,7 +6840,7 @@ def test_a_directory_the_link_check_cannot_list_gives_the_owners_bits_for_a_bit_
         return opened(name, flags, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", refused)
-    told = "".join(dispatch.walked(str(gitdir)))
+    told = "".join(linkcheck.walked(str(gitdir)))
     cause = f"{gitdir} or a directory in it cannot be listed ({os.strerror(code)}){HIDDEN}"
     step = f"; make {gitdir}{RESTORE}" if code == errno.EACCES else ""
     assert told == f"{cause}{step}. The directory: {gitdir / 'refs'}"
@@ -6848,9 +6861,9 @@ def test_the_link_check_reads_a_git_directory_nested_past_the_recursion_limit(tm
             deepest /= "a"
             deepest.mkdir()
         launch = {"worktree": str(worktree), "resolved": str(worktree), "gitdir": str(gitdir)}
-        assert dispatch.followed(launch) is None
+        assert linkcheck.followed(launch) is None
         (deepest / "HEAD").symlink_to(tmp_path)
-        assert dispatch.followed(launch) == (
+        assert linkcheck.followed(launch) == (
             str(gitdir),
             f" holds a link{FOUND}",
             ". The link: ",
@@ -7367,7 +7380,7 @@ def test_a_directory_git_cannot_read_refuses_naming_what_modules_holds_after_the
     at.mkdir()
     at.chmod(0)
     try:
-        with pytest.raises(dispatch.Refusal) as refused:
+        with pytest.raises(refusals.Refusal) as refused:
             submodules.checked_out(tmp_path, "lane_X", {"worktree": worktree, "gitdir": gitdir}, "o/r")
     finally:
         at.chmod(0o700)
@@ -7426,7 +7439,7 @@ def test_a_submodule_refusal_names_what_a_lane_chose_only_after_stewards_step(tm
         modules.write_text("a file\n")
         ends = (
             f"lane lane_X's worktree {tree} holds {modules}, which is not a directory, and steward does not "
-            f"check submodules; inspect them and keep what you need; {dispatch.removal([modules])}; then "
+            f"check submodules; inspect them and keep what you need; {lanetree.removal([modules])}; then "
             "retire or resume the lane again"
         )
     elif planted:  # nothing in `modules` to name
@@ -7443,7 +7456,7 @@ def test_a_submodule_refusal_names_what_a_lane_chose_only_after_stewards_step(tm
         git("update-ref", "refs/tags/HEAD", "HEAD", cwd=tree)  # of which git status warns
     if planted:
         modules.write_text("a file\n")
-    with pytest.raises(dispatch.Refusal) as refused:
+    with pytest.raises(refusals.Refusal) as refused:
         submodules.checked_out(repo, "lane_X", {"gitdir": str(gitdir), "worktree": tree}, "o/r")
     told = str(refused.value)
     first = min((told.find(m) for m in (". Git said: ", marker) if m in told), default=len(told))
@@ -7473,7 +7486,7 @@ def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkey
     git("status", "--porcelain", cwd=tree)
     status = time.monotonic() - start
     start = time.monotonic()
-    with pytest.raises(dispatch.Refused):
+    with pytest.raises(refusals.Refused):
         submodules.checked_out(
             repo, "lane_X", {"gitdir": str(repo / ".git" / "worktrees" / "tree"), "worktree": tree}, "o/r"
         )
@@ -7712,7 +7725,7 @@ def test_a_start_checks_out_and_retires_in_a_partial_clone_that_lacks_its_bases_
     (lab.seed / "src" / "0").write_text("new\n")
     git("commit", "--quiet", "-am", "new", cwd=lab.seed)
     git("push", "--quiet", "origin", "main", cwd=lab.seed)
-    config = dispatch.own_common(lab.source) / "config"
+    config = owngit.own_common(lab.source) / "config"
     own = config.read_bytes()
     lane = lab.started("--kind", "author")
     tree = Path(worktree_of(lab, lane))
@@ -7750,7 +7763,7 @@ def test_a_lane_at_a_commit_its_own_fetch_brought_treeless_retires_and_resumes(e
     git("fetch", "--quiet", "origin", cwd=tree)
     git("reset", "--quiet", "--soft", "origin/feature", cwd=tree)
     assert "?" in git("rev-list", "--objects", "--missing=print", "--no-walk", "HEAD", cwd=tree)
-    config = dispatch.own_common(lab.source) / "config"
+    config = owngit.own_common(lab.source) / "config"
     own = config.read_bytes()
     if journey == "gone":  # so only what its index stages is read, against HEAD's tree
         shutil.rmtree(tree)
@@ -7989,8 +8002,8 @@ def test_stewards_reads_take_the_owners_settings_from_a_file_their_config_includ
     )
     git("config", level, "include.path", "owner.inc" if level == "--local" else str(included), cwd=source)
     os.chmod(source / "README", 0o755)
-    assert dispatch.origin_url(source, "kulmin/app") == "git@github.com:kulmin/app.git"
-    assert dispatch.source_git(source, "status", "--porcelain").strip() == git(
+    assert gitfetch.origin_url(source, "kulmin/app") == "git@github.com:kulmin/app.git"
+    assert owngit.source_git(source, "status", "--porcelain").strip() == git(
         "status", "--porcelain", cwd=source
     )
 
@@ -8042,8 +8055,8 @@ def test_a_start_refuses_an_include_the_repositorys_config_makes_by_a_condition_
         named,
         cwd=source,
     )
-    with pytest.raises(dispatch.Refused) as refused:
-        dispatch.own_common(source)
+    with pytest.raises(refusals.Refused) as refused:
+        owngit.own_common(source)
     assert str(refused.value) == (
         "steward copies how git compares a tree of app once, for every tree, from the repository's config "
         "and each file it includes, so it follows no include there by a condition, which may hold for some "
@@ -8075,7 +8088,7 @@ def test_a_retire_reads_the_owners_excludes_file_as_the_lanes_own_git_does_on_it
     git("config", "--global", "includeIf.onbranch:nomatch.path", "~nosuchuser/config", cwd=source)
     tree = dispatch.worktrees_dir(tmp_path) / "lane_a"
     head = git("rev-parse", "HEAD", cwd=source)
-    dispatch.add_worktree(source, tree, dispatch.Target(head, "feature", "main", "new-branch", APP))
+    lanetree.add_worktree(source, tree, dispatch.Target(head, "feature", "main", "new-branch", APP))
     (tree / "x.log").write_text("built\n")
     assert git("status", "--porcelain", cwd=tree) == ""  # as the lane's own git counts it
     launch = {"worktree": str(tree), "gitdir": git("rev-parse", "--absolute-git-dir", cwd=tree)}
@@ -8098,8 +8111,8 @@ def test_an_include_named_in_another_case_where_a_lane_writes_refuses_by_name(tm
         (at / "owner.inc").write_text(url)
     (tmp_path / "state" / "d").symlink_to(tmp_path / "owners")
     git("config", "--global", "include.path", str(tmp_path / named), cwd=source)
-    with pytest.raises(dispatch.Refused) as refused:
-        dispatch.origin_url(source, "kulmin/app")
+    with pytest.raises(refusals.Refused) as refused:
+        gitfetch.origin_url(source, "kulmin/app")
     assert str(refused.value).endswith(f". The file: {tmp_path / named}. The setting: remote.origin.url")
 
 
@@ -8178,13 +8191,13 @@ def test_an_include_that_leads_where_a_lane_writes_refuses_by_name(tmp_path, pla
         file.write_text(f"[include]\n\tpath = {tmp_path / 'owner.inc'}\n")
         key = "include.path"
     git("config", level, "include.path", str(included), cwd=source)
-    with pytest.raises(dispatch.Refused) as refused:
+    with pytest.raises(refusals.Refused) as refused:
         if planted.endswith("read by type"):  # as resume reads `submodule.*.active`
-            dispatch.settings(tmp_path, source, r"^remote\.origin\.url$", kind="bool-or-str")
+            owngit.settings(tmp_path, source, r"^remote\.origin\.url$", kind="bool-or-str")
         elif planted.endswith("at the copy"):
-            dispatch.own_common(source)
+            owngit.own_common(source)
         else:
-            dispatch.origin_url(source, "kulmin/app")
+            gitfetch.origin_url(source, "kulmin/app")
     assert str(refused.value) == (
         f"git in {source} reads a setting steward uses from a file a lane may write, which never steers "
         "steward; unset it in that file, and point no include of yours where a lane writes. The file: "
@@ -8217,7 +8230,7 @@ def test_an_include_that_leads_where_a_lane_writes_refuses_by_name(tmp_path, pla
 def test_no_git_of_stewards_runs_a_command_config_names(tmp_path, monkeypatch, plant, args, reached):
     # What no start, retire or resume runs yet, a diff, a merge or a signed commit's log, runs nothing the
     # repository's config names either, even where the tree's attributes pick it: every git of steward's on a
-    # lane's repository runs against a common directory of steward's own (`dispatch.source_git`, #132). Each
+    # lane's repository runs against a common directory of steward's own (`owngit.source_git`, #132). Each
     # gets as far as the command would run: a merge as far as its conflict.
     for name, value in GIT_ENV.items():
         monkeypatch.setenv(name, value)
@@ -8236,7 +8249,7 @@ def test_no_git_of_stewards_runs_a_command_config_names(tmp_path, monkeypatch, p
         git update-ref HEAD "$(git hash-object -t commit -w signed)" && rm signed
     """
     subprocess.run(made + plant.format(planted=planted), shell=True, cwd=tmp_path, check=True)
-    assert reached in dispatch.source_git(repo, *args, check=False)
+    assert reached in owngit.source_git(repo, *args, check=False)
     assert not marker.exists()
 
 
@@ -8403,7 +8416,7 @@ def test_a_group_whose_leader_is_gone_is_ended_only_through_a_member_of_the_lane
                 time.sleep(0.05)
             assert process.start_time(member) is None, "the agent the supervisor left still runs"
         else:
-            with pytest.raises(dispatch.Refused) as refused:
+            with pytest.raises(refusals.Refused) as refused:
                 plain.end_supervisor("lane_x", record)
             why = {
                 "another group's": "neither that supervisor nor a process it started is found in it",
@@ -8460,7 +8473,7 @@ def test_a_group_ps_cannot_list_is_a_refusal_never_nothing_left(ps, leader, plat
             (tmp_path / "ps").chmod(0o644 if ps == "unrunnable" else 0o755)
         monkeypatch.setenv("PATH", str(tmp_path))
         monkeypatch.setattr(sys, "platform", platform)
-        with pytest.raises(dispatch.Refused) as refused:
+        with pytest.raises(refusals.Refused) as refused:
             plain.end_supervisor("lane_x", record)
         monkeypatch.undo()
         told = {
@@ -8598,7 +8611,7 @@ def test_off_linux_a_relaunch_whose_start_time_ps_cannot_tell_is_on_record_and_m
             [supervisor], record = started, lanes.owned(lab.root, lane)
             on_record = {"pid": supervisor.pid, "pid_start": None, "unlisted": True, "via": "background"}
             assert record["supervisor"] == on_record
-            with pytest.raises(dispatch.Refused) as refused:
+            with pytest.raises(refusals.Refused) as refused:
                 plain.end_supervisor(lane, record)
             assert str(refused.value) == (
                 f"steward cannot identify lane {lane}'s supervisor's process group {supervisor.pid}: the "
@@ -8698,7 +8711,7 @@ def test_a_group_left_holding_a_process_after_the_signals_is_a_refusal(monkeypat
                 os.kill(leader.pid, number)
 
         monkeypatch.setattr(os, "killpg", leader_only)
-        with pytest.raises(dispatch.Refused) as refused:
+        with pytest.raises(refusals.Refused) as refused:
             plain.end_supervisor("lane_x", record)
         step = (
             f"lane lane_x's supervisor's process group {leader.pid} still holds processes after steward's "
@@ -8783,7 +8796,7 @@ def test_a_group_no_process_is_listed_in_is_ended_at_an_eperm_of_macos_never_of_
     monkeypatch.setattr(os, "killpg", eperm)
     try:
         if platform == "linux":
-            with pytest.raises(dispatch.Refused, match="holds a process steward may not signal"):
+            with pytest.raises(refusals.Refused, match="holds a process steward may not signal"):
                 plain.end_supervisor("lane_x", {"supervisor": started})
         else:
             plain.end_supervisor("lane_x", {"supervisor": started})
@@ -9211,7 +9224,7 @@ def test_an_exit_whose_parts_are_long_shows_each_whole_or_its_start_and_end(dirs
     cause = "the agent could not start: its brief cannot be read: "
     project = "/" + "/".join(["p" * 250] * dirs)
     rest = f" is a link, so steward does not use it: {REMEDY}"
-    parts = (cause, f"{project}/state/blobs", rest, ". It leads to: ", dispatch.Written(target))
+    parts = (cause, f"{project}/state/blobs", rest, ". It leads to: ", refusals.Written(target))
     said = plain.fitted(*parts)
     assert len(json.dumps(said, ensure_ascii=False).encode()) <= plain.ERROR_BYTES + 2  # and its quotes
     assert cause in said and f"/state/blobs{rest}. It leads to: " in said
@@ -9533,9 +9546,9 @@ def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lan
     # A lane may take bits off its own tree's directory, its git directory or what that holds, which git reads
     # (#104): a retire or a resume refuses in one line naming that and a remedy short of the tree's removal,
     # which would end a lane a resume takes over; followed, it lets the retry go on. So for a directory git
-    # can search but steward cannot list, which may hide a link git would follow (`dispatch.walked`); and
+    # can search but steward cannot list, which may hide a link git would follow (`linkcheck.walked`); and
     # for the shared store's refs and objects, which the lane writes too (`git_dirs`): refused before any git,
-    # which would find no repository there, at the start's first on a resume (`dispatch.unreadable_store`);
+    # which would find no repository there, at the start's first on a resume (`bitcheck.unreadable_store`);
     # and so for its agent taking them off as it stops, which a walk only after the stop finds. A path a
     # lane's names chose, one that reads as a step too (`/step`), shows only after steward's step (#311).
     stops = what.endswith(" as it stops")
@@ -9632,7 +9645,7 @@ def test_a_start_whose_git_fails_on_a_store_directory_without_bits_names_it_and_
     # (#313). The start refuses in one line naming the directory and the owner's bits back, then what git
     # said; followed, the retry starts. Only a failed start walks the store: one whose gits succeed pays
     # nothing.
-    if what == "refs/remotes":  # origin's main moves, so the fetch writes there (`_fetch`)
+    if what == "refs/remotes":  # origin's main moves, so the fetch writes there (`gitfetch.fetch`)
         moved = git("commit-tree", "main^{tree}", "-p", "main", "-m", "moved", cwd=lab.seed)
         git("push", "--quiet", "origin", f"{moved}:refs/heads/main", cwd=lab.seed)
     common = Path(os.path.realpath(lab.source / ".git"))
@@ -9650,8 +9663,8 @@ def test_a_start_whose_git_fails_on_a_store_directory_without_bits_names_it_and_
     assert re.search(f": git .+ failed: {named}{command}\\. Git said: .+\n\\Z", refused.stderr), (
         refused.stderr
     )
-    walked, unreadable = [], dispatch.unreadable
-    monkeypatch.setattr(dispatch, "unreadable", lambda *args: walked.append(args) or unreadable(*args))
+    walked, unreadable = [], bitcheck.unreadable
+    monkeypatch.setattr(bitcheck, "unreadable", lambda *args: walked.append(args) or unreadable(*args))
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     capsys.readouterr()
@@ -9757,14 +9770,14 @@ def test_a_refused_start_quotes_what_git_said_only_after_stewards_whole_step(mon
         with monkeypatch.context() as patched:
             patched.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
             patched.setenv("SAID", said)
-            with pytest.raises(dispatch.Failed) as raised:
-                dispatch.git(*command, cwd=tmp_path)
+            with pytest.raises(gitrun.Failed) as raised:
+                gitrun.git(*command, cwd=tmp_path)
         return raised.value
 
     leaves, quoted = f"the worktree {worktree}", ""
     if shape == "left":  # as `OrcaBackend.remove` names a tree whose detach failed
-        detach = ("git could not detach it from its branch: ", *dispatch.parts(failed(AS_STEP, "status")))
-        left = [dispatch.left(worktree, None, *detach)]
+        detach = ("git could not detach it from its branch: ", *refusals.parts(failed(AS_STEP, "status")))
+        left = [lanetree.left(worktree, None, *detach)]
         leaves += ", no git directory on record: git could not detach it from its branch: git status failed"
         leaves, quoted = leaves + "; clear that, then retire the lane", f". Git said: {AS_STEP}"
     else:
@@ -9776,7 +9789,7 @@ def test_a_refused_start_quotes_what_git_said_only_after_stewards_whole_step(mon
         "--quiet",
         "--no-checkout",
         "-b",
-        dispatch.Written(branch),
+        refusals.Written(branch),
         str(worktree),
         "abc",
     )
@@ -9804,16 +9817,16 @@ def test_a_trees_removal_deletes_nothing_through_a_link(tmp_path):
     tree = tmp_path / "tree"
     (tree / "sub").mkdir(parents=True)
     (tree / "sub" / "out").symlink_to(outside)
-    assert dispatch.delete(tree) is None and not os.path.lexists(tree)
+    assert filesystem.delete(tree) is None and not os.path.lexists(tree)
     for target in (outside, outside / "file"):  # a link at the top is named as one, for every caller
         tree.unlink(missing_ok=True)
         tree.symlink_to(target)
-        path, error = dispatch.delete(tree)
+        path, error = filesystem.delete(tree)
         assert (path, error.errno) == (str(tree), errno.ELOOP)
         assert tree.is_symlink() and (outside / "file").read_text() == "kept\n"
     tree.unlink()
     tree.write_text("a file a lane left in its place\n")
-    assert dispatch.delete(tree) is None and not os.path.lexists(tree)
+    assert filesystem.delete(tree) is None and not os.path.lexists(tree)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any directory")
@@ -9827,7 +9840,7 @@ def test_a_trees_removal_deletes_it_below_a_directory_the_user_may_search_but_no
     (tree / "sub" / "file").write_text("x\n")
     (real / "shared").chmod(0o311)
     try:
-        dispatch.delete(tree)
+        filesystem.delete(tree)
     finally:
         (real / "shared").chmod(0o700)
     assert not os.path.lexists(tree)
@@ -9857,7 +9870,7 @@ def test_a_removal_names_what_a_build_left_in_the_tree_first(tmp_path, recorded,
     kept = tree if unwritable == "top" else tree / "build"
     kept.chmod(0o555)
     try:
-        left = dispatch.remove_worktree({"worktree": str(tree), "resolved": str(tree), "gitdir": str(gitdir)})
+        left = lanetree.remove_worktree({"worktree": str(tree), "resolved": str(tree), "gitdir": str(gitdir)})
     finally:
         kept.chmod(0o700)
     link = "whole" if not own and unwritable == "top" else "gone"  # `.git` kept, and the git directory
@@ -9920,7 +9933,7 @@ def test_a_removal_keeps_what_a_link_holds_and_names_it_with_its_remedy_whatever
             places[name].symlink_to(real / "nowhere")
         elif state == "a link":
             link(name)
-    deletes, delete = [], dispatch.delete
+    deletes, delete = [], filesystem.delete
 
     def deleting(path):
         deletes.append(path)
@@ -9929,11 +9942,11 @@ def test_a_removal_keeps_what_a_link_holds_and_names_it_with_its_remedy_whatever
                 link(name)
         delete(path)
 
-    monkeypatch.setattr(dispatch, "delete", deleting)
+    monkeypatch.setattr(filesystem, "delete", deleting)
     launch = {"worktree": str(tree), "resolved": str(tree), "gitdir": str(gitdir)}
     if gitdir_is == "not on record":
         launch = {"worktree": str(tree)}
-    left = dispatch.remove_worktree(launch)
+    left = lanetree.remove_worktree(launch)
     refused = f"is a link{FOUND}; clear that, then retire the lane"
     assert ["".join(each) for each in left] == [
         f"the worktree {tree}: {places[at]} {refused}" for at in named.split()
@@ -10003,7 +10016,7 @@ def test_a_trees_removal_deletes_all_of_it_however_deep(tmp_path, shape):
     finally:
         os.close(fd)
     try:
-        dispatch.delete(tree)
+        filesystem.delete(tree)
         assert not os.path.lexists(tree)
     finally:  # `rm` walks as deep as a lane makes a chain
         subprocess.run(["rm", "-rf", str(tree)], check=True)
@@ -10025,9 +10038,9 @@ def test_a_directory_steward_cannot_search_stops_neither_the_link_check_nor_the_
     (tree / "x").chmod(mode)
     try:
         assert (
-            dispatch.followed({"worktree": str(real), "resolved": str(real), "gitdir": str(gitdir)}) is None
+            linkcheck.followed({"worktree": str(real), "resolved": str(real), "gitdir": str(gitdir)}) is None
         )
-        dispatch.delete(tree)
+        filesystem.delete(tree)
         assert not os.path.lexists(tree)
     finally:
         for each in (gitdir / "x", tree / "x"):
@@ -10065,7 +10078,7 @@ def test_the_link_check_resolves_no_path_per_directory_it_cannot_open(tmp_path, 
             patch.setattr(os.path, "join", lambda *parts: names.append(len(parts)) or join(*parts))
             for name in ("access", "lstat", "open", "scandir", "stat"):
                 patch.setattr(os, name, by_name(getattr(os, name)))
-            cause = dispatch.followed(launch)
+            cause = linkcheck.followed(launch)
     finally:
         for name in range(closed):
             (bottom / f"c{name}").chmod(0o700)
@@ -10073,7 +10086,7 @@ def test_the_link_check_resolves_no_path_per_directory_it_cannot_open(tmp_path, 
     assert below == [] and sum(names) < 2 * (levels + closed), (below[:3], sum(names))
     gitdir.chmod(0o100)
     try:
-        cause = dispatch.followed(launch)
+        cause = linkcheck.followed(launch)
     finally:
         gitdir.chmod(0o700)
     assert cause and cause[-1] == str(gitdir) and "cannot be listed" in cause[1], cause
@@ -10091,7 +10104,7 @@ def test_a_tree_walk_never_climbs_out_through_a_directory_moved_meanwhile(tmp_pa
     for each in (tree, outside):
         (each / "file").write_text("kept\n")
     monkeypatch.chdir(outside)
-    walk = dispatch.directories
+    walk = filesystem.directories
 
     def moving(top, *bound, **at):
         for step in walk(top, *bound, **at):
@@ -10099,12 +10112,12 @@ def test_a_tree_walk_never_climbs_out_through_a_directory_moved_meanwhile(tmp_pa
             if Path(step[0]()).parts[-3:] == ("tree", "a", "b"):  # relative, from the removal's descriptor
                 (tree / "a").rename(outside / "a")
 
-    monkeypatch.setattr(dispatch, "directories", moving)
+    monkeypatch.setattr(filesystem, "directories", moving)
     if by == "the removal":
-        dispatch.delete(tree)
+        filesystem.delete(tree)
         assert (outside / "file").read_text() == "kept\n" and (outside / "a").is_dir()
     else:
-        assert dispatch.followed({"worktree": str(tree), "resolved": str(tree), "gitdir": str(tree)}) == (
+        assert linkcheck.followed({"worktree": str(tree), "resolved": str(tree), "gitdir": str(tree)}) == (
             str(tree),
             " holds a directory that changed as steward read it",
             HIDDEN,
@@ -10141,7 +10154,7 @@ def test_the_link_check_names_the_path_of_a_directory_a_filesystem_calls_stale(t
     else:
         told = (gitdir, f" or a directory in it cannot be read ({os.strerror(code)}){HIDDEN}")
     told += (". The directory: ", at)  # the name a lane chose, behind its marker (#318)
-    assert dispatch.followed(launch) == told
+    assert linkcheck.followed(launch) == told
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root opens a mode-000 directory")
@@ -10168,7 +10181,7 @@ def test_what_a_live_git_renames_or_removes_as_a_retire_reads_the_store_is_gone_
         return access(path, mode, **options)
 
     monkeypatch.setattr(os, "access", git)
-    assert dispatch.unreadable_store(tmp_path) is None
+    assert bitcheck.unreadable_store(tmp_path) is None
     assert not os.path.lexists(at)  # the writer ran
 
 

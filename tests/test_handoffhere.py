@@ -11,8 +11,8 @@ from handofffixtures import refused, unchanged
 
 from steward import (
     cli,
-    dispatch,
     handoff,
+    refusals,
 )
 from steward.move import _paused, paused, unpause
 from steward.syncblock import BEGIN, END, OTHERS
@@ -128,7 +128,7 @@ def test_a_handoff_here_with_no_running_folder_records_none(lab, syncthing):
 
 def test_a_handoff_here_pauses_nothing_when_a_later_step_refuses(lab, syncthing, monkeypatch, capsys):
     def unlocked(*args):
-        raise dispatch.Refused("the vault's agent stays unlocked")
+        raise refusals.Refused("the vault's agent stays unlocked")
 
     monkeypatch.setattr(handoff.secret, "_lock", unlocked)
     assert "the vault's agent stays unlocked" in refused(capsys, "--here")

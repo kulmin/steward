@@ -20,7 +20,9 @@ from steward import (
     dispatch,
     inbox,
     lanes,
+    linkcheck,
     orca,
+    owngit,
     process,
 )
 
@@ -141,7 +143,7 @@ def test_a_handoff_refuses_a_checkout_with_no_repository_naming_it(lab, syncthin
         shutil.rmtree(lab.source / ".git")
         (lab.source / ".git").symlink_to(lab.tmp / "gone")
         assert refused(capsys) == (
-            f"steward handoff: {lab.source / '.git'} is a link{dispatch.FOUND}; `steward handoff` again is "
+            f"steward handoff: {lab.source / '.git'} is a link{linkcheck.FOUND}; `steward handoff` again is "
             "safe\n"
         )
         return
@@ -152,7 +154,7 @@ def test_a_handoff_refuses_a_checkout_with_no_repository_naming_it(lab, syncthin
     if copy == "other repo":
         lab.configure(extra='\n[[repos]]\nname = "other"\nslug = "kulmin/app"\n')
         git("clone", "--quiet", "https://github.com/kulmin/app.git", str(checkout), cwd=lab.tmp)
-        dispatch.own_common(checkout)
+        owngit.own_common(checkout)
     if copy != "elsewhere":
         shutil.rmtree(checkout / ".git")
     assert refused(capsys) == (

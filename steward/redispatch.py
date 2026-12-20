@@ -6,8 +6,8 @@ import argparse
 import shlex
 from pathlib import Path
 
-from steward import config, dispatch, events, laneaction, lanes, lanestart, lease, park
-from steward.dispatch import Marked, Refusal, Refused, Written
+from steward import config, events, gitrun, laneaction, lanes, lanestart, lease, park
+from steward.refusals import Marked, Refusal, Refused, Written
 
 # What a `lane.parked` holds, each also None, as `laneretire._parked` writes it: the commit origin's branch of
 # the lane was at, which its park checked holds its HEAD, and its report. All else a redispatch starts the
@@ -26,7 +26,7 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
     the start uses the vouch up before it starts the agent, recording the new lane on it; a start cut off
     before that refuses, by the new lane's record (`redispatching`), until that lane is retired. Under its
     lock, so one redispatch of it runs at a time here; the lease lets one machine at a time start lanes."""
-    if args.head is not None and not dispatch.SHA.fullmatch(args.head):
+    if args.head is not None and not gitrun.SHA.fullmatch(args.head):
         raise laneaction.UsageError(f"--head must be a full commit SHA, not {args.head!r}")
     old = lanes.resolve(root, args.lane, owner=False)
     if not lanes.NAME.fullmatch(old):  # before its lock, a file of its name, and any line that names it
@@ -107,7 +107,7 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
         # A park steward never writes is a lane's, in root's form: no head or report is taken from it
         if not (
             events.fits(parked, PARKED)
-            and dispatch.SHA.fullmatch(parked.get("head") or "")
+            and gitrun.SHA.fullmatch(parked.get("head") or "")
             and (parked.get("report") is None or events.ID.fullmatch(parked["report"]))
         ):
             if not gate and args.head is None:

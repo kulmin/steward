@@ -26,8 +26,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from steward import environment, events, lanes, locks, log, process
-from steward.dispatch import Marked, Parted, Written, parts
 from steward.project import working_dir
+from steward.refusals import Marked, Parted, Written, parts
 
 REACH_TIMEOUT = 5.0
 CALL_TIMEOUT = 120.0

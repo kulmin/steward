@@ -10,13 +10,13 @@ import re
 from pathlib import Path, PurePosixPath
 
 from steward import (
-    dispatch,
     events,
     handoffsync,
     ignorefile,
     laneaction,
     move,
     orca,
+    refusals,
     syncblock,
     syncplan,
     syncrules,
@@ -24,12 +24,12 @@ from steward import (
     syncthing,
 )
 from steward.config import Config
-from steward.dispatch import Marked, Written
 from steward.init import ORCA_REMOVE, guard_root, quoted
 from steward.memory import UNMERGED, claude_memory, memory_overrides
 from steward.move import MOVED, claude_dirs, move_record, moved_from, own_gits
 from steward.orcabackend import said
 from steward.project import ProjectError, registered
+from steward.refusals import Marked, Written
 from steward.repositories import made_by_steward, root_git
 
 
@@ -102,8 +102,8 @@ def sync(root: Path, environ: dict[str, str]) -> list[tuple[str, ...]]:
                 )
     except syncthing.SHAPE:
         found.append((syncthing.UNREAD,))
-    except dispatch.Refused as error:
-        found.append(dispatch.parts(error))
+    except refusals.Refused as error:
+        found.append(refusals.parts(error))
     return found
 
 
@@ -174,7 +174,7 @@ def moved(project: Config, environ: dict[str, str], reachable: bool) -> list[tup
     try:
         old, recorded, folders = moved_from(root), move_record(root), move.paused(root)
     except OSError as error:
-        return [("FAIL", f"{events.local_dir(root) / MOVED} cannot be read: ", *dispatch.parts(error))]
+        return [("FAIL", f"{events.local_dir(root) / MOVED} cannot be read: ", *refusals.parts(error))]
     finish = init
     if recorded == root:  # not moved yet: an init now resumes them with the block on this path
         finish = f"do the `mv` first, then run `steward init` at the new path; only to abandon it, {init}"
@@ -186,7 +186,7 @@ def moved(project: Config, environ: dict[str, str], reachable: bool) -> list[tup
             left.append(f"{old} is still registered; {init}")
     except ProjectError as error:
         unread = f"steward cannot tell whether {old} is still registered: "
-        return [*(("FAIL", detail) for detail in left), ("FAIL", unread, *dispatch.parts(error))]
+        return [*(("FAIL", detail) for detail in left), ("FAIL", unread, *refusals.parts(error))]
     left += [
         f"Claude's project directory {gone} is still keyed by {old}; {init}, which moves it to {new}"
         for gone, new in claude_dirs(old, root, project, environ)

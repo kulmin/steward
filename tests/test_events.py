@@ -23,16 +23,17 @@ from steward import (
     blobs,
     cache,
     config,
-    dispatch,
     doctor,
     environment,
     events,
     expect,
     inbox,
+    lanebrief,
     lanes,
     mcp,
     orca,
     plain,
+    refusals,
     repositories,
     watch,
     watchcmd,
@@ -378,7 +379,7 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
             thread.join()
             os.close(reader)
     assert not hung
-    assert all(isinstance(error, (OSError, dispatch.Refused, ProjectError)) for error in raised), raised
+    assert all(isinstance(error, (OSError, refusals.Refused, ProjectError)) for error in raised), raised
     said = [str(error) for error in raised]
     if writer == "lane log, supervise":  # which records its refusal as the lane's exit (#245)
         connection = cache.refresh(root)
@@ -638,7 +639,7 @@ def test_a_file_planted_where_steward_only_reads_neither_hangs_nor_is_read_throu
         "project.toml": (root / "project.toml", lambda: config.read(root), "owner"),
         "rule snippet": (
             root / "rules" / "cpu.md",
-            lambda: dispatch.snippets(config.load(root), "author"),
+            lambda: lanebrief.snippets(config.load(root), "author"),
             "owner",
         ),
     }[reader]
@@ -694,7 +695,7 @@ def test_a_file_planted_where_steward_only_reads_neither_hangs_nor_is_read_throu
     if secret:
         withheld = "steward withheld what it did not write, which holds a secret-shaped string (GitHub token)"
         line = f"{withheld}: {line}"
-    assert [recordable(*dispatch.parts(error)) for error in raised] == [line]
+    assert [recordable(*refusals.parts(error)) for error in raised] == [line]
 
 
 @pytest.mark.parametrize("config", ["XDG_CONFIG_HOME", "~/.config"])

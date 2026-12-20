@@ -10,9 +10,25 @@ import re
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-from steward import cache, config, dispatch, events, lanes, locks, log, now, process
-from steward.dispatch import Marked, Refusal, Refused, Written
+from steward import (
+    bitcheck,
+    cache,
+    config,
+    events,
+    filesystem,
+    gitfetch,
+    gitrun,
+    lanes,
+    linkcheck,
+    locks,
+    log,
+    now,
+    owngit,
+    process,
+    refusals,
+)
 from steward.project import registry_path
+from steward.refusals import Marked, Refusal, Refused, Written
 
 # A new lane branch, --branch or steward/<lane id>: an allowlist, a name that no ref or file git writes
 # itself, no object id and no shorthand git expands ever has (#53); one from elsewhere never moves it
@@ -57,13 +73,13 @@ def room(
 def denied(source: Path, error: Exception, step: tuple[str, ...] = ()) -> Marked:
     """The parts of the refusal of a start that failed, `error`, with its caller's `step`, in the one form
     (`Marked`, #320): `error`'s own words, then `step`, then what it holds behind its markers, such as what
-    git said; and when one of its gits failed (`dispatch.Failed`), after the git that failed, the shared
-    store's directory they read or write (`dispatch.STARTED`) that a lane took the owner's bits off, named
+    git said; and when one of its gits failed (`gitrun.Failed`), after the git that failed, the shared
+    store's directory they read or write (`linkcheck.STARTED`) that a lane took the owner's bits off, named
     with them back as the first step (`Denied`), as git's own words name neither (#313). Walked only once a
     git failed, so a start whose gits succeed pays nothing and steward's own refusals stand, and after
     `planted` found no link there, as it does before each of them (`common_dir`, `source_git`)."""
-    said = dispatch.parts(error)
-    if isinstance(error, dispatch.Failed) and (cause := dispatch.unreadable_store(source, dispatch.STARTED)):
+    said = refusals.parts(error)
+    if isinstance(error, gitrun.Failed) and (cause := bitcheck.unreadable_store(source, linkcheck.STARTED)):
         failed, quoted = Marked(said).split()
         said = (*failed, ": ", *cause, *quoted)
     return Marked(said).then(*step)
@@ -97,18 +113,18 @@ def check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: s
     # saw, and refuses a name like -x or an empty one, which is never read as absent. One that is not UTF-8
     # git takes, but steward's records and briefs hold only UTF-8.
     for option, name in [base, (what, branch)] if branch is not None else [base]:
-        if dispatch.escaped(name) != name:  # shown escaped once scrubbed, as every refusal (`lanecmd.run`)
+        if refusals.escaped(name) != name:  # shown escaped once scrubbed, as every refusal (`lanecmd.run`)
             raise Refusal(*Marked((f"{option} is not UTF-8",)).marked("The branch", Written(name)))
         if reason := uncarried(option, name):  # the preamble names the branch, and a new one's base
             raise Refused(reason)
-        read = dispatch.source_git(
+        read = owngit.source_git(
             source, "check-ref-format", "--branch", Written(name), errors="surrogateescape"
         )
         if read != name:
             refusal = Marked((f"{option} is not taken as given",)).marked("The branch", Written(name))
             raise Refusal(*refusal.marked("Git reads it as", Written(read)))
     # No ref the start or the lane reads or writes opens another's loose file or directory, nor does its
-    # reflog (`dispatch.unfolded`): the lane's branch, a new steward/<lane id> by its directory as its id is
+    # reflog (`gitfetch.unfolded`): the lane's branch, a new steward/<lane id> by its directory as its id is
     # made later, the ref its push writes under the upstream `add_worktree` sets, and what it starts from.
     # Checked last, after the checks of its names below, which find a twin whatever the filesystem.
     # Each as its parts, so the refusal names the path the start reads only where that is steward's own.
@@ -124,29 +140,29 @@ def check_names(source: Path, repo: config.Repo, args: argparse.Namespace, pr: s
             ("refs/remotes/origin/", Written(pr or base[1])),
         }
     if branch is None:  # a gate, or steward/<lane>, a new lane branch by its id
-        dispatch.unfolded(source, refs)
+        gitfetch.unfolded(source, refs)
         return
     # origin's default as the clone last saw it, read locally: no network round trip on a start. The full
     # refname, since a short one turns ambiguous when a local branch or tag is named origin/<default>.
-    head = dispatch.source_git(
+    head = owngit.source_git(
         source, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", check=False, errors="surrogateescape"
     )
     bases = {args.base, repo.default_branch, head.removeprefix("refs/remotes/origin/")} - {None, ""}
     # Folded, whatever the filesystem: where it folds case and normalization, refs/heads/MAIN is main's file.
-    if dispatch.folded(branch) in {dispatch.folded(each) for each in bases}:
+    if filesystem.folded(branch) in {filesystem.folded(each) for each in bases}:
         refusal = Marked((f"{what} is a base branch; a lane never works on one",))
         raise Refusal(*refusal.marked("The branch", Written(branch)))
     # And a local branch, loose or packed, held or not: there -b would write Fix's file, or move its tip. The
     # names come NUL-ended, as data, since one may hold any other whitespace, and as their bytes, so one that
     # is not UTF-8, never the branch's twin, is never taken for one. Only the one of the same bytes is the
     # lane's own.
-    heads = dispatch.source_git(
+    heads = owngit.source_git(
         source, "for-each-ref", "--format=%(refname)%00", "refs/heads/", errors="surrogateescape"
     )
     for ref in (each.lstrip("\n") for each in heads.split("\0")):
         name = ref.removeprefix("refs/heads/")
-        if dispatch.folded(name) == dispatch.folded(branch) and name != branch:
+        if filesystem.folded(name) == filesystem.folded(branch) and name != branch:
             refusal = Marked((f"{what} differs only in case or normalization from a local branch",))
             refusal = refusal.marked("The branch", Written(branch))
             raise Refusal(*refusal.marked("The local branch", Written(name)))
-    dispatch.unfolded(source, {*refs, ("refs/remotes/origin/HEAD",)})
+    gitfetch.unfolded(source, {*refs, ("refs/remotes/origin/HEAD",)})

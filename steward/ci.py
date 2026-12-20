@@ -6,7 +6,7 @@ from __future__ import annotations
 import datetime
 
 from steward import config
-from steward.dispatch import Marked, Written
+from steward.refusals import Marked, Written
 
 PASSED = {"success", "neutral", "skipped"}  # the conclusions of a check run that let a PR merge
 # The states of a check, a check run's or a commit status's, that has not concluded yet.

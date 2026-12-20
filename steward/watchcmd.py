@@ -20,9 +20,9 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from steward import cache, clock, dispatch, events, lanes, lease, log, process, relay, watch
-from steward.dispatch import Refused
+from steward import cache, clock, events, lanes, lease, log, process, refusals, relay, watch
 from steward.project import resolve, working_dir
+from steward.refusals import Refused
 from steward.renewal import RENEWED, Renewal
 
 HELD = 10 * 60  # seconds a leased watcher trusts its last read of the lease here while its reads fail
@@ -105,7 +105,7 @@ def run(args: argparse.Namespace) -> int:
         return _watch(root, args.watcher, args.group, interval, environ, ended, agent, renewal, parent or 0)
     except watch.ERRORS as error:  # a refusal may name what a lane or Orca wrote
         print(
-            log.inert(f"steward watch {args.watcher}: {log.recordable(*dispatch.parts(error))}"),
+            log.inert(f"steward watch {args.watcher}: {log.recordable(*refusals.parts(error))}"),
             file=sys.stderr,
         )
         return 1
@@ -305,11 +305,11 @@ def _holds(
     except lease.Unheld as error:
         if not armed:
             raise
-        since, failure = None, log.recordable(*dispatch.parts(error))
+        since, failure = None, log.recordable(*refusals.parts(error))
     except process.Cancelled:  # the watcher stops, which says nothing of the lease: no run of its is unheld
         return since
     except watch.ERRORS as error:
-        failure = log.recordable(*dispatch.parts(error))
+        failure = log.recordable(*refusals.parts(error))
         since = since if since is not None and time.monotonic() < since + HELD else None
     else:
         said.clear()

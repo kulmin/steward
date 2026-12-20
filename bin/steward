@@ -26,7 +26,7 @@ if "utf8" not in sys._xoptions and {
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, CHECKOUT)
-WAIT = 60  # seconds at most: the update's merge, which ends within them (`dispatch.GIT_WAIT`)
+WAIT = 60  # seconds at most: the update's merge, which ends within them (`gitrun.GIT_WAIT`)
 
 
 def load():

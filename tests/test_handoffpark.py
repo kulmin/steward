@@ -15,11 +15,12 @@ from lanefixtures import git, stop
 from steward import (
     blobs,
     cli,
-    dispatch,
+    filesystem,
     handoffpark,
     laneaction,
     lanes,
     process,
+    refusals,
 )
 from steward.move import PAUSED
 from steward.project import register
@@ -71,7 +72,9 @@ def test_a_handoff_parks_each_live_lane_or_refuses_by_name_handing_nothing_off(
             said = refused(capsys, "--park")
             assert unchanged(lab)
             assert "lane.parked" not in lab.kinds(lane) and worktree.is_dir()
-            must = f"lane {lane} is stopped, not parked, its worktree kept ({dispatch.disk_use(worktree)}): "
+            must = (
+                f"lane {lane} is stopped, not parked, its worktree kept ({filesystem.disk_use(worktree)}): "
+            )
             must = f"steward handoff: {must}origin's branch of lane {lane} must hold its HEAD for a park: "
             assert said.startswith(must)
             assert lab.kinds(lane)[-1] == "lane.stopped"
@@ -272,7 +275,7 @@ def test_a_park_refuses_a_lane_it_cannot_tell_or_whose_head_it_cannot_read(
         if state == "untellable":
 
             def unsent(backend, lane, body):
-                raise dispatch.Refused("tmux cannot reach it")
+                raise refusals.Refused("tmux cannot reach it")
 
             monkeypatch.setattr(laneaction.BACKENDS["plain"], "send", unsent)
         else:  # told by an earlier run, it reported done, which the coordinator drained, an ack that leaves

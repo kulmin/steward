@@ -8,7 +8,7 @@ import doctorfixtures
 import pytest
 from lanefixtures import git
 
-from steward import dispatch, doctor, doctorlanes, environment, lanes, orcabackend, plain
+from steward import dispatch, doctor, doctorlanes, environment, filesystem, lanes, orcabackend, plain
 
 # Doctor's own project root, in place of conftest's
 project = doctorfixtures.project
@@ -219,7 +219,7 @@ def test_doctor_warns_of_each_folder_in_local_worktrees_no_live_lane_holds_with_
         ("WARN", unrecorded.format(named=nobody, size="3.0 MiB", lane="lane_01C")),
         ("WARN", settled.format(lane="lane_01D", status="done", folder=worktrees / "lane_01D")),
         ("WARN", settled.format(lane="lane_01E", status="stopped", folder=worktrees / restored)),
-        ("WARN", unrecorded.format(named=nobody, size=dispatch.disk_use(detached), lane="lane_01G")),
+        ("WARN", unrecorded.format(named=nobody, size=filesystem.disk_use(detached), lane="lane_01G")),
         ("WARN", unrecorded.format(named=nobody, size="3.0 MiB", lane="lane_01R")),
         ("WARN", settled.format(lane="lane_01S", status="stopped", folder=worktrees / "lane_01S")),
         ("WARN", unrecorded.format(named=nobody, size="3.0 MiB", lane="lane_01X")),
@@ -270,7 +270,7 @@ def test_a_tree_orca_moved_aside_with_a_gone_trees_identity_is_taken_back_by_its
             assert removed == kept and len(kept) == (first == "left its git directory"), removed
             tree.rename(trash)
             (said,) = doctorlanes.unlive_folders(project)
-            assert "".join(said) == step.format(trash, dispatch.disk_use(trash))
+            assert "".join(said) == step.format(trash, filesystem.disk_use(trash))
         else:  # Orca moves it aside once, as steward's deletion first looks at its path
 
             def aside(launch):
@@ -283,7 +283,7 @@ def test_a_tree_orca_moved_aside_with_a_gone_trees_identity_is_taken_back_by_its
         assert "steward could not delete all of it" in "".join(left), left
         assert (tree / "ro" / "f").exists() and not trash.exists()
         (said,) = doctorlanes.unlive_folders(project)
-        assert "".join(said) == step.format(tree, dispatch.disk_use(tree))
+        assert "".join(said) == step.format(tree, filesystem.disk_use(tree))
     finally:
         for folder in (tree, trash, gitdir):
             if (folder / "ro").exists():

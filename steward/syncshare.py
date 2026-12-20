@@ -7,8 +7,8 @@ import os
 from collections.abc import Collection, Mapping
 from pathlib import Path, PurePosixPath
 
-from steward import dispatch, events, ignorefile, syncblock, syncthing
-from steward.dispatch import Marked, Written
+from steward import events, ignorefile, refusals, syncblock, syncthing
+from steward.refusals import Marked, Written
 
 # The areas of a root the next machine needs, which no line of ~/Projects/.stignore may exclude (`unsynced`)
 SYNCED = ("project.toml", "rules", "state", "memory", "vault")
@@ -181,7 +181,7 @@ def share(
     except syncthing.SHAPE:
         return (f"todo: {syncthing.UNREAD}, so steward made no folder; {steps}",)
     except syncthing.Unreachable as error:
-        return (f"todo: {steps}; steward made none: ", *dispatch.parts(error))
+        return (f"todo: {steps}; steward made none: ", *refusals.parts(error))
     return (
         f"created: Syncthing folder {FOLDER} at {projects}, with this device alone; share it with the other "
         "machine once the two are paired",

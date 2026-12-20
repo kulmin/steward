@@ -9,8 +9,10 @@ import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import process
+from steward import gitrun, process
 from steward.config import ConfigError, read
+from steward.filesystem import listed
+from steward.refusals import Refused
 
 # The git remote forms GitHub hands out: git@github.com:o/r.git, ssh://git@github.com/o/r, https://github.com/o/r
 GITHUB_REMOTE = re.compile(
@@ -64,7 +66,7 @@ def registered(environ: Mapping[str, str]) -> list[Path]:
         data = tomllib.loads(contents(path, whose="steward").decode())
     except FileNotFoundError:
         return []
-    except OSError as error:  # planted's line names the path itself and keeps its parts (`dispatch.parts`)
+    except OSError as error:  # planted's line names the path itself and keeps its parts (`refusals.parts`)
         raise ProjectError(f"{path}: {error}" if error.strerror else str(error)) from error
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ProjectError(f"{path}: {error}") from error
@@ -167,13 +169,12 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
 
 def stored(path: Path) -> Path:
     """`path`'s real path (`events.real`), each directory named as the listing of the one above it holds it
-    (`dispatch.listed`), down to the deepest that exists and can be listed, the rest as given. Steward
+    (`filesystem.listed`), down to the deepest that exists and can be listed, the rest as given. Steward
     compares paths by identity (`events.same`), but git and Orca are handed them as text (a lane's worktree,
     which its launch record keeps, and the plain backend's tmux server with it), as is the registry: so a
     root given in any case or normalization on a filesystem that folds them (macOS's APFS, a casefold ext4 or
     tmpfs) is handed on in one name, run after run. Never getcwd's, which a casefold ext4 takes from the case
     of a lookup, which a later one may change (#228)."""
-    from steward.dispatch import Refused, listed  # which imports this module
     from steward.events import real
 
     at = Path(real(path))
@@ -227,14 +228,12 @@ def _git(cwd: Path, *args: str, errors: str) -> str | None:
     file a lane made (a FIFO a lane-written `include.path` names, in a clone under a project's `src/`) blocks
     a command (#141), and runs in a process group of its own, which never outlives the call
     (`process.group`). Nor does it read such a file endless to its end: it takes at most the heap of every
-    git of steward's (`dispatch.bounded`), past which it fails at once (#216). A git that cannot be set up
+    git of steward's (`gitrun.bounded`), past which it fails at once (#216). A git that cannot be set up
     refuses in one line too."""
-    from steward.dispatch import GIT_WAIT, bounded  # which imports this module
-
     try:
         with process.group(
             ["git", *args],
-            starting=bounded,
+            starting=gitrun.bounded,
             cwd=cwd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -242,9 +241,11 @@ def _git(cwd: Path, *args: str, errors: str) -> str | None:
             errors=errors,
         ) as child:
             try:
-                out, _ = child.communicate(timeout=GIT_WAIT)
+                out, _ = child.communicate(timeout=gitrun.GIT_WAIT)
             except subprocess.TimeoutExpired:
-                raise ProjectError(f"git {' '.join(args)} in {cwd} gave no answer in {GIT_WAIT} s") from None
+                raise ProjectError(
+                    f"git {' '.join(args)} in {cwd} gave no answer in {gitrun.GIT_WAIT} s"
+                ) from None
     except OSError:
         return None
     except subprocess.SubprocessError as error:  # its start failed (`bounded`)

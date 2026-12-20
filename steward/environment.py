@@ -14,7 +14,8 @@ from pathlib import Path
 
 from steward import events, lanes, process
 from steward.config import AGENTS
-from steward.dispatch import Written, worktrees_dir
+from steward.dispatch import worktrees_dir
+from steward.refusals import Written
 
 # A command line that runs an agent, by its name or its path (Claude's own by version too, as a session hands
 # its tools that one), or an interpreter's that runs its path: before any option, so no shell's script counts,
@@ -214,7 +215,7 @@ def claude_dumps(value: object) -> str:
     """A value `claude_loads` read, as Claude's own save writes it, `JSON.stringify(value, null, 2)`: past
     ASCII as it is, but a lone surrogate, which only a JSON string can hold, as its escape (`\\ud800`), so
     Claude reads back what it read (#578). Steward's two write-backs of a file of Claude's write through
-    here: `orcabackend.trust` and `dispatch.guarded`."""
+    here: `orcabackend.trust` and `noask.guarded`."""
     return json.dumps(value, indent=2, ensure_ascii=False).encode(errors="backslashreplace").decode()
 
 
@@ -225,7 +226,7 @@ def claude_value(data: bytes, config: bool = False) -> object:
     settings file whose text is only `BLANK` (empty, or only whitespace, BOMs or such spaces as U+00A0) is
     {}, as Claude reads it; else JSON (`claude_loads`): ValueError where that finds none, RecursionError for
     a value nested past what Python's json reads, which Claude reads. Steward's every read of a file of
-    Claude's decodes here: `claude_json` and `dispatch.guarded`."""
+    Claude's decodes here: `claude_json` and `noask.guarded`."""
     utf16 = not config and data[:2] == b"\xff\xfe"
     text = (
         data[2 : len(data) - len(data) % 2].decode("utf-16-le", "replace")

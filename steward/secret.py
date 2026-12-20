@@ -58,9 +58,11 @@ from typing import BinaryIO, NoReturn
 # module to word itself (#417)
 from steward import config, environment, events, lanes, lease, locks, log, process, renewal, watch
 from steward.config import Config, ConfigError
-from steward.dispatch import SCRUBBED_NAMES, Marked, Refusal, Refused, Written, parts, probe
+from steward.dispatch import SCRUBBED_NAMES
 from steward.events import EventError
+from steward.filesystem import probe
 from steward.project import ProjectError, resolve, working_dir
+from steward.refusals import Marked, Refusal, Refused, Written, parts
 from steward.scrub import SecretError
 
 # What a `keepassxc` read says, before any event and any prompt, when no agent holds the vault
@@ -842,7 +844,7 @@ def _forget(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> in
 
 def unmade(root: Path) -> bool:
     """Whether nothing is at the vault's path, not even a link to nothing: what resume, doctor and `create`
-    ask (#584). A path steward cannot look at refuses (`dispatch.probe`), as does a folder that is a link to
+    ask (#584). A path steward cannot look at refuses (`filesystem.probe`), as does a folder that is a link to
     nothing, such as one on a disk not mounted, through which any look finds nothing."""
     vault = root / VAULT
     if probe(stat.S_ISLNK, vault.parent, follow=False) and not probe(lambda mode: True, vault.parent):

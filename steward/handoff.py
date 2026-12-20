@@ -48,8 +48,8 @@ from steward import (
     watch,
     watchcmd,
 )
-from steward.dispatch import Marked, Refused, parts
 from steward.project import resolve, working_dir
+from steward.refusals import Marked, Refused, parts
 
 STOP_WAIT = 30.0  # seconds a watcher has to end once handoff asked it to
 OWN = ("run.ended", "handoff")  # the events handoff writes, once for the work before them (`_done`)

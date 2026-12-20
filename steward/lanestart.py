@@ -9,7 +9,6 @@ import datetime
 import json
 import os
 import shutil
-import sys
 from pathlib import Path
 
 from steward import (
@@ -17,6 +16,7 @@ from steward import (
     bitcheck,
     blobs,
     claudedialogs,
+    cli,
     clock,
     config,
     environment,
@@ -98,12 +98,7 @@ def start(
         raise laneaction.UsageError(f"--due: {error}") from None
     repo = laneaction.repo(project, args.repo)
     # UTF-8 under any locale; a byte that is not stays a surrogate escape, which `scrub.check` refuses
-    if redispatched:
-        spec = redispatched.spec
-    else:
-        spec = (sys.stdin.buffer.read() if args.spec == "-" else Path(args.spec).read_bytes()).decode(
-            errors="surrogateescape"
-        )
+    spec = redispatched.spec if redispatched else cli.read(args.spec).decode(errors="surrogateescape")
     if not spec.strip():
         raise Refused("the brief (--spec) is empty")
     rules = lanebrief.snippets(project, args.kind)

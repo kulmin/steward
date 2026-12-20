@@ -249,13 +249,13 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    from steward.cli import read
     from steward.log import inert, recordable
 
     try:
         root = resolve(args.project, os.environ, working_dir()).root
         if args.action == "put":
-            content = sys.stdin.buffer.read() if args.file == "-" else Path(args.file).read_bytes()
-            print(put(root, content))
+            print(put(root, read(args.file)))
         else:
             sys.stdout.buffer.write(get(root, args.ref))
             sys.stdout.buffer.flush()

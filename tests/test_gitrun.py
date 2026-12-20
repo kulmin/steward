@@ -81,9 +81,10 @@ def test_no_git_of_stewards_reads_a_ref_a_lane_linked_to_a_device(lab, by):
     # A lane that writes the shared refs and its own registration (`git_dirs`) links a loose ref to /dev/zero
     # and names it as its tree's HEAD: the start's fetch and `worktree list`, which resolve every tree's HEAD,
     # and a rev-parse of that ref by name would read it to its end, taking the host's memory (#216). Each
-    # refuses in one line, naming the link, before that git runs. Each runs in a Python of its own, its gits
-    # within a small heap bound (`bounded_call`), so a row that fails never takes the host's memory, whatever
-    # its worker ran before (#767).
+    # refuses in one line, naming the link, before that git runs. Each runs in a Python of its own, its
+    # heap bound at 1 GiB and its gits' at 64 MiB (`bounded_call`), so a row that fails, in steward's Python
+    # or in a git, never takes the host's memory, whatever its worker ran before (#767).
+    needs("a heap bound")
     owngit.own_common(lab.source)
     git("worktree", "add", "--quiet", "--detach", str(lab.tmp / "another"), cwd=lab.source)  # another lane's
     common = Path(os.path.realpath(lab.source / ".git"))

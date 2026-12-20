@@ -1,0 +1,72 @@
+"""A parked lane: the digest of the start its park vouches for (`digested`), whether its park is recorded
+(`unrecorded`), and what a redispatch starts it again from (`briefed`, `Redispatch`)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import NamedTuple
+
+from steward import blobs, dispatch, lanes
+from steward.dispatch import Marked, Refusal, Refused
+
+# What `redispatch.redispatch` reads of a root `lane.started`, each also None, as `lanestart.start` writes it
+STARTED = {
+    **dict.fromkeys(("repo", "branch", "base", "head", "model", "effort"), str),
+    "pr": int,
+    "issue": int,
+}
+
+
+def digested(started: Mapping) -> str:
+    """The digest of what a redispatch starts a lane from, of all its `lane.started` holds (DESIGN §2): its
+    kind, agent and brief, and each field of STARTED, as canonical JSON. `lanestart.start` records it on the
+    launch record, and the release of `handoff --park` carries it to the next machine in the lease
+    (`lease.Lease`)."""
+    fields = {key: started.get(key) for key in ("kind", "agent", "spec", *STARTED)}
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def unrecorded(root: Path, lane: str, launch: Mapping | None) -> bool:
+    """Whether a park (`laneretire.retire`) recorded on this host's launch record, `launch`, the tip it
+    checked, and the log holds no `lane.parked` of root's for the lane yet: a park cut off before its event,
+    which `laneretire._parked` records."""
+    return bool(launch and launch.get("parked")) and not any(
+        row["kind"] == "lane.parked" and row["actor"] == "root" for row in lanes.history(root, lane)
+    )
+
+
+class Redispatch(NamedTuple):
+    """What `redispatch.redispatch` gives `lanestart.start` of the parked lane it starts a lane in place
+    of."""
+
+    lane: str  # the parked lane, whose vouch the start uses up (`lease.vouching`)
+    digest: str  # the digest of its start the vouch carries
+    spec: str  # its brief, as its root `lane.started` names it, which the new lane's records as its own
+    preamble: str  # the redispatch preamble, which the new lane's brief holds before `spec`
+    head: str  # the commit its branch, or a gate's PR, must be at on origin (`resolve_target`'s `at`)
+
+
+def briefed(root: Path, lane: str, digest: str | None, remedy: str) -> tuple[dict, str]:
+    """The lane's `lane.started` whose `digested` is `digest`, the one its start wrote, and the brief it
+    names, read from its blob, whose content the store checks against its hash: what a redispatch starts the
+    lane again from, never what a lane wrote, which may be a start of root's in form, backdated (DESIGN §2).
+    Refused, naming the lane, then `remedy`, when there is no such event or its brief cannot be read here."""
+    rows = lanes.history(root, lane)
+    started = next(
+        (
+            data
+            for row in rows
+            if row["kind"] == "lane.started" and digested(data := lanes.event_data(row)) == digest
+        ),
+        None,
+    )
+    try:
+        if started is None or not isinstance(started.get("spec"), str):
+            raise Refused("no `lane.started` in the log here is the start steward recorded of it")
+        return started, blobs.get(root, started["spec"]).decode(errors="surrogateescape")
+    except (Refused, blobs.BlobError) as error:
+        unread = Marked((f"lane {lane}'s brief cannot be read here: ",)).then(*dispatch.parts(error))
+        raise Refusal(*unread.then(remedy)) from None

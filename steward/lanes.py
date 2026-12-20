@@ -393,17 +393,18 @@ LEGACY = (
 )
 
 
-# What a launch record holds (`lanecmd.start`, the backends), each field also None, and no other key is read:
-# each as its writer, on main too, gives it. A path or an argv item as git or the file system gave it, and an
-# agent's option as an older steward wrote it (`events.fits`); every other str as UTF-8, the worktree too, as
-# the project root and the lane id are. A path holds no NUL; an argv item may, as project.toml gave it.
+# What a launch record holds (`lanestart.start`, the backends), each field also None, and no other key is
+# read: each as its writer, on main too, gives it. A path or an argv item as git or the file system gave it,
+# and an agent's option as an older steward wrote it (`events.fits`); every other str as UTF-8, the worktree
+# too, as the project root and the lane id are. A path holds no NUL; an argv item may, as project.toml gave
+# it.
 RECORD = {
     **dict.fromkeys(("backend", "agent", "kind", "repo", "slug", "branch", "checked_out"), str),
     "pr": int,  # the PR a gate gates, which `gate record` trusts from here alone, never from the log
     "worktree": {str, Path},
-    # `parked`: origin's tip of the lane's branch, which its park checked holds its HEAD (`lanecmd._retire`)
-    # `started`: the digest of its `lane.started` (`lanecmd.digested`), which a park vouches for
-    # `redispatching`: the parked lane a redispatch started this one in place of (`lanecmd.start`)
+    # `parked`: origin's tip of the lane's branch, which its park checked holds its HEAD (`laneretire.retire`)
+    # `started`: the digest of its `lane.started` (`park.digested`), which a park vouches for
+    # `redispatching`: the parked lane a redispatch started this one in place of (`lanestart.start`)
     # `guard`: what a Codex Orca start before #514 wrote at its agent's guard file in the tree
     **dict.fromkeys(
         ("session", "brief", "resumed_by", "removing", "parked", "started", "redispatching", "guard"), str
@@ -417,7 +418,7 @@ RECORD = {
     "tmp": [Path],
     # What a plain lane's agent's temporary roots are, set or unset (`plain.spawn`)
     "tmp_env": dict.fromkeys(TMP_NAMES, Path),
-    # Whether the start made the agent its own temporary directory (`lanecmd.start`), unrecorded before #427
+    # Whether the start made the agent its own temporary directory (`lanestart.start`), unrecorded before #427
     # `parking`: whether `handoff --park` told the lane to park (`handoff._park`)
     # `opened`: whether steward opened the lane's terminal, an Orca lane's (`orcabackend._launch`)
     **dict.fromkeys(("launched", "retired", "exited", "tmp_own", "parking", "opened"), bool),

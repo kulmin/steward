@@ -10,7 +10,7 @@ from helpers import CHECKOUT, Cut, cut, steward
 from lanefixtures import git, stop
 from resumefixtures import logged
 
-from steward import blobs, cli, dispatch, lanecmd, lanes, lease, resumelease
+from steward import blobs, cli, dispatch, laneaction, lanes, lease, park, resumelease
 
 # The fixtures of resume's tests
 lab = resumefixtures.lab
@@ -19,7 +19,7 @@ lab = resumefixtures.lab
 def vouched(root, *starts):
     """As `steward resume` records what the lease's release it took over from vouched for: each of `starts`,
     a parked lane's `lane.started` data, by its lane id and digest."""
-    parked = tuple((started["lane"], lanecmd.digested(started)) for started in starts)
+    parked = tuple((started["lane"], park.digested(started)) for started in starts)
     at = "2026-11-08T00:00:00Z"
     resumelease.record_vouched(root, lease.Lease("", "h", 1, "", at, at, parked=parked))
 
@@ -174,7 +174,7 @@ def test_a_vouch_starts_one_redispatch_at_most_whatever_the_log_says_after(lab, 
             def cut(backend, lane):
                 raise dispatch.Refused("cut off")
 
-            monkeypatch.setattr(lanecmd.BACKENDS["plain"], "start", cut)
+            monkeypatch.setattr(laneaction.BACKENDS["plain"], "start", cut)
             monkeypatch.setattr(dispatch, "CHECKOUT", CHECKOUT)  # whose lane contract the brief holds
             monkeypatch.chdir(lab.root)
             assert cli.main(["lane", "redispatch", lane]) == 1
@@ -224,9 +224,9 @@ def _kind(kind):
 # did to follow, after it logs the `lane.redispatched` the start was cut off before (`follow`)
 REDISPATCH_CUTS = {
     "nothing": (lanes, "write_record", lambda *args: True, "started"),
-    "recorded": (lanecmd.BACKENDS["plain"], "prepare", lambda *args: True, "retire"),
+    "recorded": (laneaction.BACKENDS["plain"], "prepare", lambda *args: True, "retire"),
     "started": (lease, "vouching", lambda *args: True, "retire"),  # its tree made and its `lane.started`
-    "vouched": (lanecmd.BACKENDS["plain"], "start", lambda *args: True, "unlaunched"),
+    "vouched": (laneaction.BACKENDS["plain"], "start", lambda *args: True, "unlaunched"),
     "launched": (lanes, "append", _kind("lane.redispatched"), "follow"),
     "redispatched": (lanes, "append", _kind("expect.added"), "follow"),
 }

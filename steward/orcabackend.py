@@ -537,7 +537,7 @@ class OrcaBackend(DispatchBackend):
         """The plain backend's worktree, in its repo's Orca project: a repo added to project.toml since Orca
         last saw it is registered, and shows the worktree. A Codex lane's home (`codex_home`) is made once the
         tree is, on its record as its agent's own directory (`tmp`), which every removal of the tree deletes
-        (`lanecmd._remove`), its login a link to the owner's (`link_login`)."""
+        (`laneremove.remove`), its login a link to the owner's (`link_login`)."""
         self._orca(orca.ensure_repo, self.root, source)
         worktree = new_tree(self.root, lane)
         resolved = os.path.realpath(worktree)  # first, as plain's
@@ -596,8 +596,8 @@ class OrcaBackend(DispatchBackend):
             # A tree whose directory is gone has no index to check out, and one with no index may hold the
             # `index.lock` of a git killed in its checkout (#608): its HEAD alone leaves the branch. The
             # checkout reads HEAD's trees with no transport, which a git of steward's fetched from origin at
-            # its URL before every path here, so a partial clone lacks none (#144): a retire's `_work`
-            # (`lanecmd._changed`), a refused start's own checkout (`add_worktree`), whose failed fetch this
+            # its URL before every path here, so a partial clone lacks none (#144): a retire's `lanework.work`
+            # (`changes.changed`), a refused start's own checkout (`add_worktree`), whose failed fetch this
             # checkout then fails on too, naming the tree for a retire, and, once a removal took the git link,
             # one of those two before that removal.
             detach = (

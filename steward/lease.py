@@ -32,7 +32,7 @@ from steward.project import GITHUB_REMOTE, resolve, working_dir
 
 REF = "refs/steward/lease"
 EPOCH = re.compile(r"[1-9][0-9]{0,17}")  # below `events.MAX_EPOCH`
-DIGEST = re.compile(r"[0-9a-f]{64}")  # a parked lane's start's (`lanecmd.digested`)
+DIGEST = re.compile(r"[0-9a-f]{64}")  # a parked lane's start's (`park.digested`)
 TAKE = "take it with `steward lease take`"
 RESUME = (  # a lease a machine released
     "take it with `steward resume` after a handoff, which takes over the lanes it parked, else with"
@@ -425,7 +425,7 @@ def take(
 
 def vouched(root: Path) -> dict[str, tuple[str, str | None]]:
     """The vouch record, in `local/`, which no lane writes (DESIGN §6.6): lane id → the digest of the start
-    (`lanecmd.digested`) of each parked lane a release of `handoff --park` vouched for, as `steward resume`
+    (`park.digested`) of each parked lane a release of `handoff --park` vouched for, as `steward resume`
     took it over, or this host's park vouched for it, and the lane `lane redispatch` started in its place once
     one did, which uses the vouch up: never vouched for again, nor carried on. None before any."""
     top = events.local_dir(root)

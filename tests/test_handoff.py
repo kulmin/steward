@@ -28,7 +28,8 @@ from steward import (
     expect,
     handoff,
     inbox,
-    lanecmd,
+    laneaction,
+    laneremove,
     lanes,
     lease,
     locks,
@@ -40,6 +41,7 @@ from steward import (
 )
 from steward.ignorefile import synced
 from steward.move import PAUSED, _paused, paused, unpause
+from steward.park import digested
 from steward.project import register
 from steward.syncblock import BEGIN, END, OTHERS
 from steward.syncrules import copied, excluded
@@ -1364,10 +1366,10 @@ def _field(key):
 # records it (`UNRECORDED`), and from where its agent is stopped and no tip recorded, following the lane
 PARK_CUTS = {
     "untold": (lanes, "update_record", _field("parking")),  # nothing
-    "parking": (lanecmd.BACKENDS["plain"], "send", _any),  # its record says `parking`; not told
-    "told": (lanecmd, "_lane", _any),  # told (root's `lane.message`): its done waits
+    "parking": (laneaction.BACKENDS["plain"], "send", _any),  # its record says `parking`; not told
+    "told": (laneaction, "state", _any),  # told (root's `lane.message`): its done waits
     "waited": (expect, "close_lane", _any),  # nothing: its done reported
-    "stopped": (lanecmd, "_remove", _any),  # its expectations closed, its agent stopped, its tree checked
+    "stopped": (laneremove, "remove", _any),  # its expectations closed, its agent stopped, its tree checked
     "removed": (lanes, "update_record", _field("parked")),  # its tree removed
     "tipped": (lanes, "update_record", _field("retired")),  # its record holds the tip checked (`parked`)
     "retired": (lanes, "append", _kind("lane.retired")),  # its record says retired
@@ -1385,7 +1387,7 @@ REDISPATCHED = ("stopped", "removed", *UNRECORDED)
 def test_a_park_cut_off_after_any_of_its_writes_is_finished_once_by_a_run_again(
     lab, syncthing, monkeypatch, capsys, cut_at
 ):
-    go, look = lab.tmp / "go", lanecmd._lane
+    go, look = lab.tmp / "go", laneaction.state
     lab.set_behaviour(PARKING.format(go=go))
     lane = lab.started("--kind", "author")
     branch, worktree = f"steward/{lane.lower()}", Path(lanes.record(lab.root, lane)["worktree"])
@@ -1393,7 +1395,7 @@ def test_a_park_cut_off_after_any_of_its_writes_is_finished_once_by_a_run_again(
     monkeypatch.setattr(handoff, "PARK_WAIT", WAIT)
     # The lane finishes only once a park waits for it, after it decided whom to tell: so a run again after the
     # tell finds it live
-    monkeypatch.setattr(lanecmd, "_lane", lambda root, lane: go.touch() or look(root, lane))
+    monkeypatch.setattr(laneaction, "state", lambda root, lane: go.touch() or look(root, lane))
     # A message root sent the lane before the park, which is no park message
     environ, own = dict(os.environ), lanes.actor(lane)
     lanes.append(lab.root, lane, "lane.message", {"text": "carry on"}, environ, by="root")
@@ -1499,7 +1501,7 @@ def test_a_handoffs_release_vouches_for_each_lane_its_vouch_record_holds_unused_
         lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
         lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
         lanes.append(lab.root, lane, "lane.parked", {"head": "ab" * 20}, environ, by="root")
-        digests[lane] = lanecmd.digested(started)
+        digests[lane] = digested(started)
     took = lease.Lease("", OTHER, 1, "", "2026-11-08T00:00:00Z", "2026-11-08T00:00:00Z")
     resumelease.record_vouched(lab.root, took._replace(parked=tuple(digests.items())))
     with lease.vouching(lab.root) as found:  # as the redispatch's start records it
@@ -1530,7 +1532,7 @@ def test_a_park_refuses_a_lane_it_cannot_tell_or_whose_head_it_cannot_read(
             def unsent(backend, lane, body):
                 raise dispatch.Refused("tmux cannot reach it")
 
-            monkeypatch.setattr(lanecmd.BACKENDS["plain"], "send", unsent)
+            monkeypatch.setattr(laneaction.BACKENDS["plain"], "send", unsent)
         else:  # told by an earlier run, it reported done, which the coordinator drained, an ack that leaves
             # it to the park; then its tree and git directory went
             lanes.update_record(lab.root, lane, parking=True)

@@ -13,7 +13,7 @@ from lanefixtures import git
 from resumefixtures import AGAIN, HELD, TAKER, change, logged, resume, sync
 from test_lease import OTHER, SINCE, commit, host
 
-from steward import cli, dispatch, expect, lanecmd, lanes, lease, repositories, resumelease
+from steward import cli, dispatch, expect, lanes, lease, park, repositories, resumelease
 
 # The fixtures of resume's tests
 lab = resumefixtures.lab
@@ -62,7 +62,7 @@ def test_a_resume_cut_off_after_any_write_of_its_take_or_vouch_is_finished_by_a_
     lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
     lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
     lanes.append(lab.root, lane, "lane.parked", {"head": tip}, environ, by="root")
-    digest = lanecmd.digested(started)
+    digest = park.digested(started)
     change(lab, host(lab.root), 1, released=True, parked=((lane, digest),))
     sync(lab)
     monkeypatch.chdir(lab.taker)

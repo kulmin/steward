@@ -38,6 +38,7 @@ from pathlib import Path
 
 from steward import (
     cache,
+    children,
     clock,
     config,
     eventread,
@@ -45,7 +46,6 @@ from steward import (
     lanes,
     locks,
     log,
-    process,
     safefiles,
     scrub,
     shapes,
@@ -537,7 +537,8 @@ def _passes(root: Path, check: Path | None, environ: Mapping[str, str]) -> bool:
         failure = error
     else:
         try:
-            with process.group(  # its own group, which a timeout ends whole; once cancelled, raises Cancelled
+            # its own group, which a timeout ends whole; once cancelled, raises Cancelled
+            with children.group(
                 ["sh", "-c", command],
                 cwd=root,
                 env=dict(environ),

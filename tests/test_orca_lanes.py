@@ -56,6 +56,7 @@ from lanefixtures import (
 from steward import (
     blobs,
     cache,
+    children,
     claudedialogs,
     cli,
     codexhome,
@@ -1281,7 +1282,7 @@ def test_a_call_with_until_kills_and_reaps_its_cli_however_it_ends(monkeypatch, 
 
     def until():
         assert time.monotonic() - started < 10, "asked long past the deadline"
-        seen.extend(process._running)
+        seen.extend(children._running)
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -1289,7 +1290,7 @@ def test_a_call_with_until_kills_and_reaps_its_cli_however_it_ends(monkeypatch, 
     monkeypatch.setattr(process, "REAP_WAIT", 30)  # steward's own reap, given time however slow the host
     with pytest.raises(raised):
         orca._run("sleep", ["60"], dict(os.environ), 0.3, until, 0.05)
-    assert (seen[0].returncode, process._running) == (-signal.SIGKILL, set())
+    assert (seen[0].returncode, children._running) == (-signal.SIGKILL, set())
 
 
 @pytest.mark.parametrize("every", [0.05, 1e-6])
@@ -2486,9 +2487,9 @@ def test_the_watchers_holder_takes_nothing_and_keeps_its_run_until_a_pull_reads_
         return pid in [waiter["pid"] for waiter in state["waiters"].get("run:run_test", [])]
 
     def holding(self, environ, run, wait):  # at its pull's halfway
-        (pull,) = process._running
+        (pull,) = children._running
         hold(self, environ, run, wait)
-        (holder,) = process._running - {pull}
+        (holder,) = children._running - {pull}
         lab.wait(lambda: waiting(holder.pid), what="the holder's wait")
         holders.append(holder)
         if holders[1:]:  # a tick's: its pull's wait times out, and its holder waits on
@@ -2502,12 +2503,12 @@ def test_the_watchers_holder_takes_nothing_and_keeps_its_run_until_a_pull_reads_
             inbox._tick(lab.root, held, 0.05, spare)
 
     monkeypatch.setattr(orcamessages.Spare, "hold", holding)
-    monkeypatch.setattr(process, "cancelled", False)  # which the stop below sets
+    monkeypatch.setattr(children, "cancelled", False)  # which the stop below sets
     with watch.WATCHERS["inbox"].owns() as spare:
         woke = orcamessages.check(
             held, run="run_test", peek=True, wait=1.0, until=lambda: False, every=0.05, spare=spare
         )
-        assert woke and process._running == set()
+        assert woke and children._running == set()
         orcamessages.check(environ, run="run_test")  # takes it
         lanes.write_record(lab.root, "lane_x", {"backend": "orca", "run": "run_test", "retired": True})
         inbox.keep(lab.root, "run_test", True)  # as its retire wrote both while the pull below waited
@@ -2517,10 +2518,10 @@ def test_the_watchers_holder_takes_nothing_and_keeps_its_run_until_a_pull_reads_
         for _ in range(2):  # the next pull reads it; the one after finds the Run empty, and starts no holder
             inbox._tick(lab.root, environ, 0.05, spare)
         logged = [event["data"]["subject"] for event in lab.events() if event["kind"] == "inbox.message"]
-        assert logged == ["woke"] and not inbox.kept(lab.root) and process._running == set()
+        assert logged == ["woke"] and not inbox.kept(lab.root) and children._running == set()
         live_tick()
-        process.cancel()  # as `steward watch` stops
-    assert len(holders) == 3 and process._running == set()
+        children.cancel()  # as `steward watch` stops
+    assert len(holders) == 3 and children._running == set()
 
 
 def test_a_lane_check_its_locked_lane_refused_leaves_the_message_for_its_next_check(lab, monkeypatch, capsys):
@@ -2575,7 +2576,7 @@ def test_a_call_whose_answer_steward_cannot_read_gives_the_system_s_words_last(t
     def unread(*_, **__):
         raise OSError(5, STEP)
 
-    monkeypatch.setattr(process.Leader, "communicate", unread)
+    monkeypatch.setattr(children.Leader, "communicate", unread)
     environ = {**os.environ, "ORCA_CLI_COMMAND": str(cli)}
     with pytest.raises(orca.Unanswered) as failed:
         orca.call(environ, "orchestration", "check", own=True)

@@ -1600,7 +1600,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   not on record.
 - **No child outlives steward.** Each child steward waits on that may block (a git on a repository, an Orca
   CLI call, a tmux call, an expectation's check) runs as the leader of a process group of its own
-  (`process.group`). Every tmux call of steward's runs on steward's own tmux server for the project, never the
+  (`children.group`). Every tmux call of steward's runs on steward's own tmux server for the project, never the
   owner's, nor another project's: the socket `local/tmux/steward` under the real path of the root
   (`plaintmux.server`, `tmux -S`), in a directory of mode 700 that `spawn` makes, which no caller's `TMUX_TMPDIR`
   moves. A lane's start records it (`server`), so a lane stays on the server it started on whatever text a
@@ -2434,7 +2434,7 @@ and never repeats an unchanged state:
   second by default) looks at each run in flight without waiting on it, so a slow or hung check never delays
   another, writes the transition of each run that ended, and then starts each check whose interval has
   passed since its last start. A run starts in the project root, its stdin closed, as the leader of a
-  process group of its own (`process.group`), with the limits and signal dispositions of the runner's parent
+  process group of its own (`children.group`), with the limits and signal dispositions of the runner's parent
   (`SIGPIPE` and `SIGXFSZ` at their defaults, as for every child of Python's) and nothing of steward's: no
   limit, no file and no signal disposition of the runner's narrows what a check may do. Its stdout and
   stderr go to one pipe, which a reader thread of the run's own reads from the run's start to its end,
@@ -2484,7 +2484,7 @@ and never repeats an unchanged state:
   is taken for the runner's own kill, never judged; one that had exited is judged by its status, its own
   SIGKILL (the OOM killer's) included, as a tick judges it. Every outcome kept is written, with the cache's
   usual wait. The gaps:
-  - The stop gap: after a stop (`process.cancel`, which kills every group) a status of SIGKILL's (or none)
+  - The stop gap: after a stop (`children.cancel`, which kills every group) a status of SIGKILL's (or none)
     is not judged, as the stop's kill and the run's own cannot be told apart; any other status is the
     run's own end, judged.
   - The unheard-kill gap: where the runner cannot tell a leader's exit (a Mac whose kqueue look fails), a

@@ -28,7 +28,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import IO, NamedTuple
 
-from steward import cache, config, events, log, process, renewal, watch
+from steward import cache, children, config, events, log, renewal, watch
 from steward.refusals import Refusal, Written
 
 SUMMARY_BYTES = 4096  # of a run's output its reader keeps, for its first line; it drops the rest
@@ -59,9 +59,9 @@ class _Reader(threading.Thread):
         poll = select.poll()  # no descriptor of its own, so it runs out of none
         poll.register(self.fd, select.POLLIN)
         while not self.ended.is_set():
-            if poll.poll(process.TICK * 1000) and not self.keep(os.read(self.fd, 65536)):
+            if poll.poll(children.TICK * 1000) and not self.keep(os.read(self.fd, 65536)):
                 return  # at its end
-        self.keep(process.held(self.fd))  # what is left of the leader's output: the pipe holds all of it now
+        self.keep(children.held(self.fd))  # what is left of the leader's output: the pipe holds all of it now
 
     def summary(self) -> str:
         """Once the run's leader has exited or was killed: the first line of its output that is not blank, or
@@ -81,7 +81,7 @@ class _Reader(threading.Thread):
 class _Run(NamedTuple):
     check: config.Check
     stack: contextlib.ExitStack  # holds its process group, which closing kills whole, its leader reaped
-    child: process.Leader
+    child: children.Leader
     reader: _Reader
     began: float  # monotonic
 
@@ -114,19 +114,19 @@ class Runs:
         leader exited (`_exited`) just before it and its status is SIGKILL's, or none: then it is timed out
         if the runner killed it for its timeout (`late`), and not judged if for its end (`last`). Every other
         run is judged by its own status, a late one and one at the runner's end included. After a stop
-        (`process.cancel`, which kills every group) a status of SIGKILL's, or none, is not judged at all. The
+        (`children.cancel`, which kills every group) a status of SIGKILL's, or none, is not judged at all. The
         group is signalled before its leader is reaped, so its number is still its group's (DESIGN §2)."""
         run = self.started.pop(name)
         signalled = not _exited(run.child)  # the kill below is the runner's: its leader still ran
         with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: a group of zombies is EPERM
             os.killpg(run.child.pid, signal.SIGKILL)
         line = run.reader.summary()
-        with contextlib.suppress(process.Cancelled):  # a stop's: the watcher ends after this tick
+        with contextlib.suppress(children.Cancelled):  # a stop's: the watcher ends after this tick
             run.stack.close()  # its leader reaped, its pipe closed
         code = run.child.returncode
         killed = code in (None, -signal.SIGKILL)
         ours = killed and signalled  # the runner's own kill took it
-        if (ours and last) or (killed and process.cancelled):
+        if (ours and last) or (killed and children.cancelled):
             return
         if ours and late:
             kind = "check.alert"
@@ -187,7 +187,7 @@ def _tick(root: Path, environ: dict[str, str], interval: float, runs: Runs, *_) 
         stack = contextlib.ExitStack()
         try:
             child = stack.enter_context(
-                process.group(  # its own group, which closing the stack kills whole
+                children.group(  # its own group, which closing the stack kills whole
                     list(check.command),
                     cwd=root,
                     env=environ,
@@ -205,7 +205,7 @@ def _tick(root: Path, environ: dict[str, str], interval: float, runs: Runs, *_) 
         runs.started[check.name] = _Run(check, stack, child, reader, time.monotonic())
 
 
-def _exited(child: process.Leader) -> bool:
+def _exited(child: children.Leader) -> bool:
     """Whether the kernel says the run's leader has exited, through its exit notice, which reaps nothing:
     until it is reaped, its number is its group's, never another's, so `Runs.end` may signal the group. Only
     `Runs.end` reaps a run's leader. When the kernel does not say (a kqueue's descriptor cannot be had, a

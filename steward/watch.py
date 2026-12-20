@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import cache, config, events, lanes, locks, log, process, refusals, safefiles
+from steward import cache, children, config, events, lanes, locks, log, refusals, safefiles
 
 ERRORS = (*log.ERRORS, ValueError)
 INTERVAL = 10.0  # seconds between ticks
@@ -133,7 +133,7 @@ def attempt(name: str, *steps: Callable[[], object]) -> bool:
         except cache.Busy as error:  # the next tick does all this one could not
             failures[f"skipped a tick: {error}"] = None
             break
-        except process.Cancelled:  # the watcher stops
+        except children.Cancelled:  # the watcher stops
             break
         except ERRORS as error:
             failures[log.recordable(*refusals.parts(error))] = None
@@ -162,9 +162,9 @@ def stopped() -> Callable[[], bool]:
 
     def stop(signum: int, frame: object) -> None:
         stops.append(signum)
-        process.cancel()
+        children.cancel()
 
-    process.catch(stop, signal.SIGTERM, signal.SIGINT)
+    children.catch(stop, signal.SIGTERM, signal.SIGINT)
     return lambda: bool(stops)
 
 

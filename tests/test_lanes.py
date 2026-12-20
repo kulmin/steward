@@ -54,6 +54,7 @@ from steward import (
     blobs,
     cache,
     changes,
+    children,
     cli,
     codexhome,
     config,
@@ -3214,13 +3215,13 @@ def test_a_relaunch_a_stopped_watcher_cut_off_may_still_have_started_the_lane(la
     lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     asked = lab.tmp / "asked"
     monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-hangs", f"touch {asked}; sleep 30").name)
-    monkeypatch.setattr(process, "cancelled", False)
+    monkeypatch.setattr(children, "cancelled", False)
     stopping = threading.Thread(
-        target=lambda: (lab.wait(asked.exists, what="the new-session"), process.cancel())
+        target=lambda: (lab.wait(asked.exists, what="the new-session"), children.cancel())
     )
     stopping.start()
     try:
-        with pytest.raises(process.Cancelled):
+        with pytest.raises(children.Cancelled):
             lanewatch._tick_lanes(lab.root, dict(os.environ))
     finally:
         stopping.join()
@@ -5530,20 +5531,20 @@ def test_a_signal_while_a_group_starts_ends_it_once_it_is_stewards(monkeypatch, 
     # A Ctrl-C, a `kill` or a hangup may land after the fork, before Popen returns: the leader is not yet
     # steward's to end, so the signal waits until it is. No `finally` runs after a `kill`'s default action,
     # so the group must be ended before steward re-sends it: the stub reaps the leader then.
-    popen, started, restored, sent = process.Leader, [], [], []
+    popen, started, restored, sent = children.Leader, [], [], []
 
     def interrupted(*args, **kwargs):
         started.append(popen(*args, **kwargs))
-        process.leave(number, None)  # as the handler runs, between two bytecodes
+        children.leave(number, None)  # as the handler runs, between two bytecodes
         return started[0]
 
-    monkeypatch.setattr(process, "Leader", interrupted)
+    monkeypatch.setattr(children, "Leader", interrupted)
     monkeypatch.setattr(process, "REAP_WAIT", 30)  # steward's own reap, given time however slow the host
     monkeypatch.setattr(signal, "signal", lambda *call: restored.append(call))
     monkeypatch.setattr(os, "kill", lambda *call: sent.append((*call, started[0].wait(30))))
     interrupt = number == signal.SIGINT
     outcome = pytest.raises(KeyboardInterrupt) if interrupt else contextlib.nullcontext()
-    with outcome, process.group(["sleep", "60"]):
+    with outcome, children.group(["sleep", "60"]):
         pass
     assert started[0].returncode == -signal.SIGKILL
     assert restored == ([] if interrupt else [(number, signal.SIG_DFL)])
@@ -5555,11 +5556,11 @@ def test_a_stop_that_lands_while_the_call_reaps_kills_its_group_at_once(monkeypa
     # holding the lock that only it releases once the handler returns: the stop kills the group without
     # waiting for that lock, and the call's own end reaps the leader.
     monkeypatch.setattr(process, "REAP_WAIT", 30)  # steward's own reap, given time however slow the host
-    monkeypatch.setattr(process, "cancelled", False)
-    with pytest.raises(process.Cancelled), process.group(["sleep", "60"]) as child:
+    monkeypatch.setattr(children, "cancelled", False)
+    with pytest.raises(children.Cancelled), children.group(["sleep", "60"]) as child:
         child._waitpid_lock.acquire()  # as the interrupted call holds it
         began = time.monotonic()
-        process.cancel()
+        children.cancel()
         took = time.monotonic() - began
         child._waitpid_lock.release()
     assert (took < 5, child.returncode) == (True, -signal.SIGKILL)
@@ -5596,7 +5597,7 @@ def test_a_call_whose_leader_exited_returns_all_it_wrote_however_long_steward_is
     )
     monkeypatch.setattr(selectors, "DefaultSelector", Stalled)
     pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
-    with process.group([sys.executable, "-c", leader], **pipes) as child:
+    with children.group([sys.executable, "-c", leader], **pipes) as child:
         exited(child)
         out, wrote = child.communicate(timeout=10)
     assert (out, child.returncode) == (bytes(int(wrote)), 0)
@@ -5616,26 +5617,26 @@ def test_a_call_whose_leader_answers_as_its_time_runs_out_returns_the_answer(mon
 
     monkeypatch.setattr(selectors, "DefaultSelector", Answered)
     script = f"while [ ! -e {go} ]; do sleep 0.01; done; echo answer"
-    with process.group(["sh", "-c", script], stdout=subprocess.PIPE) as child:
+    with children.group(["sh", "-c", script], stdout=subprocess.PIPE) as child:
         assert child.communicate(timeout=0) == (b"answer\n", None)
 
 
 def test_a_signal_that_lands_as_the_call_reaps_its_leader_still_ends_its_group(monkeypatch, tmp_path):
     # A Ctrl-C, a `kill` or a hangup may land just after `communicate` reaps the leader, before it reads what
     # the leader left: the call has not finished, so its group ends with it, a member holding its output too.
-    member, reap = tmp_path / "member", process.Leader.poll
+    member, reap = tmp_path / "member", children.Leader.poll
 
     def interrupted(child):
         code = reap(child)
         if code is not None:
-            process.leave(signal.SIGINT, None)  # as the handler runs, between two bytecodes
+            children.leave(signal.SIGINT, None)  # as the handler runs, between two bytecodes
         return code
 
-    monkeypatch.setattr(process.Leader, "poll", interrupted)
+    monkeypatch.setattr(children.Leader, "poll", interrupted)
     monkeypatch.setattr(process, "REAP_WAIT", 30)  # steward's own reap, given time however slow the host
     script = f"sleep {2 * WAIT} & echo $! > {member}.new && mv {member}.new {member}; echo answer"
     try:
-        leader = process.group(["sh", "-c", script], stdout=subprocess.PIPE)
+        leader = children.group(["sh", "-c", script], stdout=subprocess.PIPE)
         with pytest.raises(KeyboardInterrupt), leader as child:
             child.communicate(timeout=WAIT)
         pid, deadline = int(member.read_text()), time.monotonic() + WAIT
@@ -5671,7 +5672,7 @@ def test_a_call_that_finished_leaves_a_daemon_of_its_group_that_closed_its_outpu
     if first == "end":
         script += f"; exec >&-; while [ ! -e {read} ]; do sleep 0.01; done"
     try:
-        with process.group(["sh", "-c", script], stdout=subprocess.PIPE) as child:
+        with children.group(["sh", "-c", script], stdout=subprocess.PIPE) as child:
             if first == "exit":
                 exited(child)
             assert child.communicate(timeout=WAIT) == (b"answer\n", None)
@@ -5712,7 +5713,7 @@ def test_a_call_ends_on_time_though_a_detached_child_holds_its_output_and_kills_
     )
     bound = 2 if ended == "time up" else WAIT
     monkeypatch.setattr(gitrun, "GIT_WAIT", bound)
-    monkeypatch.setattr(process, "cancelled", False)
+    monkeypatch.setattr(children, "cancelled", False)
     calls = {
         "git": lambda: gitrun.git("status", cwd=tmp_path),
         "checkout's git": lambda: remote_slug(tmp_path),
@@ -5734,7 +5735,7 @@ def test_a_call_ends_on_time_though_a_detached_child_holds_its_output_and_kills_
             with pytest.raises((refusals.Refusal, ProjectError, orca.Unanswered), match="answer"):
                 calls[call]()
         else:
-            signal.signal(signal.SIGUSR1, lambda *_: process.cancel())
+            signal.signal(signal.SIGUSR1, lambda *_: children.cancel())
             stopping.start()
             watch.attempt("inbox", calls[call])
             assert capsys.readouterr().err == ""

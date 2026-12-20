@@ -7,7 +7,7 @@ import json
 import subprocess
 from contextlib import suppress
 
-from steward import process
+from steward import children
 from steward.refusals import Marked, Refusal, Written
 
 GH_WAIT = 60  # seconds a gh read may take
@@ -20,7 +20,7 @@ def gh(*args: str, partial: bool = False) -> str:
     it, is what it printed too."""
     named = " ".join(args[:3])
     try:
-        with process.group(
+        with children.group(
             ["gh", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         ) as child:
             try:

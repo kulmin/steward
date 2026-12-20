@@ -17,7 +17,7 @@ import pytest
 from helpers import ADOPT, CHECKOUT, LATER, expect, logged, on_host, signal_self, soon, steward
 from lanefixtures import Session
 
-from steward import adopt, cache, environment, events, locks, process, relay, safefiles, watch, watchcmd
+from steward import adopt, cache, children, environment, events, locks, relay, safefiles, watch, watchcmd
 from steward.expect import tick as expectations_tick
 
 
@@ -77,7 +77,7 @@ def test_a_stop_mid_tick_prints_no_line_and_leaves_it_for_the_next_reader(projec
         return refresh(root)
 
     monkeypatch.setattr(cache, "refresh", stopping)
-    monkeypatch.setattr(process, "cancelled", False)  # which the stop sets
+    monkeypatch.setattr(children, "cancelled", False)  # which the stop sets
     handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
     try:
         assert relay.relay(project, environ, 0.05) == 0

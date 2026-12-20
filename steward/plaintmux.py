@@ -11,7 +11,7 @@ import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import process, project, refusals
+from steward import children, project, refusals
 from steward.dispatch import OWNER_CODEX_HOME
 from steward.refusals import Marked, Refusal
 
@@ -86,7 +86,7 @@ class Unanswered(Refusal):
 
 def run_tmux(record: dict, environ: Mapping[str, str], *command: str) -> tuple[int, bytes, bytes]:
     """Run the tmux `command` on steward's server for the lane (`socket`) as `gitrun.git` runs git: in a
-    process group of its own that ends with the call (`process.group`), refused in one line once TMUX_WAIT
+    process group of its own that ends with the call (`children.group`), refused in one line once TMUX_WAIT
     seconds pass (`Unanswered`) or when it cannot run. Returns its exit code, stdout and stderr. A server it
     starts keeps its environment as the global one every session inherits, but never the owner's Codex home
     in either name: a session's comes from the command that starts it (`plainspawn.spawn`'s `-e`, #517)."""
@@ -95,7 +95,7 @@ def run_tmux(record: dict, environ: Mapping[str, str], *command: str) -> tuple[i
     argv += command
     env = {name: value for name, value in environ.items() if name not in ("CODEX_HOME", OWNER_CODEX_HOME)}
     try:
-        with process.group(
+        with children.group(
             argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
         ) as child:
             try:

@@ -14,7 +14,7 @@ from helpers import TIMEOUT, signal_self
 from lanefixtures import hold
 from leasefixtures import host
 
-from steward import lease, process, watch, watchcmd
+from steward import children, lease, watch, watchcmd
 
 # The fixture of the lease's tests
 lab = leasefixtures.lab
@@ -34,7 +34,7 @@ def test_a_leased_watcher_trusts_the_last_read_that_found_the_lease_here_for_hel
     def timed(*args):
         try:
             if clock.pop("stop", False):
-                raise process.Cancelled  # what each git call raises once a stop came (`process.cancel`)
+                raise children.Cancelled  # what each git call raises once a stop came (`children.cancel`)
             return read(*args)
         finally:
             clock["now"] += clock["took"]
@@ -154,13 +154,13 @@ def test_a_signal_that_lands_while_the_lease_read_starts_a_git_acts_on_the_main_
 
     def read():
         try:
-            with process.group(["true"], starting=landing):
+            with children.group(["true"], starting=landing):
                 pass
         except BaseException as error:
             raised.append(error)
 
-    monkeypatch.setattr(process, "_running", set())
-    handler = signal.signal(signal.SIGINT, process.leave)
+    monkeypatch.setattr(children, "_running", set())
+    handler = signal.signal(signal.SIGINT, children.leave)
     reader = threading.Thread(target=read)
     try:
         with pytest.raises(KeyboardInterrupt):  # what `leave` makes of a SIGINT, at once

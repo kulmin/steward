@@ -144,15 +144,7 @@ def vault(project, fake_bin, tmp_path, monkeypatch):
     monkeypatch.setattr(getpass, "getpass", prompted)
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
     monkeypatch.chdir(project)
-    handlers = {
-        number: signal.getsignal(number)
-        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGPIPE, signal.SIGXFSZ)
-    }
     yield argv
-    # `cli.main` sets its own SIGINT, SIGTERM and SIGHUP, and an in-process `secret run` resets SIGPIPE and
-    # SIGXFSZ before its exec, of which a later test's write to a closed pipe would die
-    for number, handler in handlers.items():
-        signal.signal(number, handler)
     assert not (tmp_path / "impostor").exists(), "a tool on PATH ran"
     # An agent cannot be seen by conftest's leak check, which reads environments that it makes unreadable
     left = agents(tmp_path)

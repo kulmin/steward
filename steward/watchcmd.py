@@ -146,7 +146,13 @@ def _watch(
     its `parent`, which the lock's file names: armed twice, it would take over from the first once a handoff
     stops that. With `agent` too, that root's, it gives each line to that root (`watch.deliver`) in place of
     printing it. Gone over to the tool's new code (`Renewal`), it is the same watcher to every reader: no
-    event, no START, and its `started_at`, as `alarmcheck` reads it."""
+    event, no START, and its `started_at`, as `alarmcheck` reads it. A SIGTERM or SIGINT stops it at any
+    point, its wait for its lock too, with its stop event once it has recorded its start (#746)."""
+    stopped = watch.stopped()  # before anything else, so no stop takes the signal's default action
+
+    def done() -> bool:
+        return stopped() or bool(ended and ended())
+
     renewal = renewal or Renewal()
     watcher, directory = watch.registered()[kind], cache.monitors_dir(root)
     name = f"{kind} {group}" if group else kind
@@ -156,15 +162,18 @@ def _watch(
 
     def settled() -> bool:
         # within it, a probe may be what holds the lock
-        if ended() or time.monotonic() < asked + watch.PROBED:
-            return ended()
+        if done() or time.monotonic() < asked + watch.PROBED:
+            return done()
         return watch.serves(root, name, parent)
 
-    waits = {"timeout": watch.PROBED} if ended is None else {"timeout": math.inf, "until": settled}
+    if ended is None:
+        waits = {"timeout": watch.PROBED, "until": done}
+    else:
+        waits = {"timeout": math.inf, "until": settled}
     lock = renewal.lock(root, name, runs, **waits)
     armed = (agent, environ) if agent else None
     with lock as alone, owns as owned:
-        if ended and ended():  # while it waited for its lock
+        if done():  # while it waited for its lock: it started nothing
             return 0
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
@@ -197,10 +206,6 @@ def _watch(
 
         if renewal.handed is None:
             record("monitor.started", pid=os.getpid())
-        stopped = watch.stopped()
-
-        def done() -> bool:
-            return stopped() or bool(ended and ended())
 
         def rests(leaving: bool) -> bool:  # and never goes over to new code while it reads the lease
             return not (leased and leased.reading()) and watcher.rests(owned, leaving)

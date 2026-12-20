@@ -21,6 +21,10 @@ def isolated_env(tmp_path, monkeypatch):
     """Point HOME and XDG_* at a temporary directory, give the test a private tmux server and drop inherited
     steward, Orca, agent, git and multiplexer variables. Fails the test for any process it left running, and
     kills it; where there is no /proc to scan, warns that it did not check."""
+    # Each signal's handler, which what a test runs in-process sets: `cli.main` its SIGINT, SIGTERM and
+    # SIGHUP, a watcher its stop's, `secret run` the SIGPIPE and SIGXFSZ it resets before its exec; a later
+    # test would outlive a stop, or die of a write to a closed pipe. None is one Python did not install.
+    handlers = {number: signal.getsignal(number) for number in signal.valid_signals()}
     home = tmp_path / "home"
     home.mkdir()
     # No git a test runs starts a detached `git maintenance run --auto`, which writes into a .git while the
@@ -71,6 +75,9 @@ def isolated_env(tmp_path, monkeypatch):
     set_memory(60000)
     start_forks(os.environ)  # at the worker's first row, from the environment as isolated
     yield home
+    for number, handler in handlers.items():
+        if handler is not None and signal.getsignal(number) != handler:
+            signal.signal(number, handler)
     if not Path("/proc").is_dir():
         shutil.rmtree(tmux_tmpdir)
         warnings.warn(f"no leak check on {sys.platform}: it scans /proc, which is not there", stacklevel=1)

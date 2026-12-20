@@ -230,5 +230,4 @@ def test_a_watcher_that_cannot_go_over_stays_on_its_code_and_tries_again_after_a
     assert trial.call_count == 5 and rests.call_args.args == (False,)
     with pytest.raises(Execed):  # once that passed its own, at once
         renewal.go(lock, lambda: False, rests)
-    signal.signal(signal.SIGTERM, handler)
     os.close(lock)

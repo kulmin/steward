@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from steward import events, lanes, orca
+from steward import events, lanes, orca, orcaterminals, orcaworkers
 from steward.refusals import Marked, Refusal, Written, parts
 
 RELEASED = ("released", "already_released")  # worker-release states in which the agent's terminal is closed
@@ -39,7 +39,7 @@ class OrcaStop:
         kept: tuple[str, ...] | None = None
         try:
             try:
-                orca.stop_worker(self.environ, dispatch)
+                orcaworkers.stop_worker(self.environ, dispatch)
             except orca.Uncalled as error:  # no Orca call ran, so nothing stopped: the lane stays as it is
                 raise Refusal("Orca: ", *parts(error)) from None
             except orca.OrcaError as error:
@@ -75,7 +75,7 @@ class OrcaStop:
             )
             return refusal.marked("The dispatch", Written(dispatch or ""))
         try:
-            at = orca.terminal_worktree(self.environ, terminal)
+            at = orcaterminals.terminal_worktree(self.environ, terminal)
         except orca.OrcaError as error:
             return _unstopped(lane, error)
         return None if at is None else self._close(lane, record, terminal, answer, at)
@@ -98,8 +98,8 @@ class OrcaStop:
             refusal = kept.then(f", and it runs {where}, so steward leaves it", remedy)
             return refusal.marked("It runs at", *((Written(at),) if at else ()))
         try:
-            orca.close_terminal(self.environ, terminal)
-            if orca.terminal_worktree(self.environ, terminal) is None:
+            orcaterminals.close_terminal(self.environ, terminal)
+            if orcaterminals.terminal_worktree(self.environ, terminal) is None:
                 return None
             why = Marked(("it still runs after `terminal close`",))
         except orca.OrcaError as error:
@@ -114,7 +114,7 @@ def release(environ: Mapping[str, str], dispatch: str) -> tuple[str | None, Mark
     release, as one it forgot does, only its agent's terminal: so no state, and Orca's refusal as the answer
     (#544)."""
     try:
-        released = orca.release_worker(environ, dispatch)
+        released = orcaworkers.release_worker(environ, dispatch)
     except orca.OrcaError as error:
         if error.code != orca.INACTIVE:
             raise

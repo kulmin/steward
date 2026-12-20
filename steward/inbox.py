@@ -26,7 +26,21 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import blobs, cache, clock, events, lanecmd, lanes, locks, log, orca, renewal, watch
+from steward import (
+    blobs,
+    cache,
+    clock,
+    events,
+    lanecmd,
+    lanes,
+    locks,
+    log,
+    orca,
+    orcamessages,
+    orcaworkers,
+    renewal,
+    watch,
+)
 from steward.orca import said
 from steward.orcabackend import OrcaBackend, cut
 from steward.project import resolve, working_dir
@@ -152,7 +166,7 @@ def deliver(
     actor: str,
     pull: bool = True,
     interval: float = 0.0,
-    spare: orca.Spare | None = None,
+    spare: orcamessages.Spare | None = None,
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, str], bool]:
     """Pull the coordinator's Orca mailbox into the log (`_pull`; a watcher's, given its `interval`, waits
     until the log holds an entry to deliver), then group the entries no delivery holds into deliveries. Each
@@ -205,8 +219,8 @@ def wake(root: Path, environ: Mapping[str, str], *, event: str, line: str, actor
     shown = cut(log.shown(line))
     for tries in range(1, WAKE_TRIES + 1):
         try:
-            run, _ = orca.ensure_run(environ, root, f"steward {root.name}")
-            orca.wake(environ, run=run, line=shown, entry=entry)
+            run, _ = orcaworkers.ensure_run(environ, root, f"steward {root.name}")
+            orcamessages.wake(environ, run=run, line=shown, entry=entry)
         except orca.OrcaError as error:
             if tries == WAKE_TRIES:
                 gave_up = f"steward: gave up waking the root for {entry} after {tries} tries: "
@@ -219,7 +233,7 @@ def wake(root: Path, environ: Mapping[str, str], *, event: str, line: str, actor
 
 
 def _pull(
-    root: Path, environ: Mapping[str, str], interval: float, spare: orca.Spare | None
+    root: Path, environ: Mapping[str, str], interval: float, spare: orcamessages.Spare | None
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, str], bool]:
     """Pull the Run, of those live Orca lanes recorded at their start (`lanes.orca_runs`) and those `kept`,
     that this process's terminal coordinates, whatever `dispatch.backend` or the ORCA_* variables say: Orca
@@ -241,11 +255,11 @@ def _pull(
         if len(runs) == 1:
             mine = next(iter(runs))
         else:
-            mine = coordinated = orca.current_run(environ, pull=True)
+            mine = coordinated = orcaworkers.current_run(environ, pull=True)
         unpulled = {run: coordinates(mine) for run in runs if run != mine}
         if mine in runs:
             marks = functools.partial(keep, root, mine)
-            # a Run kept with no live lane gets no holder (`orca.check`), so its pulls end
+            # a Run kept with no live lane gets no holder (`orcamessages.check`), so its pulls end
             spare = spare if runs[mine] else None
             held = OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root)), marks, spare)
     except orca.Unanswered as error:  # the next pull asks again; what the log holds is still delivered
@@ -259,7 +273,7 @@ def _pull(
         unpulled |= dict.fromkeys(runs.keys() - unpulled.keys(), said(error))
         if len(runs) == 1:  # any error refuses it, so its remedy hangs on whose it is, as beside other Runs
             with contextlib.suppress(orca.OrcaError):
-                coordinated = orca.current_run(environ, pull=True)
+                coordinated = orcaworkers.current_run(environ, pull=True)
     cannot = {run: cannot_pull(run, runs[run], why, coordinated) for run, why in unpulled.items()}
     remedies = {run: _remedy(run, runs[run], coordinated) for run in unpulled}
     if held and not interval:  # a command says what it held
@@ -342,7 +356,7 @@ def _drop(root: Path, environ: Mapping[str, str], run: str) -> None:
     if run not in kept(root):
         raise Refused(f"no kept Run {run}")
     try:
-        mine = orca.current_run(environ, pull=True)
+        mine = orcaworkers.current_run(environ, pull=True)
     except orca.OrcaError as error:
         raise Refusal(f"cannot tell whether this terminal can pull Run {run}: ", *said(error)) from None
     if mine == run:
@@ -446,16 +460,18 @@ def _text(root: Path, value: object) -> str:
 _SAID: dict[str, str] = renewal.KEPT.setdefault("nopull", {})
 
 
-def _tick(root: Path, environ: dict[str, str], interval: float, spare: orca.Spare | None = None, *_) -> None:
+def _tick(
+    root: Path, environ: dict[str, str], interval: float, spare: orcamessages.Spare | None = None, *_
+) -> None:
     """Deliver, and say in the log (`inbox.nopull`) why this watcher cannot pull a Run, once per Run and
     remedy until a pull Orca answered leaves it out: Orca's refusal names a new request each time, and doctor
     says why, but a Run whose last lane retired is then kept, with a remedy of its own (#153). The holder of
-    the Run the last tick left (`orca.check`) it closes, unless its own pull started one, which holds the Run
-    until the next tick. When that pull logged all the batch that started it, the next tick starts at once
-    (`hastens`), as no waiter would hold the Run through the rest of its interval but that holder, which the
-    first message that lands wakes (#634). A tick whose pull holds its batch rests its interval, as a failed
-    tick does (`watch.attempt`), so the next pull, which asks Orca for that batch again, comes one interval
-    later, as before, the holder holding the Run meanwhile."""
+    the Run the last tick left (`orcamessages.check`) it closes, unless its own pull started one, which holds
+    the Run until the next tick. When that pull logged all the batch that started it, the next tick starts at
+    once (`hastens`), as no waiter would hold the Run through the rest of its interval but that holder, which
+    the first message that lands wakes (#634). A tick whose pull holds its batch rests its interval, as a
+    failed tick does (`watch.attempt`), so the next pull, which asks Orca for that batch again, comes one
+    interval later, as before, the holder holding the Run meanwhile."""
     held = spare and spare.at
     try:
         unpulled, remedies, answered = deliver(
@@ -482,7 +498,7 @@ watch.WATCHERS["inbox"] = watch.Watcher(
     "or `steward inbox drain --drop <run>`); read them with `steward inbox drain`",
     {"inbox.delivery": "DELIVERY", "inbox.nopull": "NOPULL"},
     _tick,
-    lambda *_: contextlib.closing(orca.Spare()),
+    lambda *_: contextlib.closing(orcamessages.Spare()),
     leased=True,
     rests=lambda spare, leaving: not (leaving and spare.close()),  # which returns None: its holder is ended
     hastens=lambda spare: spare.logged,  # a holder from a batch its pull logged: the next pull waits at once

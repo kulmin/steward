@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from steward import gitrun, orca, refusals
+from steward import gitrun, orca, orcamessages, orcarepos, orcaworkers, refusals
 from steward.init import init_step
 from steward.orca import said
 from steward.refusals import Written
@@ -38,8 +38,8 @@ def contract(workers: dict, environ: dict[str, str] | None) -> tuple[str, ...]:
     none read). An empty sample proves nothing about its fields, but it is a root's normal state (no lane
     yet, every message pulled), nothing to act on, so it is OK and says so (#580)."""
     try:
-        unchecked = [] if orca.read_workers(workers) else ["worker-list has no workers"]
-        if environ is not None and not orca.messages(environ):
+        unchecked = [] if orcaworkers.read_workers(workers) else ["worker-list has no workers"]
+        if environ is not None and not orcamessages.messages(environ):
             unchecked.append("check --all has no messages")
     except orca.OrcaError as error:
         return "FAIL", *said(error)
@@ -55,7 +55,7 @@ def orca_repo(
     lane-source repo; a missing one is registered here, as `init` does (decision 22). A clone Orca had keeps
     its setting: doctor only names one that hides the lane worktrees."""
     try:
-        outcome = orca.ensure_repo(environ, root, path, slug=slug)
+        outcome = orcarepos.ensure_repo(environ, root, path, slug=slug)
     except orca.OrcaError as error:
         return "WARN", *said(error).then("; ", fix)
     except (refusals.Refusal, OSError) as error:  # the lock it takes (`orca._alone`), steward's cause first
@@ -70,7 +70,7 @@ def orca_run(environ: dict[str, str]) -> tuple[str, ...]:
     failure to read it is fixed by binding one (`run-create` would rebind a bound one), so each names its own
     fix."""
     try:
-        run = orca.current_run(environ)
+        run = orcaworkers.current_run(environ)
     except orca.ContractError as error:
         unread = (
             f": this Orca answers in a shape steward does not read (it reads Orca {orca.PROVEN}'s), so "

@@ -122,7 +122,7 @@ def in_local(cwd: Path, root: Path) -> bool:
 
 def backend(configured: str, terminal: tuple[bool, tuple[str, ...]]) -> tuple[str, tuple[str, ...]]:
     """The backend `dispatch.backend` selects, and why (a refusal's parts). `auto` reads the terminal
-    (`orca.in_terminal`'s answer, whose reason it names), never reachability."""
+    (`orcacoordinator.in_terminal`'s answer, whose reason it names), never reachability."""
     if configured != "auto":
         return configured, (f'dispatch.backend = "{configured}"',)
     if terminal[0]:

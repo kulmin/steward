@@ -36,6 +36,8 @@ from steward import (
     orca,
     orcaargv,
     orcabackend,
+    orcacoordinator,
+    orcaworkers,
     owngit,
     park,
     plainargv,
@@ -152,7 +154,7 @@ def start(
         if full:
             raise Refused(full)
     agent = args.agent or project.agent
-    chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
+    chosen, reason = environment.backend(project.backend, orcacoordinator.in_terminal(environ, root))
     if chosen == "orca":
         orcabackend.require(environ, reason)  # never falls back to plain
         if agent == "claude" and (warned := claudedialogs.bypass_unaccepted(environ)):
@@ -169,7 +171,7 @@ def start(
     # made (`orcastart.OrcaStart.start`), as no command of Orca's unbinds it again (#580)
     if chosen == "orca":
         try:
-            orca.current_run(environ)
+            orcaworkers.current_run(environ)
         except orca.OrcaError as error:
             raise Refusal("Orca: ", *orca.said(error)) from None
     refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue}

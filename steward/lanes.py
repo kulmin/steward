@@ -505,7 +505,7 @@ _READ: dict[Path, dict[str, dict]] | None = None  # each root's `records` within
 def once() -> Iterator[None]:
     """Within it, `records` reads each root's launch records once and answers that read again, so a record
     written meanwhile is read at the next: a `watch lanes` tick, whose every Orca call checks the coordinator
-    by them (`orca.coordinator`), reads them once, however many pages and calls it makes (#490)."""
+    by them (`orcacoordinator.coordinator`), reads them once, however many pages and calls it makes (#490)."""
     global _READ
     _READ = {}
     try:

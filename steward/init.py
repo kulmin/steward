@@ -21,6 +21,8 @@ from steward import (
     move,
     noask,
     orca,
+    orcacoordinator,
+    orcarepos,
     refusals,
     repositories,
     syncblock,
@@ -140,7 +142,7 @@ def _init(root: Path, environ: dict[str, str], new: bool, unattended: bool) -> i
         repositories.clone(root, repo)
     # Wherever Orca runs, the root is the coordinator's Orca project and each clone a lane-source Orca repo,
     # which only the coordinator registers, from its Orca terminal at the root (#124).
-    at, why = orca.coordinator(environ)
+    at, why = orcacoordinator.coordinator(environ)
     if at is None or not events.same(at, root):
         if orca.cli(environ):  # Orca may run here
             if at is not None:  # the root ORCA_WORKTREE_ID names
@@ -149,13 +151,13 @@ def _init(root: Path, environ: dict[str, str], new: bool, unattended: bool) -> i
             print(log.inert(log.recordable(*said.marked("Why", *why))))
     elif orca.probe(environ) is not None:
         for path in (root, *repositories.clones(project)):
-            outcome = orca.ensure_repo(environ, root, path, show=True, slug=project.primary_slug)
+            outcome = orcarepos.ensure_repo(environ, root, path, show=True, slug=project.primary_slug)
             said = {
                 "added": f"registered in Orca: {path}",
                 "shown": f"set to show its lane worktrees in Orca: {path}",
             }.get(outcome, f"ok: {path} is in Orca")
             print(log.inert(said))
-        for path in orca.repos_under(environ, old) if old else []:
+        for path in orcarepos.repos_under(environ, old) if old else []:
             print(log.inert(f"todo: Orca still has {path}, of {old}, where the root was; {ORCA_REMOVE}"))
         return 0
     if old and orca.cli(environ):

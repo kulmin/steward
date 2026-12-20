@@ -11,9 +11,8 @@ import re
 import pytest
 from helpers import LATER, REMINDER, T0, expect, forge, logged, owner_request, planted, report, steward
 
-from steward import cache, events, inbox, lanes, locks, relay, watch
+from steward import cache, events, inbox, lanes, locks, orcamessages, orcaworkers, relay, watch
 from steward import expect as expect_module
-from steward import orca as orca_module
 from steward.expect import tick as expectations_tick
 from steward.log import CUT, fitted
 from steward.refusals import Written
@@ -225,8 +224,8 @@ def test_an_owner_request_s_line_and_resolve_are_given_once_whatever_step_fails(
             relayed.extend(relay_once(project, monkeypatch))
 
     monkeypatch.setattr(watch, "deliver", deliver)
-    monkeypatch.setattr(orca_module, "ensure_run", lambda *_: ("run_1", False))
-    monkeypatch.setattr(orca_module, "wake", lambda *_, **__: None)
+    monkeypatch.setattr(orcaworkers, "ensure_run", lambda *_: ("run_1", False))
+    monkeypatch.setattr(orcamessages, "wake", lambda *_, **__: None)
     real, calls = getattr(owner, name, print), []
 
     def failing(*args, **how):

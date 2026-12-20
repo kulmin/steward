@@ -12,8 +12,7 @@ import pytest
 from helpers import LATER, T0, logged, report, steward
 from lanefixtures import data_of, fake_orca, git
 
-from steward import inbox, lanes, lanewatch, watch
-from steward import orca as orca_module
+from steward import inbox, lanes, lanewatch, orcaterminals, watch
 from steward.log import fitted
 from steward.orcabackend import OrcaBackend
 from steward.refusals import Written
@@ -110,7 +109,7 @@ def test_watch_lanes_submits_a_brief_orca_left_unsent_in_the_prompt_and_says_so(
     assert watcher.line() == (
         f"UNSENT {lane} its brief sat unsent in its prompt 2m after dispatch; steward {did} terminal"
         f" {terminal} {'or' if refused else 'and'} retire it (`steward lane retire {lane}`), then start a new"
-        f" lane. It held: {orca_module.LEAD} [Pasted text #1 +{len(pasted) - 1} lines]"
+        f" lane. It held: {orcaterminals.LEAD} [Pasted text #1 +{len(pasted) - 1} lines]"
     )
     if not refused:
         lab.wait_kind(lane, "lane.heartbeat")
@@ -145,7 +144,7 @@ def test_watch_lanes_presses_enter_only_on_a_brief_orca_never_submitted_and_once
     lab.set_behaviour(behaviour)
     lane = lab.started("--kind", "investigate", env={"FAKE_ORCA_UNSENT": "1"} if unsent else None)
     terminal = data_of(lab, lane, "lane.dispatched")["terminal"]
-    drafts = {"typed": "Another thing", "held": f"{orca_module.LEAD} [Pasted text #1 +3 lines]"}
+    drafts = {"typed": "Another thing", "held": f"{orcaterminals.LEAD} [Pasted text #1 +3 lines]"}
     drafts["wrapped"] = drafts["held"].replace(" by ", "\nby ", 1)
     for step in steps:
         if step in drafts:

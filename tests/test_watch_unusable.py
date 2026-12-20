@@ -211,7 +211,7 @@ def test_a_refusal_a_watcher_meets_is_one_line(project, monkeypatch, capsys, sur
         prefix = "steward watch lanes"
     else:
         lanes.write_record(project, "lane_x", {"backend": "orca", "run": "run_a"})
-        monkeypatch.setattr(inbox.orca, "check", refuse)
+        monkeypatch.setattr(inbox.orcamessages, "check", refuse)
         inbox._tick(project, dict(os.environ), 0.0)
         prefix = "steward: the Orca inbox"
     assert capsys.readouterr().err == f"{prefix}: check exited 1: first second\n"

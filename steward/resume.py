@@ -47,6 +47,8 @@ from steward import (
     now,
     orca,
     orcabackend,
+    orcacoordinator,
+    orcaworkers,
     process,
     repositories,
     resumecode,
@@ -204,13 +206,13 @@ def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> Non
 
 def _run(root: Path, project: config.Config, previous: lease.Lease | None, environ: dict[str, str]) -> None:
     """Step 7: a coordinator run of this host's own at the epoch it holds: under Orca a new Orca Run, made and
-    bound to its coordinator terminal (`orca.fresh_run`), never the one the old machine coordinated; kept by a
-    run again while that terminal is still bound to it. The old run, the previous holder's at its epoch, is
-    recorded ended (`run.ended`), unless a `run.ended` of it is in the log: its own handoff's, or a resume's
-    of it. A run of this host's that a `run.ended` after its start ended is never kept: a new one starts. A
-    run event whose data holds a key of a type steward never writes there, which the synced logs may hold, is
-    an invalid line the cache skips with a warning (`events.SHAPES`), so nothing of it reaches what resume
-    writes."""
+    bound to its coordinator terminal (`orcaworkers.fresh_run`), never the one the old machine coordinated;
+    kept by a run again while that terminal is still bound to it. The old run, the previous holder's at its
+    epoch, is recorded ended (`run.ended`), unless a `run.ended` of it is in the log: its own handoff's, or a
+    resume's of it. A run of this host's that a `run.ended` after its start ended is never kept: a new one
+    starts. A run event whose data holds a key of a type steward never writes there, which the synced logs may
+    hold, is an invalid line the cache skips with a warning (`events.SHAPES`), so nothing of it reaches what
+    resume writes."""
     here, epoch = events.host_id(root, environ, create=True), events.latest(root, environ)[1]
     connection = cache.refresh(root)
     try:
@@ -244,15 +246,15 @@ def _run(root: Path, project: config.Config, previous: lease.Lease | None, envir
             kept = event[3]
         elif ends(event, (here, epoch)):
             kept = None
-    chosen, reason = environment.backend(project.backend, orca.in_terminal(environ, root))
+    chosen, reason = environment.backend(project.backend, orcacoordinator.in_terminal(environ, root))
     if chosen == "orca":  # only with the evidence that this is the root's coordinator terminal (#124)
-        at, why = orca.coordinator(environ)
+        at, why = orcacoordinator.coordinator(environ)
         if at is None or not events.same(at, root):
             elsewhere = "the orca backend is chosen, but this is no Orca terminal of the root's coordinator ("
             raise Refusal(elsewhere, *why, f"); run `steward resume` in one at {root}")
         orcabackend.require(environ, reason)
         try:
-            run = orca.fresh_run(environ, root, f"steward {root.name}", kept and kept.get("run"))
+            run = orcaworkers.fresh_run(environ, root, f"steward {root.name}", kept and kept.get("run"))
         except orca.OrcaError as error:
             raise Refusal("Orca: ", *orca.said(error)) from None
     else:

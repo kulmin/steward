@@ -596,7 +596,7 @@ def test_the_command_is_typed_only_into_a_pane_whose_process_runs(project, host,
 
 def app_in(tmp_path, host, platform, *args):
     """Start Orca's app, installed where `platform` installs it, with `args`; its executable, and the
-    environment a watcher reaches its CLI with: on a Mac, the CLI's in the app's bundle (`orca._name`)."""
+    environment a watcher reaches its CLI with: on a Mac, the CLI's in the app's bundle (`orca.name`)."""
     if platform == "darwin":
         bundle = tmp_path / "Applications" / "Orca.app" / "Contents"
         executable, cli = bundle / "MacOS" / "Orca", bundle / "Resources" / "bin" / "orca"

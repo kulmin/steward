@@ -74,9 +74,14 @@ from steward import (
     noask,
     orca,
     orcabackend,
+    orcacoordinator,
     orcainbox,
+    orcamessages,
+    orcarepos,
     orcastart,
+    orcaterminals,
     orcatree,
+    orcaworkers,
     plainargv,
     process,
     refusals,
@@ -1244,8 +1249,8 @@ def test_a_start_orca_names_no_stage_of_shows_its_state_alone(monkeypatch):
     failed = json.loads((FIXTURES / "orca" / "worker-start-failed.json").read_text())["result"]
     answer = {key: value for key, value in failed.items() if key not in ("failedStage", "stage")}
     monkeypatch.setattr(orca, "call", lambda *_, **__: answer)
-    with pytest.raises(orca.StartFailed) as refused:
-        orca.start_worker({}, "task_1", Path("/w"), "term_1")
+    with pytest.raises(orcaworkers.StartFailed) as refused:
+        orcaworkers.start_worker({}, "task_1", Path("/w"), "term_1")
     assert lanecmd.recordable(*orca.said(refused.value)) == (
         "worker-start: the worker is not ready. Orca said: failed"
     )
@@ -1584,7 +1589,7 @@ def test_a_registry_steward_cannot_read_refuses_only_what_reads_it(lab, text):
     lane = lab.started("--kind", "author", "--issue", "4", spec="Build the thing.\n")
     lab.wait_kind(lane, "lane.done")
     assert "lane.heartbeat" in lab.kinds(lane)
-    assert orca.coordinator(os.environ, pull=True)[0] == lab.root
+    assert orcacoordinator.coordinator(os.environ, pull=True)[0] == lab.root
     checks = {check["name"]: check for check in doctor.diagnose(None, dict(os.environ), lab.root)["checks"]}
     assert checks["role"]["detail"].startswith("coordinator (")
     scratch = lab.tmp / "scratch"
@@ -1633,7 +1638,7 @@ def test_a_lanes_session_on_the_coordinators_tmux_changes_nothing_in_orca(lab, m
         refused = f"{' '.join(args[:2])}: refused: this is no coordinator's Orca terminal at its root"
         assert str(refusal.value) == f"{refused}. Why: {why}"
     assert orca_calls(lab) == []
-    assert orca.current_run(session, pull=True) is None  # the pull's read, as #81 left it
+    assert orcaworkers.current_run(session, pull=True) is None  # the pull's read, as #81 left it
     assert commands(lab) == ["orchestration run-current"]
 
     # With a Run bound, `lane start` there refuses before it names a lane and doctor says why; only the
@@ -1802,7 +1807,7 @@ def test_an_orca_start_whose_agent_was_not_ready_is_tried_once_more(lab, monkeyp
     # in the same worktree, and the first try's task is failed. A second such answer refuses, in Orca's
     # words, naming both tasks, as failed or, when Orca refuses that, as tasks Orca would not mark failed.
     lab.set_behaviour("exec sleep 60")
-    monkeypatch.setenv("FAKE_ORCA_START_FAILS", ",".join([orca.READINESS] * fails))
+    monkeypatch.setenv("FAKE_ORCA_START_FAILS", ",".join([orcaworkers.READINESS] * fails))
     if unfailed:
         monkeypatch.setenv("FAKE_ORCA_FAILS", "orchestration task-update: task_not_startable")
     result = lab.start("--kind", "investigate")
@@ -1840,7 +1845,7 @@ def test_an_orca_start_whose_agent_was_ready_once_orca_answered_starting_is_not_
     # waiting for its agent, so the worker may run the task. Steward starts none again, which would run the
     # task twice in the same worktree, and leaves the worker on record for the retire, which stops it.
     lab.set_behaviour("exec sleep 60")
-    monkeypatch.setenv("FAKE_ORCA_START_FAILS", orca.READINESS)
+    monkeypatch.setenv("FAKE_ORCA_START_FAILS", orcaworkers.READINESS)
     monkeypatch.setenv("FAKE_ORCA_LATE_AGENT", "1")
     result = lab.start("--kind", "investigate")
     lane = lab.events()[0]["subject"].removeprefix("lane:")
@@ -1892,13 +1897,13 @@ def test_a_start_that_cannot_record_its_task_fails_it_and_starts_no_worker(lab, 
 
         monkeypatch.setattr(lanes, "update_record", fails)
     else:
-        create = orca.create_task
+        create = orcaworkers.create_task
 
         def surrogate(*args):  # a Run id a record cannot hold, so `update_record` refuses it
             task, run = create(*args)
             return task, run + chr(0xDC80)
 
-        monkeypatch.setattr(orca, "create_task", surrogate)
+        monkeypatch.setattr(orcaworkers, "create_task", surrogate)
     monkeypatch.chdir(lab.root)
     spec = lab.tmp / "spec.md"
     spec.write_text("Do the thing.")
@@ -1932,7 +1937,7 @@ def test_a_start_refused_past_its_task_by_an_error_of_steward_s_own_fails_and_na
     if failing == "record":
         monkeypatch.setattr(lanes, "update_record", full)
     else:
-        monkeypatch.setattr(orca, function[failing], out_of_files)
+        monkeypatch.setattr(orcaworkers, function[failing], out_of_files)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     assert cli.main(["lane", "start", "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]) == 1
@@ -1951,7 +1956,7 @@ def test_a_start_that_cannot_record_a_dispatch_orca_reported_names_it(lab, monke
     # earlier start bound, so the dispatch is all it leaves.
     lab.set_behaviour("exec sleep 60")
     if worker == "fenced":
-        monkeypatch.setenv("FAKE_ORCA_START_FAILS", orca.READINESS)
+        monkeypatch.setenv("FAKE_ORCA_START_FAILS", orcaworkers.READINESS)
         monkeypatch.setenv("FAKE_ORCA_FAILS", "orchestration worker-stop")
     else:
         lab.orca.mkdir()
@@ -1983,9 +1988,9 @@ def test_a_start_whose_retry_started_a_worker_records_it_whatever_failing_the_fi
     # catches: the start is reported as it went, started and recorded, or cut off with its worker on record
     # for the retire (#582).
     lab.set_behaviour("exec sleep 60")
-    monkeypatch.setenv("FAKE_ORCA_START_FAILS", orca.READINESS)
+    monkeypatch.setenv("FAKE_ORCA_START_FAILS", orcaworkers.READINESS)
     monkeypatch.setattr(orcastart, "RESTART_WAIT", 0)
-    evidence, raised = orca.coordinator, []
+    evidence, raised = orcacoordinator.coordinator, []
 
     def fails(environ, pull=False):  # once, at the first Orca call after the second worker started
         if not raised and len(json.loads((lab.orca / "state.json").read_text())["dispatches"]) == 2:
@@ -1993,7 +1998,7 @@ def test_a_start_whose_retry_started_a_worker_records_it_whatever_failing_the_fi
             raise KeyboardInterrupt if failure == "interrupt" else OSError(24, "Too many open files")
         return evidence(environ, pull)
 
-    monkeypatch.setattr(orca, "coordinator", fails)
+    monkeypatch.setattr(orcacoordinator, "coordinator", fails)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     argv = ["lane", "start", "--kind", "investigate", "--spec", str(lab.tmp / "spec.md")]
@@ -2104,7 +2109,7 @@ def test_a_start_whose_creating_call_s_answer_steward_cannot_read_says_what_orca
     # steward could not read the bound one either, out of files as it reads the coordinator's evidence: the
     # refusal says Orca may keep what steward cannot name (#582).
     monkeypatch.setenv("FAKE_ORCA_DROPS", f"orchestration {drops}")
-    evidence, raised = orca.coordinator, []
+    evidence, raised = orcacoordinator.coordinator, []
 
     def unread(environ, pull=False):  # once, as steward reads the bound Run again: steward's own error (#582)
         if not raised and json.loads((lab.orca / "state.json").read_text())["runs"]:
@@ -2113,7 +2118,7 @@ def test_a_start_whose_creating_call_s_answer_steward_cannot_read_says_what_orca
         return evidence(environ, pull)
 
     if drops.startswith("run-create"):
-        monkeypatch.setattr(orca, "coordinator", unread)
+        monkeypatch.setattr(orcacoordinator, "coordinator", unread)
     lab.set_behaviour("exec sleep 60")
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
@@ -2141,8 +2146,8 @@ def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypat
     monkeypatch.setenv("FAKE_ORCA_OVERLAP", "1")
 
     def start():  # what a `lane start` creates in Orca, in its order, and whether it bound the Run
-        orca.ensure_repo(dict(os.environ), lab.root, lab.source)
-        return orca.ensure_run(dict(os.environ), lab.root, "steward project")
+        orcarepos.ensure_repo(dict(os.environ), lab.root, lab.source)
+        return orcaworkers.ensure_run(dict(os.environ), lab.root, "steward project")
 
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         started = [pool.submit(start) for _ in range(2)]
@@ -2167,7 +2172,7 @@ def test_orca_names_a_clone_by_its_project_and_repo_once_and_keeps_the_owners_na
     if case == "refused":
         monkeypatch.setenv("FAKE_ORCA_FAILS", "project setup-update")
     for _ in range(2):
-        orca.ensure_repo(dict(os.environ), lab.root, path)
+        orcarepos.ensure_repo(dict(os.environ), lab.root, path)
     (repo,) = raw("repo", "list")["repos"]
     names = {"owner's": "mine", "refused": "app", "root": lab.root.name}
     assert repo["displayName"] == names.get(case, f"{lab.root.name}/app")
@@ -2384,7 +2389,7 @@ def test_a_worktree_rm_orca_never_answered_is_retried_not_cleared(lab, monkeypat
         raise orca.Unanswered("worktree rm did not answer within 120 s")
 
     with monkeypatch.context() as patched:
-        patched.setattr(orca, "remove_worktree", unanswered)
+        patched.setattr(orcarepos, "remove_worktree", unanswered)
         backend = OrcaBackend(lab.root, dict(os.environ))
         (left,) = backend.remove(lane, lab.source, lanes.owned(lab.root, lane))
     assert "".join(left) == (
@@ -2469,7 +2474,7 @@ def test_the_watchers_holder_takes_nothing_and_keeps_its_run_until_a_pull_reads_
     environ = dict(os.environ)
     held = {**environ, "FAKE_ORCA_AWAIT": "wait"}
     status = ["orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject"]
-    holders, hold = [], orca.Spare.hold
+    holders, hold = [], orcamessages.Spare.hold
 
     def waiting(pid):
         state = json.loads((lab.orca / "state.json").read_text())
@@ -2491,14 +2496,14 @@ def test_the_watchers_holder_takes_nothing_and_keeps_its_run_until_a_pull_reads_
             live.setattr(lanes, "orca_runs", lambda *_: {"run_test": ["lane_x"]})
             inbox._tick(lab.root, held, 0.05, spare)
 
-    monkeypatch.setattr(orca.Spare, "hold", holding)
+    monkeypatch.setattr(orcamessages.Spare, "hold", holding)
     monkeypatch.setattr(process, "cancelled", False)  # which the stop below sets
     with watch.WATCHERS["inbox"].owns() as spare:
-        woke = orca.check(
+        woke = orcamessages.check(
             held, run="run_test", peek=True, wait=1.0, until=lambda: False, every=0.05, spare=spare
         )
         assert woke and process._running == set()
-        orca.check(environ, run="run_test")  # takes it
+        orcamessages.check(environ, run="run_test")  # takes it
         lanes.write_record(lab.root, "lane_x", {"backend": "orca", "run": "run_test", "retired": True})
         inbox.keep(lab.root, "run_test", True)  # as its retire wrote both while the pull below waited
         live_tick()
@@ -2630,7 +2635,7 @@ def test_a_batch_the_watcher_holds_keeps_its_run_until_a_watcher_pull_logs_it(la
             raise orca.Unanswered("no answer in time")
 
         with monkeypatch.context() as patched:
-            patched.setattr(orca, "check", unanswered)
+            patched.setattr(orcamessages, "check", unanswered)
             inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
     elif pull == "ended":
 
@@ -2715,7 +2720,7 @@ def test_a_batch_orca_took_is_logged_once_by_the_next_pull_however_slowly_orcas_
     dispatched = data_of(lab, lane, "lane.dispatched")
     ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
     raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
-    check = orca.check
+    check = orcamessages.check
 
     def lost(environ, **kwargs):
         check(environ, **kwargs)  # Orca takes the batch; its answer is lost
@@ -2723,7 +2728,7 @@ def test_a_batch_orca_took_is_logged_once_by_the_next_pull_however_slowly_orcas_
 
     first = {"actor": "root"} if record == "no wait" else {"actor": "monitor:inbox", "interval": 0.1}
     with monkeypatch.context() as patched:
-        patched.setattr(orca, "check", lost)
+        patched.setattr(orcamessages, "check", lost)
         inbox.deliver(lab.root, dict(os.environ), **first)
     assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))  # taken
     assert "lane.escalation" not in lab.kinds(lane)
@@ -2834,7 +2839,7 @@ def test_a_batch_the_watcher_holds_after_one_it_logged_keeps_its_run_until_a_wat
     dispatched = data_of(lab, lane, "lane.dispatched")
     ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
     raw("orchestration", "send", "--type", "heartbeat", "--subject", "alive", *ids)
-    check, retiring = orca.check, contextlib.ExitStack()
+    check, retiring = orcamessages.check, contextlib.ExitStack()
     calls = []
 
     def second(environ, **kwargs):
@@ -2847,7 +2852,7 @@ def test_a_batch_the_watcher_holds_after_one_it_logged_keeps_its_run_until_a_wat
         return check(environ, **kwargs)
 
     with retiring, monkeypatch.context() as patched:
-        patched.setattr(orca, "check", second)
+        patched.setattr(orcamessages, "check", second)
         inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
     assert "lane.heartbeat" in lab.kinds(lane) and "lane.escalation" not in lab.kinds(lane)
     with watcher_runs(lab):
@@ -2868,7 +2873,7 @@ def test_a_watcher_killed_in_its_wait_keeps_no_run_once_its_lanes_retired(lab, m
         raise KeyboardInterrupt  # as a kill, while Orca has handed the pull nothing
 
     with monkeypatch.context() as patched:
-        patched.setattr(orca, "check", killed)
+        patched.setattr(orcamessages, "check", killed)
         with pytest.raises(KeyboardInterrupt):
             inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
@@ -2892,7 +2897,7 @@ def test_a_batch_a_pull_took_is_logged_once_however_the_pull_ends_and_no_run_is_
     dispatched = data_of(lab, lane, "lane.dispatched")
     ids = ["--task-id", dispatched["task"], "--dispatch-id", dispatched["dispatch"]]
     raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "late", *ids)
-    check, log = orca.check, OrcaBackend._log
+    check, log = orcamessages.check, OrcaBackend._log
 
     def lost(environ, **kwargs):
         check(environ, **kwargs)  # Orca takes the batch; its answer is lost
@@ -2906,7 +2911,7 @@ def test_a_batch_a_pull_took_is_logged_once_however_the_pull_ends_and_no_run_is_
     watcher = {"actor": "root"} if cut == "unanswered" else {"actor": "monitor:inbox", "interval": 0.1}
     with monkeypatch.context() as patched:
         if cut in ("killed in its wait", "unanswered"):
-            patched.setattr(orca, "check", lost)
+            patched.setattr(orcamessages, "check", lost)
         elif cut:
             patched.setattr(OrcaBackend, "_log", killed)
         with pytest.raises(KeyboardInterrupt) if cut and cut != "unanswered" else contextlib.nullcontext():
@@ -3035,7 +3040,7 @@ def test_a_refused_pull_of_this_terminals_own_kept_run_names_one_remedy_that_wor
     monkeypatch.setattr(inbox, "_SAID", {})
     monkeypatch.chdir(lab.root)
     with monkeypatch.context() as patched:
-        patched.setattr(orca, "check", refused)
+        patched.setattr(orcamessages, "check", refused)
         inbox._tick(lab.root, dict(os.environ), 0.0)
         assert cli.main(["lane", "retire", other]) == 0
         assert cli.main(["inbox", "drain", "--drop", data_of(lab, other, "lane.dispatched")["run"]]) == 0
@@ -3121,7 +3126,7 @@ def test_a_link_swapped_in_while_orca_removes_the_tree_is_refused_in_words_true_
             ["git", "worktree", "remove", "--force", str(path)], cwd=lab.source, capture_output=True
         )
 
-    monkeypatch.setattr(orca, "remove_worktree", swapped)
+    monkeypatch.setattr(orcarepos, "remove_worktree", swapped)
     left = OrcaBackend(lab.root, dict(os.environ)).remove(lane, lab.source, launch)
     assert ["".join(each) for each in left] == [
         f"the worktree {worktree}: {worktree} is a link, and steward deletes nothing through it; clear that, "
@@ -3382,7 +3387,7 @@ def test_a_retire_that_takes_the_lane_lock_first_is_its_only_retirement(lab, mon
 
 def test_a_failed_start_whose_worker_cannot_be_stopped_keeps_its_worktree(lab, monkeypatch):
     lab.set_behaviour("exec sleep 60")
-    monkeypatch.setenv("FAKE_ORCA_START_FAILS", orca.READINESS)
+    monkeypatch.setenv("FAKE_ORCA_START_FAILS", orcaworkers.READINESS)
     monkeypatch.setenv("FAKE_ORCA_FAILS", "orchestration worker-stop")
     result = lab.start("--kind", "investigate")
     assert result.returncode == 1 and "the worktree stays" in result.stderr
@@ -3746,19 +3751,19 @@ def test_a_stop_names_what_orca_said_only_after_its_cause_and_step(project, monk
         return call
 
     at = {"kept, elsewhere": STEP, "kept, at no worktree": ""}.get(row, worktree)
-    monkeypatch.setattr(orca, "release_worker", lambda *_: STEP)
-    monkeypatch.setattr(orca, "terminal_worktree", lambda *_: at)
-    monkeypatch.setattr(orca, "close_terminal", lambda *_: None)
-    monkeypatch.setattr(orca, "stop_worker", lambda *_: None)
+    monkeypatch.setattr(orcaworkers, "release_worker", lambda *_: STEP)
+    monkeypatch.setattr(orcaterminals, "terminal_worktree", lambda *_: at)
+    monkeypatch.setattr(orcaterminals, "close_terminal", lambda *_: None)
+    monkeypatch.setattr(orcaworkers, "stop_worker", lambda *_: None)
     if row.endswith("stop fails"):
-        monkeypatch.setattr(orca, "stop_worker", fails("orchestration worker-stop"))
+        monkeypatch.setattr(orcaworkers, "stop_worker", fails("orchestration worker-stop"))
     elif "forgot" in row:
-        monkeypatch.setattr(orca, "stop_worker", fails("orchestration worker-stop", orca.NO_DISPATCH))
+        monkeypatch.setattr(orcaworkers, "stop_worker", fails("orchestration worker-stop", orca.NO_DISPATCH))
     elif row.endswith("close fails"):
-        monkeypatch.setattr(orca, "close_terminal", fails("terminal close"))
+        monkeypatch.setattr(orcaterminals, "close_terminal", fails("terminal close"))
     backend = OrcaBackend(project, os.environ)
     if row.startswith("start"):
-        failed = orca.StartFailed("worker-start: lost", dispatch="ctx_1", terminal=terminal)
+        failed = orcaworkers.StartFailed("worker-start: lost", dispatch="ctx_1", terminal=terminal)
         said = backend._fence(lane, lanes.owned(project, lane), failed, "ctx_1")
     else:
         said = backend.stop(lane, False)
@@ -3776,10 +3781,10 @@ def test_a_kept_terminal_orca_shows_at_another_name_of_the_lanes_worktree_is_clo
     lanes.write_record(project, lane, record)
     closed = []
     shown = str(project.parent / "linked" / "local" / "worktrees" / lane)
-    monkeypatch.setattr(orca, "stop_worker", lambda *_: None)
-    monkeypatch.setattr(orca, "release_worker", lambda *_: "retained")
-    monkeypatch.setattr(orca, "terminal_worktree", lambda *_: None if closed else shown)
-    monkeypatch.setattr(orca, "close_terminal", lambda _, terminal: closed.append(terminal))
+    monkeypatch.setattr(orcaworkers, "stop_worker", lambda *_: None)
+    monkeypatch.setattr(orcaworkers, "release_worker", lambda *_: "retained")
+    monkeypatch.setattr(orcaterminals, "terminal_worktree", lambda *_: None if closed else shown)
+    monkeypatch.setattr(orcaterminals, "close_terminal", lambda _, terminal: closed.append(terminal))
     assert OrcaBackend(project, os.environ).stop(lane, False) is None and closed == ["term_1"]
 
 
@@ -3804,13 +3809,13 @@ def test_a_start_cut_off_in_worker_start_stops_its_agent_and_keeps_its_work(lab,
     # Nothing names the dispatch, but the terminal steward opened for the agent is on record: the retire
     # closes it, and keeps the tree, which holds the agent's draft.
     lab.set_behaviour("echo draft > notes.txt; exec sleep 60")
-    start_worker = orca.start_worker
+    start_worker = orcaworkers.start_worker
 
     def cut_off(*args):
         start_worker(*args)
         raise KeyboardInterrupt  # Ctrl-C, or the coordinator's tool timeout, before the dispatch is on record
 
-    monkeypatch.setattr(orca, "start_worker", cut_off)
+    monkeypatch.setattr(orcaworkers, "start_worker", cut_off)
     monkeypatch.chdir(lab.root)
     (lab.tmp / "spec.md").write_text("Do the thing.")
     with pytest.raises(KeyboardInterrupt):

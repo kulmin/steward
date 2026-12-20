@@ -183,8 +183,9 @@ def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkey
     git("init", "--quiet", str(repo), cwd=tmp_path)
     git("commit", "--quiet", "--allow-empty", "-m", "base", cwd=repo)
     head = git("rev-parse", "HEAD", cwd=repo)
+    shallow, scale = 475, 4
     launches = {}
-    for depth in (475, 1900):
+    for depth in (shallow, shallow * scale):
         tree, chain = tmp_path / f"tree{depth}", "/".join(["a"] * depth)
         git("worktree", "add", "--quiet", "--detach", str(tree), cwd=repo)
         subprocess.run(["mkdir", "-p", chain], cwd=tree, check=True)
@@ -198,4 +199,5 @@ def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkey
             with pytest.raises(refusals.Refused):
                 submodules.checked_out(repo, "lane_X", launch, "o/r")
             fastest[depth] = min(fastest[depth], time.monotonic() - start)
-    assert fastest[1900] < 8 * fastest[475], fastest
+    # Between linear (scale) and a lookup of every prefix (scale ** 2), so one change keeps both apart.
+    assert fastest[shallow * scale] < scale**1.5 * fastest[shallow], fastest

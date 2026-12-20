@@ -188,7 +188,11 @@ def test_a_watch_lanes_tick_reads_the_launch_records_once_however_many_orca_call
 
 
 @pytest.mark.parametrize(
-    "fails", ["a stale handle", "terminal show", "terminal show in time", "orchestration worker-list"]
+    "fails",
+    [
+        *("a stale handle", "terminal show", "terminal show in time", "orchestration worker-list"),
+        "orchestration worker-list again",
+    ],
 )
 def test_an_orca_lane_whose_terminal_or_worker_orca_cannot_show_is_still_judged_stall_and_unpushed(
     orca, monkeypatch, capsys, fails
@@ -196,8 +200,9 @@ def test_an_orca_lane_whose_terminal_or_worker_orca_cannot_show_is_still_judged_
     # Orca refuses `terminal show`, which PROMPT reads, or answers none in time, or refuses the worker list,
     # which DEAD reads: that is said once while it lasts, never on each tick, and the lane is still judged
     # STALL and UNPUSHED. A handle Orca forgot is a terminal that no longer runs, so waits on no prompt and
-    # is said nothing of (gate on PR #345).
-    lab = orca
+    # is said nothing of (gate on PR #345). One that Orca answers in between is said again (#739).
+    lab, again = orca, fails.endswith(" again")
+    fails = fails.removesuffix(" again")
     lab.set_behaviour("git commit --quiet --allow-empty -m local; exec sleep 60")
     old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
     lane = lab.started("--kind", "author", env=old)
@@ -218,13 +223,16 @@ def test_an_orca_lane_whose_terminal_or_worker_orca_cannot_show_is_still_judged_
             patched.setattr(inbox.orca, "call", unanswered)
         else:
             patched.setenv("FAKE_ORCA_FAILS", fails)
-        for _ in range(3):
-            lanewatch._tick_lanes(lab.root, {**os.environ, **LATER})
+        for tick in range(3):
+            environ = {**os.environ, **LATER}
+            if again and tick == 1:
+                del environ["FAKE_ORCA_FAILS"]
+            lanewatch._tick_lanes(lab.root, environ)
     judged = [row["kind"] for row in lanes.history(lab.root, lane) if row["actor"].startswith("monitor:")]
     assert judged == ["lane.stall", "lane.unpushed"]
     said = capsys.readouterr().err.splitlines()
     verb = fails.removesuffix(" in time")
-    assert len(said) == (fails != "a stale handle"), said
+    assert len(said) == (fails != "a stale handle") + again, said
     assert all(line.startswith(f"steward watch lanes: {lane}: Orca: {verb}") for line in said), said
 
 

@@ -28,7 +28,6 @@ from steward import (
     redispatch,
     refusals,
     shapes,
-    startchecks,
 )
 from steward.log import ERRORS, recordable
 from steward.project import resolve, working_dir
@@ -71,7 +70,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
     start.add_argument("--base", help="the remote branch a new branch starts from (default: the repo's)")
     start.add_argument(
         "--branch",
-        help=f"the branch of a lane without --pr, {startchecks.LANE_BRANCH_IS} (default: steward/<lane id>)",
+        help=f"the branch of a lane without --pr: the project's [lanes] branch_prefix "
+        f"({config.DEFAULT_BRANCH_PREFIX} unless set) and {config.LANE_BRANCH_RULES} "
+        "(default: the prefix and the lane id)",
     )
     start.add_argument(
         "--resume",

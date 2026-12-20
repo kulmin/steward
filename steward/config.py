@@ -45,6 +45,27 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # submodule's that a URL relative to it names (`submodules._github`).
 SLUG = re.compile(r"[A-Za-z0-9-]+/(?!\.\.?\Z)[A-Za-z0-9._-]+")
 DURATION = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
+# A new lane branch (#53): the project's prefix ([lanes] branch_prefix), then lowercase letters and digits
+# joined by -, _ or /: an allowlist, a name that no object id and no shorthand git expands ever has (a file
+# git writes in .git, such as info/refs, may share it; steward reads the branch by full ref, so that is moot).
+# A prefix is such words ending in / (#738), any the project chooses, so its first word is the project's
+# own, never one a lane chose, and a prefix and a lane id (`lanes.new_id`) make such a name too. No first
+# word is refused: steward names a lane branch by its full ref (`startchecks.check_names`), so no ref of its
+# short name changes what steward reads, and a start asks git for room (`startchecks.crowded`).
+DEFAULT_BRANCH_PREFIX = "steward/"
+LANE_BRANCH_MOST = 100  # characters
+LANE_BRANCH_RULES = f"lowercase letters and digits joined by -, _ or /, at most {LANE_BRANCH_MOST} characters"
+_WORDS = r"[a-z0-9]+(?:[-_/][a-z0-9]+)*"
+BRANCH_PREFIX = re.compile(rf"{_WORDS}/")
+_LANE_ID_LENGTH = len("lane_") + 26  # lane_ and a ULID
+
+
+def lane_branch(prefix: str | None) -> tuple[re.Pattern[str], str]:
+    """A new lane branch under `prefix`, or under any prefix (None: a redispatch's, kept from the prefix the
+    project had when its parked lane started): its pattern, and what it is in words."""
+    start = BRANCH_PREFIX.pattern if prefix is None else re.escape(prefix)
+    pattern = re.compile(rf"(?=.{{1,{LANE_BRANCH_MOST}}}\Z){start}{_WORDS}")
+    return pattern, f"{prefix or 'a prefix ending in /'} and {LANE_BRANCH_RULES}"
 
 
 class ConfigError(Exception):
@@ -92,6 +113,7 @@ class Config(NamedTuple):
     # The host's available memory in MiB lane starts leave free ([lanes] min_available_mb); None: a share of
     # the host's (`now.floor`)
     min_available_mb: int | None
+    branch_prefix: str  # what a new lane branch starts with ([lanes] branch_prefix, `lane_branch`)
     # The vault path every entry `steward secret` reads starts with, ending in a slash; empty refuses all.
     agent_prefix: str
     secret_backend: str  # what `steward secret run` reads through, never guessed from the host
@@ -311,6 +333,13 @@ def load(root: Path) -> Config:
     for key, value in bounds.items():
         if value < 1:
             raise limits.error(key, f"must be 1 or more, not {value}")
+    branch_prefix = limits.get("branch_prefix", str, DEFAULT_BRANCH_PREFIX)
+    if not BRANCH_PREFIX.fullmatch(branch_prefix) or len(branch_prefix) + _LANE_ID_LENGTH > LANE_BRANCH_MOST:
+        raise limits.error(
+            "branch_prefix",
+            "must be lowercase letters and digits joined by -, _ or / and ending in /, at most "
+            f"{LANE_BRANCH_MOST - _LANE_ID_LENGTH} characters so a lane id fits, not {branch_prefix!r}",
+        )
 
     return Config(
         root=root,
@@ -329,6 +358,7 @@ def load(root: Path) -> Config:
         due=due_seconds,
         lanes_max=bounds.get("max"),
         min_available_mb=bounds.get("min_available_mb"),
+        branch_prefix=branch_prefix,
         agent_prefix=agent_prefix,
         secret_backend=secrets.choice("backend", SECRET_BACKENDS, DEFAULT_SECRET_BACKEND),
         secret_tool=secret_tools["secret_tool"],

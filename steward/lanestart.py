@@ -71,7 +71,7 @@ def start(
 
     # The lane id comes first: every event from here on, refusals included, names it.
     lane = lanes.new_id(environ)
-    branch = args.branch or checked.pr or f"steward/{lane.lower()}"
+    branch = args.branch or checked.pr or f"{checked.project.branch_prefix}{lane.lower()}"
 
     # The copy every owner-side action reads (lanerecord.record): the log's may be a lane.started a lane
     # forged. Written before the start makes anything, and given the worktree as it is made, so whatever a

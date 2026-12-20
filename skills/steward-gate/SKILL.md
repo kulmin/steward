@@ -117,8 +117,9 @@ Start no `codex` of your own: Codex's built-in review takes no PR, fails in a pl
 without your launch's flags. In place of step 2, with every other step as written:
 - **Read the exact head.** `gh api repos/<owner>/<repo>/pulls/<N> --jq .base.ref,.body` gives the base and
   the PR body, and `gh api repos/<owner>/<repo>/issues/<issue> --jq .body` the issue it names. Then
-  `git fetch origin <base>`, `git log --oneline origin/<base>..HEAD` and the whole of
-  `git diff origin/<base>...HEAD`, three dots, so you see only the PR's changes. Read each changed file
+  `git fetch origin <base>`, `git log --oneline refs/remotes/origin/<base>..HEAD` and the whole of
+  `git diff refs/remotes/origin/<base>...HEAD`, three dots, so you see only the PR's changes, each by its
+  full ref, which no local branch or tag of the same short name shadows. Read each changed file
   around every hunk, the callers of each changed function (`git grep -n <name>`, tests included) and the
   tests that cover it.
 - **Find.** For each hunk, look for the input, state or order that makes it wrong: an edge it misses (empty,

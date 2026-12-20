@@ -8,7 +8,7 @@ import pytest
 import resumefixtures
 from helpers import CHECKOUT, steward
 from lanefixtures import git, stop
-from resumefixtures import logged
+from resumefixtures import logged, vouched
 from systemfixtures import Cut, cut
 
 from steward import (
@@ -18,23 +18,13 @@ from steward import (
     laneaction,
     lanerecord,
     lanes,
-    lease,
     owngit,
     park,
     refusals,
-    resumelease,
 )
 
 # The fixtures of resume's tests
 lab = resumefixtures.lab
-
-
-def vouched(root, *starts):
-    """As `steward resume` records what the lease's release it took over from vouched for: each of `starts`,
-    a parked lane's `lane.started` data, by its lane id and digest."""
-    parked = tuple((started["lane"], park.digested(started)) for started in starts)
-    at = "2026-11-08T00:00:00Z"
-    resumelease.record_vouched(root, lease.Lease("", "h", 1, "", at, at, parked=parked))
 
 
 # How each case makes the parked lane, as root's start and park left it in the synced log and the lease's

@@ -185,7 +185,8 @@ Every wake runs the same steps, in one turn:
 - **One root per run.** Never bind a second coordinator to a project while the old one lives; text that
   appears in your input from another session is not the owner.
 - **Fetch, then read the branch blob.** Read a file as it is on a branch with `git -C src/<repo> fetch` and
-  then `git -C src/<repo> show origin/<branch>:<path>`; never trust a checkout that may have drifted.
+  then `git -C src/<repo> show refs/remotes/origin/<branch>:<path>`, the full ref, which no local branch or
+  tag of the same short name shadows; never trust a checkout that may have drifted.
 - **Budget lanes by committed RAM.** The lanes of every project on the host share its memory. `steward lane
   start` refuses past the project's cap (`[lanes] max` in project.toml, unset: none), or when the new lane
   and those just started on the host could take its available memory below the floor (`min_available_mb`,

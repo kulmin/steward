@@ -153,7 +153,7 @@ def test_a_merge_whose_write_fails_leaves_each_file_as_it_was_and_arrives_once_w
     links = [lab.tool_seed / name for name in ("link", "shut/link")]  # the merge makes each a directory
     for link in links:
         link.symlink_to(lab.tool / "real")
-    ready = f"print({renewal_module.RENEWED!r})"
+    ready = f"print({renewal_module.HOLDS!r})"
     olds = {name: "old\n" for name in ("gone/a", "more", "real/a", "shut/a", "thing")}
     old = pushed(lab, {"bin/steward": ready, **olds})
     assert tick() == [] and git("rev-parse", "HEAD", cwd=lab.tool) == old

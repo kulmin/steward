@@ -13,7 +13,19 @@ import time
 import pytest
 from helpers import CHECKOUT, LATER, expect, logged, masked, planted, report, steward
 
-from steward import cache, eventread, events, expectwatch, inbox, lanes, locks, safefiles, watch, watchcmd
+from steward import (
+    cache,
+    eventread,
+    events,
+    expectwatch,
+    inbox,
+    inboxwatch,
+    lanes,
+    locks,
+    safefiles,
+    watch,
+    watchcmd,
+)
 
 
 @pytest.mark.parametrize(
@@ -211,6 +223,6 @@ def test_a_refusal_a_watcher_meets_is_one_line(project, monkeypatch, capsys, sur
     else:
         lanes.write_record(project, "lane_x", {"backend": "orca", "run": "run_a"})
         monkeypatch.setattr(inbox.orcamessages, "check", refuse)
-        inbox._tick(project, dict(os.environ), 0.0)
+        inboxwatch._tick(project, dict(os.environ), 0.0)
         prefix = "steward: the Orca inbox"
     assert capsys.readouterr().err == f"{prefix}: check exited 1: first second\n"

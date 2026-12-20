@@ -6,7 +6,7 @@ import sys
 import pytest
 from helpers import steward, write_script
 
-from steward import cache, inbox, init, lanes, safefiles, watch, watchcmd
+from steward import cache, inbox, inboxlog, inboxwatch, init, lanes, safefiles, watch, watchcmd
 from steward.expect import close_lane as expectations_close
 from steward.orca import call as orca_call
 from steward.orcaworkers import ensure_run
@@ -132,7 +132,9 @@ def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(
             pass
 
     take = {
-        "watcher's tick": lambda: watch.attempt("inbox", lambda: inbox._tick(project, dict(os.environ), 0.0)),
+        "watcher's tick": lambda: watch.attempt(
+            "inbox", lambda: inboxwatch._tick(project, dict(os.environ), 0.0)
+        ),
         "watcher's start": lambda: watchcmd._watch(project, "inbox", None, 0.1, dict(os.environ)),
         "delivery": lambda: inbox.deliver(project, os.environ, actor="root", pull=False),
         "kept Runs": lambda: inbox.keep(project, "run_a", True),
@@ -146,7 +148,7 @@ def test_a_lock_the_system_refuses_gives_steward_s_cause_and_step_first(
         "init lock": lambda: init.init(project, dict(os.environ)),
         "first init lock": lambda: init.init(project, {**os.environ, "XDG_CONFIG_HOME": str(top)}),
         "pull's wait": lambda: orca_call(  # as the inbox's pull waits for an entry to deliver
-            slow, "orchestration", "check", until=lambda: bool(inbox._fresh(project)), every=0.01, own=True
+            slow, "orchestration", "check", until=lambda: bool(inboxlog.fresh(project)), every=0.01, own=True
         ),
     }
     (top / bit).chmod(mode)

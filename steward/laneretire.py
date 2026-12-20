@@ -19,6 +19,7 @@ from steward import (
     expect,
     filesystem,
     gitfetch,
+    inbox,
     laneaction,
     laneremove,
     lanes,
@@ -267,7 +268,6 @@ def retire(
             lanes.update_record(root, lane, parked=tip)
         run = retired(root, lane, environ)
         _parked(root, lane, environ)
-    from steward import inbox  # which imports lanecmd, which imports this module
 
     # Once the lane's lock is free, as the pull may log its messages; the watcher, the mailbox's one
     # consumer while it runs, pulls the Run next.
@@ -288,8 +288,6 @@ def retired(root: Path, lane: str, environ: Mapping[str, str]) -> str | None:
     append failed. The caller holds the lane's lock. Once no live lane records the lane's Orca Run, that Run
     is kept, so a pull reads what the lane sent before its agent stopped (#143): after the record, so of two
     retires ending a Run's last two lanes at once, at least one keeps it. Returns that Run."""
-    from steward import inbox  # which imports lanecmd, which imports this module
-
     record = lanes.update_record(root, lane, retired=True)
     run = record.get("run") if record["backend"] == "orca" else None
     if run and run not in lanes.orca_runs(lanes.records(root)):

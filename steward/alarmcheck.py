@@ -15,7 +15,7 @@ from pathlib import Path
 
 from steward import alarm, cache, clock, events, lease, leaselog, log, refusals, safefiles, shapes, watch
 from steward.config import load
-from steward.inbox import unacknowledged
+from steward.inboxlog import unacknowledged
 from steward.project import ProjectError, registered, resolve, working_dir
 
 # How long a coordinator's watchers may go unbeaten, or an inbox entry unacknowledged, before `steward alarm`

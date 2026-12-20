@@ -71,11 +71,12 @@ class OrcaInbox:
         Orca nudges the coordinator's terminal for a message no waiter waits for, so the inbox watcher's pull
         (`interval`, its tick) keeps a waiter there: it waits up to WAITS intervals for each message, with a
         holder (`orcamessages.check`), and each batch it is handed starts a holder at once, which holds the
-        Run as the batch is logged and into the next tick, which starts at once (`inbox._tick`, #634). Once
-        the log holds an entry no delivery holds (`undelivered`), however it got there, the pull returns on
-        the first batch that holds a message other than a heartbeat; until one comes, it waits on only until
-        one interval after it started, when the watcher's next tick is due. An entry no Orca message brings (a
-        plain lane's report) ends the long wait at the next interval, so it too is delivered within one."""
+        Run as the batch is logged and into the next tick, which starts at once (`inboxwatch._tick`, #634).
+        Once the log holds an entry no delivery holds (`undelivered`), however it got there, the pull returns
+        on the first batch that holds a message other than a heartbeat; until one comes, it waits on only
+        until one interval after it started, when the watcher's next tick is due. An entry no Orca message
+        brings (a plain lane's report) ends the long wait at the next interval, so it too is delivered within
+        one."""
         due, deadline = False, time.monotonic() + interval
         wait = lanes.LOCK_WAIT if interval else None  # only the watcher's pull (`interval`) holds quietly
         while True:

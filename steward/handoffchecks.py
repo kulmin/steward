@@ -23,6 +23,7 @@ from steward import (
     handoffpark,
     handoffsync,
     inbox,
+    inboxlog,
     lanes,
     log,
     move,
@@ -226,10 +227,10 @@ def inbox_drained(root: Path) -> None:
         raise Refusal(*runs.marked("The Runs", Written(", ".join(sorted(kept)))))
     connection = cache.refresh(root)
     try:
-        pending = [data["id"] for data, _ in inbox._deliveries(root, connection, pending=True)]
+        pending = [data["id"] for data, _ in inboxlog.deliveries(root, connection, pending=True)]
     finally:
         connection.close()
-    if fresh := len(inbox._fresh(root)):
+    if fresh := len(inboxlog.fresh(root)):
         raise Refused(f"the inbox: {fresh} entries are not delivered yet; {drain}")
     if pending:
         raise Refused(f"the inbox: deliveries not acknowledged: {', '.join(pending)}; {drain}")

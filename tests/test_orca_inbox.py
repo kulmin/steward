@@ -11,7 +11,7 @@ import pytest
 from helpers import STEP, logged, steward
 from lanefixtures import DONE, OTHER, fake_orca, orca_send, run_mailbox, taken
 
-from steward import inbox, lanecmd, lanes
+from steward import inbox, inboxcmd, inboxwatch, lanecmd, lanes
 from steward.refusals import Refusal, Written
 
 
@@ -164,9 +164,9 @@ def test_a_watcher_says_a_run_it_cannot_pull_once_though_orca_once_did_not_answe
         raise next(answers)
 
     monkeypatch.setattr(inbox.orcamessages, "check", check)
-    monkeypatch.setattr(inbox, "_SAID", {})
+    monkeypatch.setattr(inboxwatch, "_SAID", {})
     for _ in range(3):
-        inbox._tick(project, dict(os.environ), 0.0)
+        inboxwatch._tick(project, dict(os.environ), 0.0)
     assert [event["subject"] for event in logged(project, "inbox.nopull")] == ["run:run_a"]
 
 
@@ -180,9 +180,9 @@ def test_a_refusal_of_orca_that_no_event_can_hold_is_said_once_with_its_remedy(p
         raise inbox.orca.OrcaError("orchestration check: ", Written("ghp_" + "A1b2" * 9 + " \ud800"))
 
     monkeypatch.setattr(inbox.orcamessages, "check", check)
-    monkeypatch.setattr(inbox, "_SAID", {})
+    monkeypatch.setattr(inboxwatch, "_SAID", {})
     for _ in range(2):
-        inbox._tick(project, dict(os.environ), 0.0)
+        inboxwatch._tick(project, dict(os.environ), 0.0)
     (text,) = [event["data"]["text"] for event in logged(project, "inbox.nopull")]
     said = "it is kept with no live lane, and this process cannot pull it: orchestration check: withheld;"
     assert said in text and "`steward inbox drain --drop run_a` stops pulling it" in text, text
@@ -231,7 +231,7 @@ def test_a_drop_orca_cannot_answer_for_says_what_orca_said_last(project, monkeyp
     inbox.keep(project, "run_a", True)
     monkeypatch.setattr(inbox.orcaworkers, "current_run", refuse)
     with pytest.raises(Refusal) as refused:
-        inbox._drop(project, dict(os.environ), "run_a")
+        inboxcmd._drop(project, dict(os.environ), "run_a")
     said = (
         f"cannot tell whether this terminal can pull Run run_a: orchestration run-current. Orca said: {STEP}"
     )

@@ -104,7 +104,7 @@ def host(tmp_path, fake_bin, monkeypatch):
     fakes = {"claude": agent, "codex": agent, "orca-ide": BEGIN + UNTOLD + ORCA}
     fakes["systemctl"] = BEGIN + SYSTEMCTL
     for name, body in {**fakes, "systemd-run": SYSTEMD_RUN}.items():
-        write_script(fake_bin / name, "").write_text(f"#!{sys.executable}\nimport json\n{body}")
+        write_script(fake_bin / name, f"import json\n{body}", interpreter=sys.executable)
     for name in INSTALLERS:
         write_script(fake_bin / name, f'echo "{name} $*" >> "{directory}/installs"')
     write_script(
@@ -186,12 +186,12 @@ def app_in(tmp_path, host, platform, *args):
         bundle = tmp_path / "Applications" / "Orca.app" / "Contents"
         executable, cli = bundle / "MacOS" / "Orca", bundle / "Resources" / "bin" / "orca"
         cli.parent.mkdir(parents=True)
-        write_script(cli, "").write_text(f"#!{sys.executable}\nimport json\n{BEGIN}\n{UNTOLD}\n{ORCA}")
+        write_script(cli, f"import json\n{BEGIN}\n{UNTOLD}\n{ORCA}", interpreter=sys.executable)
         environ = {**os.environ, "ORCA_CLI_COMMAND": str(cli)}
     else:
         executable, environ = tmp_path / "opt" / "Orca" / "orca-ide", dict(os.environ)
     executable.parent.mkdir(parents=True, exist_ok=True)
-    write_script(executable, "").write_text(f"#!{sys.executable}\n{WRITE}\n{APP}")
+    write_script(executable, f"{WRITE}\n{APP}", interpreter=sys.executable)
     hosted = host.dir / "hosted"
     hosting = (
         f'cd "$1" && sleep 3600 &\necho $! > "{hosted}.$$" && mv "{hosted}.$$" "{hosted}"\n'

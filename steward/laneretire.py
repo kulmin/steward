@@ -29,7 +29,6 @@ from steward import (
     log,
     owngit,
     park,
-    plain,
     refusals,
     restart,
     submodules,
@@ -119,7 +118,7 @@ def hand_over(
             reason += (": its worktree is detached at ", tip, f", and its branch {branch} handed over")
             yield branch, tip
         finally:  # whatever follows the stop, as `lane retire` records a lane it stopped, whatever it says
-            lanes.append(root, lane, "lane.stopped", {"reason": plain.fitted(*reason)}, environ, by="root")
+            lanes.append(root, lane, "lane.stopped", {"reason": log.fitted(*reason)}, environ, by="root")
             expect.close_lane(root, environ, lane)
 
 
@@ -260,7 +259,7 @@ def retire(
             ]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
             reason = laneaction.joined(reasons)
-            lanes.append(root, lane, "lane.stopped", {"reason": plain.fitted(*reason)}, environ, by="root")
+            lanes.append(root, lane, "lane.stopped", {"reason": log.fitted(*reason)}, environ, by="root")
             refusal = Kept(*reason)
             if present and worktree.is_dir():  # never a tree that leads through a link (`followed`)
                 refusal.held = f", its worktree kept ({filesystem.disk_use(worktree)})"

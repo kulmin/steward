@@ -18,7 +18,10 @@ from steward import (
     lanes,
     log,
     owngit,
-    plain,
+    plainargv,
+    plainspawn,
+    plainsupervise,
+    plaintmux,
     process,
     refusals,
     renewal,
@@ -93,7 +96,7 @@ def _memory(root: Path, environ: dict[str, str]) -> None:
             events.replace(said, "false", top=local)
     elif available < least and (host := lanes.on_host(root, environ)).live:
         text = f"{available} MiB available on this host, below the floor of {least} MiB ({source}), so no "
-        data = {"text": plain.fitted(f"{text}lane starts; {_largest(host)}")}
+        data = {"text": log.fitted(f"{text}lane starts; {_largest(host)}")}
         events.append(
             root, "host.low", actor="monitor:lanes", subject="host:memory", data=data, environ=environ
         )
@@ -171,10 +174,10 @@ def _check_lane(
             what = "its Orca worker no longer runs" if backend.name == "orca" else "no process runs it"
             # A plain lane left a reply or message to deliver is relaunched on the next tick, not DEAD first.
             if judged and not _due(record, current) and "lane.dead" not in since:
-                write("lane.dead", plain.fitted(f"{what} (", Written(current.exited or current.status), ")"))
+                write("lane.dead", log.fitted(f"{what} (", Written(current.exited or current.status), ")"))
             elif not gone and live and quiet >= STALL and "lane.stall" not in since:
                 stalled = f"no heartbeat or phase change for {clock.span(quiet)} (phase "
-                write("lane.stall", plain.fitted(stalled, Written(current.phase or "-"), ")"))
+                write("lane.stall", log.fitted(stalled, Written(current.phase or "-"), ")"))
             # UNDELIVERED once per unread message past MAX_DELIVERIES while nothing runs the agent: no
             # relaunch delivers it any more, refused or unread, so the coordinator is told what to do (#488),
             # and why: the last launch's exit, or that nothing runs it, for one that recorded none.
@@ -182,7 +185,7 @@ def _check_lane(
                 given = f"no relaunch is left to deliver message {', '.join(spent)} ("
                 step = f"): fix the cause, then `steward lane send {state.id}` it again, or retire the lane"
                 why = Written(current.exited or what)
-                write("lane.undelivered", plain.fitted(given, why, step), messages=spent)
+                write("lane.undelivered", log.fitted(given, why, step), messages=spent)
             # PROMPT once per wait on an input prompt: an agent that waits sends no sign of life, so STALL
             # alone would say only that, 25 minutes on, and a lane that asked may wait on one too (#332).
             # - A read that finds no wait (False) ends the wait, stamped or not. One that cannot tell (None:
@@ -206,7 +209,7 @@ def _check_lane(
                     said = [lanes.event_data(row).get("wait") for row in rows if row["kind"] == "lane.prompt"]
                     if wait not in said:
                         waits = "its agent waits on an input prompt; its terminal shows: "
-                        write("lane.prompt", plain.fitted(waits, screen), wait=wait)
+                        write("lane.prompt", log.fitted(waits, screen), wait=wait)
             # UNSENT once: an Orca lane whose prompt holds the brief Orca typed there and never submitted,
             # which only STALL would say, 25 minutes on (#562). Steward presses Enter there once, and only on
             # that draft, never on silence: other text there (an agent slow to its first event, the owner
@@ -235,7 +238,7 @@ def _check_lane(
                 terminal = Written(record["terminal"])
                 write(
                     "lane.unsent",
-                    plain.fitted(stayed, *did, " terminal ", terminal, retire, "It held: ", draft),
+                    log.fitted(stayed, *did, " terminal ", terminal, retire, "It held: ", draft),
                 )
     if record is not None:
         # A git directory git cannot read, a lane's link or one past the walk's bounds (`followed`), which
@@ -267,7 +270,7 @@ def _life(rows: list) -> tuple[int, set[str]]:
 def _due(record: dict, state: Lane) -> bool:
     """Whether the watcher relaunches the lane once nothing runs it: it has a reply or message to deliver and
     a session to resume, which only a plain lane's launch record holds."""
-    return plain.resumable(record.get("session")) and bool(state.deliverable())
+    return plainargv.resumable(record.get("session")) and bool(state.deliverable())
 
 
 def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
@@ -275,16 +278,17 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
     supervisor loses nothing. The agent it may have orphaned is ended first: never two writers in one tree.
     What runs, what is stopped and which session resumes are this host's launch record's, never the log's.
     True also while another holds the lane's lock, while the first message to deliver names a blob not here
-    yet, or while a supervisor whose new-session timed out may run, until a tick finds out (`plain.resolve`),
-    so the lane is left, unjudged, to a later tick. Why it cannot find out is said once while it lasts."""
+    yet, or while a supervisor whose new-session timed out may run, until a tick finds out
+    (`plainspawn.resolve`), so the lane is left, unjudged, to a later tick. Why it cannot find out is said
+    once while it lasts."""
     record = lanes.record(root, state.id)
     if record is None or record.get("backend") != "plain":
         return False
-    if plain.unresolved(record):  # a timed-out new-session's supervisor may run: found out first (#231)
+    if plainspawn.unresolved(record):  # a timed-out new-session's supervisor may run: found out first (#231)
         with lanes.locked(root, state.id, wait=0) as free:
             if free:
                 try:
-                    plain.resolve(root, state.id, environ)
+                    plainspawn.resolve(root, state.id, environ)
                 except Refused as error:
                     if _UNRESOLVED.get(state.id) != (said := str(error)):
                         _UNRESOLVED[state.id] = said
@@ -293,7 +297,7 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
                     _UNRESOLVED.pop(state.id, None)
         return True
     _say_unstarted(state)
-    if not state.deliverable() or _told(state.id, lambda: plain.running(record), True, _UNTOLD):
+    if not state.deliverable() or _told(state.id, lambda: plainspawn.running(record), True, _UNTOLD):
         return False
     with lanes.locked(root, state.id, wait=0) as free:  # as `lane reply`: decided under the lock
         if not free:
@@ -302,7 +306,7 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
         if (
             state.status in lanes.TERMINAL
             or not _due(record, state)
-            or _told(state.id, lambda: plain.running(record), True, _UNTOLD)
+            or _told(state.id, lambda: plainspawn.running(record), True, _UNTOLD)
         ):
             return False
         if state.relaunching:
@@ -314,7 +318,7 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
                 return False
         first = state.deliverable()[0]
         try:
-            plain.text_of(root, first["data"].get("text"))
+            blobs.text_of(root, first["data"].get("text"))
         except blobs.Missing as error:  # it syncs apart from its event (DESIGN §2): held, counting nothing
             if _HELD.get(state.id) != first["id"]:
                 _HELD[state.id] = first["id"]
@@ -327,9 +331,9 @@ def _relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
         except (blobs.BlobError, OSError):  # refused: a failed relaunch, which its supervisor counts
             pass
         try:
-            plain.spawn(root, state.id, environ, relaunch=True)
-        except plain.Unanswered as error:  # a supervisor may still start or run: counted as nothing, found
-            watch.say(state.id, error)  # out next tick, and the lane's other checks go on
+            plainspawn.spawn(root, state.id, environ, relaunch=True)
+        except plaintmux.Unanswered as error:  # a supervisor may still start or run: counted as nothing,
+            watch.say(state.id, error)  # found out next tick, and the lane's other checks go on
         except Refused as error:
             # What spawn refuses (on both backends a NUL in the argv of a record main wrote or a log it cannot
             # open; a last supervisor's group it cannot end; in tmux a failed new-session; in the background
@@ -360,7 +364,7 @@ def _unstarted(root: Path, environ: dict[str, str], state: Lane, said: tuple[str
     """Under the lane lock: write the exit of a relaunch whose agent could not start, which counts toward
     MAX_DELIVERIES, the lane being judged once none is left, and say it once. The lane as it is then."""
     delivered = [message["id"] for message in state.deliverable()[: lanes.BATCH]]
-    plain.unstarted(root, state.id, said, environ, by="monitor:lanes", delivered=delivered)
+    plainsupervise.unstarted(root, state.id, said, environ, by="monitor:lanes", delivered=delivered)
     state = lanes.read(root, state.id)
     _say_unstarted(state)
     return state
@@ -368,7 +372,7 @@ def _unstarted(root: Path, environ: dict[str, str], state: Lane, said: tuple[str
 
 def _say_unstarted(state: Lane) -> None:
     """Say once per failed launch, until the lane's next launch, that its agent could not start: on a spawn
-    the watcher's relaunch refused, or in a supervisor either backend started (`plain.unstarted`)."""
+    the watcher's relaunch refused, or in a supervisor either backend started (`plainsupervise.unstarted`)."""
     if state.unstarted and _UNSTARTED.get(state.id) != state.unstarted[0]:
         _UNSTARTED[state.id], error = state.unstarted
         watch.say(state.id, Refused(error))  # as the lane's events hold it: `Written`

@@ -266,7 +266,7 @@ def lane_written(roots: Iterable[Path], path: Path) -> bool:
     """Whether a lane that cannot write a git config may write the file `path`, as git names it, or swap it,
     or a directory on its way, for a link once git read it: whether `path` or any directory it names is,
     by its real path and its identity (`events.identity`), so no link, nor a name in another case or form that
-    a filesystem folds, leads past it, where a Codex lane's sandbox grants it writes (`plain.launch_args`)
+    a filesystem folds, leads past it, where a Codex lane's sandbox grants it writes (`plainargv.launch_args`)
     below each project root of `roots`, those steward runs lanes of on this host (`project.registered`):
     `state/`, `local/cache`, every lane's tree and a plain lane's temporary directory (`local/t`); or, of any
     git directory, all `lanetree.git_dirs` grants there (`linkcheck.GIT_WRITTEN`). Not /tmp nor the TMPDIR it

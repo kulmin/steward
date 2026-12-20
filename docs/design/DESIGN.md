@@ -824,7 +824,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`tmp`), and nothing else, as nothing of steward's lives outside the root (#427; 547 retired lanes' held
   about 610,000 inodes of a shared /tmp). A plain lane's agent, Claude or Codex, gets its own at start, made
   anew, `<root>/local/t/<the lane id's last 8 characters>/`, as `CLAUDE_CODE_TMPDIR` and `TMPDIR`, where that
-  path is at most 58 bytes (`plain.TMP_MOST`), 47 at a 30-byte root: so the longest socket path found under
+  path is at most 58 bytes (`agenttmp.TMP_MOST`), 47 at a 30-byte root: so the longest socket path found under
   a `TMPDIR` fits macOS's 104-byte AF_UNIX path with its NUL (Linux's is 108). Each socket maker found, with
   the bytes it binds past the directory: Chromium's ProcessSingleton,
   `/org.chromium.Chromium.XXXXXX/SingletonSocket`, 45, where a longer path aborts Playwright's and
@@ -1602,7 +1602,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   CLI call, a tmux call, an expectation's check) runs as the leader of a process group of its own
   (`process.group`). Every tmux call of steward's runs on steward's own tmux server for the project, never the
   owner's, nor another project's: the socket `local/tmux/steward` under the real path of the root
-  (`plain.server`, `tmux -S`), in a directory of mode 700 that `spawn` makes, which no caller's `TMUX_TMPDIR`
+  (`plaintmux.server`, `tmux -S`), in a directory of mode 700 that `spawn` makes, which no caller's `TMUX_TMPDIR`
   moves. A lane's start records it (`server`), so a lane stays on the server it started on whatever text a
   later steward is given the root by (#228). A socket's path takes at most 103 bytes (macOS's, with its NUL),
   so at a root of more than 84 bytes a plain lane on tmux is refused before tmux runs, naming the bound and how
@@ -2463,7 +2463,7 @@ and never repeats an unchanged state:
   secret: what steward kept is scrubbed whole before the line is taken from it, and withheld whole when it
   holds a secret-shaped string anywhere; a last line the 4 KB bound cut short of its line break is not read,
   so a first line longer than that leaves steward's words, while one whose line break is the bound's last
-  byte is whole. The summary is recorded as every outside text is (`plain.fitted`): withheld when it holds a
+  byte is whole. The summary is recorded as every outside text is (`log.fitted`): withheld when it holds a
   secret-shaped string, and cut to fit one event, with no blob.
 - It prints `ALERT <check> <summary>` when a check goes from ok, never run or unable to check, to failing,
   `UNCHECKED <check> <summary>` when it goes from any other to unable to check, and `CLEAR <check>` when it
@@ -3966,7 +3966,7 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
 3. **Inbox.** Every entry is in a delivery and every delivery is acknowledged, and no Orca Run is kept
    (`inbox.kept`), so none may hold a message no pull logged; else `steward inbox drain` and `--ack`.
 4. **Local resources.** Nothing steward records of a lane on this host still runs: a plain lane's
-   supervisor (`plain.running`), an Orca lane's terminal, which one `terminal list` call shows, however many
+   supervisor (`plainspawn.running`), an Orca lane's terminal, which one `terminal list` call shows, however many
    lanes are on record; an Orca that does not answer refuses. `lane retire` stops both, so this check finds
    what a retire with `--agent-stopped` left. A parked lane's supervisor or terminal is checked as every
    lane's, and its worktree, which its park removed once it was clean and pushed, refuses, named, while it
@@ -4290,7 +4290,7 @@ How to handle it flexible?"*
      installed plugins, whose servers come with them; `skill_mcp_dependency_install` offers to install the
      servers a skill names as dependencies into the user config. Each launch and relaunch passes
      `-c features.apps=false`, `-c features.plugins=false` and `-c features.skill_mcp_dependency_install=false`
-     (`plain.NO_SERVERS_CODEX`). Disabling global servers by name does not work: a plugin's server has no
+     (`plainargv.NO_SERVERS_CODEX`). Disabling global servers by name does not work: a plugin's server has no
      `[mcp_servers.*]` table, and `-c mcp_servers.cloudflare.enabled=false` against the plugin's
      `cloudflare` server makes Codex refuse to start (`invalid transport`).
    - **The root session** starts through `steward root` (Claude) or `steward root --agent codex`, which
@@ -4502,7 +4502,7 @@ How to handle it flexible?"*
        (#517): a lane it starts links the owner's `auth.json`, never the root's link, a plain lane runs on
        the owner's home (`dispatch.lane_env`), and a root started inside it finds its home's link the
        owner's. That home comes from the command that starts a lane alone: the tmux server a Codex root
-       starts keeps neither name in the global environment its sessions inherit (`plain._run_tmux`), so a
+       starts keeps neither name in the global environment its sessions inherit (`plaintmux.run_tmux`), so a
        later lane runs on the home its own start gives. A login link is made only to a file that, its links
        followed, lies outside steward's homes in `<root>/local/codex/` (`codexhome.link_login`): one that
        would chain through a home of steward's, or dangle at a stale or wrong home, refuses the start;
@@ -4603,7 +4603,7 @@ How to handle it flexible?"*
 | `disableClaudeAiConnectors` setting and `ENABLE_CLAUDEAI_MCP_SERVERS=false` turn off claude.ai connectors | Verified in docs and in the installed binary's strings; on claude 2.1.322 (2026-11-13, Linux) each drops the connector from a session's MCP list and tools, and neither drops a user-scope server |
 | `enabledMcpjsonServers`, `disabledMcpjsonServers`, `enableAllProjectMcpServers`, `allowedMcpServers`, `deniedMcpServers` are accepted in any settings file; `--settings` overrides project and user values for one session | Verified in docs (settings reference); names present in the binary. On claude 2.1.322 (2026-11-13), `--settings` with `allowedMcpServers` naming only the `--mcp-config` server left that server alone in the session: user-scope servers and the claude.ai connector were gone too |
 | `headersHelper` for HTTP servers (shell command printing a JSON header object, 10 s limit, not cached) | Verified in docs; present in the binary |
-| `--strict-mcp-config` also excludes claude.ai connectors and plugin MCP servers | **Verified** (B3, #387: claude 2.1.322, 2026-11-13, Linux, the owner's login). One `claude -p` session per case listed its MCP servers and `mcp__*` tools. Without the flag: user servers `cloudflare` and `atlassian` plus the connector `claude.ai Claude Docs` (21 tools), with or without an empty `--mcp-config`. With `--strict-mcp-config` and an empty `--mcp-config`: no server and no `mcp__*` tool; with a one-server config, that server alone; with steward's lane flags (`plain.launch_args`): none; and a `--plugin-dir` plugin's server, listed without the flag, is gone with it. Not run on a Mac |
+| `--strict-mcp-config` also excludes claude.ai connectors and plugin MCP servers | **Verified** (B3, #387: claude 2.1.322, 2026-11-13, Linux, the owner's login). One `claude -p` session per case listed its MCP servers and `mcp__*` tools. Without the flag: user servers `cloudflare` and `atlassian` plus the connector `claude.ai Claude Docs` (21 tools), with or without an empty `--mcp-config`. With `--strict-mcp-config` and an empty `--mcp-config`: no server and no `mcp__*` tool; with a one-server config, that server alone; with steward's lane flags (`plainargv.launch_args`): none; and a `--plugin-dir` plugin's server, listed without the flag, is gone with it. Not run on a Mac |
 | Codex `[mcp_servers.<n>]` keys: command, args, env, env_vars, url, bearer_token_env_var, http_headers, env_http_headers, http_headers_helper, enabled, enabled_tools, disabled_tools, startup_timeout_sec | Verified in docs (learn.chatgpt.com config reference); key names present in the 0.162.1 binary |
 | Codex `--profile <name>` layers `$CODEX_HOME/<name>.config.toml` over the user config; legacy `[profiles.*]` tables are no longer read | Verified in the installed `codex --help` and the docs; not used, because it keeps the user config's servers |
 | Codex `-c mcp_servers.<n>.enabled=false` disables a server per launch | Verified in docs (that exact example), but only for `[mcp_servers.*]` entries: with all five on this host disabled, `codex mcp list` still showed the plugin server `cloudflare` enabled, and disabling it by name made Codex refuse to start (2026-10-15) |

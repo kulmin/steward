@@ -31,13 +31,16 @@ from steward import (
     lanetree,
     lease,
     linkcheck,
+    log,
     mcp,
     orca,
     orcaargv,
     orcabackend,
     owngit,
     park,
-    plain,
+    plainargv,
+    plainspawn,
+    plaintmux,
     refusals,
     restart,
     scrub,
@@ -174,7 +177,7 @@ def start(
     # may still start there (#231): refused until a retire or resume of it finds out, or `--agent-stopped`.
     for other, launch in lanes.records(root).items():
         past = launch.get("retired") or launch.get("resumed_by")
-        earlier = lanes.read(root, other) if plain.unresolved(launch) and not past else None
+        earlier = lanes.read(root, other) if plainspawn.unresolved(launch) and not past else None
         if other != resumed and earlier and {key: earlier.started.get(key) for key in refs} == refs:
             raise Refused(
                 f"lane {other}, started for the same kind, repo, PR and issue, may still start its agent, "
@@ -212,7 +215,7 @@ def start(
 
     def refuse(error: Exception) -> int:
         """The one end of a start refused from here on: remove the worktree it made unless an agent may have
-        run there (`launched`), print why, whole, then log it, cut to fit (`plain.fitted`), and retire the
+        run there (`launched`), print why, whole, then log it, cut to fit (`log.fitted`), and retire the
         lane once nothing is left. A resume's lane is stopped by now: name its commits and what to run."""
         record, left, step = lanes.record(root, lane) or {}, [], ()
         try:
@@ -235,7 +238,7 @@ def start(
             step += (f"; left for `steward lane retire {lane}`: ", *laneaction.joined(left))
         parts = startchecks.denied(source, error, step)
         laneaction.say(args.action, *parts, lane=lane)
-        data = {**refs, "reason": plain.fitted(*parts)}
+        data = {**refs, "reason": log.fitted(*parts)}
         data |= {"dispatch": record["dispatch"]} if record.get("dispatch") else {}
         try:
             lanes.append(root, lane, "lane.refused", data, environ, by="root")
@@ -290,14 +293,15 @@ def start(
                 gitrun.git("rev-parse", "--absolute-git-dir", cwd=worktree, env=own, errors="surrogateescape")
             )
             # The agent's temporary directories, which a retire deletes (DESIGN §2): a plain lane's own, in
-            # the root, made anew, where it is short enough (`plain.TMP_MOST`), else, never refused, what its
-            # agent takes from the environment its spawn gives it, which the spawn records (`plain.spawn`) and
-            # `doctor` names (`lane.tmp`) by whether the start made its own (`tmp_own`); an Orca lane's, as
-            # `worker-start` passes no environment, Claude Code's own (`agent_tmp`).
-            tmp, mine = None, plain.own_tmp(root, lane)
+            # the root, made anew, where it is short enough (`agenttmp.TMP_MOST`), else, never refused, what
+            # its agent takes from the environment its spawn gives it, which the spawn records
+            # (`plainspawn.spawn`) and `doctor` names (`lane.tmp`) by whether the start made its own
+            # (`tmp_own`); an Orca lane's, as `worker-start` passes no environment, Claude Code's own
+            # (`agent_tmp`).
+            tmp, mine = None, agenttmp.own_tmp(root, lane)
             if chosen != "plain":
                 tmp = list(map(str, agenttmp.agent_tmp(lanes.owned(root, lane), environ)))
-            elif len(os.fsencode(os.path.realpath(mine))) <= plain.TMP_MOST:
+            elif len(os.fsencode(os.path.realpath(mine))) <= agenttmp.TMP_MOST:
                 with contextlib.suppress(OSError):
                     descriptor = events.beneath(events.local_dir(root), mine.parent, make=True)
                     try:
@@ -307,7 +311,7 @@ def start(
                         os.close(descriptor)
             made = chosen == "plain" and tmp is not None
             # Where every tmux call of steward's for the lane reaches its server, whoever calls (#449)
-            server = str(plain.server(root)) if chosen == "plain" else None
+            server = str(plaintmux.server(root)) if chosen == "plain" else None
             lanes.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=made, server=server)
             session = None
             rendered = mcp.arguments(project, servers, agent, worktree)  # on its role's servers (DESIGN §7)
@@ -316,7 +320,7 @@ def start(
             else:
                 if agent == "claude":
                     session = events.uuid4()
-                argv = plain.launch_args(
+                argv = plainargv.launch_args(
                     agent,
                     executable=executable,
                     config=project,

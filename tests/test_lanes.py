@@ -81,6 +81,10 @@ from steward import (
     orca,
     owngit,
     plain,
+    plainargv,
+    plainspawn,
+    plainsupervise,
+    plaintmux,
     process,
     refusals,
     scrub,
@@ -97,8 +101,8 @@ CODEX = shutil.which("codex")  # the real one, found before the fixtures put the
 
 
 # A root's bytes, so its plain lane's own temporary directory, `<root>/local/t/<8 characters>`, is 47, 58 (the
-# bound, `plain.TMP_MOST`) or 59 bytes; and steward's tmux server's socket, `<root>/local/tmux/steward`, 103
-# (the bound, `plain.SOCKET_MOST`) or 104
+# bound, `agenttmp.TMP_MOST`) or 59 bytes; and steward's tmux server's socket, `<root>/local/tmux/steward`,
+# 103 (the bound, `plaintmux.SOCKET_MOST`) or 104
 BOUNDS = {"owner": 30, "at the bound": 41, "past the bound": 42, "socket at the bound": 84, "socket past": 85}
 TMP_NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR", "TMP", "TEMP")  # what an agent's temporary roots come from
 
@@ -108,8 +112,8 @@ def lab(request, project, tmp_path, fake_bin, monkeypatch, made):
     """The plain lab; at a root as deep as the test names (`indirect`, BOUNDS), in the test's own short
     directory, where steward's tmux server's socket fits under any basetemp: `owner`, 30 bytes, as the
     owner's is; `at the bound`, where a plain lane's agent's own temporary directory inside it is as long as
-    `plain.TMP_MOST` lets it be; `past the bound`, a byte longer; and so for the socket
-    (`plain.SOCKET_MOST`)."""
+    `agenttmp.TMP_MOST` lets it be; `past the bound`, a byte longer; and so for the socket
+    (`plaintmux.SOCKET_MOST`)."""
     if bound := getattr(request, "param", None):
         base, length = os.path.realpath(os.environ["TMUX_TMPDIR"]), BOUNDS[bound]
         root = Path(base, "p" * (length - 1 - len(base)))
@@ -406,8 +410,8 @@ def test_only_the_coordinator_writes_to_the_project_and_anyone_reads_it(lab, com
 
 
 def supervise(lab, lane, *args, cwd=None, env=None):
-    """`steward lane supervise` with `args`, run as `plain.spawn` runs it, which holds the lane's lock until
-    the launch record names it: a supervisor no record names starts no agent (#489)."""
+    """`steward lane supervise` with `args`, run as `plainspawn.spawn` runs it, which holds the lane's lock
+    until the launch record names it: a supervisor no record names starts no agent (#489)."""
     with lanes.locked(lab.root, lane):
         argv = [CHECKOUT / "bin" / "steward", "lane", "supervise", *args]
         child = subprocess.Popen(
@@ -418,7 +422,7 @@ def supervise(lab, lane, *args, cwd=None, env=None):
             cwd=cwd,
             env={**os.environ, **(env or {})},
         )
-        lanes.update_record(lab.root, lane, supervisor=plain._identified(child.pid))
+        lanes.update_record(lab.root, lane, supervisor=plainspawn._identified(child.pid))
     out, err = child.communicate(timeout=TIMEOUT)
     return subprocess.CompletedProcess(argv, child.returncode, out, err)
 
@@ -876,7 +880,7 @@ def test_a_relaunch_stops_the_last_supervisor_before_it_starts_the_next(lab, mon
         lanes.update_record(lab.root, lane, supervisor=stand_in)
         monkeypatch.setattr(subprocess, "Popen", started)
         with lanes.locked(lab.root, lane):
-            plain.spawn(lab.root, lane, dict(os.environ), relaunch=True)
+            plainspawn.spawn(lab.root, lane, dict(os.environ), relaunch=True)
     finally:
         ending.kill()
         ending.wait()
@@ -941,8 +945,8 @@ def test_an_agent_that_crashes_on_every_relaunch_is_relaunched_at_most_three_tim
 def test_an_agent_whose_last_line_holds_a_secret_still_exits_without_it(lab):
     # The error's cut keeps the line's first `head` bytes, which end in the token's first 19 characters, a
     # prefix too short for its pattern, and its last: the line is withheld by the whole.
-    head = (plain.ERROR_BYTES - len(plain.CUT.encode())) // 2
-    lab.set_behaviour(f"printf '%0{head - 20}d {GITHUB_TOKEN} %0{plain.ERROR_BYTES}d\\n' 0 0; exit 1")
+    head = (log.ERROR_BYTES - len(log.CUT.encode())) // 2
+    lab.set_behaviour(f"printf '%0{head - 20}d {GITHUB_TOKEN} %0{log.ERROR_BYTES}d\\n' 0 0; exit 1")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
     exited = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited")
@@ -999,7 +1003,7 @@ def test_a_child_the_agent_left_holding_its_output_neither_holds_back_its_exit_n
     lab.wait(lambda: process.start_time(sleep) is None, what="the leftover's end")
 
 
-CUT_KEEPS = (plain.ERROR_BYTES - 30) // 2  # of a line's start and of its end, beside a 27-byte cause and CUT
+CUT_KEEPS = (log.ERROR_BYTES - 30) // 2  # of a line's start and of its end, beside a 27-byte cause and CUT
 
 
 @pytest.mark.parametrize(
@@ -1008,43 +1012,43 @@ CUT_KEEPS = (plain.ERROR_BYTES - 30) // 2  # of a line's start and of its end, b
         # Its first and last ERROR_BYTES characters, joined, would make a GitHub token of two harmless words.
         "x" * 1991 + " ghp_A1b2" + " " * 1000 + "A1b2" * 8 + " " + "y" * 1967,
         # The start the cut keeps would end in AKIA and 16, the mark meeting the pattern's right guard.
-        "a" * (CUT_KEEPS - 21) + " AKIAABCDEFGHIJKLMNOPQRST " + "a" * plain.ERROR_BYTES,
+        "a" * (CUT_KEEPS - 21) + " AKIAABCDEFGHIJKLMNOPQRST " + "a" * log.ERROR_BYTES,
         # The same right after a byte that is not UTF-8, whose escape is 5 bytes in JSON.
-        os.fsdecode(b"a" * (CUT_KEEPS - 25) + b"\xffAKIAABCDEFGHIJKLMNOPQ" + b"a" * plain.ERROR_BYTES),
+        os.fsdecode(b"a" * (CUT_KEEPS - 25) + b"\xffAKIAABCDEFGHIJKLMNOPQ" + b"a" * log.ERROR_BYTES),
         # The end the cut keeps would start a GitHub token, the mark meeting its left guard.
-        "b" * plain.ERROR_BYTES + "a" + GITHUB_TOKEN + "c" * (CUT_KEEPS - len(GITHUB_TOKEN)),
+        "b" * log.ERROR_BYTES + "a" + GITHUB_TOKEN + "c" * (CUT_KEEPS - len(GITHUB_TOKEN)),
     ],
     ids=["first-and-last", "start-ends-a-token", "after-an-escape", "end-starts-a-token"],
 )
 def test_the_cut_of_a_harmless_line_makes_no_secret_and_withholds_nothing(line):
     cause = "the agent could not start: "
-    said = plain.fitted(cause, refusals.Written(line))
+    said = log.fitted(cause, refusals.Written(line))
     assert log.unrecordable(line) is None and log.unrecordable(said) is None
-    assert said.startswith(cause + line[:9]) and plain.CUT in said and said.endswith(line[-9:])
+    assert said.startswith(cause + line[:9]) and log.CUT in said and said.endswith(line[-9:])
 
 
 def test_the_cut_of_a_line_withholds_a_secret_where_it_cuts_the_line():
-    line = "x" * plain.ERROR_BYTES + " " + GITHUB_TOKEN + " " + "y" * plain.ERROR_BYTES
+    line = "x" * log.ERROR_BYTES + " " + GITHUB_TOKEN + " " + "y" * log.ERROR_BYTES
     said = "the agent could not start: "
-    assert plain.fitted(said, refusals.Written(line)) == WITHHELD + said + "withheld"
+    assert log.fitted(said, refusals.Written(line)) == WITHHELD + said + "withheld"
 
 
-MIDDLE_KEEPS = ((plain.ERROR_BYTES - 33) // 2 - 3) // 2  # of each of two lines' start and end, by " then "
+MIDDLE_KEEPS = ((log.ERROR_BYTES - 33) // 2 - 3) // 2  # of each of two lines' start and end, by " then "
 
 
 @pytest.mark.parametrize(
     ("first", "second"),
     [
         # The end the cut keeps of the first would start a GitHub token right after the mark.
-        ("b" * plain.ERROR_BYTES + "a" + GITHUB_TOKEN + "c" * (MIDDLE_KEEPS - len(GITHUB_TOKEN)), "d" * 3000),
+        ("b" * log.ERROR_BYTES + "a" + GITHUB_TOKEN + "c" * (MIDDLE_KEEPS - len(GITHUB_TOKEN)), "d" * 3000),
         # The start the cut keeps of the second would end in AKIA and 16 right before the mark.
-        ("b" * 3000, "a" * (MIDDLE_KEEPS - 21) + " AKIAABCDEFGHIJKLMNOPQRST " + "a" * plain.ERROR_BYTES),
+        ("b" * 3000, "a" * (MIDDLE_KEEPS - 21) + " AKIAABCDEFGHIJKLMNOPQRST " + "a" * log.ERROR_BYTES),
     ],
     ids=["middle-starts-a-token", "middle-ends-a-token"],
 )
 def test_the_cut_of_two_harmless_lines_keeps_the_text_between_their_cuts(first, second):
     cause, between = "the agent could not start: ", " then "
-    said = plain.fitted(cause, refusals.Written(first), between, refusals.Written(second))
+    said = log.fitted(cause, refusals.Written(first), between, refusals.Written(second))
     assert log.unrecordable(first + between + second) is None and log.unrecordable(said) is None
     assert said.startswith(cause + first[:9]) and said.endswith(second[-9:])
     assert first[-9:] + between + second[:9] in said
@@ -1273,8 +1277,8 @@ def test_a_start_refused_for_long_with_the_blob_store_planted_is_recorded_and_pr
     refused = next(event for event in lab.events() if event["kind"] == "lane.refused")
     lane, reason = refused["subject"].removeprefix("lane:"), refused["data"]["reason"]
     assert f"{lane}: tmux new-session failed. Tmux said: {said.strip()}\n" in result.stderr
-    assert reason == plain.fitted("tmux new-session failed. Tmux said: ", refusals.Written(said.strip()))
-    assert plain.CUT in reason and lab.kinds(lane)[-1] == "lane.retired"
+    assert reason == log.fitted("tmux new-session failed. Tmux said: ", refusals.Written(said.strip()))
+    assert log.CUT in reason and lab.kinds(lane)[-1] == "lane.retired"
 
 
 @pytest.mark.parametrize("by", ["retire", "resume"])
@@ -1303,7 +1307,7 @@ def test_a_stop_for_long_with_the_blob_store_planted_is_recorded_and_its_refusal
     remedy = "; clear that, then " + ("retire the lane" if by == "retire" else "resume it")
     assert said.endswith(f"{remedy}. The link: {gitdir / 'HEAD'}"), said
     reason = next(event["data"] for event in lab.events(lane) if event["kind"] == "lane.stopped")["reason"]
-    assert plain.CUT in reason and reason.startswith(stop + said[:300]) and reason.endswith(said[-300:])
+    assert log.CUT in reason and reason.startswith(stop + said[:300]) and reason.endswith(said[-300:])
 
 
 @pytest.mark.parametrize("planted", [False, True], ids=["store", "planted-store"])
@@ -1862,7 +1866,7 @@ def test_a_codex_lane_reaches_no_tmux_server_that_runs_its_commands_outside_its_
     other = {"TMUX_TMPDIR": str(Path(os.environ["TMUX_TMPDIR"], "other"))}  # short: a socket path's 108 bytes
     Path(other["TMUX_TMPDIR"]).mkdir()
     earlier = {"worktree": str(lab.root / "local" / "worktrees" / "lane")}  # a record from before #449
-    sockets = [lab.tmux_socket, *(plain.socket(earlier, environ) for environ in (os.environ, other))]
+    sockets = [lab.tmux_socket, *(plaintmux.socket(earlier, environ) for environ in (os.environ, other))]
     escaped, sandbox = lab.tmp / "escaped", lab.tmp / "sandbox.py"
     started, live = lab.tmp / "started", lab.tmp / "live"  # the background lane's sandbox; a server
     sandbox.write_text(
@@ -1952,7 +1956,7 @@ def test_a_plain_lane_launches_with_exactly_its_role_s_mcp_servers_and_records_t
 
 def codex_launch(root, git_dirs):
     """A Codex author's launch arguments at the project `root`."""
-    return plain.launch_args(
+    return plainargv.launch_args(
         "codex",
         executable="codex",
         config=config.load(root),
@@ -1973,7 +1977,7 @@ def test_a_codex_lane_s_profile_names_every_path_toml_can_hold_and_refuses_one_i
     # started, where the legacy `--add-dir` took the path (#449). A path that is not UTF-8 no TOML string
     # names, so the start refuses it, naming the path.
     profile = codex_profile(codex_launch(project, [project / "git"]))
-    paths = (project / "state", project / "git", plain.server(project).parent)
+    paths = (project / "state", project / "git", plaintmux.server(project).parent)
     assert [profile[str(path)] for path in paths] == ["write", "write", "deny"]
     undecodable = Path(os.fsdecode(b"/tmp/\xff/git"))
     with pytest.raises(refusals.Refused, match=f"cannot grant or deny {undecodable}: it is not UTF-8"):
@@ -1992,8 +1996,8 @@ def test_a_codex_lane_never_starts_at_a_root_codex_reads_as_a_glob(project):
 
 @pytest.mark.parametrize("lab", ["socket at the bound", "socket past"], indirect=True)
 def test_a_plain_lane_on_tmux_starts_only_at_a_root_short_enough_for_its_servers_socket(lab, monkeypatch):
-    # Steward's tmux server listens in the root (`plain.server`), at a socket whose path takes at most 103
-    # bytes, macOS's bound (`plain.SOCKET_MOST`). At a deeper root, `lane start` refuses before tmux runs,
+    # Steward's tmux server listens in the root (`plaintmux.server`), at a socket whose path takes at most 103
+    # bytes, macOS's bound (`plaintmux.SOCKET_MOST`). At a deeper root, `lane start` refuses before tmux runs,
     # naming the bound and how long a root may be, and `doctor` says so, never tmux's own error (#449).
     lab.configure(backend="plain")
     lab.set_behaviour("exit 0")
@@ -2001,7 +2005,7 @@ def test_a_plain_lane_on_tmux_starts_only_at_a_root_short_enough_for_its_servers
     started = lab.start("--kind", "author")
     report = doctor.diagnose(str(lab.root), dict(os.environ), lab.root)
     named = [check["detail"] for check in report["checks"] if check["name"] == "tmux.server"]
-    if len(os.fsencode(lab.tmux_socket)) == plain.SOCKET_MOST:
+    if len(os.fsencode(lab.tmux_socket)) == plaintmux.SOCKET_MOST:
         assert (started.returncode, named) == (0, []), started.stderr
     else:
         said = (
@@ -2340,13 +2344,13 @@ def test_a_refused_resume_does_the_rest_of_its_end_when_one_step_fails(lab, monk
     monkeypatch.chdir(lab.root)
 
     def refused(*_, **__):
-        raise plain.Unanswered("no answer")
+        raise plaintmux.Unanswered("no answer")
 
     def unread(*_):
         raise BrokenPipeError(errno.EPIPE, "Broken pipe")
 
     with monkeypatch.context() as start:
-        start.setattr(plain, "spawn" if failed == "launch" else "add_worktree", refused)
+        start.setattr(*(plainspawn, "spawn") if failed == "launch" else (plain, "add_worktree"), refused)
         if failed == "print":
             start.setattr(sys.stderr, "write", unread)
         elif failed == "log":
@@ -2387,7 +2391,7 @@ def test_a_start_that_cannot_record_all_once_its_agent_runs_warns_and_keeps_its_
         code = _resume(lab, lane)
     out, said = capsys.readouterr()
     (new,) = set(lanes.records(lab.root)) - {lane}
-    plain.end_supervisor(new, lanes.owned(lab.root, new))  # the fixture ends only what the log names
+    plainspawn.end_supervisor(new, lanes.owned(lab.root, new))  # the fixture ends only what the log names
     cause = f"its {what} is not logged: [Errno 28] No space left on device"
     assert (code, out, said) == (0, f"{new}\n", f"steward lane start: {new}: it runs; {cause}\n")
     assert "lane.refused" not in lab.kinds(new) and lab.status(new) not in lanes.TERMINAL
@@ -3053,15 +3057,15 @@ def test_a_tmux_socket_that_never_answers_blocks_no_command(lab, monkeypatch, ca
         moved = lab.tmux_socket.with_name("moved")
         lab.tmux_socket.rename(moved)
     subprocess.run(["tmux", "-S", owner, "new-session", "-d", "-s", "owners"], check=True)
-    monkeypatch.setattr(plain, "TMUX_WAIT", 1)
+    monkeypatch.setattr(plaintmux, "TMUX_WAIT", 1)
     try:
         began = time.monotonic()
         with unanswered(lab.tmux_socket, 10):
             code = cli.main(command)
         assert time.monotonic() - began < 10
         (refusal,) = capsys.readouterr().err.splitlines()
-        again = plain.TMUX_AGAIN.get(call, "; then try again")
-        said = f"tmux {call} gave no answer in 1 s{plain.TMUX_FIX.format(path=lab.tmux_socket)}{again}"
+        again = plaintmux.TMUX_AGAIN.get(call, "; then try again")
+        said = f"tmux {call} gave no answer in 1 s{plaintmux.TMUX_FIX.format(path=lab.tmux_socket)}{again}"
         assert code == 1 and said in refusal and "default" not in refusal
         if call == "new-session":
             lane = lab.events()[-1]["subject"].removeprefix("lane:")
@@ -3114,7 +3118,7 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
     if launch == "relaunch":
         lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     lab.set_behaviour("sleep 600")
-    monkeypatch.setattr(plain, "TMUX_WAIT", 2 if launch == "start, socket taken" else 1)
+    monkeypatch.setattr(plaintmux, "TMUX_WAIT", 2 if launch == "start, socket taken" else 1)
     other = ["tmux", "-S", lab.tmux_socket]  # a server made anew there, without the lane's session
     if launch == "start, socket taken":  # made once the new-session is sent, which goes on to the first
         held = lab.tmux_socket.with_name("held")
@@ -3137,7 +3141,9 @@ def test_a_tmux_call_cut_off_by_its_bound_may_still_have_started_the_lane(lab, m
     finally:
         os.kill(server, signal.SIGCONT)
     said, *again = capsys.readouterr().err.splitlines()
-    assert f"tmux new-session gave no answer in {plain.TMUX_WAIT} s" in said and "do not try again" in said
+    assert (
+        f"tmux new-session gave no answer in {plaintmux.TMUX_WAIT} s" in said and "do not try again" in said
+    )
     session = f"steward-{lane}"
     if launch == "send":
         (message,) = (event for event in lab.events(lane) if event["kind"] == "lane.message")
@@ -3216,7 +3222,7 @@ def test_a_relaunch_a_stopped_watcher_cut_off_may_still_have_started_the_lane(la
             lanewatch._tick_lanes(lab.root, dict(os.environ))
     finally:
         stopping.join()
-    assert plain.unresolved(lanes.owned(lab.root, lane))
+    assert plainspawn.unresolved(lanes.owned(lab.root, lane))
 
 
 @pytest.mark.parametrize("lab", ["owner"], indirect=True)  # for steward's tmux socket
@@ -3235,7 +3241,7 @@ def test_a_relaunch_cut_off_whose_supervisor_never_ran_counts_as_a_failed_launch
     lab.wait(lambda: time.time() >= int(shown.stdout) + 1, what="a second past the server's start")
     script = '[ "$3" = new-session ] && exec sleep 30\nexec tmux "$@"'
     monkeypatch.setenv("STEWARD_TMUX", write_script(lab.bin / "tmux-never-runs", script).name)
-    monkeypatch.setattr(plain, "TMUX_WAIT", 1)
+    monkeypatch.setattr(plaintmux, "TMUX_WAIT", 1)
     for _tick in range(3):  # the relaunch, cut off; the tick that finds no session; the tick that counts it
         assert lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     error = "the lane's supervisor ended before it recorded anything; the lane's log may say why"
@@ -3262,7 +3268,7 @@ def test_a_relaunch_cut_off_whose_supervisor_resumed_then_died_counts_no_failed_
     start, pid = map(int, shown.stdout.split())
     lab.wait(lambda: time.time() >= start + 1, what="a second past the server's start")
     lab.set_behaviour("sleep 600")
-    monkeypatch.setattr(plain, "TMUX_WAIT", 1)
+    monkeypatch.setattr(plaintmux, "TMUX_WAIT", 1)
     os.kill(pid, signal.SIGSTOP)
     try:
         lanewatch._tick_lanes(lab.root, dict(os.environ))  # the relaunch, cut off
@@ -3305,7 +3311,7 @@ def test_a_start_stopped_while_its_new_session_waits_leaves_the_launch_unknown(l
     starting.terminate()
     assert starting.wait(timeout=10) == -signal.SIGTERM
     (lane,) = lanes.records(lab.root)
-    assert plain.unresolved(lanes.owned(lab.root, lane))
+    assert plainspawn.unresolved(lanes.owned(lab.root, lane))
     assert cli.main(start) == 1 and list(lanes.records(lab.root)) == [lane]
 
 
@@ -3327,7 +3333,7 @@ def test_a_lane_resumed_once_its_agent_stopped_blocks_no_later_resume_of_the_sam
     lanes.update_record(lab.root, paused, supervisor=unknown, exited=False)
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author", "--pr", "7", "--resume", paused, "--agent-stopped")
-    assert plain.unresolved(lanes.owned(lab.root, paused))
+    assert plainspawn.unresolved(lanes.owned(lab.root, paused))
     lab.started("--kind", "author", "--pr", "7", "--resume", lane)
 
 
@@ -3340,11 +3346,11 @@ def test_a_send_whose_relaunch_failed_leaves_the_next_send_to_try_again(lab, mon
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_kind(lane, "lane.exited")
-    end_supervisor = plain.end_supervisor
+    end_supervisor = plainspawn.end_supervisor
     if failure == "tmux":
         tmux = write_script(lab.bin / "tmux-fails", "echo no server >&2; exit 1")
         monkeypatch.setenv("STEWARD_TMUX", tmux.name)
-        monkeypatch.setattr(plain, "SESSION_RETRY", 0)
+        monkeypatch.setattr(plainspawn, "SESSION_RETRY", 0)
         said, after = "tmux new-session failed", ". Tmux said: no server"
     else:
 
@@ -3353,7 +3359,7 @@ def test_a_send_whose_relaunch_failed_leaves_the_next_send_to_try_again(lab, mon
                 raise TypeError("a bug")
             raise OSError(errno.ENOSPC, "No space left on device")
 
-        monkeypatch.setattr(plain, "end_supervisor", failing)
+        monkeypatch.setattr(plainspawn, "end_supervisor", failing)
         said, after = "[Errno 28] No space left on device", ""
     monkeypatch.chdir(lab.root)
     for body in ("go on", "and then"):
@@ -3371,7 +3377,7 @@ def test_a_send_whose_relaunch_failed_leaves_the_next_send_to_try_again(lab, mon
             assert capsys.readouterr().err == f"steward lane send: {said}; {recorded}{after}\n"
     sent = [event["id"] for event in lab.events(lane) if event["kind"] == "lane.message"]
     monkeypatch.setenv("STEWARD_TMUX", "steward-test-no-tmux")
-    monkeypatch.setattr(plain, "end_supervisor", end_supervisor)
+    monkeypatch.setattr(plainspawn, "end_supervisor", end_supervisor)
     lanewatch._tick_lanes(lab.root, dict(os.environ))
     lab.wait_kind(lane, "lane.resumed")
     # The first relaunch's: this agent reads nothing, so its supervisor delivers them again (MAX_DELIVERIES)
@@ -4111,7 +4117,7 @@ def test_a_tmux_lane_an_earlier_steward_started_is_reached_on_its_server_after_t
     try:
         cut = {"via": "tmux", "tmux": started["tmux"], "sent": int(time.time())}
         lanes.update_record(lab.root, lane, supervisor=cut)
-        plain.resolve(lab.root, lane, dict(os.environ))
+        plainspawn.resolve(lab.root, lane, dict(os.environ))
         assert lanes.owned(lab.root, lane)["supervisor"]["pid"] == started["pid"]
         server = json.loads(steward("lane", "show", lane, "--json", cwd=lab.root).stdout)["lane"]["server"]
         given = os.fsencode(os.path.realpath(lab.root.with_name(lab.root.name.upper())))
@@ -4319,7 +4325,7 @@ def test_a_plain_lanes_agent_gets_its_temporary_directory_inside_the_root_and_it
 @pytest.mark.parametrize("lab", ["past the bound"], indirect=True)
 def test_at_a_root_too_deep_for_its_own_a_plain_lanes_agent_keeps_its_default_which_doctor_names(lab):
     # Never a refused start: where the root is too deep for a temporary directory a socket's path under it
-    # fits (`plain.TMP_MOST`), the agent keeps the one it takes from the environment it gets, Claude Code's
+    # fits (`agenttmp.TMP_MOST`), the agent keeps the one it takes from the environment it gets, Claude Code's
     # own for its tree, which the record names, `doctor` says so, and the retire deletes it (#427).
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
@@ -4328,8 +4334,8 @@ def test_at_a_root_too_deep_for_its_own_a_plain_lanes_agent_keeps_its_default_wh
     tmp = top / re.sub("[^a-zA-Z0-9]", "-", tree)
     assert lanes.owned(lab.root, lane)["tmp"] == [str(tmp)]
     assert lab.call(1)["env"]["CLAUDE_CODE_TMPDIR"] == os.environ["CLAUDE_CODE_TMPDIR"]
-    own = os.path.realpath(plain.own_tmp(lab.root, lane))
-    assert not os.path.lexists(own) and len(os.fsencode(own)) > plain.TMP_MOST
+    own = os.path.realpath(agenttmp.own_tmp(lab.root, lane))
+    assert not os.path.lexists(own) and len(os.fsencode(own)) > agenttmp.TMP_MOST
     report = doctor.diagnose(str(lab.root), dict(os.environ), lab.root)
     assert [check["detail"] for check in report["checks"] if check["name"] == "lane.tmp"] == [
         f"{lane}'s agent has no temporary directory inside the root, as {own} would be "
@@ -4346,7 +4352,7 @@ def test_every_run_of_a_plain_lanes_agent_gets_the_temporary_roots_its_record_na
     # The record says what the agent got (#427): its start and each relaunch, by `lane send`, `watch lanes` or
     # its supervisor's own, give the agent exactly the temporary roots its first spawn recorded, each set or
     # unset, whatever the relauncher's environment, so its retire deletes what the agent used. At the bound
-    # (`plain.TMP_MOST`) the agent's own directory leaves the longest socket found under one, Chromium's
+    # (`agenttmp.TMP_MOST`) the agent's own directory leaves the longest socket found under one, Chromium's
     # ProcessSingleton's, room in macOS's 104 bytes; a byte past it, the agent keeps its default.
     for name in ("start", "start-tmp", "elsewhere"):
         (lab.tmp / name).mkdir()
@@ -4356,7 +4362,7 @@ def test_every_run_of_a_plain_lanes_agent_gets_the_temporary_roots_its_record_na
     started = {name: os.environ.get(name) for name in TMP_NAMES}
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
-    record, own = lanes.owned(lab.root, lane), os.path.realpath(plain.own_tmp(lab.root, lane))
+    record, own = lanes.owned(lab.root, lane), os.path.realpath(agenttmp.own_tmp(lab.root, lane))
     if len(os.fsencode(own)) == 58:
         given, tmp = {**started, "CLAUDE_CODE_TMPDIR": own, "TMPDIR": own}, [own]
         chromium = Path(own, "org.chromium.Chromium.XXXXXX", "SingletonSocket")
@@ -4398,7 +4404,7 @@ def test_doctor_words_a_lane_started_before_427_as_such_and_its_first_relaunch_r
     # as one that could not be made (#427).
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
-    os.rmdir(plain.own_tmp(lab.root, lane))  # as a start before #427 wrote, at the owner's root
+    os.rmdir(agenttmp.own_tmp(lab.root, lane))  # as a start before #427 wrote, at the owner's root
     lanes.update_record(lab.root, lane, tmp=None, tmp_env=None, tmp_own=None)
     tree = os.path.realpath(lanes.owned(lab.root, lane)["worktree"])
     top = Path(os.path.realpath(os.environ["CLAUDE_CODE_TMPDIR"]), f"claude-{os.getuid()}")
@@ -8410,14 +8416,14 @@ def test_a_group_whose_leader_is_gone_is_ended_only_through_a_member_of_the_lane
         group.wait()
         record = {"supervisor": {"via": "background", "pid": group.pid, "pid_start": started}}
         if left == "the lane's":
-            plain.end_supervisor("lane_x", record)
+            plainspawn.end_supervisor("lane_x", record)
             deadline = time.monotonic() + WAIT
             while process.start_time(member) is not None and time.monotonic() < deadline:
                 time.sleep(0.05)
             assert process.start_time(member) is None, "the agent the supervisor left still runs"
         else:
             with pytest.raises(refusals.Refused) as refused:
-                plain.end_supervisor("lane_x", record)
+                plainspawn.end_supervisor("lane_x", record)
             why = {
                 "another group's": "neither that supervisor nor a process it started is found in it",
                 "no start on record": "the supervisor's start time is not on record, so steward cannot tell "
@@ -8474,7 +8480,7 @@ def test_a_group_ps_cannot_list_is_a_refusal_never_nothing_left(ps, leader, plat
         monkeypatch.setenv("PATH", str(tmp_path))
         monkeypatch.setattr(sys, "platform", platform)
         with pytest.raises(refusals.Refused) as refused:
-            plain.end_supervisor("lane_x", record)
+            plainspawn.end_supervisor("lane_x", record)
         monkeypatch.undo()
         told = {
             "fails": b"ps: ung\xfcltig".decode(locale.getpreferredencoding(False), "replace"),
@@ -8607,12 +8613,12 @@ def test_off_linux_a_relaunch_whose_start_time_ps_cannot_tell_is_on_record_and_m
             patched.setenv("PATH", f"{stand_ins}{os.pathsep}{os.environ['PATH']}")
             patched.setattr(sys, "platform", "darwin")
             with lanes.locked(lab.root, lane):
-                plain.spawn(lab.root, lane, environ, relaunch=True)
+                plainspawn.spawn(lab.root, lane, environ, relaunch=True)
             [supervisor], record = started, lanes.owned(lab.root, lane)
             on_record = {"pid": supervisor.pid, "pid_start": None, "unlisted": True, "via": "background"}
             assert record["supervisor"] == on_record
             with pytest.raises(refusals.Refused) as refused:
-                plain.end_supervisor(lane, record)
+                plainspawn.end_supervisor(lane, record)
             assert str(refused.value) == (
                 f"steward cannot identify lane {lane}'s supervisor's process group {supervisor.pid}: the "
                 "supervisor's start time is not on record, so steward cannot tell whether a process in it is "
@@ -8621,10 +8627,10 @@ def test_off_linux_a_relaunch_whose_start_time_ps_cannot_tell_is_on_record_and_m
             )
             assert supervisor.poll() is None, "steward signalled a group it could not identify"
             patched.setenv("PATH", path)  # ps answers again
-            assert plain.running(record)
+            assert plainspawn.running(record)
             os.killpg(supervisor.pid, signal.SIGKILL)
             supervisor.wait()
-            assert not plain.running(record)
+            assert not plainspawn.running(record)
     finally:
         for child in started:
             with contextlib.suppress(ProcessLookupError):
@@ -8650,7 +8656,7 @@ def test_off_linux_a_tmux_supervisor_whose_start_time_ps_cannot_tell_is_on_recor
         by="root",
     )
     sent = {"via": "tmux", "tmux": f"steward-{lane}", "sent": int(time.time())}
-    worktree = str(plain.worktrees_dir(project) / lane)
+    worktree = str(dispatch.worktrees_dir(project) / lane)
     lanes.write_record(project, lane, {"backend": "plain", "worktree": worktree, "supervisor": sent})
     pane = subprocess.Popen(["sleep", "60"], start_new_session=True)
     try:
@@ -8661,7 +8667,7 @@ def test_off_linux_a_tmux_supervisor_whose_start_time_ps_cannot_tell_is_on_recor
         with monkeypatch.context() as patched:
             patched.setenv("PATH", f"{stand_ins}{os.pathsep}{os.environ['PATH']}")
             patched.setattr(sys, "platform", "darwin")
-            plain.resolve(project, lane, environ)
+            plainspawn.resolve(project, lane, environ)
             record = lanes.owned(project, lane)
             found = {
                 "via": "tmux",
@@ -8672,9 +8678,9 @@ def test_off_linux_a_tmux_supervisor_whose_start_time_ps_cannot_tell_is_on_recor
             }
             assert record["supervisor"] == found
             with pytest.raises(process.Unlisted):
-                plain.running(record)
+                plainspawn.running(record)
             patched.setenv("PATH", path)  # ps answers again
-            assert plain.running(record)
+            assert plainspawn.running(record)
     finally:
         pane.kill()
         pane.wait()
@@ -8712,7 +8718,7 @@ def test_a_group_left_holding_a_process_after_the_signals_is_a_refusal(monkeypat
 
         monkeypatch.setattr(os, "killpg", leader_only)
         with pytest.raises(refusals.Refused) as refused:
-            plain.end_supervisor("lane_x", record)
+            plainspawn.end_supervisor("lane_x", record)
         step = (
             f"lane lane_x's supervisor's process group {leader.pid} still holds processes after steward's "
             "SIGKILL; stop the lane's agent and whatever it left yourself, then retire or resume lane_x with "
@@ -8797,9 +8803,9 @@ def test_a_group_no_process_is_listed_in_is_ended_at_an_eperm_of_macos_never_of_
     try:
         if platform == "linux":
             with pytest.raises(refusals.Refused, match="holds a process steward may not signal"):
-                plain.end_supervisor("lane_x", {"supervisor": started})
+                plainspawn.end_supervisor("lane_x", {"supervisor": started})
         else:
-            plain.end_supervisor("lane_x", {"supervisor": started})
+            plainspawn.end_supervisor("lane_x", {"supervisor": started})
         assert leader.wait(WAIT) < 0
     finally:
         leader.kill()
@@ -8929,14 +8935,14 @@ def test_a_relaunch_whose_supervisor_records_nothing_is_one_exit_per_relaunch_sa
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
     if moved == "executable":
-        monkeypatch.setattr(plain.sys, "executable", str(lab.tmp / "moved" / "python"))
+        monkeypatch.setattr(plainspawn.sys, "executable", str(lab.tmp / "moved" / "python"))
     else:
-        monkeypatch.setattr(plain, "CHECKOUT", lab.tmp / "moved")
+        monkeypatch.setattr(plainspawn, "CHECKOUT", lab.tmp / "moved")
     message = lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, os.environ, by="root")
     capsys.readouterr()
     for _attempt in range(lanes.MAX_DELIVERIES):
         assert lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
-        lab.wait(lambda: not plain.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
+        lab.wait(lambda: not plainspawn.running(lanes.owned(lab.root, lane)), what="the supervisor's end")
     assert not lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     error = "the lane's supervisor ended before it recorded anything; the lane's log may say why"
     exits = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][1:]
@@ -8985,7 +8991,7 @@ def test_a_launch_whose_brief_cannot_be_read_is_one_exit_said_once_on_either_bac
     sha = lanes.owned(lab.root, lane)["brief"].removeprefix(blobs.PREFIX)
     blobs.path(lab.root, sha).unlink()
     with lanes.locked(lab.root, lane):
-        plain.spawn(lab.root, lane, dict(os.environ), relaunch=False)
+        plainspawn.spawn(lab.root, lane, dict(os.environ), relaunch=False)
     lab.wait_kind(lane, "lane.exited", count=2)
     refused = f"no blob {sha} in {lab.root / 'state' / 'blobs'}"
     error = f"the agent could not start: its brief cannot be read: {refused}"
@@ -9114,7 +9120,7 @@ def test_a_supervisor_that_cannot_open_its_log_records_its_relaunch_exit(lab, ta
     named = "withheld" if secret else f"{lab.tmp}/outside" + ("" if kept is None else "-\\xff")
     said = f"the lane's supervisor could not start: {log} is a link, so steward does not use it: {REMEDY}"
     said = (WITHHELD if secret else "") + f"{said}. It leads to: {named}"
-    assert plain.supervise(lab.root, lane, dict(os.environ), relaunch=True) == 1
+    assert plainsupervise.supervise(lab.root, lane, dict(os.environ), relaunch=True) == 1
     exited = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]
     assert exited == {"code": None, "error": said, "delivered": [message["id"]]}
     assert (outside.read_bytes() if outside.exists() else None) == kept
@@ -9140,7 +9146,7 @@ def test_a_launch_a_link_refuses_withholds_only_its_secret_shaped_target(lab, pl
         lanewatch._relaunch(lab.root, dict(os.environ), lanes.read(lab.root, lane))
     else:  # in the supervisor its spawn recorded
         lanes.update_record(lab.root, lane, supervisor={"pid": os.getpid()})
-        plain.supervise(lab.root, lane, dict(os.environ), relaunch=plant == "fan-out")
+        plainsupervise.supervise(lab.root, lane, dict(os.environ), relaunch=plant == "fan-out")
     cause = {
         "log": "the lane's supervisor could not start",
         "store": "the agent could not start: its brief cannot be read",
@@ -9176,7 +9182,7 @@ def test_messages_a_lane_forged_under_long_ids_are_delivered_by_a_relaunch_whose
     log = dispatch.worktrees_dir(lab.root) / f"{lane}.log"
     log.unlink()
     log.symlink_to(lab.tmp / "outside")  # so the relaunch's supervisor cannot start, and records its exit
-    assert plain.supervise(lab.root, lane, dict(os.environ), relaunch=True) == 1
+    assert plainsupervise.supervise(lab.root, lane, dict(os.environ), relaunch=True) == 1
     delivered = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1][
         "delivered"
     ]
@@ -9195,7 +9201,7 @@ def test_a_start_a_link_with_a_wide_target_refuses_records_its_exit_in_one_line(
     link.rename(link.with_name(wide))
     link.symlink_to("/../".join([wide] * 15))
     lanes.update_record(lab.root, lane, supervisor={"pid": os.getpid()})  # its spawn's record names it
-    assert plain.supervise(lab.root, lane, dict(os.environ), relaunch=False) == 1
+    assert plainsupervise.supervise(lab.root, lane, dict(os.environ), relaunch=False) == 1
     error = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.exited"][-1]["error"]
     cause = (
         f"the agent could not start: its brief cannot be read: {link} is a link, so steward does not use it"
@@ -9225,14 +9231,14 @@ def test_an_exit_whose_parts_are_long_shows_each_whole_or_its_start_and_end(dirs
     project = "/" + "/".join(["p" * 250] * dirs)
     rest = f" is a link, so steward does not use it: {REMEDY}"
     parts = (cause, f"{project}/state/blobs", rest, ". It leads to: ", refusals.Written(target))
-    said = plain.fitted(*parts)
-    assert len(json.dumps(said, ensure_ascii=False).encode()) <= plain.ERROR_BYTES + 2  # and its quotes
+    said = log.fitted(*parts)
+    assert len(json.dumps(said, ensure_ascii=False).encode()) <= log.ERROR_BYTES + 2  # and its quotes
     assert cause in said and f"/state/blobs{rest}. It leads to: " in said
     for part in log.withheld(*parts):
         if said.startswith(part):
             said = said[len(part) :]
             continue
-        start, cut, said = said.partition(plain.CUT)
+        start, cut, said = said.partition(log.CUT)
         end = next((said[:size] for size in range(len(said), 0, -1) if part.endswith(said[:size])), "")
         assert cut and start and end and part.startswith(start)
         said = said[len(end) :]

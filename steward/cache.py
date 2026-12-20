@@ -186,7 +186,7 @@ class _Cursor(sqlite3.Cursor):
 
 
 def path(root: Path) -> Path:
-    """In a directory of its own, the one under `local/` a Codex lane may write (`plain.launch_args`)."""
+    """In a directory of its own, the one under `local/` a Codex lane may write (`plainargv.launch_args`)."""
     return events.local_dir(root) / "cache" / "steward.db"
 
 

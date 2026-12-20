@@ -905,7 +905,7 @@ def test_a_lane_start_and_retire_wait_while_a_restart_runs(lab):
         lane = lane or [command.stdout.read().split()[-1]]
 
 
-# A Codex lane's sandbox on Linux, as the permission profile of its launch (`plain.launch_args`) has Codex
+# A Codex lane's sandbox on Linux, as the permission profile of its launch (`plainargv.launch_args`) has Codex
 # grant it, by Landlock, as Codex's own: what follows the lab's calls and the call number runs where it writes
 # only what the profile grants, and /dev/null. /tmp, which holds the lab's root as it holds no real root, is
 # not granted, as in the live probe of #633's gate (codex-cli 0.177.4, a root outside /tmp).

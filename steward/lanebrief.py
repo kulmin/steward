@@ -45,7 +45,8 @@ def preamble(
 ) -> str:
     """The project preamble: who and where the lane is, and the setup it runs first, as written, in a fence
     longer than any run of backticks it holds, and, in Codex's sandbox (`sandboxed`), what that setup may
-    write (`plain.launch_args`) and how the lane clears the git state its sandbox keeps git from deleting."""
+    write (`plainargv.launch_args`) and how the lane clears the git state its sandbox keeps git from
+    deleting."""
     if target.mode == "detached":
         checkout = f"{target.sha} (detached: the exact head under review)"
     elif target.mode == "pr-branch":

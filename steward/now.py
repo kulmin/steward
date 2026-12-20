@@ -39,7 +39,6 @@ from steward import (
     lanes,
     lease,
     log,
-    plain,
     watch,
 )
 from steward.lanes import as_text
@@ -291,7 +290,7 @@ def text(root: Path, value: object) -> str:
     """A field's text, read from its blob when it was moved to one. `steward view` shows it too, and adds it
     to `SHOWN`."""
     try:
-        found = plain.text_of(root, value)
+        found = blobs.text_of(root, value)
     except (blobs.BlobError, OSError):  # a blob syncs apart from its event
         found = "(its text is in a blob not readable here yet)"
     if (shown := SHOWN.get()) is not None:

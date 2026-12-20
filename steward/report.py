@@ -18,7 +18,7 @@ import zoneinfo
 from contextlib import closing
 from pathlib import Path
 
-from steward import blobs, cache, cli, config, environment, events, lanes, log, now, plain
+from steward import blobs, cache, cli, config, environment, events, lanes, log, now
 from steward.project import resolve, working_dir
 from steward.refusals import Refusal, Written, parts
 
@@ -244,7 +244,7 @@ def _section(connection: sqlite3.Connection, ident: str, section: str) -> None:
     """Index report `ident`'s `section`, a blob ref; one whose blob is not here yet (it syncs apart from its
     event) waits in `unindexed` for the refresh that finds it (`arrived`)."""
     try:
-        text = plain.text_of(connection.root, section)
+        text = blobs.text_of(connection.root, section)
     except (blobs.BlobError, OSError):
         connection.execute("INSERT INTO unindexed VALUES (?, ?)", (ident, section))
     else:

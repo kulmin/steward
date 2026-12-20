@@ -145,6 +145,14 @@ def get(root: Path, ref: str) -> bytes:
             os.close(descriptor)
 
 
+def text_of(root: Path, value: object) -> str:
+    """A message's text; long text was moved to a blob when its event was written."""
+    text = value if isinstance(value, str) else ""
+    if text.startswith(PREFIX) and SHA256.fullmatch(text.removeprefix(PREFIX)):
+        return get(root, text).decode(errors="replace")
+    return text
+
+
 def _directory(path: Path, dir_fd: int, *, make: bool = False) -> int:
     """A descriptor of the directory at `path`, by its name in the directory `dir_fd`, made first when `make`
     and it is missing. It is opened never through a link, so what steward then does relative to it stays in

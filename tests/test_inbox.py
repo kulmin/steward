@@ -7,7 +7,7 @@ from pathlib import Path
 from helpers import T0, forge, logged, masked, on_host, planted, report, steward
 
 from steward import blobs, events, filesystem, inbox, lanes
-from steward.plain import fitted
+from steward.log import fitted
 from steward.refusals import Written
 
 

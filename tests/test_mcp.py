@@ -15,12 +15,13 @@ from steward import (
     cache,
     codexhome,
     config,
+    dispatch,
     doctor,
     events,
     init,
     mcp,
     noask,
-    plain,
+    plainargv,
     process,
 )
 from steward.config import AGENTS, ConfigError
@@ -162,7 +163,7 @@ def test_an_http_server_s_header_comes_from_steward_secret_header_at_each_connec
     # The agent runs the helper at each connection, which prints the header JSON from the vault: the config
     # names the entry alone, as a lane reads it, in `/` (`mcp.IN_ROOT`'s reason), never the value (#389).
     project = catalogued('[mcp]\nservers = ["header-h"]\n', prefix="agents/app/")
-    worktree = plain.worktrees_dir(project.root) / "lane_x"
+    worktree = dispatch.worktrees_dir(project.root) / "lane_x"
     worktree.mkdir(parents=True)
     argv = mcp.arguments(project, mcp.rendered(project, "gate", agent), agent, worktree)
     if agent == "claude":
@@ -278,7 +279,7 @@ def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a
     assert sorted(os.listdir(home)) == ["AGENTS.md", "auth.json", "owner.config.toml"]
     assert os.readlink(Path(home, "auth.json")) == str(login)
     assert tomllib.loads(Path(home, "owner.config.toml").read_text()) == {"mcp_servers": owners}
-    assert argv[:7] == ["--dangerously-bypass-approvals-and-sandbox", *plain.NO_SERVERS_CODEX]
+    assert argv[:7] == ["--dangerously-bypass-approvals-and-sandbox", *plainargv.NO_SERVERS_CODEX]
     assert argv[argv.index("-p") + 1] == "owner" and "TOKEN" not in json.dumps(argv)
     assert argv[argv.index("-m") + 1] == "gpt-test"
     given = [value for option, value in itertools.pairwise(argv) if option == "-c"]
@@ -490,7 +491,7 @@ def test_a_stdio_server_starts_in_the_root_directory_never_in_the_lane_s_worktre
     # `npx` would run a package the lane put in its node_modules, with the server's vault entries.
     mcp.CATALOG.write_text(mcp.CATALOG.read_text().replace('command = "staging-mcp"', 'command = "pwd"'))
     project = catalogued('[mcp]\nservers = ["staging-w"]\n')
-    worktree = plain.worktrees_dir(project.root) / "lane_x"
+    worktree = dispatch.worktrees_dir(project.root) / "lane_x"
     worktree.mkdir(parents=True)
     argv = mcp.arguments(project, mcp.rendered(project, "coordinator", agent), agent, worktree)
     if agent == "claude":
@@ -509,7 +510,7 @@ def test_mcp_render_gives_each_agent_exactly_the_role_s_servers_with_vault_entry
     text = toml.read_text().replace('agent_prefix = ""', 'agent_prefix = "agents/app/"')
     text = text.replace("servers = []", 'servers = ["cloudflare", "dokploy-staging", "dokploy-prod"]')
     toml.write_text(re.sub(r"(?m)^\[mcp\.roles\].*$", '[mcp.roles]\nauthor = ["dokploy-staging"]', text))
-    worktree = plain.worktrees_dir(project) / "lane_x"
+    worktree = dispatch.worktrees_dir(project) / "lane_x"
     entries = ["DOKPLOY_API_KEY=agents/app/dokploy-staging", "DOKPLOY_URL=agents/app/dokploy-staging:URL"]
     expected = {
         "command": "/bin/sh",
@@ -539,7 +540,7 @@ def test_mcp_render_gives_each_agent_exactly_the_role_s_servers_with_vault_entry
 
     claude = render("claude")
     assert claude == ["--mcp-config", f"{worktree}.mcp.json"]
-    written = json.loads((plain.worktrees_dir(project) / "lane_x.mcp.json").read_text())
+    written = json.loads((dispatch.worktrees_dir(project) / "lane_x.mcp.json").read_text())
     assert written == {"mcpServers": {"dokploy-staging": {"type": "stdio", **expected}}}
     codex = render("codex")
     assert codex[::2] == ["-c"] * (len(codex) // 2)

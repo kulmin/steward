@@ -28,7 +28,8 @@ from helpers import (
 )
 
 from steward import events, lanes, lanewatch, process, watch
-from steward.plain import CUT, PlainBackend, fitted
+from steward.log import CUT, fitted
+from steward.plain import PlainBackend
 from steward.refusals import Written
 
 

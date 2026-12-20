@@ -95,7 +95,8 @@ class Lane:
         self.terminal: str | None = None
         # Why the last launch's agent exited, while the lane is `exited` or `asked` since: nothing runs it.
         self.exited: str | None = None
-        # The latest launch's exit, its event id and why, when its agent could not start (`plain.unstarted`).
+        # The latest launch's exit, its event id and why, when its agent could not start
+        # (`plainsupervise.unstarted`).
         self.unstarted: tuple[str, str] | None = None
         # Whether the latest launch is a relaunch whose supervisor recorded neither `lane.resumed` nor
         # `lane.exited` yet: one that ended so counts as one whose agent could not start
@@ -415,18 +416,18 @@ RECORD = {
     # `identity`: the tree's directory as its Orca start made it, or, before #574, as its first retire found
     # it, `<st_dev>:<st_ino>` (`orcatree.restored`)
     "identity": str,
-    "server": Path,  # the socket of steward's tmux server for a plain lane (`plain.server`), since #449
+    "server": Path,  # the socket of steward's tmux server for a plain lane (`plaintmux.server`), since #449
     "tmp": [Path],
-    # What a plain lane's agent's temporary roots are, set or unset (`plain.spawn`)
+    # What a plain lane's agent's temporary roots are, set or unset (`plainspawn.spawn`)
     "tmp_env": dict.fromkeys(TMP_NAMES, Path),
     # Whether the start made the agent its own temporary directory (`lanestart.start`), unrecorded before #427
     # `parking`: whether `handoff --park` told the lane to park (`handoffpark.park_lanes`)
     # `opened`: whether steward opened the lane's terminal, an Orca lane's (`orcastart.OrcaStart._launch`)
     **dict.fromkeys(("launched", "retired", "exited", "tmp_own", "parking", "opened"), bool),
     "argv": [events.ARGUMENT],
-    # A pid, as a C int, and whether ps could not tell its start time (`plain._identified`); `sent`, the epoch
-    # second before a new-session was sent, whether it relaunched, and the id of the lane's last event then
-    # (`plain.resolve`).
+    # A pid, as a C int, and whether ps could not tell its start time (`plainspawn._identified`); `sent`, the
+    # epoch second before a new-session was sent, whether it relaunched, and the id of the lane's last event
+    # then (`plainspawn.resolve`).
     "supervisor": {
         "pid": range(1, 2**31),
         "pid_start": str,
@@ -576,7 +577,7 @@ def host_roots(own: Path, environ: Mapping[str, str]) -> list[Path]:
 
 
 def _lives(root: Path, lane: str) -> bool:
-    from steward import plain, process  # plain imports this module
+    from steward import plainspawn, process  # plainspawn imports this module
 
     try:
         # First: a start that lets go of it after this has its agent on record or at work by then, for the
@@ -588,7 +589,7 @@ def _lives(root: Path, lane: str) -> bool:
         if launch.get("retired"):
             return False
         tree = launch.get("worktree")
-        return starts or plain.running(launch) or bool(tree and process.inside(tree)[0])
+        return starts or plainspawn.running(launch) or bool(tree and process.inside(tree)[0])
     except (OSError, Refused):  # the processes cannot be listed, or the lock not read
         return True
 

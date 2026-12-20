@@ -32,7 +32,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import arming, cache, dispatch, events, lanes, locks, orca, plain, process, watch
+from steward import arming, cache, dispatch, events, lanes, locks, log, orca, process, watch
 from steward.project import ProjectError
 from steward.refusals import Refusal, Refused, Written, parts
 
@@ -434,7 +434,7 @@ def _relaunch(app: tuple[int, str | None], argv: list[str], version: str, enviro
 
 
 def _failed(root: Path, environ: Mapping[str, str], what: str, said: str, error: Exception) -> None:
-    text = plain.fitted(f"{said}; steward tries again only for a newer version. The cause: ", *parts(error))
+    text = log.fitted(f"{said}; steward tries again only for a newer version. The cause: ", *parts(error))
     _log(root, environ, "restart.failed", f"restart:{what}", text)
 
 

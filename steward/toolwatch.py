@@ -14,8 +14,8 @@ from steward import (
     dispatch,
     events,
     handoffchecks,
+    log,
     owngit,
-    plain,
     renewal,
     secretclient,
     toolupdate,
@@ -68,10 +68,10 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
         with contextlib.suppress(*watch.ERRORS):  # none where the tool has no checkout steward may ask
             shown = ("rev-parse", "HEAD", "--symbolic-full-name", "HEAD")  # its commit, and its branch
             head = owngit.source_git(handoffchecks.tool_checkout()[0], *shown, check=False)
-        cause = plain.fitted(Written(head), f" {written}: ", *why.split()[0])
+        cause = log.fitted(Written(head), f" {written}: ", *why.split()[0])
         if cause in told:
             return
-        kind, data = "tool.stuck", {"cause": cause, "text": plain.fitted(*why)}
+        kind, data = "tool.stuck", {"cause": cause, "text": log.fitted(*why)}
     else:
         _FAILING.clear()
         if not (installs or told):

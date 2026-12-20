@@ -23,6 +23,7 @@ from steward import (
     blobs,
     cache,
     config,
+    dispatch,
     doctor,
     environment,
     events,
@@ -32,7 +33,8 @@ from steward import (
     lanes,
     mcp,
     orca,
-    plain,
+    plainspawn,
+    plainsupervise,
     refusals,
     repositories,
     watch,
@@ -311,8 +313,9 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
     # locked the other file (#238). Each is refused with its remedy (for a second name, its kind's remedy,
     # `events.linked`), or replaced, or kept.
     root, outside = tmp_path / "root", tmp_path / "outside"
-    worktree, environ = plain.worktrees_dir(root) / "lane_a", {**os.environ, "STEWARD_TMUX": "no-tmux"}
-    # A last supervisor tmux found no session of (`plain.resolve`): nothing for the relaunch to end first.
+    worktree, environ = dispatch.worktrees_dir(root) / "lane_a", {**os.environ, "STEWARD_TMUX": "no-tmux"}
+    # A last supervisor tmux found no session of (`plainspawn.resolve`): nothing for the relaunch to end
+    # first.
     record = {"backend": "plain", "worktree": str(worktree), "argv": ["true"], "supervisor": {"via": "tmux"}}
     for lane in ("lane_a", "lane_b"):
         lanes.write_record(root, lane, record)
@@ -329,11 +332,11 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
     target, write = {
         "lane log, spawn": (
             worktree.with_name("lane_a.log"),
-            lambda: plain.spawn(root, "lane_a", environ, relaunch=True),
+            lambda: plainspawn.spawn(root, "lane_a", environ, relaunch=True),
         ),
         "lane log, supervise": (
             worktree.with_name("lane_b.log"),  # a record with no agent: no supervisor runs one
-            lambda: plain.supervise(root, "lane_b", environ, relaunch=False),
+            lambda: plainsupervise.supervise(root, "lane_b", environ, relaunch=False),
         ),
         "mcp config": (
             worktree.with_name("lane_a.mcp.json"),
@@ -370,7 +373,7 @@ def test_a_fifo_or_link_planted_at_a_file_steward_writes_in_place_neither_hangs_
             raised.append(error)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(plain.subprocess, "Popen", popen)
+        patch.setattr(plainspawn.subprocess, "Popen", popen)
         thread = threading.Thread(target=run)
         thread.start()
         thread.join(5)
@@ -445,7 +448,7 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
     ident, ran = "exp_" + events.ulid(0), tmp_path / "ran"
     (cache.monitors_dir(root) / "checks").mkdir(parents=True)
     (cache.monitors_dir(root) / "checks" / ident).write_text(f"touch '{ran}'")
-    plain.worktrees_dir(root).mkdir()
+    dispatch.worktrees_dir(root).mkdir()
     # by hand, as `keep` would leave its lock there, which hides a lock taken through the link
     (cache.monitors_dir(root) / inbox.KEPT).write_text('["run_kept"]')
     beat = {"host": host, "pid": 1, "started_at": "2026-10-16T00:00:00Z", "last_beat": "2026-10-16T00:00:00Z"}
@@ -496,9 +499,9 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
         "launch record": (lambda: lanes.write_record(root, "lane_b", {"backend": "plain"}), None),
         "launch record, updated": (lambda: lanes.update_record(root, "lane_a", session="s"), None),
         "launch record, read": (lambda: lanes.record(root, "lane_a"), [None]),
-        "lane log": (lambda: plain.open_log(root, "lane_a").close(), None),
+        "lane log": (lambda: plainspawn.open_log(root, "lane_a").close(), None),
         "mcp config": (
-            lambda: mcp.arguments(config.load(root), (), "claude", plain.worktrees_dir(root) / "lane_a"),
+            lambda: mcp.arguments(config.load(root), (), "claude", dispatch.worktrees_dir(root) / "lane_a"),
             None,
         ),
         "kept runs": (lambda: inbox.keep(root, "run_a", True), None),

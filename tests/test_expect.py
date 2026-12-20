@@ -15,7 +15,7 @@ from steward import cache, events, inbox, lanes, locks, relay, watch
 from steward import expect as expect_module
 from steward import orca as orca_module
 from steward.expect import tick as expectations_tick
-from steward.plain import CUT, fitted
+from steward.log import CUT, fitted
 from steward.refusals import Written
 
 

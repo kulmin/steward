@@ -14,8 +14,8 @@ from lanefixtures import data_of, fake_orca, git
 
 from steward import inbox, lanes, lanewatch, watch
 from steward import orca as orca_module
+from steward.log import fitted
 from steward.orcabackend import OrcaBackend
-from steward.plain import fitted
 from steward.refusals import Written
 
 

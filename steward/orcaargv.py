@@ -11,7 +11,7 @@ import stat
 import tomllib
 from pathlib import Path
 
-from steward import codexhome, events, plainargv
+from steward import codexhome, plainargv, safefiles
 from steward.config import Config
 from steward.dispatch import worktrees_dir
 from steward.mcp import Server, claude_flags
@@ -140,7 +140,7 @@ def _disabled_tracked(folder: Path, names: set[str], *, root: bool = False) -> l
         except FileNotFoundError:
             return []
     try:
-        held = tomllib.loads(events.contents(path, top=folder).decode()).get("mcp_servers", {})
+        held = tomllib.loads(safefiles.contents(path, top=folder).decode()).get("mcp_servers", {})
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         why: tuple[str, ...] = ("steward cannot read it as TOML: ", *parts(error))
     else:

@@ -20,7 +20,21 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from steward import cache, clock, events, lanes, lease, log, process, refusals, relay, watch
+from steward import (
+    cache,
+    clock,
+    eventread,
+    events,
+    lanes,
+    lease,
+    log,
+    process,
+    refusals,
+    relay,
+    safefiles,
+    shapes,
+    watch,
+)
 from steward.project import resolve, working_dir
 from steward.refusals import Refused
 from steward.renewal import RENEWED, Renewal
@@ -164,7 +178,7 @@ def _watch(
         file, actor = directory / f"{name}.json", f"monitor:{kind}"
         host = kept.get("host") or events.host_id(root, environ, create=True)
         # none yet, or one written by hand
-        earlier = kept if "cursor" in kept else events.stored(file, cache.MONITOR, top=directory.parent) or {}
+        earlier = kept if "cursor" in kept else shapes.stored(file, cache.MONITOR, top=directory.parent) or {}
         beat = clock.iso(clock.now(environ))
         monitor = {"host": host, "pid": os.getpid()}
         monitor |= {"started_at": kept.get("started_at", beat), "last_beat": beat}
@@ -324,10 +338,10 @@ def _holds(
 
 def _cursor(monitor: dict) -> str | None:
     """The last event the watcher printed, as its start and stop record it: only an id steward makes
-    (`events.ID`), as a hand or a lane may write the watcher's file, a few KB long, and its event would then
-    need a blob, whose store a lane may have planted (#291)."""
+    (`eventread.ID`), as a hand or a lane may write the watcher's file, a few KB long, and its event would
+    then need a blob, whose store a lane may have planted (#291)."""
     last = monitor["last_event"]
-    return last if last and events.ID.fullmatch(last) else None
+    return last if last and eventread.ID.fullmatch(last) else None
 
 
 def _emit(
@@ -369,4 +383,4 @@ def _emit(
 
 
 def _save(root: Path, file: Path, monitor: dict) -> None:
-    events.replace(file, json.dumps(monitor), top=events.local_dir(root))
+    safefiles.replace(file, json.dumps(monitor), top=safefiles.local_dir(root))

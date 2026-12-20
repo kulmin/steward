@@ -35,6 +35,7 @@ from steward import (
     config,
     dispatch,
     environment,
+    eventread,
     events,
     filesystem,
     handoffchecks,
@@ -54,6 +55,7 @@ from steward import (
     resumecode,
     resumelease,
     resumesync,
+    samefile,
     secretclient,
     secretsocket,
     secrettool,
@@ -124,7 +126,7 @@ def _resume(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> No
             _say(said if guarded else f"WARN: {said}")
         _secrets(root, project, environ)
         cache.refresh(root, rebuild=True).close()
-        above = events.latest(root, environ)[0]
+        above = eventread.latest(root, environ)[0]
         _say(f"cache: rebuilt from the logs; this host's events take clocks above {above}")
         _run(root, project, previous, environ)
         _report(root, zone, environ)
@@ -211,9 +213,9 @@ def _run(root: Path, project: config.Config, previous: lease.Lease | None, envir
     epoch, is recorded ended (`run.ended`), unless a `run.ended` of it is in the log: its own handoff's, or a
     resume's of it. A run of this host's that a `run.ended` after its start ended is never kept: a new one
     starts. A run event whose data holds a key of a type steward never writes there, which the synced logs may
-    hold, is an invalid line the cache skips with a warning (`events.SHAPES`), so nothing of it reaches what
-    resume writes."""
-    here, epoch = events.host_id(root, environ, create=True), events.latest(root, environ)[1]
+    hold, is an invalid line the cache skips with a warning (`eventread.SHAPES`), so nothing of it reaches
+    what resume writes."""
+    here, epoch = events.host_id(root, environ, create=True), eventread.latest(root, environ)[1]
     connection = cache.refresh(root)
     try:
         rows = connection.execute(
@@ -249,7 +251,7 @@ def _run(root: Path, project: config.Config, previous: lease.Lease | None, envir
     chosen, reason = environment.backend(project.backend, orcacoordinator.in_terminal(environ, root))
     if chosen == "orca":  # only with the evidence that this is the root's coordinator terminal (#124)
         at, why = orcacoordinator.coordinator(environ)
-        if at is None or not events.same(at, root):
+        if at is None or not samefile.same(at, root):
             elsewhere = "the orca backend is chosen, but this is no Orca terminal of the root's coordinator ("
             raise Refusal(elsewhere, *why, f"); run `steward resume` in one at {root}")
         orcabackend.require(environ, reason)

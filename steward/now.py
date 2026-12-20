@@ -33,12 +33,14 @@ from steward import (
     checks,
     clock,
     config,
+    eventread,
     events,
     expect,
     gitrun,
     lanes,
     leaselog,
     log,
+    shapes,
     watch,
 )
 from steward.lanes import as_text
@@ -115,7 +117,7 @@ def sections(
         elif row["status"] == "exited":
             exited.append(f"{row['id']}  {kind}  {where(row)}: {state.exited}")
         elif row["status"] == "stopped":
-            receipt = events.parsed(row["retire_receipt"]) or {}  # a lane.stopped's data
+            receipt = shapes.parsed(row["retire_receipt"]) or {}  # a lane.stopped's data
             reason = as_text(receipt.get("reason")) or "-"
             stopped.append(f"{row['id']}  {kind}  {where(row)}: {reason}")
         elif row["status"] == "parked":  # what `steward resume` lists for its re-dispatch (§6.6 step 8)
@@ -357,7 +359,7 @@ def run_unpin(args: argparse.Namespace) -> int:
 # The `pins` table, projected from the events (DESIGN §3).
 def _project(connection: sqlite3.Connection, event: dict) -> None:
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
-    if not isinstance(data.get("id"), str) or not events.ID.fullmatch(data["id"]):  # as `unpin` names it
+    if not isinstance(data.get("id"), str) or not eventread.ID.fullmatch(data["id"]):  # as `unpin` names it
         return
     if event["kind"] == "pin.added":
         connection.execute(

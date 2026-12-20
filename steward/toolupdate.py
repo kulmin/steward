@@ -20,7 +20,6 @@ from pathlib import Path
 
 from steward import (
     dispatch,
-    events,
     filesystem,
     gitfetch,
     gitrun,
@@ -30,6 +29,7 @@ from steward import (
     process,
     renewal,
     repositories,
+    safefiles,
 )
 from steward.refusals import Marked, Refusal, Refused, Written, parts
 
@@ -69,7 +69,7 @@ def update(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
     owngit.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
     tool, slug = handoffchecks.tool_checkout()
     started = owngit.source_git(tool, "rev-parse", "HEAD")  # before the lock, which another's update holds
-    local = events.local_dir(tool.parent.parent)
+    local = safefiles.local_dir(tool.parent.parent)
     cause = "steward cannot take the lock of the tool's update, so it does not update it"
     with locks.locked(
         local / "tool.lock", top=local, cause=cause, timeout=math.inf, until=lambda: process.cancelled
@@ -77,18 +77,20 @@ def update(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
         if not alone:
             raise process.Cancelled
         branch, head = _pulled(tool, slug)
-        record = (top := events.local_dir(root)) / INSTALLED
+        record = (top := safefiles.local_dir(root)) / INSTALLED
         try:
-            installed = events.contents(record, whose="steward", top=top)
+            installed = safefiles.contents(record, whose="steward", top=top)
         except FileNotFoundError:
             installed = None
-        except OSError as error:  # a link or a FIFO there refuses with its own line (`events.planted`)
+        except OSError as error:  # a link or a FIFO there refuses with its own line (`safefiles.planted`)
             if error.strerror:
                 filesystem.unlooked(error)
             raise
         if installs := installed != f"{head}\n".encode():
             _install(tool, output)
-            repositories.written(record, stat.S_IFREG, lambda: events.replace(record, f"{head}\n", top=top))
+            repositories.written(
+                record, stat.S_IFREG, lambda: safefiles.replace(record, f"{head}\n", top=top)
+            )
     ran = "and installed again" if installs else "installed"
     said = f"tool: {tool} holds origin's {branch}, at {head[:12]}, {ran}"
     return said, head != started or bool(renewal.changed()), installs

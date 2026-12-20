@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, fed_after, needs, on_host, steward
 
-from steward import cache, clock, events, lanecmd, lanes, refusals
+from steward import cache, clock, eventread, events, lanecmd, lanes, refusals, safefiles
 from steward.clock import Hlc
 
 
@@ -38,7 +38,7 @@ def foreign_line(id, hlc, kind="note", **fields):
 
 
 def other_host_file(root):
-    directory = events.log_dir(root) / "other-0000"
+    directory = eventread.log_dir(root) / "other-0000"
     directory.mkdir(exist_ok=True)
     return directory / "2026-10-16.jsonl"
 
@@ -181,9 +181,9 @@ def test_a_local_file_over_the_bound_reads_as_one_steward_did_not_write(project,
     for path in (lanes.record_path(project, "lane_1"), cache.monitors_dir(project) / "x.json"):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
-    monkeypatch.setattr(events, "MAX_FILE", len(text))
+    monkeypatch.setattr(safefiles, "MAX_FILE", len(text))
     assert lanes.record(project, "lane_1") == json.loads(text)
-    monkeypatch.setattr(events, "MAX_FILE", len(text) - 1)
+    monkeypatch.setattr(safefiles, "MAX_FILE", len(text) - 1)
     assert lanes.record(project, "lane_1") is None
     connection = cache.refresh(project)
     try:
@@ -233,7 +233,7 @@ def test_an_event_that_arrives_late_but_sorts_earlier_replays_the_projections(pr
     file.write_bytes(foreign_line("01B", "1792097240991-0000", subject="pr:1"))
     assert pins() == [("pr:1", "01B")]
     # Syncthing delivers a third host's earlier event only now.
-    late = events.log_dir(project) / "late-0000"
+    late = eventread.log_dir(project) / "late-0000"
     late.mkdir()
     (late / "2026-10-16.jsonl").write_bytes(foreign_line("01A", "1792097240990-0000", subject="pr:1"))
     assert pins() == [("pr:1", "01B")]
@@ -289,7 +289,7 @@ def test_deleting_the_cache_rebuilds_to_identical_results(project):
     cache.path(project).unlink()
     assert cached(project) == before
     assert [row["text"] for row in before] == ["one", "two", "three", "four"]
-    assert len(events.log_files(project)) == 3
+    assert len(eventread.log_files(project)) == 3
     connection = cache.refresh(project)
     assert connection.execute("SELECT kind, ref, text FROM search ORDER BY ref").fetchall() == search
     matches = connection.execute("SELECT ref FROM search WHERE search MATCH 'three'").fetchall()
@@ -339,7 +339,7 @@ def test_a_cache_sqlite_reads_as_no_database_refuses_in_one_line_with_a_remedy_t
         refused = steward(*command, cwd=project, timeout=30)
         assert refused.returncode == 1 and len(refused.stderr.splitlines()) == 1, refused.stderr
         assert f"{database} is no database SQLite can read (" in refused.stderr
-        assert events.CACHE_REMEDY in refused.stderr
+        assert safefiles.CACHE_REMEDY in refused.stderr
     for suffix in ("", "-journal", "-wal", "-shm"):  # the remedy
         Path(f"{database}{suffix}").unlink(missing_ok=True)
     after = steward("log", cwd=project)
@@ -424,7 +424,7 @@ def test_a_cache_steward_cannot_clear_refuses_with_a_remedy_that_recovers_it(pro
             cache.refresh(project, rebuild=rebuild)
         said = str(caught.value)
         assert said.startswith(f"{cache.path(project)} holds a database steward cannot clear (")
-        assert said.endswith(events.CACHE_REMEDY)
+        assert said.endswith(safefiles.CACHE_REMEDY)
     for suffix in ("", "-journal", "-wal", "-shm"):  # the remedy
         Path(f"{cache.path(project)}{suffix}").unlink(missing_ok=True)
     assert [row["text"] for row in cached(project)] == ["kept"]
@@ -603,7 +603,7 @@ def test_a_refresh_that_rebuilds_midway_warns_of_each_invalid_line_once(project,
     vanishing = other_host_file(project)
     vanishing.write_bytes(foreign_line("01A", "1792097240990-0000"))
     cached(project)
-    late = events.log_dir(project) / "late-0000"
+    late = eventread.log_dir(project) / "late-0000"
     late.mkdir()
     (late / "2026-10-16.jsonl").write_bytes(b"not an event\n")
     vanishing.unlink()  # found only once every file is read, so the refresh reads them all again
@@ -668,7 +668,7 @@ def test_a_cache_column_that_is_not_utf8_refuses_with_the_remedy(project):
     said = lanecmd.recordable(*refusals.parts(caught.value))
     assert said == (
         f"{WITHHELD}{cache.path(project)} is no database SQLite can read (withheld), so steward does not use"
-        f" it: while no steward process or lane runs, {events.CACHE_REMEDY}"
+        f" it: while no steward process or lane runs, {safefiles.CACHE_REMEDY}"
     )
 
 
@@ -709,7 +709,7 @@ def test_a_day_file_past_memory_reads_its_long_line_as_malformed(project):
 
 def test_a_line_past_the_bound_is_skipped_and_never_read_again(project, monkeypatch, capsys):
     first, second = foreign_line("01A", "1792097240990-0000"), foreign_line("01B", "1792097240991-0000")
-    monkeypatch.setattr(events, "MAX_READ", len(first) - 1)  # a line's newline is not counted
+    monkeypatch.setattr(eventread, "MAX_READ", len(first) - 1)  # a line's newline is not counted
     file = other_host_file(project)
     file.write_bytes(first + b"x" * len(first) + b"\n" + b"y" * len(first) + b"\n" + b"z" * (len(first) - 1))
     assert ids(project) == ["01A"]

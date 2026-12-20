@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from steward import cache, events
+from steward import cache, eventread
 from steward.clock import Hlc
 
 EVENTS, HOSTS, DAYS = 100_000, 2, 50
@@ -19,7 +19,7 @@ def test_rebuild_of_100k_events(project):
     start = 1_792_000_000_000
     per_file = EVENTS // (HOSTS * DAYS)
     for host in range(HOSTS):
-        directory = events.log_dir(project) / f"host{host}-0000"
+        directory = eventread.log_dir(project) / f"host{host}-0000"
         directory.mkdir()
         for day in range(DAYS):
             lines = []

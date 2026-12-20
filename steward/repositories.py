@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TypeVar
 
-from steward import config, events, filesystem, gitfetch, gitrun, locks, log, refusals, syncrules
+from steward import config, filesystem, gitfetch, gitrun, locks, log, refusals, samefile, syncrules
 from steward.project import ProjectError, registry_path
 from steward.refusals import Denied, Marked, Refusal, Refused, Written, restorable
 
@@ -61,7 +61,7 @@ def clone(root: Path, repo: config.Repo) -> Path:
                 f"{staging} is a link, which steward never makes there, so it neither deletes it nor clones "
                 "there; move it away"
             )
-        failed = filesystem.delete(Path(events.real(staging.parent)) / staging.name)
+        failed = filesystem.delete(Path(samefile.real(staging.parent)) / staging.name)
         if filesystem.probe(bool, staging, follow=False):  # anything there still, as a mode is never 0
             why = f" ({failed[1].strerror or failed[1]})" if failed else ""
             left = (f"{staging} holds what a clone cut off left, which steward could not delete{why}",)
@@ -155,7 +155,7 @@ def written(path: Path, kind: int, write: Callable[[], T]) -> T:
     refused on an OSError, never with the system's words alone (B10's rule, a cause only where a check shows
     it): something else there as a look shows it (`filesystem.other`), else the system's words behind
     steward's cause, one the owner's bits clear (`restorable`) with them back as the step (`locks.refused`),
-    any other's with the step to correct it. One of steward's own lines (`events.planted`'s) passes as it
+    any other's with the step to correct it. One of steward's own lines (`safefiles.planted`'s) passes as it
     is."""
     try:
         return write()

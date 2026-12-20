@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import environment, events, lanes
+from steward import environment, lanes, samefile
 from steward.project import working_dir
 from steward.refusals import Written
 
@@ -30,7 +30,7 @@ def in_terminal(environ: Mapping[str, str], at: Path | None) -> tuple[bool, tupl
             return False, (f"ORCA_* inherited through {multiplexer} (${variable} is set); they name ", *named)
     if at is None:
         return False, ("no project or lane worktree to compare ORCA_* with; they name ", *named)
-    if not path or not events.same(path, at):
+    if not path or not samefile.same(path, at):
         return False, (f"ORCA_* are not for {at}; they name ", *named)
     return True, named
 
@@ -51,7 +51,7 @@ def coordinator(environ: Mapping[str, str], pull: bool = False) -> tuple[Path | 
     path = environ.get("ORCA_WORKTREE_ID", "").partition("::")[2]
     if not path:
         return None, ("ORCA_WORKTREE_ID is not set",)
-    root = Path(events.real(path))
+    root = Path(samefile.real(path))
     if not ((root / "project.toml").is_file() and (root / ".git").is_dir()):
         return None, ("ORCA_WORKTREE_ID names ", Written(str(root)), ", which is no project root")
     served = {name: value for name, value in environ.items() if not (pull and name in MULTIPLEXERS)}

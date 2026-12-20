@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from steward import events
+from steward import safefiles, samefile
 from steward.project import working_dir
 
 if TYPE_CHECKING:  # which imports this module
@@ -160,14 +160,14 @@ def codex_dir(environ: Mapping[str, str]) -> str:
 
 def worktrees_dir(root: Path) -> Path:
     """Every backend's lane worktrees, and plain lanes' logs, machine-local: `<root>/local/worktrees/`."""
-    return events.local_dir(root) / "worktrees"
+    return safefiles.local_dir(root) / "worktrees"
 
 
 def new_tree(root: Path, lane: str) -> Path:
     """Where a backend's `prepare` makes the lane's worktree, in `worktrees_dir`, made with no link on the way
-    (`events.beneath`), so none a lane put there before leads the record's real path or git's checkout
+    (`safefiles.beneath`), so none a lane put there before leads the record's real path or git's checkout
     elsewhere (#227). Both go by path after the walk (DESIGN §2)."""
-    os.close(events.beneath(events.local_dir(root), worktrees_dir(root), make=True))
+    os.close(safefiles.beneath(safefiles.local_dir(root), worktrees_dir(root), make=True))
     return worktrees_dir(root) / lane
 
 
@@ -188,5 +188,5 @@ def resolved(launch: dict) -> list[Path]:
     steward's record has only the tree's `worktree`: its `local/` is taken as it resolves now, an owner's link
     there or above it trusted, and `local/worktrees` and the tree itself are still checked."""
     worktree = Path(launch["worktree"])
-    tree = Path(launch.get("resolved") or Path(events.real(worktree.parents[1]), *worktree.parts[-2:]))
+    tree = Path(launch.get("resolved") or Path(samefile.real(worktree.parents[1]), *worktree.parts[-2:]))
     return [tree, *([Path(launch["gitdir"])] if launch.get("gitdir") else [])]

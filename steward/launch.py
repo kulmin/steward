@@ -30,6 +30,7 @@ from steward import (
     orcaargv,
     orcacoordinator,
     restart,
+    safefiles,
 )
 from steward.config import AGENTS, LANE_KINDS
 from steward.noask import NO_ASK_CLAUDE
@@ -156,7 +157,7 @@ def _record(
     adopted, refused first while another root is on record, with what is `known` of its conversation. One
     step, under a lock of the record's directory alone, so `steward root` waits for no adoption's lease and no
     adoption writes over its record."""
-    with locks.flocked(events.beneath(events.local_dir(root), cache.monitors_dir(root), make=True)):
+    with locks.flocked(safefiles.beneath(safefiles.local_dir(root), cache.monitors_dir(root), make=True)):
         if session:
             arming.claimed(root, session)
         events.append(root, "root.started", actor="root", data=data, environ=environ)

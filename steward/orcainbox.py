@@ -11,7 +11,7 @@ import re
 import time
 from collections.abc import Callable
 
-from steward import cache, events, lanes, locks, log, orca, orcamessages
+from steward import cache, events, lanes, locks, log, orca, orcamessages, safefiles, shapes
 from steward.refusals import Marked, Refusal, Written, parts
 
 # Orca message type → the steward event a lane's message of that type is.
@@ -147,25 +147,25 @@ class OrcaInbox:
 
     def _requests(self) -> dict[str, list]:
         """The checks on record by Run (`_request`), each only in the form steward writes: a hand or a lane
-        may write there, and a value reaches argv only once it fits (`events.stored`), so any other is none,
+        may write there, and a value reaches argv only once it fits (`shapes.stored`), so any other is none,
         and the next record clears it."""
-        local, shape = events.local_dir(self.root), (str, REQUEST_WAIT)
-        stored = events.stored(cache.monitors_dir(self.root) / REQUEST, {}, top=local) or {}
+        local, shape = safefiles.local_dir(self.root), (str, REQUEST_WAIT)
+        stored = shapes.stored(cache.monitors_dir(self.root) / REQUEST, {}, top=local) or {}
         return {
             run: request
             for run, request in stored.items()
-            if events.fits(request, shape) and REQUEST_ID.fullmatch(request[0])
+            if shapes.fits(request, shape) and REQUEST_ID.fullmatch(request[0])
         }
 
     def _requested(self, run: str, request: list | None) -> None:
         """Put the pull's check of `run` on record (`_request`), or, with None, forget it."""
-        local = events.local_dir(self.root)
+        local = safefiles.local_dir(self.root)
         requests = {other: each for other, each in self._requests().items() if other != run}
         try:
             text = json.dumps(requests | ({run: request} if request else {}))
-            events.replace(cache.monitors_dir(self.root) / REQUEST, text, top=local)
+            safefiles.replace(cache.monitors_dir(self.root) / REQUEST, text, top=local)
         except OSError as error:
-            if error.errno is None:  # a planted or linked file's refusal, steward's own (`events.replace`)
+            if error.errno is None:  # a planted or linked file's refusal, steward's own (`safefiles.replace`)
                 raise
             cause = "steward cannot record its Orca inbox pull, so it pulls nothing"
             raise Refusal(*locks.refused(cause, local, error)) from None

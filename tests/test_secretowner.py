@@ -12,7 +12,7 @@ from helpers import CHECKOUT, LOCKED, TIMEOUT, steward
 from secretagentfixtures import LOOKS, keepassxc, nowhere, on_path, os_keyring, terminal, unlocked
 from secretfixtures import PASSWORD, SEEN, SHAPED, configure, logged, owned, secret_events
 
-from steward import cli, events, secretsocket
+from steward import cli, safefiles, secretsocket
 
 # The fixture of secret's tests
 vault = secretfixtures.vault
@@ -107,7 +107,7 @@ def test_unlock_refuses_every_check_but_the_password_s_before_its_prompt(vault, 
         f"Operation not permitted: '{folder}'",
         "socket: a directory": f"{sock} is a link, a FIFO or another file steward did not make: remove it, "
         "and steward makes it anew",
-        "socket: a link": f"{sock} is a link, so steward does not use it: {events.REMEDY}. It leads to: "
+        "socket: a link": f"{sock} is a link, so steward does not use it: {safefiles.REMEDY}. It leads to: "
         "elsewhere",
         "vault: absent": f"refused: there is no vault at {kdbx}; put the vault there, then unlock again",
         "vault: a FIFO": f"refused: steward cannot open the vault at {kdbx}. The system said: [Errno 22] not "

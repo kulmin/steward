@@ -24,7 +24,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
-from steward import events, keepassxc, renewal, secretsocket
+from steward import keepassxc, renewal, safefiles, secretsocket
 from steward.events import EventError
 from steward.refusals import Marked, Refusal, Refused, Written, parts
 
@@ -64,10 +64,10 @@ def unheld(*kept: int) -> None:
 
 def unplanted(folder: Path) -> None:
     """In the agent's `folder`: refused for anything but a socket at the socket's name, by `lstat` alone
-    (`events.planted`), never a bind, so a `lock` meanwhile still finds no socket or a killed agent's."""
+    (`safefiles.planted`), never a bind, so a `lock` meanwhile still finds no socket or a killed agent's."""
     with contextlib.suppress(FileNotFoundError):  # a killed agent's socket goes at the bind
         if not stat.S_ISSOCK(os.lstat(secretsocket.SOCKET).st_mode):
-            raise events.planted(folder / secretsocket.SOCKET)
+            raise safefiles.planted(folder / secretsocket.SOCKET)
 
 
 def openable(vault: keepassxc.KeePassXC) -> None:
@@ -105,10 +105,10 @@ def listening(listener: socket.socket, vault: keepassxc.KeePassXC) -> os.stat_re
 def _readable(path: Path, what: str, fix: str) -> io.FileIO:
     """The vault or its key file at `path`, open unbuffered, so a read takes no more than it asks; else
     refused by its cause where only keepassxc-cli's exit 1 after the prompt would show it, as for a wrong
-    password (#423): absent, or no regular file steward can open (`events.regular`), with the system's
+    password (#423): absent, or no regular file steward can open (`safefiles.regular`), with the system's
     words."""
     try:
-        return os.fdopen(events.regular(path, os.O_RDONLY), "rb", buffering=0)
+        return os.fdopen(safefiles.regular(path, os.O_RDONLY), "rb", buffering=0)
     except FileNotFoundError:
         raise Refusal(f"refused: there is no {what} at {path}; {fix}, then unlock again") from None
     except OSError as error:

@@ -30,7 +30,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from steward import events, locks, log, orcacoordinator, process
+from steward import locks, log, orcacoordinator, process, safefiles
 from steward.refusals import Marked, Parted, Written, parts
 
 REACH_TIMEOUT = 5.0
@@ -257,7 +257,7 @@ def call(
 
 def _result(verb: str, code: int, out: str, err: str) -> dict:
     try:
-        document = json.loads(out)  # not `events.parsed`, whose None is also the answer `null`
+        document = json.loads(out)  # not `shapes.parsed`, whose None is also the answer `null`
     except (ValueError, RecursionError):  # not JSON, or nested deeper than the decoder reads
         said = _said(out, err)
         raise Unanswered(f"{verb} exited {code}" + (": " if said else " with no output"), said=said) from None
@@ -305,7 +305,7 @@ def _alone(root: Path, cause: str) -> contextlib.AbstractContextManager[bool]:
     of one path that overlap both add it, and every `run-create` makes a new Run and rebinds the coordinator
     to it. Both are the project's own (its root and clones, its coordinator's Run), so the lock is too. The
     system's refusal of it gives steward's `cause` first (`locks.locked`)."""
-    local = events.local_dir(root)
+    local = safefiles.local_dir(root)
     return locks.locked(
         local / "orca.lock", top=local, cause=f"steward cannot take its Orca lock, so {cause}"
     )

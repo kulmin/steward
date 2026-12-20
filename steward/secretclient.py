@@ -23,6 +23,7 @@ from steward import (
     locks,
     oskeyring,
     renewal,
+    safefiles,
     secretrequest,
     secretsocket,
     secretstart,
@@ -94,7 +95,7 @@ def lock(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     cause = "steward cannot take the vault's lock, so it cannot tell whether the agent ended"
     with locks.locked(
         secretsocket.agent_folder(root) / secretsocket.LOCK,
-        top=events.local_dir(root),
+        top=safefiles.local_dir(root),
         cause=cause,
         timeout=secretsocket.WAIT,
     ) as free:

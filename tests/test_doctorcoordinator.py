@@ -9,7 +9,20 @@ import pytest
 from doctorfixtures import FIXTURE_RUN, READS, in_orca
 from helpers import ADOPT, FIXTURES, ORCA_FAKES, STEP, limit_lanes, set_memory, write_script
 
-from steward import arming, cache, clock, doctor, events, inbox, lanes, now, process, watch
+from steward import (
+    arming,
+    cache,
+    clock,
+    doctor,
+    eventread,
+    events,
+    inbox,
+    lanes,
+    now,
+    process,
+    safefiles,
+    watch,
+)
 from steward.config import load
 from steward.project import register, registry_path
 from steward.refusals import RESTORE
@@ -183,8 +196,8 @@ def test_doctor_judges_the_watchers_by_the_agent_of_the_root_steward_root_armed_
     # remedy; once it ended (here a start time not its pid's), the root to come is `dispatch.agent`'s (#582).
     started = process.start_time(os.getpid()) if runs else "0"
     armed = {"pid": os.getpid(), "started": started, "agent": "codex"}
-    events.replace(
-        cache.monitors_dir(project) / arming.ROOT, json.dumps(armed), top=events.local_dir(project)
+    safefiles.replace(
+        cache.monitors_dir(project) / arming.ROOT, json.dumps(armed), top=safefiles.local_dir(project)
     )
     assert load(project).agent == "claude"
     report = doctor.diagnose(str(project), dict(os.environ), project)
@@ -203,15 +216,15 @@ def test_a_watcher_lock_doctor_cannot_read_gives_steward_s_cause_first(project, 
     # The system's words, shaped as a step, come behind their marker, after steward's cause and, for a
     # permission bit, the owner's bits back on `local/` (#356). No bit of the owner's clears the EPERM of
     # macOS privacy controls, faked here, so it gets no step (#440).
-    beneath = events.beneath
+    beneath = safefiles.beneath
 
     def refused(top, directory, **kwargs):  # the watchers' locks' directory, as the system refuses it
-        if directory == events.local_dir(project) / "monitors":
+        if directory == safefiles.local_dir(project) / "monitors":
             raise OSError(code, STEP)  # PermissionError for EACCES and EPERM
         return beneath(top, directory, **kwargs)
 
-    events.local_dir(project).mkdir(exist_ok=True)  # as it is when the system refuses what lies below it
-    monkeypatch.setattr(events, "beneath", refused)
+    safefiles.local_dir(project).mkdir(exist_ok=True)  # as it is when the system refuses what lies below it
+    monkeypatch.setattr(safefiles, "beneath", refused)
     report = doctor.diagnose(str(project), dict(os.environ), project)
     (check,) = [check for check in report["checks"] if check["name"] == "watchers"]
     first = watch.instances(project)[0]
@@ -230,7 +243,7 @@ def test_doctor_warns_when_the_logs_run_more_than_a_day_past_this_hosts_clock(pr
     written = events.append(project, "note", actor="root", data={"text": "x"}, environ=os.environ)
     assert clock_checks(dict(os.environ)) == []
     behind = {**os.environ, "STEWARD_CLOCK": "2026-01-01T00:00:00Z"}
-    day = events.log_dir(project) / written["host"] / f"{clock.Hlc.parse(written['hlc']).date()}.jsonl"
+    day = eventread.log_dir(project) / written["host"] / f"{clock.Hlc.parse(written['hlc']).date()}.jsonl"
     number = len(day.read_text().splitlines())
     assert clock_checks(behind) == [
         (

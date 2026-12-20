@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import BinaryIO
 
-from steward import environment, events, lanes, locks
+from steward import environment, lanes, locks, safefiles, shapes
 from steward.project import working_dir
 from steward.refusals import Marked, Refusal, Written
 
@@ -61,11 +61,11 @@ def recorded(root: Path, path: str, held: int | None) -> None:
         there = False
     if not there or not stat.S_ISREG(made.st_mode):
         raise Refusal(UNHELD)
-    local = events.local_dir(root)
+    local = safefiles.local_dir(root)
     cause = "steward cannot take the lock of its record of the files `--to-file` makes, so it reads nothing"
     with locks.locked(local / f"{MADE}.lock", top=local, cause=cause):
         kept = [each for each in left(root) if each != resolved]
-        events.replace(local / MADE, json.dumps([*kept, resolved]), top=local)
+        safefiles.replace(local / MADE, json.dumps([*kept, resolved]), top=local)
 
 
 def left(root: Path) -> list[str]:
@@ -74,8 +74,8 @@ def left(root: Path) -> list[str]:
     directory on its own path for a link to `vault/`, and a file's device and inode tell nothing then, as the
     vault's next save may take the inode of the file the lane removed (#451). A hand may write the record, so
     it counts only of its shape."""
-    local = events.local_dir(root)
-    paths = events.stored(local / MADE, [Path], top=local) or []
+    local = safefiles.local_dir(root)
+    paths = shapes.stored(local / MADE, [Path], top=local) or []
     return [path for path in paths if os.path.realpath(path) == path and os.path.isfile(path)]
 
 

@@ -10,7 +10,7 @@ import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import events
+from steward import safefiles
 from steward.dispatch import OWNER_CODEX_HOME, owner_codex_home
 from steward.mcp import _toml
 from steward.project import _string
@@ -22,9 +22,9 @@ OWNER = "owner"  # the Codex root's profile, `<OWNER>.config.toml` in its home (
 def codex_home(root: Path, name: str) -> Path:
     """The `CODEX_HOME` of a Codex Orca lane, by its id, or of the root session (`name` "root", which no lane
     id is), in the root's `local/` as it resolves, the owner's link there followed and no other
-    (`events.beneath`), so the path on record has no link a removal refuses (`linkcheck.linked`) and none
+    (`safefiles.beneath`), so the path on record has no link a removal refuses (`linkcheck.linked`) and none
     below `local/` leads it out: its login a link to the owner's, and no user config (`link_login`)."""
-    return Path(os.path.realpath(events.local_dir(root)), "codex", name)
+    return Path(os.path.realpath(safefiles.local_dir(root)), "codex", name)
 
 
 def codex_env(environ: Mapping[str, str], home: Path) -> dict[str, str]:
@@ -52,7 +52,7 @@ def link_login(environ: Mapping[str, str], home: Path) -> None:
             f"the owner's Codex login, {login}, is no file: log in with `codex login` there, or start again"
             " with CODEX_HOME the owner's home that holds it and STEWARD_OWNER_CODEX_HOME unset"
         )
-    descriptor = events.beneath(home.parents[1], home, make=True)
+    descriptor = safefiles.beneath(home.parents[1], home, make=True)
     try:
         os.fchmod(descriptor, 0o700)
         try:
@@ -94,11 +94,11 @@ def owner_servers(environ: Mapping[str, str], home: Path, names: set[str]) -> tu
     user config names (`owner_config`), as a plain `codex` reads it, but one named as a server of the
     coordinator's set, `names`, which wins, as its `--mcp-config` does for a Claude root (#649), and return
     why it holds none, which `steward root` prints. Written anew at each start, through no link
-    (`events.replace`), so it holds what that config holds now and nothing reaches the owner's home; in a
+    (`safefiles.replace`), so it holds what that config holds now and nothing reaches the owner's home; in a
     file, never in argv, as a server's table may hold a token."""
     held, unread = owner_config(environ)
     lines = [
         f"mcp_servers.{_string(name)} = {_toml(table)}\n" for name, table in held.items() if name not in names
     ]
-    events.replace(home / f"{OWNER}.config.toml", "".join(lines), top=home.parents[1])
+    safefiles.replace(home / f"{OWNER}.config.toml", "".join(lines), top=home.parents[1])
     return unread

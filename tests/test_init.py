@@ -48,6 +48,8 @@ from steward import (
     project,
     refusals,
     repositories,
+    safefiles,
+    samefile,
     syncblock,
     syncplan,
     syncshare,
@@ -167,7 +169,7 @@ def test_init_moves_claudes_own_memory_directory_whole_into_an_empty_memory_and_
         monkeypatch.setattr(init.os, "rename", lambda *paths: (rename(*paths), link.mkdir()))
     root.mkdir()
     link_memory(root, os.environ)
-    assert link.is_symlink() and events.same(link, shared)
+    assert link.is_symlink() and samefile.same(link, shared)
     found = {
         path.relative_to(shared).as_posix(): path.is_dir() or path.read_text() for path in shared.rglob("*")
     }
@@ -194,7 +196,7 @@ def test_init_moves_claudes_own_memory_directory_aside_intact_when_memory_holds_
     assert {
         path.relative_to(shared).as_posix(): path.read_text() for path in shared.rglob("*.md")
     } == synced | {f"{aside.name}/{name}": text for name, text in mine.items()}
-    assert link.is_symlink() and events.same(link, shared)
+    assert link.is_symlink() and samefile.same(link, shared)
     assert (
         f"WARN: {shared} holds notes, so {link} moved to {aside}: merge its notes, then delete it"
     ) in done.stdout.splitlines()
@@ -248,7 +250,7 @@ def test_init_at_a_moved_roots_path_moves_claudes_directory_whole_never_into_one
     assert moved.returncode == 0, moved.stderr
     assert f"moved: {gone} to {new}\n" in moved.stdout
     assert not os.path.lexists(gone) and (new / "session.jsonl").is_file()
-    assert events.same(new / "memory", root / "memory")
+    assert samefile.same(new / "memory", root / "memory")
 
 
 def moved_root(tmp_path, old="was", new="project"):
@@ -298,7 +300,7 @@ def test_init_off_linux_names_each_process_in_a_moved_root_but_its_own_and_what_
     # and the other, never itself or the shell, and says what it looked at above itself.
     root, _, gone, _ = moved_root(tmp_path)
     shell, session, other = 99991, 99992, 99993
-    at = events.real(root)
+    at = samefile.real(root)
     rows = "".join(f"p{pid}\nfcwd\nn{at}\n" for pid in (os.getpid(), shell, session, other))
     write_script(fake_bin / "lsof", f"cat <<'ROWS'\n{rows}ROWS")
     table = {
@@ -371,7 +373,7 @@ def test_init_where_the_old_and_new_paths_share_claudes_key_renames_nothing_and_
     done = steward("init", str(root))
     assert done.returncode == 0, done.stderr
     assert "moved:" not in done.stdout and (key / "session.jsonl").is_file()
-    assert events.same(key / "memory", root / "memory")
+    assert samefile.same(key / "memory", root / "memory")
     assert doctorsetup.moved(config.load(root), {**os.environ, **NO_ORCA}, False)[0][0] == "OK"
 
 
@@ -2116,7 +2118,7 @@ def test_a_write_of_the_block_never_puts_back_one_another_coordinator_brought_up
     projects = isolated_env / "Projects"
     root, other = initialised(projects / "app", made), projects / "other"
     synced_in(other)
-    writes, go, replace = threading.Event(), threading.Event(), events.replace
+    writes, go, replace = threading.Event(), threading.Event(), safefiles.replace
 
     def slow(*args, **kwargs):
         if threading.current_thread() is first:
@@ -2124,7 +2126,7 @@ def test_a_write_of_the_block_never_puts_back_one_another_coordinator_brought_up
             assert go.wait(20)
         return replace(*args, **kwargs)
 
-    monkeypatch.setattr(events, "replace", slow)
+    monkeypatch.setattr(safefiles, "replace", slow)
     first, second = (threading.Thread(target=unattended, args=(each,)) for each in (root, other))
     first.start()
     assert writes.wait(20)

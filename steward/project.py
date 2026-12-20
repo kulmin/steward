@@ -9,7 +9,7 @@ import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import gitrun, process
+from steward import gitrun, process, safefiles, samefile
 from steward.config import ConfigError, read
 from steward.filesystem import listed
 from steward.refusals import Refused
@@ -26,9 +26,8 @@ class ProjectError(Exception):
 
 class Resolution:
     def __init__(self, root: Path, source: str) -> None:
-        from steward.events import real  # which imports this module
-
-        utf8(Path(real(root)))  # whatever the source, a registered root that links to such a path too
+        # whatever the source, a registered root that links to such a path too
+        utf8(Path(samefile.real(root)))
         self.root = root
         self.source = source  # "--project", "STEWARD_PROJECT", "cwd" or "git remote"
 
@@ -57,13 +56,11 @@ def registry_path(environ: Mapping[str, str]) -> Path:
 
 def registered(environ: Mapping[str, str]) -> list[Path]:
     """The project roots `steward init` registered on this machine. A link, a FIFO or any other file a lane
-    planted at the registry's name refuses (`events.planted`), as does a file with another name too
-    (`events.linked`), so no command hangs on it or reads through it."""
-    from steward.events import contents  # which imports this module
-
+    planted at the registry's name refuses (`safefiles.planted`), as does a file with another name too
+    (`safefiles.linked`), so no command hangs on it or reads through it."""
     path = registry_path(environ)
     try:
-        data = tomllib.loads(contents(path, whose="steward").decode())
+        data = tomllib.loads(safefiles.contents(path, whose="steward").decode())
     except FileNotFoundError:
         return []
     except OSError as error:  # planted's line names the path itself and keeps its parts (`refusals.parts`)
@@ -81,12 +78,10 @@ def registered(environ: Mapping[str, str]) -> list[Path]:
 
 
 def register(root: Path, environ: Mapping[str, str]) -> bool:
-    """Record `root` in the registry; False when it was already recorded, in any name for it (`events.same`),
-    as an earlier steward recorded a root in the case it was given."""
-    from steward.events import same  # which imports this module
-
+    """Record `root` in the registry; False when it was already recorded, in any name for it
+    (`samefile.same`), as an earlier steward recorded a root in the case it was given."""
     projects = registered(environ)
-    if any(same(root, project) for project in projects):
+    if any(samefile.same(root, project) for project in projects):
         return False
     _write(environ, {*projects, root})
     return True
@@ -95,23 +90,19 @@ def register(root: Path, environ: Mapping[str, str]) -> bool:
 def unregister(root: Path, environ: Mapping[str, str]) -> bool:
     """Drop `root` from the registry, by its real path's text, as a root that moved away is no longer there to
     compare by identity; False when it was not recorded."""
-    from steward.events import real  # which imports this module
-
     projects = registered(environ)
-    if not (gone := {project for project in projects if real(project) == real(root)}):
+    if not (gone := {project for project in projects if samefile.real(project) == samefile.real(root)}):
         return False
     _write(environ, set(projects) - gone)
     return True
 
 
 def _write(environ: Mapping[str, str], roots: set[Path]) -> None:
-    from steward.events import replace  # which imports this module
-
     path = registry_path(environ)
     lines = ["# Machine-local: the project roots `steward init` registered here.\n"]
     for project_root in sorted(roots):
         lines.append(f"\n[[projects]]\nroot = {_string(str(project_root))}\n")
-    replace(path, "".join(lines), top=path.parent)  # steward's config directory, which it makes
+    safefiles.replace(path, "".join(lines), top=path.parent)  # steward's config directory, which it makes
 
 
 def _string(text: str) -> str:
@@ -131,8 +122,6 @@ def working_dir() -> Path:
 
 def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resolution:
     """The first source that is present decides; a present source that names no project is an error."""
-    from steward.events import same  # which imports this module
-
     for source, value in (("--project", flag), ("STEWARD_PROJECT", environ.get("STEWARD_PROJECT"))):
         if value:
             root = stored(cwd / os.path.expanduser(value))
@@ -150,7 +139,7 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
         )
     roots: list[Path] = []
     for root in registered(environ):  # each root once, whatever names an earlier steward recorded it by
-        if slug.lower() in _slugs(root) and not any(same(root, kept) for kept in roots):
+        if slug.lower() in _slugs(root) and not any(samefile.same(root, kept) for kept in roots):
             roots.append(root)
     if len(roots) > 1:  # one GitHub repo in several projects: the one whose clone this checkout belongs to
         common = _common_dir(cwd)
@@ -158,7 +147,10 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
             root
             for root in roots
             if common
-            and any(theirs and same(common, theirs) for theirs in map(_common_dir, (root / "src").glob("*")))
+            and any(
+                theirs and samefile.same(common, theirs)
+                for theirs in map(_common_dir, (root / "src").glob("*"))
+            )
         ]
         roots = owners if len(owners) == 1 else roots
     if len(roots) != 1:
@@ -168,16 +160,14 @@ def resolve(flag: str | None, environ: Mapping[str, str], cwd: Path) -> Resoluti
 
 
 def stored(path: Path) -> Path:
-    """`path`'s real path (`events.real`), each directory named as the listing of the one above it holds it
+    """`path`'s real path (`samefile.real`), each directory named as the listing of the one above it holds it
     (`filesystem.listed`), down to the deepest that exists and can be listed, the rest as given. Steward
-    compares paths by identity (`events.same`), but git and Orca are handed them as text (a lane's worktree,
+    compares paths by identity (`samefile.same`), but git and Orca are handed them as text (a lane's worktree,
     which its launch record keeps, and the plain backend's tmux server with it), as is the registry: so a
     root given in any case or normalization on a filesystem that folds them (macOS's APFS, a casefold ext4 or
     tmpfs) is handed on in one name, run after run. Never getcwd's, which a casefold ext4 takes from the case
     of a lookup, which a later one may change (#228)."""
-    from steward.events import real
-
-    at = Path(real(path))
+    at = Path(samefile.real(path))
     named = Path(at.anchor)
     for index, part in enumerate(at.parts[1:], 1):
         try:

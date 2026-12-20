@@ -12,7 +12,7 @@ import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import events, lanes, process
+from steward import lanes, process, safefiles, samefile
 from steward.config import AGENTS
 from steward.dispatch import worktrees_dir
 from steward.refusals import Written
@@ -72,9 +72,9 @@ def role(
     it is the one whose worktree in `launches` (the root's `lanes.records`) holds the cwd (`lanes.at`); every
     lane's worktree is under the root's `local/`, so that lookup comes first, and the rest of `local/` is
     never the coordinator's: a lane may cd up out of its worktree. The cwd is physical (getcwd), and `local/`,
-    the root and the worktrees compare by identity past every link (`events.within`), so a symlinked `local/`
-    never moves a cwd out of its lane or `local/`, nor a lane out of the worktree `$ORCA_WORKTREE_ID` names,
-    in whatever case git recorded it. A linked
+    the root and the worktrees compare by identity past every link (`samefile.within`), so a symlinked
+    `local/` never moves a cwd out of its lane or `local/`, nor a lane out of the worktree `$ORCA_WORKTREE_ID`
+    names, in whatever case git recorded it. A linked
     git worktree that `$ORCA_WORKTREE_ID` names is a lane's whatever root owns it or a command targets
     (`_linked`, #136). A lane that clears the variable may init a root, and #124 still leaves Orca alone. A
     lane a variable names in another case is its record's own name (`lanes.named`, #482)."""
@@ -84,7 +84,7 @@ def role(
     path = Path(environ.get("ORCA_WORKTREE_ID", "").partition("::")[2])
     if lanes.NAME.fullmatch(path.name) and (
         path.parent.parts[-2:] == ("local", "worktrees")
-        or (root is not None and events.same(path.parent, worktrees_dir(root)))
+        or (root is not None and samefile.same(path.parent, worktrees_dir(root)))
         or _linked(path)
     ):
         return (
@@ -97,7 +97,7 @@ def role(
         return "lane", lane, (f"the cwd is the worktree of {lane}",)
     if root is not None and in_local(cwd, root):
         return "unknown", None, (f"the cwd is under {root / 'local'}, in no live lane's worktree",)
-    if root is not None and events.within(cwd, root):
+    if root is not None and samefile.within(cwd, root):
         return "coordinator", None, ("the cwd is at or below the project root",)
     return "unknown", None, ("not a lane, and the cwd is outside the project root",)
 
@@ -108,16 +108,16 @@ def _linked(worktree: Path) -> bool:
     `src/` or `local/` lie (#136); a project root and each clone in its `src/` are main worktrees, whose
     `.git` is a directory or, with `--separate-git-dir`, a file naming none."""
     try:
-        text = events.contents(worktree / ".git").decode(errors="surrogateescape")
-    except OSError:  # no `.git`, a directory, or not a file a worktree has (`events.contents`)
+        text = safefiles.contents(worktree / ".git").decode(errors="surrogateescape")
+    except OSError:  # no `.git`, a directory, or not a file a worktree has (`safefiles.contents`)
         return False
     return Path(text.removeprefix("gitdir:").strip()).parent.name == "worktrees"
 
 
 def in_local(cwd: Path, root: Path) -> bool:
-    """Whether the (physical) cwd is under the root's `local/`, by identity (`events.within`): only a lane
+    """Whether the (physical) cwd is under the root's `local/`, by identity (`samefile.within`): only a lane
     process is there."""
-    return events.within(cwd, root / "local")
+    return samefile.within(cwd, root / "local")
 
 
 def backend(configured: str, terminal: tuple[bool, tuple[str, ...]]) -> tuple[str, tuple[str, ...]]:
@@ -179,7 +179,7 @@ def claude_settings(environ: Mapping[str, str]) -> list[Path]:
 
 class ClaudeFileError(Exception):
     """A file of Claude's that `claude_json` read no value from, of a `kind`: `missing`, `unreadable` (any
-    other OSError, or no regular file, or over `events.MAX_FILE`), `no JSON` or `too deep`; its message
+    other OSError, or no regular file, or over `safefiles.MAX_FILE`), `no JSON` or `too deep`; its message
     names the file and `why`."""
 
     def __init__(self, path: Path, kind: str, why: str):
@@ -243,13 +243,13 @@ def claude_json(path: Path, config: bool = False) -> tuple[object, bytes]:
     (`claude_config`), and its bytes, read as Claude reads it (`claude_value`), else ClaudeFileError, whatever
     the file's bytes or the filesystem holds: no other error leaves here. Read by one open that never blocks,
     through a link as Claude follows one, whose descriptor must be a regular file of at most
-    `events.MAX_FILE` (`events.contents`), so a FIFO, a device or a folder there, or one swapped in after a
-    listing or a lookup, is `unreadable`, and a file gone meanwhile `missing`; `no JSON` where Claude's read
-    finds none, and `too deep` for a value nested past what Python's json reads, which Claude reads.
-    Claude skips a settings file that is no JSON, and stops at its "Configuration error" dialog on such a
-    config. Claude's schema is not mirrored: a file Claude skips for a field of the wrong type is taken."""
+    `safefiles.MAX_FILE` (`safefiles.contents`), so a FIFO, a device or a folder there, or one swapped in
+    after a listing or a lookup, is `unreadable`, and a file gone meanwhile `missing`; `no JSON` where
+    Claude's read finds none, and `too deep` for a value nested past what Python's json reads, which Claude
+    reads. Claude skips a settings file that is no JSON, and stops at its "Configuration error" dialog on such
+    a config. Claude's schema is not mirrored: a file Claude skips for a field of the wrong type is taken."""
     try:
-        data = events.contents(path, follow=True)
+        data = safefiles.contents(path, follow=True)
     except OSError as error:
         missing = isinstance(error, FileNotFoundError)
         raise ClaudeFileError(

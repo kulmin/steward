@@ -11,7 +11,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import blobs, events, lanes, locks, refusals
+from steward import blobs, lanes, locks, refusals, safefiles
 from steward.refusals import Marked, Refusal, Refused
 
 # What `redispatch.redispatch` reads of a root `lane.started`, each also None, as `lanestart.start` writes it
@@ -80,9 +80,9 @@ def vouched(root: Path) -> dict[str, tuple[str, str | None]]:
     (`digested`) of each parked lane a release of `handoff --park` vouched for, as `steward resume`
     took it over, or this host's park vouched for it, and the lane `lane redispatch` started in its place once
     one did, which uses the vouch up: never vouched for again, nor carried on. None before any."""
-    top = events.local_dir(root)
+    top = safefiles.local_dir(root)
     try:
-        text = events.contents(top / VOUCHED, whose="steward", top=top).decode()
+        text = safefiles.contents(top / VOUCHED, whose="steward", top=top).decode()
     except FileNotFoundError:
         return {}
     lines = (line.split(" ") for line in text.splitlines())
@@ -93,10 +93,10 @@ def vouched(root: Path) -> dict[str, tuple[str, str | None]]:
 def vouching(root: Path) -> Iterator[dict[str, tuple[str, str | None]]]:
     """The vouch record (`vouched`) to change, under its lock: what the caller leaves in it is written back
     whole, by rename, so a crash leaves it as it was before or after, never between."""
-    top = events.local_dir(root)
+    top = safefiles.local_dir(root)
     cause = "steward cannot take the lock of the record of the lanes it vouches for, so it leaves it as it is"
     with locks.locked(top / f"{VOUCHED}.lock", top=top, cause=cause):
         found = vouched(root)
         yield found
         lines = (f"{lane} {digest}{f' {used}' if used else ''}\n" for lane, (digest, used) in found.items())
-        events.replace(top / VOUCHED, "".join(sorted(lines)), top=top)
+        safefiles.replace(top / VOUCHED, "".join(sorted(lines)), top=top)

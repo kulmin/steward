@@ -9,7 +9,17 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
-from steward import agenttmp, dispatch, events, filesystem, lanes, lanetree, linkcheck, refusals
+from steward import (
+    agenttmp,
+    dispatch,
+    filesystem,
+    lanes,
+    lanetree,
+    linkcheck,
+    refusals,
+    safefiles,
+    samefile,
+)
 from steward.refusals import Marked, Refusal, Written
 
 
@@ -30,9 +40,9 @@ def completed(root: Path, lane: str, launch: dict) -> dict:
     cut_off = launch.get("launched") is False and launch.get("checked_out") and not launch.get("gitdir")
     if cut_off and launch.get("worktree") and not linkcheck.followed(launch, registrations=True):
         gitdir = Path(linkcheck.real_common(root / "src" / launch["repo"]), "worktrees", lane)
-        if (link := lanetree.recorded(gitdir)) and events.same(link.parent, dispatch.resolved(launch)[0]):
+        if (link := lanetree.recorded(gitdir)) and samefile.same(link.parent, dispatch.resolved(launch)[0]):
             with contextlib.suppress(OSError):
-                if events.contents(lock := gitdir / "locked").strip() == b"initializing":
+                if safefiles.contents(lock := gitdir / "locked").strip() == b"initializing":
                     lock.unlink()
             return lanes.update_record(root, lane, gitdir=str(gitdir))
     return launch

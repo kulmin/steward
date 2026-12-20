@@ -22,6 +22,7 @@ from steward import (
     park,
     repositories,
     resumecode,
+    safefiles,
     watch,
 )
 from steward.refusals import Marked, Refusal, Refused, parts
@@ -134,7 +135,7 @@ def record_vouched(root: Path, previous: lease.Lease | None) -> None:
             for lane, digest in parked:
                 found.setdefault(lane, (digest, None))
 
-    repositories.written(events.local_dir(root) / park.VOUCHED, stat.S_IFREG, vouch)
+    repositories.written(safefiles.local_dir(root) / park.VOUCHED, stat.S_IFREG, vouch)
     _say(f"parked: the lease's release vouches for {', '.join(lane for lane, _ in parked) or 'no lane'}")
     if previous and previous.released_at:  # a steal takes over no request
         taken, skipped = expect.take(root, previous.requests, previous.released_at)

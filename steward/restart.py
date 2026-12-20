@@ -44,6 +44,8 @@ from steward import (
     orcacoordinator,
     orcaterminals,
     process,
+    safefiles,
+    shapes,
     watch,
 )
 from steward.project import ProjectError
@@ -83,18 +85,18 @@ def _holding(roots: list[Path]) -> Iterator[bool]:
 
 def _hold(root: Path, **how) -> contextlib.AbstractContextManager[int]:
     cause = "steward cannot take the lock a restart takes, so it cannot tell whether one runs"
-    return locks.locked(cache.monitors_dir(root) / HOLD, top=events.local_dir(root), cause=cause, **how)
+    return locks.locked(cache.monitors_dir(root) / HOLD, top=safefiles.local_dir(root), cause=cause, **how)
 
 
 def _tried(root: Path) -> dict:
     path = cache.monitors_dir(root) / TRIED
-    return events.stored(path, {"session": str, "orca": str}, top=events.local_dir(root)) or {}
+    return shapes.stored(path, {"session": str, "orca": str}, top=safefiles.local_dir(root)) or {}
 
 
 def _try(root: Path, target: str, version: str) -> None:
     """Record that `target` is tried for `version`, before anything is ended, so it is never tried again."""
     text = json.dumps({**_tried(root), target: version})
-    events.replace(cache.monitors_dir(root) / TRIED, text, top=events.local_dir(root))
+    safefiles.replace(cache.monitors_dir(root) / TRIED, text, top=safefiles.local_dir(root))
 
 
 def _newer(installed: str | None, running: str | None) -> bool:

@@ -7,7 +7,7 @@ import os
 from collections.abc import Collection, Mapping
 from pathlib import Path, PurePosixPath
 
-from steward import events, ignorefile, refusals, syncblock, syncthing
+from steward import ignorefile, refusals, samefile, syncblock, syncthing
 from steward.refusals import Marked, Written
 
 # The areas of a root the next machine needs, which no line of ~/Projects/.stignore may exclude (`unsynced`)
@@ -41,10 +41,10 @@ def unsynced(
     roots, kept, text = plan
     found: list[tuple[str, ...]] = []
     then = f"then {init}, which makes {projects} a folder of its own"
-    real = Path(events.real(projects))
+    real = Path(samefile.real(projects))
     tops = [(Path(each["path"]).expanduser(), each) for each in folders if each.get("path")]
     for top, each in tops:
-        if events.within(top, projects) and not events.same(top, projects):
+        if samefile.within(top, projects) and not samefile.same(top, projects):
             found.append(
                 (
                     f"Syncthing folder {each['id']} at {top} lies inside {projects}, so it never reads "
@@ -52,7 +52,7 @@ def unsynced(
                     f"yours, and its files stay on disk), {then}",
                 )
             )
-        elif up := next((up for up in real.parents if events.same(up, top)), None):
+        elif up := next((up for up in real.parents if samefile.same(up, top)), None):
             parts = real.relative_to(up).parts
             add = f"add the line {ignorefile.literal(PurePosixPath(*parts))} to {top / '.stignore'}"
             if step := ignorefile.ignore_step(up, parts, True, add):
@@ -63,13 +63,13 @@ def unsynced(
                         f"(steward changes no folder of yours), {then}",
                     )
                 )
-    if not found and not any(events.same(top, projects) for top, _ in tops):
+    if not found and not any(samefile.same(top, projects) for top, _ in tops):
         found.append(
             (f"{projects} is no Syncthing folder, so none reads its .stignore; {init}, which makes it one",)
         )
     # Each line as Syncthing's first match reads it, the owner's below the block too
     path, lines = projects / ".stignore", ignorefile.lines_of(text)
-    at = next(each for each in roots if events.same(each, root)).relative_to(projects)
+    at = next(each for each in roots if samefile.same(each, root)).relative_to(projects)
     for each in (at, *(at / area for area in SYNCED)):
         directory = each.name != "project.toml"  # whose files a line with a slash at its end keeps out
         if (decided := ignorefile.decides(lines, each.parts, below=directory)) is not None and decided[1]:
@@ -123,7 +123,7 @@ def indexed(environ: Mapping[str, str], projects: Path, folders: list[dict]) -> 
     this disk no longer has, as a resumed folder's holds the root's old one; the browse would list it. The
     counts cost Syncthing the same however large the folder, where a browse walks its whole index (#530)."""
     for each in folders:
-        if each.get("path") and events.same(Path(each["path"]).expanduser(), projects):
+        if each.get("path") and samefile.same(Path(each["path"]).expanduser(), projects):
             if each.get("paused"):
                 return []
             counts = syncthing.rest(environ, "/rest/db/status", folder=each["id"])
@@ -160,7 +160,7 @@ def share(
     try:
         listed = syncthing.rest(environ, "/rest/config/folders")
         tops = [(Path(each["path"]).expanduser(), each) for each in listed if each.get("path")]
-        held = next((each for top, each in tops if events.same(top, projects)), None)
+        held = next((each for top, each in tops if samefile.same(top, projects)), None)
         # As if the folder steward makes were there, so it is made only where the root then syncs correctly
         try:
             index = indexed(environ, projects, listed)

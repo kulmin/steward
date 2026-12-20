@@ -10,7 +10,7 @@ import os
 import re
 from pathlib import Path
 
-from steward import dispatch, events, scrub, secretrequest, secrettool
+from steward import dispatch, eventread, safefiles, scrub, secretrequest, secrettool, shapes
 from steward.config import Config
 from steward.refusals import Marked, Written
 
@@ -55,15 +55,15 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     the log (#451). A file is read again only once it or the scrub's patterns changed since the last scan
     (SCANNED), whose entries are untrusted: one without every key is dropped, and its file read again. A place
     that cannot be read is a WARN by its path."""
-    local = events.local_dir(root)
-    entries = events.stored(local / SCANNED, [SCAN], top=local) or []
+    local = safefiles.local_dir(root)
+    entries = shapes.stored(local / SCANNED, [SCAN], top=local) or []
     memo = {entry["path"]: entry for entry in entries if entry.keys() >= SCAN.keys()}
     found, kept = [], []
-    # As `events.log_files` lists them, each unreadable directory a WARN
+    # As `eventread.log_files` lists them, each unreadable directory a WARN
     hosts = [
-        host for host in _entries(events.log_dir(root), found, dirs=True) if not host.name.startswith(".")
+        host for host in _entries(eventread.log_dir(root), found, dirs=True) if not host.name.startswith(".")
     ]
-    logs = [day for host in hosts for day in _entries(host, found) if events.LOG_FILE.fullmatch(day.name)]
+    logs = [day for host in hosts for day in _entries(host, found) if eventread.LOG_FILE.fullmatch(day.name)]
     stored = [
         blob
         for fan_out in _entries(root / "state" / "blobs", found, dirs=True)
@@ -89,7 +89,7 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
             key.update(mtime=status.st_mtime_ns, inode=status.st_ino, scrub=version)
             entry = memo.get(str(path), {})
             if any(entry.get(name) != value for name, value in key.items()):
-                content = events.contents(path)
+                content = safefiles.contents(path)
                 entry = {**key, "found": _scanned(content, decoded)}
         except OSError as error:
             found.append(
@@ -101,7 +101,7 @@ def scan(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
             rotate = "rotate that secret, and remove it there"
             found.append(("FAIL", f"{path} holds a secret-shaped string ({entry['found']}), {why}: {rotate}"))
     with contextlib.suppress(OSError):  # a local/ this caller cannot write scans again next time
-        events.replace(local / SCANNED, json.dumps(kept), top=local)
+        safefiles.replace(local / SCANNED, json.dumps(kept), top=local)
     remove = "`steward secret get --to-file` wrote this file, still there: remove it once its command is done"
     found += [
         ("WARN", *Marked((remove,)).marked("The file", Written(file))) for file in secretrequest.left(root)

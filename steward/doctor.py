@@ -21,7 +21,7 @@ from steward import (
     doctorsetup,
     doctortools,
     environment,
-    events,
+    eventread,
     lanes,
     log,
     orca,
@@ -150,7 +150,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         repos = {repo.name for repo in config.repos}
         for status, detail in doctorsetup.memory(config.root, environ, synced=not unsynced, repos=repos):
             check("memory", status, detail)
-        for copy in sorted(events.log_dir(config.root).rglob("*")):  # whose events no view reads (#496)
+        for copy in sorted(eventread.log_dir(config.root).rglob("*")):  # whose events no view reads (#496)
             if syncrules.copied(PurePosixPath(*copy.relative_to(config.root).parts), repos):
                 check("log", "FAIL", *syncrules.merge(copy))
         check("root.guard", *doctorsetup.root_guard(config.root))

@@ -12,7 +12,7 @@ import stat
 import sys
 from pathlib import Path
 
-from steward import scrub
+from steward import safefiles, scrub
 from steward.project import ProjectError, resolve, working_dir
 from steward.refusals import parts, restorable
 from steward.scrub import SecretError
@@ -20,7 +20,7 @@ from steward.scrub import SecretError
 SHA256 = re.compile(r"[0-9a-f]{64}")
 PREFIX = "blob:"
 # bytes: the most a blob may hold, for `put` to store it and `get` to read it. Far above any blob steward
-# writes, for the reason of `events.MAX_FILE`: the largest is a launch's argv as JSON, which execve caps at
+# writes, for the reason of `safefiles.MAX_FILE`: the largest is a launch's argv as JSON, which execve caps at
 # 6 MiB grown at most sixfold.
 MAX_BLOB = 64 * 2**20
 # The remedy of a file under a blob's hash that is not that blob, which came in from outside steward, as the
@@ -57,7 +57,7 @@ def put(root: Path, content: bytes) -> str:
     that swaps any of those directories for a link afterwards redirects nothing (#220). Content over MAX_BLOB
     is refused before anything is written. Content holding a secret-shaped string is refused as
     `scrub.check`'s SecretError, and a directory on the way that is a link or not a directory
-    (`_directory`), or a directory under the hash, as `events.planted`'s OSError; every other refusal is a
+    (`_directory`), or a directory under the hash, as `safefiles.planted`'s OSError; every other refusal is a
     BlobError. Every caller handles that OSError, as any I/O may raise one; a link's keeps its target
     `Written`.
     """
@@ -101,9 +101,7 @@ def put(root: Path, content: bytes) -> str:
                     os.unlink(staging, dir_fd=fan_out)
                 raise
         except IsADirectoryError:  # the rename, onto a directory under the hash
-            from steward.events import planted  # which imports this module
-
-            raise planted(store / sha[:2] / sha) from None
+            raise safefiles.planted(store / sha[:2] / sha) from None
         except FileNotFoundError:  # the rename, of a staging file a lane removed
             raise BlobError(
                 f"{store / sha[:2] / staging} was removed before it was renamed to {sha}, so the blob is not"
@@ -125,7 +123,7 @@ def get(root: Path, ref: str) -> bytes:
     is a blob that is a link or anything but a regular file, so a read never leaves the store. A Codex lane
     may write the store, so content that is not its hash's is refused too, and so is content over MAX_BLOB,
     before more of it is read. Every refusal is a BlobError but `_directory`'s of a directory on the way that
-    is a link or not a directory, which is `events.planted`'s OSError, as in `put`.
+    is a link or not a directory, which is `safefiles.planted`'s OSError, as in `put`.
     """
     sha = ref.removeprefix(PREFIX)
     if not SHA256.fullmatch(sha):
@@ -157,9 +155,9 @@ def _directory(path: Path, dir_fd: int, *, make: bool = False) -> int:
     """A descriptor of the directory at `path`, by its name in the directory `dir_fd`, made first when `make`
     and it is missing. It is opened never through a link, so what steward then does relative to it stays in
     it whatever a lane swaps at its name later; a link or anything but a directory there refuses (OSError)
-    with the remedy of a planted file (`events.planted`). When `make`, a directory removed meanwhile refuses
-    as removed (`_removed`): the one it is made in, before the `mkdir`, or itself, before its open. Any other
-    OSError refuses as `_unusable`."""
+    with the remedy of a planted file (`safefiles.planted`). When `make`, a directory removed meanwhile
+    refuses as removed (`_removed`): the one it is made in, before the `mkdir`, or itself, before its open.
+    Any other OSError refuses as `_unusable`."""
     name = path.name
     if make:
         try:
@@ -178,9 +176,7 @@ def _directory(path: Path, dir_fd: int, *, make: bool = False) -> int:
         raise
     except OSError as error:
         if error.errno in (errno.ELOOP, errno.ENOTDIR):
-            from steward.events import planted  # which imports this module
-
-            raise planted(path) from None
+            raise safefiles.planted(path) from None
         raise _unusable(path, error, directory=True) from None
 
 
@@ -197,7 +193,7 @@ def _read(fan_out: int, store: Path, sha: str) -> bytes:
     except FileNotFoundError:
         raise
     except OSError as error:
-        # The type decides first, as in `events.own_file`: a link fails with ELOOP, a socket with ENXIO, a
+        # The type decides first, as in `safefiles.own_file`: a link fails with ELOOP, a socket with ENXIO, a
         # device without a driver with ENODEV, and any of them or a FIFO with EACCES when its mode bars it.
         with contextlib.suppress(OSError):
             if not stat.S_ISREG(os.lstat(sha, dir_fd=fan_out).st_mode):

@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from steward import events
+from steward import safefiles
 from steward.refusals import Denied, Marked, Refusal, Written, restorable
 
 
@@ -26,13 +26,13 @@ def locked(
     shared: bool = False,
     until: Callable[[], bool] = lambda: False,
 ) -> Iterator[int]:
-    """Hold an exclusive lock on `path`, below `top` (`events.own_file`), or a `shared` one, and yield its
+    """Hold an exclusive lock on `path`, below `top` (`safefiles.own_file`), or a `shared` one, and yield its
     descriptor, never 0 (`flocked`); with a `timeout`, yields 0 when another still holds it after that many
     seconds, or once `until`. Every lock steward takes is taken here, and a lock the system refuses takes the
     one form (`refused`), so every command and watcher that prints it gives steward's `cause` first; a planted
     or linked file's refusal, steward's own, stays the OSError it is."""
     try:
-        descriptor = events.own_file(path, "lock", top=top)
+        descriptor = safefiles.own_file(path, "lock", top=top)
     except OSError as error:
         if error.errno is None:
             raise
@@ -95,22 +95,22 @@ def held(path: Path, *, top: Path, cause: str, exclusive: bool = False) -> bool:
     only reads, so it writes nothing, even in a lane that may not write there; it holds the lock for an
     instant, so a starting watcher retries it for `watch.PROBED` seconds before it refuses. Only a regular
     file is probed: a link, a FIFO, a socket or any other file a lane planted there is held by no watcher, as
-    `locked` refuses each (`events.own_file`), so it reads as free, never probed through to another file's
+    `locked` refuses each (`safefiles.own_file`), so it reads as free, never probed through to another file's
     lock (#225), and `now`, `doctor` and the viewer finish (#206). A regular file is probed whatever other
     names it has: its lock is the same under each, and a name added after a watcher took it (a lane's `ln`,
     the owner's `cp -al`) leaves it held, so no pull runs beside it. Its directory is reached from `top`, so a
-    link in place of one on the way refuses (`events.beneath`). A probe the system refuses takes `locked`'s
+    link in place of one on the way refuses (`safefiles.beneath`). A probe the system refuses takes `locked`'s
     form (`refused`), steward's `cause` first."""
     try:
-        directory = events.beneath(top, path.parent)
+        directory = safefiles.beneath(top, path.parent)
         try:
-            with events.named(path):
+            with safefiles.named(path):
                 found = os.lstat(path.name, dir_fd=directory)
         finally:
             os.close(directory)
         if not stat.S_ISREG(found.st_mode):
             return False
-        descriptor = events.regular(path, os.O_RDONLY | os.O_NOFOLLOW, top=top)
+        descriptor = safefiles.regular(path, os.O_RDONLY | os.O_NOFOLLOW, top=top)
     except FileNotFoundError:  # nothing ever took it
         return False
     except OSError as error:

@@ -9,7 +9,7 @@ from __future__ import annotations
 import zoneinfo
 from pathlib import Path
 
-from steward import clock, events, expect, gitrun, lease, owngit, park, scrub
+from steward import clock, eventread, events, expect, gitrun, lease, owngit, park, scrub
 from steward.clock import Hlc
 from steward.lease import Lease, Unheld, holds, refusal
 from steward.refusals import Refusal, parts
@@ -62,7 +62,7 @@ def take(
     reason = " ".join(reason.split()) or "take"
     # Above origin's epoch and every one the logs hold, so a ref deleted on origin, or an arbiter moved to an
     # ops repo added later, never starts the epochs again under the ones already logged
-    epoch = max(lease.epoch if lease else 0, events.latest(root, environ)[1]) + 1
+    epoch = max(lease.epoch if lease else 0, eventread.latest(root, environ)[1]) + 1
     new = Lease("", here, epoch, reason, clock.iso(clock.now(environ)))
     kind = "lease.stolen" if held else "lease.taken"
     return _change(root, source, url, kind, new, lease, environ, zone), epoch

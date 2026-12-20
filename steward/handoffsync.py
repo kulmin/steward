@@ -14,9 +14,11 @@ from pathlib import Path, PurePosixPath
 
 from steward import (
     config,
+    eventread,
     events,
     filesystem,
     log,
+    samefile,
     syncblock,
     syncplan,
     syncrules,
@@ -76,10 +78,10 @@ def syncing(
 
 def folder_of(root: Path, environ: dict[str, str]) -> tuple[dict[str, str], dict]:
     """The scan of the root: the ID of the Syncthing folder that holds it, the deepest of them, matched by
-    identity (`events.same`), as a case-insensitive filesystem or a bind mount names it otherwise, and the
+    identity (`samefile.same`), as a case-insensitive filesystem or a bind mount names it otherwise, and the
     root's path in it (`sub`); and that folder as Syncthing's config has it. Refused unless the folder sends
     this host's changes and is not paused: handoff's and resume's one lookup of it (DESIGN §6.6)."""
-    at = Path(events.real(root))
+    at = Path(samefile.real(root))
     holds = f"the Syncthing folder that holds {root}"
     try:
         holding = []
@@ -87,7 +89,7 @@ def folder_of(root: Path, environ: dict[str, str]) -> tuple[dict[str, str], dict
             top = Path(each["path"]).expanduser() if each.get("path") else None
             if top is None or not filesystem.probe(stat.S_ISDIR, top):  # one steward cannot look at refuses
                 continue
-            if (up := next((up for up in (at, *at.parents) if events.same(up, top)), None)) is not None:
+            if (up := next((up for up in (at, *at.parents) if samefile.same(up, top)), None)) is not None:
                 holding.append((len(up.parts), up, each))
         if not holding:
             raise Refused(f"no Syncthing folder holds {root}; share it between the machines")
@@ -129,9 +131,9 @@ def index_holds(
     host's own, which no other host writes, that grew from before the scan to after the listing is held to its
     size alone, any between the two: a clock set back may give it any time. One listing per area, however many
     files: of the root itself, its own entries alone."""
-    own = events.log_dir(root) / events.host_id(root, environ, create=False)
+    own = eventread.log_dir(root) / events.host_id(root, environ, create=False)
     days = (path for files in areas.values() for path in files if path.parent == own)
-    before = {path: path.stat().st_size for path in days if events.LOG_FILE.fullmatch(path.name)}
+    before = {path: path.stat().st_size for path in days if eventread.LOG_FILE.fullmatch(path.name)}
     syncthing.rest(environ, "/rest/db/scan", post=True, **scan)
     try:
         for area, files in areas.items():

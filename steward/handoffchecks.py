@@ -16,7 +16,7 @@ from steward import (
     cache,
     config,
     dispatch,
-    events,
+    eventread,
     filesystem,
     gitfetch,
     gitrun,
@@ -30,6 +30,8 @@ from steward import (
     orcaterminals,
     owngit,
     plainspawn,
+    safefiles,
+    samefile,
     syncrules,
 )
 from steward.orca import said
@@ -89,13 +91,13 @@ def _checks(
 
 def readable(root: Path) -> None:
     """What the helpers handoff relies on read as absent when steward cannot look at it (#421) can be listed
-    or opened: the log's host directories (`events.host_dirs`), and this host's launch records
-    (`lanes.records`), each one, and the Runs kept (`inbox.kept`), which `events.stored` reads through each
+    or opened: the log's host directories (`eventread.host_dirs`), and this host's launch records
+    (`lanes.records`), each one, and the Runs kept (`inbox.kept`), which `shapes.stored` reads through each
     directory from `local/` on, each opened for reading; `local/monitors/` is listed by
     `handoff._stop_watchers`, before anything changes. Else refused, naming the path and its cause."""
     records = lanes.state_dir(root)
-    names_in(events.log_dir(root))
-    names_in(events.local_dir(root))
+    names_in(eventread.log_dir(root))
+    names_in(safefiles.local_dir(root))
     launches = [records / name for name in names_in(records) if name.endswith(".launch.json")]
     for path in [*launches, cache.monitors_dir(root) / inbox.KEPT]:
         try:
@@ -144,7 +146,7 @@ def _code(root: Path, project: config.Config) -> None:
     # Each, the tool's own too, is read through steward's own git directory for it (`source_git`), as a lane
     # may write the config of the repository it shares, and asked of GitHub at its slug's URL (`origin_url`)
     checkouts = [(root / "src" / repo.name, repo.slug) for repo in project.repos]
-    if not any(events.same(dispatch.CHECKOUT, path) for path, _ in checkouts):
+    if not any(samefile.same(dispatch.CHECKOUT, path) for path, _ in checkouts):
         owngit.repository(dispatch.CHECKOUT)  # an archive copy refuses so, before where it is
         checkouts.append(tool_checkout())
     for path, slug in checkouts:

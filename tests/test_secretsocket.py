@@ -18,7 +18,7 @@ from helpers import CHECKOUT, TIMEOUT, MacSocket, limited, steward
 from secretagentfixtures import unlocked
 from secretfixtures import READ, SHAPED, VALUE, configure, kinds, revealed
 
-from steward import cli, events, locks, log, secretclient, secretsocket
+from steward import cli, locks, log, safefiles, secretclient, secretsocket
 from steward.refusals import RESTORE, Refusal
 
 # The fixture of secret's tests
@@ -220,7 +220,9 @@ def test_descriptors_cut_short_name_the_open_file_limit_only_when_it_is_met(
 def held_vault(project):
     """The vault's lock held, as a live agent or an unlock at its prompt holds it, and its folder."""
     folder = secretsocket.agent_folder(project)
-    with locks.locked(folder / secretsocket.LOCK, top=events.local_dir(project), cause="", timeout=0) as held:
+    with locks.locked(
+        folder / secretsocket.LOCK, top=safefiles.local_dir(project), cause="", timeout=0
+    ) as held:
         assert held
         yield folder
 

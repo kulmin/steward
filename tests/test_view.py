@@ -20,7 +20,7 @@ import urllib.parse
 import pytest
 from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD, limit_lanes, set_memory, steward
 
-from steward import blobs, cache, events, lanes, locks, now
+from steward import blobs, cache, events, lanes, locks, now, safefiles
 from steward.view import LANE_GROUPS, Viewer
 
 T0 = "2026-10-17T00:30:00Z"  # 08:30 in Asia/Makassar
@@ -127,7 +127,7 @@ def test_a_cache_sqlite_reads_as_no_database_shows_its_remedy(project, serve):
     status, _, body = fetch(viewer, "/")
     assert status == 500
     said = f"{cache.path(project)} is no database SQLite can read (file is not a database)"
-    assert html.escape(said) in body and html.escape(events.CACHE_REMEDY) in body
+    assert html.escape(said) in body and html.escape(safefiles.CACHE_REMEDY) in body
 
 
 @pytest.fixture(params=["empty", "1000 events"])
@@ -357,7 +357,7 @@ def test_api_version_changes_once_a_new_event_is_ingested_a_blob_lands_or_a_watc
     assert versions[0]["/log"] == versions[1]["/log"]
     # So does a watcher's end, after which it beats no more: the pages say it no longer runs (#174).
     # As the watcher holds it.
-    with locks.locked(watcher.with_suffix(".lock"), top=events.local_dir(project), cause="held"):
+    with locks.locked(watcher.with_suffix(".lock"), top=safefiles.local_dir(project), cause="held"):
         running = {page: version(viewer, page) for page in pages}
         assert "<td>running</td>" in fetch(viewer, "/monitors")[2]
     assert running["/"] != versions[1]["/"] and running["/monitors"] != versions[1]["/monitors"]

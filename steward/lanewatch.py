@@ -25,6 +25,8 @@ from steward import (
     process,
     refusals,
     renewal,
+    safefiles,
+    shapes,
     watch,
 )
 from steward.lanes import Lane
@@ -90,17 +92,17 @@ def _memory(root: Path, environ: dict[str, str]) -> None:
     project = config.load(root)
     available, total = now.host_memory(environ)
     least, source = now.floor(project, total)
-    said, local = cache.monitors_dir(root) / LOW, events.local_dir(root)
-    if events.stored(said, bool, top=local):
+    said, local = cache.monitors_dir(root) / LOW, safefiles.local_dir(root)
+    if shapes.stored(said, bool, top=local):
         if now.memory(project, environ)[1] is None:
-            events.replace(said, "false", top=local)
+            safefiles.replace(said, "false", top=local)
     elif available < least and (host := lanes.on_host(root, environ)).live:
         text = f"{available} MiB available on this host, below the floor of {least} MiB ({source}), so no "
         data = {"text": log.fitted(f"{text}lane starts; {_largest(host)}")}
         events.append(
             root, "host.low", actor="monitor:lanes", subject="host:memory", data=data, environ=environ
         )
-        events.replace(said, "true", top=local)
+        safefiles.replace(said, "true", top=local)
 
 
 def _largest(host: lanes.OnHost) -> str:
@@ -151,7 +153,7 @@ def _check_lane(
                 key
                 for row in rows
                 if row["kind"] == "lane.undelivered"
-                for key in lanes.event_data(row).get("messages") or []  # a list of strs (`events.SHAPES`)
+                for key in lanes.event_data(row).get("messages") or []  # a list of strs (`eventread.SHAPES`)
             }
             spent = [
                 key

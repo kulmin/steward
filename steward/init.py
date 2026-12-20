@@ -25,6 +25,8 @@ from steward import (
     orcarepos,
     refusals,
     repositories,
+    safefiles,
+    samefile,
     syncblock,
     syncplan,
     syncrules,
@@ -91,7 +93,7 @@ def _init(root: Path, environ: dict[str, str], new: bool, unattended: bool) -> i
         # one that syncs in, with steward's block of ~/Projects/.stignore written before it accepts the
         # share, as Syncthing never syncs that file (#471). Each refusal of the root's sync comes first.
         projects = syncrules.projects(environ)
-        if under := events.within(root, projects):
+        if under := samefile.within(root, projects):
             syncplan.planned(projects, root, new=True)
         if under and not new:
             _blocked(projects, root, environ, unattended, new=True)
@@ -111,7 +113,7 @@ def _init(root: Path, environ: dict[str, str], new: bool, unattended: bool) -> i
     # there, `rules` one to shared rules too, is left as it is, and one on the way refuses (#208, #227).
     made = [path for path in LAYOUT if not os.path.lexists(root / path)]
     for path in made:
-        os.close(events.beneath(root, root / path, make=True))
+        os.close(safefiles.beneath(root, root / path, make=True))
     if made:
         print(log.inert(f"created: {', '.join(f'{root / path}/' for path in made)}"))
     try:  # the owner's own folder for files between machines; one there already is left as it is
@@ -143,7 +145,7 @@ def _init(root: Path, environ: dict[str, str], new: bool, unattended: bool) -> i
     # Wherever Orca runs, the root is the coordinator's Orca project and each clone a lane-source Orca repo,
     # which only the coordinator registers, from its Orca terminal at the root (#124).
     at, why = orcacoordinator.coordinator(environ)
-    if at is None or not events.same(at, root):
+    if at is None or not samefile.same(at, root):
         if orca.cli(environ):  # Orca may run here
             if at is not None:  # the root ORCA_WORKTREE_ID names
                 why = ("this is the Orca terminal of ", Written(str(at)))
@@ -173,11 +175,11 @@ def _synced(root: Path, environ: Mapping[str, str], unattended: bool) -> None:
     none and the root then syncs correctly (`syncshare.share`), against the file as written. A root elsewhere
     is synced by nothing of steward's, as doctor's `sync` line says."""
     projects = syncrules.projects(environ)
-    if not events.within(root, projects):
+    if not samefile.within(root, projects):
         return
     roots, *_ = syncplan.planned(projects, root)
     for found in roots:
-        if not events.same(found, root) and register(found, environ):
+        if not samefile.same(found, root) and register(found, environ):
             print(log.inert(f"registered: {found}"))
     text = _blocked(projects, root, environ, unattended)
     shared = syncshare.share(projects, root, (roots, text, text), environ, init_step(root))
@@ -249,7 +251,7 @@ def guard_root(root: Path, *, write: bool = True) -> dict[str, tuple[bool, str]]
         lacks: dict[str, str | None] = {}  # none named of a file steward cannot read
         try:
             try:
-                held = events.contents(path, whose="owner", top=root)
+                held = safefiles.contents(path, whose="owner", top=root)
             except FileNotFoundError:
                 held = None
             text = noask.guarded(agent, held)
@@ -263,7 +265,7 @@ def guard_root(root: Path, *, write: bool = True) -> dict[str, tuple[bool, str]]
             why = f"does not set {', '.join(unset)}" if unset else "lets Claude ask the owner interactively"
             try:
                 if write:
-                    events.replace(path, text, top=root)
+                    safefiles.replace(path, text, top=root)
                     means = [noask.CODEX_ROOT[key][1] for key in unset]
                     gives = ", ".join(means) or "asks the owner nothing interactively"
                     done = "wrote" if held is None else f"added {', '.join(unset) or 'the guard'} to"

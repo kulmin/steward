@@ -30,6 +30,8 @@ from steward import (
     noask,
     process,
     refusals,
+    safefiles,
+    samefile,
     watch,
 )
 from steward.project import resolve, working_dir
@@ -58,7 +60,7 @@ def run(args: argparse.Namespace) -> int:
             _adopt(root, environ, found, True, lines)
         else:
             lock, cause = cache.monitors_dir(root) / f"{arming.ROOT}.lock", "steward cannot take adopt's lock"
-            with locks.locked(lock, top=events.local_dir(root), cause=cause, timeout=WAITED) as alone:
+            with locks.locked(lock, top=safefiles.local_dir(root), cause=cause, timeout=WAITED) as alone:
                 _adopt(root, environ, found, bool(alone), lines)
     except watch.ERRORS as error:
         said = log.recordable("you are not the coordinator: ", *parts(error))
@@ -126,9 +128,9 @@ def _adopt(
         # Another conversation since, as after Codex's /new, or a root on record before #631
         with warned("the conversation a restart resumes is not on record"):
             last |= resumes
-            local = events.local_dir(root)
-            with locks.flocked(events.beneath(local, cache.monitors_dir(root), make=True)):
-                events.replace(cache.monitors_dir(root) / arming.ROOT, json.dumps(last), top=local)
+            local = safefiles.local_dir(root)
+            with locks.flocked(safefiles.beneath(local, cache.monitors_dir(root), make=True)):
+                safefiles.replace(cache.monitors_dir(root) / arming.ROOT, json.dumps(last), top=local)
     pid = last["pid"]
     lines.insert(0, f"{'adopted' if new else 'ready'}: this {agent} session (pid {pid}) coordinates {root}")
     with warned("not every watcher runs; `steward adopt` starts what does not"):
@@ -161,7 +163,7 @@ def _fit(root: Path, agent: str, given: str, pid: int) -> None:
     which outlives it and serves others, so no watcher could end with it. Each refusal names what did not
     hold."""
     at, file = process.cwds().get(pid), root / noask.NO_ASK_FILES[agent]
-    here = at is not None and events.same(at, root)
+    here = at is not None and samefile.same(at, root)
     where = (
         ("this shell cannot read which folder it runs in, as in a sandbox",)
         if at is None

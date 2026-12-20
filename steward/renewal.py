@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from steward import cache, dispatch, events, locks, process, watch
+from steward import cache, dispatch, locks, process, safefiles, shapes, watch
 from steward.refusals import Refusal, Written
 
 RENEWED = "STEWARD_RENEWED"  # names the lock's descriptor to the process a watcher execs (`Renewal`)
@@ -90,12 +90,14 @@ class Renewal:
                 with contextlib.suppress(AttributeError, TypeError, ValueError):  # of no use here: none kept
                     KEPT.setdefault(name, {}).update(values)
             KEPT.setdefault("watcher", {})  # there once it has gone over, whatever was kept
-        self.own = own if events.fits(own := KEPT.get("watcher"), {**cache.MONITOR, "since": float}) else {}
+        self.own = own if shapes.fits(own := KEPT.get("watcher"), {**cache.MONITOR, "since": float}) else {}
 
     def lock(self, root: Path, name: str, cause: str, **how) -> contextlib.AbstractContextManager[int]:
         """The lock of the watcher `name`, taken as `how` says (`locks.locked`), or the one handed over."""
         if self.handed is None:
-            return locks.locked(watch.lock_file(root, name), top=events.local_dir(root), cause=cause, **how)
+            return locks.locked(
+                watch.lock_file(root, name), top=safefiles.local_dir(root), cause=cause, **how
+            )
         return locks.flocked(self.handed, **how)
 
     def go(self, lock: int, done: Callable[[], bool], rests: Callable[[bool], bool] = bool, **own) -> None:

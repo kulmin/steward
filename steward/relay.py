@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from steward import arming, cache, events, lanes, log, watch
+from steward import arming, cache, events, lanes, log, safefiles, shapes, watch
 from steward.renewal import Renewal
 
 RELAYED = 2.0  # seconds between the relay's reads of the log
@@ -26,7 +26,7 @@ def relay(root: Path, environ: dict[str, str], interval: float, renewal: Renewal
     (`_relay_start`), and goes on with the tool's new code once that is here (`Renewal`), which is no start:
     it arms none then, as `steward handoff` may have stopped them."""
     renewal = renewal or Renewal()
-    local, file = events.local_dir(root), cache.monitors_dir(root) / RELAY
+    local, file = safefiles.local_dir(root), cache.monitors_dir(root) / RELAY
     host = renewal.own.get("host") or events.host_id(root, environ, create=True)
     watchers = {f"monitor:{name}": watch.WATCHERS[name] for name in watch.names()}
     kinds = sorted({watch.LINE, *(kind for watcher in watchers.values() for kind in watcher.tags)})
@@ -36,7 +36,7 @@ def relay(root: Path, environ: dict[str, str], interval: float, renewal: Renewal
         if renewal.handed is None:
             watch.attempt("relay", lambda: _rearm(root, environ))
         if not (cursor := renewal.own.get("cursor")):
-            cursor = _relay_start(root, host, events.stored(file, (str, str, str), top=local))
+            cursor = _relay_start(root, host, shapes.stored(file, (str, str, str), top=local))
 
         def tick() -> None:
             nonlocal cursor
@@ -48,7 +48,7 @@ def relay(root: Path, environ: dict[str, str], interval: float, renewal: Renewal
                 if watcher and (line := watch.line_of(root, watcher, row)):
                     print(log.shown(line), flush=True)
                 cursor = [row["hlc"], row["host"], row["id"]]
-                events.replace(file, json.dumps(cursor), top=local)
+                safefiles.replace(file, json.dumps(cursor), top=local)
 
         try:
             while not stopped():

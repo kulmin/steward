@@ -14,7 +14,6 @@ from steward import (
     bitcheck,
     cache,
     config,
-    events,
     filesystem,
     gitfetch,
     gitrun,
@@ -26,6 +25,7 @@ from steward import (
     owngit,
     process,
     refusals,
+    safefiles,
 )
 from steward.project import registry_path
 from steward.refusals import Marked, Refusal, Refused, Written
@@ -50,7 +50,7 @@ def room(
     that can be told: it may be paused or stuck."""
     home = registry_path(environ).parent
     try:
-        descriptor = events.beneath(home, home, make=True)
+        descriptor = safefiles.beneath(home, home, make=True)
     except OSError as error:
         cause = "steward cannot take the lock of this host's lane starts, so it starts no lane"
         raise Refusal(*locks.refused(cause, home, error)) from None

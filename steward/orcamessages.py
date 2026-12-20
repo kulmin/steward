@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
-from steward import events, orca, process
+from steward import orca, process, shapes
 
 # orca-ide 1.4.305 and 1.4.310 both answer a new `ask` from a working worker at once, pending, with its
 # message id; only `ask --resume` waits, and times out
@@ -36,7 +36,7 @@ def read_messages(result: dict, verb: str = "check") -> list[Message]:
         where = f"{verb}: messages[{index}]"
         payload = orca.get(row, "payload", (str, dict), where, optional=True) or {}
         if isinstance(payload, str):
-            payload = events.parsed(payload)
+            payload = shapes.parsed(payload)
         messages.append(
             Message(
                 orca.get(row, "id", str, where),

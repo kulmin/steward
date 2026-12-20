@@ -14,7 +14,7 @@ import unicodedata
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
-from steward import events, filesystem
+from steward import filesystem, safefiles
 
 WILDCARDS = frozenset("*?[]{}\\")
 # What Syncthing trims off a line, by Go's `TrimSpace`: what `str.strip` does but U+001C to U+001F
@@ -61,7 +61,7 @@ def held(path: Path) -> bytes:
     if (other := filesystem.other(path, stat.S_IFREG)) is not None:
         raise other
     try:
-        return events.contents(path)
+        return safefiles.contents(path)
     except OSError as error:
         filesystem.unlooked(error)
         return b""
@@ -138,7 +138,7 @@ def ignore_step(folder: Path, parts: tuple[str, ...], below: bool, step: str, ke
     path = folder / ".stignore"
     try:
         # Through a link, as Syncthing reads it; one under `local/` a lane may have made, so never blocking
-        lines = lines_of(events.contents(path, follow=True))
+        lines = lines_of(safefiles.contents(path, follow=True))
     except OSError:
         return step
     steps, reincluded = [], False

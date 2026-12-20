@@ -10,7 +10,20 @@ import subprocess
 import sys
 from pathlib import Path
 
-from steward import cache, config, dispatch, events, lanes, lease, leaselog, process, refusals, watch
+from steward import (
+    cache,
+    config,
+    dispatch,
+    events,
+    lanes,
+    lease,
+    leaselog,
+    process,
+    refusals,
+    safefiles,
+    shapes,
+    watch,
+)
 from steward.refusals import Refusal, Refused
 
 ROOT = "root.armed"  # this host's last root (`claim`), which the watchers run for and a relay re-arms for
@@ -36,7 +49,7 @@ def claim(root: Path, agent: str, adopted: int | None = None, **known: str | Non
     what is `known` of its conversation (`ARMED`)."""
     pid = adopted or os.getpid()
     last = {"pid": pid, "started": process.start_time(pid), "agent": agent, "adopted": bool(adopted), **known}
-    events.replace(cache.monitors_dir(root) / ROOT, json.dumps(last), top=events.local_dir(root))
+    safefiles.replace(cache.monitors_dir(root) / ROOT, json.dumps(last), top=safefiles.local_dir(root))
     return last
 
 
@@ -57,7 +70,7 @@ def armed(root: Path) -> dict | None:
 
 def recorded(root: Path) -> dict | None:
     """This host's last root (`claim`), whether or not it still runs."""
-    return events.stored(cache.monitors_dir(root) / ROOT, ARMED, top=events.local_dir(root))
+    return shapes.stored(cache.monitors_dir(root) / ROOT, ARMED, top=safefiles.local_dir(root))
 
 
 def claude_root(root: Path) -> dict | None:
@@ -129,7 +142,9 @@ def start(root: Path, environ: dict[str, str], names: list[str], flag: str, pid:
     for name in names:
         log_file = cache.monitors_dir(root) / f"{name}.log"
         try:
-            with os.fdopen(events.own_file(log_file, "data", top=events.local_dir(root)), "ab") as stderr:
+            with os.fdopen(
+                safefiles.own_file(log_file, "data", top=safefiles.local_dir(root)), "ab"
+            ) as stderr:
                 subprocess.Popen(
                     [*launcher, *name.split(), flag, str(pid)],
                     cwd=root,

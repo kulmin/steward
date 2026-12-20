@@ -11,7 +11,7 @@ import os
 from collections.abc import Sequence
 from pathlib import Path
 
-from steward import dispatch, events, filesystem
+from steward import dispatch, filesystem, safefiles, samefile
 from steward.refusals import Denied, Marked, Written, restorable
 
 # What steward's own git common directory for a repository (`owngit.own_common`) links to in the shared one:
@@ -99,7 +99,7 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
         wrong = []
         for name, (parent, last) in ends.items():
             beside, its = os.path.split(os.path.join(common, name))
-            if through[parent] or last != its or not events.same(parent, beside):
+            if through[parent] or last != its or not samefile.same(parent, beside):
                 wrong.append(name)
         if len(wrong) == len(led):
             moved = (
@@ -172,7 +172,7 @@ def planted(source: Path, *refs: tuple[str, ...], registrations: bool = False) -
             if link := next(filter(os.path.islink, downto(str(led))), None):
                 through = Marked((*of_tree, f" leads through a link{FOUND}")).marked("The file", commondir)
                 return through.marked("The link", Written(link))
-            if not events.same(led, common):
+            if not samefile.same(led, common):
                 elsewhere = (
                     " leads to another common directory than the repository's, so steward uses nothing there"
                 )
@@ -192,7 +192,7 @@ def real_common(source: Path) -> str:
     dot = source / ".git"
     if os.path.isdir(dot):  # not `Path.is_dir`, which raises on Python 3.11 on a path it cannot search
         return os.path.realpath(dot)
-    named = events.contents(dot).rstrip(b"\r\n")
+    named = safefiles.contents(dot).rstrip(b"\r\n")
     if not named.startswith(b"gitdir: "):
         raise OSError(errno.EINVAL, "it names no git directory")
     gitdir = os.path.join(source, _usable(named.removeprefix(b"gitdir: "), "the git directory it names"))
@@ -204,7 +204,7 @@ def _commondir(gitdir: str) -> Path | None:
     line ends dropped, relative to `gitdir` or not, unresolved; or None when it has none. Raises OSError, also
     for one git cannot use (`_usable`)."""
     try:
-        named = events.contents(Path(gitdir, "commondir"), follow=True).rstrip(b"\r\n")
+        named = safefiles.contents(Path(gitdir, "commondir"), follow=True).rstrip(b"\r\n")
     except FileNotFoundError:
         return None
     return Path(gitdir, _usable(named, "the commondir there"))
@@ -247,12 +247,12 @@ def followed(launch: dict, registrations: bool = False) -> tuple[str, ...] | Non
         if link := linked(paths):
             return (f"{link} is a link{FOUND}",)
         now = os.path.realpath(launch["worktree"])  # where a lane's link leads
-        if not events.same(now, paths[0]):
+        if not samefile.same(now, paths[0]):
             astray = f"{launch['worktree']} leads elsewhere than to {paths[0]}, as at its start"
             return Marked((astray,)).marked("It leads to", Written(now))
         source = Path(launch["worktree"]).parents[2] / "src" / launch["repo"] if launch.get("repo") else None
         recorded = launch.get("source")  # real then: a link on its way now, as a lane's swap, leads elsewhere
-        if source and recorded and (linked([Path(recorded)]) or not events.same(source, recorded)):
+        if source and recorded and (linked([Path(recorded)]) or not samefile.same(source, recorded)):
             astray = f"{source} leads elsewhere than to {recorded}, as at its start"
             return Marked((astray,)).marked("It leads to", Written(os.path.realpath(source)))
         if source and (cause := planted(source, registrations=registrations)):

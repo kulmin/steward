@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import BinaryIO
 
-from steward import agenttmp, events, lanes, plaintmux, process, refusals
+from steward import agenttmp, lanes, plaintmux, process, refusals, safefiles
 from steward.dispatch import CHECKOUT, TMP_NAMES, lane_env, worktrees_dir
 from steward.log import ERRORS
 from steward.refusals import Marked, Refusal, Refused, Written
@@ -57,7 +57,7 @@ def open_log(root: Path, lane: str) -> BinaryIO:
     that the lane planted at its name, or for a file with a second name, so it neither hangs a launch nor
     sends steward's output elsewhere."""
     log = worktrees_dir(root) / f"{lane}.log"
-    return os.fdopen(events.own_file(log, "data", top=events.local_dir(root)), "ab")
+    return os.fdopen(safefiles.own_file(log, "data", top=safefiles.local_dir(root)), "ab")
 
 
 def agent_env(root: Path, lane: str, environ: Mapping[str, str]) -> dict[str, str]:

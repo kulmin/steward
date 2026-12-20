@@ -30,6 +30,8 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
+from steward import samefile
+
 
 def start_time(pid: int) -> str | None:
     """The process's start time, or None when no such process exists: on Linux as the OS reports it, elsewhere
@@ -104,12 +106,10 @@ def locking(path: Path) -> tuple[int, str] | None:
 
 def inside(top: str) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
     """Each process of this user's whose working directory is `top` or below it, by identity
-    (`events.within`), by its PID and command line, but this one and the shells that ran it; then the
+    (`samefile.within`), by its PID and command line, but this one and the shells that ran it; then the
     processes above this one it looked at to tell those shells (`_launchers`), the same way, so a refusal says
     what it left out. Unlisted, or any other OSError, when the list cannot be made, never "none": every
     process has a working directory, so a list without this one's is no list."""
-    from steward.events import within  # which imports this module, through project
-
     found = cwds()
     if os.getpid() not in found:
         raise Unlisted("the list of working directories does not hold steward's own")
@@ -118,7 +118,7 @@ def inside(top: str) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
     return [
         (pid, command(pid) or "?")
         for pid, cwd in sorted(found.items())
-        if pid not in mine and within(cwd, top)
+        if pid not in mine and samefile.within(cwd, top)
     ], launchers
 
 
@@ -126,8 +126,6 @@ def resident(tops: Iterable[str]) -> dict[str, int]:
     """The memory, in MiB, resident in the processes at work in each directory of `tops` that has any: each
     whose working directory is that one or below it, and all it started, wherever those work. A page several
     share counts in each, so it is the most they hold. Unlisted when the processes cannot be listed."""
-    from steward.events import within  # which imports this module, through project
-
     tops, at_work, used = list(tops), cwds(), {}
     rows = (map(int, line.split()) for line in _ps("-A", "-o", "pid=,ppid=,rss=").splitlines())
     listed = {pid: (parent, kib) for pid, parent, kib in rows}
@@ -136,7 +134,7 @@ def resident(tops: Iterable[str]) -> dict[str, int]:
     def at(pid: int) -> str | None:
         if pid not in listed:
             return None
-        own = (top for top in tops if pid in at_work and within(at_work[pid], top))
+        own = (top for top in tops if pid in at_work and samefile.within(at_work[pid], top))
         return next(own, None) or at(listed[pid][0])
 
     for pid, (_, kib) in listed.items():

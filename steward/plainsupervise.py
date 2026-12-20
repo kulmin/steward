@@ -14,7 +14,7 @@ import traceback
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-from steward import blobs, events, lanes, log, plainargv, plainspawn, process, refusals
+from steward import blobs, lanes, log, plainargv, plainspawn, process, refusals, shapes
 from steward.dispatch import TMP_NAMES
 from steward.lanes import Lane
 from steward.refusals import Written
@@ -228,7 +228,7 @@ def _lines(child: subprocess.Popen) -> Iterator[bytes]:
 
 
 def _thread_started(line: bytes) -> str | None:
-    event = events.parsed(line)
+    event = shapes.parsed(line)
     if isinstance(event, dict) and event.get("type") == "thread.started":
         thread = event.get("thread_id")
         return thread if plainargv.resumable(thread) else None

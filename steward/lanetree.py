@@ -9,7 +9,7 @@ import os
 from collections.abc import Iterable
 from pathlib import Path
 
-from steward import dispatch, events, filesystem, gitrun, linkcheck, owngit
+from steward import dispatch, filesystem, gitrun, linkcheck, owngit, safefiles, samefile
 from steward.refusals import Marked, Refusal, Refused, Written
 
 
@@ -86,7 +86,7 @@ def add_worktree(source: Path, path: Path, target: dispatch.Target) -> None:
 def recorded(gitdir: Path) -> Path | None:
     """The `.git` of the tree git records in its registration `gitdir`, relative to that or not, or None."""
     with contextlib.suppress(OSError):
-        if named := os.fsdecode(events.contents(gitdir / "gitdir").strip()):
+        if named := os.fsdecode(safefiles.contents(gitdir / "gitdir").strip()):
             return gitdir / named
     return None
 
@@ -109,7 +109,7 @@ def remove_worktree(launch: dict) -> list[tuple[str, ...]]:
         filesystem.delete(tree)
         link = recorded(gitdir) if gitdir else None  # this tree's, if its top could not be deleted
         # Not `Path.exists`, which raises on Python 3.11 on a path too long or that cannot be searched
-        if link and os.path.exists(link) and not events.same(link.parent, tree):
+        if link and os.path.exists(link) and not samefile.same(link.parent, tree):
             there = link.parent
         # None, or empty, is prunable too, and so is a git directory that is no directory, a file a lane left
         # there, but not once a link swapped in at the tree hid its `.git` from `exists`, which reads through

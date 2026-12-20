@@ -36,6 +36,7 @@ from pathlib import Path
 from steward import (
     cache,
     config,
+    eventread,
     events,
     handoffchecks,
     handoffsync,
@@ -46,7 +47,9 @@ from steward import (
     move,
     park,
     process,
+    safefiles,
     secretclient,
+    shapes,
     watch,
     watchcmd,
 )
@@ -106,7 +109,7 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str], st
     if repo is not None:
         source, url = lease.origin(root, repo)
         held = lease.current(root, source, url, here, environ)
-    epoch = held.epoch if held else events.latest(root, environ)[1]
+    epoch = held.epoch if held else eventread.latest(root, environ)[1]
     released = bool(held and held.host == here and held.released_at)
     done = _done(root, here, epoch, released)
     if repo is not None and not (
@@ -137,7 +140,7 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str], st
         _say("lease: kept by this host, as the project stays on this machine")
         _say("handed off: move the root, then run `steward init` and `steward resume` at its new path")
         return
-    log_area = events.log_dir(root) / here  # and what it wrote is in Syncthing's index, so a peer gets it
+    log_area = eventread.log_dir(root) / here  # and what it wrote is in Syncthing's index, so a peer gets it
     handoffsync.index_holds(root, scan, environ, {log_area: _days(log_area)})
     _say(f"log: the handoff is logged at epoch {epoch}, fsynced and in Syncthing's index")
     if held is None:
@@ -159,8 +162,9 @@ def _vouching(root: Path) -> tuple[tuple[str, str], ...]:
 
 
 def _days(log: Path) -> list[Path]:
-    """A host's day files of the log, as `events` reads them: never a conflict copy Syncthing made of one."""
-    return [log / name for name in events._days(log)]
+    """A host's day files of the log, as `eventread` reads them: never a conflict copy Syncthing made of
+    one."""
+    return [log / name for name in eventread.day_names(log)]
 
 
 def _stop_watchers(root: Path) -> dict[str, str | None]:
@@ -173,7 +177,7 @@ def _stop_watchers(root: Path) -> dict[str, str | None]:
         if name == lock or name.partition(" ")[0] not in kinds or not watch.running(root, name):
             continue
         file = cache.monitors_dir(root) / f"{name}.json"
-        pid = (events.stored(file, cache.MONITOR, top=events.local_dir(root)) or {}).get("pid")
+        pid = (shapes.stored(file, cache.MONITOR, top=safefiles.local_dir(root)) or {}).get("pid")
         argv = (process.command(pid) or "").split() if pid else []
         if not ({"watch", *name.split()} <= set(argv)):
             raise Refused(f"`steward watch {name}` runs, but no process of it is on record; stop it yourself")
@@ -183,7 +187,7 @@ def _stop_watchers(root: Path) -> dict[str, str | None]:
             if time.monotonic() >= deadline:
                 raise Refused(f"`steward watch {name}` (pid {pid}) did not stop; stop it yourself")
             time.sleep(0.05)
-        monitor = events.stored(file, cache.MONITOR, top=events.local_dir(root)) or {}
+        monitor = shapes.stored(file, cache.MONITOR, top=safefiles.local_dir(root)) or {}
         cursors[name] = watchcmd._cursor({"last_event": monitor.get("last_event")})
         _say(f"monitor: stopped `steward watch {name}`, its final cursor {cursors[name] or '-'}")
     return cursors
@@ -211,7 +215,7 @@ def _done(root: Path, here: str, epoch: int, released: bool) -> set[str]:
 
 def _fsync(root: Path, here: str) -> None:
     """Flush this host's log, each day file and its directory, to disk."""
-    directory = events.log_dir(root) / here
+    directory = eventread.log_dir(root) / here
     for path in [*_days(directory), directory]:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         try:

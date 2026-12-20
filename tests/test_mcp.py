@@ -17,12 +17,13 @@ from steward import (
     config,
     dispatch,
     doctor,
-    events,
+    eventread,
     init,
     mcp,
     noask,
     plainargv,
     process,
+    safefiles,
 )
 from steward.config import AGENTS, ConfigError
 from steward.refusals import Refused
@@ -204,7 +205,9 @@ def test_steward_root_starts_the_coordinator_at_the_root_on_the_owners_servers_a
         assert started.returncode == 0, started.stderr
         assert Path(argv_file.read_text().splitlines()[0]) == project
     argv = argv_file.read_text().splitlines()[1:]
-    logged = [json.loads(line) for day in events.log_files(project) for line in day.read_text().splitlines()]
+    logged = [
+        json.loads(line) for day in eventread.log_files(project) for line in day.read_text().splitlines()
+    ]
     event = [event for event in logged if event["kind"] == "root.started"][-1]
     assert event["data"] == {"agent": "claude", "mcp": ["dokploy-staging", "cloudflare"]}
     path = project / "local" / "root.mcp.json"
@@ -289,7 +292,9 @@ def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a
     overrides = tomllib.loads("\n".join(setting for setting in given if setting.startswith("mcp_servers.")))
     assert list(overrides["mcp_servers"]) == ["dokploy-staging", "cloudflare"]
     assert "STEWARD_LANE" not in json.dumps(overrides)
-    logged = [json.loads(line) for day in events.log_files(project) for line in day.read_text().splitlines()]
+    logged = [
+        json.loads(line) for day in eventread.log_files(project) for line in day.read_text().splitlines()
+    ]
     recorded = {"agent": "codex", "mcp": ["dokploy-staging", "cloudflare"]}
     assert [event["data"] for event in logged if event["kind"] == "root.started"] == 2 * [
         {**recorded, "agent_mcp": ["codex_tui"]}
@@ -309,7 +314,7 @@ def test_a_codex_root_starts_at_the_root_on_a_home_of_its_own_with_the_servers_a
     running = {**arming.recorded(project), "pid": os.getpid(), "started": process.start_time(os.getpid())}
     assert running["agent"] == "codex" and config.load(project).agent == "claude"
     record = cache.monitors_dir(project) / arming.ROOT
-    events.replace(record, json.dumps(running), top=events.local_dir(project))
+    safefiles.replace(record, json.dumps(running), top=safefiles.local_dir(project))
     report = doctor.diagnose(str(project), dict(os.environ), project)
     assert [
         (check["status"], check["detail"]) for check in report["checks"] if check["name"] == "codex.owner"
@@ -426,7 +431,9 @@ def test_a_codex_root_never_runs_on_a_login_that_is_no_link_to_the_owner_s(proje
     assert started.returncode == 1
     assert f"{home / 'auth.json'} is no link to the owner's Codex login" in started.stderr
     assert not called.exists() and (home / "auth.json").read_text() == '{"tokens": "a copy"}'
-    logged = [json.loads(line) for day in events.log_files(project) for line in day.read_text().splitlines()]
+    logged = [
+        json.loads(line) for day in eventread.log_files(project) for line in day.read_text().splitlines()
+    ]
     assert "root.started" not in [event["kind"] for event in logged]
 
 

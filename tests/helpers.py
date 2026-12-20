@@ -44,12 +44,13 @@ PS = shutil.which("ps")  # the host's, never a fake a test puts first on PATH
 # so its bytecode is cached, and without site-packages (-I -S), which it needs none of: the suite starts it
 # thousands of times. Each answers `--version` as orca-ide does, whether or not Orca runs: $FAKE_ORCA_VERSION,
 # else the version steward was proven on.
+HANG = 60  # seconds the hanging fake sleeps
 ORCA_FAKES = {
     "answers": f'case "$*" in *run-current*) cat "{FIXTURES}/orca/run-current.json";; '
     f'*check*) cat "{FIXTURES}/orca/check-all.json";; *) cat "{FIXTURES}/orca/worker-list.json";; esac',
     "fails": "exit 1",
     "garbles": "printf '\\377'",
-    "hangs": "exec sleep 60",
+    "hangs": f"exec sleep {HANG}",
     "stateful": f'exec "{sys.executable}" -X utf8 -I -S -c "import sys; sys.path.insert(0, sys.argv.pop(1)); '
     f'import fakeorca" "{CHECKOUT / "tests"}" "$@"',
 }

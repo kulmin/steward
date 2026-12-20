@@ -5,7 +5,7 @@ from pathlib import Path
 import doctorfixtures
 import pytest
 from doctorfixtures import IN_ORCA, READS, in_orca, orca_path
-from helpers import GITHUB_TOKEN, ORCA_FAKES, WITHHELD, steward, write_script
+from helpers import GITHUB_TOKEN, HANG, ORCA_FAKES, WITHHELD, steward, write_script
 from lanefixtures import DEEP, git
 
 from steward import claudedialogs, doctor, environment, eventread, events, lanerecord, orca
@@ -68,10 +68,9 @@ def test_orca_reachability(project, fake_bin, monkeypatch, fake, cli_command, re
     write_script(fake_bin / (cli_command or "orca-ide"), ORCA_FAKES[fake])
     if cli_command:
         monkeypatch.setenv("ORCA_CLI_COMMAND", cli_command)
-    monkeypatch.setenv("STEWARD_ORCA_TIMEOUT", "1")
-    # Half the 60 s the hanging fake sleeps: a doctor that waits on it with no timeout runs past this bound
-    # however fast the runner is, and one that gives up runs far inside it however slow the runner is.
-    result = steward("doctor", "--json", "--project", str(project), timeout=30)
+    # Half the time the hanging fake sleeps: a doctor that waits on it with no timeout runs past this bound
+    # however fast the runner is, and one that gives up at its own timeout runs far inside it however slow.
+    result = steward("doctor", "--json", "--project", str(project), timeout=HANG / 2)
     assert json.loads(result.stdout)["orca"]["reachable"] is reachable
 
 

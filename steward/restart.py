@@ -35,6 +35,7 @@ from typing import NamedTuple
 from steward import (
     arming,
     cache,
+    children,
     dispatch,
     events,
     lanes,
@@ -110,7 +111,7 @@ def installed(agent: str, environ: Mapping[str, str]) -> str | None:
     nothing of the terminal `steward root` runs in."""
     pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE}
     try:
-        with process.group([agent, "--version"], env=dict(environ), **pipes) as child:
+        with children.group([agent, "--version"], env=dict(environ), **pipes) as child:
             said = child.communicate(timeout=30)[0].decode(errors="replace")
     except (OSError, subprocess.TimeoutExpired):
         return None

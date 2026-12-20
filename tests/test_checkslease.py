@@ -14,7 +14,7 @@ from helpers import TIMEOUT, declare, signal_self, soon, transitions, write_scri
 from lanefixtures import hold
 from leasefixtures import OTHER, SINCE, host, machine, run_armed, sync
 
-from steward import checks, lease, process, renewal, watch, watchcmd
+from steward import checks, children, lease, renewal, watch, watchcmd
 
 # The fixture of the lease's tests
 lab = leasefixtures.lab
@@ -57,7 +57,7 @@ def test_only_the_lease_holder_runs_the_checks_so_a_host_that_cannot_reach_the_t
     assert len(unheld) > 3
     assert not (other / "runs").exists()  # it never ran there
     sync(other, lab.root)
-    monkeypatch.setattr(process, "cancelled", False)  # which the stop set
+    monkeypatch.setattr(children, "cancelled", False)  # which the stop set
 
     def ran():  # the holder's runner, whose check passes
         checks._tick(lab.root, runs.environ, 0.2, runs)
@@ -177,7 +177,7 @@ def test_a_check_runner_reads_the_lease_on_its_own_clock_so_a_hung_read_delays_n
         began.append(time.monotonic())
         if len(began) == 2:  # as an https ask on a locked keyring does
             hung.wait(TIMEOUT)
-            raise process.Cancelled  # as its git call does once the stop came
+            raise children.Cancelled  # as its git call does once the stop came
         return read(*args)
 
     def counted(*args):

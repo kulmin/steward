@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from steward import cache, dispatch, locks, process, safefiles, shapes, watch
+from steward import cache, children, dispatch, locks, safefiles, shapes, watch
 from steward.refusals import Refusal, Written
 
 RENEWED = "STEWARD_RENEWED"  # names the lock's descriptor to the process a watcher execs (`Renewal`)
@@ -59,7 +59,7 @@ def starts(checkout: Path) -> str | None:
     how = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
     how["env"] = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(checkout)}
     try:
-        with process.group(argv, cwd=checkout, **how) as child:
+        with children.group(argv, cwd=checkout, **how) as child:
             said = child.communicate(timeout=STARTS)[0].decode(errors="replace").strip()
     except (OSError, subprocess.SubprocessError) as error:
         raise Later("the tool's new code could not be tried: ", Written(str(error))) from None
@@ -109,14 +109,14 @@ class Renewal:
         code = changed()
         if code and (code != self.judged or time.monotonic() >= self.again):
             self.judged, self.passed = code, False
-            with contextlib.suppress(*watch.ERRORS, process.Cancelled):
+            with contextlib.suppress(*watch.ERRORS, children.Cancelled):
                 self.passed = starts(dispatch.CHECKOUT) is None
             self.again = time.monotonic() + RETRIED
         goes = bool(code) and self.passed  # a change undone holds nothing back
         if not (rests(goes) and goes):
             return
         handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
-        process.catch(signal.SIG_DFL, *handlers)
+        children.catch(signal.SIG_DFL, *handlers)
         with contextlib.suppress(*watch.ERRORS):
             if not done():
                 self.ready()

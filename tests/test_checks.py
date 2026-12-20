@@ -18,7 +18,7 @@ from contextlib import closing
 import pytest
 from helpers import ADOPT, CHECKOUT, TIMEOUT, declare, soon, steward, transitions, write_script
 
-from steward import cache, checks, eventread, events, gitrun, process, renewal, watch, watchcmd
+from steward import cache, checks, children, eventread, events, gitrun, process, renewal, watch, watchcmd
 from steward.log import CUT, ERROR_BYTES
 
 WAITID = getattr(os, "waitid", None)  # Linux's; macOS's Python has none
@@ -515,14 +515,14 @@ def test_the_runners_end_judges_each_run_that_ended_on_its_own_and_none_it_kille
     write_script(project / "oom.sh", "kill -9 $$")  # its own SIGKILL, as the OOM killer's
     declare(project, ("slow", "g", "slow.sh", 60, 30), ("quick", "g", "quick.sh", 60, 30))
     declare(project, ("oom", "g", "oom.sh", 60, 30))
-    monkeypatch.setattr(process, "cancelled", False)  # which `cancel` sets for good
+    monkeypatch.setattr(children, "cancelled", False)  # which `cancel` sets for good
     with closing(checks.Runs(project, "g", dict(os.environ))) as runs:
         checks._tick(project, dict(os.environ), 0.05, runs)
         quick, slow, oom = (runs.started[name].child for name in ("quick", "slow", "oom"))
         exited(quick)  # on its own
         exited(oom)
         if stop != "none":  # else the watcher ends without one, as when its reader is gone
-            process.cancel()  # a stop's, as the runner's SIGTERM handler calls it
+            children.cancel()  # a stop's, as the runner's SIGTERM handler calls it
             exited(slow)  # killed
         if stop == "in-a-tick":
             checks._tick(project, dict(os.environ), 0.05, runs)

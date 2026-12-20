@@ -30,7 +30,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from steward import locks, log, orcacoordinator, process, safefiles
+from steward import children, locks, log, orcacoordinator, safefiles
 from steward.refusals import Marked, Parted, Written, parts
 
 REACH_TIMEOUT = 5.0
@@ -129,14 +129,14 @@ def _run(
     until: Callable[[], bool] | None = None,
     every: float = 0.0,
 ) -> tuple[int, str, str]:
-    """Run the CLI in a process group of its own (`process.group`), which a timeout kills whole, and so
+    """Run the CLI in a process group of its own (`children.group`), which a timeout kills whole, and so
     does `until`, asked every `every` seconds, once it holds (Ended). Uncalled when it started no child, and
     OrcaError when reading the child failed, the system's words behind their marker; what `until` raises,
     a check of steward's own, passes as it is, for its caller to say."""
     with contextlib.ExitStack() as stack:
         try:
             child = stack.enter_context(
-                process.group(
+                children.group(
                     [command, *args],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,

@@ -10,7 +10,7 @@ import pytest
 from helpers import LATER, T0, logged
 from lanefixtures import git
 
-from steward import cache, lanes, lanewatch, process
+from steward import cache, children, lanes, lanewatch
 
 
 @pytest.mark.parametrize("plant", ["pointer", "worktree config"])
@@ -48,7 +48,7 @@ def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch,
         git("config", "--file", str(config), key, value, cwd=lab.tmp)
     if plant == "worktree config":
         git("config", "extensions.worktreeConfig", "true", cwd=lab.source)
-    popen = process.Leader
+    popen = children.Leader
 
     def flipping(argv, *args, **kwargs):
         if plant == "pointer" and "log" in argv:
@@ -56,7 +56,7 @@ def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch,
             (gitdir / "commondir").write_text(f"{fake}\n")
         return popen(argv, *args, **kwargs)
 
-    monkeypatch.setattr(process, "Leader", flipping)
+    monkeypatch.setattr(children, "Leader", flipping)
     written = []
     with contextlib.suppress(lanewatch.Refused):  # a commit only the fake repo has, which steward never reads
         lanewatch._unpushed(
@@ -76,13 +76,13 @@ def test_unpushed_runs_no_git_through_a_link_in_a_live_lanes_git_directory(plain
     logs, other = Path(record["gitdir"]) / "logs", lab.tmp / "other"
     logs.rename(other)
     logs.symlink_to(other)
-    ran, popen = [], process.Leader
+    ran, popen = [], children.Leader
 
     def recorded(argv, *args, **kwargs):
         ran.append(argv)
         return popen(argv, *args, **kwargs)
 
-    monkeypatch.setattr(process, "Leader", recorded)
+    monkeypatch.setattr(children, "Leader", recorded)
     written = []
     with pytest.raises(lanewatch.Refused, match="holds a link"):
         lanewatch._unpushed(

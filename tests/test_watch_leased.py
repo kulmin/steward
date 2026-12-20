@@ -14,7 +14,7 @@ from helpers import signal_self, soon
 from lanefixtures import hold
 from leasefixtures import OTHER, SINCE, host, run_armed
 
-from steward import lease, process, renewal, watch, watchcmd
+from steward import children, lease, process, renewal, watch, watchcmd
 
 # The fixture of the lease's tests
 lab = leasefixtures.lab
@@ -109,7 +109,7 @@ def test_a_leased_watcher_a_root_armed_waits_for_the_lease_holding_its_lock_and_
 
 
 def test_a_leased_watcher_whose_root_ends_ends_its_lease_read_in_flight_at_once(lab, monkeypatch):
-    # A root's end stops its watchers with no signal, so with no `process.cancel` (#540). Joined to its end,
+    # A root's end stops its watchers with no signal, so with no `children.cancel` (#540). Joined to its end,
     # a lease read whose git hangs kept the check runner's runs unpoliced, and its lock from the next root's
     # runner, for up to twice `GIT_WAIT`: it ends at once, as at a stop (#663).
     hold(lab.origin, host(lab.root))
@@ -119,7 +119,7 @@ def test_a_leased_watcher_whose_root_ends_ends_its_lease_read_in_flight_at_once(
         reads.append(None)
         if len(reads) == 1:
             return read(*args)
-        with process.group(["sleep", "60"]) as child:
+        with children.group(["sleep", "60"]) as child:
             child.communicate()
 
     def steps():

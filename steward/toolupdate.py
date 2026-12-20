@@ -19,6 +19,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from steward import (
+    children,
     dispatch,
     filesystem,
     gitfetch,
@@ -26,7 +27,6 @@ from steward import (
     handoffchecks,
     locks,
     owngit,
-    process,
     renewal,
     repositories,
     safefiles,
@@ -72,10 +72,10 @@ def update(root: Path, output: int | None = None) -> tuple[str, bool, bool]:
     local = safefiles.local_dir(tool.parent.parent)
     cause = "steward cannot take the lock of the tool's update, so it does not update it"
     with locks.locked(
-        local / "tool.lock", top=local, cause=cause, timeout=math.inf, until=lambda: process.cancelled
+        local / "tool.lock", top=local, cause=cause, timeout=math.inf, until=lambda: children.cancelled
     ) as alone:
         if not alone:
-            raise process.Cancelled
+            raise children.Cancelled
         branch, head = _pulled(tool, slug)
         record = (top := safefiles.local_dir(root)) / INSTALLED
         try:
@@ -166,8 +166,8 @@ def _swapping(tool: Path) -> Iterator[None]:
             raise renewal.Later(f"stewards were still loading {tool}'s code after {LOADING} s")
         masked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
         try:
-            if process.cancelled:  # by a stop before the mask, which would kill the git as it starts
-                raise process.Cancelled
+            if children.cancelled:  # by a stop before the mask, which would kill the git as it starts
+                raise children.Cancelled
             yield
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, masked)
@@ -219,7 +219,7 @@ def _install(tool: Path, output: int | None) -> None:
     """Run the tool's `install`."""
     install = tool / "install"
     try:
-        with process.group([str(install)], cwd=tool, stdin=subprocess.DEVNULL, stdout=output) as child:
+        with children.group([str(install)], cwd=tool, stdin=subprocess.DEVNULL, stdout=output) as child:
             code = child.wait(timeout=INSTALL_WAIT)
     except OSError as error:
         cannot = Marked((f"{install} cannot run; check that it is there, its mode bits and its first line",))

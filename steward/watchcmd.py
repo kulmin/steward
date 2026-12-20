@@ -22,6 +22,7 @@ from pathlib import Path
 
 from steward import (
     cache,
+    children,
     clock,
     eventread,
     events,
@@ -243,7 +244,7 @@ def _watch(
         finally:
             # information only: a watcher a signal's default action ends records no stop (`watch.running`)
             if leased and leased.reading():  # the read in flight ends at once, at its root's end as at a
-                process.cancel()  # stop, so nothing runs unpoliced, nor the next root's watcher waits on it
+                children.cancel()  # stop, so nothing runs unpoliced, nor the next root's watcher waits on it
             if leased and leased.thread:
                 leased.thread.join()
             record("monitor.stopped")
@@ -320,7 +321,7 @@ def _holds(
         if not armed:
             raise
         since, failure = None, log.recordable(*refusals.parts(error))
-    except process.Cancelled:  # the watcher stops, which says nothing of the lease: no run of its is unheld
+    except children.Cancelled:  # the watcher stops, which says nothing of the lease: no run of its is unheld
         return since
     except watch.ERRORS as error:
         failure = log.recordable(*refusals.parts(error))

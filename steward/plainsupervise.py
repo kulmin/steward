@@ -14,7 +14,7 @@ import traceback
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-from steward import blobs, lanes, log, plainargv, plainspawn, process, refusals, shapes
+from steward import blobs, children, lanes, log, plainargv, plainspawn, refusals, shapes
 from steward.dispatch import TMP_NAMES
 from steward.lanes import Lane
 from steward.refusals import Written
@@ -205,15 +205,15 @@ def _run(
 
 def _lines(child: subprocess.Popen) -> Iterator[bytes]:
     """The agent's output line by line, as `for line in child.stdout` gives it, but ending once the agent has
-    exited, with what its pipe holds then (`process.held`), never at the pipe's end: a child the agent left
+    exited, with what its pipe holds then (`children.held`), never at the pipe's end: a child the agent left
     that still holds its output (`server &`, a `nohup` job) keeps it open as long as it lives (#330). No one
     reads that child's output after, so a lane must not rely on it; DESIGN §2, where the supervisor tees the
     agent's output, says what ends such a child."""
     fd, rest, ended = child.stdout.fileno(), bytearray(), False
     while not ended:
         if ended := child.poll() is not None:
-            said = process.held(fd)
-        elif select.select([fd], [], [], process.TICK)[0]:
+            said = children.held(fd)
+        elif select.select([fd], [], [], children.TICK)[0]:
             said = os.read(fd, 32768)
             ended = not said
         else:

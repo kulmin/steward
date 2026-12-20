@@ -19,6 +19,7 @@ import warnings
 from pathlib import Path
 
 from steward import (
+    children,
     config,
     keepassxc,
     lease,
@@ -162,12 +163,12 @@ def create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
 
         def stop(number: int, frame: object) -> None:  # the run's folders go first, then the signal acts
             stops.append(number)
-            process.cancel()
+            children.cancel()
 
         signals = {
             number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
         }
-        process.catch(stop, *signals)
+        children.catch(stop, *signals)
         folders: list[Path] = []
         try:
             for path in (kdbx, key):
@@ -203,7 +204,7 @@ def create(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
             for number, handler in signals.items():
                 signal.signal(number, handler)
             if stops:
-                process.leave(stops[0], None)
+                children.leave(stops[0], None)
     finally:
         os.umask(mask)
     print(

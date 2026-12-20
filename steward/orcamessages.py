@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
-from steward import orca, process, shapes
+from steward import children, orca, shapes
 
 # orca-ide 1.4.305 and 1.4.310 both answer a new `ask` from a working worker at once, pending, with its
 # message id; only `ask --resume` waits, and times out
@@ -215,9 +215,9 @@ class Spare(contextlib.ExitStack):
         argv = [orca.cli(environ) or orca.name(environ), "orchestration", "check", "--run", run, "--peek"]
         argv += [*_waits(wait), "--json"]
         with contextlib.suppress(OSError, ValueError):  # Popen's: one that cannot start leaves the wait alone
-            self.enter_context(contextlib.suppress(process.Cancelled))  # a stop's: the watcher ends anyway
+            self.enter_context(contextlib.suppress(children.Cancelled))  # a stop's: the watcher ends anyway
             quiet = {name: subprocess.DEVNULL for name in ("stdin", "stdout", "stderr")}
-            self.enter_context(process.group(argv, env=dict(environ), **quiet))
+            self.enter_context(children.group(argv, env=dict(environ), **quiet))
             self.at = time.monotonic()
 
     def close(self) -> None:

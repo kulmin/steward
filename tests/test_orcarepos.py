@@ -1,6 +1,7 @@
-"""The root and its clones in Orca, as init registers them (`orcarepos`): each clone Orca lacks added and set
-to show its lane worktrees, the root named by its primary repo unless the owner or another root named it, and
-a refusal of Orca's printed with a secret in it withheld."""
+"""The root and its clones in Orca, as init and a lane's start register them (`orcarepos`): each clone Orca
+lacks added once and set to show its lane worktrees, a clone named by its project and repo and the root by its
+primary repo unless the owner or another root named it, and a refusal of Orca's printed with a secret in it
+withheld."""
 
 import concurrent.futures
 import contextlib
@@ -9,10 +10,17 @@ import os
 import socket
 from pathlib import Path
 
+import orcafixtures
 import pytest
 from helpers import ORCA_FAKES, steward, write_script
 from initfixtures import origin
 from lanefixtures import git
+from orcafixtures import commands, flag, orca_calls, raw
+
+from steward import orcarepos, orcaworkers
+
+# The fixtures of the Orca lane tests
+lab = orcafixtures.lab
 
 
 def test_init_registers_the_root_and_each_clone_orca_lacks_and_needs_no_orca(tmp_path, fake_bin, monkeypatch):
@@ -158,3 +166,66 @@ def test_init_prints_a_refusal_of_orcas_withheld_with_its_own_words(tmp_path, fa
     withheld = "steward withheld what it did not write, which holds a secret-shaped string (Google API key)"
     assert result.returncode == 1 and key not in result.stdout + result.stderr
     assert result.stderr.startswith(f"steward init: {withheld}: repo add"), result.stderr
+
+
+def test_two_starts_at_once_add_the_repo_and_bind_a_run_only_once(lab, monkeypatch, isolated_env):
+    # Each start checks Orca before it creates: were the two checks not one after the other, both would see
+    # nothing, Orca would add the clone twice, and the second `run-create` would rebind the coordinator,
+    # stranding the first lane's messages in a Run the coordinator no longer reads. The lock that orders them
+    # is the project's, under its root (#59).
+    monkeypatch.setenv("FAKE_ORCA_OVERLAP", "1")
+
+    def start():  # what a `lane start` creates in Orca, in its order, and whether it bound the Run
+        orcarepos.ensure_repo(dict(os.environ), lab.root, lab.source)
+        return orcaworkers.ensure_run(dict(os.environ), lab.root, "steward project")
+
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        started = [pool.submit(start) for _ in range(2)]
+    assert sorted(each.result() for each in started) == [("run_test", False), ("run_test", True)]
+    order = commands(lab)
+    assert order.count("repo add") == order.count("repo set") == order.count("orchestration run-create") == 1
+    assert not (isolated_env / ".local").exists() and not (isolated_env / ".cache").exists()
+
+
+@pytest.mark.parametrize("case", ["new", "old default", "owner's", "refused", "root"])
+def test_orca_names_a_clone_by_its_project_and_repo_once_and_keeps_the_owners_name(lab, monkeypatch, case):
+    # Orca names a repo by its folder alone, which every project's `app` shares (#443). Steward names a clone
+    # it adds, and one it added before, still under that name, `<project>/<repo>`, once; the owner's own name
+    # stays, and so does the root's. A refused rename still registers the clone and shows its worktrees, and
+    # the next check tries again.
+    path = lab.root if case == "root" else lab.source
+    if case in ("old default", "owner's"):
+        monkeypatch.setenv("FAKE_ORCA_REPOS", json.dumps([str(path)]))
+    if case == "owner's":
+        (repo,) = raw("repo", "list")["repos"]
+        raw("project", "setup-update", "--setup", repo["id"], "--display-name", "mine")
+    if case == "refused":
+        monkeypatch.setenv("FAKE_ORCA_FAILS", "project setup-update")
+    for _ in range(2):
+        orcarepos.ensure_repo(dict(os.environ), lab.root, path)
+    (repo,) = raw("repo", "list")["repos"]
+    names = {"owner's": "mine", "refused": "app", "root": lab.root.name}
+    assert repo["displayName"] == names.get(case, f"{lab.root.name}/app")
+    if case == "refused":
+        assert repo["externalWorktreeVisibility"] == "show"
+    assert commands(lab).count("project setup-update") == {"refused": 2, "root": 0}.get(case, 1)
+
+
+def test_a_lane_start_registers_a_clone_orca_lacks_once_shown_and_waits_until_orca_found_the_tree(
+    lab, monkeypatch
+):
+    # The lab's repo was added to project.toml after `steward init`, so Orca does not have its clone yet. Orca
+    # hides a repo's worktrees it did not make until the repo shows them, and finds a new one only when it
+    # rescans, refusing `worker-start` on it until then. A clone Orca has keeps the owner's setting, even
+    # `hide`.
+    monkeypatch.setenv("FAKE_ORCA_AWAIT", "scan")  # found only once steward was refused it (#431)
+    lab.started("--kind", "investigate")
+    raw("repo", "set", "--repo", f"path:{lab.source}", "--external-worktree-visibility", "hide")
+    lab.started("--kind", "investigate")
+    argvs = [call["argv"] for call in orca_calls(lab)]
+    assert [flag(argv, "--path") for argv in argvs if argv[:2] == ["repo", "add"]] == [str(lab.source)]
+    shown = [argv for argv in argvs if argv[:2] == ["repo", "set"]]
+    assert [(flag(argv, "--repo"), flag(argv, "--external-worktree-visibility")) for argv in shown] == [
+        (f"path:{lab.source}", "show"),
+        (f"path:{lab.source}", "hide"),
+    ]

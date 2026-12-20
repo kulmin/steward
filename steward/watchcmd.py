@@ -10,6 +10,7 @@ same subject, and never loses one, even after `steward cache rebuild`.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import json
 import math
@@ -106,14 +107,13 @@ def run(args: argparse.Namespace) -> int:
         takes = "takes the group of checks it runs" if watcher.grouped else "takes no group"
     else:
         takes = None
-    if takes:
-        print(f"steward watch: usage error: `steward watch {args.watcher}` {takes}", file=sys.stderr)
-        return 2
-
-    ended = process.ends(parent) if parent else None  # the root that armed it has ended
-    if ended and ended() and renewal.handed is None:  # gone over, it records its stop (#749)
-        return 0
     try:
+        if takes:
+            print(f"steward watch: usage error: `steward watch {args.watcher}` {takes}", file=sys.stderr)
+            return 2
+        ended = process.ends(parent) if parent else None  # the root that armed it has ended
+        if ended and ended() and renewal.handed is None:  # gone over, it records its stop (#749)
+            return 0
         root = resolve(args.project, environ, working_dir()).root
         if watcher is None:
             return relay.relay(root, environ, args.interval or relay.RELAYED, renewal)
@@ -126,6 +126,11 @@ def run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    finally:  # gone over to new code that refused its start, which its code before recorded (#753)
+        if watcher and renewal.handed is not None:
+            with contextlib.suppress(*watch.ERRORS):
+                root = resolve(args.project, environ, working_dir()).root
+                _record(root, args.watcher, args.group, environ, renewal.own, "monitor.stopped")
 
 
 def _watch(
@@ -197,15 +202,7 @@ def _watch(
         monitor |= {"last_event": earlier.get("last_event"), "cursor": earlier.get("cursor")}
         _save(root, file, monitor)
 
-        def record(kind: str, **data: object) -> None:
-            data = {"watcher": name, **data, "cursor": _cursor(monitor)}
-            watch.attempt(
-                name,
-                lambda: events.append(
-                    root, kind, actor=actor, subject=f"monitor:{name}", data=data, environ=environ
-                ),
-            )
-
+        record = functools.partial(_record, root, kind, group, environ, monitor)
         if renewal.handed is None:
             record("monitor.started", pid=os.getpid())
 
@@ -255,6 +252,7 @@ def _watch(
             if leased and leased.thread:
                 leased.thread.join()
             record("monitor.stopped")
+            renewal.handed = None  # it owes no stop now (`run`)
         return 0
 
 
@@ -344,12 +342,16 @@ def _holds(
     return since
 
 
-def _cursor(monitor: dict) -> str | None:
-    """The last event the watcher printed, as its start and stop record it: only an id steward makes
-    (`eventread.ID`), as a hand or a lane may write the watcher's file, a few KB long, and its event would
-    then need a blob, whose store a lane may have planted (#291)."""
-    last = monitor["last_event"]
-    return last if last and eventread.ID.fullmatch(last) else None
+def _record(
+    root: Path, kind: str, group: str | None, environ: dict[str, str], monitor: dict, event: str, **data: int
+) -> None:
+    """Record the start or stop (`event`) of `steward watch <kind> [<group>]`, with its cursor: the last event
+    it printed, only an id steward makes (`eventread.ID`), as a hand or a lane may write the watcher's file, a
+    few KB long, and its event would then need a blob, whose store a lane may have planted (#291)."""
+    name, last = f"{kind} {group}" if group else kind, monitor.get("last_event")
+    data = {"watcher": name, **data, "cursor": last if last and eventread.ID.fullmatch(last) else None}
+    append = functools.partial(events.append, root, event, actor=f"monitor:{kind}", subject=f"monitor:{name}")
+    watch.attempt(name, lambda: append(data=data, environ=environ))
 
 
 def _emit(

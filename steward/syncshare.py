@@ -8,6 +8,7 @@ from collections.abc import Collection, Mapping
 from pathlib import Path, PurePosixPath
 
 from steward import events, ignorefile, refusals, syncblock, syncthing
+from steward.project import INIT_AT_ROOT
 from steward.refusals import Marked, Written
 
 # The areas of a root the next machine needs, which no line of ~/Projects/.stignore may exclude (`unsynced`)
@@ -163,7 +164,7 @@ def share(
         except (syncthing.Unreachable, *syncthing.SHAPE):
             index = []  # doctor's `sync` line names this; the folder is there all the same
         if reasons := unsynced(
-            projects, root, plan, listed if held else [*listed, folder], index, "run `steward init` again"
+            projects, root, plan, listed if held else [*listed, folder], index, INIT_AT_ROOT
         ):
             first, *marked = reasons[0]
             return (f"todo: {first}", *marked)

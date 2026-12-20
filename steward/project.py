@@ -18,6 +18,8 @@ from steward.refusals import Refused
 GITHUB_REMOTE = re.compile(
     r"(?:git@github\.com:|(?:ssh|https)://(?:[^@/]+@)?github\.com/)([^/]+/[^/]+?)(?:\.git)?/?"
 )
+# The step that sends the owner to `steward init` where no root is at hand; `init.init_step` names one
+INIT_AT_ROOT = "run `steward init` at the project root"
 
 
 class ProjectError(Exception):

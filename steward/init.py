@@ -98,8 +98,8 @@ def _init(root: Path, environ: dict[str, str], new: bool, unattended: bool) -> i
             step := wait if under else ignorefile.synced(root, below=True, step=wait, keeps_out=False)
         ):
             raise ProjectError(
-                f"{root} has no project.toml yet; {step}, or, for a project on no other machine yet, run "
-                f"`steward init --new {quoted(root)}`"
+                f"{root} has no project.toml yet; {step}, or, for a project on no other machine yet, "
+                f"{init_step(root, new=True)}"
             )
         root.mkdir(parents=True, exist_ok=True)
         with toml.open("x", encoding="utf-8") as file:
@@ -194,7 +194,7 @@ def _blocked(
         print(log.inert(f"written: steward's block of {path}"))
     elif unattended:  # which checked the projects' own lines alone
         own = f"ok: no project's line to add to steward's block of {path}"
-        print(log.inert(f"{own}; `steward init {quoted(root)}` adds each other checkout made since"))
+        print(log.inert(f"{own}; {init_step(root)}, which adds each other checkout made since"))
     else:
         print(log.inert(f"ok: steward's block of {path} is as steward writes it"))
     for line, syncs in syncblock.dropped(path, kept, text):
@@ -206,9 +206,9 @@ def _blocked(
     return text
 
 
-def init_step(root: Path) -> str:
+def init_step(root: Path, *, new: bool = False) -> str:
     """The step that sends the owner to `steward init` at `root`, worded once for every message naming it."""
-    return f"run `steward init {quoted(root)}`"
+    return f"run `steward init {'--new ' if new else ''}{quoted(root)}`"
 
 
 def quoted(root: Path) -> str:

@@ -1173,11 +1173,11 @@ def test_init_writes_stewards_stignore_block_then_makes_projects_a_syncthing_fol
         "the home folder may sync it": f"todo: Syncthing folder home at {isolated_env} may sync {projects}, "
         f"and reads no {projects / '.stignore'}, so it would send what steward's block excludes; add the "
         f"line /Projects to {isolated_env / '.stignore'} (steward changes no folder of yours), then run "
-        f"`steward init` again, which makes {projects} a folder of its own",
+        f"`steward init` at the project root, which makes {projects} a folder of its own",
         "one inside": f"todo: Syncthing folder inside at {projects / 'synced'} lies inside {projects}, so it "
         f"never reads {projects / '.stignore'}; remove it in Syncthing's GUI (steward changes no folder of "
-        f"yours, and its files stay on disk), then run `steward init` again, which makes {projects} a folder "
-        "of its own",
+        f"yours, and its files stay on disk), then run `steward init` at the project root, which makes "
+        f"{projects} a folder of its own",
         "its ID taken": f"todo: Syncthing folder steward-projects is at {isolated_env}, and Syncthing would "
         f"replace it by a folder of that ID, so steward makes none; {steps}",
         "not answering": f"todo: {steps}; steward made none: Syncthing's config.xml is not found, so steward "
@@ -1801,7 +1801,8 @@ def test_a_person_s_init_keeps_each_line_of_a_project_s_own_whose_path_is_on_thi
     # An unattended one finds nothing to add, and says that it looked for no new checkout
     assert init.init(root, dict(os.environ), unattended=True) == 0
     assert "is as steward writes it" not in (said := capsys.readouterr().out)
-    assert f"`steward init {root}` adds each other checkout" in said and "/new" not in ours(projects)
+    assert f"run `steward init {root}`, which adds each other checkout" in said
+    assert "/new" not in ours(projects)
     assert init.init(root, dict(os.environ)) == 0
     kept, late = ["/other/src/web"], block_of("late")
     planned = [*block_of("acme/local"), *block_of("app"), *late, *block_of("other"), *kept, "/beside", "/new"]

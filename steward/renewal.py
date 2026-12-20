@@ -118,8 +118,8 @@ class Renewal:
         process stays on its code and does all its work: it tries the same code again RETRIED after its last
         trial, and changed code at the next tick. What a failed trial said, it says on stderr, its log: the
         tool's own watcher tries the code with none of this watcher's arguments. A stop meanwhile is held,
-        over the exec too, until the code that runs on catches it (`watch.stopped`), so it always records its
-        stop (#749)."""
+        over the exec too, until the code that runs on catches it (`watch.stopped`), so it stops cleanly,
+        never by the signal's default action (#749)."""
         code = changed()
         if code and (code != self.judged or time.monotonic() >= self.again):
             self.judged, self.passed = code, False

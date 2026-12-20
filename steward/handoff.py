@@ -44,7 +44,7 @@ from steward import (
     log,
     move,
     process,
-    secret,
+    secretclient,
     watch,
     watchcmd,
 )
@@ -116,7 +116,7 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str], st
     scan, devices = handoffchecks.checked(root, project, to, park, environ, staying)
     cursors = _stop_watchers(root)
     handoffchecks.inbox_drained(root)  # again: a watcher may have delivered an entry before it stopped
-    secret._lock(root, argparse.Namespace(), environ)
+    secretclient.lock(root, argparse.Namespace(), environ)
     _say("vault: no conflict copy, and no agent holds it unlocked")
     if staying and (folders := move.pause(root, environ)):  # the last that can refuse: none left paused
         _say(f"sync: Syncthing folders {', '.join(folders)} stay paused until `steward init` at the new path")

@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 from typing import NamedTuple
 
-from steward import config, events, log
+from steward import config, events, keepassxc, log
 from steward.config import AGENTS, MCP_ROLES, Config, ConfigError
 from steward.dispatch import CHECKOUT, worktrees_dir
 from steward.project import _string, resolve, working_dir
@@ -70,7 +70,8 @@ class Server(NamedTuple):
 def catalog() -> dict[str, Server]:
     """The catalog's servers by name, validated, so no set holds one its agent cannot start, nor one that
     reads a vault field no steward command fills (#661)."""
-    from steward import secret  # here: it imports lease, which imports expect, plain and so this module
+    # Here: it imports secretowner, which imports lease, which imports expect, plain and so this module
+    from steward import secret
 
     try:
         top = config._Table(CATALOG, "", tomllib.loads(CATALOG.read_text(encoding="utf-8")))
@@ -94,7 +95,7 @@ def catalog() -> dict[str, Server]:
         if bool(entries) != (auth in ("env", "header")):
             raise table.error("entries", f"are for auth env or header, and auth is {auth}")
         fields = [secret.field_of(entry)[1] for entry in entries.values()]
-        if unwritten := [field for field in fields if field.casefold() not in secret.WRITTEN]:
+        if unwritten := [field for field in fields if field.casefold() not in keepassxc.WRITTEN]:
             never = "which `steward secret set` never writes"
             raise table.error("entries", f"read {', '.join(unwritten)}, {never}")
         agents = table.strings("agents")

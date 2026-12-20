@@ -28,7 +28,7 @@ if TYPE_CHECKING:  # which imports this module
 SCRUBBED_PREFIXES = ("ORCA_",)
 SCRUBBED_NAMES = ("CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
 # Nor tmux's names for the pane its supervisor runs in, which lead to a server that runs any command outside a
-# lane's sandbox (#449). Not markers: the owner's own terminal may be a tmux pane (`secret._owned`).
+# lane's sandbox (#449). Not markers: the owner's own terminal may be a tmux pane (`secretowner.owned`).
 TMUX_NAMES = ("TMUX", "TMUX_PANE")
 # And no git they run starts git's detached `git maintenance run --auto` (after a commit, fetch or merge),
 # which could still be writing into the lane's .git when `lane retire` deletes it. As a `git -c` would, it

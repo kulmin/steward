@@ -17,7 +17,7 @@ from steward import (
     owngit,
     plain,
     renewal,
-    secret,
+    secretclient,
     toolupdate,
     watch,
 )
@@ -38,9 +38,9 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
     or a trial said, which may differ each time. What the next try may find gone, any error but a refusal, is
     a line on stderr, as any failed tick's, until it has lasted LASTING: then it is said so too, whatever it
     is. First, the vault's agent ends once it runs older code, where the OS keyring starts it anew
-    (`secret.renew`)."""
+    (`secretclient.renew`)."""
     try:  # an update's code reaches the vault's agent too (#664)
-        secret.renew(root, environ)
+        secretclient.renew(root, environ)
     except Exception as error:  # which ends no watcher: doctor's `secret.agent` line says what is left
         watch.say("secret", error, "tool")
     told = watch.told(root, environ, "tool")

@@ -28,7 +28,7 @@ from steward import (
     lease,
     locks,
     resumelease,
-    secret,
+    secretsocket,
     watch,
 )
 from steward.park import digested
@@ -169,12 +169,12 @@ def test_a_handoff_checks_the_state_now_in_each_state_a_run_starts_in(
         assert watching("lanes", lab.root).line().split()[:2] == ["START", "lanes"]
     asked = []  # of a stand-in agent that holds the vault's lock and listens, and ends on the lock asked
     with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor() as pool:
-        folder = secret._folder(lab.root)
-        with secret._within(folder):
-            listener.bind(secret.SOCKET)
+        folder = secretsocket.agent_folder(lab.root)
+        with secretsocket.within(folder):
+            listener.bind(secretsocket.SOCKET)
         listener.listen()
         listener.settimeout(20)
-        lock = locks.locked(folder / secret.LOCK, top=events.local_dir(lab.root), cause="agent")
+        lock = locks.locked(folder / secretsocket.LOCK, top=events.local_dir(lab.root), cause="agent")
         lock.__enter__()
 
         def agent():

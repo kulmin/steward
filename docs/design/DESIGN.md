@@ -3602,8 +3602,8 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     A refusal imports no module and opens no file to word itself: all it needs is loaded with `secret`,
     before the first step, so one at the open-file limit still names its own step
     (`test_at_the_open_file_limit_each_step_to_the_agent_and_back_refuses_as_its_own`). Both tables are
-    `secret.STEPS` and `secret.CAUSES`, which every refusal on the way reads
-    (`secret._refusal`): `test_design_s_tables_of_the_way_to_the_agent_are_the_ones_the_code_reads` fails
+    `secretsocket.STEPS` and `secretsocket.CAUSES`, which every refusal on the way reads
+    (`secretsocket.refusal`): `test_design_s_tables_of_the_way_to_the_agent_are_the_ones_the_code_reads` fails
     on a cell of the first three columns that differs, and
     `test_each_step_to_the_agent_refuses_by_only_the_cause_its_check_shows` has a case per line, named here
     after the step.
@@ -3693,9 +3693,10 @@ CLI are installed on this host. The Secret Service provider stays `gnome-keyring
     - `show --reveal`'s marker and terminal checks are a guard like `unlock`'s, not a boundary: a lane that
       clears the markers (`env -i`) and opens a pseudo-terminal of its own passes them. That gains it nothing
       `get` and `run`, LANE commands, do not already give it.
-  - **On macOS**, which CI does not run, `tests/test_secret.py` passed on 27.2.1 with the fake
-    `keepassxc-cli` (#614): `LOCAL_PEERCRED`, the session's leader read through `ps`, the wall-clock idle time
-    and `flock` on the lock file. **Unverified there**: that a failing `ps` ends the agent, and the core limit.
+  - **On macOS**, which CI does not run, the tests of `steward secret`, then all in `tests/test_secret.py`,
+    passed on 27.2.1 with the fake `keepassxc-cli` (#614): `LOCAL_PEERCRED`, the session's leader read
+    through `ps`, the wall-clock idle time and `flock` on the lock file. **Unverified there**: that a failing
+    `ps` ends the agent, and the core limit.
     macOS has no `PR_SET_DUMPABLE`, so where the system lets a debugger of the
     owner's attach, another process of the owner's uid may read the agent's memory.
 - **Unlock from the OS keyring (#447).** So that a coordinator runs autonomously, the owner may keep the

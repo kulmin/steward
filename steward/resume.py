@@ -39,6 +39,7 @@ from steward import (
     filesystem,
     handoffchecks,
     init,
+    keepassxc,
     lanes,
     lease,
     log,
@@ -51,7 +52,9 @@ from steward import (
     resumecode,
     resumelease,
     resumesync,
-    secret,
+    secretclient,
+    secretsocket,
+    secrettool,
     toolupdate,
     watch,
 )
@@ -144,10 +147,10 @@ def _again(args: argparse.Namespace) -> NoReturn:
 def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> None:
     """Step 5's check of the backend `[secrets] backend` names, which never prompts: none is used while
     `secrets.agent_prefix` is empty (doctor's rule). For keepassxc a project with no vault yet is warned of
-    (`secret.unmade`, #584); with one, the key file must be here, as it never syncs, and the agent the owner
-    unlocks (#373), or one the OS keyring starts (#447), answer for the prefix, else a warning names why none
-    does and both remedies, or, for an agent steward cannot ask, as its folder cannot be reached, the cause
-    and fix `secret.CAUSES` names for that step's errno; for secret-service, a
+    (`keepassxc.unmade`, #584); with one, the key file must be here, as it never syncs, and the agent the
+    owner unlocks (#373), or one the OS keyring starts (#447), answer for the prefix, else a warning names why
+    none does and both remedies, or, for an agent steward cannot ask, as its folder cannot be reached, the
+    cause and fix `secretsocket.CAUSES` names for that step's errno; for secret-service, a
     lookup through the owner's desktop keyring, by `secret-tool` where doctor finds it, answer, else a
     warning. The lookup matches no entry and its output goes nowhere, so no value is read."""
     prefix = project.agent_prefix
@@ -155,8 +158,8 @@ def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> Non
         _say("secrets: none used, as secrets.agent_prefix is empty")
         return
     if project.secret_backend == "keepassxc":
-        if secret.unmade(root):
-            _say(f"WARN: secrets: {secret.UNMADE}")
+        if keepassxc.unmade(root):
+            _say(f"WARN: secrets: {keepassxc.UNMADE}")
             return
         key = root / "local" / "keys" / "agents.keyx"
         if not filesystem.probe(stat.S_ISREG, key):
@@ -164,11 +167,12 @@ def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> Non
                 f"the vault's key file {key} is not here, as it never syncs; copy it from a machine that has "
                 "it, out of band, mode 600"
             )
-        try:  # each step that reaches the agent refuses by its errno, its cause and fix (`secret.CAUSES`)
-            secret._asked(root, {"list": prefix.rstrip("/"), "lane": None}, environ)
+        # Each step that reaches the agent refuses by its errno, its cause and fix (`secretsocket.CAUSES`)
+        try:
+            secretclient.asked(root, {"list": prefix.rstrip("/"), "lane": None}, environ)
         except Refusal as error:
             unlock = "the owner unlocks the vault with `steward secret unlock` at their own terminal"
-            if isinstance(error, secret.NoAgent):
+            if isinstance(error, secretsocket.NoAgent):
                 none = "WARN: secrets: no agent holds the vault unlocked, so no lane reads a secret: "
                 _say(log.recordable(none, *parts(error)))
             else:
@@ -177,7 +181,7 @@ def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> Non
             return
         _say(f"secrets: keepassxc: the key file is here and the agent answers for {prefix}")
         return
-    tool = secret.located("secret-tool", project.secret_tool)
+    tool = secrettool.located("secret-tool", project.secret_tool)
     if tool is None:
         _say("WARN: secrets: secret-tool is not found, so no secret reaches a lane; set secrets.secret_tool")
         return
@@ -185,10 +189,10 @@ def _secrets(root: Path, project: config.Config, environ: dict[str, str]) -> Non
     pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE}
     try:
         with process.group(argv, **pipes) as child:
-            _, err = child.communicate(timeout=secret.WAIT)
+            _, err = child.communicate(timeout=secretsocket.WAIT)
         said = err.decode(errors="replace").strip() or (None if child.returncode in (0, 1) else "nothing")
     except subprocess.TimeoutExpired:  # its group is killed as the block is left
-        said = f"nothing in {secret.WAIT} s: it may be locked or waiting on a prompt"
+        said = f"nothing in {secretsocket.WAIT} s: it may be locked or waiting on a prompt"
     except OSError as error:
         said = error.strerror or str(error)
     if said is not None:

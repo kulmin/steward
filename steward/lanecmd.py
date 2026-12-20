@@ -71,7 +71,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     start.add_argument(
         "--branch",
         help=f"the branch of a lane without --pr: the project's [lanes] branch_prefix "
-        f"({config.DEFAULT_BRANCH_PREFIX} unless set) and {config.lane_branch('')[1]} "
+        f"({config.DEFAULT_BRANCH_PREFIX} unless set) and {config.LANE_BRANCH_RULES} "
         "(default: the prefix and the lane id)",
     )
     start.add_argument(

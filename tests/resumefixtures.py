@@ -15,7 +15,7 @@ from leasefixtures import commit, host
 from rootfixtures import SAMPLES
 from systemfixtures import write_script
 
-from steward import cache, cli, dispatch, lease
+from steward import cache, cli, dispatch, lease, park, resumelease
 from steward import renewal as renewal_module
 
 TAKER = "taker"  # the second machine's host id
@@ -119,6 +119,14 @@ def logged(root, kind=None):
         return [json.loads(row["line"]) for row in cache.query(connection) if kind in (None, row["kind"])]
     finally:
         connection.close()
+
+
+def vouched(root, *starts):
+    """As `steward resume` records what the lease's release it took over from vouched for: each of `starts`,
+    a parked lane's `lane.started` data, by its lane id and digest."""
+    parked = tuple((started["lane"], park.digested(started)) for started in starts)
+    at = "2026-11-08T00:00:00Z"
+    resumelease.record_vouched(root, lease.Lease("", "h", 1, "", at, at, parked=parked))
 
 
 def installs(lab):

@@ -47,34 +47,22 @@ SLUG = re.compile(r"[A-Za-z0-9-]+/(?!\.\.?\Z)[A-Za-z0-9._-]+")
 DURATION = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
 # A new lane branch (#53): the project's prefix ([lanes] branch_prefix), then lowercase letters and digits
 # joined by -, _ or /: an allowlist, a name that no ref or file git writes itself, no object id and no
-# shorthand git expands ever has. Its first word, up to its first /, is none git reads as its own (`_GITS`),
-# which steward/ never is, but a word of the lane's may be under a prefix with no / (#738). A prefix is such
-# words each ending in a join, or none, so a prefix and a lane id (`lanes.new_id`) make such a name too.
+# shorthand git expands ever has. A prefix is such words ending in / (#738), so its first word is the
+# project's own, never one a lane chose, and a prefix and a lane id (`lanes.new_id`) make such a name too.
 DEFAULT_BRANCH_PREFIX = "steward/"
 LANE_BRANCH_MOST = 100  # characters
-# Hex digits alone, which git may read as an object id, and a name git gives a ref, a ref namespace or a file
-# in .git, or the clone gives its remote
-_GITS = "|".join(
-    (
-        *("[0-9a-f]+", "[a-z0-9_-]*_head", "head", "refs", "heads", "tags", "remotes", "notes", "stash"),
-        *("bisect", "rewritten", "prefetch", "original", "replace", "worktrees", "main-worktree", "logs"),
-        *("info", "config", "shallow", "objects", "hooks", "origin"),
-    )
-)
-_ENDING_IN_JOINS = r"(?:[a-z0-9]+[-_/])*"
-BRANCH_PREFIX = re.compile(_ENDING_IN_JOINS)
-_AS_LONG_AS_A_LANE_ID = "lane_" + "0" * 26  # lane_ and a ULID
+LANE_BRANCH_RULES = f"lowercase letters and digits joined by -, _ or /, at most {LANE_BRANCH_MOST} characters"
+_WORDS = r"[a-z0-9]+(?:[-_/][a-z0-9]+)*"
+BRANCH_PREFIX = re.compile(rf"{_WORDS}/")
+_LANE_ID_LENGTH = len("lane_") + 26  # lane_ and a ULID
 
 
-def lane_branch(prefix: str) -> tuple[re.Pattern[str], str]:
-    """A new lane branch under `prefix`: its pattern, and what it is in words."""
-    pattern = re.compile(
-        rf"(?=.{{1,{LANE_BRANCH_MOST}}}\Z)(?!(?:{_GITS})(?:/|\Z)){re.escape(prefix)}{_ENDING_IN_JOINS}[a-z0-9]+"
-    )
-    said = f"lowercase letters and digits joined by -, _ or /, at most {LANE_BRANCH_MOST} characters"
-    if "/" not in prefix:  # the first word is the lane's own, not the prefix's, which the config load checks
-        said += ", whose first word is no object id nor a name git reads as its own"
-    return pattern, f"{prefix} and {said}" if prefix else said
+def lane_branch(prefix: str | None) -> tuple[re.Pattern[str], str]:
+    """A new lane branch under `prefix`, or under any prefix (None: a redispatch's, kept from the prefix the
+    project had when its parked lane started): its pattern, and what it is in words."""
+    start = BRANCH_PREFIX.pattern if prefix is None else re.escape(prefix)
+    pattern = re.compile(rf"(?=.{{1,{LANE_BRANCH_MOST}}}\Z){start}{_WORDS}")
+    return pattern, f"{prefix or 'a prefix ending in /'} and {LANE_BRANCH_RULES}"
 
 
 class ConfigError(Exception):
@@ -343,13 +331,11 @@ def load(root: Path) -> Config:
         if value < 1:
             raise limits.error(key, f"must be 1 or more, not {value}")
     branch_prefix = limits.get("branch_prefix", str, DEFAULT_BRANCH_PREFIX)
-    shaped = BRANCH_PREFIX.fullmatch(branch_prefix)
-    if not shaped or not lane_branch(branch_prefix)[0].fullmatch(branch_prefix + _AS_LONG_AS_A_LANE_ID):
+    if not BRANCH_PREFIX.fullmatch(branch_prefix) or len(branch_prefix) + _LANE_ID_LENGTH > LANE_BRANCH_MOST:
         raise limits.error(
             "branch_prefix",
-            "must be empty or lowercase letters and digits, each run ending in -, _ or /, that leave a lane "
-            f"id room in {LANE_BRANCH_MOST} characters and whose first word is no object id nor a name git "
-            f"reads as its own, not {branch_prefix!r}",
+            "must be lowercase letters and digits joined by -, _ or / and ending in /, at most "
+            f"{LANE_BRANCH_MOST - _LANE_ID_LENGTH} characters so a lane id fits, not {branch_prefix!r}",
         )
 
     return Config(

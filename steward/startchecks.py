@@ -113,15 +113,16 @@ def uncarried(what: str, text: str) -> str | None:
 
 
 def check_names(
-    source: Path, repo: config.Repo, args: argparse.Namespace, pr: str | None, prefix: str
+    source: Path, repo: config.Repo, args: argparse.Namespace, pr: str | None, prefix: str | None
 ) -> None:
     """Refuse the start's base or branch unless the lane works on it as named, before the lane id, so a
     refused start writes nothing. The branch is `--branch`, a new lane branch under the project's `prefix`
-    (`config.lane_branch`), or `pr`, for any lane but a gate: origin's `refs/heads/<pr>` (`pr_branch`).
-    Steward's own git names the branch as `refs/heads/<branch>` and `refs/remotes/origin/<branch>`, or where
-    git reads only a branch name, so no other ref of its short name, now or once a fetch or the lane makes
-    one, changes what steward reads. Nor does a ref of another case or normalization: each ref the start
-    reads or writes is the one of its bytes, as on a case-sensitive store."""
+    (`config.lane_branch`; None: a redispatch's --branch, under any), or `pr`, for any lane but a gate:
+    origin's `refs/heads/<pr>` (`pr_branch`). Steward's own git names the branch as `refs/heads/<branch>`
+    and `refs/remotes/origin/<branch>`, or where git reads only a branch name, so no other ref of its short
+    name, now or once a fetch or the lane makes one, changes what steward reads. Nor does a ref of another
+    case or normalization: each ref the start reads or writes is the one of its bytes, as on a case-sensitive
+    store."""
     lane_branch, lane_branch_is = config.lane_branch(prefix)
     if args.branch is not None and not lane_branch.fullmatch(args.branch):
         refusal = Marked((f"--branch is not a new lane branch: {lane_branch_is}",))
@@ -151,8 +152,11 @@ def check_names(
     if args.kind == "gate":
         refs = {(f"refs/remotes/origin/pr/{args.pr}",)}
     else:
-        own = (Written(pr),) if pr else (prefix.rpartition("/")[0],)
-        if args.branch is not None:  # the prefix is the project's: every new lane branch starts with it
+        if args.branch is None:
+            own = (Written(pr),) if pr else (prefix.removesuffix("/"),)
+        elif prefix is None:  # a redispatch's, under whatever prefix its parked lane started
+            own = (Written(args.branch),)
+        else:  # the prefix is the project's: every new lane branch starts with it
             own = (prefix, Written(args.branch.removeprefix(prefix)))
         refs = {
             ("refs/heads/", *own),
@@ -276,7 +280,7 @@ def checked(
         pr = gitfetch.pr_branch(source, url, args.pr) if args.kind != "gate" and args.pr is not None else None
         # A redispatch keeps the branch its parked lane started on, under whatever prefix the project had
         # then: only the rules every prefix shares bound it
-        check_names(source, repo, args, pr, "" if redispatched else project.branch_prefix)
+        check_names(source, repo, args, pr, None if redispatched and args.branch else project.branch_prefix)
     except gitrun.Failed as error:  # steward's own refusals pass as they are
         raise Refusal(*denied(source, error)) from None
     if args.kind == "gate":  # read from GitHub and the log, before anything changes

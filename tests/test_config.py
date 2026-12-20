@@ -39,10 +39,9 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         (CHECK + 'timeout = "5s"\n', "checks[0].timeout"),
         ("[lanes]\nmax = 0", "lanes.max"),
         ('[lanes]\nmin_available_mb = "15G"', "lanes.min_available_mb"),
-        # A lane branch's own rule: lowercase words, each ending in -, _ or / (#738)
-        ('[lanes]\nbranch_prefix = "Fix"', "lanes.branch_prefix"),
-        # And no name git reads as its own, here an object id, for the first word (#738)
-        ('[lanes]\nbranch_prefix = "cafe/"', "lanes.branch_prefix"),
+        # A lane branch's prefix: lowercase words ending in /, never none (#738)
+        ('[lanes]\nbranch_prefix = "fix"', "lanes.branch_prefix"),
+        ('[lanes]\nbranch_prefix = ""', "lanes.branch_prefix"),
         # And room for a lane id in 100 characters
         (f'[lanes]\nbranch_prefix = "{"a" * 69}/"', "lanes.branch_prefix"),
     ],
@@ -71,8 +70,8 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         "check-timeout-type",
         "lanes-max-zero",
         "lanes-floor-type",
-        "lanes-branch-prefix",
-        "lanes-branch-prefix-object-id",
+        "lanes-branch-prefix-no-slash",
+        "lanes-branch-prefix-empty",
         "lanes-branch-prefix-too-long",
     ],
 )

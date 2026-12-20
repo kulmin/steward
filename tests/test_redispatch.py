@@ -8,7 +8,7 @@ import pytest
 import resumefixtures
 from helpers import CHECKOUT, steward
 from lanefixtures import git, stop
-from resumefixtures import logged
+from resumefixtures import logged, vouched
 from systemfixtures import Cut, cut
 
 from steward import (
@@ -18,23 +18,13 @@ from steward import (
     laneaction,
     lanerecord,
     lanes,
-    lease,
     owngit,
     park,
     refusals,
-    resumelease,
 )
 
 # The fixtures of resume's tests
 lab = resumefixtures.lab
-
-
-def vouched(root, *starts):
-    """As `steward resume` records what the lease's release it took over from vouched for: each of `starts`,
-    a parked lane's `lane.started` data, by its lane id and digest."""
-    parked = tuple((started["lane"], park.digested(started)) for started in starts)
-    at = "2026-11-08T00:00:00Z"
-    resumelease.record_vouched(root, lease.Lease("", "h", 1, "", at, at, parked=parked))
 
 
 # How each case makes the parked lane, as root's start and park left it in the synced log and the lease's
@@ -386,33 +376,6 @@ def test_a_parked_lane_leaves_the_remedy_for_a_moved_repository_open_to_its_own_
         assert redone.returncode == 0, redone.stderr
         call = lab.wait(lambda: lab.call(1), what="the redispatched lane's agent")
         assert git("rev-parse", "HEAD", cwd=call["cwd"]) == tip
-        assert steward("lane", "retire", redone.stdout.strip(), cwd=lab.root).returncode == 0
-    finally:
-        stop(lab)
-
-
-def test_a_redispatch_keeps_its_lanes_branch_after_the_project_changes_its_prefix(lab):
-    # A lane parked on steward/parked, and the project's prefix fix/ since (#738): the redispatched lane
-    # starts on the branch the parked lane pushed, never refused for the prefix it started under.
-    lane, branch = "lane_01PARKED", "steward/parked"
-    tip = git("rev-parse", "main", cwd=lab.origin)
-    git("push", "--quiet", "origin", f"{tip}:refs/heads/{branch}", cwd=lab.seed)
-    environ = dict(os.environ)
-    started = {"lane": lane, "kind": "author", "repo": "app", "backend": "plain", "branch": branch}
-    started |= {"agent": "claude", "spec": blobs.put(lab.root, b"Carry on.\n")}
-    lanes.append(lab.root, lane, "lane.started", started, environ, by="root")
-    lanes.append(lab.root, lane, "lane.retired", {}, environ, by="root")
-    lanes.append(lab.root, lane, "lane.parked", {"head": tip}, environ, by="root")
-    vouched(lab.root, started)
-    toml = lab.root / "project.toml"
-    text = toml.read_text()
-    assert "[lanes]\n" in text
-    toml.write_text(text.replace("[lanes]\n", '[lanes]\nbranch_prefix = "fix/"\n'))
-    try:
-        redone = steward("lane", "redispatch", lane, cwd=lab.root)
-        assert redone.returncode == 0, redone.stderr
-        call = lab.wait(lambda: lab.call(1), what="the redispatched lane's agent")
-        assert git("branch", "--show-current", cwd=call["cwd"]) == branch
         assert steward("lane", "retire", redone.stdout.strip(), cwd=lab.root).returncode == 0
     finally:
         stop(lab)

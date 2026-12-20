@@ -66,7 +66,7 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(tmp_path / "agent-tmp"))
     # A private tmux server per test, never the owner's. Its socket lives under a short directory of its own:
     # under tmp_path, a deep TMPDIR or basetemp pushes it past the 108-byte limit of a unix socket path. Its
-    # name is short, as a Mac's /tmp is /private/tmp, for the 30-byte roots test_lanes makes in it.
+    # name is short, as a Mac's /tmp is /private/tmp, for the 30-byte roots plainfixtures makes in it.
     tmux_tmpdir = tempfile.mkdtemp(prefix="st-", dir="/tmp")
     monkeypatch.setenv("TMUX_TMPDIR", tmux_tmpdir)
     monkeypatch.setenv("NO_COLOR", "1")

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from steward import (
     cache,
+    cli,
     config,
     dispatch,
     environment,
@@ -188,7 +189,7 @@ def run(args: argparse.Namespace) -> int:
 def _body(text: str) -> str:
     # UTF-8 under any locale, as the brief is (`lanestart.start`), and a byte that is not stays a surrogate
     # escape
-    return sys.stdin.buffer.read().decode(errors="surrogateescape") if text == "-" else text
+    return cli.stdin("give --body the text itself").decode(errors="surrogateescape") if text == "-" else text
 
 
 def _backend(root: Path, lane: str, environ: Mapping[str, str]) -> dispatch.DispatchBackend:

@@ -255,7 +255,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, os.environ, working_dir()).root
         if args.action == "put":
-            print(put(root, read(args.file)))
+            print(put(root, read(args.file, "blob put")))
         else:
             sys.stdout.buffer.write(get(root, args.ref))
             sys.stdout.buffer.flush()

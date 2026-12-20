@@ -15,7 +15,7 @@ import time
 
 import pytest
 from helpers import CHECKOUT, soon, steward
-from logfixtures import LATER, expect, logged
+from logfixtures import LATER, expect
 from rootfixtures import Session, on_host
 from systemfixtures import signal_self
 from wording import ADOPT
@@ -134,9 +134,9 @@ def test_a_watcher_whose_lock_cannot_be_read_keeps_no_root_and_no_other_watcher_
 def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say_which_runs(
     project, watching, number
 ):
-    # A SIGHUP's default action and a kill -9 end a watcher before it records its stop; the kernel releases
-    # its lock all the same, which is all the next watcher, `steward now` and doctor read (#174). The first
-    # runs as another host, whose unstopped record once refused this host's watcher for good.
+    # A SIGHUP's default action and a kill -9 end a watcher at once; the kernel releases its lock all the
+    # same, which is all the next watcher, `steward now` and doctor read (#174). The first runs as another
+    # host, whose unstopped record once refused this host's watcher for good.
     def watchers():
         report = json.loads(steward("doctor", "--json", cwd=project).stdout)
         (line,) = (check["detail"] for check in report["checks"] if check["name"] == "watchers")
@@ -161,10 +161,6 @@ def test_a_watcher_however_it_ended_never_blocks_the_next_and_now_and_doctor_say
         [(name, "running" if name == "inbox" else "stopped") for name in names],
     )
     then.stop()
-    ended = ["monitor.started", "monitor.stopped"] if number == signal.SIGTERM else ["monitor.started"]
-    here = events.host_id(project, os.environ, create=False)
-    kinds = [(event["host"] == here, event["kind"]) for event in logged(project, "monitor")]
-    assert kinds == [*((False, kind) for kind in ended), (True, "monitor.started"), (True, "monitor.stopped")]
 
 
 def test_a_watcher_started_under_nohup_runs_on_through_a_hangup(project, watching):

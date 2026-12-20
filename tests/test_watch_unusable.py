@@ -12,7 +12,7 @@ import time
 
 import pytest
 from helpers import CHECKOUT, steward
-from logfixtures import LATER, expect, logged, masked, planted, report
+from logfixtures import LATER, expect, masked, report
 
 from steward import (
     cache,
@@ -132,9 +132,9 @@ def test_a_watcher_waits_for_a_busy_cache_and_past_the_bound_says_in_one_line_it
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
 def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(project, watching):
     # A synced day file this user cannot read fails the tick's refresh and then the print's, alike; the next
-    # tick, with the file readable again, delivers. The file is made after START, whose event would fail on it
-    # too (the next test). Each tick is held at a lock, never timed: a tick of `watch inbox` takes the pull
-    # lock, then the deliver lock, which it holds through its refresh and so the cache's write lock.
+    # tick, with the file readable again, delivers. Each tick is held at a lock, never timed: a tick of `watch
+    # inbox` takes the pull lock, then the deliver lock, which it holds through its refresh and so the cache's
+    # write lock.
     cache.refresh(project).close()  # the cache whose write lock the test holds
     monitors = cache.monitors_dir(project)
     directory = eventread.log_dir(project) / "other-0000"
@@ -167,47 +167,6 @@ def test_a_watcher_that_cannot_read_a_log_file_says_so_once_a_tick_and_runs_on(p
     watcher.stop()
     said += watcher.rest()[1]
     assert said == f"steward watch inbox: [Errno 13] Permission denied: '{unreadable}'\n"
-
-
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
-def test_a_watcher_that_cannot_read_a_log_file_says_so_at_start_and_stop_too_and_runs_on(project, watching):
-    # Start-up and stop each append an event, which reads every host's newest file; each says so in one
-    # line, as the tick between them does. The next tick is an hour away, so the first is the only one.
-    directory = eventread.log_dir(project) / "other-0000"
-    directory.mkdir()
-    unreadable = directory / "2026-10-16.jsonl"
-    unreadable.touch(mode=0o000)
-    try:
-        watcher = watching("lanes", project, interval=3600)
-        assert watcher.line().startswith("START lanes ")  # it runs on
-        said = b""
-        while said.count(b"\n") < 2:  # start-up's line and the tick's
-            assert select.select([watcher.process.stderr], [], [], 20)[0], said
-            chunk = os.read(watcher.process.stderr.fileno(), 4096)
-            assert chunk, f"the watcher exited ({watcher.process.wait(timeout=20)}) after: {said}"
-            said += chunk
-        watcher.stop()  # between ticks: it exits 0
-    finally:
-        unreadable.chmod(0o644)
-    said += watcher.rest()[1].encode()
-    assert said.decode() == f"steward watch lanes: [Errno 13] Permission denied: '{unreadable}'\n" * 3
-
-
-def test_a_long_cursor_a_lane_wrote_in_a_watchers_file_with_the_blob_store_planted_stops_no_start_or_stop(
-    project, watching
-):
-    # The start and stop name the last event the watcher printed, as its file holds it, which a lane may
-    # write: a cursor a few KB long moved to a blob, which raised (#291). Only an id steward makes is named.
-    store = planted(project)
-    cache.monitors_dir(project).mkdir(parents=True)
-    (cache.monitors_dir(project) / "lanes.json").write_text(json.dumps({"last_event": "e" * 5000}))
-    watcher = watching("lanes", project)
-    assert watcher.line() == f"START lanes {'e' * 5000}"
-    watcher.stop()
-    assert watcher.process.stderr.read() == b""
-    started, stopped = logged(project, "monitor")
-    assert (started["data"]["cursor"], stopped["data"]["cursor"]) == (None, None)
-    assert not any(store.iterdir())
 
 
 @pytest.mark.parametrize("surface", ["tick", "inbox pull"])

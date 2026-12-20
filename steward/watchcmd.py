@@ -24,7 +24,6 @@ from steward import (
     cache,
     children,
     clock,
-    eventread,
     events,
     lanes,
     lease,
@@ -153,10 +152,9 @@ def _watch(
     its `parent`, which the lock's file names: armed twice, it would take over from the first once a handoff
     stops that. With `agent` too, that root's, it gives each line to that root (`watch.deliver`) in place of
     printing it. Gone over to the tool's new code (`Renewal`), it is the same watcher to every reader: no
-    event, no START, and its `started_at`, as `alarmcheck` reads it. A SIGTERM or SIGINT stops it at any
-    point, its wait for its lock too, with its stop event once it has recorded its start (#746). One gone over
-    that ends before its loop runs, however, records none: its start, which its code before recorded, reads as
-    stopped by its lock, as every reader reads it (`watch.running`, #761)."""
+    START, and its `started_at`, as `alarmcheck` reads it. A SIGTERM or SIGINT stops it at any point, its
+    wait for its lock too, with exit 0 (#746). Whether it runs is read from its lock alone
+    (`watch.running`)."""
     stopped = watch.stopped()  # before anything else, so no stop takes the signal's default action
 
     def done() -> bool:
@@ -203,9 +201,6 @@ def _watch(
         monitor |= {"started_at": kept.get("started_at", beat), "last_beat": beat}
         monitor |= {"last_event": earlier.get("last_event"), "cursor": earlier.get("cursor")}
         _save(root, file, monitor)
-        record = functools.partial(_record, root, kind, group, environ, monitor)
-        if renewal.handed is None:
-            record("monitor.started", pid=os.getpid())
 
         def rests(leaving: bool) -> bool:  # and never goes over to new code while it reads the lease
             return not (leased and leased.reading()) and watcher.rests(owned, leaving)
@@ -247,12 +242,10 @@ def _watch(
         except BrokenPipeError:  # the reader is gone: nothing more can be printed
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         finally:
-            # information only: a watcher a signal's default action ends records no stop (`watch.running`)
             if leased and leased.reading():  # the read in flight ends at once, at its root's end as at a
                 children.cancel()  # stop, so nothing runs unpoliced, nor the next root's watcher waits on it
             if leased and leased.thread:
                 leased.thread.join()
-            record("monitor.stopped")
         return 0
 
 
@@ -340,23 +333,6 @@ def _holds(
         print(line, file=sys.stderr, flush=True)
         said[:] = [line]
     return since
-
-
-def _record(
-    root: Path, kind: str, group: str | None, environ: dict[str, str], monitor: dict, event: str, **data: int
-) -> None:
-    """Record the start or stop (`event`) of `steward watch <kind> [<group>]`, with its cursor (`_cursor`)."""
-    name = f"{kind} {group}" if group else kind
-    data = {"watcher": name, **data, "cursor": _cursor(monitor)}
-    append = functools.partial(events.append, root, event, actor=f"monitor:{kind}", subject=f"monitor:{name}")
-    watch.attempt(name, lambda: append(data=data, environ=environ))
-
-
-def _cursor(monitor: dict) -> str | None:
-    """The last event the watcher printed, as its start and stop record it: only an id steward makes
-    (`eventread.ID`), as a hand or a lane may write the watcher's file, a few KB long, and its event would
-    then need a blob, whose store a lane may have planted (#291)."""
-    return last if (last := monitor.get("last_event")) and eventread.ID.fullmatch(last) else None
 
 
 def _emit(

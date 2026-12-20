@@ -93,7 +93,7 @@ def test_ids_a_synced_log_forges_show_inert_on_stderr_and_the_watcher_start_line
     lane = f"lane:lane_{FORGED}"
     lines = [
         line(0, lane, "lane.started", lane, {"lane": f"lane_{FORGED}"}),
-        line(2, "monitor:inbox", "monitor.started", "monitor:inbox", {}),
+        line(2, "monitor:inbox", "inbox.message", "monitor:inbox", {}),
     ]
     (other / "2026-10-16.jsonl").write_text("".join(f"{json.dumps(line)}\n" for line in ["torn", *lines]))
     if surface:

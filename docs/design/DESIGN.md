@@ -2030,18 +2030,15 @@ and never repeats an unchanged state:
   ticks, so a stop repeats nothing, and ends the tick's Orca call at once, so a stop never waits for the
   inbox's pull.
 - Stderr stays visible. A tick that fails, in its own work or in printing its lines, says so in one line and
-  is retried on the next; a failure both meet (an unreadable log file) is one line. Start-up and stop meet a
-  failure of their own event alike, one line, and the watcher still starts or stops. A tick waits silently
+  is retried on the next; a failure both meet (an unreadable log file) is one line. A tick waits silently
   for a cache another process has locked, and past the cache's bound (30 s) prints one line, `skipped a
   tick`. Ticks start an interval apart (`--interval`, 10 s), and a tick may wait for a change past its
   interval (the Orca inbox's pull).
 - The first line on start is `START <watcher> <cursor>` (the id of the last line's event, or `-`), which
-  proves the watcher emits. Start and stop are `monitor.started` and `monitor.stopped` events, as
-  information only: a SIGHUP's default action, a kill -9, or the tool's new code that a watcher went over
-  to ending it before its loop runs (a refusal of its start, whatever refuses it) leaves a start with no
-  stop, so whether a watcher runs, and so whether a start of it has ended, is read from its lock alone,
-  which the kernel releases however the watcher ends (#174, #761). `steward now`, the viewer and the
-  coordinator's `doctor` (`watchers`) say running or stopped by it.
+  proves the watcher emits. A watcher logs no event of its own start or stop, as no reader needs one (#765):
+  whether a watcher runs is read from its lock alone, which the kernel releases however the watcher ends, a
+  SIGHUP's default action and a kill -9 too (#174, #761). `steward now`, the viewer and the coordinator's
+  `doctor` (`watchers`) say running or stopped by it; `now` and the viewer show its last beat, from its file.
 - A second copy of a watcher for the project on the same host refuses to start. It retries the first's
   lock for a second before it refuses, since `inbox drain` probes that lock for an instant. One armed for a
   root (below) waits for the lock however long another holds it, as the one its root's predecessor armed may
@@ -4025,8 +4022,8 @@ launch record and `local/monitors/inbox.kept` opened, else handoff refuses so; s
 Only then does it act, each step safe to run again:
 7. **Monitors.** Every `steward watch` on this host, found by the lock it holds in `local/monitors/`, not by
    `project.toml` (a `checks` group removed since it started still runs), is stopped, by the SIGTERM a
-   Monitor's stop sends, on which each logs its final cursor (`monitor.stopped`); handoff waits for its lock
-   to be free. The inbox is checked again, as a watcher may have delivered an entry before it stopped.
+   Monitor's stop sends; handoff waits for its lock to be free, then reads its final cursor from its file
+   (step 10). The inbox is checked again, as a watcher may have delivered an entry before it stopped.
 8. **Vault.** The vault's agent is locked (`secret lock`), so no unlocked agent outlives the lease on this
    host.
 9. **Run.** The coordinator's run is recorded as ended (`run.ended`, naming the Orca Run of this host's
@@ -4053,7 +4050,7 @@ Only then does it act, each step safe to run again:
     reports 100% once the peer has the bytes, before it applied them. It prints the summary. A failure after
     the release (Syncthing gone, or the wait over) prints what is left. A run again makes every step anew,
     1–12, with a lease or none: it writes `run.ended` and `handoff` again only once this host logged
-    something else at the epoch since (step 11), as a watcher it stops again does, and a lease its own
+    something else at the epoch since (step 11), which a watcher's start alone is not, and a lease its own
     `handoff` released it does not release again, so a watcher or an unlocked agent that a command without
     the lease started after the release (`steward watch lanes`, `steward secret unlock`) is stopped again
     before it says handed off.

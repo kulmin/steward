@@ -18,7 +18,20 @@ import zoneinfo
 from contextlib import closing
 from pathlib import Path
 
-from steward import blobs, cache, cli, config, environment, events, lanes, log, now, safefiles
+from steward import (
+    blobs,
+    cache,
+    cacheingest,
+    cachesearch,
+    cli,
+    config,
+    environment,
+    events,
+    lanes,
+    log,
+    now,
+    safefiles,
+)
 from steward.project import resolve, working_dir
 from steward.refusals import Refusal, Written, parts
 
@@ -248,7 +261,7 @@ def _section(connection: sqlite3.Connection, ident: str, section: str) -> None:
     except (blobs.BlobError, OSError):
         connection.execute("INSERT INTO unindexed VALUES (?, ?)", (ident, section))
     else:
-        cache.index(connection, [("report", ident, text)])
+        cachesearch.index(connection, [("report", ident, text)])
 
 
 def arrived(connection: sqlite3.Connection) -> None:
@@ -274,7 +287,7 @@ def _opened(connection: sqlite3.Connection, event: dict) -> None:
             *[lanes.as_text(event.get("ts"))] * 2,
         ),
     )
-    cache.index(connection, [("report", event["id"], title or "")])
+    cachesearch.index(connection, [("report", event["id"], title or "")])
 
 
 def _appended(connection: sqlite3.Connection, event: dict) -> None:
@@ -310,6 +323,6 @@ def _attached(connection: sqlite3.Connection, event: dict) -> None:
     )
 
 
-cache.PROJECTIONS.update(
+cacheingest.PROJECTIONS.update(
     {"report.opened": _opened, "report.appended": _appended, "report.attached": _attached}
 )

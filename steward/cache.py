@@ -3,11 +3,13 @@
 It ingests each day file incrementally from the byte offset it reached, and it rebuilds from scratch when its
 schema version or its schema is not the one steward makes, when a file shrank or vanished, when an event
 arrives that sorts before one already projected, or on `steward cache rebuild`. It is never synced.
+
+Reading the logs into it is `cacheingest`'s, its `search` table `cachesearch`'s, and `steward cache rebuild`
+`cachecmd`'s.
 """
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import functools
 import json
@@ -16,14 +18,11 @@ import sqlite3
 import stat
 import sys
 import time
-import unicodedata
 import urllib.parse
-from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from steward import clock, eventread, locks, safefiles, shapes
-from steward.project import ProjectError, resolve, working_dir
-from steward.refusals import Parted, Written, parts
+from steward import cacheingest, locks, safefiles, shapes
+from steward.refusals import Parted, Written
 
 # 2: lanes and expectations projected, and caches from before #14 (repeated ids) rebuilt; 3: expectations met,
 # overdue and closed, and pins projected; 4: lane.exited projected (the `exited` status); 5: gates projected;
@@ -36,7 +35,8 @@ SCHEMA_VERSION = 11
 SCHEMA = """
 CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);
 -- A line skipped for its clock alone, `wall` more than clock.AHEAD past this host's wall clock, at byte
--- `offset` of the day file `path`: each refresh reads it again once its clock is within that (`_ingest`).
+-- `offset` of the day file `path`: each refresh reads it again once its clock is within that
+-- (`cacheingest.ingest`).
 CREATE TABLE ahead(path TEXT NOT NULL, offset INTEGER NOT NULL, wall INTEGER NOT NULL);
 CREATE TABLE events(id TEXT PRIMARY KEY, v INTEGER, ts TEXT, hlc TEXT, host TEXT, epoch INTEGER, actor TEXT,
     kind TEXT, subject TEXT, text TEXT, data TEXT, line TEXT NOT NULL);
@@ -80,12 +80,11 @@ SEARCH = "CREATE VIRTUAL TABLE search USING fts5(kind, ref, text)"
 # Seconds a connection waits for a lock another process holds on the cache. A refresh holds the write lock for
 # a moment, waiting on neither the disk nor a reader of its stderr, so a lock held past this is stuck.
 WAIT = 30.0
-INSERT = "INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
 # The lease epoch an event of `events` was written under: the highest of the leases taken before it in log
 # order, or 0 when its own host took that one, as it held the lease then. An event whose own epoch (0 for none
-# steward writes) is below it is fenced (DESIGN §6.2): no projection applied it (`_ingest`), no reader of
-# current state reads it (`query`, and `NOT FENCED` in each of their own statements), and `steward log`,
-# `steward now` and the viewer mark it.
+# steward writes) is below it is fenced (DESIGN §6.2): no projection applied it (`cacheingest.ingest`), no
+# reader of current state reads it (`query`, and `NOT FENCED` in each of their own statements), and
+# `steward log`, `steward now` and the viewer mark it.
 UNDER = (
     "coalesce((SELECT CASE lease.host WHEN events.host THEN 0 ELSE lease.epoch END FROM lease"
     " JOIN events AS taken ON taken.id = lease.event"
@@ -102,10 +101,6 @@ MONITOR = {
     "last_event": str,
     "cursor": (str, str, str),
 }
-
-# Event kind → the function that projects it into the tables above. Later slices register their kinds; every
-# other kind, including one a newer steward wrote, stays in `events` only.
-PROJECTIONS: dict[str, Callable[[sqlite3.Connection, dict], None]] = {}
 
 
 class Busy(sqlite3.OperationalError):
@@ -268,7 +263,7 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
             made = _made(SCHEMA, SEARCH)
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             current = version == SCHEMA_VERSION and _schema(connection) == made
-            if rebuild or not current or not _ingest(connection, root, warnings):
+            if rebuild or not current or not cacheingest.ingest(connection, root, warnings):
                 warnings.clear()  # the replay reads every line again, the skipped ones too
                 try:
                     _reset(connection)
@@ -285,7 +280,7 @@ def refresh(root: Path, *, rebuild: bool = False) -> sqlite3.Connection:
                     why = str(error)
                 if why:
                     raise Unusable(root, "holds a database steward cannot clear", why)
-                _ingest(connection, root, warnings)
+                cacheingest.ingest(connection, root, warnings)
             report.arrived(connection)
             _read_monitors(connection, root)
             connection.execute("COMMIT")
@@ -363,135 +358,6 @@ def _read_monitors(connection: sqlite3.Connection, root: Path) -> None:
             )
 
 
-def has_search(connection: sqlite3.Connection) -> bool:
-    return connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'search'").fetchone() is not None
-
-
-def searchable(text: str) -> str:
-    """`text` in the one form `search` holds and is asked in, NFC, so text that is the same to a reader is the
-    same to search: unicode61 alone folds only some NFD letters (a Latin one with one diacritic)."""
-    return unicodedata.normalize("NFC", text)
-
-
-def index(connection: sqlite3.Connection, rows: Iterable[tuple[str, str, str]]) -> None:
-    """Add each (kind, ref, text) row to `search`, its text `searchable`; a SQLite without FTS5 has none."""
-    if has_search(connection):
-        connection.executemany(
-            "INSERT INTO search(kind, ref, text) VALUES (?, ?, ?)",
-            ((kind, ref, searchable(text)) for kind, ref, text in rows),
-        )
-
-
-def _ingest(connection: sqlite3.Connection, root: Path, warnings: list[tuple[str, ...]]) -> bool:
-    """Read the bytes each file gained since the last refresh, adding a warning per line skipped, as a
-    refusal's parts, and each line skipped for its clock alone once this host's clock is within clock.AHEAD
-    of it, as one is after its NTP sync (`ahead`). False when a rebuild is needed instead."""
-    known = {row["path"]: (row["offset"], row["size"]) for row in connection.execute("SELECT * FROM files")}
-    log, physical = eventread.log_dir(root), clock.millis(clock.now(os.environ))
-    seen, new = set(), []
-    for file in eventread.log_files(root):
-        name = file.relative_to(log).as_posix()
-        seen.add(name)
-        size = file.stat().st_size
-        offset, recorded = known.get(name, (0, -1))
-        if size < recorded:
-            return False
-        if size == recorded == offset:
-            continue  # nothing unread; a withheld tail is read again, as a hand may rewrite it
-        rows, end, first, skipped = [], offset, 0, 0
-        for position, (line, after) in enumerate(eventread.complete_lines(root, file, offset), 1):
-            end = after
-            if line is not None and not line.strip():
-                continue
-            row = _row(line, physical)
-            if row is None:
-                if late := _row(line, clock.MAX_WALL):  # skipped for its clock alone
-                    start, wall = after - len(line) - 1, clock.Hlc.parse(late[3]).wall
-                    connection.execute("INSERT INTO ahead VALUES (?, ?, ?)", (name, start, wall))
-                first, skipped = first or position, skipped + 1
-                continue
-            # A repeated id (synced input) is ignored, so it reaches neither search nor the projections.
-            if connection.execute(INSERT, row).rowcount:
-                rows.append(row)
-        if skipped:  # one warning a file, however many invalid lines; its name is synced, foreign input
-            more = f" and {skipped - 1} more" if skipped > 1 else ""
-            where = f", line {first} after byte {offset}{more}"
-            warnings.append(("steward: skipped an invalid line in ", Written(str(file)), where))
-        index(connection, ((row[7], row[0], row[9]) for row in rows if row[9]))
-        connection.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?)", (name, end, max(size, end)))
-        new.extend(rows)
-    if known.keys() - seen:
-        return False
-    bound = (physical + clock.AHEAD,)
-    due = connection.execute("SELECT path, offset FROM ahead WHERE wall <= ?", bound).fetchall()
-    for name, offset in due:
-        line, _ = next(eventread.complete_lines(root, log / name, offset), (None, 0))
-        row = _row(line, physical)
-        if row is not None and connection.execute(INSERT, row).rowcount:
-            index(connection, [(row[7], row[0], row[9])] if row[9] else [])
-            new.append(row)
-    connection.execute("DELETE FROM ahead WHERE wall <= ?", bound)
-    projected = sorted(
-        (row for row in new if row[7] in PROJECTIONS), key=lambda row: (row[3], row[4], row[0])
-    )
-    first = (projected[0][3], projected[0][4], projected[0][0]) if projected else None
-    if first and first < _last_projected(connection, {row[0] for row in new}):
-        return False  # a late event (another host's, just synced) lands before projected ones: replay all
-    newest = "SELECT epoch, host FROM lease ORDER BY epoch DESC LIMIT 1"
-    under = connection.execute(newest).fetchone() or (0, None)
-    for row in projected:
-        if (row[5] if isinstance(row[5], int) else 0) < under[0] and row[4] != under[1]:  # fenced (`FENCED`)
-            continue
-        PROJECTIONS[row[7]](connection, json.loads(row[11]))
-        if row[7].startswith("lease."):
-            under = connection.execute(newest).fetchone() or (0, None)
-    return True
-
-
-def _last_projected(connection: sqlite3.Connection, new: set[str]) -> tuple:
-    """The (hlc, host, id) of the last event a projection already saw, or () when there is none."""
-    kinds = list(PROJECTIONS)
-    rows = connection.execute(
-        f"SELECT hlc, host, id FROM events WHERE kind IN ({','.join('?' * len(kinds))})"
-        " ORDER BY hlc DESC, host DESC, id DESC",
-        kinds,
-    )
-    return next((tuple(row) for row in rows if row[2] not in new), ())
-
-
-def _row(line: bytes | None, physical: int) -> tuple | None:
-    """The `events` row for a log line, or None when it is not one (or None, a line past the bound): an
-    invalid line (`eventread.accepted` at this host's wall clock, `physical`), or one SQLite cannot hold.
-    Other hosts' lines are foreign input."""
-    event = eventread.accepted(line, physical)
-    if event is None:
-        return None
-    data = event.get("data")
-    text = data.get("text") if isinstance(data, dict) else None
-    try:
-        stored = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-        # What `log --json` prints: re-encoded here, where a line too deeply nested is skipped, since a
-        # reader's stack may decode or encode it no more (#492)
-        encoded = json.dumps(event, separators=(",", ":"))
-    except RecursionError:  # dumps nests less deeply than loads
-        return None
-    row = (
-        event["id"],
-        event.get("v"),
-        event.get("ts"),
-        event["hlc"],
-        event["host"],
-        event.get("epoch"),
-        event.get("actor"),
-        event["kind"],
-        event.get("subject"),
-        text if isinstance(text, str) else None,
-        stored,
-        encoded,
-    )
-    return row if all(map(shapes.bindable, row)) else None
-
-
 def query(
     connection: sqlite3.Connection,
     *,
@@ -520,33 +386,3 @@ def query(
     return connection.execute(
         f"SELECT *, {FENCED} AS fenced FROM events {where} ORDER BY hlc, host, id", values
     ).fetchall()
-
-
-def configure(parser: argparse.ArgumentParser) -> None:
-    from steward.cli import global_options
-
-    actions = parser.add_subparsers(title="actions", dest="action", metavar="<action>", required=True)
-    actions.add_parser(
-        "rebuild",
-        parents=[global_options()],
-        help="rebuild the cache from the event logs",
-        description="Drop the cache and rebuild it from every event log. Every command refreshes it "
-        "incrementally on its own, so this is only needed to start over.",
-    )
-
-
-def run(args: argparse.Namespace) -> int:
-    from steward.log import inert, recordable
-
-    started = time.perf_counter()
-    try:
-        root = resolve(args.project, os.environ, working_dir()).root
-        connection = refresh(root, rebuild=True)
-        count = connection.execute("SELECT count(*) FROM events").fetchone()[0]
-        files = connection.execute("SELECT count(*) FROM files").fetchone()[0]
-    except (ProjectError, OSError, sqlite3.Error) as error:
-        print(inert(f"steward cache {args.action}: {recordable(*parts(error))}"), file=sys.stderr)
-        return 1
-    elapsed = time.perf_counter() - started
-    print(inert(f"rebuilt {path(root)}: {count} events from {files} files in {elapsed:.2f}s"))
-    return 0

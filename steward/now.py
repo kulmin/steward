@@ -30,6 +30,7 @@ from pathlib import Path
 from steward import (
     blobs,
     cache,
+    cacheingest,
     checks,
     clock,
     config,
@@ -369,5 +370,5 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
         connection.execute("DELETE FROM pins WHERE id = ?", (data["id"],))
 
 
-cache.PROJECTIONS["pin.added"] = _project
-cache.PROJECTIONS["pin.removed"] = _project
+cacheingest.PROJECTIONS["pin.added"] = _project
+cacheingest.PROJECTIONS["pin.removed"] = _project

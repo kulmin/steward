@@ -25,7 +25,7 @@ import zoneinfo
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from steward import cache, clock, config, lanes, log, now, report, shapes, watch
+from steward import cache, cachesearch, clock, config, lanes, log, now, report, shapes, watch
 from steward.project import resolve, working_dir
 from steward.refusals import parts
 
@@ -308,7 +308,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _reports(self, connection: sqlite3.Connection, terms: str) -> Html:
         rows = report.listed(connection)
-        if not cache.has_search(connection):
+        if not cachesearch.has_search(connection):
             form = Html("<p class=muted>Search needs SQLite's FTS5, which this SQLite lacks.</p>")
         else:
             form = Html(
@@ -321,7 +321,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # FTS5's tokenizer alone splits it into words, and no text a viewer sends is FTS5 syntax. A
                 # piece FTS5 finds no word in (`-`) asks for nothing: it is an empty phrase, which matches no
                 # row, not even a temp FTS5 table's one row holding the query, tokenized as `search` is.
-                query = cache.searchable(terms.replace("\0", ""))
+                query = cachesearch.searchable(terms.replace("\0", ""))
                 connection.execute("CREATE VIRTUAL TABLE temp.query USING fts5(text)")
                 connection.execute("INSERT INTO temp.query VALUES (?)", (query,))
                 found = None

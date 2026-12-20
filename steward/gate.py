@@ -18,6 +18,7 @@ from pathlib import Path
 from steward import (
     blobs,
     cache,
+    cacheingest,
     cli,
     clock,
     config,
@@ -262,4 +263,4 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
     )
 
 
-cache.PROJECTIONS["gate.recorded"] = _project
+cacheingest.PROJECTIONS["gate.recorded"] = _project

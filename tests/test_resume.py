@@ -18,8 +18,8 @@ import resumefixtures
 from handofffixtures import linked
 from helpers import LOCKED, ORCA_FAKES, MacSocket, write_script
 from lanefixtures import COORDINATOR, git
+from leasefixtures import commit, host
 from resumefixtures import AGAIN, HELD, TAKER, installs, logged, resume, sync, toml
-from test_lease import commit, host
 
 from steward import (
     cache,

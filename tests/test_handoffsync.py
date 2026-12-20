@@ -13,7 +13,7 @@ import pytest
 from handofffixtures import linked, logged, refused, unchanged
 from helpers import KEY, ME
 from lanefixtures import DEEP
-from test_lease import commit, host
+from leasefixtures import commit, host
 
 from steward import (
     cli,

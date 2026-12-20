@@ -209,7 +209,7 @@ COMMANDS: list[Command] = [
     Command(  # show is WRITE too: it fetches the lease commit into the arbiter repo's checkout
         "lease",
         "show, take or release the project lease, which one machine at a time holds to coordinate",
-        "lease",
+        "leasecmd",
         dict.fromkeys(("show", "take", "release"), WRITE),
     ),
     Command(

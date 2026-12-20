@@ -261,7 +261,7 @@ def test_every_command_and_action_declares_who_runs_it():
         ),
         (
             "call",
-            "steward.lease.run",
+            "steward.leasecmd.run",
             ["lease", "show", "--project", "nowhere"],
             {},
             1,

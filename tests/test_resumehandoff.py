@@ -12,8 +12,8 @@ import resumefixtures
 from handofffixtures import drained, told
 from helpers import CHECKOUT, ORCA_FAKES, SYNCTHING, FakeSyncthing, soon, steward, write_script
 from lanefixtures import CLAUDE_CONFIG, COORDINATOR, Session, accept_bypass, claude_config, git, stop
+from leasefixtures import commit
 from resumefixtures import PARKS, coordinating, logged, resume, sync
-from test_lease import commit
 
 from steward import arming, cli, config, dispatch, doctor, handoffsync, lanes, lease, resumelease, watch
 from steward import relay as relay_module

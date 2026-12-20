@@ -10,13 +10,13 @@ once every check has passed over every lane but those it parks, first parks each
 (`handoffpark.park_lanes`), for the next machine to redispatch, safe to make again, and then makes every
 check again. Only then does handoff act: it stops this host's watchers, locks the vault's agent, records the
 coordinator's run as ended, writes its `handoff` event, fsyncs the log, checks that Syncthing's index holds
-it, releases the lease at that event's epoch (`lease.release`), and last waits, bounded, for Syncthing to
-report the project's folder in sync. Each step is safe to run again: every run, a run again too, makes every
-check against the state then, and then every step; only the events and the release check their own state:
-`run.ended` and `handoff` are each written once for the work this host did at the epoch before them, so a run
-again writes them again only once this host logged something else there since, as a watcher it stops again
-does, with a lease or none (`_done`); and a lease this host's own handoff released is not released again. Any
-other host refuses with the LEASE line, so nothing runs on a non-holder.
+it, releases the lease at that event's epoch (`leasechange.release`), and last waits, bounded, for Syncthing
+to report the project's folder in sync. Each step is safe to run again: every run, a run again too, makes
+every check against the state then, and then every step; only the events and the release check their own
+state: `run.ended` and `handoff` are each written once for the work this host did at the epoch before them, so
+a run again writes them again only once this host logged something else there since, as a watcher it stops
+again does, with a lease or none (`_done`); and a lease this host's own handoff released is not released
+again. Any other host refuses with the LEASE line, so nothing runs on a non-holder.
 
 The checks, and their order around the park, are `handoffchecks`'; the park is `handoffpark`'s; what handoff
 asks Syncthing, its checks and its wait, is `handoffsync`'s; this module runs them and makes handoff's own
@@ -41,8 +41,10 @@ from steward import (
     handoffsync,
     lanes,
     lease,
+    leasechange,
     log,
     move,
+    park,
     process,
     secretclient,
     watch,
@@ -143,17 +145,17 @@ def _handoff(root: Path, to: str | None, park: bool, environ: dict[str, str], st
     elif released:  # once, by this host's own handoff
         _say(f"lease: {held.line(zone)}")
     else:
-        _say(lease.release(root, source, url, held, environ, zone, _vouching(root)))
+        _say(leasechange.release(root, source, url, held, environ, zone, _vouching(root)))
     handoffsync.synced(scan, devices, to, environ)
     _say("handed off: the next machine takes over with `steward resume`")
 
 
 def _vouching(root: Path) -> tuple[tuple[str, str], ...]:
-    """What the release vouches for (DESIGN §6.6): each lane of the vouch record (`lease.vouched`) no
+    """What the release vouches for (DESIGN §6.6): each lane of the vouch record (`park.vouched`) no
     redispatch used up, with the digest of its start: this host's parks, and the lanes the lease's last
     release vouched for, which each later release carries on until a redispatch uses it up; never by the
     log, which a lane may write."""
-    return tuple((lane, digest) for lane, (digest, used) in sorted(lease.vouched(root).items()) if not used)
+    return tuple((lane, digest) for lane, (digest, used) in sorted(park.vouched(root).items()) if not used)
 
 
 def _days(log: Path) -> list[Path]:

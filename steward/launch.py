@@ -133,7 +133,8 @@ def run_root(args: argparse.Namespace) -> int:
             if unread := codexhome.owner_servers(os.environ, home, set(data["mcp"])):
                 print(log.inert(f"steward root: {log.recordable(*unread)}"), file=sys.stderr)
             memory.export(root)
-            # The version it runs, which no rollout names (`restart._session`): only such a root is restarted
+            # The version it runs, which no rollout names (`restartwatch._session`): only such a root is
+            # restarted
             version = restart.installed("codex", os.environ)
             known = {"session": args.again or None, "home": str(home), "version": version}
             given, data["agent_mcp"] = codexhome.codex_env(os.environ, home), orcaargv.CODEX_OWN

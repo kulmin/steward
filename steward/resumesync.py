@@ -103,7 +103,7 @@ def register_projects(root: Path, environ: dict[str, str]) -> None:
     try:
         folders = syncthing.rest(environ, "/rest/config/folders")
         index = syncshare.indexed(environ, projects, folders)
-        reasons = syncshare.unsynced(projects, root, plan, folders, index, "run `steward init` at the root")
+        reasons = syncshare.unsynced(projects, root, plan, folders, index, init.init_step(root))
     except syncthing.SHAPE:
         raise syncthing.Unreachable(syncthing.UNREAD) from None
     if reasons:

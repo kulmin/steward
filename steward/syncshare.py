@@ -137,17 +137,21 @@ def indexed(environ: Mapping[str, str], projects: Path, folders: list[dict]) -> 
 
 
 def share(
-    projects: Path, root: Path, plan: tuple[list[Path], bytes, bytes], environ: Mapping[str, str]
+    projects: Path,
+    root: Path,
+    plan: tuple[list[Path], bytes, bytes],
+    environ: Mapping[str, str],
+    init: str,
 ) -> tuple[str, ...]:
     """`projects` (~/Projects) as a Syncthing folder of its own (DESIGN §6.3), which init asks for once it has
     written steward's block of its `.stignore` (`plan`, `syncplan.planned`'s), so nothing steward excludes is
     ever shared: a folder there already, matched by identity, is left as it is; else one is made through the
     REST API, labelled Projects, sending and receiving, with this device alone, for the owner to share with
     each machine they pair. Never another folder, and none while the root would not sync correctly with it
-    there (`unsynced`), as another folder would then sync its files too: its first reason is the owner's step.
-    Nor while a folder holds `FOLDER` already, as Syncthing replaces the folder a POST names by its ID. What
-    it did, as a line's parts; where it made nothing, the steps the owner takes instead, as where Syncthing
-    cannot be asked."""
+    there (`unsynced`, by `init`, the step that names the root), as another folder would then sync its files
+    too: its first reason is the owner's step. Nor while a folder holds `FOLDER` already, as Syncthing
+    replaces the folder a POST names by its ID. What it did, as a line's parts; where it made nothing, the
+    steps the owner takes instead, as where Syncthing cannot be asked."""
     steps = (
         f"in Syncthing's GUI, add the folder {projects}, labelled Projects, of type Send & Receive (its "
         "Advanced tab), and share it with the other machine once the two are paired"
@@ -162,9 +166,7 @@ def share(
             index = indexed(environ, projects, listed)
         except (syncthing.Unreachable, *syncthing.SHAPE):
             index = []  # doctor's `sync` line names this; the folder is there all the same
-        if reasons := unsynced(
-            projects, root, plan, listed if held else [*listed, folder], index, "run `steward init` again"
-        ):
+        if reasons := unsynced(projects, root, plan, listed if held else [*listed, folder], index, init):
             first, *marked = reasons[0]
             return (f"todo: {first}", *marked)
         if held:

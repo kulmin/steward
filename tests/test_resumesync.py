@@ -110,7 +110,7 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
         f"resume it in Syncthing{again}\n",
         "own": f"steward resume: Syncthing folder projects at {taker} lies inside {lab.projects}, so it "
         f"never reads {lab.projects / '.stignore'}; remove it in Syncthing's GUI (steward changes no folder "
-        f"of yours, and its files stay on disk), then run `steward init` at the root, which makes "
+        f"of yours, and its files stay on disk), then run `steward init {taker}`, which makes "
         f"{lab.projects} a folder of its own{again}\n",
         "case": f"steward resume: {lab.projects / 'FreightClaims'} differs from "
         f"{lab.projects / 'freightclaims'}, which another device has in the folder, only by case, and a "
@@ -121,9 +121,8 @@ def test_a_resume_refuses_until_syncthing_has_brought_what_the_last_holder_left(
         f"steward resume: Syncthing folder {'home' if state == 'home beside' else 'projects'} at "
         f"{lab.projects.parent} may sync {lab.projects}, and reads no {lab.projects / '.stignore'}, so it "
         "would send what steward's block excludes; add the line /Projects to "
-        f"{lab.projects.parent / '.stignore'} (steward changes no folder of yours), then run `steward init` "
-        "at the root, which makes "
-        f"{lab.projects} a folder of its own{again}\n"
+        f"{lab.projects.parent / '.stignore'} (steward changes no folder of yours), then run `steward init "
+        f"{taker}`, which makes {lab.projects} a folder of its own{again}\n"
     )
     assert said.err == expected
     assert untaken(lab) or state == "release"
@@ -273,7 +272,7 @@ def test_a_resume_writes_only_its_own_block_of_the_stignore_and_keeps_every_line
         path.write_bytes(begin + OTHERS.encode() + b"\n/project\n" + end)
         assert resume(capsys, code=1).err == (
             f"steward resume: {path} line 3 excludes {lab.projects}/project from the sync, so it stays on "
-            f"this machine; run `steward init` at the root{AGAIN}. The line: /project\n"
+            f"this machine; run `steward init {taker}`{AGAIN}. The line: /project\n"
         )
         return
     if state == "shut":  # a folder steward cannot list, in a checkout made since, stops no project's lines

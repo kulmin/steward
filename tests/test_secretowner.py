@@ -4,6 +4,7 @@ prompt but for the password, `forget`, and `set`, which writes a value from stdi
 import contextlib
 import os
 import subprocess
+import sys
 
 import pytest
 import secretfixtures
@@ -293,3 +294,25 @@ def test_set_refuses_before_it_asks_the_agent(vault, project, tmp_path, backend,
     assert calls == (keepassxc(project, "ls", "") if refusal == ONE_LINE else "") and not secret_events(
         project
     )
+
+
+def test_set_refuses_a_closed_stdin_whatever_file_took_its_descriptor(vault, project, tmp_path):
+    # With stdin closed, the next file opened takes descriptor 0: here one holding a value-shaped line, which
+    # must never reach the vault as the value. Python itself, in UTF-8 mode so the launcher never execs again,
+    # opens it, then runs the launcher.
+    configure(project, "keepassxc")
+    (tmp_path / "stray").write_text(f"{SHAPED}\n")
+    stray = "import os, runpy, sys; assert os.open(sys.argv[1], os.O_RDONLY) == 0; sys.argv[:2] = []; "
+    stray += "runpy.run_path(sys.argv[0])"
+    command = [sys.executable, "-X", "utf8", "-c", stray, tmp_path / "stray", CHECKOUT / "bin" / "steward"]
+    with unlocked(project, tmp_path):
+        done = subprocess.run(
+            ["sh", "-c", 'exec "$0" "$@" <&-', *command, "secret", "set", "agents/app/api"],
+            cwd=project,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+        )
+    closed = "stdin is closed, so there is nothing to read: pipe the value or type it at a terminal"
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", f"steward secret set: {closed}\n")
+    assert vault.read_text() == keepassxc(project, "ls", "") and not secret_events(project)

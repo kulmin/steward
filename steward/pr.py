@@ -146,7 +146,7 @@ def run(args: argparse.Namespace) -> int:
             return WAITED[outcome]
         lease.hold(root, dict(os.environ))  # the merge check: re-read from origin each time
         if args.action == "merge":
-            lines = merge(root, repo, args.number, cli.read(args.record).decode())
+            lines = merge(root, repo, args.number, cli.read(args.record, "--record").decode())
         else:
             lines = ready(root, repo, args.number)[2]
     except (*log.ERRORS, ValueError) as error:  # a refusal may quote what gh, git or the PR said

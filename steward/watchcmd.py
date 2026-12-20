@@ -111,7 +111,7 @@ def run(args: argparse.Namespace) -> int:
         return 2
 
     ended = process.ends(parent) if parent else None  # the root that armed it has ended
-    if ended and ended():
+    if ended and ended() and renewal.handed is None:  # gone over, it records its stop (#749)
         return 0
     try:
         root = resolve(args.project, environ, working_dir()).root

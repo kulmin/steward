@@ -6,6 +6,7 @@ import json
 import os
 import select
 import signal
+import subprocess
 import time
 from unittest.mock import Mock
 
@@ -92,15 +93,27 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     assert tool_kinds(lab) == ["monitor.started", "tool.stuck", *["tool.stuck", "tool.updated"] * 2]
 
 
-def test_a_watcher_stopped_as_it_goes_over_to_new_code_stops_with_its_stop_event(lab, launcher, watching):
-    # The new code's first step sends the stop: before its handler is in place, so it lands in the exec (#749)
-    watcher = watching("lanes", lab.root, launcher=(launcher,))
+@pytest.mark.parametrize("ends", ["stopped", "root"])
+def test_a_watcher_that_ends_as_it_goes_over_to_new_code_stops_with_its_stop_event(
+    lab, launcher, watching, ends
+):
+    # The new code's first step sends the stop, before its handler is in place, so it lands in the exec, or
+    # ends the root the watcher runs for, before its start checks that root (#749)
+    root = subprocess.Popen(["sleep", "600"])
+    watcher = watching(f"lanes --parent {root.pid}", lab.root, launcher=(launcher,))
     assert watcher.line().startswith("START ")
+    ends_root = f"ended = __import__('steward.process').process.ends({root.pid})"
+    ending = {  # the root ends, and the new code waits until that shows
+        "stopped": ["os.kill(os.getpid(), signal.SIGTERM)"],
+        "root": [ends_root, f"os.kill({root.pid}, 9)", "while not ended():", "    pass"],
+    }[ends]
     said = 'print("NEW", flush=True)\n'
-    stops = f"{said}            os.kill(os.getpid(), signal.SIGTERM)\n"
-    (lab.tool / "steward" / "renewal.py").write_text(renewing(lab).replace(said, stops))
+    steps = "".join(f"            {line}\n" for line in ending)
+    (lab.tool / "steward" / "renewal.py").write_text(renewing(lab).replace(said, said + steps))
     assert watcher.line() == "NEW"
     assert watcher.process.wait(timeout=20) == 0
+    root.kill()
+    root.wait()
     assert [len(logged(lab.root, kind)) for kind in ("monitor.started", "monitor.stopped")] == [1, 1]
 
 
@@ -228,13 +241,13 @@ def test_a_watcher_that_cannot_go_over_stays_on_its_code_and_tries_again_after_a
     monkeypatch.setattr(renewal_module, "_code", lambda: ["new"])
     monkeypatch.setattr(os, "execve", Mock(side_effect=[OSError(errno.ENOMEM, "no memory"), Execed()]))
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
-    handler, after = signal.getsignal(signal.SIGTERM), renewal_module.RETRIED
+    after = renewal_module.RETRIED
     # At 2 * after, the project does not resolve; at 3 * after, no exec
     for now[0] in (0, after - 1, after, 2 * after - 1, 2 * after, 3 * after - 1, 3 * after, 4 * after - 1):
         renewal.go(lock, lambda: False, rests)
         tried.append(trial.call_count)
         assert rests.call_args.args == (False,)  # it stays, so it holds nothing back
-        assert signal.getsignal(signal.SIGTERM) == handler and not os.get_inheritable(lock)
+        assert not watch.STOPS & signal.pthread_sigmask(signal.SIG_BLOCK, ()) and not os.get_inheritable(lock)
     assert tried == [1, 1, 2, 2, 3, 3, 4, 4]  # neither at once nor never
     now[0] = 4 * after
     monkeypatch.setattr(renewal_module, "_code", Mock(side_effect=[["edited"], *[["half an edit"]] * 3]))

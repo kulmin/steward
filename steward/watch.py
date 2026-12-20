@@ -19,6 +19,7 @@ from steward import cache, children, config, events, lanes, locks, log, refusals
 ERRORS = (*log.ERRORS, ValueError)
 INTERVAL = 10.0  # seconds between ticks
 PROBED = 1.0  # seconds a starting watcher retries its lock, which a `running` probe holds for an instant
+STOPS = {signal.SIGTERM, signal.SIGINT}  # what stops a watcher or the relay (`stopped`)
 LINE = "watch.line"  # a line a watcher a Claude root armed gives outside its events (`deliver`)
 Armed = tuple[
     str, dict[str, str]
@@ -178,7 +179,8 @@ def stopped() -> Callable[[], bool]:
         stops.append(signum)
         children.cancel()
 
-    children.catch(stop, signal.SIGTERM, signal.SIGINT)
+    children.catch(stop, *STOPS)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, STOPS)  # once caught: one held over its exec (`Renewal.go`)
     return lambda: bool(stops)
 
 

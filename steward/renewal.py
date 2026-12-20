@@ -17,6 +17,9 @@ from steward import cache, children, dispatch, locks, safefiles, shapes, watch
 from steward.refusals import Refusal, Written
 
 RENEWED = "STEWARD_RENEWED"  # names the lock's descriptor to the process a watcher execs (`Renewal`)
+# What `watch --help` says of code that takes a stop held over a watcher's exec (`Renewal.go`), which a
+# trial requires (`starts`): code from before would ignore every stop after the exec
+HOLDS = "a stop sent meanwhile waits for the new code"
 STARTS = 120  # seconds the tool's new code may take to show that it starts, its wait for a merge among them
 RETRIED = 300  # seconds after a trial of it until the same code is tried again
 # What a watcher keeps as it goes on with the tool's new code (`Renewal`), by name, plain values alone: what
@@ -53,7 +56,7 @@ class Later(Refusal):
 
 def starts(checkout: Path) -> str | None:
     """Why no watcher may go over to the steward in `checkout`, as it said, or None once its launcher loaded
-    every module a watcher runs on and its help named `RENEWED`, by which it takes a hand-over. Told of no
+    every module a watcher runs on and its help said `HOLDS`, by which it takes a hand-over. Told of no
     project, Orca or home of this host's, it reads none. `Later` unless it ran and ended by itself."""
     argv = [sys.executable, str(checkout / "bin" / "steward"), "watch", "--help"]
     how = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
@@ -67,7 +70,7 @@ def starts(checkout: Path) -> str | None:
         raise Later(f"the trial of the tool's new code was ended by signal {-child.returncode}")
     if child.returncode:
         return said.rpartition("\n")[2] or f"exit status {child.returncode}"
-    return None if RENEWED in said else "it takes no hand-over from a running watcher"
+    return None if HOLDS in " ".join(said.split()) else "it takes no hand-over from a running watcher"
 
 
 class Renewal:
@@ -105,7 +108,8 @@ class Renewal:
         (`starts`), asked here too as a hand may change the checkout, the watcher `rests`, and the code is
         still what was tried, handing over `lock`, `KEPT` and its `own`. Whatever fails on the way, the
         process stays on its code and does all its work: it tries the same code again RETRIED after its last
-        trial, and changed code at the next tick. A stop meanwhile takes the signal's default action."""
+        trial, and changed code at the next tick. A stop meanwhile is held, over the exec too, until the
+        code that runs on catches it (`watch.stopped`), so it always records its stop (#749)."""
         code = changed()
         if code and (code != self.judged or time.monotonic() >= self.again):
             self.judged, self.passed = code, False
@@ -115,19 +119,19 @@ class Renewal:
         goes = bool(code) and self.passed  # a change undone holds nothing back
         if not (rests(goes) and goes):
             return
-        handlers = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
-        children.catch(signal.SIG_DFL, *handlers)
-        with contextlib.suppress(*watch.ERRORS):
-            if not done():
-                self.ready()
-                os.ftruncate(lock, 0)
-                os.pwrite(lock, repr({**KEPT, "watcher": own}).encode(), 0)
-                os.set_inheritable(lock, True)
-                environ = {**os.environ, RENEWED: str(lock)}
-                if changed() == code:  # last, as it was tried a while ago
-                    os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], environ)
-        os.set_inheritable(lock, False)
-        for number, handler in handlers.items():
-            signal.signal(number, handler)
+        masked = signal.pthread_sigmask(signal.SIG_BLOCK, watch.STOPS)
+        try:
+            with contextlib.suppress(*watch.ERRORS):
+                if not done():
+                    self.ready()
+                    os.ftruncate(lock, 0)
+                    os.pwrite(lock, repr({**KEPT, "watcher": own}).encode(), 0)
+                    os.set_inheritable(lock, True)
+                    environ = {**os.environ, RENEWED: str(lock)}
+                    if changed() == code:  # last, as it was tried a while ago
+                        os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], environ)
+        finally:  # it stays: a stop held meanwhile stops it now
+            os.set_inheritable(lock, False)
+            signal.pthread_sigmask(signal.SIG_SETMASK, masked)
         self.passed = False  # until `again`, so what `rests` held back goes on
         rests(False)

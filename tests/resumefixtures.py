@@ -48,9 +48,7 @@ def lab(project, tmp_path, fake_bin, monkeypatch, made, isolated_env):
         git("clone", "--quiet", str(lab.tool_origin), str(seed), cwd=tmp_path)
         write_script(seed / "install", 'git rev-parse HEAD >> "$HOME/installs"')  # the test's HOME
         (seed / "bin").mkdir()
-        (seed / "bin" / "steward").write_text(
-            f"print({renewal_module.RENEWED!r})"
-        )  # one that passes its trial
+        (seed / "bin" / "steward").write_text(f"print({renewal_module.HOLDS!r})")  # one that passes its trial
         git("add", "--all", cwd=seed)
         git("commit", "--quiet", "-m", "tool", cwd=seed)
         git("push", "--quiet", "origin", "HEAD:main", cwd=seed)

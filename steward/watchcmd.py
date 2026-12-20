@@ -38,14 +38,16 @@ from steward import (
 )
 from steward.project import resolve, working_dir
 from steward.refusals import Refused
-from steward.renewal import RENEWED, Renewal
+from steward.renewal import HOLDS, RENEWED, Renewal
 
 HELD = 10 * 60  # seconds a leased watcher trusts its last read of the lease here while its reads fail
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
     every = watch.names()
-    parser.epilog = f"A running watcher goes on with the tool's new code by itself, its lock in {RENEWED}."
+    parser.epilog = (
+        f"A running watcher goes on with the tool's new code by itself, its lock in {RENEWED}; {HOLDS}."
+    )
     relays = "relay: a Claude root's one Monitor, printing every line of the watchers armed for that root"
     parser.add_argument(
         "watcher",
@@ -173,8 +175,8 @@ def _watch(
     lock = renewal.lock(root, name, runs, **waits)
     armed = (agent, environ) if agent else None
     with lock as alone, owns as owned:
-        if done():  # while it waited for its lock: it started nothing
-            return 0
+        if done() and renewal.handed is None:  # while it waited for its lock: it started nothing, unlike one
+            return 0  # gone over to new code, whose start its code before recorded (#749)
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
         os.ftruncate(alone, 0)

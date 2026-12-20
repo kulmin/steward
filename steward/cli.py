@@ -103,7 +103,7 @@ COMMANDS: list[Command] = [
     Command(
         "inbox",
         "drain the lane reports delivered to the coordinator, acknowledging those it processed",
-        "inbox",
+        "inboxcmd",
         {"drain": WRITE},
     ),
     Command(

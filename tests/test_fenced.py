@@ -12,7 +12,7 @@ import pytest
 from helpers import on_host, steward
 from leasefixtures import OTHER, SINCE, T0, at, host, machine, read, sync
 
-from steward import cache, checks, events, expectwatch, githubwatch, inbox
+from steward import cache, checks, events, expectwatch, githubwatch, inboxlog
 from steward.view import Viewer
 
 # The fixture of the lease's tests
@@ -85,7 +85,7 @@ FENCED_READERS = {
         [],
         ("lane.done", "root", {"outcome": "succeeded"}),
         [],
-        lambda root: read(root, inbox._entries),
+        lambda root: read(root, inboxlog._entries),
         [],
     ),
     "expectations met": (

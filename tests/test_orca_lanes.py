@@ -66,6 +66,7 @@ from steward import (
     events,
     filesystem,
     inbox,
+    inboxwatch,
     lanecmd,
     laneremove,
     lanes,
@@ -1150,15 +1151,16 @@ def test_a_watcher_tick_whose_pull_holds_its_batch_rests_its_interval_with_the_b
     raw("orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "s", "--body", "b")
     environ, hastens = dict(os.environ), watch.WATCHERS["inbox"].hastens
     with watch.WATCHERS["inbox"].owns() as spare:
-        inbox._tick(lab.root, environ, 0.05, spare)  # a batch logged first, which the next holder forgets
+        # a batch logged first, which the next holder forgets
+        inboxwatch._tick(lab.root, environ, 0.05, spare)
         assert hastens(spare)
         sent = ["--task-id", ids["task"], "--dispatch-id", ids["dispatch"], "--from", ids["terminal"]]
         raw("orchestration", "send", "--type", "escalation", "--subject", "s", "--body", "early", *sent)
         with lanes.locked(lab.root, lane):  # as its start holds it until it records the dispatch
-            inbox._tick(lab.root, environ, 0.05, spare)
+            inboxwatch._tick(lab.root, environ, 0.05, spare)
         assert spare.at is not None and not hastens(spare)
         lanes.update_record(lab.root, lane, run="run_test", **ids)
-        inbox._tick(lab.root, environ, 0.05, spare)  # which replays the batch and logs it
+        inboxwatch._tick(lab.root, environ, 0.05, spare)  # which replays the batch and logs it
         assert hastens(spare)
     assert lab.kinds(lane).count("lane.escalation") == 1
 
@@ -2500,7 +2502,7 @@ def test_the_watchers_holder_takes_nothing_and_keeps_its_run_until_a_pull_reads_
     def live_tick():  # a pull that starts while the lane is live, and waits 0.6 s
         with monkeypatch.context() as live:
             live.setattr(lanes, "orca_runs", lambda *_: {"run_test": ["lane_x"]})
-            inbox._tick(lab.root, held, 0.05, spare)
+            inboxwatch._tick(lab.root, held, 0.05, spare)
 
     monkeypatch.setattr(orcamessages.Spare, "hold", holding)
     monkeypatch.setattr(children, "cancelled", False)  # which the stop below sets
@@ -2516,7 +2518,7 @@ def test_the_watchers_holder_takes_nothing_and_keeps_its_run_until_a_pull_reads_
         raw(*status, "woke")  # the holder that outlived it, which wakes for it
         lab.wait(lambda: not waiting(holders[-1].pid), what="the holder's wake")
         for _ in range(2):  # the next pull reads it; the one after finds the Run empty, and starts no holder
-            inbox._tick(lab.root, environ, 0.05, spare)
+            inboxwatch._tick(lab.root, environ, 0.05, spare)
         logged = [event["data"]["subject"] for event in lab.events() if event["kind"] == "inbox.message"]
         assert logged == ["woke"] and not inbox.kept(lab.root) and children._running == set()
         live_tick()
@@ -3043,14 +3045,14 @@ def test_a_refused_pull_of_this_terminals_own_kept_run_names_one_remedy_that_wor
     def refused(*args, **kwargs):
         raise orca.OrcaError("orchestration check: internal_error: try again")
 
-    monkeypatch.setattr(inbox, "_SAID", {})
+    monkeypatch.setattr(inboxwatch, "_SAID", {})
     monkeypatch.chdir(lab.root)
     with monkeypatch.context() as patched:
         patched.setattr(orcamessages, "check", refused)
-        inbox._tick(lab.root, dict(os.environ), 0.0)
+        inboxwatch._tick(lab.root, dict(os.environ), 0.0)
         assert cli.main(["lane", "retire", other]) == 0
         assert cli.main(["inbox", "drain", "--drop", data_of(lab, other, "lane.dispatched")["run"]]) == 0
-        inbox._tick(lab.root, dict(os.environ), 0.0)
+        inboxwatch._tick(lab.root, dict(os.environ), 0.0)
     nopull = steward("log", "--json", "--kind", "inbox.nopull", cwd=lab.root).stdout.splitlines()
     assert [json.loads(line)["data"]["text"] for line in nopull if '"run:run_test"' in line] == [
         "it is kept with no live lane, and this process cannot pull it: orchestration check: internal_error: "

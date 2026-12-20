@@ -1,4 +1,5 @@
-"""`steward inbox drain` and `steward watch inbox`: lane reports reach the coordinator as deliveries.
+"""Lane reports reach the coordinator as deliveries, which `steward inbox drain` prints (`inboxcmd`) and
+`steward watch inbox` announces (`inboxwatch`).
 
 An inbox entry is a lane's `lane.done`, `lane.ask` or `lane.escalation`, an `inbox.message`: a message in
 the coordinator's Orca mailbox that is none of these, or an `inbox.line`: a watcher's line that `steward
@@ -9,17 +10,16 @@ entries no earlier delivery holds, and stays pending until `inbox drain --ack <d
 drained again. An ack retires each lane whose `lane.done` it acknowledges, as `steward lane retire` does.
 Delivery is at least once; the coordinator skips a delivery id it has already handled.
 
-A long text is a blob, which syncs apart from its event: a delivery naming one not here yet is held back, so
-the coordinator never acknowledges it unread, and printed by a later drain once it arrived.
+Here: the pull of the coordinator's Orca Runs and the grouping into deliveries (`deliver`), a watcher's line
+for a Codex root (`wake`), and the Runs a pull must still read (`kept`); `inboxlog` reads the entries and
+deliveries back.
 """
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import functools
 import json
-import os
 import sqlite3
 import sys
 import time
@@ -27,139 +27,27 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import (
-    blobs,
     cache,
     clock,
-    eventread,
     events,
-    lanecmd,
+    inboxlog,
     lanes,
     locks,
     log,
     orca,
     orcamessages,
     orcaworkers,
-    renewal,
     safefiles,
     shapes,
     watch,
 )
 from steward.orca import said
 from steward.orcabackend import OrcaBackend, cut
-from steward.project import resolve, working_dir
-from steward.refusals import Marked, Refusal, Refused, Written, parts
+from steward.refusals import Marked, Refusal, Written
 
-TYPES = {"lane.done": "worker_done", "lane.ask": "question", "lane.escalation": "escalation"}
-ENTRY_KINDS = (*TYPES, "inbox.message", "inbox.line")
 WAKE_TRIES = 3  # times `wake` sends a line's wake that Orca refuses before it gives it up
 WAKE_PAUSE = 1.0  # seconds between them
 KEPT = "inbox.kept"  # the Runs `kept`; not `.json`, which names a watcher's file here (`cache`)
-
-
-def configure(parser: argparse.ArgumentParser) -> None:
-    from steward.cli import global_options
-
-    actions = parser.add_subparsers(title="actions", dest="action", metavar="<action>", required=True)
-    drain = actions.add_parser(
-        "drain",
-        parents=[global_options()],
-        help="print every pending delivery, after acknowledging the --ack ones",
-        description="Acknowledge each --ack delivery (one you processed), retiring each lane whose done it "
-        "holds as `steward lane retire` does, then print every delivery still pending, each entry under its "
-        "`DELIVERY <id> <count> <types>` line. Acknowledge only what you processed: a delivery that arrived "
-        "since the last drain stays pending and is printed again. "
-        "--drop a kept Run first, once the terminal that coordinates it is closed.",
-    )
-    drain.add_argument(
-        "--ack",
-        action="append",
-        default=[],
-        metavar="<delivery>",
-        help="a delivery you processed; may repeat",
-    )
-    drain.add_argument(
-        "--drop",
-        action="append",
-        default=[],
-        metavar="<run>",
-        help="stop pulling a kept Orca Run, losing what it may hold: only once the terminal that coordinates "
-        "it is closed, as a drain there logs it (refused in that terminal, or when Orca cannot say which Run "
-        "this terminal coordinates); may repeat",
-    )
-
-
-def run(args: argparse.Namespace) -> int:
-    environ = dict(os.environ)
-    try:
-        root = resolve(args.project, environ, working_dir()).root
-        if args.ack:
-            connection = cache.refresh(root)
-            try:
-                known = {
-                    data["id"]: entries for data, entries in _deliveries(root, connection, pending=False)
-                }
-            finally:
-                connection.close()
-            unknown = [delivery for delivery in args.ack if delivery not in known]
-            if unknown:
-                raise Refused(f"no delivery {', '.join(unknown)}")
-            for start in range(0, len(args.ack), lanes.BATCH):  # bounded, so each event stays under 4 KB
-                acked = {"deliveries": args.ack[start : start + lanes.BATCH]}
-                events.append(root, "inbox.acked", actor="root", data=acked, environ=environ)
-            # Each lane whose done the coordinator acknowledged it processed, which this host launched and has
-            # not retired, is retired, as the coordinator retired it by hand (#544), unless a handoff parks
-            # it (`parking`), whose park retires it. Its retire keeps a tree that holds work, the lane
-            # stopped, and says so, as `lane retire` does; one lane's refusal is said, and the drain goes on.
-            launched = lanes.records(root)
-            for lane in dict.fromkeys(
-                (row["subject"] or "").removeprefix("lane:")
-                for ident in args.ack
-                for row in known[ident]
-                if row and row["kind"] == "lane.done"
-            ):
-                launch = launched.get(lane, {"retired": True})
-                if launch.get("retired") or launch.get("parking"):
-                    continue
-                try:
-                    lanecmd.retire(
-                        root, argparse.Namespace(lane=lane, agent_stopped=False, by_hand=False), environ
-                    )
-                except (*log.ERRORS, ValueError) as error:
-                    print(log.inert(f"steward lane retire: {log.recordable(*parts(error))}"), file=sys.stderr)
-        for orca_run in args.drop:
-            _drop(root, environ, orca_run)
-        # While this host's inbox watcher runs it is the mailbox's one consumer: a drain's pull would take
-        # what wakes the watcher's wait (`orcainbox.OrcaInbox.inbox`).
-        unpulled, _, _ = deliver(root, environ, actor="root", pull=not watch.running(root, "inbox"))
-        for orca_run, why in unpulled.items():
-            why = log.recordable(*why)
-            print(log.shown(f"steward inbox {args.action}: Orca's Run {orca_run}: {why}"), file=sys.stderr)
-        connection = cache.refresh(root)
-        try:
-            pending = _deliveries(root, connection, pending=True)
-        finally:
-            connection.close()
-    except (*log.ERRORS, ValueError) as error:
-        print(log.inert(f"steward inbox {args.action}: {log.recordable(*parts(error))}"), file=sys.stderr)
-        return 1
-    for data, entries in pending:
-        if None in entries:  # an entry's event syncs apart from the delivery: never acknowledged unseen
-            held = f"{data['id']} held back until all its entries sync (drain again)"
-            print(log.shown(f"steward inbox {args.action}: {held}"), file=sys.stderr)
-            continue
-        try:
-            described = [_describe(root, row) for row in entries]
-        except (blobs.BlobError, OSError) as error:
-            held = f"{data['id']} held back until its blob syncs (drain again)"
-            print(
-                log.shown(f"steward inbox {args.action}: {held}: {log.recordable(*parts(error))}"),
-                file=sys.stderr,
-            )
-            continue
-        print(log.shown(f"DELIVERY {data['id']} {data.get('text', '')}"))
-        for text in described:
-            print("  " + "\n    ".join(map(log.inert, text.splitlines())))
-    return 0
 
 
 def deliver(
@@ -190,7 +78,7 @@ def deliver(
                 unpulled, remedies, answered = _pull(root, environ, interval, spare)
     delivers = "steward cannot take the inbox's delivery lock, so it delivers nothing"
     with locks.locked(directory / "inbox.deliver.lock", top=local, cause=delivers):
-        fresh = _fresh(root)
+        fresh = inboxlog.fresh(root)
         for start in range(0, len(fresh), lanes.BATCH):  # bounded, so each event stays under 4 KB
             batch = fresh[start : start + lanes.BATCH]
             ident = "d_" + events.ulid(clock.millis(clock.now(environ)))
@@ -264,7 +152,9 @@ def _pull(
             marks = functools.partial(keep, root, mine)
             # a Run kept with no live lane gets no holder (`orcamessages.check`), so its pulls end
             spare = spare if runs[mine] else None
-            held = OrcaBackend(root, environ).inbox(mine, interval, lambda: bool(_fresh(root)), marks, spare)
+            held = OrcaBackend(root, environ).inbox(
+                mine, interval, lambda: bool(inboxlog.fresh(root)), marks, spare
+            )
     except orca.Unanswered as error:  # the next pull asks again; what the log holds is still delivered
         print(
             log.shown(f"steward: the Orca inbox: {log.recordable(*said(error))}"),
@@ -334,8 +224,8 @@ def coordinates(run: str | None) -> Marked:
 
 def _remedy(run: str, names: list[str], mine: str | None) -> str:
     """What the owner can do about a kept Run with no live lane: in the terminal that coordinates it
-    (`mine`), a pull, as `_drop` refuses there; in any other, once that one is closed, a drop. Nothing for a
-    Run of live lanes, whose last retire keeps it."""
+    (`mine`), a pull, as `inboxcmd._drop` refuses there; in any other, once that one is closed, a drop.
+    Nothing for a Run of live lanes, whose last retire keeps it."""
     if names:
         return ""
     if run == mine:
@@ -351,158 +241,7 @@ def _remedy(run: str, names: list[str], mine: str | None) -> str:
     )
 
 
-def _drop(root: Path, environ: Mapping[str, str], run: str) -> None:
-    """Unkeep `run` on the owner's word, unless this terminal coordinates it, and so can pull what it holds:
-    Orca must say which Run this terminal coordinates. Whether the terminal that coordinates it is still open
-    nobody can tell here, so that is the owner's to know (`_remedy`). A live lane's Run is pulled kept or
-    not, and its last retire keeps it again."""
-    if run not in kept(root):
-        raise Refused(f"no kept Run {run}")
-    try:
-        mine = orcaworkers.current_run(environ, pull=True)
-    except orca.OrcaError as error:
-        raise Refusal(f"cannot tell whether this terminal can pull Run {run}: ", *said(error)) from None
-    if mine == run:
-        raise Refused(f"this terminal coordinates Run {run}, so a drain here pulls it")
-    keep(root, run, False)
-
-
-def _fresh(root: Path) -> list[sqlite3.Row]:
-    """The entries no delivery holds, in log order."""
-    connection = cache.refresh(root)
-    try:
-        held = {key for data, _ in _deliveries(root, connection, pending=False) for key in data["entries"]}
-        return [row for row in _entries(connection) if row["id"] not in held]
-    finally:
-        connection.close()
-
-
-def _entries(connection: sqlite3.Connection) -> list[sqlite3.Row]:
-    return connection.execute(
-        f"SELECT * FROM events WHERE kind IN ({','.join('?' * len(ENTRY_KINDS))}) AND NOT {cache.FENCED}"
-        " ORDER BY hlc, host, id",
-        ENTRY_KINDS,
-    ).fetchall()
-
-
-def _deliveries(
-    root: Path, connection: sqlite3.Connection, *, pending: bool
-) -> list[tuple[dict, list[sqlite3.Row | None]]]:
-    """Each delivery's data and entries, in log order, None for an entry (or the blob of an over-long entry
-    list) not synced here yet; with `pending`, only those not acknowledged. One whose id steward never makes
-    (`eventread.ID`), which a lane may forge, is none, so no ack lists it."""
-    acked = set()
-    for row in cache.query(connection, kind="inbox.acked"):
-        with contextlib.suppress(blobs.BlobError, OSError):  # its blob not synced yet: nothing acked yet
-            acked.update(_list(root, row, "deliveries"))
-    entries = {row["id"]: row for row in _entries(connection)}
-    found = []
-    for row in cache.query(connection, kind="inbox.delivery"):
-        data = lanes.event_data(row)
-        known = isinstance(data.get("id"), str) and eventread.ID.fullmatch(data["id"])
-        if known and not (pending and data["id"] in acked):
-            try:
-                data["entries"] = _list(root, row, "entries")
-                found.append((data, [entries.get(key) for key in data["entries"]]))
-            except (blobs.BlobError, OSError):
-                data["entries"] = []
-                found.append((data, [None]))
-    return found
-
-
-def unacknowledged(root: Path, connection: sqlite3.Connection) -> str | None:
-    """When the oldest entry no acknowledged delivery holds was logged, delivered yet or not: what the
-    coordinator has still to process (`alarmcheck`)."""
-    pending = {key for data, _ in _deliveries(root, connection, pending=True) for key in data["entries"]}
-    acked = {key for data, _ in _deliveries(root, connection, pending=False) for key in data["entries"]}
-    return min((row["ts"] for row in _entries(connection) if row["id"] not in acked - pending), default=None)
-
-
-def _list(root: Path, row: sqlite3.Row, key: str) -> list[str]:
-    """The strings an event lists under `key`: a synced line's may be anything, and a list too long for its
-    line is a blob of its JSON (BlobError or OSError until that blob syncs)."""
-    value = lanes.event_data(row).get(key)
-    if isinstance(value, str):
-        value = shapes.parsed(blobs.text_of(root, value))
-    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
-
-
 def _type(row: sqlite3.Row) -> str:
     if row["kind"] == "inbox.line":
         return "line"
-    return TYPES.get(row["kind"]) or str(lanes.event_data(row).get("type"))
-
-
-def _describe(root: Path, row: sqlite3.Row) -> str:
-    """One entry as the coordinator reads it: the lane, the type, and what it says; a watcher's line as the
-    watcher prints it."""
-    data = lanes.event_data(row)
-    kind = row["kind"]
-    if kind == "inbox.line":
-        return _text(root, data.get("line"))
-    if kind == "inbox.message":
-        subject = _text(root, data.get("subject"))
-        heading = f"{data.get('lane') or '-'} {data.get('type')} {data.get('message')}: {subject}"
-        return f"{heading}\n{_text(root, data.get('body'))}"
-    lane = (row["subject"] or "").removeprefix("lane:")
-    if kind == "lane.done":
-        return f"{lane} worker_done {data.get('outcome')}: {_text(root, data.get('body'))}"
-    if kind == "lane.ask":
-        ask = lanes.message_id(row, data)
-        options = _list(root, row, "options")
-        choose = f" [{', '.join(options)}]" if options else ""
-        return f"{lane} question {ask}: {_text(root, data.get('question'))}{choose}"
-    return f"{lane} escalation: {_text(root, data.get('body'))}"
-
-
-def _text(root: Path, value: object) -> str:
-    return blobs.text_of(root, value).strip()
-
-
-# The Runs this watcher said it cannot pull, and still cannot, with their remedy
-_SAID: dict[str, str] = renewal.KEPT.setdefault("nopull", {})
-
-
-def _tick(
-    root: Path, environ: dict[str, str], interval: float, spare: orcamessages.Spare | None = None, *_
-) -> None:
-    """Deliver, and say in the log (`inbox.nopull`) why this watcher cannot pull a Run, once per Run and
-    remedy until a pull Orca answered leaves it out: Orca's refusal names a new request each time, and doctor
-    says why, but a Run whose last lane retired is then kept, with a remedy of its own (#153). The holder of
-    the Run the last tick left (`orcamessages.check`) it closes, unless its own pull started one, which holds
-    the Run until the next tick. When that pull logged all the batch that started it, the next tick starts at
-    once (`hastens`), as no waiter would hold the Run through the rest of its interval but that holder, which
-    the first message that lands wakes (#634). A tick whose pull holds its batch rests its interval, as a
-    failed tick does (`watch.attempt`), so the next pull, which asks Orca for that batch again, comes one
-    interval later, as before, the holder holding the Run meanwhile."""
-    held = spare and spare.at
-    try:
-        unpulled, remedies, answered = deliver(
-            root, environ, actor="monitor:inbox", interval=interval, spare=spare
-        )
-    finally:
-        if spare and spare.at == held:
-            spare.close()
-    for run in unpulled:
-        if _SAID.get(run) != remedies[run]:
-            data = {"text": log.recordable(*unpulled[run])}  # which may hold what Orca said
-            events.append(
-                root, "inbox.nopull", actor="monitor:inbox", subject=f"run:{run}", data=data, environ=environ
-            )
-    if answered:
-        _SAID.clear()
-    _SAID.update(remedies)
-
-
-watch.WATCHERS["inbox"] = watch.Watcher(
-    "DELIVERY lines for lane reports on either backend, and NOPULL once for an Orca Run it cannot pull, and "
-    "again when what the owner can do changes, one of live Orca lanes or one that may hold a message no pull "
-    "logged (from each batch a pull is handed, and from its last lane's retire, until a pull finds it empty "
-    "or `steward inbox drain --drop <run>`); read them with `steward inbox drain`",
-    {"inbox.delivery": "DELIVERY", "inbox.nopull": "NOPULL"},
-    _tick,
-    lambda *_: contextlib.closing(orcamessages.Spare()),
-    leased=True,
-    rests=lambda spare, leaving: not (leaving and spare.close()),  # which returns None: its holder is ended
-    hastens=lambda spare: spare.logged,  # a holder from a batch its pull logged: the next pull waits at once
-)
+    return inboxlog.TYPES.get(row["kind"]) or str(lanes.event_data(row).get("type"))

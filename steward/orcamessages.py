@@ -201,12 +201,12 @@ def _waits(wait: float) -> list[str]:
 
 class Spare(contextlib.ExitStack):
     """The holder of the inbox watcher's Run, which `steward watch inbox` owns and closes as it ends, and
-    which a tick whose pull started none closes (`inbox._tick`). Orca types its nudge into the coordinator's
-    terminal for a Run message that lands while no waiter waits on the Run, a peeking one too (orca-ide
-    1.4.310's `deliver`), so only a wait that is there at its arrival keeps the nudge off."""
+    which a tick whose pull started none closes (`inboxwatch._tick`). Orca types its nudge into the
+    coordinator's terminal for a Run message that lands while no waiter waits on the Run, a peeking one too
+    (orca-ide 1.4.310's `deliver`), so only a wait that is there at its arrival keeps the nudge off."""
 
     at: float | None = None  # when the holder it holds started
-    logged = False  # whether the pull logged all of the batch whose arrival started it (`inbox._tick`)
+    logged = False  # whether the pull logged all of the batch whose arrival started it (`inboxwatch._tick`)
 
     def hold(self, environ: Mapping[str, str], run: str, wait: float) -> None:
         """Hold `run` for up to `wait` seconds with a wait that peeks, which takes nothing, so what wakes it

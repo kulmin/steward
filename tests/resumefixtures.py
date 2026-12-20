@@ -77,8 +77,7 @@ def syncthing(lab, isolated_env):
     """The fake Syncthing: its folder `~/Projects`, holding the taker's root, shared with a connected PEER."""
     fake = FakeSyncthing(isolated_env, lab.projects)
     yield fake
-    fake.server.shutdown()
-    fake.server.server_close()
+    fake.stop()
 
 
 def change(lab, holder, epoch, released=False, hlc=None, parked=()):

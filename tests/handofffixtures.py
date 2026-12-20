@@ -33,8 +33,7 @@ def lab(project, tmp_path, fake_bin, monkeypatch, made):
 def syncthing(lab, isolated_env):
     fake = FakeSyncthing(isolated_env, lab.tmp)
     yield fake
-    fake.server.shutdown()
-    fake.server.server_close()
+    fake.stop()
 
 
 def logged(lab, kind):

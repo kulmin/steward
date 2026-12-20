@@ -155,7 +155,7 @@ BOUNDED_CALL = """
 import os, sys
 sys.path.insert(0, sys.argv.pop(1))
 from pathlib import Path
-from steward import gitfetch, gitrun, project
+from steward import gitfetch, gitrun, owngit, project
 gitrun.GIT_MEMORY = 64 << 20
 try:
     {call}

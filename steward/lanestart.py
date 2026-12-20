@@ -82,7 +82,7 @@ def start(
     # `redispatching`: the parked lane a redispatch starts it in place of, which a redispatch run again after
     # this start was cut off before it used the vouch finds (`redispatch.redispatch`).
     launch = {
-        "backend": checked.chosen,
+        "backend": checked.backend.name,
         "agent": checked.agent,
         "kind": args.kind,
         "repo": checked.repo.name,
@@ -186,7 +186,7 @@ def start(
             # (`tmp_own`); an Orca lane's, as `worker-start` passes no environment, Claude Code's own
             # (`agent_tmp`).
             tmp, mine = None, agenttmp.own_tmp(root, lane)
-            if checked.chosen != "plain":
+            if checked.backend.name != "plain":
                 tmp = list(map(str, agenttmp.agent_tmp(lanerecord.owned(root, lane), environ)))
             elif len(os.fsencode(os.path.realpath(mine))) <= agenttmp.TMP_MOST:
                 with contextlib.suppress(OSError):
@@ -196,14 +196,14 @@ def start(
                         tmp = [os.path.realpath(mine)]
                     finally:
                         os.close(descriptor)
-            made = checked.chosen == "plain" and tmp is not None
+            made = checked.backend.name == "plain" and tmp is not None
             # Where every tmux call of steward's for the lane reaches its server, whoever calls (#449)
-            server = str(plaintmux.server(root)) if checked.chosen == "plain" else None
+            server = str(plaintmux.server(root)) if checked.backend.name == "plain" else None
             lanerecord.update_record(root, lane, gitdir=str(gitdir), tmp=tmp, tmp_own=made, server=server)
             session = None
             # On its role's servers (DESIGN §7)
             rendered = mcp.arguments(checked.project, checked.servers, checked.agent, worktree)
-            if checked.chosen == "orca":  # what `steward launch` runs in the lane's terminal
+            if checked.backend.name == "orca":  # what `steward launch` runs in the lane's terminal
                 argv = orcaargv.launch_args(
                     checked.project, lane, checked.agent, checked.servers, rendered, args.model, args.effort
                 )
@@ -231,7 +231,7 @@ def start(
                 target,
                 issue=args.issue,
                 pr=args.pr,
-                sandboxed=checked.chosen == "plain" and checked.agent == "codex",
+                sandboxed=checked.backend.name == "plain" and checked.agent == "codex",
             )
             # A redispatched lane's brief is the parked one's after one redispatch preamble, and its
             # lane.started records that brief alone, so a lane parked again gets one preamble too
@@ -257,7 +257,7 @@ def start(
                 "base": target.base,
                 "branch": target.branch,
                 "worktree": str(worktree),
-                "backend": checked.chosen,
+                "backend": checked.backend.name,
                 "agent": checked.agent,
                 "model": args.model,
                 "effort": args.effort,
@@ -265,7 +265,7 @@ def start(
                 "mcp": [server.name for server in checked.servers],
                 **(
                     {"agent_mcp": orcaargv.CODEX_OWN}
-                    if checked.chosen == "orca" and checked.agent == "codex"
+                    if checked.backend.name == "orca" and checked.agent == "codex"
                     else {}
                 ),
                 "argv": blobs.ref(contents[0]),
@@ -310,9 +310,8 @@ def start(
                 args.action, "it runs; its supervisor is not logged: ", *refusals.parts(unlogged), lane=lane
             )
         try:
-            if (
-                checked.resumed
-            ):  # its commits are on this lane's branch now, so `lane retire` may remove its worktree
+            # Its commits are on this lane's branch now, so `lane retire` may remove its worktree
+            if checked.resumed:
                 lanerecord.update_record(root, checked.resumed, resumed_by=lane)
             if redispatched:  # for every machine's view of the log alone, which a lane may write
                 lanes.append(root, redispatched.lane, "lane.redispatched", {"as": lane}, environ, by="root")

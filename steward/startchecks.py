@@ -204,7 +204,6 @@ class Checked(NamedTuple):
     pr: str | None  # the PR's branch, of a lane with --pr but a gate
     resumed: str | None  # the lane a resume stops
     agent: str
-    chosen: str  # the backend's name
     executable: str | None  # a plain lane's agent, found on PATH
     servers: tuple[mcp.Server, ...]  # the lane's MCP servers
     backend: dispatch.DispatchBackend
@@ -338,7 +337,6 @@ def checked(
         pr,
         resumed,
         agent,
-        chosen,
         executable,
         servers,
         backend,

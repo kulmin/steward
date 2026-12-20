@@ -1,6 +1,6 @@
 """The project's notes where Claude loads them (`memory`): Claude's memory path for a root, and init's link of
 it to the root's `memory/`, moving what Claude kept there before whole or aside, never across a filesystem or
-through a link elsewhere."""
+through a link elsewhere, and its export of the notes to the Codex root's home (`export`)."""
 
 import errno
 import json
@@ -13,7 +13,7 @@ import pytest
 from helpers import steward
 from initfixtures import snapshot
 
-from steward import events, init, project, samefile
+from steward import codexhome, events, init, project, samefile
 from steward.memory import claude_memory, link_memory
 
 
@@ -148,3 +148,49 @@ def test_init_refuses_a_link_elsewhere_or_another_filesystem_moves_nothing_and_n
         link_memory(root, os.environ)
     assert str(link) in str(refused.value) and str(shared) in str(refused.value)
     assert snapshot(shared, elsewhere, link.parent) == before
+
+
+def test_the_memory_export_holds_the_index_and_every_note_whole_and_nothing_else(project):
+    # C7 (#524): a Codex root knows the project's facts as a Claude root does, from the notes in memory/: the
+    # index first, then each note, whole and as its bytes. What is no note is left out: a folder init moved a
+    # machine's notes aside into, a Syncthing conflict copy (doctor names both), a link, which could lead to
+    # any file, and a file not named *.md.
+    memory = project / "memory"
+    notes = {
+        "MEMORY.md": b"- [Early](1-early.md) \xe2\x80\x94 hook\n- [Fact](fact.md)\n",
+        "1-early.md": b"---\nname: early\n---\n\nsorts before the index, \xff kept\n",
+        "fact.md": b"---\nname: fact\n---\n\nno newline at its end",
+    }
+    for name, body in notes.items():
+        (memory / name).write_bytes(body)
+    (memory / "unmerged-host-2026-11-15").mkdir()
+    (memory / "unmerged-host-2026-11-15" / "aside.md").write_text("ASIDE")
+    (memory / "fact.sync-conflict-20261115-120000-ABCDEFG.md").write_text("CONFLICT")
+    (project / "outside.md").write_text("OUTSIDE")
+    (memory / "linked.md").symlink_to(project / "outside.md")
+    (memory / "draft.txt").write_text("DRAFT")
+    exported = steward("memory", "export", cwd=project)
+    assert exported.returncode == 0, exported.stderr
+    path = codexhome.codex_home(project, "root") / "AGENTS.md"
+    assert exported.stdout == f"exported: 3 notes from {memory} to {path}\n"
+    _, *sections = path.read_bytes().split(b"\n## ")
+    ended = {name: body if body.endswith(b"\n") else body + b"\n" for name, body in notes.items()}
+    assert sections == [name.encode() + b"\n\n" + body for name, body in ended.items()]
+
+
+def test_the_memory_export_writes_the_root_s_codex_home_alone_never_the_owner_s_or_through_a_link(
+    project, isolated_env
+):
+    # It writes only the home steward made in the root, whatever CODEX_HOME says, and replaces a link planted
+    # in its file's place rather than writing through it to the owner's Codex home, which stays as it was.
+    owner = isolated_env / ".codex"
+    (owner / "AGENTS.md").write_text("the owner's own")
+    home = codexhome.codex_home(project, "root")
+    home.mkdir(parents=True)
+    (home / "AGENTS.md").symlink_to(owner / "AGENTS.md")
+    (project / "memory" / "fact.md").write_text("a fact")
+    before = {path: path.read_bytes() for path in owner.iterdir()}
+    exported = steward("memory", "export", cwd=project, env={"CODEX_HOME": str(owner)})
+    assert exported.returncode == 0, exported.stderr
+    assert {path: path.read_bytes() for path in owner.iterdir()} == before
+    assert not (home / "AGENTS.md").is_symlink() and b"a fact" in (home / "AGENTS.md").read_bytes()

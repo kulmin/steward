@@ -664,13 +664,14 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `refs/pull/N/head` (steward reads no GitHub API for it, and `ls-remote` fetches nothing); once the start has
   checked its name it is fetched, and a local branch of that name is fast-forwarded to it, or the start
   refuses when the local branch has commits `origin` lacks. A lane without `--pr` fetches the remote's
-  default branch (or `--base`) and puts the worktree on a new `<branch>` (`--branch`, default
-  `steward/<lane id>`) at the fetched SHA, never at the local checkout's branch, which may be stale or on
+  default branch (or `--base`) and puts the worktree on a new `<branch>` (`--branch`, default the
+  project's `[lanes] branch_prefix`, `steward/` unless set, and the lane id) at the fetched SHA, never at the local checkout's branch, which may be stale or on
   another branch. An existing `<branch>` is reused, fast-forwarded as a PR branch is, only while no worktree
   holds it, in any case, and `origin/<base>` has all its commits (an earlier lane kept it, holding nothing new); one holding other commits refuses the
-  start. Before the lane id, the start refuses a `--branch` outside one allowlist, `steward/` and lowercase
+  start. Before the lane id, the start refuses a `--branch` outside one allowlist, the prefix and lowercase
   letters and digits joined by `-`, `_` or `/`, a name that no ref or file git writes itself, no object id
-  and no shorthand ever has; a lane's branch (a PR's too) or base that git does not take as given; and a
+  and no shorthand ever has (a prefix is such words each ending in `-`, `_` or `/`, or empty, which
+  `project.toml`'s load checks); a lane's branch (a PR's too) or base that git does not take as given; and a
   branch that is a base in any case. A refused start writes or moves no ref.
   Steward names a lane's branch as `refs/heads/<branch>` and `refs/remotes/origin/<branch>`, or where git
   reads only a branch name, so a tag or ref of the same short name never moves it. An existing branch

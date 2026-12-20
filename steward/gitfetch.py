@@ -221,7 +221,7 @@ def unfolded(source: Path, refs: Iterable[tuple[str, ...]]) -> None:
     opened = {}  # each path, as its parts, that opens another's file or directory: what it reads, and that
     for path in (each for ref in sorted(refs, key="".join) for each in (ref, ("logs/", *ref))):
         at = common
-        for part in "".join(path).split("/"):
+        for part in filter(None, "".join(path).split("/")):  # refs/heads/ for a lane branch with no prefix
             if (
                 twin := filesystem.listed(at, part)
             ) is None:  # nor below it: git reads a packed ref by its bytes

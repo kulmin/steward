@@ -45,6 +45,22 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # submodule's that a URL relative to it names (`submodules._github`).
 SLUG = re.compile(r"[A-Za-z0-9-]+/(?!\.\.?\Z)[A-Za-z0-9._-]+")
 DURATION = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
+# A new lane branch (#53): the project's prefix ([lanes] branch_prefix), then lowercase letters and digits
+# joined by -, _ or /: an allowlist, a name that no ref or file git writes itself, no object id and no
+# shorthand git expands ever has. A prefix is such words each ending in a join, or none, so a prefix and the
+# lane id (`lanes.new_id`, lane_ and a 26-character ULID) it leaves room for make such a name too (#738).
+DEFAULT_BRANCH_PREFIX = "steward/"
+LANE_BRANCH_MOST = 100  # characters
+BRANCH_PREFIX_MOST = LANE_BRANCH_MOST - len("lane_") - 26
+_ENDING_IN_JOINS = r"(?:[a-z0-9]+[-_/])*"
+BRANCH_PREFIX = re.compile(rf"(?=.{{0,{BRANCH_PREFIX_MOST}}}\Z){_ENDING_IN_JOINS}")
+
+
+def lane_branch(prefix: str) -> tuple[re.Pattern[str], str]:
+    """A new lane branch under `prefix`: its pattern, and what it is in words."""
+    pattern = re.compile(rf"(?=.{{1,{LANE_BRANCH_MOST}}}\Z){re.escape(prefix)}{_ENDING_IN_JOINS}[a-z0-9]+")
+    words = f"lowercase letters and digits joined by -, _ or /, at most {LANE_BRANCH_MOST} characters"
+    return pattern, f"{prefix} and {words}" if prefix else words
 
 
 class ConfigError(Exception):
@@ -92,6 +108,7 @@ class Config(NamedTuple):
     # The host's available memory in MiB lane starts leave free ([lanes] min_available_mb); None: a share of
     # the host's (`now.floor`)
     min_available_mb: int | None
+    branch_prefix: str  # what a new lane branch starts with ([lanes] branch_prefix, `lane_branch`)
     # The vault path every entry `steward secret` reads starts with, ending in a slash; empty refuses all.
     agent_prefix: str
     secret_backend: str  # what `steward secret run` reads through, never guessed from the host
@@ -311,6 +328,13 @@ def load(root: Path) -> Config:
     for key, value in bounds.items():
         if value < 1:
             raise limits.error(key, f"must be 1 or more, not {value}")
+    branch_prefix = limits.get("branch_prefix", str, DEFAULT_BRANCH_PREFIX)
+    if not BRANCH_PREFIX.fullmatch(branch_prefix):
+        raise limits.error(
+            "branch_prefix",
+            "must be empty or lowercase letters and digits, each run ending in -, _ or /, at most "
+            f"{BRANCH_PREFIX_MOST} characters, not {branch_prefix!r}",
+        )
 
     return Config(
         root=root,
@@ -329,6 +353,7 @@ def load(root: Path) -> Config:
         due=due_seconds,
         lanes_max=bounds.get("max"),
         min_available_mb=bounds.get("min_available_mb"),
+        branch_prefix=branch_prefix,
         agent_prefix=agent_prefix,
         secret_backend=secrets.choice("backend", SECRET_BACKENDS, DEFAULT_SECRET_BACKEND),
         secret_tool=secret_tools["secret_tool"],

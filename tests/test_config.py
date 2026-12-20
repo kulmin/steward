@@ -39,6 +39,8 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         (CHECK + 'timeout = "5s"\n', "checks[0].timeout"),
         ("[lanes]\nmax = 0", "lanes.max"),
         ('[lanes]\nmin_available_mb = "15G"', "lanes.min_available_mb"),
+        # A lane branch's own rule: lowercase words, each ending in -, _ or / (#738)
+        ('[lanes]\nbranch_prefix = "Fix"', "lanes.branch_prefix"),
     ],
     ids=[
         "not-toml",
@@ -65,6 +67,7 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         "check-timeout-type",
         "lanes-max-zero",
         "lanes-floor-type",
+        "lanes-branch-prefix",
     ],
 )
 def test_an_invalid_project_toml_names_the_bad_key(tmp_path, text, names):

@@ -1,6 +1,6 @@
-"""A lane branch's name (`startchecks.check_names`): a new branch is steward/ and lowercase words, a
-PR's branch is origin's and never a base, a refusal names what a lane or origin chose only after its cause,
-and a lane starts on its branch whatever else has that short name."""
+"""A lane branch's name (`startchecks.check_names`): a new branch is the project's prefix, steward/ unless
+set, and lowercase words, a PR's branch is origin's and never a base, a refusal names what a lane or origin
+chose only after its cause, and a lane starts on its branch whatever else has that short name."""
 
 import argparse
 import functools
@@ -9,12 +9,13 @@ import types
 import plainfixtures
 import pytest
 from gitfixtures import NOT_A_LANE_BRANCH
+from helpers import steward
 from lanefixtures import git
 from plainfixtures import AS_STEP, STEP, worktree_of
 from systemfixtures import needs
 from wording import GITHUB_TOKEN, WITHHELD
 
-from steward import gitfetch, lanecmd, lanerecord, refusals, startchecks
+from steward import config, gitfetch, lanecmd, lanerecord, refusals, startchecks
 
 # The fixtures of the plain lane tests
 lab = plainfixtures.lab
@@ -177,7 +178,7 @@ def test_a_refusal_with_no_step_names_what_a_lane_or_origin_chose_only_after_its
         """`startchecks.check_names` of a start with `args`, PR #9's by default, whose branch on origin is
         `origins`."""
         named = argparse.Namespace(**{"kind": "author", "pr": 9, "branch": None, "base": None, **args})
-        startchecks.check_names(lab.source, repo, named, origins)
+        startchecks.check_names(lab.source, repo, named, origins, config.DEFAULT_BRANCH_PREFIX)
 
     calls = {
         "several-heads": functools.partial(gitfetch.pr_branch, lab.source, url, 9),
@@ -215,7 +216,7 @@ def test_a_refusal_with_no_step_names_what_a_lane_or_origin_chose_only_after_its
         tree=lab.tmp / AS_STEP,
         pushed=pushed,
         main=main,
-        rule=startchecks.LANE_BRANCH_IS,
+        rule=config.lane_branch(config.DEFAULT_BRANCH_PREFIX)[1],
     )
     assert lanecmd.recordable(*refusals.parts(refused.value)) == shown
 
@@ -277,4 +278,26 @@ def test_a_lane_starts_on_its_branch_whatever_else_has_that_short_name(lab, args
     ],
 )
 def test_a_new_lane_branch_is_steward_and_lowercase_words_at_most_100_characters(name, allowed):
-    assert bool(startchecks.LANE_BRANCH.fullmatch(name)) is allowed
+    assert bool(config.lane_branch(config.DEFAULT_BRANCH_PREFIX)[0].fullmatch(name)) is allowed
+
+
+@pytest.mark.parametrize(
+    ("prefix", "outside"), [("fix/", "steward/fix"), ("", "Fix")], ids=["custom-prefix", "no-prefix"]
+)
+def test_a_projects_branch_prefix_makes_retires_and_finds_its_lane_branches(lab, prefix, outside):
+    # A project whose public names hold no tooling word sets its own prefix, or none (#738): a new lane's
+    # branch is the prefix and its id, its retire removes its worktree, and a --branch under the prefix
+    # finds the branch that lane left, while one outside it is refused, naming the rule.
+    lab.configure()
+    toml = lab.root / "project.toml"
+    toml.write_text(toml.read_text().replace("[lanes]\n", f'[lanes]\nbranch_prefix = "{prefix}"\n'))
+    lane = lab.started("--kind", "author")
+    branch = f"{prefix}{lane.lower()}"
+    assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == branch
+    lab.wait_unlocked(lane, "lane.exited")
+    assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and lab.status(lane) == "retired"
+    again = lab.started("--kind", "author", "--branch", branch)
+    assert git("branch", "--show-current", cwd=worktree_of(lab, again)) == branch
+    refused = lab.start("--kind", "author", "--branch", outside)
+    rule = config.lane_branch(prefix)[1]
+    assert refused.returncode == 1 and f"--branch is not a new lane branch: {rule}" in refused.stderr

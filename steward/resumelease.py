@@ -14,10 +14,10 @@ from steward import (
     cache,
     config,
     events,
-    expect,
     lease,
     leasechange,
     log,
+    owner,
     owngit,
     park,
     repositories,
@@ -138,7 +138,7 @@ def record_vouched(root: Path, previous: lease.Lease | None) -> None:
     repositories.written(safefiles.local_dir(root) / park.VOUCHED, stat.S_IFREG, vouch)
     _say(f"parked: the lease's release vouches for {', '.join(lane for lane, _ in parked) or 'no lane'}")
     if previous and previous.released_at:  # a steal takes over no request
-        taken, skipped = expect.take(root, previous.requests, previous.released_at)
+        taken, skipped = owner.take(root, previous.requests, previous.released_at)
         _say(f"owner requests: the lease's release carries {', '.join(taken) or 'none this host lacks'}")
         for ident in skipped:
             _say(f"WARN: owner requests: skipped an owner.requested of {ident} in the log, of another shape")

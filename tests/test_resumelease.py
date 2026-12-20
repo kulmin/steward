@@ -13,7 +13,7 @@ from lanefixtures import git
 from leasefixtures import OTHER, SINCE, commit, host
 from resumefixtures import AGAIN, HELD, TAKER, change, logged, resume, sync
 
-from steward import cli, expect, lanes, lease, leasechange, park, refusals, repositories, resumelease
+from steward import cli, lanes, lease, leasechange, owner, park, refusals, repositories, resumelease
 
 # The fixtures of resume's tests
 lab = resumefixtures.lab
@@ -31,12 +31,12 @@ def test_resume_resolves_each_owner_request_its_release_does_not_carry_and_reviv
     need = ["--need", "n", "--why", "w", "--step", "s"]
     _, kept = (steward("owner", "request", *need).stdout.strip() for _ in range(2))
     release = lease.Lease("", "h", 1, "", "2026-01-01T00:00:00.000Z", "2999-01-01T00:00:00.000Z")
-    release = release._replace(requests=tuple(pair for pair in expect.carry(project) if pair[0] == kept))
+    release = release._replace(requests=tuple(pair for pair in owner.carry(project) if pair[0] == kept))
     resumelease.record_vouched(project, release)
-    assert [each["id"] for each in expect.open_requests(project)] == [kept]
+    assert [each["id"] for each in owner.open_requests(project)] == [kept]
     assert steward("owner", "resolve", kept).returncode == 0
     resumelease.record_vouched(project, release)
-    assert expect.open_requests(project) == []
+    assert owner.open_requests(project) == []
 
 
 # Each write of `steward resume` that B12 adds, in order, by where a row cuts it off just after it

@@ -21,10 +21,9 @@ from helpers import (
     write_script,
 )
 
-from steward import cache, events, toolwatch, watch, watchcmd
+from steward import cache, events, expectwatch, toolwatch, watch, watchcmd
 from steward import project as project_module
 from steward import relay as relay_module
-from steward.expect import tick as expectations_tick
 
 
 def test_a_relay_starts_after_the_lines_a_codex_root_got_and_before_those_a_claude_root_s_relay_left(
@@ -38,7 +37,7 @@ def test_a_relay_starts_after_the_lines_a_codex_root_got_and_before_those_a_clau
     for agent, what in [("codex", "got"), ("claude", "left"), ("claude", "new")]:
         events.append(project, "root.started", actor="root", data={"agent": agent}, environ=environ)
         ident = expect(project, "--what", what, "--due", "1m")
-        expectations_tick(project, environ)
+        expectwatch.tick(project, environ)
         lines.append(f'OVERDUE {ident} "{what}" was due 2026-10-16T10:01:00.000Z')
     (cache.monitors_dir(project) / relay_module.RELAY).write_text(json.dumps(["0", "", ""]))  # an old relay's
     relay = watching("relay", project)

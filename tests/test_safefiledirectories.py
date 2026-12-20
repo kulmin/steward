@@ -16,6 +16,7 @@ from steward import (
     eventread,
     events,
     expect,
+    expectwatch,
     inbox,
     lanes,
     mcp,
@@ -142,7 +143,7 @@ def test_a_link_in_place_of_a_directory_on_the_way_leads_nothing_steward_writes_
         "watcher's lock": (lambda: watch.running(root, "inbox"), None),  # never "stopped" for a link's target
         "watcher's file, read": (monitors, [[]]),
         "expectation's check": (
-            lambda: expect._passes(root, expect._check_path(root, ident), os.environ),
+            lambda: expectwatch._passes(root, expect.check_path(root, ident), os.environ),
             [False],
         ),
         "expectation's check, added": (

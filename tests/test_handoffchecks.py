@@ -21,7 +21,7 @@ from steward import (
     inbox,
     lanes,
     linkcheck,
-    orca,
+    orcaterminals,
     owngit,
     process,
 )
@@ -340,9 +340,9 @@ def test_a_handoff_refuses_while_a_retired_lanes_supervisor_or_terminal_still_ru
     calls = [json.loads(line)["argv"] for line in (orca_state / "calls.jsonl").read_text().splitlines()]
     assert [argv[:2] for argv in calls] == [["terminal", "list"]]
     # A listing of only some of them is no answer for each
-    monkeypatch.setattr(orca, "LISTED", 1)
+    monkeypatch.setattr(orcaterminals, "LISTED", 1)
     assert "terminal list: Orca lists more than 1 terminals, so not each one" in refused(capsys)
-    monkeypatch.setattr(orca, "LISTED", 10000)
+    monkeypatch.setattr(orcaterminals, "LISTED", 10000)
     monkeypatch.setenv("FAKE_ORCA_FAILS", "terminal list: Orca is not running")
     assert refused(capsys) == (
         "steward handoff: steward cannot tell whether an Orca lane's terminal still runs: terminal list; "

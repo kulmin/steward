@@ -163,7 +163,7 @@ def test_a_watcher_says_a_run_it_cannot_pull_once_though_orca_once_did_not_answe
     def check(*args, **kwargs):
         raise next(answers)
 
-    monkeypatch.setattr(inbox.orca, "check", check)
+    monkeypatch.setattr(inbox.orcamessages, "check", check)
     monkeypatch.setattr(inbox, "_SAID", {})
     for _ in range(3):
         inbox._tick(project, dict(os.environ), 0.0)
@@ -179,7 +179,7 @@ def test_a_refusal_of_orca_that_no_event_can_hold_is_said_once_with_its_remedy(p
     def check(*args, **kwargs):
         raise inbox.orca.OrcaError("orchestration check: ", Written("ghp_" + "A1b2" * 9 + " \ud800"))
 
-    monkeypatch.setattr(inbox.orca, "check", check)
+    monkeypatch.setattr(inbox.orcamessages, "check", check)
     monkeypatch.setattr(inbox, "_SAID", {})
     for _ in range(2):
         inbox._tick(project, dict(os.environ), 0.0)
@@ -202,9 +202,9 @@ def test_a_pull_says_what_orca_said_after_steward_s_words(project, monkeypatch, 
     for run in ("run_a", "run_b") if answer == "another Run" else ("run_a",):
         lanes.write_record(project, f"lane_{run}", {"backend": "orca", "run": run, "retired": True})
         inbox.keep(project, run, True)
-    monkeypatch.setattr(inbox.orca, "check", refuse)
+    monkeypatch.setattr(inbox.orcamessages, "check", refuse)
     monkeypatch.setattr(
-        inbox.orca, "current_run", lambda *_, **__: STEP if answer == "another Run" else refuse()
+        inbox.orcaworkers, "current_run", lambda *_, **__: STEP if answer == "another Run" else refuse()
     )
     unpulled = inbox.deliver(project, dict(os.environ), actor="root")[0]
     if answer == "unanswered":
@@ -229,7 +229,7 @@ def test_a_drop_orca_cannot_answer_for_says_what_orca_said_last(project, monkeyp
         raise inbox.orca.OrcaError("orchestration run-current: ", said=Written(STEP))
 
     inbox.keep(project, "run_a", True)
-    monkeypatch.setattr(inbox.orca, "current_run", refuse)
+    monkeypatch.setattr(inbox.orcaworkers, "current_run", refuse)
     with pytest.raises(Refusal) as refused:
         inbox._drop(project, dict(os.environ), "run_a")
     said = (

@@ -9,7 +9,7 @@ from helpers import steward, write_script
 from steward import cache, events, inbox, init, lanes, watch, watchcmd
 from steward.expect import close_lane as expectations_close
 from steward.orca import call as orca_call
-from steward.orca import ensure_run
+from steward.orcaworkers import ensure_run
 from steward.project import registry_path
 from steward.refusals import RESTORE, Refusal
 

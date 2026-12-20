@@ -16,6 +16,7 @@ from steward import (
     laneaction,
     move,
     orca,
+    orcarepos,
     refusals,
     syncblock,
     syncplan,
@@ -195,7 +196,7 @@ def moved(project: Config, environ: dict[str, str], reachable: bool) -> list[tup
     failing = [("FAIL", detail) for detail in left]
     unknown = f"so Orca may still have a repo of {old}"
     try:
-        orca_left = orca.repos_under(environ, old) if reachable else []
+        orca_left = orcarepos.repos_under(environ, old) if reachable else []
     except orca.OrcaError as error:
         return [*failing, ("WARN", *said(error).then(f"; {unknown}"))]
     if not reachable and orca.cli(environ):

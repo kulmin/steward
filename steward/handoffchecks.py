@@ -27,6 +27,7 @@ from steward import (
     log,
     move,
     orca,
+    orcaterminals,
     owngit,
     plain,
     syncrules,
@@ -258,7 +259,7 @@ def _resources(root: Path, environ: dict[str, str], parking: set[str]) -> None:
             )
     if terminals:
         try:
-            live = orca.terminals(environ)
+            live = orcaterminals.terminals(environ)
         except orca.OrcaError as error:
             cannot = Marked(("steward cannot tell whether an Orca lane's terminal still runs: ",))
             remedy = "; hand off at the coordinator's terminal while Orca runs"

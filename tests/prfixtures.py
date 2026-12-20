@@ -1,0 +1,265 @@
+"""What the tests of `pr`, `gate`, `ci` and `githubwatch` share: a fake gh (`FAKE_GH`) serving PR #7 of
+kulmin/app ready to merge (`served`) against the lab's local origin (`lab`, `lanefixtures`), and a PR and its
+checks as the github watcher reads them (`pull`, `check`)."""
+
+import contextlib
+import json
+import sys
+
+import pytest
+from helpers import steward, write_script
+from lanefixtures import build, git
+
+from steward import cache, githubwatch, locks, safefiles
+
+# The reads `pr ready` makes, served from $FAKE_GH: each paginated one as its pages, of which a call without
+# --paginate gets the first alone. A page that is a string fails the read with it, after the pages before it,
+# as gh fails on a later page. The watcher's poll is answered from the PRs `pulls` holds, open or not, for the
+# one repo it names, each PR it asks for by number too, the first 100 checks on each head and the last 100
+# reviews of each PR, as GitHub answers: a number `pulls` lacks is an error beside the rest, which fails gh,
+# and a string fails it all. The checks on a head and the reviews of a PR are paged too, and a check or a
+# review that is a string fails that read with it. The base's ref and each comparison are answered from the
+# lab's origin repository, $FAKE_ORIGIN, as GitHub answers them: the three-dot diff, renames detected, at most
+# 300 files; a read of the base's ref after the first is served `moved` instead, when it is set, as a base
+# that moved meanwhile; a `pr view` after the first serves the fields of `later` instead, when it is set, as a
+# PR edited meanwhile. A repo's name is answered from `renamed`, the current names by former name, in lower
+# case otherwise, as GitHub names it, case aside. `pr merge` writes its arguments to $FAKE_GH.merged as JSON,
+# and merges nothing. Every call is logged, one line each, in $FAKE_GH.calls. Any other call, such as another
+# write, fails.
+FAKE_GH = """import json, os, re, sys
+args, served = sys.argv[1:], json.load(open(os.environ["FAKE_GH"]))
+with open(os.environ["FAKE_GH"] + ".calls", "a") as calls:
+    calls.write(" ".join(args[:2]) + "\\n")
+UNRESOLVED = "Could not resolve to a PullRequest with the number of"
+def origin(*command):
+    import subprocess
+    done = subprocess.run(["git", "-C", os.environ["FAKE_ORIGIN"], *command], capture_output=True, text=True)
+    if done.returncode:
+        sys.exit("gh: Not Found (HTTP 404)")
+    return done.stdout
+def first(pull):
+    pull = json.loads(json.dumps(pull))
+    rollup = pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+    nodes = rollup["contexts"]["nodes"]
+    rollup["contexts"] = {"pageInfo": {"hasNextPage": len(nodes) > 100}, "nodes": nodes[:100]}
+    reviews = pull["reviews"]["nodes"]
+    pull["reviews"] = {"pageInfo": {"hasPreviousPage": len(reviews) > 100}, "nodes": reviews[-100:]}
+    return pull
+def paged(nodes, connection):
+    for node in nodes:
+        if isinstance(node, str):
+            sys.exit(node)
+    for at in range(0, len(nodes), 100):
+        info = {"hasNextPage": at + 100 < len(nodes), "endCursor": str(at + 100)}
+        page = {"pageInfo": info, "nodes": nodes[at : at + 100]}
+        print(json.dumps({"data": {"node": {connection: page}}}))
+node = next((arg.removeprefix("id=") for arg in args if arg.startswith("id=")), None)
+if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
+    if isinstance(served["pulls"], str):
+        sys.exit(served["pulls"])
+    pulls = {pull["number"]: pull for pull in served["pulls"]}
+    numbers = [int(n) for n in re.findall(r"p(\\d+): pullRequest", args[-1])]
+    repo = {"pulls": {"nodes": [first(pull) for pull in pulls.values() if pull["state"] == "OPEN"]}}
+    repo |= {f"p{n}": pulls.get(n) and first(pulls[n]) for n in numbers}
+    errors = [
+        {"type": "NOT_FOUND", "path": ["r0", f"p{n}"], "message": f"{UNRESOLVED} {n}."}
+        for n in numbers
+        if n not in pulls
+    ]
+    answer = {"data": {"viewer": {"login": served["login"]}, "r0": repo}}
+    print(json.dumps(answer | ({"errors": errors} if errors else {})))
+    if errors:
+        sys.exit("gh: GraphQL: " + errors[0]["message"])
+elif args[:2] == ["api", "graphql"] and any("on StatusCheckRollup" in arg for arg in args):
+    rollups = [pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"] for pull in served["pulls"]]
+    paged(next(rollup["contexts"]["nodes"] for rollup in rollups if rollup["id"] == node), "contexts")
+elif args[:2] == ["api", "graphql"] and any("on PullRequest" in arg for arg in args):
+    paged(next(pull["reviews"]["nodes"] for pull in served["pulls"] if pull["id"] == node), "reviews")
+elif args[:2] == ["pr", "view"]:
+    view = served["view"]
+    if open(os.environ["FAKE_GH"] + ".calls").read().count("pr view") > 1:
+        view = {**view, **served.get("later", {})}
+    print(json.dumps(view))
+elif args == ["api", "user", "--jq", ".login"]:
+    print(served["login"])
+elif args[:2] == ["pr", "merge"]:
+    with open(os.environ["FAKE_GH"] + ".merged", "w") as merged:
+        json.dump(args, merged)
+elif args[0] == "api" and "/git/ref/heads/" in args[1]:
+    import urllib.parse
+    name = "refs/heads/" + urllib.parse.unquote(args[1].split("/git/ref/heads/", 1)[1])
+    sha = origin("rev-parse", "--verify", name).strip()
+    if served.get("moved") and open(os.environ["FAKE_GH"] + ".calls").read().count("/git/ref/heads/") > 1:
+        sha = served["moved"]
+    print(json.dumps({"ref": name, "object": {"sha": sha}}))
+elif args[0] == "api" and "/compare/" in args[1]:
+    since, tip = args[1].split("/compare/", 1)[1].split("?")[0].split("...")
+    merge_base = origin("merge-base", since, tip).strip()
+    listed = origin("diff", "-z", "--name-status", "-M", merge_base, tip).split("\\0")[:-1]
+    files = []
+    while listed:
+        status = listed.pop(0)
+        names = [listed.pop(0) for _ in range(2 if status[0] in "RC" else 1)]
+        renamed = {"previous_filename": names[0]} if len(names) == 2 else {}
+        files.append({"filename": names[-1], "status": status, **renamed})
+    print(json.dumps({"merge_base_commit": {"sha": merge_base}, "files": files[:300]}))
+elif args[0] == "api" and args[2:] == ["--jq", ".full_name"]:
+    name = args[1].removeprefix("repos/").lower()
+    print(served.get("renamed", {}).get(name, name))
+elif args[0] == "api" and "-X" not in args and "--method" not in args:
+    path = next(arg for arg in args[1:] if not arg.startswith("-"))
+    pages = served[path.split("?")[0].rsplit("/", 1)[-1]]
+    for page in pages if "--paginate" in args else pages[:1]:
+        if isinstance(page, str):
+            sys.exit(page)
+        print(json.dumps(page))
+else:
+    sys.exit(f"the fake gh serves no {args}")
+"""
+LOGIN = "steward-bot"
+BODY = "Does the thing.\n\nNet **+3 / \N{MINUS SIGN}1** lines, no new files.\n\nCloses #12\n"
+TITLE = 'feat: ships "it" $(touch pwned) `id`'  # a title a shell would run
+
+
+def linked(*numbers, repo="kulmin/app"):
+    """`closingIssuesReferences` as gh serves it: issues `numbers` of `repo`, which GitHub closes as the PR
+    merges, linked by its body's closing keywords or by hand."""
+    owner, name = repo.split("/")
+    return [{"number": number, "repository": {"name": name, "owner": {"login": owner}}} for number in numbers]
+
+
+def review(verdict, head, login=LOGIN):
+    return {
+        "user": {"login": login},
+        "commit_id": head,
+        "state": "COMMENTED",
+        "submitted_at": "2026-01-01T00:00:00Z",
+        "body": f"Gate verdict for {head}: {verdict}\n\n## REAL",
+    }
+
+
+def threads(*resolved, commits=1):
+    connection = {"nodes": [{"isResolved": each} for each in resolved], "pageInfo": {}}
+    pull = {"commits": {"totalCount": commits}, "reviewThreads": connection}
+    return {"data": {"repository": {"pullRequest": pull}}}
+
+
+def served(head):
+    """GitHub ready to merge PR #7 at `head`: a later CLEAN on page 2 of the reviews overrides an earlier
+    verdict, and a review after it that is no verdict does not; CI passed, by a check run and by a status
+    whose latest overrides an earlier failure; every commit is verified and every thread, on two pages,
+    resolved."""
+    reply = {**review("", head), "body": "Thanks, fixed."}
+    return {
+        "view": {
+            "state": "OPEN",
+            "url": "https://github.com/kulmin/app/pull/7",
+            "headRefOid": head,
+            "baseRefName": "main",
+            "isDraft": False,
+            "body": BODY,
+            "title": TITLE,
+            "closingIssuesReferences": linked(12),
+        },
+        "login": LOGIN,
+        "reviews": [[review("CHANGES REQUESTED", head)], [review("CLEAN", head), reply]],
+        "runs": [{"workflow_runs": []}],
+        "check-runs": [{"check_runs": [{"name": "test", "status": "completed", "conclusion": "success"}]}],
+        "statuses": [[{"context": "deploy", "state": "success"}, {"context": "deploy", "state": "failure"}]],
+        "commits": [[{"sha": head, "commit": {"verification": {"verified": True}}}]],
+        "graphql": [threads(True), threads(True)],
+    }
+
+
+@pytest.fixture
+def lab(project, tmp_path, fake_bin, monkeypatch, made):
+    """PR #7 of kulmin/app at origin's `feature`, a commit ahead of `main`, as GitHub serves it (`served`)."""
+    lab = build(project, tmp_path, fake_bin, monkeypatch, made / "lab")
+    write_script(fake_bin / "gh", FAKE_GH, interpreter=f"{sys.executable} -IS")
+    lab.gh = tmp_path / "gh.json"
+    monkeypatch.setenv("FAKE_GH", str(lab.gh))
+    monkeypatch.setenv("FAKE_ORIGIN", str(lab.origin))
+    lab.head = git("rev-parse", "feature", cwd=lab.seed)
+    lab.served = served(lab.head)
+    return lab
+
+
+def commit(lab, branch, *command):
+    """Run the git `command` on `branch` in the seed, commit it and push it to origin; then the PR's head is
+    origin's `feature`, as GitHub serves it."""
+    git("checkout", "--quiet", branch, cwd=lab.seed)
+    git(*command, cwd=lab.seed)
+    git("commit", "--quiet", "-m", f"change {branch}", cwd=lab.seed)
+    git("push", "--quiet", "origin", branch, cwd=lab.seed)
+    lab.head = git("rev-parse", "feature", cwd=lab.seed)
+    git("update-ref", "refs/pull/7/head", lab.head, cwd=lab.origin)
+    lab.served = served(lab.head)
+
+
+def ready(lab, env=None):
+    lab.gh.write_text(json.dumps(lab.served))
+    return steward("pr", "ready", "7", cwd=lab.root, env=env)
+
+
+NO_VERDICT = (
+    "no gate verdict is on the head, by the lanes' account on GitHub or recorded. The account: steward-bot"
+)
+
+
+OLD = "2026-01-01T00:00:00Z"  # long before the settle window ends, at any clock a row runs at
+
+
+RUNNING = {"queued", "in_progress"}  # the states of a check the rows serve that has not concluded
+
+
+@pytest.fixture(autouse=True)
+def unlimited(monkeypatch):
+    """No rate-limited answer an earlier row's watcher met holds this row's back, and no line it said keeps
+    this row's from being said."""
+    monkeypatch.setattr(githubwatch, "_LIMITED", {"times": 0, "until": 0.0}, raising=False)
+    monkeypatch.setattr(githubwatch, "_SAID", set(), raising=False)
+
+
+def check(name, state="success", at=OLD, workflow=1, suite=1, event="pull_request", app=15368):
+    """A check run of app `app` in check suite `suite`, a run of Actions workflow `workflow` on `event` unless
+    `workflow` is None, on the head as the watcher's GraphQL reads it, started at `at` and completed then
+    unless it waits; with no app, the commit status of context `name` created at `at`."""
+    if app is None:
+        return {"__typename": "StatusContext", "context": name, "state": state.upper(), "createdAt": at}
+    done = state not in RUNNING
+    return {
+        "__typename": "CheckRun",
+        "name": name,
+        "status": "COMPLETED" if done else state.upper(),
+        "conclusion": state.upper() if done else None,
+        "startedAt": at,
+        "completedAt": at if done else None,
+        "checkSuite": {
+            "databaseId": suite,
+            "app": {"databaseId": app},
+            "workflowRun": workflow and {"event": event, "workflow": {"databaseId": workflow}},
+        },
+    }
+
+
+def pull(head, *checks, state="OPEN", reviews=(), number=7):
+    """PR `number` of kulmin/app at `head` as the watcher's GraphQL reads it, every check on its head on one
+    page, which the fake gh pages as GitHub does."""
+    rollup = {"id": f"SCR_{number}_{head}", "contexts": {"nodes": list(checks)}}
+    return {
+        "id": f"PR_{number}",
+        "number": number,
+        "title": "Does the thing",
+        "state": state,
+        "headRefOid": head,
+        "mergeCommit": {"oid": "m" * 40} if state == "MERGED" else None,
+        "commits": {"nodes": [{"commit": {"statusCheckRollup": rollup}}]},
+        "reviews": {"nodes": list(reviews)},
+    }
+
+
+@contextlib.contextmanager
+def github_runs(root):
+    """As a running `steward watch github` holds its lock, which `pr wait` reads."""
+    with locks.locked(cache.monitors_dir(root) / "github.lock", top=safefiles.local_dir(root), cause="held"):
+        yield

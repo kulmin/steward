@@ -4,10 +4,14 @@ import subprocess
 import sys
 import types
 
+import prfixtures
 import pytest
 from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, limited, steward
 
 from steward import __version__, cli
+
+# The fixtures of the PR tests
+lab = prfixtures.lab
 
 
 def test_version():
@@ -287,3 +291,72 @@ def test_at_the_open_file_limit_a_refusal_gives_its_own_words(project, event, wh
     # relative path absolute after its first step, against the cwd `cli.main` read before it (#621).
     done = limited(event, where, *argv, cwd=project, env=env)
     assert (done.returncode, done.stdout, done.stderr) == (code, "", said.format(project=project) + "\n")
+
+
+def from_file(*argv, flag):
+    """`argv` reading `flag`'s value from stdin, what its refusal says to pass instead, `argv` given a file
+    (`<value>`) instead, and what its refusal names that file."""
+    return (*argv, flag, "-"), f"give {flag} a file", (*argv, flag, "<value>"), f"the file {flag} names"
+
+
+def lane_body(*argv):
+    """`argv` reading --body from stdin, what its refusal says to pass instead, and `argv` given the text
+    itself (`<value>`) instead, and what its refusal names it."""
+    return (*argv, "--body", "-"), "give --body the text itself", (*argv, "--body", "<value>"), "--body"
+
+
+# Each command that reads a value where blank (empty or only whitespace) means nothing, as `from_file` or
+# `lane_body` lays it out
+READS = {
+    "blob put": (
+        ("blob", "put"),
+        "give blob put a file",
+        ("blob", "put", "<value>"),
+        "the file blob put names",
+    ),
+    "lane start": from_file("lane", "start", "--kind", "author", flag="--spec"),
+    "gate record": from_file(
+        "gate", "record", "7", "--head", "0" * 40, "--verdict", "clean", flag="--body-file"
+    ),
+    "pr merge": from_file("pr", "merge", "7", flag="--record"),
+    "report append": (
+        ("report", "append", "<id>"),
+        *from_file("report", "append", "<id>", flag="--file")[1:],
+    ),
+    "lane send": lane_body("lane", "send", "lane_01X"),
+    "lane reply": lane_body("lane", "reply", "lane_01X"),
+    "lane done": lane_body("lane", "done", "--outcome", "succeeded"),
+    "lane escalate": lane_body("lane", "escalate"),
+}
+BLANK = " \t\n\u00a0\u3000\n"  # ASCII and non-ASCII whitespace
+SOURCES = ("closed stdin", "empty stdin", "blank stdin", "blank otherwise")
+
+
+@pytest.mark.parametrize("source", SOURCES)
+@pytest.mark.parametrize("command", READS)
+def test_a_value_closed_empty_or_blank_refuses_on_one_line_naming_how_to_pass_it(lab, command, source):
+    argv, instead, otherwise, named = READS[command]
+    if source == "blank otherwise":
+        argv, said = otherwise, f"{named} is empty or only whitespace, so there is nothing to read"
+    else:
+        state = "closed" if source == "closed stdin" else "empty or only whitespace"
+        said = f"stdin is {state}, so there is nothing to read: {instead}"
+    if "<id>" in argv:
+        opened = steward("report", "write", "--kind", "record", "--title", "Notes", cwd=lab.root)
+        argv = tuple(opened.stdout.strip() if part == "<id>" else part for part in argv)
+    value = lab.tmp / "value"
+    value.write_text("" if source == "empty stdin" else BLANK)
+    given = BLANK if named == "--body" else str(value)
+    command_line = [
+        sys.executable,
+        CHECKOUT / "bin" / "steward",
+        *(given if p == "<value>" else p for p in argv),
+    ]
+    if source == "closed stdin":
+        # Python itself, not the launcher's `env` shebang: some `env`s open a closed stdin on /dev/null
+        command_line = ["sh", "-c", 'exec "$0" "$@" <&-', *command_line]
+    with value.open("rb") as piped:
+        result = subprocess.run(
+            command_line, cwd=lab.root, stdin=piped, capture_output=True, text=True, timeout=TIMEOUT
+        )
+    assert (result.returncode, result.stderr) == (1, f"steward {command}: {said}\n")

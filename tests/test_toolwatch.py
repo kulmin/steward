@@ -94,31 +94,41 @@ def test_the_tool_s_watcher_brings_a_merge_here_and_every_watcher_goes_on_with_t
     assert tool_kinds(lab) == ["monitor.started", "tool.stuck", *["tool.stuck", "tool.updated"] * 2]
 
 
-@pytest.mark.parametrize("ends", ["stopped", "root", "refused"])
-def test_a_watcher_that_ends_as_it_goes_over_to_new_code_stops_with_its_stop_event(
-    lab, launcher, watching, ends
-):
+@pytest.mark.parametrize("ends", ["stopped", "root", "refused", "role"])
+def test_a_watcher_that_ends_as_it_goes_over_to_new_code_reads_as_stopped(lab, launcher, watching, ends):
     # The new code's first step sends the stop, before its handler is in place, so it lands in the exec, or
     # ends the root the watcher runs for, before its start checks that root (#749), or makes the new code
-    # take a group for this watcher, which then refuses its start as a usage error (#753)
+    # take a group for this watcher, which then refuses its start as a usage error (#753); or the new code's
+    # role gate refuses the watcher before its start runs at all (#761). However it ends, the start its code
+    # before recorded reads as stopped once its process is gone, by its lock (`watch.running`), and not before
     root = subprocess.Popen(["sleep", "600"])
     watcher = watching(f"lanes --parent {root.pid}", lab.root, launcher=(launcher,))
-    assert watcher.line().startswith("START ")
+    assert watcher.line().startswith("START ") and watch.running(lab.root, "lanes")
     ends_root = f"ended = __import__('steward.process').process.ends({root.pid})"
     watchers = "__import__('steward.watch').watch.WATCHERS"
     ending = {  # the root ends, and the new code waits until that shows
         "stopped": ["os.kill(os.getpid(), signal.SIGTERM)"],
         "root": [ends_root, f"os.kill({root.pid}, 9)", "while not ended():", "    pass"],
         "refused": [f"{watchers}['lanes'] = {watchers}['lanes']._replace(grouped=True)"],
+        "role": [],
     }[ends]
+    if ends == "role":  # as an environment the new code reads otherwise would
+        gate = lab.tool / "steward" / "cli.py"
+        role = "    role, lane, why = environment.role(environ, cwd, root, lanerecord.records(root))\n"
+        assert gate.read_text().count(role) == 1
+        gate.write_text(gate.read_text().replace(role, f'{role}    role = "lane"\n'))
     said = 'print("NEW", flush=True)\n'
     steps = "".join(f"            {line}\n" for line in ending)
     (lab.tool / "steward" / "renewal.py").write_text(renewing(lab).replace(said, said + steps))
-    assert watcher.line() == "NEW"
-    assert watcher.process.wait(timeout=20) == (2 if ends == "refused" else 0)
+    if ends == "role":
+        assert watcher.process.wait(timeout=20) == 1
+        assert b"steward watch: refused: this command writes to " in watcher.process.stderr.read()
+    else:
+        assert watcher.line() == "NEW"
+        assert watcher.process.wait(timeout=20) == (2 if ends == "refused" else 0)
     root.kill()
     root.wait()
-    assert [len(logged(lab.root, kind)) for kind in ("monitor.started", "monitor.stopped")] == [1, 1]
+    assert len(logged(lab.root, "monitor.started")) == 1 and not watch.running(lab.root, "lanes")
 
 
 @pytest.mark.parametrize(

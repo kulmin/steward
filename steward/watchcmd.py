@@ -10,7 +10,6 @@ same subject, and never loses one, even after `steward cache rebuild`.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import functools
 import json
 import math
@@ -118,7 +117,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         usage(args)
         ended = process.ends(parent) if parent else None  # the root that armed it has ended
-        if ended and ended() and renewal.handed is None:  # gone over, it records its stop (#749)
+        if ended and ended():
             return 0
         root = resolve(args.project, environ, working_dir()).root
         if watcher is None:
@@ -132,11 +131,6 @@ def run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    finally:  # gone over to new code that refused its start, which its code before recorded (#753)
-        if watcher and renewal.handed is not None:
-            with contextlib.suppress(*watch.ERRORS):
-                root = resolve(args.project, environ, working_dir()).root
-                _record(root, args.watcher, args.group, environ, renewal.own, "monitor.stopped")
 
 
 def _watch(
@@ -160,7 +154,9 @@ def _watch(
     stops that. With `agent` too, that root's, it gives each line to that root (`watch.deliver`) in place of
     printing it. Gone over to the tool's new code (`Renewal`), it is the same watcher to every reader: no
     event, no START, and its `started_at`, as `alarmcheck` reads it. A SIGTERM or SIGINT stops it at any
-    point, its wait for its lock too, with its stop event once it has recorded its start (#746)."""
+    point, its wait for its lock too, with its stop event once it has recorded its start (#746). One gone over
+    that ends before its loop runs, however, records none: its start, which its code before recorded, reads as
+    stopped by its lock, as every reader reads it (`watch.running`, #761)."""
     stopped = watch.stopped()  # before anything else, so no stop takes the signal's default action
 
     def done() -> bool:
@@ -186,8 +182,8 @@ def _watch(
     lock = renewal.lock(root, name, runs, **waits)
     armed = (agent, environ) if agent else None
     with lock as alone, owns as owned:
-        if done() and renewal.handed is None:  # while it waited for its lock: it started nothing, unlike one
-            return 0  # gone over to new code, whose start its code before recorded (#749)
+        if done():  # while it waited for its lock
+            return 0
         if not alone:
             raise Refused(f"another `steward watch {name}` runs for this project on this host")
         os.ftruncate(alone, 0)
@@ -195,7 +191,7 @@ def _watch(
         said: list[str] = []  # the line said for the last read of the lease that failed or refused (`_holds`)
         kept = renewal.own  # from the code before
         leased = None
-        if watcher.leased and not done():  # one gone over as it ended reads no lease: it only stops
+        if watcher.leased:
             read = functools.partial(_holds, root, name, environ, said, ended is not None)
             leased = _Lease(read, kept.get("since"), max(interval, watch.INTERVAL))
         file, actor = directory / f"{name}.json", f"monitor:{kind}"
@@ -257,7 +253,6 @@ def _watch(
             if leased and leased.thread:
                 leased.thread.join()
             record("monitor.stopped")
-            renewal.handed = None  # it owes no stop now (`run`)
         return 0
 
 

@@ -31,8 +31,7 @@ from steward import blobs, cache, ci, config, githubwatch, lanerecord, locks, pr
 # case otherwise, as GitHub names it, case aside. `pr merge` writes its arguments to $FAKE_GH.merged as JSON,
 # and merges nothing. Every call is logged, one line each, in $FAKE_GH.calls. Any other call, such as another
 # write, fails.
-FAKE_GH = f"""#!{sys.executable} -IS
-import json, os, re, sys
+FAKE_GH = """import json, os, re, sys
 args, served = sys.argv[1:], json.load(open(os.environ["FAKE_GH"]))
 with open(os.environ["FAKE_GH"] + ".calls", "a") as calls:
     calls.write(" ".join(args[:2]) + "\\n")
@@ -47,33 +46,33 @@ def first(pull):
     pull = json.loads(json.dumps(pull))
     rollup = pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
     nodes = rollup["contexts"]["nodes"]
-    rollup["contexts"] = {{"pageInfo": {{"hasNextPage": len(nodes) > 100}}, "nodes": nodes[:100]}}
+    rollup["contexts"] = {"pageInfo": {"hasNextPage": len(nodes) > 100}, "nodes": nodes[:100]}
     reviews = pull["reviews"]["nodes"]
-    pull["reviews"] = {{"pageInfo": {{"hasPreviousPage": len(reviews) > 100}}, "nodes": reviews[-100:]}}
+    pull["reviews"] = {"pageInfo": {"hasPreviousPage": len(reviews) > 100}, "nodes": reviews[-100:]}
     return pull
 def paged(nodes, connection):
     for node in nodes:
         if isinstance(node, str):
             sys.exit(node)
     for at in range(0, len(nodes), 100):
-        info = {{"hasNextPage": at + 100 < len(nodes), "endCursor": str(at + 100)}}
-        page = {{"pageInfo": info, "nodes": nodes[at : at + 100]}}
-        print(json.dumps({{"data": {{"node": {{connection: page}}}}}}))
+        info = {"hasNextPage": at + 100 < len(nodes), "endCursor": str(at + 100)}
+        page = {"pageInfo": info, "nodes": nodes[at : at + 100]}
+        print(json.dumps({"data": {"node": {connection: page}}}))
 node = next((arg.removeprefix("id=") for arg in args if arg.startswith("id=")), None)
 if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
     if isinstance(served["pulls"], str):
         sys.exit(served["pulls"])
-    pulls = {{pull["number"]: pull for pull in served["pulls"]}}
+    pulls = {pull["number"]: pull for pull in served["pulls"]}
     numbers = [int(n) for n in re.findall(r"p(\\d+): pullRequest", args[-1])]
-    repo = {{"pulls": {{"nodes": [first(pull) for pull in pulls.values() if pull["state"] == "OPEN"]}}}}
-    repo |= {{f"p{{n}}": pulls.get(n) and first(pulls[n]) for n in numbers}}
+    repo = {"pulls": {"nodes": [first(pull) for pull in pulls.values() if pull["state"] == "OPEN"]}}
+    repo |= {f"p{n}": pulls.get(n) and first(pulls[n]) for n in numbers}
     errors = [
-        {{"type": "NOT_FOUND", "path": ["r0", f"p{{n}}"], "message": f"{{UNRESOLVED}} {{n}}."}}
+        {"type": "NOT_FOUND", "path": ["r0", f"p{n}"], "message": f"{UNRESOLVED} {n}."}
         for n in numbers
         if n not in pulls
     ]
-    answer = {{"data": {{"viewer": {{"login": served["login"]}}, "r0": repo}}}}
-    print(json.dumps(answer | ({{"errors": errors}} if errors else {{}})))
+    answer = {"data": {"viewer": {"login": served["login"]}, "r0": repo}}
+    print(json.dumps(answer | ({"errors": errors} if errors else {})))
     if errors:
         sys.exit("gh: GraphQL: " + errors[0]["message"])
 elif args[:2] == ["api", "graphql"] and any("on StatusCheckRollup" in arg for arg in args):
@@ -84,7 +83,7 @@ elif args[:2] == ["api", "graphql"] and any("on PullRequest" in arg for arg in a
 elif args[:2] == ["pr", "view"]:
     view = served["view"]
     if open(os.environ["FAKE_GH"] + ".calls").read().count("pr view") > 1:
-        view = {{**view, **served.get("later", {{}})}}
+        view = {**view, **served.get("later", {})}
     print(json.dumps(view))
 elif args == ["api", "user", "--jq", ".login"]:
     print(served["login"])
@@ -97,7 +96,7 @@ elif args[0] == "api" and "/git/ref/heads/" in args[1]:
     sha = origin("rev-parse", "--verify", name).strip()
     if served.get("moved") and open(os.environ["FAKE_GH"] + ".calls").read().count("/git/ref/heads/") > 1:
         sha = served["moved"]
-    print(json.dumps({{"ref": name, "object": {{"sha": sha}}}}))
+    print(json.dumps({"ref": name, "object": {"sha": sha}}))
 elif args[0] == "api" and "/compare/" in args[1]:
     since, tip = args[1].split("/compare/", 1)[1].split("?")[0].split("...")
     merge_base = origin("merge-base", since, tip).strip()
@@ -106,12 +105,12 @@ elif args[0] == "api" and "/compare/" in args[1]:
     while listed:
         status = listed.pop(0)
         names = [listed.pop(0) for _ in range(2 if status[0] in "RC" else 1)]
-        renamed = {{"previous_filename": names[0]}} if len(names) == 2 else {{}}
-        files.append({{"filename": names[-1], "status": status, **renamed}})
-    print(json.dumps({{"merge_base_commit": {{"sha": merge_base}}, "files": files[:300]}}))
+        renamed = {"previous_filename": names[0]} if len(names) == 2 else {}
+        files.append({"filename": names[-1], "status": status, **renamed})
+    print(json.dumps({"merge_base_commit": {"sha": merge_base}, "files": files[:300]}))
 elif args[0] == "api" and args[2:] == ["--jq", ".full_name"]:
     name = args[1].removeprefix("repos/").lower()
-    print(served.get("renamed", {{}}).get(name, name))
+    print(served.get("renamed", {}).get(name, name))
 elif args[0] == "api" and "-X" not in args and "--method" not in args:
     path = next(arg for arg in args[1:] if not arg.startswith("-"))
     pages = served[path.split("?")[0].rsplit("/", 1)[-1]]
@@ -120,7 +119,7 @@ elif args[0] == "api" and "-X" not in args and "--method" not in args:
             sys.exit(page)
         print(json.dumps(page))
 else:
-    sys.exit(f"the fake gh serves no {{args}}")
+    sys.exit(f"the fake gh serves no {args}")
 """
 LOGIN = "steward-bot"
 BODY = "Does the thing.\n\nNet **+3 / \N{MINUS SIGN}1** lines, no new files.\n\nCloses #12\n"
@@ -181,7 +180,7 @@ def served(head):
 def lab(project, tmp_path, fake_bin, monkeypatch, made):
     """PR #7 of kulmin/app at origin's `feature`, a commit ahead of `main`, as GitHub serves it (`served`)."""
     lab = build(project, tmp_path, fake_bin, monkeypatch, made / "lab")
-    write_script(fake_bin / "gh", "").write_text(FAKE_GH)
+    write_script(fake_bin / "gh", FAKE_GH, interpreter=f"{sys.executable} -IS")
     lab.gh = tmp_path / "gh.json"
     monkeypatch.setenv("FAKE_GH", str(lab.gh))
     monkeypatch.setenv("FAKE_ORIGIN", str(lab.origin))
@@ -935,7 +934,7 @@ def watched(project, fake_bin, tmp_path, monkeypatch, made):
     toml.write_text(
         toml.read_text().replace('slug = "kulmin/app"\n', 'slug = "kulmin/app"\nwatch = true\n', 1)
     )
-    write_script(fake_bin / "gh", "").write_text(FAKE_GH)
+    write_script(fake_bin / "gh", FAKE_GH, interpreter=f"{sys.executable} -IS")
     monkeypatch.setenv("FAKE_GH", str(tmp_path / "gh.json"))
     return Watched(project, tmp_path / "gh.json")
 

@@ -16,8 +16,9 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, signal_self, steward, write_script
+from helpers import CHECKOUT, steward
 from lanefixtures import WAIT
+from systemfixtures import signal_self, write_script
 
 from steward import children, gitrun, orca, process, refusals, watch
 from steward.project import ProjectError, remote_slug

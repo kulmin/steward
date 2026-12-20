@@ -12,8 +12,9 @@ from pathlib import Path
 
 import plainfixtures
 import pytest
-from helpers import CHECKOUT, write_script
+from helpers import CHECKOUT
 from plainfixtures import STEP, use_tmux, worktree_of
+from systemfixtures import write_script
 
 from steward import (
     children,

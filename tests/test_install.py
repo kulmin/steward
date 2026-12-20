@@ -5,7 +5,8 @@ import sys
 from pathlib import Path
 
 import pytest
-from helpers import TIMEOUT, write_script
+from helpers import TIMEOUT
+from systemfixtures import write_script
 
 from steward import __version__, dispatch, init, syncblock, syncplan
 

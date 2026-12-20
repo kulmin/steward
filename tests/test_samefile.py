@@ -3,7 +3,8 @@ import json
 import os
 
 import pytest
-from helpers import chained, steward
+from helpers import steward
+from systemfixtures import chained
 from test_events import log_lines
 
 from steward import environment, lanerecord, orcacoordinator, samefile

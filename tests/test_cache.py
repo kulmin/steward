@@ -16,7 +16,9 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, fed_after, steward
+from helpers import CHECKOUT, TIMEOUT, steward
+from systemfixtures import fed_after
+from wording import GITHUB_TOKEN, WITHHELD
 
 from steward import cache, eventread, events, lanecmd, lanerecord, lanes, refusals, safefiles
 

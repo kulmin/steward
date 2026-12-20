@@ -12,10 +12,12 @@ from pathlib import Path
 
 import orcafixtures
 import pytest
-from helpers import ORCA_FAKES, steward, write_script
+from faketools import ORCA_FAKES
+from helpers import steward
 from initfixtures import origin
 from lanefixtures import git
 from orcafixtures import commands, flag, orca_calls, raw
+from systemfixtures import write_script
 
 from steward import orcarepos, orcaworkers
 

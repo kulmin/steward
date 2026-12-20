@@ -16,7 +16,8 @@ from pathlib import Path
 
 import pytest
 import secretfixtures
-from helpers import CHECKOUT, TIMEOUT, needs, old_host_id, soon, steward, write_script
+from helpers import CHECKOUT, TIMEOUT, soon, steward
+from rootfixtures import old_host_id
 from secretagentfixtures import LANDLOCK, keepassxc, unlocked
 from secretfixtures import (
     OTHER,
@@ -30,6 +31,7 @@ from secretfixtures import (
     scanned,
     secret_events,
 )
+from systemfixtures import needs, write_script
 
 from steward import cli, lanerecord, secret
 

@@ -11,8 +11,9 @@ import threading
 import leasefixtures
 import pytest
 from helpers import steward
-from lanefixtures import Session, git, hold
+from lanefixtures import git, hold
 from leasefixtures import OTHER, SINCE, T0, commit, host
+from rootfixtures import Session
 
 from steward import adopt, arming, config, doctor, environment, events, handoff, launch, lease, relay, watch
 

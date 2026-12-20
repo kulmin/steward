@@ -11,9 +11,10 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from gitfixtures import FOUND
-from helpers import bounded_call, fed_after, needs, steward
+from helpers import steward
 from lanefixtures import git
 from plainfixtures import worktree_of
+from systemfixtures import bounded_call, fed_after, needs
 
 from steward import cli, dispatch, gitfetch, gitrun, owngit, refusals
 

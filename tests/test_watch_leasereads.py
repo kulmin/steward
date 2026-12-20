@@ -10,9 +10,10 @@ import types
 
 import leasefixtures
 import pytest
-from helpers import TIMEOUT, signal_self
+from helpers import TIMEOUT
 from lanefixtures import hold
 from leasefixtures import host
+from systemfixtures import signal_self
 
 from steward import children, lease, watch, watchcmd
 

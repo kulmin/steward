@@ -8,9 +8,10 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from gitfixtures import APP
-from helpers import needs, steward
+from helpers import steward
 from lanefixtures import GIT_ENV, git
 from plainfixtures import worktree_of
+from systemfixtures import needs
 
 from steward import changes, dispatch, gitfetch, lanetree, owngit, refusals
 from steward.project import register, registry_path

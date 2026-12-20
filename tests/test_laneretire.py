@@ -12,10 +12,11 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from gitfixtures import removed_as_told
-from helpers import needs, steward
+from helpers import steward
 from lanefixtures import git
 from plainfixtures import AS_STEP, worktree_of
 from startfixtures import assert_retired_again_closes
+from systemfixtures import needs
 
 from steward import cli, filesystem, lanerecord, lanes, process
 

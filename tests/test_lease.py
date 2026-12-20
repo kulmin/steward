@@ -11,9 +11,10 @@ import subprocess
 
 import leasefixtures
 import pytest
-from helpers import CHECKOUT, steward, write_script
+from helpers import CHECKOUT, steward
 from lanefixtures import git, hold
 from leasefixtures import OTHER, SINCE, T0, at, crashed, host, logged_leases, machine
+from systemfixtures import write_script
 
 from steward import config, doctor, gitrun, lease, leasecmd, owngit
 

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 import secretfixtures
-from helpers import CHECKOUT, TIMEOUT, soon, steward, write_script
+from helpers import CHECKOUT, TIMEOUT, soon, steward
 from lanefixtures import build
 from secretagentfixtures import keepassxc, nowhere, unlocked
 from secretfixtures import (
@@ -27,6 +27,7 @@ from secretfixtures import (
     logged,
     secret_events,
 )
+from systemfixtures import write_script
 
 from steward import cli, config, secretagent, secretsocket
 from steward.keepassxc import KeePassXC

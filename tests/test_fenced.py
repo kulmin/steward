@@ -9,8 +9,9 @@ import threading
 
 import leasefixtures
 import pytest
-from helpers import on_host, steward
+from helpers import steward
 from leasefixtures import OTHER, SINCE, T0, at, host, machine, read, sync
+from rootfixtures import on_host
 
 from steward import cache, checks, events, expectwatch, githubwatch, inboxlog
 from steward.view import Viewer

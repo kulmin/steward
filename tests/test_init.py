@@ -9,9 +9,10 @@ import shutil
 import threading
 
 import pytest
-from helpers import steward, write_script
+from helpers import steward
 from initfixtures import snapshot
 from lanefixtures import GIT_ENV, git
+from systemfixtures import write_script
 
 from steward import init, project
 from steward.project import registered

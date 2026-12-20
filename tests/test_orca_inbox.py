@@ -8,8 +8,11 @@ import subprocess
 import threading
 
 import pytest
-from helpers import STEP, logged, steward
-from lanefixtures import DONE, OTHER, fake_orca, orca_send, run_mailbox, taken
+from helpers import steward
+from lanefixtures import OTHER
+from logfixtures import logged
+from orcafixtures import DONE, fake_orca, orca_send, run_mailbox, taken
+from wording import STEP
 
 from steward import inbox, inboxcmd, inboxwatch, lanecmd, lanelock, lanerecord, lanes
 from steward.refusals import Refusal, Written

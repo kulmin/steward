@@ -12,9 +12,10 @@ from unittest.mock import Mock
 
 import pytest
 import resumefixtures
-from helpers import soon, write_script
+from helpers import soon
 from lanefixtures import git
 from resumefixtures import Execed, installs, logged, pushed, renewing, tool_kinds
+from systemfixtures import write_script
 
 from steward import arming, cache, events, process, project, toolupdate, toolwatch, watch
 from steward import relay as relay_module

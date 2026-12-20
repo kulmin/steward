@@ -14,8 +14,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from helpers import CHECKOUT, Cut, logged, needs, soon, steward, write_script
-from lanefixtures import Session
+from helpers import CHECKOUT, soon, steward
+from logfixtures import logged
+from rootfixtures import Session
+from systemfixtures import Cut, needs, write_script
 
 from steward import adopt as adopt_module
 from steward import arming, cache, environment, init, launch, locks, noask, process, safefiles, watch

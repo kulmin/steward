@@ -13,9 +13,10 @@ from pathlib import Path
 
 import pytest
 import secretfixtures
-from helpers import LOCKED, TIMEOUT, soon, steward
+from helpers import TIMEOUT, soon, steward
 from secretagentfixtures import OLDER, keepassxc, nowhere, terminal, unlocked
 from secretfixtures import PASSWORD, READ, SHAPED, VALUE, agents, configure, kinds, located
+from wording import LOCKED
 
 from steward import cli, process, secretclient, secretsocket
 from steward.refusals import Refusal

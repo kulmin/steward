@@ -6,7 +6,9 @@ import types
 
 import prfixtures
 import pytest
-from helpers import CHECKOUT, GITHUB_TOKEN, TIMEOUT, WITHHELD, limited, steward
+from helpers import CHECKOUT, TIMEOUT, steward
+from systemfixtures import limited
+from wording import GITHUB_TOKEN, WITHHELD
 
 from steward import __version__, cli, commands
 from steward.commands import LANE, READ, WRITE, Command

@@ -5,8 +5,9 @@ import contextlib
 import os
 
 import pytest
-from helpers import initialised, soon
+from helpers import soon
 from initfixtures import QUOTED, block_of, ours, put, synced_in, unattended
+from rootfixtures import initialised
 
 from steward import cache, syncblock, syncplan
 

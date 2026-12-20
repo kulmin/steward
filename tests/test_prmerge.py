@@ -6,9 +6,10 @@ from pathlib import Path
 
 import prfixtures
 import pytest
-from helpers import GITHUB_TOKEN, steward
+from helpers import steward
 from lanefixtures import git
 from prfixtures import BODY, TITLE, linked
+from wording import GITHUB_TOKEN
 
 # The fixtures of the PR tests
 lab = prfixtures.lab

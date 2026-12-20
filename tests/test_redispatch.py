@@ -6,9 +6,10 @@ import shutil
 
 import pytest
 import resumefixtures
-from helpers import CHECKOUT, Cut, cut, steward
+from helpers import CHECKOUT, steward
 from lanefixtures import git, stop
 from resumefixtures import logged
+from systemfixtures import Cut, cut
 
 from steward import (
     blobs,
@@ -227,13 +228,13 @@ def _kind(kind):
     return lambda root, lane, event, *args, **kwargs: event == kind
 
 
-# Each write of `lane redispatch`, in order, by where a row cuts it off just after it (`helpers.cut`, at the
-# call that makes the next write): `(owner, name, when)`, and what a run again does there. Before the new
-# lane's launch record nothing is written, and a run again starts it (`started`); after the record, and before
-# the start used the vouch, so before any agent could start, it refuses, naming that lane, whose retire, then
-# a redispatch again, starts it (`retire`); once the vouch is used, it refuses, naming the new lane: one that
-# launched no agent to retire, then a `lane start` for the work, fail-closed (`unlaunched`), and one that
-# did to follow, after it logs the `lane.redispatched` the start was cut off before (`follow`)
+# Each write of `lane redispatch`, in order, by where a row cuts it off just after it (`systemfixtures.cut`,
+# at the call that makes the next write): `(owner, name, when)`, and what a run again does there. Before the
+# new lane's launch record nothing is written, and a run again starts it (`started`); after the record, and
+# before the start used the vouch, so before any agent could start, it refuses, naming that lane, whose
+# retire, then a redispatch again, starts it (`retire`); once the vouch is used, it refuses, naming the new
+# lane: one that launched no agent to retire, then a `lane start` for the work, fail-closed (`unlaunched`),
+# and one that did to follow, after it logs the `lane.redispatched` the start was cut off before (`follow`)
 REDISPATCH_CUTS = {
     "nothing": (lanerecord, "write_record", lambda *args: True, "started"),
     "recorded": (laneaction.BACKENDS["plain"], "prepare", lambda *args: True, "retire"),

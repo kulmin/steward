@@ -7,7 +7,9 @@ import re
 from contextlib import closing
 
 import pytest
-from helpers import GITHUB_TOKEN, old_host_id, steward
+from helpers import steward
+from rootfixtures import old_host_id
+from wording import GITHUB_TOKEN
 
 from steward import blobs, cache, lanerecord, report
 

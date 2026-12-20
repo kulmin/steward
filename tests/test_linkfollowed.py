@@ -10,9 +10,10 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from gitfixtures import FOUND, HIDDEN, removed_as_told
-from helpers import chained, steward
+from helpers import steward
 from lanefixtures import git
 from plainfixtures import AS_STEP
+from systemfixtures import chained
 
 from steward import lanerecord, lanework, linkcheck
 from steward.shapes import fits

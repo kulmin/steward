@@ -7,9 +7,10 @@ import re
 
 import pytest
 import secretfixtures
-from helpers import needs, steward
+from helpers import steward
 from secretagentfixtures import unlocked
 from secretfixtures import READ, TOKEN, configure, located, scanned, secret_events
+from systemfixtures import needs
 
 from steward import (
     doctor,

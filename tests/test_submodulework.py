@@ -9,9 +9,10 @@ from pathlib import Path
 
 import plainfixtures
 import pytest
-from helpers import steward, write_script
+from helpers import steward
 from lanefixtures import git
 from plainfixtures import worktree_of
+from systemfixtures import write_script
 
 from steward import cli, lanerecord
 

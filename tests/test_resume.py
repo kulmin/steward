@@ -1,9 +1,9 @@
 """`steward resume` on a second root under the test's `~/Projects`, which a lab's root syncs to: local bare
 origins for the project's repo and the tool's, the fake Syncthing REST API on loopback
-(`helpers.FakeSyncthing`), the fake Orca and stand-ins for the secret tools, never GitHub, a real device, the
-owner's Syncthing, keyring or Orca. Every run makes every step, and each refusal names what fails and its
-remedy, before what follows. The tests of step 1, the synced folder, the lease and step 4 sit in the files of
-their modules."""
+(`fakesyncthing.FakeSyncthing`), the fake Orca and stand-ins for the secret tools, never GitHub, a real
+device, the owner's Syncthing, keyring or Orca. Every run makes every step, and each refusal names what fails
+and its remedy, before what follows. The tests of step 1, the synced folder, the lease and step 4 sit in the
+files of their modules."""
 
 import datetime
 import json
@@ -15,11 +15,13 @@ import stat
 
 import pytest
 import resumefixtures
+from faketools import ORCA_FAKES
 from handofffixtures import linked
-from helpers import LOCKED, ORCA_FAKES, MacSocket, write_script
 from lanefixtures import COORDINATOR, git
 from leasefixtures import commit, host
 from resumefixtures import AGAIN, HELD, TAKER, installs, logged, resume, sync, toml
+from systemfixtures import MacSocket, write_script
+from wording import LOCKED
 
 from steward import (
     cache,

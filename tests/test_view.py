@@ -16,7 +16,8 @@ import subprocess
 import threading
 
 import pytest
-from helpers import CHECKOUT, GITHUB_TOKEN, WITHHELD
+from helpers import CHECKOUT
+from wording import GITHUB_TOKEN, WITHHELD
 
 from steward import blobs, cache, lanes, safefiles
 from steward.view import Viewer

@@ -4,7 +4,8 @@ import resource
 import subprocess
 
 import pytest
-from helpers import CHECKOUT, TIMEOUT, old_host_id, steward
+from helpers import CHECKOUT, TIMEOUT, steward
+from rootfixtures import old_host_id
 from test_events import log_lines
 
 from steward import doctor, eventread, events, lanerecord, safefiles

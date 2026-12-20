@@ -10,9 +10,10 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from gitfixtures import APP, FOUND
-from helpers import GITHUB_TOKEN, WITHHELD, steward
+from helpers import steward
 from lanefixtures import GIT_ENV, git
 from plainfixtures import worktree_of
+from wording import GITHUB_TOKEN, WITHHELD
 
 from steward import dispatch, lanetree, linkcheck, owngit, refusals
 from steward.safefiles import REMEDY

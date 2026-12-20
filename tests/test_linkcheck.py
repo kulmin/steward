@@ -9,9 +9,10 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from gitfixtures import FOUND, HIDDEN, RESTORE, UNCHECKED, denied
-from helpers import chained, steward
+from helpers import steward
 from lanefixtures import git
 from plainfixtures import AS_STEP
+from systemfixtures import chained
 
 from steward import gitfetch, linkcheck, owngit, refusals
 

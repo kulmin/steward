@@ -9,9 +9,9 @@ from unittest.mock import ANY
 
 import orcafixtures
 import pytest
-from helpers import FIXTURES, steward
-from lanefixtures import data_of
-from orcafixtures import answered, flag, mailbox, orca_calls, raw
+from faketools import FIXTURES
+from helpers import steward
+from orcafixtures import answered, data_of, flag, mailbox, orca_calls, raw
 
 from steward import cli, lanelock, lanerecord, lanes
 from steward.orcabackend import OrcaBackend

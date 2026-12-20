@@ -8,8 +8,7 @@ from pathlib import Path
 import orcafixtures
 import pytest
 from helpers import steward
-from lanefixtures import data_of
-from orcafixtures import commands, orca_calls, worker_running
+from orcafixtures import commands, data_of, orca_calls, worker_running
 
 from steward import cli, orcaworkers
 

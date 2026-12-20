@@ -7,8 +7,8 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import LATER, T0, logged
 from lanefixtures import git
+from logfixtures import LATER, T0, logged
 
 from steward import cache, children, lanerecord, lanewatch
 

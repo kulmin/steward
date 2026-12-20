@@ -14,7 +14,8 @@ import sys
 import threading
 
 import pytest
-from helpers import CHECKOUT, TIMEOUT, write_script
+from helpers import CHECKOUT, TIMEOUT
+from systemfixtures import write_script
 
 from steward import doctor, eventread, process
 

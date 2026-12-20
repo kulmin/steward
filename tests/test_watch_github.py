@@ -10,9 +10,11 @@ import sys
 
 import prfixtures
 import pytest
-from helpers import GITHUB_TOKEN, WITHHELD, steward, write_script
+from helpers import steward
 from lanefixtures import build
 from prfixtures import FAKE_GH, LOGIN, check, github_runs, pull, review
+from systemfixtures import write_script
+from wording import GITHUB_TOKEN, WITHHELD
 
 from steward import cache, githubwatch
 

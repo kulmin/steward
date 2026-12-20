@@ -9,7 +9,8 @@ import os
 import re
 
 import pytest
-from helpers import LATER, REMINDER, T0, logged, owner_request, steward
+from helpers import steward
+from logfixtures import LATER, REMINDER, T0, logged, owner_request
 
 from steward import cache, events, expectwatch, inbox, lanes, locks, orcamessages, orcaworkers, relay, watch
 from steward import owner as owner_module

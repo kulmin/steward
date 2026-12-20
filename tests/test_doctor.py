@@ -5,8 +5,11 @@ from pathlib import Path
 import doctorfixtures
 import pytest
 from doctorfixtures import IN_ORCA, READS, in_orca, orca_path
-from helpers import GITHUB_TOKEN, HANG, ORCA_FAKES, WITHHELD, steward, write_script
-from lanefixtures import DEEP, git
+from faketools import DEEP, HANG, ORCA_FAKES
+from helpers import steward
+from lanefixtures import git
+from systemfixtures import write_script
+from wording import GITHUB_TOKEN, WITHHELD
 
 from steward import claudedialogs, doctor, environment, eventread, events, lanerecord, orca
 

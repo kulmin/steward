@@ -3,7 +3,8 @@
 import os
 
 import pytest
-from helpers import LATER, T0, expect, forge, logged, planted, report, steward
+from helpers import steward
+from logfixtures import LATER, T0, expect, forge, logged, planted, report
 
 from steward import cache, events
 from steward.expectwatch import tick as expectations_tick

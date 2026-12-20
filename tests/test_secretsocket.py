@@ -14,9 +14,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import secretfixtures
-from helpers import CHECKOUT, TIMEOUT, MacSocket, limited, steward
+from helpers import CHECKOUT, TIMEOUT, steward
 from secretagentfixtures import unlocked
 from secretfixtures import READ, SHAPED, VALUE, configure, kinds, revealed
+from systemfixtures import MacSocket, limited
 
 from steward import cli, locks, log, safefiles, secretclient, secretsocket
 from steward.refusals import RESTORE, Refusal

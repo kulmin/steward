@@ -11,8 +11,8 @@ import subprocess
 import orcafixtures
 import pytest
 from helpers import steward
-from lanefixtures import OTHER, data_of
-from orcafixtures import NO_RUN, inbox_line, mailbox, raw, watcher_runs
+from lanefixtures import OTHER
+from orcafixtures import NO_RUN, data_of, inbox_line, mailbox, raw, watcher_runs
 
 from steward import cache, cli, dispatch, inbox, inboxwatch, lanelock, lanes, lanewatch, orca, orcamessages
 from steward.orcabackend import OrcaBackend

@@ -4,7 +4,9 @@ import os
 import doctorfixtures
 import pytest
 from doctorfixtures import blocked
-from helpers import ME, initialised, needs
+from fakesyncthing import ME
+from rootfixtures import initialised
+from systemfixtures import needs
 
 from steward import doctor, syncblock, syncthing
 from steward.memory import link_memory

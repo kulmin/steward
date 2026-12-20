@@ -12,9 +12,11 @@ import threading
 
 import plainfixtures
 import pytest
-from helpers import TIMEOUT, limit_lanes, set_memory
+from helpers import TIMEOUT
 from lanefixtures import git
+from rootfixtures import limit_lanes
 from startfixtures import ONE_STARTED
+from systemfixtures import set_memory
 
 from steward import (
     cache,

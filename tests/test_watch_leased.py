@@ -9,16 +9,20 @@ import signal
 import threading
 import time
 
+import checkfixtures
 import leasefixtures
 import pytest
-from helpers import TIMEOUT, signal_self, soon
+from helpers import TIMEOUT, soon
 from lanefixtures import hold
 from leasefixtures import OTHER, SINCE, host, run_armed
+from systemfixtures import signal_self
 
 from steward import children, lease, locks, process, renewal, safefiles, watch, watchcmd
 
 # The fixture of the lease's tests
 lab = leasefixtures.lab
+# Each test's watcher keeps nothing of another's (`checkfixtures.own_process`)
+own_process = checkfixtures.own_process
 
 
 def test_a_leased_watcher_stops_with_the_lease_line_once_this_host_no_longer_holds_the_lease(
@@ -144,7 +148,6 @@ def test_a_leased_watcher_whose_lease_read_fails_ticks_on_the_hold_it_last_read_
     # One gone over to new code has the read of the code before, and nothing kept in another shape (#585).
     hold(lab.origin, host(lab.root))
     reads, ticks, read = [], [], lease.hold
-    monkeypatch.setattr(renewal, "KEPT", {})
     if renewed:
         lab.origin.rename(lab.tmp / "away")
         (lab.tmp / "lock").write_text(repr({"nopull": ["a"], "watcher": {"since": time.monotonic()}}))
@@ -245,7 +248,6 @@ def test_a_leased_watcher_gone_over_to_new_code_as_its_root_ended_stops_with_no_
     reads = []
     monkeypatch.setattr(lease, "hold", lambda *_: reads.append(None))
     monkeypatch.setattr(process, "ends", lambda pid: lambda: True)
-    monkeypatch.setattr(renewal, "KEPT", {})
     monkeypatch.setitem(watch.WATCHERS, "leased", watch.Watcher("", {}, lambda *_: None, leased=True))
     lock = watch.lock_file(lab.root, "leased")
     lock.parent.mkdir(parents=True, exist_ok=True)

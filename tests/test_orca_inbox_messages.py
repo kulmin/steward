@@ -9,9 +9,11 @@ import re
 import subprocess
 
 import orcafixtures
-from helpers import FIXTURES, GITHUB_TOKEN, ORCA_FAKES, STEP, WITHHELD, steward, write_script
-from lanefixtures import data_of
-from orcafixtures import mailbox, raw
+from faketools import FIXTURES, ORCA_FAKES
+from helpers import steward
+from orcafixtures import data_of, mailbox, raw
+from systemfixtures import write_script
+from wording import GITHUB_TOKEN, STEP, WITHHELD
 
 from steward import inboxwatch, lanelock, lanerecord, lanes, orcabackend, orcainbox, safefiles, watch
 from steward.orcabackend import OrcaBackend

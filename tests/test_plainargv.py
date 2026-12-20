@@ -13,9 +13,10 @@ from pathlib import Path
 
 import plainfixtures
 import pytest
-from helpers import TIMEOUT, codex_root_env, steward
+from helpers import TIMEOUT, steward
 from lanefixtures import GIT_ENV, HAS_TMUX, git
 from plainfixtures import codex_profile, worktree_of
+from rootfixtures import codex_root_env
 
 from steward import codexhome, config, lanerecord, lanetree, plainargv, plaintmux, refusals
 

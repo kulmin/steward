@@ -9,9 +9,10 @@ from pathlib import Path
 import plainfixtures
 import pytest
 from gitfixtures import FOUND, TOKEN, removed_as_told
-from helpers import needs, steward
+from helpers import steward
 from lanefixtures import git
 from plainfixtures import AWS, GOOGLE, worktree_of
+from systemfixtures import needs
 
 from steward import lanerecord, log, scrub
 

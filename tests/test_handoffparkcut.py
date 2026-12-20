@@ -1,5 +1,5 @@
-"""`steward handoff --park` cut off after any of its writes (`helpers.cut`), and the run again that finishes
-it once: a size split of `test_handoffpark.py`, which would be over 400 lines with it."""
+"""`steward handoff --park` cut off after any of its writes (`systemfixtures.cut`), and the run again that
+finishes it once: a size split of `test_handoffpark.py`, which would be over 400 lines with it."""
 
 import os
 from pathlib import Path
@@ -7,9 +7,9 @@ from pathlib import Path
 import handofffixtures
 import pytest
 from handofffixtures import park
-from helpers import Cut, cut
 from lanefixtures import WAIT, git, stop
 from leasefixtures import commit, read
+from systemfixtures import Cut, cut
 
 from steward import (
     cli,
@@ -58,9 +58,9 @@ def _field(key):
 
 
 # Each write of `handoff --park` for a live lane, in order, by where a row cuts the park off just after it
-# (`helpers.cut`, at the call that makes the next write): `(owner, name, when)`. Before the first, nothing
-# is written. A redispatch from where its park recorded the tip and no `lane.parked` names the retire that
-# records it (`UNRECORDED`), and from where its agent is stopped and no tip recorded, following the lane
+# (`systemfixtures.cut`, at the call that makes the next write): `(owner, name, when)`. Before the first,
+# nothing is written. A redispatch from where its park recorded the tip and no `lane.parked` names the retire
+# that records it (`UNRECORDED`), and from where its agent is stopped and no tip recorded, following the lane
 PARK_CUTS = {
     "untold": (lanerecord, "update_record", _field("parking")),  # nothing
     "parking": (laneaction.BACKENDS["plain"], "send", _any),  # its record says `parking`; not told

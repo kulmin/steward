@@ -6,9 +6,10 @@ from pathlib import Path
 
 import prfixtures
 import pytest
-from helpers import GITHUB_TOKEN, WITHHELD, steward
+from helpers import steward
 from lanefixtures import git
 from prfixtures import BODY, NO_VERDICT, commit, ready, review, threads
+from wording import GITHUB_TOKEN, WITHHELD
 
 from steward import pr
 

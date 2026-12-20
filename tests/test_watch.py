@@ -14,8 +14,11 @@ import sys
 import time
 
 import pytest
-from helpers import ADOPT, CHECKOUT, LATER, expect, logged, on_host, signal_self, soon, steward
-from lanefixtures import Session
+from helpers import CHECKOUT, soon, steward
+from logfixtures import LATER, expect, logged
+from rootfixtures import Session, on_host
+from systemfixtures import signal_self
+from wording import ADOPT
 
 from steward import adopt, cache, children, environment, events, locks, relay, safefiles, watch, watchcmd
 from steward.expectwatch import tick as expectations_tick

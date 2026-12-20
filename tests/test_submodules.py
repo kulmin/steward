@@ -172,26 +172,32 @@ def test_a_submodule_refusal_names_what_a_lane_chose_only_after_stewards_step(tm
 
 
 def test_a_lane_written_index_costs_its_check_time_linear_in_it(tmp_path, monkeypatch):
-    # A lane writes its index and its tree: 100 gitlinks under one chain a/a/…/a, 1,900 deep, nothing at
-    # them, cost the coordinator's retire or resume about what `git status` costs there, never a lookup of
-    # every prefix (161 s where `git status` took 0.76 s, on the walk that did).
+    # A lane writes its index and its tree: 100 gitlinks under one chain a/a/…/a, nothing at them. A chain
+    # four times as deep costs the coordinator's retire or resume about four times the time, never the
+    # sixteen of a lookup of every prefix (161 s at 1,900 deep, on the walk that did). Both sizes are timed
+    # on the same run, alternately, each at its fastest, so a slow or busy runner slows both alike.
     needs("paths past 1024 bytes")
     for name, value in GIT_ENV.items():
         monkeypatch.setenv(name, value)
-    repo, tree = tmp_path / "src" / "repo", tmp_path / "tree"
+    repo = tmp_path / "src" / "repo"
     git("init", "--quiet", str(repo), cwd=tmp_path)
     git("commit", "--quiet", "--allow-empty", "-m", "base", cwd=repo)
-    git("worktree", "add", "--quiet", "--detach", str(tree), cwd=repo)
-    chain, head = "/".join(["a"] * 1900), git("rev-parse", "HEAD", cwd=repo)
-    subprocess.run(["mkdir", "-p", chain], cwd=tree, check=True)
-    index = "".join(f"160000 {head}\t{chain}/x{i}\n" for i in range(100))
-    subprocess.run(["git", "update-index", "--index-info"], cwd=tree, input=index, text=True, check=True)
-    start = time.monotonic()
-    git("status", "--porcelain", cwd=tree)
-    status = time.monotonic() - start
-    start = time.monotonic()
-    with pytest.raises(refusals.Refused):
-        submodules.checked_out(
-            repo, "lane_X", {"gitdir": str(repo / ".git" / "worktrees" / "tree"), "worktree": tree}, "o/r"
-        )
-    assert time.monotonic() - start < 5 * status + 1, status
+    head = git("rev-parse", "HEAD", cwd=repo)
+    shallow, scale = 475, 4
+    launches = {}
+    for depth in (shallow, shallow * scale):
+        tree, chain = tmp_path / f"tree{depth}", "/".join(["a"] * depth)
+        git("worktree", "add", "--quiet", "--detach", str(tree), cwd=repo)
+        subprocess.run(["mkdir", "-p", chain], cwd=tree, check=True)
+        index = "".join(f"160000 {head}\t{chain}/x{i}\n" for i in range(100))
+        subprocess.run(["git", "update-index", "--index-info"], cwd=tree, input=index, text=True, check=True)
+        launches[depth] = {"gitdir": str(repo / ".git" / "worktrees" / tree.name), "worktree": tree}
+    fastest = dict.fromkeys(launches, float("inf"))
+    for _ in range(3):
+        for depth, launch in launches.items():
+            start = time.monotonic()
+            with pytest.raises(refusals.Refused):
+                submodules.checked_out(repo, "lane_X", launch, "o/r")
+            fastest[depth] = min(fastest[depth], time.monotonic() - start)
+    # Between linear (scale) and a lookup of every prefix (scale ** 2), so one change keeps both apart.
+    assert fastest[shallow * scale] < scale**1.5 * fastest[shallow], fastest

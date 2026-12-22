@@ -16,6 +16,16 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
     kind = event["kind"]
     if kind in ROOT_KINDS and event.get("actor") != "root":
         return
+    row = connection.execute("SELECT status, outcome FROM lanes WHERE id = ?", (lane,)).fetchone()
+    # Retired by its home, a lane stays so, however late its machine's clock puts its start or its exit
+    if row and row["status"] == "retired" and kind in ("lane.started", "lane.exited"):
+        return
+    if kind == "lane.sent":  # to another machine, whose `lane.started` replaces it, whichever comes first
+        columns = "id, host, kind, repo_id, started_at, pr, issue, status"
+        texts = (as_text(each) for each in (*map(data.get, ("machine", "kind", "repo")), event.get("ts")))
+        found = (lane, *texts, as_int(data.get("pr")), as_int(data.get("issue")))
+        connection.execute(f"INSERT OR IGNORE INTO lanes({columns}) VALUES (?,?,?,?,?,?,?,'sent')", found)
+        return
     if kind == "lane.started":
         connection.execute(
             "INSERT OR REPLACE INTO lanes(id, host, kind, repo_id, pr, issue, spec_blob, rules, base_ref,"
@@ -42,7 +52,6 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
             ),
         )
         return
-    row = connection.execute("SELECT status, outcome FROM lanes WHERE id = ?", (lane,)).fetchone()
     if row is None:
         return
     if kind == "lane.done" and row["outcome"] is not None:
@@ -109,6 +118,7 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
 
 
 for _kind in (
+    "lane.sent",
     "lane.started",
     "lane.supervisor",
     "lane.session",

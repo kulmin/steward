@@ -29,8 +29,8 @@ from steward import (
 from steward.log import ERRORS
 from steward.refusals import Refused
 
-# What a start's home reads in its exit code, beside 0, started, and 1 or 2, refused, which may be sent again
-HERE = 4  # the lane is here already, whatever became of it since
+# What a start's home reads in its exit code, beside 0, started, now or before, and 1 or 2, refused, which may
+# be sent again
 USED_UP = 5  # its id starts nothing any more
 
 
@@ -137,15 +137,22 @@ def _start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
             record = lanerecord.record(root, lane) or {}  # refused once on record, its id is used up: below
     # Never by `launched`, which is set before anything starts, nor by the pid alone, which a relaunch that
     # tmux did not answer takes off the record of a lane that `ran`
+    ended, stopped, state = "", "", lanes.read(root, lane)
+    status = "retired" if record.get("retired") else state and state.status
     if not (record.get("supervisor") or {}).get("pid") and not record.get("ran"):
-        ended, stopped = "before its agent ran", " --agent-stopped"  # which its retire may ask
-        if plainspawn.unresolved(record):
-            ended, stopped = "while tmux gave no answer, so its agent may have started", ""
+        silent = plainspawn.unresolved(record)
+        ended = (
+            "while tmux gave no answer, so its agent may have started" if silent else "before its agent ran"
+        )
+        ended, stopped = f"'s start ended here {ended}", "" if silent else " --agent-stopped"  # may be asked
+    elif status in ("retired", "stopped") or (status == "failed" and not state.outcome):  # its start's
+        ended = f" is logged {status} here, its outcome {(state and state.outcome) or '-'}"
+    if ended:
         retire = f"retire it here (`steward lane retire {lane}{stopped}`), then "
         raise UsedUp(
-            f"lane {lane}'s start ended here {ended}, and an id starts once: "
+            f"lane {lane}{ended}, and an id starts once: "
             f"{'' if record.get('retired') else retire}start its work under a new lane id"
         )
     laneaction.say(args.action, "already here, so nothing is started or changed", lane=lane)
     print(lane)
-    return HERE
+    return 0

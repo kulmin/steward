@@ -50,7 +50,7 @@ from steward.lanes import as_text
 from steward.project import resolve, working_dir
 from steward.refusals import Refused, parts
 
-LIVE = ("starting", "running", "asked")
+LIVE = ("starting", "running", "asked", "sent")  # sent: to another machine, no word of which is here yet
 # Where the host says how much memory is available, which the floor is held against (`host_memory`): Linux;
 # and macOS, which has no /proc, in pages of the size vm_stat's first line names
 MEMINFO = "/proc/meminfo"
@@ -116,6 +116,10 @@ def sections(
         if row["status"] in LIVE:
             age = _age(now, row["started_at"])
             phase = state.phase if state and state.phase else "-"
+            if state and state.exited and state.unread() and row["id"] not in lanerecord.launched(root):
+                phase = f"its agent ended with a message unread: {state.exited}"  # none here relaunches it
+            if row["status"] == "sent":
+                phase = f"no word from {row['host']} in the log here yet"
             live.append(f"{row['id']}  {kind}  {row['status']}  {where(row)}  {age}  {phase}")
         elif row["status"] == "exited":
             exited.append(f"{row['id']}  {kind}  {where(row)}: {state.exited}")

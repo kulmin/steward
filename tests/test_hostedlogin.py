@@ -173,7 +173,7 @@ def test_a_retire_of_no_lane_or_of_one_whose_record_cannot_be_read_never_says_it
     started(held)
     record = lanerecord.record_path(held.root, LANE)
     worktree = lanerecord.record(held.root, LANE)["worktree"]
-    record.write_text("")
+    held.write_record(LANE, "")
     refused = login(held, "retire", LANE, "--hosted")
     assert refused.returncode == 1 and str(record) in refused.stderr
     # The step it names

@@ -45,6 +45,8 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 # A GitHub repo, `owner/name`, as GitHub names one, never `.` nor `..` for a name: a project's repo, and a
 # submodule's that a URL relative to it names (`submodules._github`).
 SLUG = re.compile(r"[A-Za-z0-9-]+/(?!\.\.?\Z)[A-Za-z0-9._-]+")
+# A machine's ssh address, a host, `user@host` or a name of ssh's own config: never one ssh reads as an option
+SSH_ADDRESS = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@:-]*")
 DURATION = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
 # A new lane branch (#53): the project's prefix ([lanes] branch_prefix), then lowercase letters and digits
 # joined by -, _ or /: an allowlist, a name that no object id and no shorthand git expands ever has (a file
@@ -94,11 +96,20 @@ class Check(NamedTuple):
     timeout: int  # seconds a run may take before its process group is killed
 
 
+class Machine(NamedTuple):
+    """Another machine that runs lanes for this project (`[[machines]]`, `lane start --environment`)."""
+
+    name: str
+    ssh: str
+    root: str  # this project's root there, absolute or under ~/
+
+
 class Config(NamedTuple):
     root: Path
     timezone: str
     repos: tuple[Repo, ...]
     checks: tuple[Check, ...]
+    machines: tuple[Machine, ...]
     backend: str
     agent: str
     claude_args: tuple[str, ...]
@@ -276,6 +287,19 @@ def load(root: Path) -> Config:
                 raise table.error(key, f"must be 1 or more seconds, not {seconds[key]}")
         checks.append(Check(name, group, command, **seconds))
 
+    machines: list[Machine] = []
+    for index, entry in enumerate(top.get("machines", list, [])):
+        table = _Table(path, f"machines[{index}].", entry)
+        tables.append(table)
+        machine = Machine(*(table.get(key, str, "") for key in Machine._fields))
+        if not NAME.fullmatch(machine.name) or any(machine.name == other.name for other in machines):
+            raise table.error("name", f"must be a name no other machine has, not {machine.name!r}")
+        if not SSH_ADDRESS.fullmatch(machine.ssh):
+            raise table.error("ssh", f"must be an ssh address, such as user@host, not {machine.ssh!r}")
+        if not machine.root.startswith(("/", "~/")):
+            raise table.error("root", f"must be an absolute path or one under ~/, not {machine.root!r}")
+        machines.append(machine)
+
     dispatch = top.table("dispatch")
     plain = top.table("plain")
     secrets = top.table("secrets")
@@ -347,6 +371,7 @@ def load(root: Path) -> Config:
         timezone=timezone,
         repos=tuple(repos),
         checks=tuple(checks),
+        machines=tuple(machines),
         backend=dispatch.choice("backend", BACKENDS, DEFAULT_BACKEND),
         agent=dispatch.choice("agent", AGENTS, DEFAULT_AGENT),
         claude_args=plain.strings("claude_args"),

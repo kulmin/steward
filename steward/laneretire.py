@@ -148,7 +148,10 @@ def retire(
     # and repo, its supervisor's pid and its dispatch, and even a lane.retired that would skip the stop.
     launch = lanerecord.record(root, lane)
     if launch is None:
-        if laneaction.state(root, lane).status == "retired":
+        status = lanes.status(root, lane)  # which knows one sent that never started, and one parked
+        if status is None:
+            raise Refused(f"no lane {lane} in {root}")
+        if status == "retired":
             return f"{lane} is already retired"
         if not by_hand:
             raise Refused(
@@ -156,8 +159,7 @@ def retire(
                 + f"; stop its agent and remove its worktree yourself, then "
                 f"`steward lane retire {lane} --by-hand`"
             )
-        lanes.append(root, lane, "lane.retired", {"by_hand": True}, environ, by="root")
-        return f"retired {lane} (by hand: nothing stopped or removed)"
+        return by_hand_alone(root, lane, environ)
     backend = laneaction.BACKENDS[launch["backend"]](root, environ)
     with restart.held_off(root), lanelock.locked(root, lane):  # never while a restart runs
         # As it is now: a start in flight, or another retire, records under this lock.
@@ -283,6 +285,12 @@ def retire(
         if why:
             print(log.shown(f"steward lane retire: Orca's Run {run}: {recordable(*why)}"), file=sys.stderr)
     return f"retired {lane}"
+
+
+def by_hand_alone(root: Path, lane: str, environ: Mapping[str, str]) -> str:
+    """Log retired a lane this host cannot stop, as its owner says it is; returns what to print."""
+    lanes.append(root, lane, "lane.retired", {"by_hand": True}, environ, by="root")
+    return f"retired {lane} (by hand: nothing stopped or removed)"
 
 
 def retired(root: Path, lane: str, environ: Mapping[str, str]) -> str | None:

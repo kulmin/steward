@@ -60,6 +60,23 @@ def test_a_retire_of_a_lane_receipted_in_another_form_writes_no_second_receipt(l
     assert [event["kind"] for event in lab.events(lane)].count("lane.retired") == 1
 
 
+# Parked on another machine, whose park logged a `lane.retired` too; or sent to one by a home that is gone
+@pytest.mark.parametrize("logged", [("lane.started", "lane.retired", "lane.parked"), ("lane.sent",)])
+def test_a_lane_with_no_record_on_this_machine_leaves_now_and_handoff_once_retired_by_hand(lab, logged):
+    lane = "lane_01ELSEWHERE"
+    assert f"no lane {lane}" in steward("lane", "retire", lane, "--by-hand", cwd=lab.root).stderr
+    for kind in logged:
+        lanes.append(lab.root, lane, kind, {}, os.environ, by="root")
+    refused = steward("lane", "retire", lane, cwd=lab.root)
+    assert refused.returncode == 1 and f"`steward lane retire {lane} --by-hand`" in refused.stderr
+    assert lane in steward("now", cwd=lab.root).stdout
+    assert (lane in steward("handoff", cwd=lab.root).stderr) == (logged == ("lane.sent",))
+    retired = steward("lane", "retire", lane, "--by-hand", cwd=lab.root)
+    assert retired.stdout == f"retired {lane} (by hand: nothing stopped or removed)\n"
+    assert lane not in steward("now", cwd=lab.root).stdout
+    assert lane not in steward("handoff", cwd=lab.root).stderr
+
+
 @pytest.mark.folding  # no `folding` fixture: it holds on any filesystem, and CI's casefold step runs it too
 def test_a_lane_id_in_another_case_retires_the_lane_under_its_own_id(lab):
     # Copied from the lane's branch name, the id is in lower case. A case-folding filesystem (macOS's APFS)

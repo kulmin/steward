@@ -21,9 +21,9 @@ TERMINAL = ("done", "failed", "stopped", "retired", "parked")
 # Kinds only the agent itself writes: one of them after a relaunch shows it read what the relaunch delivered.
 AGENT_KINDS = ("lane.heartbeat", "lane.ask", "lane.read", "lane.done", "lane.escalation")
 MESSAGE_KINDS = ("lane.reply", "lane.message")
-# Kinds that count only from root, which `handoff --park` and `lane redispatch` write: one of a lane's
-# actor is no event, so a lane never makes itself parked, nor another lane started in its place (DESIGN §2)
-ROOT_KINDS = ("lane.parked", "lane.redispatched")
+# Kinds that count only from root, which parks, redispatches and sends lanes: one of a lane's actor is no
+# event, so a lane never makes itself parked, nor another lane started in its place (DESIGN §2)
+ROOT_KINDS = ("lane.parked", "lane.redispatched", "lane.sent")
 # A relaunch delivers an unacknowledged message again (at least once), but never more than this many times.
 MAX_DELIVERIES = 3
 ID = re.compile(f"lane_[{events.CROCKFORD}]{{26}}")  # a lane id as `new_id` makes it
@@ -244,6 +244,17 @@ def history(root: Path, lane: str) -> list[sqlite3.Row]:
 def read(root: Path, lane: str) -> Lane | None:
     """The lane as the logs hold it now."""
     return fold(history(root, lane))
+
+
+def status(root: Path, lane: str) -> str | None:
+    """The lane's status in the `lanes` table, None for no lane there. Unlike `read`, it knows a lane sent to
+    another machine whose start is not here yet (`sent`), and one retired whose start came later."""
+    connection = cache.refresh(root)
+    try:
+        row = connection.execute("SELECT status FROM lanes WHERE id = ?", (lane,)).fetchone()
+    finally:
+        connection.close()
+    return row and row["status"]
 
 
 def mark_read(root: Path, lane: Lane, ids: list[str], via: str, environ: Mapping[str, str]) -> None:

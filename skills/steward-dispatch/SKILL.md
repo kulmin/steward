@@ -31,6 +31,7 @@ steward lane start --kind author --pr <N> --spec brief.md        # a fix round o
 steward lane start --kind author --pr <N> --resume <lane> --spec brief.md  # a stopped round's unpushed commits
 steward lane start --kind gate --pr <N> --head <sha> --spec brief.md
 steward lane start --kind investigate --issue <N> --spec brief.md
+steward lane start --kind author --issue <N> --environment <machine> --spec brief.md  # on that machine, over ssh
 ```
 
 `steward lane start` builds what the lane receives, always in this order: the project preamble (project,

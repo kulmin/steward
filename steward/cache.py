@@ -29,8 +29,9 @@ from steward.refusals import Parted, Written
 # 6: the prs mirror; 7: reports and attachments projected; 8: the lease projected, fenced events skipped;
 # 9: lane.parked (the `parked` status) and lane.redispatched projected, each only from root; 10: lines of a
 # shape no reader takes, or a clock far ahead, skipped (`eventread.accepted`), the latter read again once
-# near; 11: `line` the event re-encoded, every control and non-ASCII character escaped
-SCHEMA_VERSION = 11
+# near; 11: `line` the event re-encoded, every control and non-ASCII character escaped;
+# 12: lane.sent (the `sent` status) projected, only from root
+SCHEMA_VERSION = 12
 
 SCHEMA = """
 CREATE TABLE files(path TEXT PRIMARY KEY, offset INTEGER NOT NULL, size INTEGER NOT NULL);

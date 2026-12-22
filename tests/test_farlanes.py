@@ -1,0 +1,268 @@
+"""A lane on another machine, from its home (`farlanes`), and what that machine's login runs (`hostedlogin`,
+DESIGN §6.2). Two roots of one project and one origin: the lab's is home, `far` the other machine's, whose log
+reaches home only by `sync`. In place of ssh, a script that does what sshd does with the forced command."""
+
+import contextlib
+import datetime
+import os
+import subprocess
+
+import plainfixtures
+import pytest
+from helpers import CHECKOUT, TIMEOUT, steward
+from lanefixtures import hold
+from leasefixtures import machine, sync
+from systemfixtures import set_memory, write_script
+
+from steward import cli, dispatch, lanerecord, lanes
+
+lab = plainfixtures.lab
+
+BRIEF = "Do the thing.\nThen the other.\n"
+# `cut` holds where the next connection ends, before it or before the answer, or that it answers `noise` too;
+# `clock`, the other machine's time, when it is not home's
+SSHD = """
+for word; do :; done
+printf '%s\\n' "$*" >> "{tmp}/ssh"
+cut=$(cat "{tmp}/cut" 2>/dev/null); rm -f "{tmp}/cut"
+[ "$cut" = before ] && exit 255
+[ "$cut" = noise ] && printf '\\033[2J\\n' && printf '\\033[2J\\n' >&2
+[ -e "{tmp}/clock" ] && export STEWARD_CLOCK=$(cat "{tmp}/clock")
+export SSH_ORIGINAL_COMMAND="$word"
+cd "$HOME"
+[ "$cut" = after ] && {{ "{steward}" hosted >/dev/null 2>&1; exit 255; }}
+exec "{steward}" hosted
+"""
+
+
+@pytest.fixture
+def far(lab):
+    lab.configure(extra=f'\n[[machines]]\nname = "far"\nssh = "dev@far"\nroot = "{lab.tmp}/far-0000"\n')
+    write_script(lab.bin / "ssh", SSHD.format(tmp=lab.tmp, steward=CHECKOUT / "bin" / "steward"))
+    return machine(lab, "far-0000")
+
+
+def start(lab, *args, brief=BRIEF):
+    return lab.start("--kind", "author", "--environment", "far", *args, spec=brief)
+
+
+def retire(lab, lane, *args):
+    return steward("lane", "retire", lane, *args, cwd=lab.root)
+
+
+def cut(lab, where):
+    (lab.tmp / "cut").write_text(where)
+
+
+def clock(lab, seconds):
+    then = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=seconds)
+    (lab.tmp / "clock").write_text(then.isoformat())
+
+
+def connections(lab):
+    return (lab.tmp / "ssh").read_text().splitlines()
+
+
+def kinds(root, lane):
+    return [row["kind"] for row in lanes.history(root, lane)]
+
+
+def sent(lab):
+    return [event["subject"].removeprefix("lane:") for event in lab.events() if event["kind"] == "lane.sent"]
+
+
+def waits(lab, far, lane, exits=1):
+    """The agent of `lane` ended or asked and waits, its supervisor ended."""
+    lab.wait(lambda: kinds(far, lane).count("lane.exited") >= exits, "the lane's exit")
+
+
+def test_a_lane_is_started_answered_and_retired_on_the_other_machine_from_home(lab, far):
+    clock(lab, -60)  # so its start sorts before home's word that it sent it
+    lab.set_behaviour("steward lane ask --question 'Which?' --wait 0\n")
+    started = start(lab, "--issue", "12")
+    (lane,) = sent(lab)
+    assert (started.returncode, started.stdout, started.stderr) == (0, f"{lane}\n", "")
+    assert lanerecord.record(lab.root, lane) is None and BRIEF in lab.wait(lambda: lab.call(1))["stdin"]
+    # Until its log is here, home says only that it sent it
+    shown = steward("now", cwd=lab.root).stdout
+    assert lab.status(lane) == "sent" and "no word from far" in shown and "0 lane slots in use" in shown
+    redispatched = steward("lane", "redispatch", lane, cwd=lab.root).stderr
+    assert f"the log here holds no start of {lane} yet" in redispatched
+    due = ("--what", "Its done", "--due", "1h", "--lane", lane)
+    assert steward("expect", "add", *due, cwd=lab.root).returncode == 0
+    waits(lab, far, lane)
+    sync(far, lab.root)
+    assert lab.status(lane) == "asked"
+    # No watcher at home relaunches it, as the one of a lane's own machine does
+    lanes.append(lab.root, lane, "lane.message", {"text": "Go on."}, os.environ, by="root")
+    sync(lab.root, far)
+    ended = ["ended with a message unread" in steward("now", cwd=root).stdout for root in (lab.root, far)]
+    assert ended == [True, False]
+    text = "Take  the 'second';  $(id) \"one\"\n"
+    # An id typed in another case names the same lane
+    assert steward("lane", "reply", lane.lower(), "--body", text, cwd=lab.root).returncode == 0
+    waits(lab, far, lane, 2)
+    assert text in lab.call(2)["stdin"]
+    # The step a handoff names for it works, at home at once
+    handoff = steward("handoff", cwd=lab.root)
+    assert lane in handoff.stderr and "`steward lane retire <lane>`" in handoff.stderr
+    assert retire(lab, lane).stdout == f"retired {lane}\n"
+    assert lab.status(lane) == "retired" and lane not in steward("handoff", cwd=lab.root).stderr
+    assert steward("expect", "list", cwd=lab.root).stdout == ""
+    assert all(call.startswith("-a ") and " dev@far steward lane " in call for call in connections(lab))
+
+
+@pytest.mark.parametrize("kind", [None, "lane.done", "lane.refused", "lane.stopped", "lane.retired"])
+def test_a_cut_start_sent_again_is_the_same_lane_or_says_that_its_id_is_used_up(lab, far, kind):
+    answer = 0 if kind in (None, "lane.done") else 5  # never there, or reported failed, so it did start
+    cut(lab, "after" if kind else "before")
+    assert "can be reached, run the same command again" in start(lab).stderr
+    (lane,) = sent(lab)
+    if kind:
+        waits(lab, far, lane)
+    if kind == "lane.retired":
+        cut(lab, "after")
+        again = f"`steward lane retire {lane} --agent-stopped`"
+        assert again in retire(lab, lane, "--agent-stopped").stderr
+    elif kind:
+        lanes.append(far, lane, kind, {"outcome": "failed"}, os.environ, by="root")
+    again = start(lab)
+    assert (again.returncode, again.stdout) == (answer, "" if answer else f"{lane}\n"), again.stderr
+    assert ("run the same command again, which makes a new id" in again.stderr) == bool(answer)
+    waits(lab, far, lane)
+    # Answered, the same command is a new lane, as a second `lane start` here is
+    assert start(lab).returncode == 0 and len(sent(lab)) == 2
+    assert retire(lab, lane).returncode == 0 and lab.status(lane) == "retired"
+    assert [kinds(far, lane).count(each) for each in ("lane.started", "lane.retired")] == [1, 1]
+
+
+def test_the_same_start_given_twice_at_once_is_one_lane(lab, far, monkeypatch):
+    monkeypatch.chdir(lab.root)
+    argv = ["lane", "start", "--kind", "author", "--environment", "far", "--spec", __file__]
+    new_id, others = lanes.new_id, []
+
+    def between(environ):  # the first one found no lane, and has none on record yet
+        others.append(subprocess.Popen([CHECKOUT / "bin" / "steward", *argv]))
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            others[0].wait(timeout=1)
+        return new_id(environ)
+
+    monkeypatch.setattr(lanes, "new_id", between)
+    assert cli.main(argv) == 0 and others[0].wait(timeout=TIMEOUT) == 0
+    assert len(sent(lab)) == 1
+
+
+def test_a_message_that_was_cut_and_then_not_handed_on_there_reaches_the_lane_once(lab, far):
+    lane = start(lab).stdout.strip()
+    waits(lab, far, lane)
+    log = dispatch.worktrees_dir(far) / f"{lane}.log"
+    log.unlink()
+    log.mkdir()  # its relaunch is refused, the message on record there
+    say = lambda: steward("lane", "send", lane, "--body", "The second one.", cwd=lab.root)  # noqa: E731
+    assert say().returncode == 1  # a whole answer, yet not taken
+    cut(lab, "after")
+    assert "far gave no whole answer" in say().stderr
+    log.rmdir()
+    assert say().returncode == 0 and kinds(far, lane).count("lane.message") == 1
+    waits(lab, far, lane, 2)
+    # Taken, the same words are a second message; that one is cut, and stays the same once the log here has it
+    cut(lab, "after")
+    assert say().returncode == 1 and kinds(far, lane).count("lane.message") == 2
+    waits(lab, far, lane, 3)
+    sync(far, lab.root)
+    again = say()
+    assert again.returncode == 0 and kinds(far, lane).count("lane.message") == 2
+    assert "the message sent before, so the same command again sends a new one" in again.stderr
+    third = say()
+    assert third.returncode == 0 and kinds(far, lane).count("lane.message") == 3
+    assert "sent before" not in third.stderr
+    waits(lab, far, lane, 4)
+
+
+def test_a_reply_answers_the_latest_question_home_has_seen_once_and_the_same_words_the_next(lab, far):
+    lab.set_behaviour("mkdir ~/1 || mkdir ~/2 || mkdir ~/3 && steward lane ask --question Q --wait 0\n")
+    lane = start(lab).stdout.strip()
+    waits(lab, far, lane)
+    say = lambda words: steward("lane", "reply", lane, "--body", words, cwd=lab.root)  # noqa: E731
+    assert "has no ask in the log here yet" in say("yes").stderr
+    sync(far, lab.root)
+    first = next(iter(lanes.read(far, lane).asks))
+    cut(lab, "after")
+    assert f"run the same command with --ask {first} again" in say("yes").stderr
+    waits(lab, far, lane, 2)  # it asked again, which home has not seen
+    again, refused = say("yes"), say("ok")
+    assert again.returncode == 0 and f"on record on far, to ask {first};" in again.stderr
+    assert refused.returncode == 1 and "already has a reply" in refused.stderr
+    for exits, words in ((3, "yes"), (4, "ok"), (4, "ok")):  # with none open, the same to the last
+        sync(far, lab.root)
+        assert say(words).returncode == 0
+        waits(lab, far, lane, exits)
+    state = lanes.read(far, lane)
+    answered = [(each["data"]["ask"], each["data"]["text"]) for each in state.messages.values()]
+    assert answered == list(zip(state.asks, ("yes", "yes", "ok"), strict=True))
+
+
+def test_the_ack_of_a_lanes_done_retires_it_on_its_machine_once_or_says_that_it_did_not(lab, far):
+    lab.set_behaviour("steward lane done --outcome succeeded --body Done.\n")
+    lane = start(lab).stdout.strip()
+    waits(lab, far, lane)
+    sync(far, lab.root)
+    done = steward("inbox", "drain", cwd=lab.root).stdout.split()[1]
+    ack = lambda: steward("inbox", "drain", "--ack", done, cwd=lab.root)  # noqa: E731
+    cut(lab, "before")
+    acked = ack()
+    assert acked.returncode == 0 and "far gave no whole answer" in acked.stderr
+    assert f"steward lane retire {lane}" in acked.stderr and "lane.retired" not in kinds(far, lane)
+    assert f"if far is gone for good, `steward lane retire {lane} --by-hand`" in acked.stderr
+    # An ack sent again retires it too, and then nothing connects for it again
+    assert ack().stdout == f"retired {lane}\n" and kinds(far, lane).count("lane.retired") == 1
+    before = connections(lab)
+    assert ack().stdout == "" and retire(lab, lane).stdout == f"{lane} is already retired\n"
+    assert connections(lab) == before
+
+
+def test_a_lane_retired_unstarted_or_by_hand_stays_so_whatever_that_machines_clock_says(lab, far):
+    cut(lab, "before")
+    start(lab)
+    clock(lab, -60)
+    (lane,) = sent(lab)
+    assert retire(lab, lane).returncode == 0 and kinds(far, lane) == ["lane.retired"]
+    clock(lab, 60)  # so the next one's start and exit sort after its retire
+    other = start(lab).stdout.strip()
+    waits(lab, far, other)
+    before = connections(lab)
+    assert "by hand: nothing stopped" in retire(lab, other, "--by-hand").stdout
+    assert retire(lab, other, "--by-hand").stdout == f"{other} is already retired\n"
+    sync(far, lab.root)
+    for each in (lane, other):
+        assert lab.status(each) == "retired" and "is already retired" in retire(lab, each).stdout
+    due = ("--what", "Its done", "--due", "1h", "--lane", lane)
+    assert f"no lane {lane}" in steward("expect", "add", *due, cwd=lab.root).stderr
+    assert connections(lab) == before
+    # One whose start was cut and that another home then retired by hand: the same start is a new lane
+    cut(lab, "before")
+    start(lab)
+    lanes.append(lab.root, sent(lab)[-1], "lane.retired", {"by_hand": True}, os.environ, by="root")
+    assert start(lab).stdout.strip() == sent(lab)[-1] and len(sent(lab)) == 4
+
+
+def test_home_sends_no_secret_and_nothing_without_the_lease_and_a_refused_start_may_be_sent_again(lab, far):
+    key = "ghp_" + "a" * 36
+    refused = start(lab, brief=f"Use {key}.\n")
+    assert refused.returncode == 1 and "GitHub token" in refused.stderr and key not in refused.stderr
+    assert "names no fra, so nothing is sent" in start(lab, "--environment", "fra").stderr
+    assert all(start(lab, option, "").returncode for option in ("--environment", "--head", "--resume"))
+    assert not (lab.tmp / "ssh").exists() and sent(lab) == []
+    set_memory(100)
+    cut(lab, "noise")
+    refused = start(lab)
+    assert refused.stdout == "\\x1b[2J\n" and "far: \\x1b[2J\n" in refused.stderr
+    assert refused.returncode == 1 and "far: steward lane start: the host has 100 MiB" in refused.stderr
+    set_memory(60000)
+    lane = start(lab).stdout.strip()
+    for action in (("send", lane), ("reply", lane, "--ask", "01MADXG6D8P6JNV29DK597HDRA")):
+        refused = steward("lane", *action, "--body", f"Use {key}.", cwd=lab.root)
+        assert refused.returncode == 1 and "GitHub token" in refused.stderr
+    hold(lab.origin, "third-0000", epoch=2)
+    assert "LEASE: held by third-0000" in start(lab).stderr
+    assert len(connections(lab)) == 2 and sent(lab) == [lane]

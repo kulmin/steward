@@ -18,6 +18,7 @@ from steward import (
     blobs,
     cache,
     events,
+    farlanes,
     inbox,
     inboxlog,
     lanecmd,
@@ -95,7 +96,7 @@ def run(args: argparse.Namespace) -> int:
                 for row in known[ident]
                 if row and row["kind"] == "lane.done"
             ):
-                launch = launched.get(lane, {"retired": True})
+                launch = launched.get(lane, {"retired": farlanes.record(root, lane) is None})
                 if launch.get("retired") or launch.get("parking"):
                     continue
                 try:

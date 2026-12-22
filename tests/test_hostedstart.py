@@ -108,7 +108,7 @@ def test_a_repeat_says_already_here_and_leaves_the_live_lane_as_it_is(held):
     before = held.events()
     again = start(held.root)
     (held.tmp / "end").touch()
-    assert (again.returncode, again.stdout) == (hostedstart.HERE, f"{LANE}\n")
+    assert (again.returncode, again.stdout) == (0, f"{LANE}\n")
     assert "already here" in again.stderr
     assert held.events()[: len(before)] == before and "lane.refused" not in held.kinds(LANE)
     assert held.status(LANE) != "failed" and held.call(2) is None
@@ -123,7 +123,7 @@ def test_three_starts_of_one_id_at_once_start_one_agent(held):
         each.stdin.close()
         each.stdin = None
     said = [each.communicate(timeout=TIMEOUT) for each in starts]
-    assert sorted(each.returncode for each in starts) == [0, hostedstart.HERE, hostedstart.HERE], said
+    assert sorted(each.returncode for each in starts) == [0, 0, 0], said
     assert sorted("already here" in err for _, err in said) == [False, True, True]
     held.wait_kind(LANE, "lane.exited")
     kinds = held.kinds(LANE)
@@ -239,7 +239,7 @@ def test_a_repeat_says_already_here_of_a_lane_that_ran_without_a_pid_on_record(h
     lanerecord.update_record(held.root, LANE, supervisor=supervisor, exited=exited)
     before = held.events()
     again = start(held.root)
-    assert (again.returncode, again.stdout) == (hostedstart.HERE, f"{LANE}\n")
+    assert (again.returncode, again.stdout) == (0, f"{LANE}\n")
     assert "already here" in again.stderr and held.events() == before and held.call(2) is None
 
 

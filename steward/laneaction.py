@@ -53,7 +53,8 @@ def repo(project: config.Config, name: str | None) -> config.Repo:
 def state(root: Path, lane: str) -> lanes.Lane:
     found = lanes.read(root, lane)
     if found is None:
-        raise Refused(f"no lane {lane} in {root}")
+        sent = lanes.status(root, lane) == "sent"  # to another machine, whose log is not here yet
+        raise Refused(f"the log here holds no start of {lane} yet" if sent else f"no lane {lane} in {root}")
     return found
 
 

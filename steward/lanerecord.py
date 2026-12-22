@@ -20,6 +20,7 @@ from steward.dispatch import TMP_NAMES
 from steward.refusals import Refusal, Refused, Written, parts
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")  # a lane id as a file name: never `../x`
+FAR = ".far.json"  # home's record of a lane it sent to another machine (`farlanes`)
 
 
 def resolve(root: Path, ident: str, *, owner: bool = True) -> str:
@@ -28,7 +29,7 @@ def resolve(root: Path, ident: str, *, owner: bool = True) -> str:
     lane's dispatch; a read (`owner=False`) also takes the log's, so another host's lane resolves too. A lane
     id in another case is the record's own name, on any filesystem: never `ident` as typed, whose record a
     case-folding one (macOS's APFS) opens all the same, logging its events under a phantom id (#482)."""
-    launches = records(root)
+    launches = {lane: {} for lane in sent(root)} | records(root)
     if (lane := named(launches, ident)) in launches:
         return lane
     found = next((lane for lane, launch in launches.items() if launch.get("dispatch") == ident), None)
@@ -242,6 +243,11 @@ def launched(root: Path) -> list[str]:
     directory = state_dir(root)
     paths = sorted(directory.glob("*.launch.json")) if directory.is_dir() else ()
     return [lane for path in paths if NAME.fullmatch(lane := path.name.removesuffix(".launch.json"))]
+
+
+def sent(root: Path) -> list[str]:
+    """Each lane this host sent to another machine (`farlanes`), by its record of it."""
+    return sorted(path.name.removesuffix(FAR) for path in state_dir(root).glob(f"*{FAR}"))
 
 
 def records(root: Path) -> dict[str, dict]:

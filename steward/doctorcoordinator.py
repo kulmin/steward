@@ -28,15 +28,19 @@ from steward import (
 from steward.config import Config
 from steward.inbox import cannot_pull, coordinates
 from steward.orca import said
+from steward.orcabackend import OrcaBackend
 from steward.project import ProjectError, registered, registry_path
 from steward.refusals import Written
 
 
-def inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool) -> tuple[str, ...]:
+def inbox(
+    root: Path, runs: dict[str, list[str]], environ: dict[str, str], reachable: bool
+) -> tuple[str, ...]:
     """What the inbox pull reads: of the Runs live Orca lanes recorded and those it keeps
     (`lanerecord.orca_runs`), the one this terminal coordinates (`run-current`), as Orca gives a Run only to
     its coordinator's terminal; for each other one, why not (`cannot_pull`). A Run is named with its live
-    lanes only, so the line stays one readable line however many lanes it had (#149)."""
+    lanes only, so the line stays one readable line however many lanes it had (#149). It fails too while no
+    pull of the Run ends (`OrcaInbox.stuck`), which NOPULL may have said once, hours ago (#772)."""
     if not runs:
         return "OK", "log (no live Orca lane and no kept Run, so no Orca Run to pull)"
     if not reachable:
@@ -59,6 +63,9 @@ def inbox(runs: dict[str, list[str]], environ: dict[str, str], reachable: bool) 
     ]
     if problems:
         return "FAIL", *pulled, *problems, *theirs
+    if minutes := OrcaBackend(root, environ).stuck(current):
+        pulled += (f"; no pull of it ended for {minutes} min, so messages may wait there: ",)
+        return "FAIL", *pulled, "run `steward inbox drain`, which logs them or says why not"
     return "OK", *pulled, "; this terminal coordinates it, so its pulls read it"
 
 

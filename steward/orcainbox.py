@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import re
 import time
 from collections.abc import Callable
@@ -43,6 +44,7 @@ REQUEST_WAIT = range(2**31)
 # Seconds of a waiting check on record that a pull with no interval (a drain's) asks again, after the CLI's
 # start and round trip, which it times first; the check stays on record after
 REPLAY_WAIT = 3.0
+STUCK = 180.0  # seconds past its wait that a check may stay on record before doctor names it (`stuck`)
 # Bytes of a field's JSON that a report cut to fit a line keeps as it is (`_written`): with its text cut to
 # log.ERROR_BYTES, the four other fields an `inbox.message` has at most and the event around them fit
 # events.MAX_LINE
@@ -69,10 +71,10 @@ class OrcaInbox:
         `inbox.message` (`_request`). A message it holds, a wait cut off (`orca.Ended`) and a pull that dies
         before it logged the batch leave the id on record, and the next pull asks Orca again under it, which
         answers the same batch, and logs what no event records yet, or, when Orca refuses it as asked with
-        other arguments, logs it from the Run's history as its batch and takes anew (#639); a drain's pull,
-        which never waits, asks a check on record that waits only for as long as a check that does not wait
-        takes, plus REPLAY_WAIT, so it reaches Orca however slowly the CLI starts, and a check it cuts off
-        stays on record, held. A
+        other arguments (#639) or as cut off by Orca's own end (#772), logs it from the Run's history as its
+        batch and takes anew; a drain's pull, which never waits, asks a check on record that waits only for as
+        long as a check that does not wait takes, plus REPLAY_WAIT, so it reaches Orca however slowly the CLI
+        starts, and a check it cuts off stays on record, held. A
         message of a lane whose `lane.dispatched` is not written yet holds the batch, so it is never logged
         without its lane, and so does, in the watcher's pull, one of a lane whose lock is still held after its
         wait (`_record`); a drain's refuses, naming the lane, as any command does (`lanelock.locked`). It
@@ -115,14 +117,16 @@ class OrcaInbox:
             except orca.Ended:  # its id stays on record, so the next pull asks for what it took
                 return None if interval else Marked((f"the check on record did not answer in {every:.1f} s",))
             except orca.OrcaError as error:
-                if not (replay and error.code == orca.MISMATCH):
+                if not (replay and error.code in (orca.MISMATCH, orca.UNKNOWN)):
                     raise
                 # Refused as asked with other arguments (another CLI after an upgrade, #639): Orca refuses
                 # before it reads anything, and its take marks a batch read in the transaction that keeps its
                 # answer under the id (orca-ide 1.4.310's `finalizeMailboxDelivery`), so that batch is only in
-                # the Run's history now. Log it as a batch, oldest first; the check is then forgotten, and the
-                # pull takes anew under a new id. A heartbeat is left out: a `worker_done` marks its
-                # dispatch's heartbeats read, so the history holds ones no pull took.
+                # the Run's history now. Or refused for ever, as Orca died under it before that transaction,
+                # so the history holds what it would have taken, unread (#772). Log it as a batch, oldest
+                # first; the check is then forgotten, and the pull takes anew under a new id. A heartbeat is
+                # left out: a `worker_done` marks its dispatch's heartbeats read, so the history holds ones
+                # no pull took.
                 messages = [
                     m for m in reversed(orcamessages.messages(self.environ, run)) if m.type != "heartbeat"
                 ]
@@ -169,6 +173,17 @@ class OrcaInbox:
             for run, request in stored.items()
             if shapes.fits(request, shape) and REQUEST_ID.fullmatch(request[0])
         }
+
+    def stuck(self, run: str) -> int | None:
+        """The minutes since a pull last put a check on record, when that of `run` is still there STUCK
+        seconds past its wait, else None. A pull that works forgets each check as its wait ends, so this one
+        is refused or held at every pull, or asked by none, and nothing keeps Orca's nudge off (#772)."""
+        request = self._requests().get(run)
+        try:
+            age = time.time() - os.lstat(cache.monitors_dir(self.root) / REQUEST).st_mtime
+        except OSError:  # none on record
+            return None
+        return round(age / 60) if request and age > request[1] / 1000 + STUCK else None
 
     def _requested(self, run: str, request: list | None) -> None:
         """Put the pull's check of `run` on record (`_request`), or, with None, forget it."""

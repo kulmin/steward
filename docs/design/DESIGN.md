@@ -1711,7 +1711,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`request_mismatch`) before it reads anything; its take marked the batch read in the transaction that kept
   its answer, so the pull takes the Run's history (`check --all`, its 100 newest, read or not), oldest
   first, as the batch it took: it holds the Run, logs what no event records yet or holds the id on record as
-  for any batch, then forgets the id and takes under a new one (#639). Heartbeats are left out
+  for any batch, then forgets the id and takes under a new one (#639). So it does with an id whose wait
+  Orca's own death cut off (a crash, a kill): orca-ide 1.4.310 to 1.4.317 refuse that one at every retry
+  (`operation_unknown`), as they keep its receipt `pending` for good, while a retry of a wait still in
+  flight joins it, and an orderly stop settles it as cut off. It took nothing, as Orca commits a take with
+  its receipt; asked again for ever, it left the Run without a waiter for hours, each message nudged for and
+  unread (#772). Doctor's `inbox` line FAILs once the check on record of a Run it pulls is 3 min past its
+  wait, whatever keeps it there. Heartbeats are left out
   there: a `worker_done` marks its dispatch's heartbeats read, so the history holds ones no pull took, and
   the next heartbeat says what a lost one would. A drain's pull, which never waits, asks a check on record that did not
   wait again as any check, and one that waits (the watcher's, say) only for as long as a check that does
@@ -1966,7 +1972,11 @@ log (below), so its deliveries and acknowledgements are steward events on both b
       hold on one agent only;
     - one that lands after the holder woke and before the next wait takes what woke it, or once the
       coordinator's agent turns idle in that span, as the pointer then names what woke the holder;
-    - one after a pull that ended in an error or Ended, which leaves no holder.
+    - one after a pull that ended in an error or Ended, which leaves no holder;
+    - one while a pull holds its batch (a lane's lock, a start in `worker-start`), as the holder ends at once
+      while a message is unread: 5 messages 5 s apart drew 5 nudges on a scratch 1.4.313 and 1.4.317 (#772);
+    - one in the up to 10 s after a project's first Orca lane starts, as the watcher's last tick found no Run
+      to wait on (#772).
     The cost is a stray prompt in the coordinator's session, a turn that finds its mail already delivered;
     the message is never lost, as the watcher still takes and logs it. Only Orca can close these windows: a
     waiter that a delivery does not end, or a Run consumer whose life keeps the pointer off (#30's asks).

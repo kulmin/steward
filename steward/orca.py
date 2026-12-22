@@ -43,6 +43,9 @@ FENCED = "consumer_fenced"
 # Its code for a request id it keeps an answer under, asked with other arguments: refused before anything
 # runs (orca-ide 1.4.310's source: its fingerprint covers the params a CLI sends, and another CLI's differ)
 MISMATCH = "request_mismatch"
+# Its code for a request id whose call Orca's own end cut off (a crash, a kill), at every retry: that id is
+# never answered (orca-ide 1.4.310 to 1.4.317, live, 2026-12-22, #772)
+UNKNOWN = "operation_unknown"
 STALE = "terminal_handle_stale"  # its code for a terminal it forgot (recorded: `terminal-show-stale.json`)
 # Its code for a call its app cannot take now, as while it restarts and no app runs (orca-ide 1.4.310's CLI)
 UNAVAILABLE = "runtime_unavailable"

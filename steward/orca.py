@@ -13,8 +13,9 @@ passes `--full`, as orca-ide (1.4.256 on) otherwise answers a compact view that 
 out (`worker-list`'s `dispatchStatus`, `run-current`'s `run`). The readers of these five take only
 the fields steward uses and name the one that is missing (`get`), so `doctor` can check the installed CLI's
 real output against them (the contract). The shapes were recorded from orca-ide 1.4.310 on a scratch serve
-(`tests/fixtures/orca/`, #630), but for `terminal read --screen` and `terminal send --enter`, whose fake
-answers follow its source, and `terminal close`, whose answer steward does not read.
+(`tests/fixtures/orca/`, #630) and compared with 1.4.317's there (#772), but for `terminal read --screen` and
+`terminal send --enter`, whose fake answers follow its source, and `terminal close`, whose answer steward does
+not read.
 """
 
 from __future__ import annotations
@@ -43,6 +44,9 @@ FENCED = "consumer_fenced"
 # Its code for a request id it keeps an answer under, asked with other arguments: refused before anything
 # runs (orca-ide 1.4.310's source: its fingerprint covers the params a CLI sends, and another CLI's differ)
 MISMATCH = "request_mismatch"
+# Its code for a request id whose call Orca's own end cut off (a crash, a kill), at every retry: that id is
+# never answered (orca-ide 1.4.310 to 1.4.317, live, 2026-12-22, #772)
+UNKNOWN = "operation_unknown"
 STALE = "terminal_handle_stale"  # its code for a terminal it forgot (recorded: `terminal-show-stale.json`)
 # Its code for a call its app cannot take now, as while it restarts and no app runs (orca-ide 1.4.310's CLI)
 UNAVAILABLE = "runtime_unavailable"
@@ -54,11 +58,12 @@ GAP, RETRY = 300.0, 2.0
 # (recorded: `worktree-rm-refused.json`; orca-ide 1.4.305 and 1.4.310 answer their own failure to delete what
 # git left so)
 REFUSED = "runtime_error: Failed to force delete worktree at "
-# The Orca version steward's suite proved: the answers the fake replays are 1.4.310's recordings from a
-# scratch serve (#630), and the fake models its `check --retry-request`, its re-point and its notice on an
-# unanswered question. A re-prove on another version sets it (the steward-coordinator skill, "Orca: re-prove
-# an upgrade"), and doctor's `orca.cli` line warns while the installed Orca is another.
-PROVEN = "1.4.310"
+# The Orca version steward's suite proved: the answers the fake replays are recordings from a scratch serve,
+# 1.4.310's (#630) where 1.4.317 answered in the same shape (#772), and the fake models its `check
+# --retry-request`, its re-point and its notice on an unanswered question. A re-prove on another version sets
+# it (the steward-coordinator skill, "Orca: re-prove an upgrade"), and doctor's `orca.cli` line warns while
+# the installed Orca is another.
+PROVEN = "1.4.317"
 # The process that hosts Orca's terminals apart from its app, by its command line: it outlives the app, which
 # its daemon started it below, with each terminal and what runs there (orca-ide 1.4.309 to 1.4.310, live,
 # 2026-12-15, #631)

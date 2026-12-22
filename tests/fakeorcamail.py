@@ -14,8 +14,9 @@ it reads or waits. A `check --retry-request <id>` keeps its answer under its cal
 1.4.269 does: the same check again answers it again, waits with the first while that one waits, and answers
 `cancelled` with no message once the first was killed first; one with other arguments is refused
 `request_mismatch`, as is one from another CLI (FAKE_ORCA_CLI names the CLI: Orca's fingerprint covers the
-params a CLI sends, which another's differ in), and one whose id is no UUID is refused, as Orca refuses it
-(the code is the fake's own).
+params a CLI sends, which another's differ in), and, with FAKE_ORCA_DIED, one whose first call is gone is
+refused `operation_unknown`, as orca-ide 1.4.310 to 1.4.317 do for ever once Orca died under that call (live,
+#772); and one whose id is no UUID is refused, as Orca refuses it (the code is the fake's own).
 
 Like the real CLI, it refuses a `worker_done` without `--outcome`.
 A `send --to run:<id>`, the coordinator's to its own Run, stores the message there with its `--payload` as
@@ -313,6 +314,9 @@ def check(args):
                     if live(receipt["pid"]):  # its first call waits still: this one waits with it
                         time.sleep(0.02)
                         continue
+                    if "FAKE_ORCA_DIED" in os.environ:
+                        said = f"Mutation {args['retry-request']} may have been accepted before restart."
+                        refuse("operation_unknown", said)
                     cut = {"messages": [], "count": 0, "cancelled": True, "connectionLost": True}
                     receipt["result"] = fixture("check-empty")["result"] | {"acknowledged": None} | cut
                     ok(receipt["result"])  # cut off: Orca took nothing under it, and says so

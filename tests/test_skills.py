@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from steward import cli
+from steward import cli, watch
 
 SKILLS = Path(__file__).resolve().parent.parent / "skills"
 FILES = sorted(SKILLS.glob("*/**/*.md"))  # each SKILL.md and its references/
@@ -41,6 +41,14 @@ def test_every_steward_command_a_skill_names_exists(capsys):
         with pytest.raises(SystemExit) as exited:
             cli.main([*words, "--help"])
         assert exited.value.code == 0, f"steward {' '.join(words)} is not a command"
+
+
+def test_the_coordinator_skill_says_what_each_watcher_line_means():
+    # The relay notifies the coordinator of each line a watcher prints: one the skill does not name, it cannot
+    # act on
+    text = (SKILLS / "steward-coordinator" / "SKILL.md").read_text()
+    tags = {tag for watcher in watch.registered().values() for tag in watcher.tags.values()}
+    assert "ISSUE" in tags and not {tag for tag in tags if f"`{tag}" not in text}
 
 
 @pytest.mark.parametrize("runbook", RUNBOOKS, ids=lambda path: path.name)

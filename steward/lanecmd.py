@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 import time
@@ -11,23 +10,21 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import (
-    cache,
     cli,
     config,
     dispatch,
     environment,
     expect,
+    hostedstart,
     laneaction,
     lanerecord,
     laneretire,
-    lanes,
+    laneshow,
     lanestart,
     log,
     plainsupervise,
-    plaintmux,
     redispatch,
     refusals,
-    shapes,
 )
 from steward.log import ERRORS, recordable
 from steward.project import resolve, working_dir
@@ -91,6 +88,13 @@ def configure(parser: argparse.ArgumentParser) -> None:
     start.add_argument("--model", help="the agent's model")
     start.add_argument("--effort", help="the agent's reasoning effort")
     start.add_argument("--spec", required=True, metavar="<file>|-", help="the brief, from a file or stdin")
+    start.add_argument(
+        "--hosted",
+        nargs=4,
+        metavar=("<lane>", "<home>", "<epoch>", "<sha256>"),
+        help="on a machine without the lease: start this lane, once, for the host that holds it at that "
+        "epoch, with the brief of that sha256, on the plain backend",
+    )
 
     listing = action("list", "list lanes that are not retired")
     listing.add_argument("--all", action="store_true", help="retired lanes too")
@@ -211,56 +215,6 @@ def _own_lane(root: Path, environ: Mapping[str, str]) -> str:
     if not lane:
         raise Refused("not in a lane: STEWARD_LANE is unset and the cwd is in no lane's worktree")
     return lane
-
-
-def list_lanes(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    connection = cache.refresh(root)
-    try:
-        where = "" if args.all else "WHERE status != 'retired'"
-        rows = [
-            dict(row) for row in connection.execute(f"SELECT * FROM lanes {where} ORDER BY started_at, id")
-        ]
-    finally:
-        connection.close()
-    if args.json:
-        print(json.dumps(rows, indent=2))
-        return 0
-    for row in rows:  # a lane.started may lack any of these (#483)
-        where = f"PR #{row['pr']}" if row["pr"] else row["branch"] or "-"
-        kind, repo, agent = (row[key] or "-" for key in ("kind", "repo_id", "agent"))
-        line = f"{row['id']}  {kind:<11}  {row['status']:<8}  {repo}  {where}  {agent}"
-        print(log.shown(line))
-    return 0
-
-
-def show(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    ident = lanerecord.resolve(root, args.lane, owner=False)
-    connection = cache.refresh(root)
-    try:
-        row = connection.execute("SELECT * FROM lanes WHERE id = ?", (ident,)).fetchone()
-        history = [
-            dict(event) for event in cache.query(connection, subject=lanes.subject(ident), fenced=True)
-        ]
-    finally:
-        connection.close()
-    if row is None and not history:
-        raise Refused(f"no lane {args.lane} in {root}")
-    lane = dict(row) if row else {"id": ident}
-    launch = lanerecord.record(root, ident) or {}
-    if (launch.get("supervisor") or {}).get("tmux"):  # its server, an earlier steward's lane's too (#228)
-        lane["server"] = str(plaintmux.socket(launch, environ))
-    # Each fenced event marked (`cache.FENCED`), as `steward log` and the viewer mark it: never applied
-    if args.json:
-        shown = [{**shapes.parsed(event["line"]), "fenced": bool(event["fenced"])} for event in history]
-        print(json.dumps({"lane": lane, "events": shown}, indent=2))
-        return 0
-    for key, value in lane.items():
-        if value is not None:
-            print(log.shown(f"{key}: {value}"))
-    for event in history:
-        kind = f"{event['kind']} (fenced)" if event["fenced"] else event["kind"]
-        print(log.shown(f"{event['ts']}  {event['actor']}  {kind}  {event['data']}"))
-    return 0
 
 
 def send(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
@@ -384,9 +338,11 @@ def supervise(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> 
 
 
 ACTIONS = {
-    "start": lanestart.start,
-    "list": list_lanes,
-    "show": show,
+    "start": lambda root, args, environ: (hostedstart if args.hosted else lanestart).start(
+        root, args, environ
+    ),
+    "list": laneshow.list_lanes,
+    "show": laneshow.show,
     "send": send,
     "reply": reply,
     "retire": retire,

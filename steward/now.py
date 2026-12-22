@@ -242,7 +242,11 @@ def memory(
         return [str(error)], str(error)
     host = lanelive.on_host(project.root, environ)
     least, source = floor(project, total)
-    young = sum(lane != besides and lanes.age(lane, environ) < RAMP for _, lane in host.live)
+    young = sum(
+        lane != besides
+        and lanes.age(lane, (lanerecord.record(root, lane) or {}).get("began"), environ) < RAMP
+        for root, lane in host.live
+    )
     needs = least + LANE_MB * (1 + young)
     limit = f"a lane starts with {needs} MiB of memory available: a floor of {least} MiB ({source}), "
     limit += f"{LANE_MB} for the lane"

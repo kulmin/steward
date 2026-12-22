@@ -400,7 +400,8 @@ Everything that changes over time is an event (§3).
 
 **The host's memory limit** (#595). The lanes of every project on a host share its memory, so each `lane
 start` counts them all: it refuses unless the host has available its floor, 2 GiB for the new lane, and 2 GiB
-for each live lane of any project (`lanelive.on_host`) that started there in the last 30 minutes, as no
+for each live lane of any project (`lanelive.on_host`) that started there in the last 30 minutes, by its
+launch record's time (`began`), never its id's, which another machine may have made (#779), as no
 reading shows yet what such a lane will need. An older lane counts by what it uses alone, which the reading
 shows, so one whose coordinator ended before it retired the lane keeps nothing for good.
 - The floor is the project's `[lanes] min_available_mb`, else an eighth of the host's memory, worked out on
@@ -2962,6 +2963,24 @@ different layout, over one root synced by its synced parts alone.
   write), before it reads the value; release and tag commands take the check when they land. `init` is the only command that
   writes `project.toml`, and only into a root that has none, where no repo and so no lease can exist, so it
   holds by construction; a later command that writes it into a root that has one must take the check.
+- **A hosted lane runs on a machine without the lease, for the one that holds it, its home (#779).** Home
+  names the lane, its own host id, its epoch and the brief's sha256 (`steward lane start --hosted <lane>
+  <home> <epoch> <sha256>`, `hostedstart`), and the other machine starts it as its own `lane start` does, on
+  the plain backend, so it needs no Orca.
+  - Who holds what: home holds the lease, the vault and every decision (dispatch, merge, release). The other
+    machine holds the lane's worktree, launch record, lock and agent, and its events, in its own host's log;
+    its own memory decides whether the lane starts.
+  - It starts one only while origin says that home holds the lease at that epoch, read again just before the
+    agent starts, and only with the whole brief, as a cut connection ends stdin like a brief's end does. The
+    read raises its epoch to home's (`log.reserved`, below) before the lane's first event, so home applies them.
+  - One agent per lane id: the start holds the lane's lock from before it looks for the lane's launch record,
+    so a repeat, or one sent at once, answers "already here" and changes nothing, once that record holds the
+    pid of the lane's supervisor or that one ran its agent (`ran`), whatever a relaunch left there since.
+    With neither the id is used up, and says so with the step: its start ended before its agent, or while
+    tmux gave no answer, so its agent may have started. So is an id whose record cannot be read, or whose
+    `lane.started` the log here already holds, from any machine; neither logs anything.
+  - The other machine never takes the lease for it, dispatches a lane of its own, merges, or writes the
+    vault or `project.toml`: every command above still refuses there, a plain `lane start` too.
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split
   brain. While sync is delayed, two online machines could each believe the lease is free. The lease is
   `refs/steward/lease` on origin of the project's ops repo, or of its primary repo where it has no ops repo

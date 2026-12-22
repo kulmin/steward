@@ -2335,7 +2335,8 @@ and never repeats an unchanged state:
   when its PR has merged or closed, when the mirror is empty, stale or lags the push (a rebuild empties it
   until `watch github`'s next tick, and nothing refreshes it while `watch github` does not run), when its
   repo is not watched, or when the mirrored head is one this clone does not hold. A retire asks origin
-  itself, so it counts such a push as pushed. It prints `PROMPT` when the agent of a lane not settled,
+  itself, so it counts such a push as pushed. Neither counts the PR's head a lane on no branch started at,
+  only commits made there since, wherever the PR has moved. It prints `PROMPT` when the agent of a lane not settled,
   one in `asked` too, waits on an input prompt (one bypass mode does not skip), once per wait, with what its
   terminal shows behind a fixed marker, as the agent wrote it (#332). Only Orca can tell: it reads the wait
   from the terminal's screen, title or the agent's hook (`agentWait` of `terminal show`), and stamps when it

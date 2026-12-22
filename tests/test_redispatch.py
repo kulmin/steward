@@ -131,7 +131,7 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
         assert redone.returncode == 0, redone.stderr
         call = lab.wait(lambda: lab.call(1), what="the redispatched lane's agent")
         assert git("rev-parse", "HEAD", cwd=call["cwd"]) == moved
-        assert f"Your worktree is at {moved}, where it stopped." in call["stdin"]
+        assert f"Your worktree is at {moved}. Read " in call["stdin"]
         assert f"- Checkout: branch {branch} at {moved}, from origin/release\n" in call["stdin"]
         assert "what it found (no report)" in call["stdin"]
         assert "Carry on." in call["stdin"] and "Run this instead." not in call["stdin"]

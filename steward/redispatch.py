@@ -136,9 +136,8 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
         resumed = (
             f"# Redispatch of lane {old}\n\nThis lane carries on with the work of lane {old}, which `steward "
             "handoff --park` parked once origin held its commits, so the project could move to "
-            f"another machine. Your worktree is at {head}, where it stopped. Read {read} and its done report "
-            f"(`steward lane show {old}`); then go on from there with its brief, below, in a report of your "
-            "own."
+            f"another machine. Your worktree is at {head}. Read {read} and its done report (`steward lane "
+            f"show {old}`); then go on from there with its brief, below, in a report of your own."
         )
         options = {"kind": kind, "repo": started.get("repo"), "issue": started.get("issue"), "pr": pr}
         options |= {"head": head if gate else None, "branch": None if gate or pr else started.get("branch")}

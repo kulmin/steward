@@ -13,7 +13,7 @@ from lanefixtures import git
 from plainfixtures import worktree_of
 from systemfixtures import write_script
 
-from steward import gitfetch, laneretire, refusals
+from steward import blobs, gitfetch, lanerecord, laneretire, refusals
 
 # The fixtures of the plain lane tests
 lab = plainfixtures.lab
@@ -107,10 +107,19 @@ def test_a_fix_round_works_on_the_pr_branch_and_pushes_a_fast_forward(lab):
     assert again.returncode == 1 and worktree in again.stderr
 
 
-@pytest.mark.parametrize("kind", ["accept", "investigate"])
-def test_every_lane_but_a_gate_works_on_the_pr_branch(lab, kind):
+@pytest.mark.parametrize(("kind", "branch"), [("accept", "feature"), ("investigate", "")])
+def test_an_accept_works_on_the_pr_branch_and_an_investigate_starts_beside_the_lane_that_holds_it(
+    lab, kind, branch
+):
+    if not branch:
+        lab.started("--kind", "author", "--pr", "7")
     lane = lab.started("--kind", kind, "--pr", "7")
-    assert git("branch", "--show-current", cwd=worktree_of(lab, lane)) == "feature"
+    worktree, head = worktree_of(lab, lane), git("rev-parse", "refs/pull/7/head", cwd=lab.origin)
+    assert git("branch", "--show-current", cwd=worktree) == branch
+    assert git("rev-parse", "HEAD", cwd=worktree) == head
+    told = f"- Checkout: {head} (detached, on no branch: PR #7's exact head)\n"
+    brief = blobs.get(lab.root, lanerecord.record(lab.root, lane)["brief"]).decode()
+    assert (told in brief) == (not branch)
 
 
 @pytest.mark.parametrize("local", ["behind", "ahead"])

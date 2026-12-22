@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import pytest
+from helpers import steward
 from lanefixtures import git
 from logfixtures import LATER, T0, logged
 
@@ -103,6 +104,26 @@ def test_unpushed_counts_the_commits_of_a_lane_whose_tree_holds_a_file_named_hea
         lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(text), set()
     )
     assert len(written) == 1 and written[0].startswith("1 commits not pushed")
+
+
+def test_an_audit_that_committed_nothing_has_nothing_unpushed_once_its_pr_moved_on_elsewhere(
+    plain, monkeypatch
+):
+    # The PR's head came from another clone, so no remote-tracking ref here holds it, and once the PR has
+    # moved on to a commit never fetched here, nor does any tip of origin's this clone knows.
+    lab, pull = plain, "refs/pull/7/head"
+    old = {"STEWARD_CLOCK": T0, "GIT_COMMITTER_DATE": T0, "GIT_AUTHOR_DATE": T0}
+    monkeypatch.setenv("GIT_COMMITTER_DATE", T0)
+    for message in ("audited", "since"):
+        commit = git("commit-tree", "-m", message, "-p", pull, f"{pull}^{{tree}}", cwd=lab.origin)
+        git("update-ref", pull, commit, cwd=lab.origin)
+        if message == "audited":
+            lane = lab.started("--kind", "investigate", "--pr", "7", env=old)
+    lab.wait_unlocked(lane, "lane.exited")
+    lanewatch._tick_lanes(lab.root, {**os.environ, **LATER})
+    assert logged(lab.root, "lane.unpushed") == []
+    retired = steward("lane", "retire", lane, cwd=lab.root)
+    assert retired.returncode == 0, retired.stderr
 
 
 FRESH = "2026-10-16T11:02:00Z"  # a snapshot `watch github` took for LATER's tick, still fresh then

@@ -50,9 +50,10 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "start",
         "start a lane: worktree, then the agent with the brief (coordinator)",
         "Start a lane. Steward makes the lane id, prepares the worktree (a gate checks out exactly --head of "
-        "PR --pr; any other lane with --pr checks out the PR's branch, an author with --resume the commits a "
-        "stopped lane left on it; a lane without --pr gets --branch, new at the fetched --base, or the local "
-        "branch of that name when --base has all its commits) and launches the agent with the project "
+        "PR --pr, an investigate lane with --pr that PR's head, both on no branch; any other lane with --pr "
+        "checks out the PR's branch, an author with --resume the commits a stopped lane left on it; a lane "
+        "without --pr gets --branch, new at the fetched --base, or the local branch of that name when "
+        "--base has all its commits) and launches the agent with the project "
         "preamble (which has it run the repo's setup first), the lane contract, the brief from --spec, and "
         "the rule snippets of the lane kind. The worktree is under local/worktrees/ of the project root, and "
         "dispatch.backend picks where the agent runs: Orca (an Orca worker, the worktree shown in Orca; "
@@ -63,7 +64,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
     start.add_argument("--repo", help="the repo, as named in project.toml (default: the only one)")
     start.add_argument("--issue", type=int, help="the issue the lane works on")
     start.add_argument(
-        "--pr", type=int, help="the PR: a gate reviews its --head, any other lane works on its branch"
+        "--pr",
+        type=int,
+        help="the PR: a gate reviews its --head, an investigate lane its head, others work on its branch",
     )
     start.add_argument("--head", help="a gate's exact PR head SHA (required with --kind gate)")
     start.add_argument("--base", help="the remote branch a new branch starts from (default: the repo's)")

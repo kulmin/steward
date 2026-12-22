@@ -117,7 +117,7 @@ def check_names(
 ) -> None:
     """Refuse the start's base or branch unless the lane works on it as named, before the lane id, so a
     refused start writes nothing. The branch is `--branch`, a new lane branch under the project's `prefix`
-    (`config.lane_branch`; None: a redispatch's --branch, under any), or `pr`, for any lane but a gate:
+    (`config.lane_branch`; None: a redispatch's --branch, under any), or `pr`, for any lane but a PR reader:
     origin's `refs/heads/<pr>` (`pr_branch`). Steward's own git names the branch as `refs/heads/<branch>`
     and `refs/remotes/origin/<branch>`, or where git reads only a branch name, so no other ref of its short
     name, now or once a fetch or the lane makes one, changes what steward reads. Nor does a ref of another
@@ -143,7 +143,7 @@ def check_names(
         if read != name:
             refusal = Marked((f"{option} is not taken as given",)).marked("The branch", Written(name))
             raise Refusal(*refusal.marked("Git reads it as", Written(read)))
-    if args.kind == "gate":  # its head is fetched by SHA into no ref (`gitfetch.resolve_target`)
+    if args.pr is not None and pr is None:  # its head goes into no ref (`gitfetch.resolve_target`)
         return
     if pr is None:  # a new lane branch, or a redispatch's
         crowded(source, args.branch or prefix)
@@ -234,7 +234,7 @@ class Checked(NamedTuple):
     rules: list[tuple[str, str]]  # the kind's rule snippets, by name
     source: Path  # the repo's source checkout
     url: str  # origin's, the repo of the slug on GitHub
-    pr: str | None  # the PR's branch, of a lane with --pr but a gate
+    pr: str | None  # the PR's branch, of a lane with --pr but a PR reader
     resumed: str | None  # the lane a resume stops
     agent: str
     executable: str | None  # a plain lane's agent, found on PATH
@@ -311,8 +311,9 @@ def checked(
         # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
         url = gitfetch.origin_url(source, repo.slug)
         # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal
-        # makes nothing. A gate checks out the PR's head detached.
-        pr = gitfetch.pr_branch(source, url, args.pr) if args.kind != "gate" and args.pr is not None else None
+        # makes nothing. A PR reader checks out the PR's head detached.
+        works = args.pr is not None and args.kind not in config.PR_READERS
+        pr = gitfetch.pr_branch(source, url, args.pr) if works else None
         # A redispatch keeps the branch its parked lane started on, under whatever prefix the project had
         # then: only the rules every prefix shares bound it
         check_names(source, repo, args, pr, None if redispatched and args.branch else project.branch_prefix)

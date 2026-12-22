@@ -333,7 +333,7 @@ def _on_branch(
 ) -> tuple[str | None, tuple[str, ...] | None]:
     """What a park (`retire`) records of the lane, its agent stopped and its tree checked, at its HEAD as
     checked, `head`: origin's tip of its branch, by the exact ref, fetched from its repo (`_slug`) as a start
-    fetches it, once that tip holds `head`; a gate's `head`, which it gates detached. Else None, and why the
+    fetches it, once that tip holds `head`; a detached lane's `head`. Else None, and why the
     park refuses."""
     if head is None:
         unread = f"steward cannot read lane {lane}'s HEAD, so it cannot tell whether origin holds it; "

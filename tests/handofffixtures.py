@@ -12,9 +12,10 @@ from leasefixtures import commit
 
 from steward import cli, dispatch, handoffpark, handoffsync
 
-# A fake agent's wait for its park's message, by the log's own text: no `steward` started for each look
+# A fake agent's wait, in its worktree, for its park's message, by the log's own text: no `steward` started
+# for each look
 UNTIL_TOLD = """\
-until grep -rqs 'parks this lane' "$STEWARD_PROJECT/state/log"; do sleep 0.05; done
+until grep -rqs 'parks this lane' ../../../state/log; do sleep 0.05; done
 steward lane check > /dev/null
 """
 

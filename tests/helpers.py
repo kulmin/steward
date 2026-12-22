@@ -40,13 +40,17 @@ def soon(condition, what, timeout=TIMEOUT):
         time.sleep(0.05)
 
 
+def command_lines():
+    """Every process's command line, by ps, as macOS has no /proc."""
+    return subprocess.check_output([PS, "-A", "-ww", "-o", "args="], text=True)
+
+
 def unbound(pid):
     """Wait until no process is bound to the root `pid`, which has ended: the watchers `steward root` or
     `steward adopt` armed for it (`--parent`, `--wake`), each of which ends within a tick of its root, so none
     is left to the leak check's grace (#653, #659)."""
     bound = re.compile(rf" --(?:parent|wake) {pid}(?!\S)")
-    listed = [PS, "-A", "-ww", "-o", "args="]
-    soon(lambda: not bound.search(subprocess.check_output(listed, text=True)), f"end of {pid}'s watchers")
+    soon(lambda: not bound.search(command_lines()), f"end of {pid}'s watchers")
 
 
 def steward(*args, cwd=None, env=None, stdin=None, text=True, timeout=TIMEOUT):

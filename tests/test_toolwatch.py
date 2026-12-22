@@ -14,8 +14,7 @@ from unittest.mock import Mock
 
 import pytest
 import resumefixtures
-from conftest import running_with
-from helpers import TIMEOUT, run, soon, steward
+from helpers import TIMEOUT, command_lines, run, soon, steward
 from lanefixtures import git, stop
 from leasefixtures import host, machine, sync
 from resumefixtures import Execed, installs, logged, pushed, renewing, tool_kinds
@@ -336,10 +335,9 @@ def sent(far, lane, *newer):
     return run([far.tool / "bin" / "steward", "hosted"], far.tmp, environ, BRIEF, True, TIMEOUT, execed=True)
 
 
-def tried():
+def tried(far):
     """Wait until the try to update after each start has ended."""
-    home = f"HOME={os.environ['HOME']}"
-    soon(lambda: not any(line.endswith(" hosted") for line in running_with(home).values()), "tries' end")
+    soon(lambda: f"{far.tool / 'bin' / 'steward'} hosted" not in command_lines(), "tries' end")
 
 
 @pytest.mark.parametrize(
@@ -360,7 +358,7 @@ def test_a_start_for_another_machine_leaves_the_tool_here_at_origin_s_tip_and_ne
         assert answered.returncode == code, answered.stderr
     assert installs(far) == []
     go.touch()
-    tried()
+    tried(far)
     assert git("rev-parse", "HEAD", cwd=far.tool) == head and installs(far) == [head]
     assert (far.tmp / "env").read_text() == "SSH_AUTH_SOCK=/own\n"
 
@@ -375,7 +373,7 @@ def test_a_tool_that_cannot_be_updated_starts_each_lane_and_its_home_s_log_says_
     for lane in LANES:
         assert sent(far, lane).returncode == 0
         far.wait_kind(lane, "lane.exited")
-    tried()
+    tried(far)
     sync(far.root, far.home)
     (stuck,) = logged(far.home, "tool.stuck")
     said = {"diverged": "cannot fast-forward to its branch on origin", "gone": "could not be updated, so"}

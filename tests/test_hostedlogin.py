@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shlex
+import subprocess
 import sys
 import threading
 
@@ -49,6 +50,13 @@ def tell(lab, action, text, whole=None, lane=LANE):
     """Send `text`, which is what came of `whole` where the connection was cut."""
     given = f"{hashlib.sha256((whole or text).encode()).hexdigest()}-a"
     return login(lab, action, lane, "--given", given, "--body", "-", stdin=text)
+
+
+def gone():
+    """A supervisor that has ended, by a pid the system gave: macOS's ps refuses one past its own largest."""
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    return {"pid": ended.pid, "pid_start": "1", "via": "background"}
 
 
 def started(lab):
@@ -104,8 +112,7 @@ def test_a_message_to_a_lane_whose_supervisor_is_gone_relaunches_it_and_says_whe
     assert none.returncode == 1 and "cannot be told: no lane" in none.stderr
     started(held)
     session = lanerecord.record(held.root, LANE)["session"]
-    gone = {"pid": 2**22 - 1, "pid_start": "1", "via": "background"}
-    lanerecord.update_record(held.root, LANE, supervisor=gone, exited=False, session=None)
+    lanerecord.update_record(held.root, LANE, supervisor=gone(), exited=False, session=None)
     for _ in range(2):  # recorded, once, though nothing can resume it
         told = tell(held, action, "That.")
         assert told.returncode == 0 and "no supervisor runs it; messages it has not read: 1" in told.stderr
@@ -120,8 +127,7 @@ def test_a_message_to_a_lane_whose_supervisor_is_gone_relaunches_it_and_says_whe
 
 def test_the_login_waits_for_the_lanes_lock_to_relaunch_it_as_no_later_tick_comes(held, monkeypatch):
     started(held)
-    gone = {"pid": 2**22 - 1, "pid_start": "1", "via": "background"}
-    lanerecord.update_record(held.root, LANE, supervisor=gone, exited=False)
+    lanerecord.update_record(held.root, LANE, supervisor=gone(), exited=False)
     lanes.append(held.root, LANE, "lane.message", {"text": "That."}, os.environ, by="root")
     with lanelock.locked(held.root, LANE):  # another command's, which ends while the login waits
         login = threading.Thread(target=hostedlogin._relaunched, args=(held.root, LANE))

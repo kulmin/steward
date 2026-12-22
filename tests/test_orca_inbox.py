@@ -16,7 +16,7 @@ from logfixtures import logged
 from orcafixtures import DONE, fake_orca, orca_send, run_mailbox, taken
 from wording import STEP
 
-from steward import cache, inbox, inboxcmd, inboxwatch, lanecmd, lanelock, lanerecord, lanes, orcamessages
+from steward import cache, inbox, inboxcmd, inboxwatch, lanelock, lanerecord, lanes, log, orcamessages
 from steward.refusals import Refusal, Written
 
 
@@ -323,7 +323,7 @@ def test_a_pull_says_what_orca_said_after_steward_s_words(project, monkeypatch, 
     )
     cannot = "it is kept with no live lane, and this process cannot pull it"
     told = f"{cannot}: {why}{inbox._remedy('run_a', [], None)}. {said}"
-    assert lanecmd.recordable(*unpulled["run_a"]) == told
+    assert log.recordable(*unpulled["run_a"]) == told
 
 
 def test_a_drop_orca_cannot_answer_for_says_what_orca_said_last(project, monkeypatch):
@@ -338,7 +338,7 @@ def test_a_drop_orca_cannot_answer_for_says_what_orca_said_last(project, monkeyp
     said = (
         f"cannot tell whether this terminal can pull Run run_a: orchestration run-current. Orca said: {STEP}"
     )
-    assert lanecmd.recordable(*refused.value.args) == said
+    assert log.recordable(*refused.value.args) == said
     assert inbox.kept(project) == {"run_a"}
 
 

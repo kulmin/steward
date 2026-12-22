@@ -33,7 +33,7 @@ from steward import (
     watch,
     watchcmd,
 )
-from steward.lanecmd import recordable
+from steward.log import recordable
 from steward.orcabackend import OrcaBackend
 from steward.project import ProjectError, register, registered, registry_path
 

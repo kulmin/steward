@@ -20,7 +20,7 @@ from helpers import CHECKOUT, TIMEOUT, steward
 from systemfixtures import fed_after
 from wording import GITHUB_TOKEN, WITHHELD
 
-from steward import cache, eventread, events, lanecmd, lanerecord, lanes, refusals, safefiles
+from steward import cache, eventread, events, lanerecord, lanes, log, refusals, safefiles
 
 
 def note(root, text, **env):
@@ -360,7 +360,7 @@ def test_a_cache_column_that_is_not_utf8_refuses_with_the_remedy(project):
         foreign.execute("INSERT INTO files VALUES (CAST(x'ff' || ? AS TEXT), 0, 0)", (GITHUB_TOKEN,))
     with pytest.raises(OSError, match=r"\(Could not decode to UTF-8 column 'path'") as caught:
         cached(project)
-    said = lanecmd.recordable(*refusals.parts(caught.value))
+    said = log.recordable(*refusals.parts(caught.value))
     assert said == (
         f"{WITHHELD}{cache.path(project)} is no database SQLite can read (withheld), so steward does not use"
         f" it: while no steward process or lane runs, {safefiles.CACHE_REMEDY}"

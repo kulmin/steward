@@ -1,4 +1,4 @@
-"""The lane commands themselves (`lanecmd`, `laneaction`): a lane's round trip, `lane send`, `ask`,
+"""The lane commands themselves (`lanecmd`, `lanerun`, `laneaction`): a lane's round trip, `lane send`, `ask`,
 `check` and `reply` with a blob not synced yet, `lane list`, the reason a command records with a secret
 withheld, and each owner-side action's target taken from this host's launch record, never a lane's events."""
 
@@ -20,7 +20,7 @@ from plainfixtures import use_tmux
 from startfixtures import assert_retired_again_closes, skill
 from wording import GITHUB_TOKEN, WITHHELD
 
-from steward import blobs, lanecmd, lanerecord, lanes, laneshow, owngit, refusals
+from steward import blobs, lanerecord, lanes, laneshow, log, owngit, refusals
 from steward.safefiles import REMEDY
 
 # The fixtures of the plain lane tests
@@ -301,7 +301,7 @@ def test_stewards_git_directory_that_cannot_be_made_withholds_only_the_os_errors
     with pytest.raises(refusals.Refused) as refused:
         owngit.own_common(source)
     said = f"steward's git directory {real / 'local' / 'git' / 'app'} could not be made: withheld"
-    assert lanecmd.recordable(*refusals.parts(refused.value)) == WITHHELD + said
+    assert log.recordable(*refusals.parts(refused.value)) == WITHHELD + said
 
 
 def test_a_launch_record_change_it_cannot_hold_withholds_only_the_value(tmp_path):
@@ -310,18 +310,18 @@ def test_a_launch_record_change_it_cannot_hold_withholds_only_the_value(tmp_path
     with pytest.raises(refusals.Refused) as refused:
         lanerecord.update_record(tmp_path, "lane_1", run=GITHUB_TOKEN + chr(0xDC80))
     said = "lane lane_1's launch record cannot hold its run withheld"
-    assert lanecmd.recordable(*refusals.parts(refused.value)) == WITHHELD + said
+    assert log.recordable(*refusals.parts(refused.value)) == WITHHELD + said
 
 
 def test_a_reason_whose_secret_is_in_stewards_own_text_is_withheld_whole():
     # Withholding what steward did not write leaves the secret there: a fixed reason, which holds none of it.
-    reason = lanecmd.recordable("in " + TOKEN + " for ", lanecmd.Written("lib"))
+    reason = log.recordable("in " + TOKEN + " for ", refusals.Written("lib"))
     assert reason == "steward withheld the reason, which holds a secret-shaped string (Google API key)"
 
 
 def test_a_reason_that_holds_a_secret_only_as_a_refusal_prints_it_is_withheld():
     # A line break `lane` prints as `\n` (log.inert), which completes the npm token after it.
-    reason = lanecmd.recordable("refused: ", lanecmd.Written("\npm_" + "A1b2" * 9))
+    reason = log.recordable("refused: ", refusals.Written("\npm_" + "A1b2" * 9))
     assert reason == WITHHELD.replace("GitHub", "npm") + "refused: withheld"
 
 

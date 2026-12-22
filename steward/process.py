@@ -274,20 +274,23 @@ def stop_group(
     ended, False when nothing of it was left to end.
 
     It signals only a group it identifies as the recorded one's: one the recorded leader still leads, with its
-    start time, and whose command line holds every part of `runs` or reads empty (a leader in its exit window
-    runs no program: its memory is released before it is a zombie, #337); or, its leader gone, one with a
-    living member that started no earlier than the recorded start and whose environment holds `marker`, an
-    entry steward gave the leader and everything it starts. A group known only by its number, as one whose
-    leader is gone and whose number another group took since, is not identified: Unidentified, and nothing is
+    start time, and whose command line holds every part of `runs` within EXEC_WAIT seconds (one just started
+    shows its forker's at first, #814) or reads empty (a leader in its exit window runs no program: its memory
+    is released before it is a zombie, #337); or, its leader gone, one with a living member that started no
+    earlier than the recorded start and whose environment holds `marker`, an entry steward gave the leader and
+    everything it starts. A group known only by its number, as one whose leader is gone and whose number
+    another group took since, is not identified: Unidentified, and nothing is
     signalled. A live PID with a start time other than the recorded one means nothing of the recorded group
     is left: a PID is not handed out again while a group of its number exists. The group is ended only once
     no live process is left in it within REAP_WAIT seconds of the SIGKILL; else Remains. Unlisted when ps
     cannot tell what runs, never "nothing left" or "ended" (#339). PermissionError when killpg refuses, as
     for a group whose every process is another user's.
     """
-    leads = alive(pid, started)
-    if leads and (shown := command(pid)) and not all(part in shown for part in runs):
-        raise Unidentified  # not what steward started there
+    deadline = time.monotonic() + EXEC_WAIT
+    while (leads := alive(pid, started)) and (shown := command(pid)) and not all(p in shown for p in runs):
+        if time.monotonic() > deadline:
+            raise Unidentified  # not what steward started there
+        time.sleep(0.05)
     if not leads:
         if (started and start_time(pid) is not None) or not _members(pid):
             return False  # the PID is another process's now, or nothing of the group is left
@@ -369,5 +372,6 @@ def _marked(pgid: int, started: str | None, marker: str) -> bool:
     return False
 
 
+EXEC_WAIT = 2.0  # seconds steward waits for a process just started to show its own command line
 REAP_WAIT = 2.0  # seconds steward waits for a killed group's leader to be reaped
 SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "fish", "tcsh", "csh"})  # by `_shell`'s reading

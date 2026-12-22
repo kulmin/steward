@@ -1588,7 +1588,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   text `ps` wrote, and is compared with what it writes in the caller's) and checks both before every liveness
   check and signal, so a reused PID is treated as gone and never signalled; before a signal the leader's
   command line must still be `lane supervise <lane>`, or read empty, as a leader's does in its exit window (its
-  memory released before it is a zombie), when it runs no other program. Stopping signals the supervisor's process
+  memory released before it is a zombie), when it runs no other program. One just started shows the command
+  line of what started it at first, so steward gives it 2 s to show its own (#814). Stopping signals the supervisor's process
   group: SIGTERM, then SIGKILL for whatever is left once the leader has ended or 5 s passed. Steward signals
   a group only once it identifies it as the supervisor's: its recorded leader, with its recorded start
   time, or, when the leader is gone (an orphaned agent, a child the agent left), a living member that

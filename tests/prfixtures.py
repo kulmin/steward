@@ -18,15 +18,17 @@ from steward import cache, githubwatch, locks, safefiles
 # as gh fails on a later page. The watcher's poll is answered from the PRs `pulls` holds, open or not, for the
 # one repo it names, each PR it asks for by number too, the first 100 checks on each head and the last 100
 # reviews of each PR, as GitHub answers: a number `pulls` lacks is an error beside the rest, which fails gh,
-# and a string fails it all. The checks on a head and the reviews of a PR are paged too, and a check or a
-# review that is a string fails that read with it. The base's ref and each comparison are answered from the
-# lab's origin repository, $FAKE_ORIGIN, as GitHub answers them: the three-dot diff, renames detected, at most
-# 300 files; a read of the base's ref after the first is served `moved` instead, when it is set, as a base
-# that moved meanwhile; a `pr view` after the first serves the fields of `later` instead, when it is set, as a
-# PR edited meanwhile. A repo's name is answered from `renamed`, the current names by former name, in lower
-# case otherwise, as GitHub names it, case aside. `pr merge` writes its arguments to $FAKE_GH.merged as JSON,
-# and merges nothing. Every call is logged, one line each, in $FAKE_GH.calls. Any other call, such as another
-# write, fails.
+# and a string fails it all. Each repo's issues come from `issues`, by its slug, 100 at a time in the order of
+# their last change and number, which its cursors hold, as GitHub's do: an issue whose title is null cannot be
+# read, and a cursor of another form, or a string for the issues, is an error in their place. The checks on a
+# head and the reviews of a PR are paged too, and a check or a review that is a string fails that read with
+# it. The base's ref and each comparison are answered from the lab's origin repository, $FAKE_ORIGIN, as
+# GitHub answers them: the three-dot diff, renames detected, at most 300 files; a read of the base's ref after
+# the first is served `moved` instead, when it is set, as a base that moved meanwhile; a `pr view` after the
+# first serves the fields of `later` instead, when it is set, as a PR edited meanwhile. A repo's name is
+# answered from `renamed`, the current names by former name, in lower case otherwise, as GitHub names it, case
+# aside. `pr merge` writes its arguments to $FAKE_GH.merged as JSON, and merges nothing. Every call is logged,
+# one line each, in $FAKE_GH.calls. Any other call, such as another write, fails.
 FAKE_GH = """import json, os, re, sys
 args, served = sys.argv[1:], json.load(open(os.environ["FAKE_GH"]))
 with open(os.environ["FAKE_GH"] + ".calls", "a") as calls:
@@ -68,6 +70,22 @@ if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
         if n not in pulls
     ]
     answer = {"data": {"viewer": {"login": served["login"]}, "r0": repo}}
+    asked = r'(i\\d+): repository\\(owner: "(.+?)", name: "(.+?)"\\) { issues\\(states: OPEN, '
+    asked += r"(last|first): 100(?:, after: (.+?))?, orderBy"
+    for alias, owner, name, end, after in re.findall(asked, args[-1]):
+        issues, after = served.get("issues", {}).get(f"{owner}/{name}", []), json.loads(after or "null") or ""
+        if after and not re.fullmatch(r"\\S{20} \\d{4}", after):
+            issues = f"{after} does not appear to be a valid cursor."
+        if isinstance(issues, str):
+            errors.append({"path": [alias, "issues"], "message": issues})
+            answer["data"][alias] = None
+            continue
+        nodes = {f"{each['updatedAt']} {each['number']:04}": each for each in issues}
+        keys = [key for key in sorted(nodes) if key > after]
+        keys = keys[-100:] if end == "last" else keys[:100]
+        shown = [nodes[key] if nodes[key]["title"] else None for key in keys]
+        page = {"pageInfo": {"endCursor": keys[-1] if keys else None}, "nodes": shown}
+        answer["data"][alias] = {"issues": page}
     print(json.dumps(answer | ({"errors": errors} if errors else {})))
     if errors:
         sys.exit("gh: GraphQL: " + errors[0]["message"])

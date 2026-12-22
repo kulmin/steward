@@ -11,7 +11,7 @@ import pytest
 from helpers import soon
 from systemfixtures import needs, write_script
 
-from steward import dispatch, doctor, doctorlanes, process
+from steward import dispatch, doctor, doctorlanes, lanerecord, process
 
 # Doctor's own project root, in place of conftest's
 project = doctorfixtures.project
@@ -38,18 +38,19 @@ def test_doctor_names_each_process_in_a_deleted_lane_worktree_of_the_project_and
         for path in (*named.values(), again, *others):
             shutil.rmtree(path)
         again.mkdir()
+        launches = {again.name: {"backend": "plain", "retired": True}}
         if platform == "linux":
             named[again] = again
-            checks = doctor.diagnose(str(project), dict(os.environ), project)["checks"]
-            assert ("lane.process", "WARN") in {(check["name"], check["status"]) for check in checks}
+            lanerecord.write_record(project, again.name, launches[again.name])
+            lanerecord.write_record(project, "lane_01S", {"backend": "plain", "worktree": f"{top}/lane_01S"})
+            for lines in 0, len(named):  # none while a worktree is lost; all when steward's removal took it
+                checks = doctor.diagnose(str(project), dict(os.environ), project)["checks"]
+                assert [check["name"] for check in checks].count("lane.process") == lines
+                lanerecord.update_record(project, "lane_01S", removing="0" * 40)
         rows = "".join(f"p{child.pid}\nfcwd\nn{os.path.realpath(at)}\n" for at, child in running.items())
         write_script(fake_bin / "lsof", f"cat <<'ROWS'\n{rows}ROWS")
         monkeypatch.setattr(sys, "platform", platform)
-        removing = {"worktree": str(top / "lane_01S"), "removing": True}
-        launches = {again.name: {"retired": True}, "lane_01S": removing}
         found = ["".join(said) for said in doctorlanes.left_processes(project, launches)]
-        removing["removing"] = False  # lost, not removed: `lane.worktree` names it
-        assert len(doctorlanes.left_processes(project, launches)) == len(named) - 1
         if os.geteuid() != 0:  # root looks up all: a tree steward cannot look up may be there, so none in it
             top.chmod(0)
             try:

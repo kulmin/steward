@@ -39,13 +39,13 @@ def _gone(worktree: Path | str) -> bool:
     return False
 
 
-def missing_worktrees(launches: dict[str, dict]) -> dict[str, str]:
+def missing_worktrees(launches: dict[str, dict]) -> list[str]:
     """Each lane this host launched and has not retired whose worktree is gone, so a loss surfaces before the
     lane escalates. The launch record names the worktree, as for every owner-side action. A start that has
     launched no agent yet (`launched`, absent from an older steward's record) records its worktree before
     making it, and has no work there to lose, nor has one a removal of steward's took (`removing`)."""
-    return {
-        lane: f"{lane}'s worktree {launch['worktree']} is missing, and with it any work no remote has; "
+    return [
+        f"{lane}'s worktree {launch['worktree']} is missing, and with it any work no remote has; "
         f"once that is accounted for, run `steward lane retire {lane}`"
         for lane, launch in launches.items()
         if launch.get("worktree")
@@ -53,7 +53,7 @@ def missing_worktrees(launches: dict[str, dict]) -> dict[str, str]:
         and not launch.get("retired")
         and not launch.get("removing")
         and _gone(launch["worktree"])
-    }
+    ]
 
 
 def agent_leftovers(root: Path, launches: dict[str, dict], environ: dict[str, str]) -> list[tuple[str, ...]]:
@@ -168,18 +168,16 @@ def left_processes(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...
     """Each process of this user's whose working directory is a deleted lane worktree of this project's, or
     was below one, with the step (#776): the NAMED largest by memory, then how many more there are. Never by
     its arguments, which may hold a secret. None in a tree that is there, but a retired lane's: its folder was
-    made again after its retire, which only Linux tells. Nor in one `missing_worktrees` names."""
-    top, missing, folders = dispatch.worktrees_dir(root), missing_worktrees(launches), {}
+    made again after its retire, which only Linux tells. Doctor asks for none while a worktree is lost."""
+    top, folders = dispatch.worktrees_dir(root), {}
     try:
         for pid, cwd in process.cwds().items():
-            if not _gone(cwd):
-                continue
-            gone = Path(cwd.removesuffix(" (deleted)"))  # as Linux marks it
-            for folder in (gone, *gone.parents):
-                if (folder.name not in missing and samefile.same(folder.parent, top)) and (
-                    launches.get(folder.name, {}).get("retired") or _gone(folder)
-                ):
-                    folders[pid] = folder
+            if _gone(cwd):
+                gone = Path(cwd.removesuffix(" (deleted)"))  # as Linux marks it
+                for folder in (gone, *gone.parents):
+                    retired = launches.get(folder.name, {}).get("retired")
+                    if samefile.same(folder.parent, top) and (retired or _gone(folder)):
+                        folders[pid] = folder
         used = process.usage(folders)
     except OSError as error:  # `ps` or `lsof` failed, which must not end doctor's other checks
         untold = Marked(("steward cannot tell whether a process works in a deleted lane worktree",))
@@ -190,7 +188,7 @@ def left_processes(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...
         said = (
             f"process {pid}, running for {age} with {mib} MiB, still works in a deleted lane worktree; look "
             f"at it with `ps -o lstart=,command= -p {pid}`: one the owner uses (a tmux server that lists a "
-            "session of theirs, say) is theirs to close, so name it to them; end any other"
+            "session of theirs, say) is theirs to close, so name it to them; end any other the lane started"
         )
         line = Marked((said,)).marked("The program", Written(program))
         found.append(line.marked("The worktree", Written(str(folders[pid]))))

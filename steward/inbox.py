@@ -59,24 +59,24 @@ def deliver(
     pull: bool = True,
     interval: float = 0.0,
     spare: orcamessages.Spare | None = None,
-) -> tuple[dict[str, tuple[str, ...]], dict[str, str], bool]:
+) -> tuple[dict[str, tuple[str, ...]], dict[str, str], set[str] | None]:
     """Pull the coordinator's Orca mailbox into the log (`_pull`; a watcher's, given its `interval`, waits
     until the log holds an entry to deliver), then group the entries no delivery holds into deliveries. Each
     step under its own lock, so two pulls never log one message twice and a watcher and a drain never deliver
     one entry twice. A pull that does not wait (a drain's) leaves the pull to one under way, so a drain never
     waits for a watcher's pull, which may wait for minutes. Returns why this process cannot pull, by Run (or,
     for a drain's pull, why it holds a batch it read), as a refusal's parts, the remedy that text names, by
-    Run, and whether Orca answered a pull."""
+    Run, and the Runs whose pull was refused, None when no pull was answered."""
     directory, local = cache.monitors_dir(root), safefiles.local_dir(root)
     unpulled: dict[str, tuple[str, ...]] = {}
     remedies: dict[str, str] = {}
-    answered = False
+    refused = None
     if pull:
         wait = None if interval else 0
         pulls = "steward cannot take the inbox's pull lock, so it pulls no Orca mailbox"
         with locks.locked(directory / "inbox.pull.lock", top=local, timeout=wait, cause=pulls) as alone:
             if alone:
-                unpulled, remedies, answered = _pull(root, environ, interval, spare)
+                unpulled, remedies, refused = _pull(root, environ, interval, spare)
     delivers = "steward cannot take the inbox's delivery lock, so it delivers nothing"
     with locks.locked(directory / "inbox.deliver.lock", top=local, cause=delivers):
         fresh = inboxlog.fresh(root)
@@ -90,7 +90,7 @@ def deliver(
             events.append(
                 root, "inbox.delivery", actor=actor, subject=f"delivery:{ident}", data=data, environ=environ
             )
-    return unpulled, remedies, answered
+    return unpulled, remedies, refused
 
 
 def wake(root: Path, environ: Mapping[str, str], *, event: str, line: str, actor: str) -> None:
@@ -126,7 +126,7 @@ def wake(root: Path, environ: Mapping[str, str], *, event: str, line: str, actor
 
 def _pull(
     root: Path, environ: Mapping[str, str], interval: float, spare: orcamessages.Spare | None
-) -> tuple[dict[str, tuple[str, ...]], dict[str, str], bool]:
+) -> tuple[dict[str, tuple[str, ...]], dict[str, str], set[str] | None]:
     """Pull the Run, of those live Orca lanes recorded at their start (`lanerecord.orca_runs`) and those
     `kept`, that this process's terminal coordinates, whatever `dispatch.backend` or the ORCA_* variables say:
     Orca gives a Run only to its coordinator's terminal, which this process is when its ORCA_TERMINAL_HANDLE
@@ -134,13 +134,15 @@ def _pull(
     is ever read. Lanes record several Runs once the coordinator moved terminals and got a new Run. With no
     such Run there is nothing to pull, as a plain lane's reports are events already. Returns, by Run, why it
     is not pulled (Orca's refusal, or the Run this terminal coordinates) or, for a drain, why it holds a batch
-    it read (a watcher's next pull logs that quietly), the remedy that text names (`cannot_pull`), and
-    whether Orca answered."""
+    it read (a watcher's next pull logs that quietly), the remedy that text names (`cannot_pull`), and the
+    Runs whose pull was refused (a lone one whoever coordinates it, of several none that Orca says another
+    terminal does), or None when Orca did not answer."""
     runs = lanerecord.orca_runs(lanerecord.records(root), kept(root))
     if not runs:
-        return {}, {}, True
+        return {}, {}, set()
     unpulled: dict[str, tuple[str, ...]] = {}
-    answered, mine, coordinated, held = True, None, None, None
+    refused: set[str] | None = set()
+    mine = coordinated = held = None
     try:
         # A lone Run is pulled without asking, so a watcher's pulls add no call to the gap between waits
         # (#30); whose it is is asked only once its pull is refused (below)
@@ -162,9 +164,10 @@ def _pull(
             file=sys.stderr,
             flush=True,
         )
-        answered = False
+        refused = None
     except orca.OrcaError as error:  # Orca refused this terminal the Run, or no Orca CLI is here
-        unpulled |= dict.fromkeys(runs.keys() - unpulled.keys(), said(error))
+        refused = runs.keys() - unpulled.keys()
+        unpulled |= dict.fromkeys(refused, said(error))
         if len(runs) == 1:  # any error refuses it, so its remedy hangs on whose it is, as beside other Runs
             with contextlib.suppress(orca.OrcaError):
                 coordinated = orcaworkers.current_run(environ, pull=True)
@@ -173,7 +176,7 @@ def _pull(
     if held and not interval:  # a command says what it held
         later = Marked(("a later pull asks Orca for its batch again, as ", *held))
         cannot[mine] = later.then(" (drain again)")
-    return cannot, remedies, answered
+    return cannot, remedies, refused
 
 
 def kept(root: Path) -> set[str]:

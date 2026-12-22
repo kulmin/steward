@@ -17,7 +17,7 @@ from contextlib import closing
 from pathlib import Path
 
 from steward import cache, ci, cli, clock, config, gate, github, githubwatch, laneaction, lease, log, scrub
-from steward.expect import _duration
+from steward.expect import duration
 from steward.project import resolve, working_dir
 from steward.refusals import Marked, Refusal, Written, parts
 
@@ -125,7 +125,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "--head", required=True, type=_sha, metavar="<sha>", help="the head whose CI to wait for, all 40 hex"
     )
     wait.add_argument(
-        "--timeout", type=_duration, default="30m", metavar="<d>", help="how long to wait: 90s, 10m (30m)"
+        "--timeout", type=duration, default="30m", metavar="<d>", help="how long to wait: 90s, 10m (30m)"
     )
 
 

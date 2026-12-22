@@ -146,6 +146,11 @@ def test_ask_prints_its_id_before_waiting_and_is_resumed_without_a_second_ask(la
 
     waited = steward("lane", "ask", "--resume", ask_id, "--wait", "0", env=lab.lane_env(lane))
     assert (waited.returncode, waited.stdout) == (3, "")
+    # An empty id, an unset variable's, is neither the open ask nor a new one (#798)
+    unset = steward("lane", "reply", lane, "--ask", "", "--body", "yes", cwd=lab.root)
+    assert unset.returncode == 1 and unset.stderr.startswith("steward lane reply: --ask is empty")
+    for option in ("--resume", "--question"):
+        assert steward("lane", "ask", option, "", "--wait", "0", env=lab.lane_env(lane)).returncode == 1
     assert steward("lane", "reply", lane, "--body", "yes", cwd=lab.root).returncode == 0
     assert steward("lane", "check", env=lab.lane_env(lane)).stdout == f"reply to {ask_id}: yes\n"
     assert steward("lane", "check", env=lab.lane_env(lane)).stdout == ""  # read once

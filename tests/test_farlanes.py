@@ -4,6 +4,7 @@ reaches home only by `sync`. In place of ssh, a script that does what sshd does 
 
 import contextlib
 import datetime
+import json
 import os
 import subprocess
 
@@ -12,6 +13,7 @@ import pytest
 from helpers import CHECKOUT, TIMEOUT, steward
 from lanefixtures import git, hold
 from leasefixtures import machine, sync
+from prfixtures import review
 from systemfixtures import set_memory, write_script
 
 from steward import cli, dispatch, lanerecord, lanes, refusals
@@ -76,12 +78,15 @@ def waits(lab, far, lane, exits=1):
     lab.wait(lambda: kinds(far, lane).count("lane.exited") >= exits, "the lane's exit")
 
 
-def test_a_lane_is_started_answered_and_retired_on_the_other_machine_from_home(lab, far):
+@pytest.mark.parametrize("kind", ["author", "gate"])
+def test_a_lane_is_started_answered_and_retired_on_the_other_machine_from_home(lab, far, kind):
     for due in ("", "bogus"):  # refused at home, with nothing on record or sent
         assert start(lab, "--due", due).returncode == 2 and not sent(lab)
     clock(lab, -60)  # so its start sorts before home's word that it sent it
     lab.set_behaviour("steward lane ask --question 'Which?' --wait 0\n")
-    started = start(lab, "--issue", "12")
+    head = git("rev-parse", "feature", cwd=lab.seed)
+    work = ("--issue", "12") if kind == "author" else ("--kind", "gate", "--pr", "7", "--head", head)
+    started = start(lab, *work)
     (lane,) = sent(lab)
     assert (started.returncode, started.stdout, started.stderr) == (0, f"{lane}\n", "")
     assert lanerecord.record(lab.root, lane) is None and BRIEF in lab.wait(lambda: lab.call(1))["stdin"]
@@ -93,6 +98,10 @@ def test_a_lane_is_started_answered_and_retired_on_the_other_machine_from_home(l
     due = ("--what", "Its done", "--due", "1h", "--lane", lane)
     assert steward("expect", "add", *due, cwd=lab.root).returncode == 0
     waits(lab, far, lane)
+    if kind == "gate":
+        tree = lanerecord.record(far, lane)["worktree"]
+        assert git("rev-parse", "HEAD", "--abbrev-ref", "HEAD", cwd=tree) == f"{head}\nHEAD"  # detached
+        assert "# Steward gate" in lab.call(1)["stdin"]
     sync(far, lab.root)
     assert lab.status(lane) == "asked"
     # No watcher at home relaunches it, as the one of a lane's own machine does
@@ -136,6 +145,40 @@ def test_a_cut_start_sent_again_is_the_same_lane_or_says_that_its_id_is_used_up(
     assert start(lab).returncode == 0 and len(sent(lab)) == 2
     assert retire(lab, lane).returncode == 0 and lab.status(lane) == "retired"
     assert [kinds(far, lane).count(each) for each in ("lane.started", "lane.retired")] == [1, 1]
+
+
+def test_home_alone_checks_the_breaker_of_a_gate_until_it_started_there(lab, far):
+    def verdicts(at):
+        bad = [review("CHANGES REQUESTED", each * 40) | {"submitted_at": at} for each in "abc"]
+        lab.reviews.write_text(json.dumps(bad))
+
+    gate = ("--kind", "gate", "--pr", "7", "--head", git("rev-parse", "feature", cwd=lab.seed))
+    verdicts("2026-01-01T00:00:00Z")
+    assert start(lab, *gate[:4]).returncode == 2 and "the last 3 gated heads" in start(lab, *gate).stderr
+    assert sent(lab) == [] and not (lab.tmp / "ssh").exists()
+    audit, data = lanes.new_id(os.environ), {"kind": "investigate", "repo": "app", "pr": 7}
+    lanes.append(lab.root, audit, "lane.started", data, os.environ, by="root")  # which home alone has
+    lanes.append(lab.root, audit, "lane.done", {"outcome": "succeeded"}, os.environ, by=lanes.actor(audit))
+    cut(lab, "before")
+    start(lab, *gate)
+    (lane,) = sent(lab)
+    verdicts("2099-01-01T00:00:00Z")  # before the start arrived there
+    assert "the last 3 gated heads" in start(lab, *gate).stderr and kinds(far, lane) == []
+    verdicts("2026-01-01T00:00:00Z")
+    pulled = ("update-ref", "refs/pull/7/head")
+    git(*pulled, "main", cwd=lab.origin)  # so that machine refuses the head before it starts anything
+    start(lab, *gate)
+    sync(far, lab.root)
+    git(*pulled, "feature", cwd=lab.origin)
+    verdicts("2099-01-01T00:00:00Z")
+    assert "the last 3 gated heads" in start(lab, *gate).stderr and kinds(far, lane) == ["lane.refused"]
+    verdicts("2026-01-01T00:00:00Z")
+    cut(lab, "after")
+    start(lab, *gate)
+    waits(lab, far, lane)
+    sync(far, lab.root)
+    verdicts("2099-01-01T00:00:00Z")  # its own among them, say
+    assert start(lab, *gate).stdout == f"{lane}\n"
 
 
 def test_a_live_author_of_a_pr_there_sent_or_synced_keeps_a_second_from_starting_here(lab, far):

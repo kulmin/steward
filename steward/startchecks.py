@@ -216,6 +216,16 @@ def crowded(source: Path, name: str) -> None:
             raise Refusal(*refusal.marked("The ref", Written(ref)))
 
 
+def check_head(args: argparse.Namespace) -> None:
+    """Refuse a gate without its PR and exact head, and a head for any other lane."""
+    if args.kind == "gate" and (args.pr is None or args.head is None):
+        raise laneaction.UsageError("a gate needs both --pr and --head, so it reviews an exact head")
+    if args.head is not None and not gitrun.SHA.fullmatch(args.head):
+        raise laneaction.UsageError(f"--head must be a full commit SHA, not {args.head!r}")
+    if args.head is not None and args.kind != "gate":
+        raise laneaction.UsageError("--head is for gates; an author with --pr checks out the PR's branch")
+
+
 class Hosted(NamedTuple):
     """What the home of a lane started here for it gives its start (`hostedstart.start`), which holds the
     lane's lock."""
@@ -256,12 +266,7 @@ def checked(
     keeps up to date (`syncplan.keep_out`), the room for one more lane, the backend and the agent, and an
     earlier lane for the same work whose agent may still start, or a live one elsewhere on its PR."""
     project = config.load(root)
-    if args.kind == "gate" and (args.pr is None or args.head is None):
-        raise laneaction.UsageError("a gate needs both --pr and --head, so it reviews an exact head")
-    if args.head is not None and not gitrun.SHA.fullmatch(args.head):
-        raise laneaction.UsageError(f"--head must be a full commit SHA, not {args.head!r}")
-    if args.head is not None and args.kind != "gate":
-        raise laneaction.UsageError("--head is for gates; an author with --pr checks out the PR's branch")
+    check_head(args)
     if args.branch is not None and args.pr is not None:
         raise laneaction.UsageError("--branch is for a new branch; a lane with --pr works on the PR's own")
     if args.resume is not None and (args.kind != "author" or args.pr is None):
@@ -317,7 +322,9 @@ def checked(
         check_names(source, repo, args, pr, None if redispatched and args.branch else project.branch_prefix)
     except gitrun.Failed as error:  # steward's own refusals pass as they are
         raise Refusal(*denied(source, error)) from None
-    if args.kind == "gate":  # read from GitHub and the log, before anything changes
+    # Read from GitHub and the log, before anything changes; at a hosted start's home, as
+    # the log here may lag
+    if args.kind == "gate" and not hosted:
         breaker(root, repo, args.pr)
     # Dispatch: re-read from origin each time, once the source's own refusals are past, before anything
     # changes or a Run is bound.

@@ -3027,9 +3027,10 @@ different layout, over one root synced by its synced parts alone.
     could not reach is listed too, as `sent`, until its `lane.started` arrives by the sync. A `lane start
     --pr` is refused while the log here, which may lag, shows another live lane, one only `sent` too, on that
     PR or, where home can read it from origin, on its branch; a PR reader is neither refused nor counted.
-    `lane send`,
-    `reply` and `retire`, and the ack of its done, run there; none takes the lane's state from home's log,
-    which is some seconds late, but a reply names the ask it answers, the latest open one home has seen, and
+    A gate's circuit breaker (§8) is home's to check, by its own log and GitHub, before anything is on record or
+    sent, and for one sent again until its start is in the log here; that machine, whose log may lag, does not.
+    `lane send`, `reply` and `retire`, and the ack of its done, run there; none takes the lane's state from
+    home's log, which is some seconds late, but a reply names the ask it answers, the latest open one home has seen, and
     its id is its text's sha256 and that ask. ssh's exit 255 says no whole answer came: the same command again
     finishes it (a reply's with the `--ask` home then names, as the lane may have asked since), found by the
     record, which keeps the start until it is answered 0 or 5 and each message until 0, also one home's log

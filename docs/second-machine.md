@@ -309,7 +309,8 @@ restrict,command="PATH=$HOME/.local/bin:$PATH steward hosted" ssh-ed25519 <the p
 ```
 
 `PATH` there must reach `steward`, `claude`, `gh`, `git` and `tmux`, as sshd reads no login shell's. The key then
-runs steward's lane commands and nothing else.
+runs steward's lane commands and nothing else; but whoever holds it can start an agent there with that user's
+rights, so keep it as you keep that user's own keys.
 
 ## If the Linux host is gone
 

@@ -2982,18 +2982,22 @@ different layout, over one root synced by its synced parts alone.
   - Both machines sync the root (§6.3), so home sends the brief alone and never a second copy of
     `project.toml` or a rule, which would have two writers. A root there whose own differ, as one that lags or
     is not the one home syncs, starts nothing, and the start may be sent again.
-  - Its exit code tells home what happened: 0, started; 4, here already; 5, the id starts nothing any more; 1
-    or 2, refused, and may be sent again. A `lane reply` or `lane send` is taken once under the id home
-    gives it (`--given`), which starts with the text's sha256, so one cut off halfway is refused. `lane retire
-    --hosted` also uses up an id that never started there, so a start still on its way when home retired the
-    lane starts nothing.
+  - Its exit code tells home what happened, never more than is true there: 0, started; 4, here already; 5, the
+    id starts nothing any more, as once a start refused after its launch record was written; 1 or 2, refused,
+    and may be sent again. A `lane reply` or `lane send` is taken once under the id home gives it (`--given`),
+    which starts with the text's sha256, so one cut off halfway is refused. As no watcher there relaunches the
+    lane, it answers 0 only once the message was read or a supervisor runs to deliver it: sent again under its
+    id after any other answer, it relaunches the lane and is not recorded twice. `lane retire --hosted` also
+    uses up an id that never started there, so a start still on its way when home retired the lane starts
+    nothing.
   - Home's login key there is tied to `steward hosted` (sshd's forced command, `hostedlogin`): it takes the
     command the login asks for without a shell, runs `lane start --hosted`, `list`, `show`, `reply`, `send`
     and `retire`, and refuses all else. For each it drops the login's `SSH_*` variables, whose agent ends with
     the login, and takes `SSH_AUTH_SOCK` from that user's own manager (`systemctl --user`, on a Mac
-    `launchctl`), for the lane's commits and its retire's reads of origin; and, but for a start, which does so
-    itself, it reads the lease first, so a lease home took since reaches this machine before it writes.
-    Whoever holds that key can still start an agent with that user's rights.
+    `launchctl`), for the lane's commits and its retire's reads of origin; and before a `reply`, `send` or
+    `retire` it reads the lease, as a start does itself, so a lease home took since reaches this machine
+    before it writes: while origin cannot say, it does nothing and answers 1. Whoever holds that key can still
+    start an agent with that user's rights.
   - The other machine never takes the lease for it, dispatches a lane of its own, merges, or writes the
     vault or `project.toml`: every command above still refuses there, a plain `lane start` too.
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split

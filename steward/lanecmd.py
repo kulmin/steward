@@ -247,10 +247,8 @@ def send(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     body, lane = _body(args.body, args.given), lanerecord.resolve(root, args.lane)
     state = laneaction.state(root, lane)
-    if known := state.given(args.given):  # before the ask is looked for, which it answered
-        print(known)
-        return 0
-    ask = args.ask or state.open_ask()
+    known = state.given(args.given, "lane.reply", args.ask)  # whose ask it answered, so none may be open
+    ask = args.ask or (state.messages[known]["data"]["ask"] if known else state.open_ask())
     if ask is None:
         raise Refused(f"lane {args.lane} has no unanswered ask")
     if ask not in state.asks:

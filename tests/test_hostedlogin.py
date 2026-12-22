@@ -3,17 +3,18 @@ sshd runs a forced command, the lab's root being the machine without the lease."
 
 import hashlib
 import json
+import os
 import shlex
 
 import plainfixtures
 import pytest
 from helpers import steward
-from lanefixtures import hold
+from lanefixtures import git, hold
 from leasefixtures import OTHER
 from systemfixtures import write_script
 from test_hostedstart import BRIEF, LANE, argv
 
-from steward import hostedstart, lanes
+from steward import dispatch, hostedstart, lanerecord, lanes
 
 lab = plainfixtures.lab
 
@@ -89,6 +90,78 @@ def test_a_message_sent_again_under_its_id_reaches_the_lane_once_and_whole(held,
     assert (again.returncode, again.stdout) == (0, first.stdout), again.stderr
     kind = {"reply": "lane.reply", "send": "lane.message"}[action]
     assert held.kinds(LANE).count(kind) == 1 and held.call(3) is None
+
+
+@pytest.mark.parametrize("action", ["reply", "send"])
+def test_a_message_is_answered_as_taken_only_once_an_agent_runs_to_read_it(held, action):
+    # Nothing here watches the lane, so a message whose relaunch failed would wait for good
+    held.set_behaviour(
+        f"[ -e {held.tmp}/asked ] && exec steward lane heartbeat --phase on\n"
+        f"touch {held.tmp}/asked; steward lane ask --question 'Which?' --wait 0\n"
+    )
+    started(held)
+    log = dispatch.worktrees_dir(held.root) / f"{LANE}.log"
+    log.unlink()
+    log.mkdir()
+    for _ in range(2):
+        refused = tell(held, action, "That.")
+        assert refused.returncode == 1 and "send it again under its id" in refused.stderr
+    log.rmdir()
+    assert tell(held, action, "That.").returncode == 0
+    held.wait_kind(LANE, "lane.exited", 2)
+    assert "That." in held.call(2)["stdin"]
+    # Its supervisor ended without a word, as when the machine restarted; and an id is one kind's alone
+    gone = {"pid": 2**22 - 1, "pid_start": "1", "via": "background"}
+    lanerecord.update_record(held.root, LANE, supervisor=gone, exited=False)
+    assert tell(held, "send", "Then this.").returncode == 0
+    held.wait_kind(LANE, "lane.exited", 3)
+    if action == "reply":
+        assert tell(held, "send", "That.").returncode == 0
+        held.wait_kind(LANE, "lane.exited", 4)
+        assert held.kinds(LANE).count("lane.message") == 2
+
+
+def test_a_message_no_relaunch_delivers_any_more_is_never_answered_as_taken(held):
+    started(held)
+    log = dispatch.worktrees_dir(held.root) / f"{LANE}.log"
+    log.unlink()
+    log.mkdir()
+    assert tell(held, "send", "That.").returncode == 1
+    log.rmdir()
+    (sent,) = lanes.read(held.root, LANE).messages
+    for _ in range(lanes.MAX_DELIVERIES):
+        lanes.append(held.root, LANE, "lane.exited", {"delivered": [sent]}, os.environ, by=lanes.actor(LANE))
+    spent = tell(held, "send", "That.")
+    assert spent.returncode == 1 and "never read it" in spent.stderr
+
+
+def test_a_command_that_writes_does_nothing_while_origin_cannot_say_who_holds_the_lease(held):
+    # Written at an epoch home has left since, it would never count there, though answered 0
+    started(held)
+    before = held.events()
+    held.origin.rename(held.tmp / "gone")
+    retire = ("retire", LANE, "--hosted")
+    for refused in (tell(held, "reply", "That."), tell(held, "send", "That."), login(held, *retire)):
+        assert refused.returncode == 1 and "nothing is done, so send it again" in refused.stderr
+    assert held.events() == before and LANE in login(held, "list").stdout
+    (held.tmp / "gone").rename(held.origin)
+    assert login(held, *retire).returncode == 0
+
+
+def test_a_retire_of_no_lane_or_of_one_whose_record_cannot_be_read_never_says_it_is_done(held):
+    typo = login(held, "retire", "lane_typo", "--hosted")
+    assert typo.returncode == 2 and not lanerecord.records(held.root) and held.kinds("lane_typo") == []
+    started(held)
+    record = lanerecord.record_path(held.root, LANE)
+    worktree = lanerecord.record(held.root, LANE)["worktree"]
+    record.write_text("")
+    refused = login(held, "retire", LANE, "--hosted")
+    assert refused.returncode == 1 and str(record) in refused.stderr
+    # The step it names
+    git("worktree", "remove", "--force", worktree, cwd=held.source)
+    record.unlink()
+    assert login(held, "retire", LANE, "--hosted", "--by-hand").returncode == 0
+    assert held.status(LANE) == "retired"
 
 
 def test_a_start_that_arrives_after_its_home_retired_the_lane_starts_nothing(held):

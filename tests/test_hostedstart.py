@@ -15,7 +15,19 @@ from leasefixtures import OTHER, Stopped, host, machine, sync
 from startfixtures import DEFAULT, ONE_STARTED
 from systemfixtures import set_memory, write_script
 
-from steward import cli, dispatch, gitfetch, hostedstart, lanerecord, lanes, lease, plainspawn, plaintmux
+from steward import (
+    cli,
+    dispatch,
+    gitfetch,
+    hostedstart,
+    lanerecord,
+    lanes,
+    lease,
+    plain,
+    plainspawn,
+    plaintmux,
+)
+from steward.refusals import Refused
 
 # The fixtures of the plain lane tests: its root is the machine without the lease, but where a test says
 lab = plainfixtures.lab
@@ -174,10 +186,35 @@ def test_a_lease_that_moves_during_the_start_starts_no_agent(held, monkeypatch, 
         return resolve(*args, **options)
 
     monkeypatch.setattr(gitfetch, "resolve_target", moved)
-    assert start_in_process(held, monkeypatch) == 1
+    assert start_in_process(held, monkeypatch) == hostedstart.USED_UP
     assert "LEASE: held by third-0000" in capsys.readouterr().err
     assert held.kinds(LANE)[-2:] == ["lane.refused", "lane.retired"] and held.call(1) is None
     assert not (dispatch.worktrees_dir(held.root) / LANE).exists()
+
+
+@pytest.mark.parametrize(
+    ("module", "call", "error"),
+    [
+        (plain, "add_worktree", Refused("no worktree")),
+        (plain, "add_worktree", ValueError("embedded null byte")),
+        (plaintmux, "run_tmux", plaintmux.Unanswered("no answer")),
+    ],
+    ids=["no worktree", "no refusal", "tmux gave no answer"],
+)
+def test_a_start_refused_once_it_is_on_record_says_that_its_id_is_used_up(
+    held, monkeypatch, module, call, error
+):
+    # Answered 1, home would send the same start again for good, and never know that an agent may run
+    write_script(held.bin / "tmux-says", "")
+    monkeypatch.setenv("STEWARD_TMUX", "tmux-says")
+
+    def fails(*args, **options):
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, call, fails)
+        assert start_in_process(held, patch) == hostedstart.USED_UP
+    assert start(held.root).returncode == hostedstart.USED_UP and held.call(1) is None
 
 
 def test_a_hosted_start_is_refused_by_this_machine_s_memory_and_may_be_sent_again(held):

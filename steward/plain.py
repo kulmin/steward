@@ -85,31 +85,40 @@ class PlainBackend(DispatchBackend):
         return state
 
     def _deliver(self, lane: str, kind: str, data: dict, given: str | None) -> str:
-        """Append a reply or message under the lane lock, and relaunch a lane whose supervisor exited; one
-        that came here before under the id its home gave it (`given`) is that one, whatever the lane did
-        since."""
+        """Append a reply or message under the lane lock, and relaunch a lane whose supervisor exited. One its
+        home gave an id (`given`) is appended once, however often it comes, and returns only once it was read
+        or a supervisor runs to deliver it: no watcher here settles or relaunches a hosted lane."""
         with lanelock.locked(self.root, lane):
-            if given and (known := self._lane(lane).given(given)):
+            state = self._lane(lane)
+            known = state.given(given, kind, data.get("ask"))
+            if known in state.read:
                 return known
-            data |= {"given": given} if given else {}
+            if given:
+                plainspawn.resolve(self.root, lane, self.environ)
             state = self.deliverable(lane, kind)
-            if kind == "lane.reply" and state.reply_to(data["ask"]) is not None:
+            if not known and kind == "lane.reply" and state.reply_to(data["ask"]) is not None:
                 raise Refused(f"ask {data['ask']} of lane {lane} already has a reply")
             record = lanerecord.owned(self.root, lane)
-            event = lanes.append(self.root, lane, kind, data, self.environ, by="root")
-            if record.get("exited"):
+            ended = record.get("exited") or (given and not plainspawn.running(record))
+            if known and ended and known not in [message["id"] for message in state.deliverable()]:
+                raise Refused(f"lane {lane} was given {known} {lanes.MAX_DELIVERIES} times and never read it")
+            if not known:
+                data |= {"given": given} if given else {}
+                known = lanes.append(self.root, lane, kind, data, self.environ, by="root")["id"]
+            if ended:
                 try:
                     plainspawn.spawn(self.root, lane, self.environ, relaunch=True)
                 except BaseException as error:  # any: recorded all the same, said, or a resend doubles it
+                    again = "send it again under its id" if given else "do not send it again"
                     recorded = (
-                        f"{kind.removeprefix('lane.')} {event['id']} is recorded, and its agent reads it "
-                        "once the lane runs again: do not send it again"
+                        f"{kind.removeprefix('lane.')} {known} is recorded, and its agent reads it "
+                        f"once the lane runs again: {again}"
                     )
                     if isinstance(error, (*ERRORS, ValueError)):  # what `lanecmd.run` refuses with
                         raise Refusal(*Marked(refusals.parts(error)).then(f"; {recorded}")) from None
                     error.add_note(recorded)  # any other, a bug among them, keeps its type and traceback
                     raise
-        return event["id"]
+        return known
 
     def send(self, lane: str, text: str, given: str | None = None) -> str:
         return self._deliver(lane, "lane.message", {"text": text}, given)

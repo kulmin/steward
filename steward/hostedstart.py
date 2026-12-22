@@ -34,7 +34,7 @@ HERE = 4  # the lane is here already, whatever became of it since
 USED_UP = 5  # its id starts nothing any more
 
 
-class UsedUp(Refused):
+class UsedUp(refusals.Refusal):
     """The start's lane id starts nothing any more."""
 
 
@@ -50,9 +50,22 @@ def shared(root: Path, kind: str) -> str:
 def use_up(root: Path, lane: str) -> None:
     """Before its home retires a lane that never started here: its id then starts nothing here, should a start
     sent before a cut connection still arrive."""
+    if not lanes.ID.fullmatch(lane):
+        raise laneaction.UsageError(f"--hosted: the lane is not one steward writes: {lane!r}")
     with lanelock.locked(root, lane):
+        if path := _unreadable(root, lane):
+            raise Refused(
+                f"lane {lane}'s launch record ({path}) cannot be read, so nothing is stopped or retired: "
+                "stop its agent, remove its worktree and that file yourself, then retire it with --by-hand"
+            )
         if lanerecord.record(root, lane) is None and lanes.read(root, lane) is None:
             lanerecord.write_record(root, lane, {"backend": "plain", "launched": False, "retired": True})
+
+
+def _unreadable(root: Path, lane: str) -> Path | None:
+    """Where the lane's launch record is, when it is there and cannot be read."""
+    path = lanerecord.record_path(root, lane)
+    return path if lanerecord.record(root, lane) is None and os.path.lexists(path) else None
 
 
 def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
@@ -88,7 +101,7 @@ def _start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
     hosted = startchecks.Hosted(lane, (home, int(epoch)), content.decode(errors="surrogateescape"))
     with lanelock.locked(root, lane):
         record = lanerecord.record(root, lane)
-        if record is None and os.path.lexists(path := lanerecord.record_path(root, lane)):
+        if path := _unreadable(root, lane):
             raise UsedUp(
                 f"lane {lane} was started here before and its launch record ({path}) cannot be read, so its "
                 "agent may run and nothing is started or changed: once none of it runs here, start its work "
@@ -112,7 +125,14 @@ def _start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
                     "syncs; send the start again once it has: ",
                     *why,
                 )
-            return lanestart.start(root, args, environ, hosted=hosted)
+            try:
+                code = lanestart.start(root, args, environ, hosted=hosted)
+            except (*ERRORS, ValueError) as error:
+                if not os.path.lexists(lanerecord.record_path(root, lane)):
+                    raise
+                raise UsedUp(*refusals.parts(error)) from None
+            # Refused once it was on record, its id is used up: its agent may even run
+            return USED_UP if code and os.path.lexists(lanerecord.record_path(root, lane)) else code
     # Never by `launched`, which is set before anything starts, nor by the pid alone, which a relaunch that
     # tmux did not answer takes off the record of a lane that `ran`
     if not (record.get("supervisor") or {}).get("pid") and not record.get("ran"):

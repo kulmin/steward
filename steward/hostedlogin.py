@@ -29,7 +29,7 @@ def run(args: argparse.Namespace) -> int:
         words = []
     command = cli._parsed(words[1:]) if words[:2] == ["steward", "lane"] else None
     if command is None or not _sent_by_a_home(command):
-        # Never what it sent, which may be a secret
+        # Not what it sent, which only a usage error quotes, as everywhere (`cli.Dispatched`)
         said = f"`steward lane --project <root>` {', '.join(ACTIONS)}, as a home sends them"
         print(f"steward hosted: refused: this login runs only {said}", file=sys.stderr)
         return 2
@@ -37,13 +37,15 @@ def run(args: argparse.Namespace) -> int:
         root = resolve(command.project, {}, working_dir()).root
         os.chdir(root)  # where the coordinator's role is, which each of them but `list` and `show` needs
         words += ["--project", str(root)]  # the last one wins: a relative path would now name another
-        if command.action != "start":  # which reads it itself
+        if command.action in ("reply", "send", "retire"):  # a start reads it itself
             # Raises this machine's epoch to the lease's, so home counts what is written here from now on,
             # also before the sync brings its new lease; this machine holds none, which is no matter here
             with contextlib.suppress(lease.Unheld):
                 lease.hold(root, dict(os.environ))
-    except (*log.ERRORS, ValueError) as error:  # origin did not answer: the command needs no lease
-        print(log.inert(f"steward hosted: {log.recordable(*parts(error))}"), file=sys.stderr)
+    except (*log.ERRORS, ValueError) as error:  # origin did not answer, say: home would drop what it writes
+        said = log.recordable("nothing is done, so send it again: ", *parts(error))
+        print(log.inert(f"steward hosted: {said}"), file=sys.stderr)
+        return 1
     return cli.main(words[1:])
 
 

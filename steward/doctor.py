@@ -226,7 +226,7 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         )
     inbox = None
     if coordinator:  # the coordinator's pull
-        check("inbox", *doctorcoordinator.inbox(root, runs, environ, reachable))
+        check("inbox", *doctorcoordinator.inbox(runs, environ, reachable))
         inbox = {"chosen": "orca" if runs else "log", "reason": checks[-1]["detail"]}
         check("watchers", *doctorcoordinator.watchers(config.root, config.agent, environ))
         check("owner.requests", *doctorcoordinator.requests(config.root))

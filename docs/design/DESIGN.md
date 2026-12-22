@@ -1719,11 +1719,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   `pending` for good, while a retry of a wait still in flight joins it, and an orderly stop settles it as
   cut off. It took nothing, as Orca commits a take with its receipt, so the pull forgets it and takes under
   a new one, which finds all of it unread, oldest first; asked again for ever, it left the Run without a
-  waiter for hours, each message nudged for and unread (#772). Doctor's `inbox` line FAILs once the check on
-  record of a Run it pulls is 3 min past its wait, whatever keeps it there: by the clock while no inbox
-  watcher runs, and by a running one's last beat, which it writes as a tick ends, so a wait put on record
-  since is never judged, however long the host slept in it. As a drain leaves the pull to a running watcher,
-  the step then stops that one before it drains. A drain's pull, which never waits, asks a check on record that did not
+  waiter for hours, each message nudged for and unread (#772).
+  A drain's pull, which never waits, asks a check on record that did not
   wait again as any check, and one that waits (the watcher's, say) only for as long as a check that does
   not wait takes it, plus 3 s, so a slow CLI start still reaches Orca; a check it cuts off stays on record,
   held. Steward's own

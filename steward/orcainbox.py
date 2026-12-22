@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import functools
 import json
-import os
 import re
 import time
 from collections.abc import Callable
@@ -44,7 +43,6 @@ REQUEST_WAIT = range(2**31)
 # Seconds of a waiting check on record that a pull with no interval (a drain's) asks again, after the CLI's
 # start and round trip, which it times first; the check stays on record after
 REPLAY_WAIT = 3.0
-STUCK = 180.0  # seconds past its wait that a check may stay on record before doctor names it (`stuck`)
 # Bytes of a field's JSON that a report cut to fit a line keeps as it is (`_written`): with its text cut to
 # log.ERROR_BYTES, the four other fields an `inbox.message` has at most and the event around them fit
 # events.MAX_LINE
@@ -172,17 +170,6 @@ class OrcaInbox:
             for run, request in stored.items()
             if shapes.fits(request, shape) and REQUEST_ID.fullmatch(request[0])
         }
-
-    def stuck(self, run: str, at: float) -> int | None:
-        """The minutes from the last check a pull put on record to `at`, when that of `run` is still there
-        STUCK seconds past its wait, else None. A pull that works forgets each check as its wait ends, so this
-        one is refused or held at every pull, or asked by none, and nothing keeps Orca's nudge off (#772)."""
-        request = self._requests().get(run)
-        try:
-            age = at - os.lstat(cache.monitors_dir(self.root) / REQUEST).st_mtime
-        except OSError:  # none on record
-            return None
-        return round(age / 60) if request and age > request[1] / 1000 + STUCK else None
 
     def _requested(self, run: str, request: list | None) -> None:
         """Put the pull's check of `run` on record (`_request`), or, with None, forget it."""

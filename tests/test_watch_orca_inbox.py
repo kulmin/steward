@@ -2,7 +2,6 @@
 Against the fake `orca-ide` (`fakeorca.py`)."""
 
 import contextlib
-import json
 import os
 import signal
 import subprocess
@@ -10,11 +9,10 @@ import time
 
 import pytest
 from helpers import CHECKOUT, soon, steward
-from lanefixtures import OTHER
 from logfixtures import masked
-from orcafixtures import DONE, data_of, fake_orca, inbox_line, orca_send, run_mailbox, taken
+from orcafixtures import DONE, data_of, fake_orca, orca_send, run_mailbox, taken
 
-from steward import cache, inbox, lanelock, lanes, orcainbox, process
+from steward import inbox, lanelock, lanes, process
 
 
 def waiters(lab):
@@ -258,29 +256,3 @@ def test_an_orca_inbox_watcher_killed_after_its_import_loses_and_repeats_nothing
         [finished, "worker_done"],
     ]
     assert [lab.kinds(asking).count(kind) for kind in ("lane.ask", "lane.escalation")] == [1, 1]
-
-
-def test_the_step_doctor_names_for_a_running_watcher_no_pull_of_which_ends_works(orca, watching):
-    # A running watcher whose every pull Orca refuses (here one armed from another terminal) leaves its check
-    # on record and its beat goes on, while a drain leaves the pull to it: so doctor's step stops it first
-    # (#772). Followed as it reads, the drain logs what waited, and doctor is OK once the watcher is armed
-    # again.
-    lab = orca
-    lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "investigate")
-    stuck = watching("inbox", lab.root, env=OTHER)
-    record, monitor = (cache.monitors_dir(lab.root) / name for name in (orcainbox.REQUEST, "inbox.json"))
-    lab.wait(record.exists, what="the watcher's check on record")
-    orca_send(lab, lane, "escalation", "--subject", "s", "--body", "help")
-    os.utime(record, (time.time() - 600,) * 2)  # as after ten minutes of refusals
-    status, detail = inbox_line(lab)
-    stop, _, then = detail.partition("(`kill` the pid in `local/monitors/inbox.json`)")
-    assert status == "FAIL" and "no pull of it ended for 10 min" in stop, detail
-    assert "`steward inbox drain`" in then and "arm it again" in then, detail
-    os.kill(json.loads(monitor.read_text())["pid"], signal.SIGTERM)
-    assert stuck.process.wait(timeout=20) == 0
-    drained = steward("inbox", "drain", cwd=lab.root)
-    assert (drained.returncode, drained.stderr) == (0, "") and "escalation: help" in drained.stdout
-    watching("inbox", lab.root, interval=60)
-    lab.wait(lambda: waiting(lab), what="the watcher waiting on the Run's mailbox")
-    assert inbox_line(lab)[0] == "OK"

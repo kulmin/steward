@@ -239,6 +239,11 @@ def test_a_lane_retired_unstarted_or_by_hand_stays_so_whatever_that_machines_clo
     due = ("--what", "Its done", "--due", "1h", "--lane", lane)
     assert f"no lane {lane}" in steward("expect", "add", *due, cwd=lab.root).stderr
     assert connections(lab) == before
+    # One whose start was cut and that another home then retired by hand: the same start is a new lane
+    cut(lab, "before")
+    start(lab)
+    lanes.append(lab.root, sent(lab)[-1], "lane.retired", {"by_hand": True}, os.environ, by="root")
+    assert start(lab).stdout.strip() == sent(lab)[-1] and len(sent(lab)) == 4
 
 
 def test_home_sends_no_secret_and_nothing_without_the_lease_and_a_refused_start_may_be_sent_again(lab, far):
@@ -246,6 +251,7 @@ def test_home_sends_no_secret_and_nothing_without_the_lease_and_a_refused_start_
     refused = start(lab, brief=f"Use {key}.\n")
     assert refused.returncode == 1 and "GitHub token" in refused.stderr and key not in refused.stderr
     assert "names no fra, so nothing is sent" in start(lab, "--environment", "fra").stderr
+    assert all(start(lab, option, "").returncode for option in ("--environment", "--head", "--resume"))
     assert not (lab.tmp / "ssh").exists() and sent(lab) == []
     set_memory(100)
     cut(lab, "noise")

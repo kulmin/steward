@@ -98,8 +98,9 @@ def _ask(root: Path, name: str, *words: str, stdin: bytes = b"") -> int:
 
 
 def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    """The same command and brief again, until it is answered 0 or 5, is the same lane, never a second."""
-    if args.kind == "gate" or args.head or args.resume or args.agent_stopped or args.hosted:
+    """The same command and brief again is the same lane until answered 0 or 5, or the lane is retired."""
+    resumed = args.resume is not None or args.agent_stopped
+    if args.kind == "gate" or args.head is not None or resumed or args.hosted:
         raise laneaction.UsageError("--environment takes no gate, --resume or --hosted")
     name, brief = args.environment, cli.read(args.spec, "--spec")
     given = ((option, getattr(args, option)) for option in OPTIONS)
@@ -116,7 +117,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lock, cause = lanerecord.state_dir(root) / "sent.lock", "steward cannot take the lock of sent lanes"
     with locks.locked(lock, top=safefiles.local_dir(root), cause=cause):  # so the same at once is one lane
         sent = lanerecord.sent(root)
-        lane = next((each for each in sent if (record(root, each) or {}).get("request") == request), None)
+        same = (each for each in sent if (record(root, each) or {}).get("request") == request)
+        # Another home may have retired it by hand, and nothing would list its agent
+        lane = next((each for each in same if lanes.status(root, each) != "retired"), None)
         if lane is None:
             lane = lanes.new_id(environ)
             _update(root, lane, machine=name, request=request)

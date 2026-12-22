@@ -387,7 +387,7 @@ def supervise(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> 
 
 ACTIONS = {
     "start": lambda root, args, environ: (
-        farlanes if args.environment else hostedstart if args.hosted else lanestart
+        farlanes if args.environment is not None else hostedstart if args.hosted else lanestart
     ).start(root, args, environ),
     "list": laneshow.list_lanes,
     "show": laneshow.show,

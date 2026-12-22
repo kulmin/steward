@@ -1,7 +1,8 @@
 """A lane on another machine, from its home, the machine that holds the lease (DESIGN §6.2): `lane start
 --environment`, and `lane send`, `reply` and `retire` of such a lane, each run there over ssh (`hostedlogin`),
 or said that it may not have been. Home's own record of the lane (`record`), written before anything is sent,
-keeps the start (`request`) not answered yet and the messages (`pending`) not taken yet, until its retire."""
+keeps the start (`request`) until it is answered 0 or 5 and each message (`pending`) until 0, so that the same
+command again is the same one; its retire drops it."""
 
 from __future__ import annotations
 
@@ -83,9 +84,11 @@ def _ask(root: Path, name: str, *words: str, stdin: bytes = b"") -> int:
     for line in out.decode(errors="replace").splitlines():
         print(log.inert(line))
     if child.returncode == CUT:
-        # A retire may be an ack's (`inboxcmd`), which names no command to run again
-        retire = " ".join(word for word in words if word != "--hosted")
-        again = f"`steward lane {retire}`" if words[0] == "retire" else "the same command"
+        again = "the same command"
+        if words[0] == "retire":  # maybe an ack's (`inboxcmd`), which names no command to run again
+            again = f"`steward lane {' '.join(word for word in words if word != '--hosted')}`"
+        elif words[0] == "reply":  # the lane may ask again, which the same command would then answer
+            again += f" with --ask {words[-1]}"
         said = f"{name} gave no whole answer, so it may or may not have done this: once it can be reached, "
         laneaction.say(words[0], f"{said}run {again} again, which finishes it and never does it twice")
         return 1
@@ -93,7 +96,7 @@ def _ask(root: Path, name: str, *words: str, stdin: bytes = b"") -> int:
 
 
 def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    """The same command and brief again, while no answer to it came, is the same lane, never a second."""
+    """The same command and brief again, until it is answered 0 or 5, is the same lane, never a second."""
     if args.kind == "gate" or args.head or args.resume or args.agent_stopped or args.hosted:
         raise laneaction.UsageError("--environment takes no gate, --resume or --hosted")
     name, brief = args.environment, cli.read(args.spec, "--spec")
@@ -134,16 +137,16 @@ def tell(root: Path, lane: str, args: argparse.Namespace, body: str, environ: di
     """`lane send` or `reply` there, on record there once however often it is sent. A reply names its ask, the
     latest open one in home's log, which its coordinator saw, as the lane may have asked since; else the
     latest, which that machine knows the same reply to. Its id is made of its text and that ask; a message's
-    is new, and on record from before it is sent until it is taken, or home's log holds it, so the same one
-    again goes under it."""
+    is new, and on record from before it is sent until that machine answers 0 for it, so the same one again
+    goes under it, and home then says that it was the one sent before."""
     content = body.encode(errors="surrogateescape")
     scrub.check(content)
     text = hashlib.sha256(content).hexdigest()  # by which that machine knows a whole one (`lanecmd._body`)
     with lanelock.locked(root, lane):
-        found, ask, state = _kept(root, lane), None, lanes.read(root, lane)
-        # Less each the log here shows on record there: the same words since are a new message
-        pending = [each for each in found.get("pending") or [] if not (state and state.given(each))]
+        found, ask = _kept(root, lane), None
+        pending = found.get("pending") or []
         if args.action == "reply":
+            state = lanes.read(root, lane)
             ask = args.ask or (state and (state.open_ask() or next(reversed(state.asks), None)))
             if not ask:
                 raise Refused(f"lane {lane} has no ask in the log here yet; --ask names one")
@@ -155,7 +158,10 @@ def tell(root: Path, lane: str, args: argparse.Namespace, body: str, environ: di
         code = _ask(root, found["machine"], *words, stdin=content)
         if code == 0:  # any other answer may leave it on record there, undelivered
             said = f"on record on {found['machine']}{f', to ask {ask}' if ask else ''}; the line above says "
-            laneaction.say(args.action, f"{said}whether a supervisor runs the lane", lane=lane)
+            said += "whether a supervisor runs the lane"
+            if given in pending:
+                said += "; this is the message sent before, so the same command again sends a new one"
+            laneaction.say(args.action, said, lane=lane)
             _update(root, lane, pending=[each for each in pending if each != given])
     return code
 

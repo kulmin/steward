@@ -165,13 +165,17 @@ def test_a_message_that_was_cut_and_then_not_handed_on_there_reaches_the_lane_on
     log.rmdir()
     assert say().returncode == 0 and kinds(far, lane).count("lane.message") == 1
     waits(lab, far, lane, 2)
-    # Taken, the same words are a second message
+    # Taken, the same words are a second message; that one is cut, and stays the same once the log here has it
     cut(lab, "after")
     assert say().returncode == 1 and kinds(far, lane).count("lane.message") == 2
     waits(lab, far, lane, 3)
-    # So they are once the log here shows the one that was cut
     sync(far, lab.root)
-    assert say().returncode == 0 and kinds(far, lane).count("lane.message") == 3
+    again = say()
+    assert again.returncode == 0 and kinds(far, lane).count("lane.message") == 2
+    assert "the message sent before, so the same command again sends a new one" in again.stderr
+    third = say()
+    assert third.returncode == 0 and kinds(far, lane).count("lane.message") == 3
+    assert "sent before" not in third.stderr
     waits(lab, far, lane, 4)
 
 
@@ -182,11 +186,11 @@ def test_a_reply_answers_the_latest_question_home_has_seen_once_and_the_same_wor
     say = lambda words: steward("lane", "reply", lane, "--body", words, cwd=lab.root)  # noqa: E731
     assert "has no ask in the log here yet" in say("yes").stderr
     sync(far, lab.root)
+    first = next(iter(lanes.read(far, lane).asks))
     cut(lab, "after")
-    assert say("yes").returncode == 1
+    assert f"run the same command with --ask {first} again" in say("yes").stderr
     waits(lab, far, lane, 2)  # it asked again, which home has not seen
     again, refused = say("yes"), say("ok")
-    first = next(iter(lanes.read(far, lane).asks))
     assert again.returncode == 0 and f"on record on far, to ask {first};" in again.stderr
     assert refused.returncode == 1 and "already has a reply" in refused.stderr
     for exits, words in ((3, "yes"), (4, "ok"), (4, "ok")):  # with none open, the same to the last

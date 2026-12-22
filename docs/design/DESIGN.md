@@ -3025,9 +3025,12 @@ different layout, over one root synced by its synced parts alone.
     `reply` and `retire`, and the ack of its done, run there; none takes the lane's state from home's log,
     which is some seconds late, but a reply names the ask it answers, the latest open one home has seen, and
     its id is its text's sha256 and that ask. ssh's exit 255 says no whole answer came: the same command again
-    finishes it, found by the record, which keeps the start until it is answered and each message until it is
-    on record there. Once retired there, or `--by-hand`, home logs `lane.retired` itself, after all of the
-    lane it has seen, and drops the record; the lane stays retired, whatever that machine's clock says.
+    finishes it (a reply's with the `--ask` home then names, as the lane may have asked since), found by the
+    record, which keeps the start until it is answered 0 or 5 and each message until 0, also one home's log
+    shows on record there: at that 0 home says it was the one sent before. Once retired there, or `--by-hand`,
+    home logs `lane.retired` itself, after all of the lane it has seen, and drops the record; the lane stays
+    retired, whatever that machine's clock says. A machine that took the lease over has no such record, so it
+    retires the lane, one still `sent` too, `--by-hand`.
   - The other machine never takes the lease for it, dispatches a lane of its own, merges, or writes the
     vault or `project.toml`: every command above still refuses there, a plain `lane start` too.
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split

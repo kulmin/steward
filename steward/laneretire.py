@@ -148,9 +148,11 @@ def retire(
     # and repo, its supervisor's pid and its dispatch, and even a lane.retired that would skip the stop.
     launch = lanerecord.record(root, lane)
     if launch is None:
-        if lanes.status(root, lane) == "retired":  # as one sent that never started; never one parked
+        status = lanes.status(root, lane)  # which knows one sent that never started, and one parked
+        if status is None:
+            raise Refused(f"no lane {lane} in {root}")
+        if status == "retired":
             return f"{lane} is already retired"
-        laneaction.state(root, lane)  # refused for no lane
         if not by_hand:
             raise Refused(
                 lanerecord.LEGACY.format(lane=lane)

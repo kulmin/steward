@@ -11,7 +11,7 @@ from helpers import steward
 from orcafixtures import KEY, KEY_WITHHELD, STAYS, commands, data_of, orca_calls, worker_running
 from wording import STEP
 
-from steward import lanecmd, lanerecord, orca, orcaterminals, orcaworkers
+from steward import lanerecord, log, orca, orcaterminals, orcaworkers
 from steward.orcabackend import OrcaBackend
 
 # The fixtures of the Orca lane tests
@@ -262,4 +262,4 @@ def test_a_stop_names_what_orca_said_only_after_its_cause_and_step(project, monk
         said = backend._fence(lane, lanerecord.owned(project, lane), failed, "ctx_1")
     else:
         said = backend.stop(lane, False)
-    assert lanecmd.recordable(*said) == told.format(lane=lane, step=STEP)
+    assert log.recordable(*said) == told.format(lane=lane, step=STEP)

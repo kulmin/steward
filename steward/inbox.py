@@ -182,7 +182,7 @@ def _pull(
 def kept(root: Path) -> set[str]:
     """The Runs that may hold a message no pull logged: a Run is kept from each batch a pull of it is
     handed (`orcainbox.OrcaInbox.inbox`), and from the retire that ends its last live lane on this host, once
-    that lane's agent is stopped (`lanecmd`), until a pull of it is handed none or the owner drops it
+    that lane's agent is stopped (`lanerun.retire`), until a pull of it is handed none or the owner drops it
     (`--drop`); nothing else (an Orca error, a refusal, no answer) changes that. Each is pulled, whether a
     live lane records it or not, so a message a lane sent before its retire is logged, however late a pull
     reads it (#140, #143)."""

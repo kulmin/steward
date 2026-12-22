@@ -4,7 +4,7 @@ import os
 
 import pytest
 from helpers import steward
-from logfixtures import LATER, T0, expect, forge, logged, planted, report
+from logfixtures import LATER, NEED, T0, expect, forge, logged, planted, report
 
 from steward import cache, events, lanes
 from steward.expectwatch import tick as expectations_tick
@@ -53,6 +53,16 @@ def test_an_expectation_closed_while_its_check_runs_prints_nothing(project, watc
     watcher.quiet()
     too_long = steward("expect", "add", "--what", "x" * 5000, "--due", "1h", cwd=project)
     assert too_long.returncode == 1 and "4096" in too_long.stderr  # refused, never shown as a blob ref
+
+
+@pytest.mark.parametrize(
+    "command", [("expect", "add", "--what", "x", "--due", "1h"), ("owner", "request", *NEED)]
+)
+def test_a_refused_check_leaves_no_file_of_its_command(project, command):
+    for check in ("curl -H ghp_" + "A1b2" * 9, "echo \udcff"):  # a secret, and one that is not UTF-8
+        refused = steward(*command, "--check", check, cwd=project)
+        assert refused.returncode == 1 and refused.stderr.startswith(f"steward {command[0]} {command[1]}: ")
+        assert not list((cache.monitors_dir(project) / "checks").glob("*"))
 
 
 @pytest.mark.parametrize("unusable", ["undecodable", "directory", "fifo", "nul", "too long"])

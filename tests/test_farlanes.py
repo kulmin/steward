@@ -156,10 +156,16 @@ def test_a_live_author_of_a_pr_there_sent_or_synced_keeps_a_second_from_starting
 
 def test_a_live_author_here_keeps_home_from_sending_a_second_for_the_pr_it_opened(lab, far):
     lab.set_behaviour("steward lane ask --question 'Which?' --wait 0\n")
+    cut(lab, "before")
+    start(lab, "--pr", "9")
+    first = sent(lab)
     lane = lab.started("--kind", "author")  # started with no PR, so its branch tells
     git("commit", "--quiet", "--allow-empty", "-m", "its work", cwd=lab.seed)
     git("push", "origin", f"HEAD:refs/heads/steward/{lane.lower()}", "HEAD:refs/pull/9/head", cwd=lab.seed)
-    assert f"`steward lane retire {lane}`" in start(lab, "--pr", "9").stderr and sent(lab) == []
+    assert f"`steward lane retire {lane}`" in start(lab, "--pr", "9").stderr  # the first sent again
+    assert start(lab, "--pr", "9", brief="Another.\n").returncode and sent(lab) == first
+    git("remote", "set-url", "origin", "git@github.com:kulmin/app.git", cwd=lab.root / "src" / "app")
+    assert start(lab, "--pr", "7").returncode == 0  # where home cannot read origin, the number tells
 
 
 def test_only_a_lane_of_the_same_repo_and_of_an_id_steward_writes_keeps_a_start_off_a_pr(lab):

@@ -127,9 +127,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         same = (each for each in sent if (record(root, each) or {}).get("request") == request)
         # Another home may have retired it by hand, and nothing would list its agent
         lane = next((each for each in same if lanes.status(root, each) != "retired"), None)
+        if pr is not None:  # one sent again too: another may have taken the PR since
+            lanes.untaken(root, repo.name, pr, branch, own=lane)
         if lane is None:
-            if pr is not None:
-                lanes.untaken(root, repo.name, pr, branch)
             lane = lanes.new_id(environ)
             _update(root, lane, machine=name, request=request)
         if not lanes.history(root, lane):  # a start cut off between the two too

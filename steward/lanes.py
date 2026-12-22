@@ -260,14 +260,17 @@ def status(root: Path, lane: str) -> str | None:
     return row and row["status"]
 
 
-def untaken(root: Path, repo: str, pr: int, branch: str | None, besides: str | None = None) -> None:
+def untaken(
+    root: Path, repo: str, pr: int, branch: str | None, *, own: str | None = None, besides: str | None = None
+) -> None:
     """Refuse a start on PR `pr` of `repo`, on `branch` where the start knows it, while the log here shows a
-    live lane on either, no PR reader, on any host but `besides`, where git keeps a second one off."""
+    live lane on either, no PR reader, but `own`, the lane a start sent again has, and those of the host
+    `besides`, where git keeps a second one off."""
     with contextlib.closing(cache.refresh(root)) as connection:
         live = connection.execute(
-            "SELECT id FROM lanes WHERE repo_id = ? AND (pr = ? OR branch = ?) AND host IS NOT ?"
-            f" AND kind NOT IN {PR_READERS} AND status NOT IN {TERMINAL}",
-            (repo, pr, branch, besides),
+            "SELECT id FROM lanes WHERE repo_id = ? AND (pr = ? OR branch = ?) AND id IS NOT ?"
+            f" AND host IS NOT ? AND kind NOT IN {PR_READERS} AND status NOT IN {TERMINAL}",
+            (repo, pr, branch, own, besides),
         ).fetchall()
     for (lane,) in live:
         if ID.fullmatch(lane):  # any other is text a lane wrote, which no command may name

@@ -21,9 +21,8 @@ project = doctorfixtures.project
 def test_doctor_names_each_process_in_a_deleted_lane_worktree_of_the_project_and_no_other(
     project, tmp_path, monkeypatch, fake_bin, platform
 ):
-    # Named by their folder: a lane's, retired or not; one below a tree Orca moved aside to delete; and a
-    # retired lane's whose folder was made again since, which only Linux tells. Never one in a live lane's
-    # tree, in a directory deleted there too, in another project's deleted lane worktree, or elsewhere.
+    # Named: in a lane's; below a tree Orca moved aside to delete; in a retired lane's made again, which only
+    # Linux tells. Never: in a live lane's, or a directory deleted there; in another project's, or elsewhere.
     if platform == "linux":
         needs("/proc")
     top, trash = dispatch.worktrees_dir(project), f".orca-trash-{uuid.UUID(int=0)}"
@@ -46,15 +45,17 @@ def test_doctor_names_each_process_in_a_deleted_lane_worktree_of_the_project_and
         rows = "".join(f"p{child.pid}\nfcwd\nn{os.path.realpath(at)}\n" for at, child in running.items())
         write_script(fake_bin / "lsof", f"cat <<'ROWS'\n{rows}ROWS")
         monkeypatch.setattr(sys, "platform", platform)
-        launches = {again.name: {"retired": True}, live.name: {}}
+        removing = {"worktree": str(top / "lane_01S"), "removing": True}
+        launches = {again.name: {"retired": True}, "lane_01S": removing}
         found = ["".join(said) for said in doctorlanes.left_processes(project, launches)]
+        removing["removing"] = False  # lost, not removed: `lane.worktree` names it
+        assert len(doctorlanes.left_processes(project, launches)) == len(named) - 1
         if os.geteuid() != 0:  # root looks up all: a tree steward cannot look up may be there, so none in it
             top.chmod(0)
             try:
-                (only,) = doctorlanes.left_processes(project, launches)
+                assert doctorlanes.left_processes(project, launches) == []
             finally:
                 top.chmod(0o755)
-            assert only[0].startswith(f"process {running[again].pid}, ")  # the retired lane's
         lister = "ps" if platform == "linux" else "lsof"
         write_script(fake_bin / lister, "echo it failed >&2; exit 1")  # doctor still reports all else
         (untold,) = doctorlanes.left_processes(project, launches)

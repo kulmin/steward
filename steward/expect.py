@@ -41,6 +41,7 @@ from steward import (
     locks,
     log,
     safefiles,
+    scrub,
 )
 from steward.config import parse_duration
 from steward.lanes import as_text
@@ -117,8 +118,9 @@ def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def write_check(root: Path, path: Path | None, command: str) -> None:
-    """This host's copy of a check command, at its `check_path`; a blank one would always pass."""
-    cli.filled(command, "--check")
+    """This host's copy of a check command, at its `check_path`; a blank one would always pass, and a
+    secret-shaped or non-UTF-8 one is refused before the file is made (#801)."""
+    scrub.check(cli.filled(command, "--check"))
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL  # never through a link, here or on the way
     descriptor = safefiles.regular(path, flags, 0o600, top=safefiles.local_dir(root))
     with os.fdopen(descriptor, "w", encoding="utf-8") as file:

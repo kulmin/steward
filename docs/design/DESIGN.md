@@ -3015,6 +3015,14 @@ different layout, over one root synced by its synced parts alone.
     `retire` it reads the lease, as a start does itself, so a lease home took since reaches this machine
     before it writes: while origin cannot say, it does nothing and answers 1. Whoever holds that key can still
     start an agent with that user's rights.
+  - At home, `lane start --environment <name>` sends it to that machine of `project.toml`'s `[[machines]]` (a
+    `name`, its `ssh` address and the project's `root` there) over ssh (`farlanes`), never with a forwarded
+    agent. Home first writes a record of its own (`local/lanes/<lane>.far.json`) and `lane.sent`, so a lane it
+    could not reach is listed too, as `sent`, until its `lane.started` arrives by the sync. `lane send`,
+    `reply` and `retire`, and the ack of its done, run there; none takes the lane's state from home's log,
+    which is some seconds late, but a reply names the ask it answers, the latest open one home has seen. ssh's
+    exit 255 says no whole answer came: the same command again finishes it, found by the record, which keeps
+    the start until it is answered and each message until it is on record there.
   - The other machine never takes the lease for it, dispatches a lane of its own, merges, or writes the
     vault or `project.toml`: every command above still refuses there, a plain `lane start` too.
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split

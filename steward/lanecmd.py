@@ -16,6 +16,7 @@ from steward import (
     dispatch,
     environment,
     expect,
+    farlanes,
     hostedstart,
     laneaction,
     lanerecord,
@@ -89,6 +90,11 @@ def configure(parser: argparse.ArgumentParser) -> None:
     start.add_argument("--model", help="the agent's model")
     start.add_argument("--effort", help="the agent's reasoning effort")
     start.add_argument("--spec", required=True, metavar="<file>|-", help="the brief, from a file or stdin")
+    start.add_argument(
+        "--environment",
+        metavar="<machine>",
+        help="put the lane on this machine of project.toml's [[machines]], over ssh (no gate, no --resume)",
+    )
     start.add_argument(
         "--hosted",
         nargs=5,
@@ -239,6 +245,8 @@ def _own_lane(root: Path, environ: Mapping[str, str]) -> str:
 def send(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     # a blank body is refused whatever the lane
     body, lane = _body(args.body, args.given), lanerecord.resolve(root, args.lane)
+    if farlanes.record(root, lane):
+        return farlanes.tell(root, lane, args, body, environ)
     # Orca's message id
     print(log.inert(laneaction.owner_backend(root, lane, environ).send(lane, body, args.given)))
     return 0
@@ -246,6 +254,8 @@ def send(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     body, lane = _body(args.body, args.given), lanerecord.resolve(root, args.lane)
+    if farlanes.record(root, lane):
+        return farlanes.tell(root, lane, args, body, environ)
     state = laneaction.state(root, lane)
     known = state.given(args.given)  # whose ask it answered, so none may be open
     ask = args.ask or (state.messages[known]["data"].get("ask") if known else state.open_ask())
@@ -268,6 +278,8 @@ def retire(
 ) -> int:
     """`lane retire` of `lane`, as its options say; the ack of its done too (`inboxcmd`)."""
     lane = lanerecord.resolve(root, lane)
+    if farlanes.record(root, lane):
+        return farlanes.retire(root, lane, environ, agent_stopped=agent_stopped, by_hand=by_hand)
     if hosted:
         hostedstart.use_up(root, lane)
     try:
@@ -370,9 +382,9 @@ def supervise(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> 
 
 
 ACTIONS = {
-    "start": lambda root, args, environ: (hostedstart if args.hosted else lanestart).start(
-        root, args, environ
-    ),
+    "start": lambda root, args, environ: (
+        farlanes if args.environment else hostedstart if args.hosted else lanestart
+    ).start(root, args, environ),
     "list": laneshow.list_lanes,
     "show": laneshow.show,
     "send": send,

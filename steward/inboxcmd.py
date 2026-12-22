@@ -18,6 +18,7 @@ from steward import (
     blobs,
     cache,
     events,
+    farlanes,
     inbox,
     inboxlog,
     lanecmd,
@@ -84,10 +85,11 @@ def run(args: argparse.Namespace) -> int:
             for start in range(0, len(args.ack), lanes.BATCH):  # bounded, so each event stays under 4 KB
                 acked = {"deliveries": args.ack[start : start + lanes.BATCH]}
                 events.append(root, "inbox.acked", actor="root", data=acked, environ=environ)
-            # Each lane whose done the coordinator acknowledged it processed, which this host launched and has
-            # not retired, is retired, as the coordinator retired it by hand (#544), unless a handoff parks
-            # it (`parking`), whose park retires it. Its retire keeps a tree that holds work, the lane
-            # stopped, and says so, as `lane retire` does; one lane's refusal is said, and the drain goes on.
+            # Each lane whose done the coordinator acknowledged it processed, which this host launched, here
+            # or on another machine, and has not retired, is retired, as the coordinator retired it by hand
+            # (#544), unless a handoff parks it (`parking`), whose park retires it. Its retire keeps a tree
+            # that holds work, the lane stopped, and says so, as `lane retire` does; one lane's refusal is
+            # said, and the drain goes on.
             launched = lanerecord.records(root)
             for lane in dict.fromkeys(
                 (row["subject"] or "").removeprefix("lane:")
@@ -95,7 +97,7 @@ def run(args: argparse.Namespace) -> int:
                 for row in known[ident]
                 if row and row["kind"] == "lane.done"
             ):
-                launch = launched.get(lane, {"retired": True})
+                launch = launched.get(lane, {"retired": farlanes.record(root, lane) is None})
                 if launch.get("retired") or launch.get("parking"):
                     continue
                 try:

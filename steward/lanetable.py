@@ -16,6 +16,18 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
     kind = event["kind"]
     if kind in ROOT_KINDS and event.get("actor") != "root":
         return
+    if kind == "lane.sent":  # to another machine, whose `lane.started` replaces it, whichever comes first
+        connection.execute(
+            "INSERT OR IGNORE INTO lanes(id, host, kind, repo_id, pr, issue, status, started_at)"
+            " VALUES (?,?,?,?,?,?,'sent',?)",
+            (
+                lane,
+                *(as_text(data.get(key)) for key in ("machine", "kind", "repo")),
+                *(as_int(data.get(key)) for key in ("pr", "issue")),
+                as_text(event.get("ts")),
+            ),
+        )
+        return
     if kind == "lane.started":
         connection.execute(
             "INSERT OR REPLACE INTO lanes(id, host, kind, repo_id, pr, issue, spec_blob, rules, base_ref,"
@@ -109,6 +121,7 @@ def _project(connection: sqlite3.Connection, event: dict) -> None:
 
 
 for _kind in (
+    "lane.sent",
     "lane.started",
     "lane.supervisor",
     "lane.session",

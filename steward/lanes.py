@@ -21,9 +21,10 @@ TERMINAL = ("done", "failed", "stopped", "retired", "parked")
 # Kinds only the agent itself writes: one of them after a relaunch shows it read what the relaunch delivered.
 AGENT_KINDS = ("lane.heartbeat", "lane.ask", "lane.read", "lane.done", "lane.escalation")
 MESSAGE_KINDS = ("lane.reply", "lane.message")
-# Kinds that count only from root, which `handoff --park` and `lane redispatch` write: one of a lane's
-# actor is no event, so a lane never makes itself parked, nor another lane started in its place (DESIGN §2)
-ROOT_KINDS = ("lane.parked", "lane.redispatched")
+# Kinds that count only from root, which `handoff --park`, `lane redispatch` and `lane start --environment`
+# write: one of a lane's actor is no event, so a lane never makes itself parked, nor another lane started in
+# its place (DESIGN §2)
+ROOT_KINDS = ("lane.parked", "lane.redispatched", "lane.sent")
 # A relaunch delivers an unacknowledged message again (at least once), but never more than this many times.
 MAX_DELIVERIES = 3
 ID = re.compile(f"lane_[{events.CROCKFORD}]{{26}}")  # a lane id as `new_id` makes it

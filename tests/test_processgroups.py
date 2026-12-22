@@ -62,6 +62,23 @@ sys.stdin.read()
         leader.wait()
 
 
+def test_a_group_whose_leader_was_just_started_is_ended(monkeypatch):
+    # Popen and tmux may answer before what they started shows its own command line: on a busy machine a
+    # supervisor steward had just started was not signalled, and said to "may still run" (#814). This leader
+    # shows another's until it runs the supervisor's, whose words the quotes keep out of it.
+    monkeypatch.setattr(process, "EXEC_WAIT", WAIT)
+    starting = "sleep 0.5; exec sh -c 'sleep 60; :' lane super''vise lane_x"
+    leader = subprocess.Popen(["sh", "-c", starting], start_new_session=True)
+    try:
+        started = {"pid": leader.pid, "pid_start": process.start_time(leader.pid)}
+        plainspawn.end_supervisor("lane_x", {"supervisor": started})
+        assert leader.wait(WAIT) < 0
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(leader.pid, signal.SIGKILL)
+        leader.wait()
+
+
 @pytest.mark.parametrize("left", ["the lane's", "another group's", "no start on record"])
 def test_a_group_whose_leader_is_gone_is_ended_only_through_a_member_of_the_lanes(left):
     # A group whose leader is gone is the recorded supervisor's only through a member steward marked, started

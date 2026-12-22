@@ -183,6 +183,8 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
             check("lane.tmp", "WARN", *left)
         for left in doctorlanes.unlive_folders(config.root):
             check("lane.folder", "WARN", *left)
+        for left in doctorlanes.left_processes(config.root, launches):
+            check("lane.process", "WARN", *left)
         why = plaintmux.unlistenable(plaintmux.server(config.root))
         if why and chosen == "plain" and plaintmux.tmux(environ):  # what `plainspawn.spawn` refuses
             check("tmux.server", "FAIL", why, "; until then, `lane start` refuses")

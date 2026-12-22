@@ -19,7 +19,19 @@ from helpers import steward
 from rootfixtures import SAMPLES
 from systemfixtures import write_script
 
-from steward import cache, dispatch, lanelock, lanerecord, lanes, lease, plainspawn, plaintmux, process
+from steward import (
+    cache,
+    dispatch,
+    lanelock,
+    lanerecord,
+    lanes,
+    lease,
+    locks,
+    plainspawn,
+    plaintmux,
+    process,
+    safefiles,
+)
 
 HAS_TMUX = shutil.which("tmux") is not None
 # How long Lab.wait waits once nothing it waits for runs, and the most it waits on a lane however long the
@@ -171,6 +183,17 @@ class Lab:
         """Wait until the plain lane's supervisor wrote `ran` to its launch record, as it may after the start
         returned: a test that compares or rewrites the record while the agent runs waits first (#786)."""
         self.wait(lambda: lanerecord.owned(self.root, lane).get("ran"), what="`ran` on record", lane=lane)
+
+    def write_record(self, lane, text=None, *, without=()):
+        """Make `text`, which may be no record, the lane's whole launch record, or drop the keys `without`
+        from the one it has, as an older steward's lacks them. Written as `lanerecord.update_record` does: a
+        `write_text` empties the file first, which a supervisor may read just then (#795)."""
+        path, local = lanerecord.record_path(self.root, lane), safefiles.local_dir(self.root)
+        with locks.locked(path.with_name(f"{lane}.launch.lock"), top=local, cause="held"):
+            if text is None:
+                record = lanerecord.owned(self.root, lane)
+                text = json.dumps({key: record[key] for key in record if key not in without})
+            safefiles.replace(path, text, top=local)
 
     def running(self, lane):
         """Whether the lane's plain supervisor (as steward judges it) or the fake Orca's worker of it still

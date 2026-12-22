@@ -1,7 +1,6 @@
 """`steward handoff --park` (`handoffpark`): each live lane told to park, waited for and parked, or, before
 any lane is told, each case parking cannot change refused by name; a live gate parked as it is, never told."""
 
-import json
 import os
 import shutil
 import subprocess
@@ -141,15 +140,11 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
         if state in SECOND:
             told.append(second := lab.started("--kind", "author", spec="Do the other thing."))
             lab.wait_ran(second)  # so no write of its supervisor's comes after a case's
-            path = lanerecord.record_path(lab.root, second)
-            record = json.loads(path.read_text())
         if state == "unbriefed":
             sha = blobs.ref(b"Do the other thing.").removeprefix(blobs.PREFIX)
             (lab.root / "state" / "blobs" / sha[:2] / sha).unlink()
         elif state == "unrecorded":
-            path.write_text(
-                json.dumps({key: record[key] for key in record if key not in ("slug", "started")})
-            )
+            lab.write_record(second, without=("slug", "started"))
         elif state == "exited":
             lanerecord.update_record(lab.root, second, exited=True, session=None)
         elif state == "unresolved":
@@ -241,8 +236,7 @@ def test_a_park_of_a_lane_whose_record_names_no_repo_asks_the_origin_project_tom
     )
     lane = lab.started("--kind", "author")
     lab.wait_ran(lane)
-    path = lanerecord.record_path(lab.root, lane)  # as an older steward's names none (#125)
-    path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "slug"}))
+    lab.write_record(lane, without=("slug",))  # as an older steward's names none (#125)
     try:
         told(lab, monkeypatch, capsys, lane)
         park(capsys)

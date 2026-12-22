@@ -300,9 +300,10 @@ session at the root and arm the monitors, as the `steward-coordinator` skill say
 ## Or let the second machine only run lanes
 
 The coordinator stays where it is, and starts single lanes on the second machine over ssh. That machine needs
-steps 1 to 3, tmux, and `claude`, `gh` and git's signing set up for its own user; it needs neither Orca nor
-the lease. Make a login key for this alone on the coordinator's machine, and put its public half in
-`~/.ssh/authorized_keys` on the second one, on one line, tied to steward:
+steps 1 to 3, tmux, and `claude`, `gh` and git's signing set up for its own user, `gh` with the GitHub account
+used here, as no other account's review counts as a gate's verdict; it needs neither Orca nor the lease. Make
+a login key for this alone on the coordinator's machine, and put its public half in `~/.ssh/authorized_keys`
+on the second one, on one line, tied to steward:
 
 ```
 restrict,command="PATH=$HOME/.local/bin:$PATH steward hosted" ssh-ed25519 <the public key> <a name>
@@ -321,7 +322,8 @@ ssh = "far"
 root = "~/Projects/<project>"
 ```
 
-Then `steward lane start --environment far` starts a lane there, and `lane send`, `reply` and `retire` act there.
+Then `steward lane start --environment far` starts a lane there, a gate too, and `lane send`, `reply` and `retire`
+act there.
 When a connection was cut, run again the command home names: it finishes the first, and never does it twice.
 Once that machine has answered 0, the same `lane start` is a new lane and the same `lane send` a new message.
 If that machine is gone for good, `steward lane retire <lane> --by-hand` records the lane retired at home alone;

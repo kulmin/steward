@@ -98,7 +98,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     start.add_argument(
         "--environment",
         metavar="<machine>",
-        help="put the lane on this machine of project.toml's [[machines]], over ssh (no gate, no --resume)",
+        help="put the lane on this machine of project.toml's [[machines]], over ssh (no --resume)",
     )
     start.add_argument(
         "--hosted",

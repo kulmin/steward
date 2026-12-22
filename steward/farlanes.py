@@ -21,6 +21,7 @@ from steward import (
     config,
     events,
     expect,
+    gate,
     gitfetch,
     hostedstart,
     laneaction,
@@ -34,6 +35,7 @@ from steward import (
     safefiles,
     scrub,
     shapes,
+    startchecks,
 )
 from steward.refusals import Refused, escaped
 
@@ -43,7 +45,7 @@ SSH += ("-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "Server
 CUT = 255  # ssh's own exit: it never connected, or the connection ended before the command did
 RECORD = {"machine": str, "request": str, "pending": [str]}
 # The options of `lane start` the machine is given as they are
-OPTIONS = ("kind", "repo", "issue", "pr", "base", "branch", "due", "agent", "model", "effort")
+OPTIONS = ("kind", "repo", "issue", "pr", "head", "base", "branch", "due", "agent", "model", "effort")
 
 
 def record(root: Path, lane: str) -> dict | None:
@@ -102,8 +104,9 @@ def _ask(root: Path, name: str, *words: str, stdin: bytes = b"") -> int:
 def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     """The same command and brief again is the same lane until answered 0 or 5, or the lane is retired."""
     resumed = args.resume is not None or args.agent_stopped
-    if args.kind == "gate" or args.head is not None or resumed or args.hosted:
-        raise laneaction.UsageError("--environment takes no gate, --resume or --hosted")
+    if resumed or args.hosted:
+        raise laneaction.UsageError("--environment takes no --resume or --hosted")
+    startchecks.check_head(args)
     name, brief = args.environment, cli.read(args.spec, "--spec")
     given = ((option, getattr(args, option)) for option in OPTIONS)
     words = [f"--{option}={value}" for option, value in given if value is not None]
@@ -129,6 +132,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         lane = next((each for each in same if lanes.status(root, each) != "retired"), None)
         if pr is not None:  # one sent again too: another may have taken the PR since
             lanes.untaken(root, repo.name, pr, branch, own=lane)
+        # One sent again too, until the log here shows its start: its own verdict must not refuse it
+        if args.kind == "gate" and (lane is None or lanes.status(root, lane) == "sent"):
+            gate.breaker(root, repo, args.pr)
         if lane is None:
             lane = lanes.new_id(environ)
             _update(root, lane, machine=name, request=request)

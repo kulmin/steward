@@ -30,20 +30,20 @@ from steward.refusals import Marked, Written
 NAMED = 5  # processes doctor names at most, a line each
 
 
+def _gone(worktree: Path | str) -> bool:
+    """Whether `worktree` is gone: one steward cannot look up may still be there, so it is not."""
+    try:
+        os.stat(worktree)
+    except OSError as error:
+        return isinstance(error, (FileNotFoundError, NotADirectoryError))
+    return False
+
+
 def missing_worktrees(launches: dict[str, dict]) -> list[str]:
     """Each lane this host launched and has not retired whose worktree is gone, so a loss surfaces before the
     lane escalates. The launch record names the worktree, as for every owner-side action. A start that has
     launched no agent yet (`launched`, absent from an older steward's record) records its worktree before
-    making it, and has no work there to lose, nor has one a removal of steward's took (`removing`). One
-    steward cannot look up may still be there, so it is not called missing."""
-
-    def gone(worktree: str) -> bool:
-        try:
-            os.stat(worktree)
-        except OSError as error:
-            return isinstance(error, (FileNotFoundError, NotADirectoryError))
-        return False
-
+    making it, and has no work there to lose, nor has one a removal of steward's took (`removing`)."""
     return [
         f"{lane}'s worktree {launch['worktree']} is missing, and with it any work no remote has; "
         f"once that is accounted for, run `steward lane retire {lane}`"
@@ -52,7 +52,7 @@ def missing_worktrees(launches: dict[str, dict]) -> list[str]:
         and launch.get("launched", True)
         and not launch.get("retired")
         and not launch.get("removing")
-        and gone(launch["worktree"])
+        and _gone(launch["worktree"])
     ]
 
 
@@ -177,7 +177,7 @@ def left_processes(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...
             gone = Path(cwd.removesuffix(" (deleted)"))  # as Linux marks it
             for folder in (gone, *gone.parents):
                 if samefile.same(folder.parent, top) and (
-                    launches.get(folder.name, {}).get("retired") or not os.path.lexists(folder)
+                    launches.get(folder.name, {}).get("retired") or _gone(folder)
                 ):
                     folders[pid] = folder
         used = process.usage(folders)
@@ -189,8 +189,9 @@ def left_processes(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...
     for pid, (age, mib, program) in largest[:NAMED]:
         said = (
             f"process {pid}, running for {age} with {mib} MiB, still works in a deleted lane worktree; look "
-            f"at it with `ps -o lstart=,command= -p {pid}`, end it with `kill {pid}` if the lane started it, "
-            "and name it to the owner if it is theirs (a tmux server that lists a session of theirs, say)"
+            f"at it with `ps -o lstart=,command= -p {pid}`, end it with `kill {pid}` if the lane started it "
+            f"(check it again with that `ps`, then `kill -9 {pid}` if it runs on), and name it to the owner "
+            "if it is theirs (a tmux server that lists a session of theirs, say)"
         )
         line = Marked((said,)).marked("The program", Written(program))
         found.append(line.marked("The worktree", Written(str(folders[pid]))))

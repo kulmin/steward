@@ -48,9 +48,17 @@ def test_doctor_names_each_process_in_a_deleted_lane_worktree_of_the_project_and
         monkeypatch.setattr(sys, "platform", platform)
         launches = {again.name: {"retired": True}, live.name: {}}
         found = ["".join(said) for said in doctorlanes.left_processes(project, launches)]
-        write_script(fake_bin / "ps", "echo ps failed >&2; exit 1")  # doctor still reports all else
+        if os.geteuid() != 0:  # root looks up all: a tree steward cannot look up may be there, so none in it
+            top.chmod(0)
+            try:
+                (only,) = doctorlanes.left_processes(project, launches)
+            finally:
+                top.chmod(0o755)
+            assert only[0].startswith(f"process {running[again].pid}, ")  # the retired lane's
+        lister = "ps" if platform == "linux" else "lsof"
+        write_script(fake_bin / lister, "echo it failed >&2; exit 1")  # doctor still reports all else
         (untold,) = doctorlanes.left_processes(project, launches)
-        assert "cannot tell" in untold[0] and untold[-1] == "ps failed"
+        assert "cannot tell" in untold[0] and untold[-1] == "it failed"
     finally:
         for child in running.values():
             child.kill()

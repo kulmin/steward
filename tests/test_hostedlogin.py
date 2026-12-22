@@ -110,6 +110,12 @@ def test_what_a_command_writes_here_carries_the_lease_its_home_took_since(held):
     held.wait_kind(LANE, "lane.exited", 2)
 
 
+def test_a_project_path_relative_to_the_login_s_folder_names_that_project(held):
+    asked = f"steward lane --project {held.root.relative_to(held.tmp)} list"
+    ran = steward("hosted", cwd=held.tmp, env={"SSH_ORIGINAL_COMMAND": asked})
+    assert (ran.returncode, ran.stderr) == (0, "")
+
+
 @pytest.mark.parametrize(
     "asked",
     [

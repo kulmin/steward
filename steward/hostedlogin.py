@@ -36,6 +36,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(command.project, {}, working_dir()).root
         os.chdir(root)  # where the coordinator's role is, which each of them but `list` and `show` needs
+        words += ["--project", str(root)]  # the last one wins: a relative path would now name another
         if command.action != "start":  # which reads it itself
             # Raises this machine's epoch to the lease's, so home counts what is written here from now on,
             # also before the sync brings its new lease; this machine holds none, which is no matter here

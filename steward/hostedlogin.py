@@ -10,8 +10,9 @@ import os
 import shlex
 import subprocess
 import sys
+from pathlib import Path
 
-from steward import cli, lease, log
+from steward import cli, laneaction, lanerecord, lease, log, plainrelaunch, plainspawn
 from steward.project import resolve, working_dir
 from steward.refusals import parts
 
@@ -46,7 +47,10 @@ def run(args: argparse.Namespace) -> int:
         said = log.recordable("nothing is done, so send it again: ", *parts(error))
         print(log.inert(f"steward hosted: {said}"), file=sys.stderr)
         return 1
-    return cli.main(words[1:])
+    code = cli.main(words[1:])
+    if command.action in ("reply", "send"):
+        _relaunched(root, command.lane)
+    return code
 
 
 def _sent_by_a_home(command: argparse.Namespace) -> bool:
@@ -57,6 +61,21 @@ def _sent_by_a_home(command: argparse.Namespace) -> bool:
     if command.action == "start":
         return bool(command.hosted) and command.spec == "-"
     return command.action not in ("send", "reply") or (command.body == "-" and bool(command.given))
+
+
+def _relaunched(root: Path, lane: str) -> None:
+    """Do for a lane its home sent a message what a tick of `steward watch lanes` does at home, as none runs
+    here: relaunch it for what it has not read, should its supervisor be gone, as after a restart of this
+    machine. Then say what only this machine knows, whether a supervisor runs it."""
+    try:
+        plainrelaunch.relaunch(root, dict(os.environ), laneaction.state(root, lane))
+        state, said = laneaction.state(root, lane), "a supervisor runs it, or may"
+        if not plainspawn.running(lanerecord.owned(root, lane)):
+            last, unread = state.exited or state.status, len(state.unread())
+            said = f"no supervisor runs it; messages it has not read: {unread}; its last state: {last}"
+    except (*log.ERRORS, ValueError) as error:
+        said = log.recordable("whether a supervisor runs it cannot be told: ", *parts(error))
+    print(log.inert(f"steward hosted: {lane}: {said}"), file=sys.stderr)
 
 
 def _own_environment() -> None:

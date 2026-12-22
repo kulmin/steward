@@ -2999,12 +2999,14 @@ different layout, over one root synced by its synced parts alone.
   - Its exit code tells home what happened, never more than is true there: 0, started; 4, here already; 5, the
     id starts nothing any more, as once a start refused after its launch record was written; 1 or 2, refused,
     and may be sent again. A `lane reply` or `lane send` is taken once under the id home gives it (`--given`),
-    which starts with the text's sha256, so one cut off halfway is refused. As no watcher there relaunches the
-    lane, it answers 0 only once the message was read or a supervisor runs to deliver it: sent again under its
-    id after any other answer, it relaunches the lane, unless that has ended or cannot be resumed, and is not
-    recorded twice. `lane retire --hosted` also
-    uses up an id that never started there, so a start still on its way when home retired the lane starts
-    nothing.
+    which starts with the text's sha256, so one cut off halfway is refused. Its 0 says that the message is on
+    record there, once, and no more; any other answer says why it may not be, or why its relaunch was refused.
+    As no `steward watch lanes` runs there, which would judge home's own lanes a second time, the tied login
+    then does for that one lane what a tick of it does: it relaunches the lane for what it has not read,
+    should its supervisor be gone, and says whether a supervisor runs it. Home's coordinator decides from that
+    and from the lane's exit: it retires a lane that stays without one while a message is unread. `lane retire
+    --hosted` also uses up an id that never started there, so a start still on its way when home retired the
+    lane starts nothing.
   - Home's login key there is tied to `steward hosted` (sshd's forced command, `hostedlogin`): it takes the
     command the login asks for without a shell, runs `lane start --hosted`, `list`, `show`, `reply`, `send`
     and `retire`, and refuses all else. For each it drops the login's `SSH_*` variables, whose agent ends with

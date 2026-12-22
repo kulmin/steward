@@ -115,19 +115,12 @@ class Lane:
             None,
         )
 
-    def given(self, ident: str | None, kind: str, ask: str | None = None) -> str | None:
-        """The message of `kind` its home sent under `ident`, a reply's to `ask` when it names one, once it is
-        here (`plain`)."""
-        for key, event in self.messages.items():
-            data = event["data"]
-            if (
-                ident
-                and data.get("given") == ident
-                and event["kind"] == kind
-                and ask in (None, data.get("ask"))
-            ):
-                return key
-        return None
+    def given(self, ident: str | None) -> str | None:
+        """The reply or message its home sent under `ident`, new for each, once it is here (`plain`)."""
+        return next(
+            (key for key, event in self.messages.items() if ident and event["data"].get("given") == ident),
+            None,
+        )
 
     def open_ask(self) -> str | None:
         """The latest ask that has no reply yet."""

@@ -14,7 +14,7 @@ from leasefixtures import OTHER
 from systemfixtures import write_script
 from test_hostedstart import BRIEF, LANE, argv
 
-from steward import dispatch, hostedstart, lanerecord, lanes, plain, plaintmux
+from steward import hostedstart, lanerecord, lanes, plain, plaintmux
 from steward.refusals import Refused
 
 lab = plainfixtures.lab
@@ -94,32 +94,24 @@ def test_a_message_sent_again_under_its_id_reaches_the_lane_once_and_whole(held,
 
 
 @pytest.mark.parametrize("action", ["reply", "send"])
-def test_a_message_is_answered_as_taken_only_once_an_agent_runs_to_read_it(held, action):
-    # Nothing here watches the lane, so a message whose relaunch failed would wait for good
-    held.set_behaviour(
-        f"[ -e {held.tmp}/asked ] && exec steward lane heartbeat --phase on\n"
-        f"touch {held.tmp}/asked; steward lane ask --question 'Which?' --wait 0\n"
-    )
+def test_a_message_to_a_lane_whose_supervisor_is_gone_relaunches_it_and_says_whether_one_runs(held, action):
+    # As after a restart of the machine, where no `steward watch lanes` runs to relaunch it
+    none = tell(held, action, "That.")
+    assert none.returncode == 1 and "cannot be told: no lane" in none.stderr
     started(held)
-    log = dispatch.worktrees_dir(held.root) / f"{LANE}.log"
-    log.unlink()
-    log.mkdir()
-    for _ in range(2):
-        refused = tell(held, action, "That.")
-        assert refused.returncode == 1 and "send it again under its id" in refused.stderr
-    log.rmdir()
-    assert tell(held, action, "That.").returncode == 0
-    held.wait_kind(LANE, "lane.exited", 2)
-    assert held.call(2)["stdin"].count("That.") == 1
-    # Its supervisor ended without a word, as when the machine restarted; and an id is one kind's alone
+    session = lanerecord.record(held.root, LANE)["session"]
     gone = {"pid": 2**22 - 1, "pid_start": "1", "via": "background"}
-    lanerecord.update_record(held.root, LANE, supervisor=gone, exited=False)
-    assert tell(held, "send", "Then this.").returncode == 0
-    held.wait_kind(LANE, "lane.exited", 3)
-    if action == "reply":
-        assert tell(held, "send", "That.").returncode == 0
-        held.wait_kind(LANE, "lane.exited", 4)
-        assert held.kinds(LANE).count("lane.message") == 2
+    lanerecord.update_record(held.root, LANE, supervisor=gone, exited=False, session=None)
+    for _ in range(2):  # recorded, once, though nothing can resume it
+        told = tell(held, action, "That.")
+        assert told.returncode == 0 and "no supervisor runs it; messages it has not read: 1" in told.stderr
+    lanerecord.update_record(held.root, LANE, session=session)
+    held.set_behaviour(f"until [ -e {held.tmp}/end ]; do sleep 0.05; done; steward lane heartbeat --phase on")
+    told = tell(held, action, "That.")
+    (held.tmp / "end").touch()
+    assert told.returncode == 0 and ": a supervisor runs it" in told.stderr
+    held.wait_kind(LANE, "lane.exited", 2)
+    assert held.call(2)["stdin"].count("That.") == 1 and held.call(3) is None
 
 
 def test_a_message_whose_relaunch_tmux_did_not_answer_is_delivered_when_it_is_sent_again(held, monkeypatch):
@@ -137,39 +129,8 @@ def test_a_message_whose_relaunch_tmux_did_not_answer_is_delivered_when_it_is_se
         patch.setattr(plaintmux, "run_tmux", silent)
         plain.PlainBackend(held.root, dict(os.environ)).send(LANE, "That.", given)
     assert tell(held, "send", "That.").returncode == 0
-    held.wait_kind(LANE, "lane.exited", 2)
+    held.wait_kind(LANE, "lane.exited", 3)  # the relaunch that never ran counts as one
     assert held.call(2)["stdin"].count("That.") == 1 and held.kinds(LANE).count("lane.message") == 1
-
-
-@pytest.mark.parametrize("action", ["reply", "send"])
-@pytest.mark.parametrize(
-    "record",
-    [{"session": None}, {"session": None, "exited": True}, {"ran": None}, {"ran": None, "supervisor": None}],
-)
-def test_a_message_for_a_lane_no_agent_can_take_up_is_refused_and_not_recorded(held, action, record):
-    # Its supervisor was gone before its agent had a session or ran: a relaunch would have no brief
-    started(held)
-    gone = {"pid": 2**22 - 1, "pid_start": "1", "via": "background"}
-    lanerecord.update_record(held.root, LANE, **{"supervisor": gone, "exited": False, **record})
-    before = held.kinds(LANE)
-    for _ in range(2):
-        refused = tell(held, action, "That.")
-        assert refused.returncode == 1 and f"steward lane retire {LANE}" in refused.stderr
-    assert held.kinds(LANE) == before and held.call(2) is None
-
-
-def test_a_message_no_relaunch_delivers_any_more_is_never_answered_as_taken(held):
-    started(held)
-    log = dispatch.worktrees_dir(held.root) / f"{LANE}.log"
-    log.unlink()
-    log.mkdir()
-    assert tell(held, "send", "That.").returncode == 1
-    log.rmdir()
-    (sent,) = lanes.read(held.root, LANE).messages
-    for _ in range(lanes.MAX_DELIVERIES):
-        lanes.append(held.root, LANE, "lane.exited", {"delivered": [sent]}, os.environ, by=lanes.actor(LANE))
-    spent = tell(held, "send", "That.")
-    assert spent.returncode == 1 and "never read it" in spent.stderr
 
 
 def test_a_command_that_writes_does_nothing_while_origin_cannot_say_who_holds_the_lease(held):

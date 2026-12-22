@@ -87,6 +87,14 @@ COMMANDS: list[Command] = [
             **dict.fromkeys(("done", "ask", "heartbeat", "escalate", "check", "supervise"), LANE),
         },
     ),
+    Command(  # READ: it runs each lane command as the command line does, whose own access then holds
+        "hosted",
+        "what the login key of a machine that sends lanes here is tied to, as sshd's forced command: run the "
+        "lane command it sent, and nothing else",
+        "hostedlogin",
+        READ,
+        configure=None,
+    ),
     Command(
         "watch", "watch the project: print one line per change, for a Monitor to wake on", "watchcmd", WRITE
     ),

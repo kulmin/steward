@@ -115,6 +115,11 @@ class Lane:
             None,
         )
 
+    def given(self, ident: str | None) -> str | None:
+        """The reply or message its home sent under `ident` (`plain`), once it is here."""
+        sent = ((key, event["data"].get("given")) for key, event in self.messages.items())
+        return next((key for key, given in sent if ident and given == ident), None)
+
     def open_ask(self) -> str | None:
         """The latest ask that has no reply yet."""
         return next((key for key in reversed(self.asks) if self.reply_to(key) is None), None)

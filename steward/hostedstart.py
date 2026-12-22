@@ -6,36 +6,76 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 
 from steward import (
     cli,
+    config,
     events,
     laneaction,
+    lanebrief,
     lanelock,
     lanerecord,
     lanes,
     lanestart,
     lease,
     plainspawn,
+    refusals,
+    safefiles,
     startchecks,
 )
+from steward.log import ERRORS
 from steward.refusals import Refused
+
+# What a start's home reads in its exit code, beside 0, started, and 1 or 2, refused, which may be sent again
+HERE = 4  # the lane is here already, whatever became of it since
+USED_UP = 5  # its id starts nothing any more
+
+
+class UsedUp(Refused):
+    """The start's lane id starts nothing any more."""
+
+
+def shared(root: Path, kind: str) -> str:
+    """The sha256 of what a start reads of the root both machines sync, `project.toml` and the rules of the
+    lane's `kind`: the start's home names its own, so a root that lags or is another's starts nothing."""
+    toml = safefiles.contents(root / "project.toml", whose="owner").decode()
+    return hashlib.sha256(
+        json.dumps([toml, *lanebrief.snippets(config.load(root), kind)]).encode()
+    ).hexdigest()
+
+
+def use_up(root: Path, lane: str) -> None:
+    """Before its home retires a lane that never started here: its id then starts nothing here, should a start
+    sent before a cut connection still arrive."""
+    with lanelock.locked(root, lane):
+        if lanerecord.record(root, lane) is None and lanes.read(root, lane) is None:
+            lanerecord.write_record(root, lane, {"backend": "plain", "launched": False, "retired": True})
 
 
 def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
+    try:
+        return _start(root, args, environ)
+    except UsedUp as error:
+        laneaction.say(args.action, *refusals.parts(error))
+        return USED_UP
+
+
+def _start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     """One agent per lane id, however often or at once its home sends the start: under the lane's lock from
     before the look at its launch record until the start's end, so a repeat finds the record and changes
     nothing, whatever the lease or the memory says by then. Any later and a repeat would be refused as a start
     is, which logs the live lane failed. The brief is read before the lock, so a connection that hangs halfway
     through it holds nothing."""
-    lane, home, epoch, digest = args.hosted
+    lane, home, epoch, digest, synced = args.hosted
     for name, value, form in (
         ("lane", lane, lanes.ID),
         ("home", home, events.HOST_ID),
         ("epoch", epoch, lease.EPOCH),
         ("sha256", digest, lease.DIGEST),
+        ("shared", synced, lease.DIGEST),
     ):
         if not form.fullmatch(value):
             raise laneaction.UsageError(f"--hosted: <{name}> is not one steward writes: {value!r}")
@@ -49,18 +89,29 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     with lanelock.locked(root, lane):
         record = lanerecord.record(root, lane)
         if record is None and os.path.lexists(path := lanerecord.record_path(root, lane)):
-            raise Refused(
+            raise UsedUp(
                 f"lane {lane} was started here before and its launch record ({path}) cannot be read, so its "
                 "agent may run and nothing is started or changed: once none of it runs here, start its work "
                 "under a new lane id"
             )
         # Started on another machine, whose log is here, or here on Orca, as no hosted start is
         if (record and record["backend"] != "plain") or (record is None and lanes.read(root, lane)):
-            raise Refused(
+            raise UsedUp(
                 f"lane {lane} was started before, not by a hosted start here, and an id starts once, so "
                 "nothing is started: start this work under a new lane id"
             )
         if record is None:
+            try:
+                same, why = shared(root, args.kind) == synced, ("they differ",)
+            except ERRORS as error:  # a rule not here yet, say
+                same, why = False, refusals.parts(error)
+            if not same:
+                raise refusals.Refusal(
+                    f"project.toml and the {args.kind} rules in {root} are not its home's, so nothing is "
+                    "started: the folder has not synced here yet, or this root is not the one its home "
+                    "syncs; send the start again once it has: ",
+                    *why,
+                )
             return lanestart.start(root, args, environ, hosted=hosted)
     # Never by `launched`, which is set before anything starts, nor by the pid alone, which a relaunch that
     # tmux did not answer takes off the record of a lane that `ran`
@@ -69,10 +120,10 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         if plainspawn.unresolved(record):
             ended, stopped = "while tmux gave no answer, so its agent may have started", ""
         retire = f"retire it here (`steward lane retire {lane}{stopped}`), then "
-        raise Refused(
+        raise UsedUp(
             f"lane {lane}'s start ended here {ended}, and an id starts once: "
             f"{'' if record.get('retired') else retire}start its work under a new lane id"
         )
     laneaction.say(args.action, "already here, so nothing is started or changed", lane=lane)
     print(lane)
-    return 0
+    return HERE

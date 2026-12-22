@@ -84,9 +84,14 @@ class PlainBackend(DispatchBackend):
             raise Refused(f"lane {lane} exited before its agent had a session, so nothing can resume it")
         return state
 
-    def _deliver(self, lane: str, kind: str, data: dict) -> str:
-        """Append a reply or message under the lane lock, and relaunch a lane whose supervisor exited."""
+    def _deliver(self, lane: str, kind: str, data: dict, given: str | None) -> str:
+        """Append a reply or message under the lane lock, and relaunch a lane whose supervisor exited; one
+        that came here before under the id its home gave it (`given`) is that one, whatever the lane did
+        since."""
         with lanelock.locked(self.root, lane):
+            if given and (known := self._lane(lane).given(given)):
+                return known
+            data |= {"given": given} if given else {}
             state = self.deliverable(lane, kind)
             if kind == "lane.reply" and state.reply_to(data["ask"]) is not None:
                 raise Refused(f"ask {data['ask']} of lane {lane} already has a reply")
@@ -106,11 +111,11 @@ class PlainBackend(DispatchBackend):
                     raise
         return event["id"]
 
-    def send(self, lane: str, text: str) -> str:
-        return self._deliver(lane, "lane.message", {"text": text})
+    def send(self, lane: str, text: str, given: str | None = None) -> str:
+        return self._deliver(lane, "lane.message", {"text": text}, given)
 
-    def reply(self, lane: str, ask: str, text: str) -> str:
-        return self._deliver(lane, "lane.reply", {"ask": ask, "text": text})
+    def reply(self, lane: str, ask: str, text: str, given: str | None = None) -> str:
+        return self._deliver(lane, "lane.reply", {"ask": ask, "text": text}, given)
 
     def report(self, lane: str, kind: str, data: dict) -> str:
         state = self._lane(lane)

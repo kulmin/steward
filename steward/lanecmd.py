@@ -90,10 +90,12 @@ def configure(parser: argparse.ArgumentParser) -> None:
     start.add_argument("--spec", required=True, metavar="<file>|-", help="the brief, from a file or stdin")
     start.add_argument(
         "--hosted",
-        nargs=4,
-        metavar=("<lane>", "<home>", "<epoch>", "<sha256>"),
+        nargs=5,
+        metavar=("<lane>", "<home>", "<epoch>", "<sha256>", "<shared>"),
         help="on a machine without the lease: start this lane, once, for the host that holds it at that "
-        "epoch, with the brief of that sha256, on the plain backend",
+        "epoch, with the brief of that sha256, on the plain backend, where project.toml and the kind's rules "
+        "have the sha256 <shared>. Exit 0: started; 4: here already; 5: this id starts nothing any more; "
+        "1 or 2: refused, and may be sent again",
     )
 
     listing = action("list", "list lanes that are not retired")
@@ -105,10 +107,13 @@ def configure(parser: argparse.ArgumentParser) -> None:
     send = action("send", "send a lane a message it reads at its next check, or on relaunch (coordinator)")
     send.add_argument("lane", help=LANE_HELP)
     send.add_argument("--body", required=True, metavar="<text>|-", help="the message, or - for stdin")
+    given = "of a hosted lane: an id of the sender's for this message, under which it is taken once"
+    send.add_argument("--given", metavar="<id>", help=given)
     reply = action("reply", "answer a lane's ask (coordinator)")
     reply.add_argument("lane", help=LANE_HELP)
     reply.add_argument("--ask", help="the ask id (default: the lane's latest unanswered ask)")
     reply.add_argument("--body", required=True, metavar="<text>|-", help="the reply, or - for stdin")
+    reply.add_argument("--given", metavar="<id>", help=given)
     retire = action(
         "retire",
         "stop a lane's agent, then remove its worktree unless it is dirty or unpushed (coordinator)",
@@ -136,6 +141,11 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "--by-hand",
         action="store_true",
         help="for a lane with no launch record here: you stopped it and removed its worktree; only record it",
+    )
+    retire.add_argument(
+        "--hosted",
+        action="store_true",
+        help="as its home asks: also a lane that never started here, whose id then never does",
     )
 
     redispatch = action(
@@ -220,24 +230,30 @@ def _own_lane(root: Path, environ: Mapping[str, str]) -> str:
 def send(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     # a blank body is refused whatever the lane
     body, lane = _body(args.body), lanerecord.resolve(root, args.lane)
-    print(log.inert(laneaction.owner_backend(root, lane, environ).send(lane, body)))  # Orca's message id
+    # Orca's message id
+    print(log.inert(laneaction.owner_backend(root, lane, environ).send(lane, body, args.given)))
     return 0
 
 
 def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     body, lane = _body(args.body), lanerecord.resolve(root, args.lane)
     state = laneaction.state(root, lane)
+    if known := state.given(args.given):  # before the ask is looked for, which it answered
+        print(known)
+        return 0
     ask = args.ask or state.open_ask()
     if ask is None:
         raise Refused(f"lane {args.lane} has no unanswered ask")
     if ask not in state.asks:
         raise Refused(f"lane {args.lane} has no ask {ask}")
-    print(log.inert(laneaction.owner_backend(root, lane, environ).reply(lane, ask, body)))
+    print(log.inert(laneaction.owner_backend(root, lane, environ).reply(lane, ask, body, args.given)))
     return 0
 
 
 def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = lanerecord.resolve(root, args.lane)
+    if args.hosted:
+        hostedstart.use_up(root, lane)
     try:
         print(laneretire.retire(root, lane, args.agent_stopped, environ, by_hand=args.by_hand))
         code = 0

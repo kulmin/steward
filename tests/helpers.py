@@ -217,8 +217,9 @@ os._exit(130 if interrupted else code & 0xFF)  # as Python's, should the caller'
 """
 # The commands whose process others find by its environment or command line in /proc, which a forked child
 # shows as the server's: a lane's supervisor, which a retire identifies, the agent a secret command may leave,
-# which a test's leak check finds by its HOME, and a watcher
-EXECED = (("lane", "supervise"), ("secret",), ("watch",))
+# which a test's leak check finds by its HOME, and a watcher. And the one that parses a second command line,
+# where the server's child has one parser
+EXECED = (("lane", "supervise"), ("secret",), ("watch",), ("hosted",))
 # What Python reads only as it starts, with every LC_* and PYTHON* variable: a call that sets any of them
 # otherwise than the server started with runs the launcher by exec (`run`)
 STARTUP = ("LANG", "LANGUAGE", "TZ")

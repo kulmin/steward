@@ -2964,9 +2964,9 @@ different layout, over one root synced by its synced parts alone.
   writes `project.toml`, and only into a root that has none, where no repo and so no lease can exist, so it
   holds by construction; a later command that writes it into a root that has one must take the check.
 - **A hosted lane runs on a machine without the lease, for the one that holds it, its home (#779).** Home
-  names the lane, its own host id, its epoch and the brief's sha256 (`steward lane start --hosted <lane>
-  <home> <epoch> <sha256>`, `hostedstart`), and the other machine starts it as its own `lane start` does, on
-  the plain backend, so it needs no Orca.
+  names the lane, its own host id, its epoch, the brief's sha256 and that of `project.toml` and the kind's
+  rules (`steward lane start --hosted <lane> <home> <epoch> <sha256> <shared>`, `hostedstart`), and the other
+  machine starts it as its own `lane start` does, on the plain backend, so it needs no Orca.
   - Who holds what: home holds the lease, the vault and every decision (dispatch, merge, release). The other
     machine holds the lane's worktree, launch record, lock and agent, and its events, in its own host's log;
     its own memory decides whether the lane starts.
@@ -2979,6 +2979,20 @@ different layout, over one root synced by its synced parts alone.
     With neither the id is used up, and says so with the step: its start ended before its agent, or while
     tmux gave no answer, so its agent may have started. So is an id whose record cannot be read, or whose
     `lane.started` the log here already holds, from any machine; neither logs anything.
+  - Both machines sync the root (§6.3), so home sends the brief alone and never a second copy of
+    `project.toml` or a rule, which would have two writers. A root there whose own differ, as one that lags or
+    is not the one home syncs, starts nothing, and the start may be sent again.
+  - Its exit code tells home what happened: 0, started; 4, here already; 5, the id starts nothing any more; 1
+    or 2, refused, and may be sent again. A `lane reply` or `lane send` takes the id home gives it (`--given`)
+    once, and `lane retire --hosted` also uses up an id that never started there, so a start still on its way
+    when home retired the lane starts nothing.
+  - Home's login key there is tied to `steward hosted` (sshd's forced command, `hostedlogin`): it takes the
+    command the login asks for without a shell, runs `lane start --hosted`, `list`, `show`, `reply`, `send`
+    and `retire`, and refuses all else. For each it drops the login's `SSH_*` variables, whose agent ends with
+    the login, and takes `SSH_AUTH_SOCK` from that user's own manager (`systemctl --user`, on a Mac
+    `launchctl`), for the lane's commits and its retire's reads of origin; and, but for a start, which does so
+    itself, it reads the lease first, so a lease home took since reaches this machine before it writes.
+    Whoever holds that key can still start an agent with that user's rights.
   - The other machine never takes the lease for it, dispatches a lane of its own, merges, or writes the
     vault or `project.toml`: every command above still refuses there, a plain `lane start` too.
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split

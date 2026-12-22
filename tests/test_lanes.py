@@ -20,7 +20,7 @@ from plainfixtures import use_tmux
 from startfixtures import assert_retired_again_closes, skill
 from wording import GITHUB_TOKEN, WITHHELD
 
-from steward import blobs, lanecmd, lanerecord, lanes, owngit, refusals
+from steward import blobs, lanecmd, lanerecord, lanes, laneshow, owngit, refusals
 from steward.safefiles import REMEDY
 
 # The fixtures of the plain lane tests
@@ -252,7 +252,7 @@ def test_lane_list_and_now_show_a_lane_whose_started_event_lacks_its_fields(lab,
     # is still listed, each missing field as a placeholder, rather than failing every later list (#483); and
     # `steward now` (the viewer's overview too) shows its kind as that placeholder, never as `None`.
     lanes.append(lab.root, "lane_01BARE", "lane.started", {"backend": "plain"}, os.environ, by="root")
-    assert lanecmd.list_lanes(lab.root, argparse.Namespace(all=False, json=False), {}) == 0
+    assert laneshow.list_lanes(lab.root, argparse.Namespace(all=False, json=False), {}) == 0
     assert capsys.readouterr().out == "lane_01BARE  -            starting  -  -  -\n"
     assert "\nLive lanes\n  lane_01BARE  -  starting  -  " in steward("now", cwd=lab.root).stdout
 

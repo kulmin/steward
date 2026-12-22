@@ -146,7 +146,7 @@ def tell(root: Path, lane: str, args: argparse.Namespace, body: str, environ: di
     goes under it, and home then says that it was the one sent before."""
     content = body.encode(errors="surrogateescape")
     scrub.check(content)
-    text = hashlib.sha256(content).hexdigest()  # by which that machine knows a whole one (`lanecmd._body`)
+    text = hashlib.sha256(content).hexdigest()  # by which that machine knows a whole one (`lanerun._body`)
     with lanelock.locked(root, lane):
         found, ask = _kept(root, lane), None
         pending = found.get("pending") or []

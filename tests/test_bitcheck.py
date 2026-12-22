@@ -23,10 +23,10 @@ from steward import (
     cli,
     gitrun,
     laneaction,
-    lanecmd,
     lanerecord,
     laneremove,
     lanetree,
+    log,
     refusals,
     startchecks,
 )
@@ -297,7 +297,7 @@ def test_a_refused_start_quotes_what_git_said_only_after_stewards_whole_step(mon
     tags = Path(os.path.realpath(source / ".git"), "refs", "tags")
     tags.chmod(0 if shape == "store" else 0o755)
     try:
-        refused = lanecmd.recordable(*startchecks.denied(source, error, step))
+        refused = log.recordable(*startchecks.denied(source, error, step))
     finally:
         tags.chmod(0o755)
     then = f"; left for `steward lane retire L`: {leaves}"

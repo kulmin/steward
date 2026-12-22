@@ -14,7 +14,7 @@ from plainfixtures import AS_STEP, STEP, worktree_of
 from systemfixtures import needs
 from wording import GITHUB_TOKEN, WITHHELD
 
-from steward import config, gitfetch, lanecmd, lanerecord, refusals, startchecks
+from steward import config, gitfetch, lanerecord, log, refusals, startchecks
 
 # The fixtures of the plain lane tests
 lab = plainfixtures.lab
@@ -217,7 +217,7 @@ def test_a_refusal_with_no_step_names_what_a_lane_or_origin_chose_only_after_its
         main=main,
         rule=config.lane_branch(config.DEFAULT_BRANCH_PREFIX)[1],
     )
-    assert lanecmd.recordable(*refusals.parts(refused.value)) == shown
+    assert log.recordable(*refusals.parts(refused.value)) == shown
 
 
 @pytest.mark.parametrize(

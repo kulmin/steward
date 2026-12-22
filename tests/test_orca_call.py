@@ -20,7 +20,7 @@ from orcafixtures import KEY, KEY_WITHHELD, commands, flag, orca_calls
 from systemfixtures import write_script
 from wording import STEP
 
-from steward import children, cli, doctor, lanecmd, lanerecord, lanewatch, orca, orcaworkers, process
+from steward import children, cli, doctor, lanerecord, lanewatch, log, orca, orcaworkers, process
 
 # The fixtures of the Orca lane tests
 lab = orcafixtures.lab
@@ -107,7 +107,7 @@ def test_an_orca_refusal_shows_what_orca_said_and_withholds_only_that(out, err, 
     # only Orca's go behind its marker (#322).
     with pytest.raises(orca.OrcaError) as refused:
         orca._result("worker-start", 1, out, err)
-    assert lanecmd.recordable(*orca.said(refused.value)) == said
+    assert log.recordable(*orca.said(refused.value)) == said
 
 
 def test_a_start_orca_names_no_stage_of_shows_its_state_alone(monkeypatch):
@@ -117,7 +117,7 @@ def test_a_start_orca_names_no_stage_of_shows_its_state_alone(monkeypatch):
     monkeypatch.setattr(orca, "call", lambda *_, **__: answer)
     with pytest.raises(orcaworkers.StartFailed) as refused:
         orcaworkers.start_worker({}, "task_1", Path("/w"), "term_1")
-    assert lanecmd.recordable(*orca.said(refused.value)) == (
+    assert log.recordable(*orca.said(refused.value)) == (
         "worker-start: the worker is not ready. Orca said: failed"
     )
 

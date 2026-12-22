@@ -112,7 +112,7 @@ FENCED_READERS = {
     ),
     "issues announced": (
         [],
-        ("github.issues", "monitor:github", {"repo": "app", "since": T0}),
+        ("github.issues", "monitor:github", {"repo": "app", "since": T0, "issues": [3]}),
         [],
         lambda root: read(root, githubissues.announced),
         {},

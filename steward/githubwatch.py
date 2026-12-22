@@ -53,10 +53,10 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
     """Poll the open PRs of every watched repo, and those the watcher's events leave open, in one GraphQL
     request; write each transition the events do not hold yet, and the mirror, each row fresh for two
     intervals. A rate-limited answer, to the poll or to a read of a PR's checks or reviews past the first
-    100, backs off, twice as long each time in a row up to BACKOFF, said in one line, and the tick reads no
-    more, keeping the PRs it read. A part of the answer GitHub gives an error for instead, a PR or a repo, is
-    skipped and the error said once, and a PR asked for by number that GitHub does not find is closed; every
-    other PR is written as ever."""
+    100, or of the issues past the first 100, backs off, twice as long each time in a row up to BACKOFF, said
+    in one line, and the tick reads no more, keeping the PRs it read. A part of the answer GitHub gives an
+    error for instead, a PR or a repo, is skipped and the error said once, and a PR asked for by number that
+    GitHub does not find is closed; every other PR is written as ever."""
     if time.monotonic() < _LIMITED["until"]:
         return
     repos = [repo for repo in config.load(root).repos if repo.watch]
@@ -96,7 +96,12 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
         if found is None:  # GitHub could not answer for the repo: an error said why
             continue
         if issues := found.pop("issues"):  # else an error said why
-            githubissues.announce(root, environ, repo, issues["nodes"], announced.get(repo.name), moment)
+            try:
+                githubissues.announce(root, environ, repo, issues, announced.get(repo.name))
+            except Refusal as error:  # the read of its issues past the first 100 failed
+                if held := limited(error):
+                    break
+                _say(f"skipped {repo.name}'s issues: ", *parts(error))
         listed = [
             ((alias, "pulls", "nodes", place), pull) for place, pull in enumerate(found.pop("pulls")["nodes"])
         ]

@@ -16,7 +16,7 @@ from prfixtures import FAKE_GH, LOGIN, check, github_runs, pull, review
 from systemfixtures import write_script
 from wording import GITHUB_TOKEN, WITHHELD
 
-from steward import cache, githubwatch
+from steward import cache, githubissues, githubwatch
 
 # The fixtures of the PR tests
 unlimited = prfixtures.unlimited
@@ -46,9 +46,9 @@ class Watched:
         """GitHub's answer: `pulls`, kulmin/app's PRs or a failure, and `issues`, by each repo's slug."""
         self.served.write_text(json.dumps({"login": LOGIN, "pulls": pulls, "issues": issues or {}}))
 
-    def tick(self, pulls):
-        """One tick of the watcher in this process, GitHub answering `pulls`: the PRs, or a failure."""
-        self.serve(pulls)
+    def tick(self, pulls, issues=None):
+        """One tick of the watcher in this process, GitHub answering `pulls` and `issues` (`serve`)."""
+        self.serve(pulls, issues)
         githubwatch._tick(self.root, dict(os.environ), 10.0)
 
     def polls(self):
@@ -109,10 +109,17 @@ def test_watch_github_writes_each_transition_once_and_now_shows_the_pr_from_the_
     assert "Open PRs\n  none\n" in shown, shown
 
 
-def issue(number, title, opened, reopened=()):
-    """An open issue as the watcher's poll reads it."""
+def issue(number, title, opened, reopened=(), changed=None):
+    """An open issue as the watcher's poll reads it, last changed as it was last opened unless `changed`."""
     timeline = {"nodes": [{"createdAt": at} for at in reopened]}
-    return {"number": number, "title": title, "createdAt": opened, "timelineItems": timeline}
+    changed = changed or max((opened, *reopened))
+    return {
+        "number": number,
+        "title": title,
+        "createdAt": opened,
+        "updatedAt": changed,
+        "timelineItems": timeline,
+    }
 
 
 def test_an_issue_opened_or_reopened_in_a_watched_repo_is_announced_once_across_restarts(watched, watching):
@@ -120,7 +127,8 @@ def test_an_issue_opened_or_reopened_in_a_watched_repo_is_announced_once_across_
     toml.write_text(
         toml.read_text().replace("[dispatch]", '[[repos]]\nname = "lib"\nslug = "kulmin/lib"\n\n[dispatch]')
     )
-    before, after = "2020-01-01T00:00:00Z", "2099-01-01T00:00:00Z"
+    # Opened after the first poll read the issues, but long before this host's clock says it ended
+    before, after = "2020-01-01T00:00:00Z", "2020-01-01T00:00:01Z"
     watched.serve([], {"kulmin/app": [issue(3, "Open before the watcher", before)]})
     watcher = watching("github", watched.root)
     assert watcher.line() == "START github -"
@@ -139,12 +147,30 @@ def test_an_issue_opened_or_reopened_in_a_watched_repo_is_announced_once_across_
     assert [watcher.line(), watcher.line()] == [f"ISSUE app#12 {shown}", "ISSUE app#4 Closed and reopened"]
     watcher.quiet()
     watcher.stop()
-    watched.serve([], {"kulmin/app": [issue(12, titled, after, reopened=["2099-02-01T00:00:00Z"])]})
+    watched.serve([], {"kulmin/app": [issue(12, titled, after, reopened=["2020-02-01T00:00:00Z"])]})
     rearmed = watching("github", watched.root)
     assert re.fullmatch(r"START github \w{26}", rearmed.line())
     rearmed.quiet()  # each issue is announced once, reopened again or not
     rearmed.stop()
     assert set(watched.calls.read_text().splitlines()) == {"api graphql"}  # each tick's one poll alone
+
+
+def test_an_issue_opened_behind_more_than_100_changed_while_the_watcher_stopped_is_announced(watched):
+    opened = "2020-01-01T00:00:00Z"
+    watched.tick([], {"kulmin/app": [issue(number, "Old", opened) for number in range(150, 0, -1)]})
+    githubissues._NEWEST.clear()  # the watcher started again
+    commented = [  # each changed later than the one after it, all after the new issue
+        issue(number, "Old", opened, changed=f"2020-03-01T00:{number // 60:02d}:{number % 60:02d}Z")
+        for number in range(150, 30, -1)
+    ]
+    new = issue(200, "Opened while the watcher stopped", "2020-02-01T00:00:00Z")
+    answer = {"kulmin/app": [*commented, new, *(issue(number, "Old", opened) for number in range(30, 0, -1))]}
+    watched.tick([], answer)
+    assert watched.polls() == 3  # the first read, and the next, which read on for a page
+    watched.tick([], answer)
+    assert watched.polls() == 4  # nothing changed since the last read: its first page alone
+    with contextlib.closing(cache.refresh(watched.root)) as connection:
+        assert [row["subject"] for row in cache.query(connection, kind="github.issue")] == ["issue:app#200"]
 
 
 WAITS = {

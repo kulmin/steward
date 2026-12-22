@@ -68,6 +68,7 @@ def test_a_start_refused_for_the_lane_slots_stops_no_lane(lab, monkeypatch, caps
     # the cap, the slots but the resumed lane's are full, here with a start left unfinished.
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_ran(lane)
     limit_lanes(lab.root, max=1)
     monkeypatch.chdir(lab.root)
     status, lock = lab.status(lane), registry_path(os.environ).parent
@@ -170,6 +171,7 @@ def test_a_resume_refused_once_it_stopped_its_lane_says_how_to_run_it_again(lab,
     # logged.
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "author", "--pr", "7")
+    lab.wait_ran(lane)
     limit_lanes(lab.root, max=1)
     monkeypatch.chdir(lab.root)
     lock, real = registry_path(os.environ).parent, gitfetch.resolve_target

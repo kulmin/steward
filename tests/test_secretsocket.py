@@ -7,6 +7,7 @@ import errno
 import json
 import os
 import resource
+import select
 import socket
 import threading
 import time
@@ -168,7 +169,7 @@ def test_descriptors_cut_short_name_the_open_file_limit_only_when_it_is_met(
     # limit some never arrive, which the caller is told by that reason, never to lock and unlock again, and
     # each one that came is closed. Linux hands over those that fit and sets MSG_CTRUNC; macOS closes them all
     # and fails the receive, with EMFILE on 27.2.1 or EMSGSIZE (XNU's unp_externalize), faked here. The limit
-    # is lowered at the receive itself, to leave room for one file of the two, then to descriptor 0 alone, so
+    # is lowered once the answer waits, to leave room for one file of the two, then to descriptor 0 alone, so
     # one the test process closes meanwhile makes no room (#792). The limit is named only when steward then
     # meets it: descriptors cut short with room for them all, as a security module that refuses them gives
     # (MSG_CTRUNC faked, the limit left as it is), are refused as the receive and its flag, with no cause and
@@ -179,6 +180,7 @@ def test_descriptors_cut_short_name_the_open_file_limit_only_when_it_is_met(
 
     def refused(*args):
         if cut != "room, faked":
+            select.select([args[0]], [], [], args[0].gettimeout())
             free = os.dup(2)
             os.close(free)
             resource.setrlimit(resource.RLIMIT_NOFILE, (free + 1, hard))

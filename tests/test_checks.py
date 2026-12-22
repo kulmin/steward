@@ -176,10 +176,11 @@ def test_a_check_that_cannot_start_is_unable_to_check_with_its_reason_and_never_
         resource.setrlimit(resource.RLIMIT_NOFILE, (1, hard))
         return group(*args, **kwargs)
 
-    monkeypatch.setattr(children, "group", full)
     runs = checks.Runs(project, "h", dict(os.environ))
     try:
-        checks._tick(project, dict(os.environ), 0.05, runs)
+        with monkeypatch.context() as patched:  # the first tick's runs alone, so the limit stays restored
+            patched.setattr(children, "group", full)
+            checks._tick(project, dict(os.environ), 0.05, runs)
     finally:
         resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
     with closing(runs):

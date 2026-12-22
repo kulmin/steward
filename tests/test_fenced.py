@@ -13,7 +13,7 @@ from helpers import steward
 from leasefixtures import OTHER, SINCE, T0, at, host, machine, read, sync
 from rootfixtures import on_host
 
-from steward import cache, checks, events, expectwatch, githubwatch, inboxlog
+from steward import cache, checks, events, expectwatch, githubissues, githubwatch, inboxlog
 from steward.view import Viewer
 
 # The fixture of the lease's tests
@@ -109,6 +109,13 @@ FENCED_READERS = {
         [],
         lambda root: read(root, githubwatch._history),
         {},
+    ),
+    "issues announced": (
+        [],
+        ("github.issues", "monitor:github", {"repo": "app", "since": T0, "held": [3]}),
+        [],
+        lambda root: read(root, githubissues.recorded),
+        ({}, set()),
     ),
     "lane exited": (
         [("lane.started", {"lane": LANE, "kind": "author", "backend": "plain", "branch": "x"})],

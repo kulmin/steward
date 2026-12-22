@@ -77,12 +77,13 @@ class DispatchBackend(abc.ABC):
         `handoff --park` asks it of every lane before it tells any. The caller may hold the lane's lock."""
 
     @abc.abstractmethod
-    def send(self, lane: str, text: str) -> str:
-        """Steer a lane; returns the message id."""
+    def send(self, lane: str, text: str, given: str | None = None) -> str:
+        """Steer a lane; returns the message id. `given`: the id its home sends it under, once (`plain`): a
+        lane another machine started here, which no other backend runs."""
 
     @abc.abstractmethod
-    def reply(self, lane: str, ask: str, text: str) -> str:
-        """Answer a lane's ask; returns the reply id."""
+    def reply(self, lane: str, ask: str, text: str, given: str | None = None) -> str:
+        """Answer a lane's ask; returns the reply id. `given` as `send`'s."""
 
     @abc.abstractmethod
     def report(self, lane: str, kind: str, data: dict) -> str:

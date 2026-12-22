@@ -84,9 +84,15 @@ class PlainBackend(DispatchBackend):
             raise Refused(f"lane {lane} exited before its agent had a session, so nothing can resume it")
         return state
 
-    def _deliver(self, lane: str, kind: str, data: dict) -> str:
-        """Append a reply or message under the lane lock, and relaunch a lane whose supervisor exited."""
+    def _deliver(self, lane: str, kind: str, data: dict, given: str | None) -> str:
+        """Append a reply or message under the lane lock, and relaunch a lane whose supervisor exited. One its
+        home gave an id (`given`) is appended once, however often it comes."""
         with lanelock.locked(self.root, lane):
+            if given:  # no `steward watch lanes`, which `deliverable` waits for, runs beside a hosted lane
+                plainspawn.resolve(self.root, lane, self.environ)
+            if known := self._lane(lane).given(given):
+                return known
+            data |= {"given": given} if given else {}
             state = self.deliverable(lane, kind)
             if kind == "lane.reply" and state.reply_to(data["ask"]) is not None:
                 raise Refused(f"ask {data['ask']} of lane {lane} already has a reply")
@@ -96,9 +102,10 @@ class PlainBackend(DispatchBackend):
                 try:
                     plainspawn.spawn(self.root, lane, self.environ, relaunch=True)
                 except BaseException as error:  # any: recorded all the same, said, or a resend doubles it
+                    again = "send it again under its id" if given else "do not send it again"
                     recorded = (
                         f"{kind.removeprefix('lane.')} {event['id']} is recorded, and its agent reads it "
-                        "once the lane runs again: do not send it again"
+                        f"once the lane runs again: {again}"
                     )
                     if isinstance(error, (*ERRORS, ValueError)):  # what `lanecmd.run` refuses with
                         raise Refusal(*Marked(refusals.parts(error)).then(f"; {recorded}")) from None
@@ -106,11 +113,11 @@ class PlainBackend(DispatchBackend):
                     raise
         return event["id"]
 
-    def send(self, lane: str, text: str) -> str:
-        return self._deliver(lane, "lane.message", {"text": text})
+    def send(self, lane: str, text: str, given: str | None = None) -> str:
+        return self._deliver(lane, "lane.message", {"text": text}, given)
 
-    def reply(self, lane: str, ask: str, text: str) -> str:
-        return self._deliver(lane, "lane.reply", {"ask": ask, "text": text})
+    def reply(self, lane: str, ask: str, text: str, given: str | None = None) -> str:
+        return self._deliver(lane, "lane.reply", {"ask": ask, "text": text}, given)
 
     def report(self, lane: str, kind: str, data: dict) -> str:
         state = self._lane(lane)

@@ -297,6 +297,21 @@ Each starts a fresh lane from the parked one's brief, on its pushed branch, in a
 branch moved since the park, pass its new head with `--head <sha>`. Then start the coordinator's Claude Code
 session at the root and arm the monitors, as the `steward-coordinator` skill says.
 
+## Or let the second machine only run lanes
+
+The coordinator stays where it is, and starts single lanes on the second machine over ssh. That machine needs
+steps 1 to 3, tmux, and `claude`, `gh` and git's signing set up for its own user; it needs neither Orca nor
+the lease. Make a login key for this alone on the coordinator's machine, and put its public half in
+`~/.ssh/authorized_keys` on the second one, on one line, tied to steward:
+
+```
+restrict,command="PATH=$HOME/.local/bin:$PATH steward hosted" ssh-ed25519 <the public key> <a name>
+```
+
+`PATH` there must reach `steward`, `claude`, `gh`, `git` and `tmux`, as sshd reads no login shell's. The key then
+runs steward's lane commands and nothing else; but whoever holds it can start an agent there with that user's
+rights, so keep it as you keep that user's own keys.
+
 ## If the Linux host is gone
 
 Without a handoff, the lease stays the Linux host's. Take it over only with the owner's explicit OK, in

@@ -7,6 +7,7 @@ import errno
 import json
 import os
 import resource
+import select
 import socket
 import threading
 import time
@@ -167,16 +168,30 @@ def test_descriptors_cut_short_name_the_open_file_limit_only_when_it_is_met(
     # The system hands over the agent's descriptors only while the caller has room for them: at its open-file
     # limit some never arrive, which the caller is told by that reason, never to lock and unlock again, and
     # each one that came is closed. Linux hands over those that fit and sets MSG_CTRUNC; macOS closes them all
-    # and fails the receive, with EMFILE on 27.2.1 or EMSGSIZE (XNU's unp_externalize), faked here. Every
-    # descriptor below `top` is taken, and the limit leaves room above it for the socket and one file of the
-    # two. The limit is named only when steward then meets it: descriptors cut short with room for them all,
-    # as a security module that refuses them gives (MSG_CTRUNC faked, the limit left as it is), are refused
-    # as the receive and its flag, with no cause and no fix. The exec is never reached, so it runs in-process.
+    # and fails the receive, with EMFILE on 27.2.1 or EMSGSIZE (XNU's unp_externalize), faked here. The limit
+    # is lowered once the answer waits, to leave room for one file of the two, then to descriptor 0 alone, so
+    # one the test process closes meanwhile makes no room (#792). The limit is named only when steward then
+    # meets it: descriptors cut short with room for them all, as a security module that refuses them gives
+    # (MSG_CTRUNC faked, the limit left as it is), are refused as the receive and its flag, with no cause and
+    # no fix. The exec is never reached, so it runs in-process.
     configure(project, "keepassxc")
-    received = socket.recv_fds
+    received, came = socket.recv_fds, []
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
 
     def refused(*args):
-        chunk, given, flags, address = received(*args)
+        if cut != "room, faked":
+            select.select([args[0]], [], [], args[0].gettimeout())
+            free = os.dup(2)
+            os.close(free)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (free + 1, hard))
+        try:
+            chunk, given, flags, address = received(*args)
+        finally:
+            if cut != "room, faked":
+                resource.setrlimit(resource.RLIMIT_NOFILE, (1, hard))
+        came.extend(given)
+        if cut == "Linux":
+            return chunk, given, flags, address
         for fd in given:
             os.close(fd)
         if cut.startswith("macOS"):
@@ -184,29 +199,19 @@ def test_descriptors_cut_short_name_the_open_file_limit_only_when_it_is_met(
             raise OSError(number, os.strerror(number))
         return chunk, [], flags | socket.MSG_CTRUNC, address
 
-    if cut != "Linux":
-        monkeypatch.setattr(socket, "recv_fds", refused)
-    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    monkeypatch.setattr(socket, "recv_fds", refused)
     with unlocked(project, tmp_path):
-        top, held = max(map(int, os.listdir("/dev/fd"))) + 1, []
-        if cut != "room, faked":
-            while (fd := os.open(os.devnull, os.O_RDONLY)) < top:
-                held.append(fd)
-            os.close(fd)
-            resource.setrlimit(resource.RLIMIT_NOFILE, (top + 2, hard))
         try:
             ran = cli.main(
                 ["secret", "run", "--file", "K=agents/app/api", "--file", "J=agents/app/api", "--", "x"]
             )
             still = []
-            for fd in (top, top + 1):
+            for fd in came:
                 with contextlib.suppress(OSError):
                     os.fstat(fd)
                     still.append(fd)
         finally:
             resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
-            for fd in held:
-                os.close(fd)
     refusal = (
         "refused: not every --file's descriptor reached steward with the agent's answer (MSG_CTRUNC), though "
         "its open-file limit leaves room for them"

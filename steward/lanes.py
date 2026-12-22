@@ -8,6 +8,7 @@ order. No owner-side action takes its target from them, but from this host's lau
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import math
 import re
@@ -16,6 +17,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import cache, clock, eventread, events, shapes
+from steward.config import PR_READERS
+from steward.refusals import Refused
 
 TERMINAL = ("done", "failed", "stopped", "retired", "parked")
 # Kinds only the agent itself writes: one of them after a relaunch shows it read what the relaunch delivered.
@@ -255,6 +258,25 @@ def status(root: Path, lane: str) -> str | None:
     finally:
         connection.close()
     return row and row["status"]
+
+
+def untaken(
+    root: Path, repo: str, pr: int, branch: str | None, *, own: str | None = None, besides: str | None = None
+) -> None:
+    """Refuse a start on PR `pr` of `repo`, on `branch` where the start knows it, while the log here shows a
+    live lane on either, no PR reader, but `own`, the lane a start sent again has, and those of the host
+    `besides`, where git keeps a second one off."""
+    with contextlib.closing(cache.refresh(root)) as connection:
+        live = connection.execute(
+            "SELECT id FROM lanes WHERE repo_id = ? AND (pr = ? OR branch = ?) AND id IS NOT ?"
+            f" AND host IS NOT ? AND kind NOT IN {PR_READERS} AND status NOT IN {TERMINAL}",
+            (repo, pr, branch, own, besides),
+        ).fetchall()
+    for (lane,) in live:
+        if ID.fullmatch(lane):  # any other is text a lane wrote, which no command may name
+            raise Refused(
+                f"lane {lane} is live on PR #{pr}: steer it, or retire it first, `steward lane retire {lane}`"
+            )
 
 
 def mark_read(root: Path, lane: Lane, ids: list[str], via: str, environ: Mapping[str, str]) -> None:

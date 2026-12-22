@@ -134,15 +134,16 @@ def tell(root: Path, lane: str, args: argparse.Namespace, body: str, environ: di
     """`lane send` or `reply` there, on record there once however often it is sent. A reply names its ask, the
     latest open one in home's log, which its coordinator saw, as the lane may have asked since; else the
     latest, which that machine knows the same reply to. Its id is made of its text and that ask; a message's
-    is new, and on record from before it is sent until it is taken, so the same one again goes under it."""
+    is new, and on record from before it is sent until it is taken, or home's log holds it, so the same one
+    again goes under it."""
     content = body.encode(errors="surrogateescape")
     scrub.check(content)
     text = hashlib.sha256(content).hexdigest()  # by which that machine knows a whole one (`lanecmd._body`)
     with lanelock.locked(root, lane):
-        found, ask = _kept(root, lane), None
-        pending = found.get("pending") or []
+        found, ask, state = _kept(root, lane), None, lanes.read(root, lane)
+        # Less each the log here shows on record there: the same words since are a new message
+        pending = [each for each in found.get("pending") or [] if not (state and state.given(each))]
         if args.action == "reply":
-            state = lanes.read(root, lane)
             ask = args.ask or (state and (state.open_ask() or next(reversed(state.asks), None)))
             if not ask:
                 raise Refused(f"lane {lane} has no ask in the log here yet; --ask names one")

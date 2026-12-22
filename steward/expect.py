@@ -98,7 +98,8 @@ def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     now = clock.now(environ)
     ident = "exp_" + events.ulid(clock.millis(now))
     lane = lanerecord.resolve(root, args.lane, owner=False) if args.lane else None  # only for MET
-    if lane and not lanes.history(root, lane):  # one sent to another machine has no start here yet
+    # One sent to another machine has no start here yet
+    if lane and lanes.read(root, lane) is None and lanes.status(root, lane) != "sent":
         raise Refused(f"no lane {args.lane} in {root}")
     if args.check:
         write_check(root, check_path(root, ident), args.check)

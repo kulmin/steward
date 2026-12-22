@@ -246,6 +246,17 @@ def read(root: Path, lane: str) -> Lane | None:
     return fold(history(root, lane))
 
 
+def status(root: Path, lane: str) -> str | None:
+    """The lane's status in the `lanes` table, None for no lane there. Unlike `read`, it knows a lane sent to
+    another machine whose start is not here yet (`sent`), and one retired whose start came later."""
+    connection = cache.refresh(root)
+    try:
+        row = connection.execute("SELECT status FROM lanes WHERE id = ?", (lane,)).fetchone()
+    finally:
+        connection.close()
+    return row and row["status"]
+
+
 def mark_read(root: Path, lane: Lane, ids: list[str], via: str, environ: Mapping[str, str]) -> None:
     """Record that the lane printed these replies or messages: `lane.read`, in bounded batches."""
     unread = [key for key in ids if key not in lane.read]

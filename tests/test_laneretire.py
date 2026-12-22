@@ -62,6 +62,18 @@ def test_a_retire_of_a_lane_receipted_in_another_form_writes_no_second_receipt(l
     assert [event["kind"] for event in lab.events(lane)].count("lane.retired") == 1
 
 
+def test_a_lane_parked_on_another_machine_leaves_the_parked_ones_once_retired_by_hand(lab):
+    lane = "lane_01PARKED"  # its launch record is on that machine, and its park logged a `lane.retired` too
+    for kind in ("lane.started", "lane.retired", "lane.parked"):
+        lanes.append(lab.root, lane, kind, {}, os.environ, by="root")
+    refused = steward("lane", "retire", lane, cwd=lab.root)
+    assert refused.returncode == 1 and f"`steward lane retire {lane} --by-hand`" in refused.stderr
+    assert lane in steward("now", cwd=lab.root).stdout
+    retired = steward("lane", "retire", lane, "--by-hand", cwd=lab.root)
+    assert retired.stdout == f"retired {lane} (by hand: nothing stopped or removed)\n"
+    assert lane not in steward("now", cwd=lab.root).stdout
+
+
 @pytest.mark.folding  # no `folding` fixture: it holds on any filesystem, and CI's casefold step runs it too
 def test_a_lane_id_in_another_case_retires_the_lane_under_its_own_id(lab):
     # Copied from the lane's branch name, the id is in lower case. A case-folding filesystem (macOS's APFS)

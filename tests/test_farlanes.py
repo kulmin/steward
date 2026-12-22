@@ -166,8 +166,13 @@ def test_a_message_that_was_cut_and_then_not_handed_on_there_reaches_the_lane_on
     assert say().returncode == 0 and kinds(far, lane).count("lane.message") == 1
     waits(lab, far, lane, 2)
     # Taken, the same words are a second message
-    assert say().returncode == 0 and kinds(far, lane).count("lane.message") == 2
+    cut(lab, "after")
+    assert say().returncode == 1 and kinds(far, lane).count("lane.message") == 2
     waits(lab, far, lane, 3)
+    # So they are once the log here shows the one that was cut
+    sync(far, lab.root)
+    assert say().returncode == 0 and kinds(far, lane).count("lane.message") == 3
+    waits(lab, far, lane, 4)
 
 
 def test_a_reply_answers_the_latest_question_home_has_seen_once_and_the_same_words_the_next(lab, far):
@@ -224,7 +229,11 @@ def test_a_lane_retired_unstarted_or_by_hand_stays_so_whatever_that_machines_clo
     assert "by hand: nothing stopped" in retire(lab, other, "--by-hand").stdout
     assert retire(lab, other, "--by-hand").stdout == f"{other} is already retired\n"
     sync(far, lab.root)
-    assert lab.status(lane) == lab.status(other) == "retired" and connections(lab) == before
+    for each in (lane, other):
+        assert lab.status(each) == "retired" and "is already retired" in retire(lab, each).stdout
+    due = ("--what", "Its done", "--due", "1h", "--lane", lane)
+    assert f"no lane {lane}" in steward("expect", "add", *due, cwd=lab.root).stderr
+    assert connections(lab) == before
 
 
 def test_home_sends_no_secret_and_nothing_without_the_lease_and_a_refused_start_may_be_sent_again(lab, far):

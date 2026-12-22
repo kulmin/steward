@@ -6,7 +6,7 @@ import pytest
 from helpers import steward
 from logfixtures import LATER, T0, expect, forge, logged, planted, report
 
-from steward import cache, events
+from steward import cache, events, lanes
 from steward.expectwatch import tick as expectations_tick
 from steward.log import CUT, fitted
 from steward.refusals import Written
@@ -80,6 +80,15 @@ def test_a_check_steward_cannot_run_fails_its_expectation_alone(project, watchin
     assert said and all(
         line.startswith(f"steward watch expectations: {bad}: its check cannot run: ") for line in said
     )
+
+
+def test_a_lane_whose_start_was_refused_before_it_was_logged_is_neither_expected_nor_awaited(project):
+    lane = "lane_01REFUSED"
+    lanes.append(project, lane, "lane.refused", {"reason": "git failed"}, os.environ, by="root")
+    due = ("--what", "Its done", "--due", "1h", "--lane", lane)
+    for command in (("expect", "add", *due), ("lane", "redispatch", lane)):
+        refused = steward(*command, cwd=project)
+        assert refused.returncode == 1 and f"no lane {lane} in {project}" in refused.stderr
 
 
 def test_an_expectation_a_lane_forged_under_a_real_id_never_rewrites_it(project):

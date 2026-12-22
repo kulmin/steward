@@ -148,8 +148,9 @@ def retire(
     # and repo, its supervisor's pid and its dispatch, and even a lane.retired that would skip the stop.
     launch = lanerecord.record(root, lane)
     if launch is None:
-        if _logged(root, lane) or laneaction.state(root, lane).status == "retired":
+        if lanes.status(root, lane) == "retired":  # as one sent that never started; never one parked
             return f"{lane} is already retired"
+        laneaction.state(root, lane)  # refused for no lane
         if not by_hand:
             raise Refused(
                 lanerecord.LEGACY.format(lane=lane)
@@ -162,8 +163,11 @@ def retire(
         # As it is now: a start in flight, or another retire, records under this lock.
         launch = lanerecord.owned(root, lane)
         if launch.get("retired"):
-            # A retire cut off between its record and its event leaves the event to this one
-            if not _logged(root, lane):
+            # A retire cut off between its record and its event leaves the event to this one. Only root's
+            # receipt counts, in whatever form an older steward wrote it; one the lane wrote does not.
+            if not any(
+                row["kind"] == "lane.retired" and row["actor"] == "root" for row in lanes.history(root, lane)
+            ):
                 retired(root, lane, environ)
             _parked(root, lane, environ)  # and a park cut off between the two, to its event
             # What a retire before #427 left of its agent's, which `doctor` names (`lane.tmp`)
@@ -279,12 +283,6 @@ def retire(
         if why:
             print(log.shown(f"steward lane retire: Orca's Run {run}: {recordable(*why)}"), file=sys.stderr)
     return f"retired {lane}"
-
-
-def _logged(root: Path, lane: str) -> bool:
-    """Whether the log holds root's receipt of the lane's retire, in whatever form an older steward wrote it;
-    one the lane wrote does not count."""
-    return any(row["kind"] == "lane.retired" and row["actor"] == "root" for row in lanes.history(root, lane))
 
 
 def by_hand_alone(root: Path, lane: str, environ: Mapping[str, str]) -> str:

@@ -167,6 +167,11 @@ class Lab:
         with lanelock.locked(self.root, lane):
             pass
 
+    def wait_ran(self, lane):
+        """Wait until the plain lane's supervisor wrote `ran` to its launch record, as it may after the start
+        returned: a test that compares or rewrites the record while the agent runs waits first (#786)."""
+        self.wait(lambda: lanerecord.owned(self.root, lane).get("ran"), what="`ran` on record", lane=lane)
+
     def running(self, lane):
         """Whether the lane's plain supervisor (as steward judges it) or the fake Orca's worker of it still
         runs, from the moment the lane exists, though its record names no supervisor pid or dispatch yet."""

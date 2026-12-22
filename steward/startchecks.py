@@ -215,6 +215,15 @@ def crowded(source: Path, name: str) -> None:
             raise Refusal(*refusal.marked("The ref", Written(ref)))
 
 
+class Hosted(NamedTuple):
+    """What the home of a lane started here for it gives its start (`hostedstart.start`), which holds the
+    lane's lock."""
+
+    lane: str
+    home: tuple[str, int]  # the host that must hold the lease, and its epoch (`lease.hold`)
+    spec: str  # the brief, whole
+
+
 class Checked(NamedTuple):
     """What `lane start` makes its lane from, once `checked` passed it."""
 
@@ -235,7 +244,11 @@ class Checked(NamedTuple):
 
 
 def checked(
-    root: Path, args: argparse.Namespace, environ: dict[str, str], redispatched: park.Redispatch | None
+    root: Path,
+    args: argparse.Namespace,
+    environ: dict[str, str],
+    redispatched: park.Redispatch | None,
+    hosted: Hosted | None,
 ) -> Checked:
     """What `lane start` checks before it makes anything, or a resumed lane is stopped: its arguments, the
     agent's input, the source and the names it starts on, a gate's breaker, the lease, the sync block it
@@ -267,9 +280,8 @@ def checked(
         raise laneaction.UsageError(f"--due: {error}") from None
     repo = laneaction.repo(project, args.repo)
     # UTF-8 under any locale; a byte that is not stays a surrogate escape, which `scrub.check` refuses
-    spec = (
-        redispatched.spec if redispatched else cli.read(args.spec, "--spec").decode(errors="surrogateescape")
-    )
+    given = redispatched or hosted
+    spec = given.spec if given else cli.read(args.spec, "--spec").decode(errors="surrogateescape")
     rules = lanebrief.snippets(project, args.kind)
     for text in [spec, *(text for _, text in rules)]:
         scrub.check(text)
@@ -310,7 +322,7 @@ def checked(
         breaker(root, repo, args.pr)
     # Dispatch: re-read from origin each time, once the source's own refusals are past, before anything
     # changes or a Run is bound.
-    lease.hold(root, environ)
+    lease.hold(root, environ, home=hosted.home if hosted else None)
     syncplan.keep_out(root, project, environ)  # so no lane's worktree syncs
     # The lane slots and the host's memory, their lock and the cache the slots are counted from, before
     # anything is made or a resumed lane is stopped, which frees what the resume takes; counted again as the
@@ -320,7 +332,10 @@ def checked(
         if full:
             raise Refused(full)
     agent = args.agent or project.agent
-    chosen, reason = environment.backend(project.backend, orcacoordinator.in_terminal(environ, root))
+    if hosted:  # its machine needs no Orca, and its home reads the lane from the log alone
+        chosen, reason = "plain", ()
+    else:
+        chosen, reason = environment.backend(project.backend, orcacoordinator.in_terminal(environ, root))
     if chosen == "orca":
         orcabackend.require(environ, reason)  # never falls back to plain
         if agent == "claude" and (warned := claudedialogs.bypass_unaccepted(environ)):

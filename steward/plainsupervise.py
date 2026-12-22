@@ -51,6 +51,7 @@ def _supervise(root: Path, lane: str, environ: Mapping[str, str], relaunch: bool
                 f"lane {lane}'s launch record does not name this supervisor: no agent starts\n".encode()
             )
             return 1
+        lanerecord.update_record(root, lane, ran=True)
         if relaunch:
             stdin, session = _resume(root, lanes.read(root, lane), environ, code=None)
     agent, argv, worktree = record["agent"], record["argv"], record["worktree"]

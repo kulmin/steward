@@ -165,6 +165,14 @@ def test_home_alone_checks_the_breaker_of_a_gate_until_it_started_there(lab, far
     verdicts("2099-01-01T00:00:00Z")  # before the start arrived there
     assert "the last 3 gated heads" in start(lab, *gate).stderr and kinds(far, lane) == []
     verdicts("2026-01-01T00:00:00Z")
+    pulled = ("update-ref", "refs/pull/7/head")
+    git(*pulled, "main", cwd=lab.origin)  # so that machine refuses the head before it starts anything
+    start(lab, *gate)
+    sync(far, lab.root)
+    git(*pulled, "feature", cwd=lab.origin)
+    verdicts("2099-01-01T00:00:00Z")
+    assert "the last 3 gated heads" in start(lab, *gate).stderr and kinds(far, lane) == ["lane.refused"]
+    verdicts("2026-01-01T00:00:00Z")
     cut(lab, "after")
     start(lab, *gate)
     waits(lab, far, lane)

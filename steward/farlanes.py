@@ -133,7 +133,7 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         if pr is not None:  # one sent again too: another may have taken the PR since
             lanes.untaken(root, repo.name, pr, branch, own=lane)
         # One sent again too, until the log here shows its start: its own verdict must not refuse it
-        if args.kind == "gate" and (lane is None or lanes.status(root, lane) == "sent"):
+        if args.kind == "gate" and not (lane and lanes.read(root, lane)):
             gate.breaker(root, repo, args.pr)
         if lane is None:
             lane = lanes.new_id(environ)

@@ -17,6 +17,7 @@ from steward.project import register
 OTHER = "other-0000"
 SINCE = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d"
 T0 = "2026-11-01T00:00:00.000Z"
+watch.registered()  # now, as a watcher's module may divide by `watch.INTERVAL`, which a test sets to 0
 
 
 @pytest.fixture

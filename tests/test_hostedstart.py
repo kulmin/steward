@@ -174,15 +174,20 @@ def test_a_hosted_start_is_refused_by_this_machine_s_memory_and_may_be_sent_agai
     assert start(held.root).returncode == 0
 
 
-def test_an_id_whose_start_ended_before_its_agent_never_reads_as_here(held, monkeypatch):
-    write_script(held.bin / "tmux-says", "exit 1")
-    with monkeypatch.context() as patch:
-        patch.setenv("STEWARD_TMUX", "tmux-says")
-        assert start(held.root).returncode == 1
+@pytest.mark.parametrize(
+    ("supervisor", "exited"),
+    [({"tmux": "s", "relaunch": True}, False), ({"via": "tmux"}, False), ({"tmux": "s"}, True)],
+    ids=["relaunch without an answer", "that relaunch resolved", "exited, its pid never recorded"],
+)
+def test_a_repeat_says_already_here_of_a_lane_that_ran_without_a_pid_on_record(held, supervisor, exited):
+    # Told that its start ended before its agent, home would give the lane's work out twice.
+    assert start(held.root).returncode == 0
+    held.wait_kind(LANE, "lane.exited")
+    lanerecord.update_record(held.root, LANE, supervisor=supervisor, exited=exited)
     before = held.events()
     again = start(held.root)
-    assert again.returncode == 1 and "ended here before its agent ran" in again.stderr
-    assert held.events() == before and held.call(1) is None
+    assert (again.returncode, again.stdout) == (0, f"{LANE}\n") and "already here" in again.stderr
+    assert held.events() == before and held.call(2) is None
 
 
 @pytest.mark.parametrize(

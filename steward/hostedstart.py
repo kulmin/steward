@@ -62,9 +62,9 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
             )
         if record is None:
             return lanestart.start(root, args, environ, hosted=hosted)
-    # Never by `launched`, which is set before anything starts, nor by a supervisor without a pid, which
-    # `plainspawn.resolve` leaves of one that never ran
-    if not (record.get("supervisor") or {}).get("pid") and not record.get("exited"):
+    # Never by `launched`, which is set before anything starts, nor by the pid alone, which a relaunch that
+    # tmux did not answer takes off the record of a lane that `ran`
+    if not (record.get("supervisor") or {}).get("pid") and not record.get("ran"):
         ended, stopped = "before its agent ran", " --agent-stopped"  # which its retire may ask
         if plainspawn.unresolved(record):
             ended, stopped = "while tmux gave no answer, so its agent may have started", ""

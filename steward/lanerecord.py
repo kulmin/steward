@@ -144,7 +144,8 @@ RECORD = {
     # Whether the start made the agent its own temporary directory (`lanestart.start`), unrecorded before #427
     # `parking`: whether `handoff --park` told the lane to park (`handoffpark.park_lanes`)
     # `opened`: whether steward opened the lane's terminal, an Orca lane's (`orcastart.OrcaStart._launch`)
-    **dict.fromkeys(("launched", "retired", "exited", "tmp_own", "parking", "opened"), bool),
+    # `ran`: whether a supervisor of a plain lane's ever got to run its agent (`plainsupervise._supervise`)
+    **dict.fromkeys(("launched", "retired", "exited", "tmp_own", "parking", "opened", "ran"), bool),
     "argv": [shapes.ARGUMENT],
     # A pid, as a C int, and whether ps could not tell its start time (`plainspawn._identified`); `sent`, the
     # epoch second before a new-session was sent, whether it relaunched, and the id of the lane's last event

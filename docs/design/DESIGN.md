@@ -2974,10 +2974,11 @@ different layout, over one root synced by its synced parts alone.
     agent starts, and only with the whole brief, as a cut connection ends stdin like a brief's end does. The
     read raises its epoch to home's (`log.reserved`, below) before the lane's first event, so home applies them.
   - One agent per lane id: the start holds the lane's lock from before it looks for the lane's launch record,
-    so a repeat, or one sent at once, answers "already here" and changes nothing, once that record names the
-    lane's supervisor. Without one the id is used up, and says so with the step: its start ended before its
-    agent, or while tmux gave no answer, so its agent may have started. So is an id whose record cannot be
-    read, or whose `lane.started` the log here already holds, from any machine; neither logs anything.
+    so a repeat, or one sent at once, answers "already here" and changes nothing, once that record holds the
+    pid of the lane's supervisor or that one ran its agent (`ran`), whatever a relaunch left there since.
+    With neither the id is used up, and says so with the step: its start ended before its agent, or while
+    tmux gave no answer, so its agent may have started. So is an id whose record cannot be read, or whose
+    `lane.started` the log here already holds, from any machine; neither logs anything.
   - The other machine never takes the lease for it, dispatches a lane of its own, merges, or writes the
     vault or `project.toml`: every command above still refuses there, a plain `lane start` too.
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split

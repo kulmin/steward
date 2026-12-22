@@ -1,4 +1,5 @@
 import argparse
+import io
 import json
 import os
 import subprocess
@@ -366,7 +367,9 @@ SOURCES = ("closed stdin", "empty stdin", "blank stdin", "blank otherwise")
 
 @pytest.mark.parametrize("source", SOURCES)
 @pytest.mark.parametrize("command", READS)
-def test_a_value_closed_empty_or_blank_refuses_on_one_line_naming_how_to_pass_it(lab, command, source):
+def test_a_value_closed_empty_or_blank_refuses_on_one_line_naming_how_to_pass_it(
+    lab, monkeypatch, capsys, command, source
+):
     argv, instead, otherwise, named = READS[command]
     if source == "blank otherwise":
         argv, said = otherwise, f"{named} is empty or only whitespace, so there is nothing to read"
@@ -377,18 +380,17 @@ def test_a_value_closed_empty_or_blank_refuses_on_one_line_naming_how_to_pass_it
         opened = steward("report", "write", "--kind", "record", "--title", "Notes", cwd=lab.root)
         argv = tuple(opened.stdout.strip() if part == "<id>" else part for part in argv)
     value = lab.tmp / "value"
-    value.write_text("" if source == "empty stdin" else BLANK)
+    value.write_text(BLANK)
     given = BLANK if named == "--body" else str(value)
-    command_line = [
-        sys.executable,
-        CHECKOUT / "bin" / "steward",
-        *(given if p == "<value>" else p for p in argv),
-    ]
-    if source == "closed stdin":
-        # Python itself, not the launcher's `env` shebang: some `env`s open a closed stdin on /dev/null
-        command_line = ["sh", "-c", 'exec "$0" "$@" <&-', *command_line]
-    with value.open("rb") as piped:
-        result = subprocess.run(
-            command_line, cwd=lab.root, stdin=piped, capture_output=True, text=True, timeout=TIMEOUT
-        )
-    assert (result.returncode, result.stderr) == (1, f"steward {command}: {said}\n")
+    piped = io.TextIOWrapper(io.BytesIO(BLANK.encode() if source == "blank stdin" else b""))
+    monkeypatch.setattr(sys, "stdin", None if source == "closed stdin" else piped)
+    monkeypatch.chdir(lab.root)
+    assert cli.main([given if part == "<value>" else part for part in argv]) == 1
+    assert capsys.readouterr().err == f"steward {command}: {said}\n"
+
+
+def test_a_stdin_the_caller_closed_is_refused_as_closed(project):
+    # Python itself, not the launcher's `env` shebang: some `env`s open a closed stdin on /dev/null
+    command = ["sh", "-c", 'exec "$0" "$@" <&-', sys.executable, CHECKOUT / "bin" / "steward", "blob", "put"]
+    result = subprocess.run(command, cwd=project, capture_output=True, text=True, timeout=TIMEOUT)
+    assert result.returncode == 1 and "stdin is closed, so there is nothing to read: " in result.stderr

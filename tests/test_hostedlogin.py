@@ -43,10 +43,10 @@ def login(lab, *words, stdin=""):
     return steward("hosted", cwd=lab.tmp, env={**LOGIN, "SSH_ORIGINAL_COMMAND": asked}, stdin=stdin)
 
 
-def tell(lab, action, text, whole=None):
+def tell(lab, action, text, whole=None, lane=LANE):
     """Send `text`, which is what came of `whole` where the connection was cut."""
     given = f"{hashlib.sha256((whole or text).encode()).hexdigest()}-a"
-    return login(lab, action, LANE, "--given", given, "--body", "-", stdin=text)
+    return login(lab, action, lane, "--given", given, "--body", "-", stdin=text)
 
 
 def started(lab):
@@ -107,7 +107,7 @@ def test_a_message_to_a_lane_whose_supervisor_is_gone_relaunches_it_and_says_whe
         assert told.returncode == 0 and "no supervisor runs it; messages it has not read: 1" in told.stderr
     lanerecord.update_record(held.root, LANE, session=session)
     held.set_behaviour(f"until [ -e {held.tmp}/end ]; do sleep 0.05; done; steward lane heartbeat --phase on")
-    told = tell(held, action, "That.")
+    told = tell(held, action, "That.", lane=LANE.lower())
     (held.tmp / "end").touch()
     assert told.returncode == 0 and ": a supervisor runs it" in told.stderr
     held.wait_kind(LANE, "lane.exited", 2)

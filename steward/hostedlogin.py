@@ -49,7 +49,7 @@ def run(args: argparse.Namespace) -> int:
         return 1
     code = cli.main(words[1:])
     if command.action in ("reply", "send"):
-        _relaunched(root, command.lane)
+        _relaunched(root, lanerecord.resolve(root, command.lane))
     return code
 
 

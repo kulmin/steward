@@ -24,6 +24,7 @@ from steward import (
     lanelock,
     lanerecord,
     lanes,
+    locks,
     now,
     orcainbox,
     process,
@@ -165,23 +166,36 @@ def test_doctors_inbox_line_names_only_the_live_lanes_of_a_run_however_many_it_h
 
 
 @pytest.mark.parametrize(
-    ("since", "run", "status"),
-    [(240, FIXTURE_RUN, "OK"), (360, FIXTURE_RUN, "FAIL"), (360, "run_dropped", "OK")],
-    ids=["waits", "stuck", "left by a dropped Run"],
+    ("since", "run", "watches", "status"),
+    [
+        (240, FIXTURE_RUN, False, "OK"),
+        (360, FIXTURE_RUN, False, "FAIL"),
+        (360, "run_dropped", False, "OK"),
+        (3600, FIXTURE_RUN, True, "OK"),
+    ],
+    ids=["waits", "stuck", "left by a dropped Run", "slept in the watcher's wait"],
 )
-def test_doctors_inbox_line_fails_while_no_pull_of_the_run_ends(project, fake_bin, since, run, status):
+def test_doctors_inbox_line_fails_while_no_pull_of_the_run_ends(
+    project, fake_bin, since, run, watches, status
+):
     # Orca refused the watcher's check on record for hours while every doctor read OK, as the one NOPULL had
     # gone to the restart before it (#772). A check inside its wait and the calls around it is no failure,
-    # nor is one of a Run nothing pulls any more, which stays on record.
+    # nor is one of a Run nothing pulls any more, which stays on record, nor one a running watcher put there
+    # since its last beat, however old: its wait goes on, and the host slept in it or its clock stepped.
     write_script(fake_bin / "orca-ide", ORCA_FAKES["answers"])
     lanerecord.write_record(project, "lane_01O", {"backend": "orca", "kind": "author", "run": FIXTURE_RUN})
     record = cache.monitors_dir(project) / orcainbox.REQUEST
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps({run: [events.uuid4(), 120_000]}))
     os.utime(record, (time.time() - since,) * 2)
-    report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
+    beat = record.with_name("inbox.json")
+    beat.touch()
+    os.utime(beat, (time.time() - since - 1,) * 2)
+    lock = locks.locked(watch.lock_file(project, "inbox"), top=safefiles.local_dir(project), cause="held")
+    with lock if watches else contextlib.nullcontext():
+        report = doctor.diagnose(str(project), {**os.environ, **in_orca(project)}, project)
     (check,) = [check for check in report["checks"] if check["name"] == "inbox"]
-    said = "no pull of it ended for 6 min" in check["detail"]
+    said = "no pull of it ended for 6 min, so messages may wait there: run `steward inbox" in check["detail"]
     assert (check["status"], said) == (status, status == "FAIL")
 
 

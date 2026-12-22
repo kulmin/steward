@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import time
 import zoneinfo
 from pathlib import Path
 
@@ -40,7 +41,7 @@ def inbox(
     (`lanerecord.orca_runs`), the one this terminal coordinates (`run-current`), as Orca gives a Run only to
     its coordinator's terminal; for each other one, why not (`cannot_pull`). A Run is named with its live
     lanes only, so the line stays one readable line however many lanes it had (#149). It fails too while no
-    pull of the Run ends (`OrcaInbox.stuck`), which NOPULL may have said once, hours ago (#772)."""
+    pull of the Run ends (`_unended`), which NOPULL may have said once, hours ago (#772)."""
     if not runs:
         return "OK", "log (no live Orca lane and no kept Run, so no Orca Run to pull)"
     if not reachable:
@@ -63,10 +64,29 @@ def inbox(
     ]
     if problems:
         return "FAIL", *pulled, *problems, *theirs
-    if minutes := OrcaBackend(root, environ).stuck(current):
-        pulled += (f"; no pull of it ended for {minutes} min, so messages may wait there: ",)
-        return "FAIL", *pulled, "run `steward inbox drain`, which logs them or says why not"
+    if unended := _unended(root, current, environ):
+        return "FAIL", *pulled, unended
     return "OK", *pulled, "; this terminal coordinates it, so its pulls read it"
+
+
+def _unended(root: Path, run: str, environ: dict[str, str]) -> str | None:
+    """That no pull of `run` ended for minutes (`OrcaInbox.stuck`), and the step, else None. While the inbox
+    watcher runs, a drain leaves the pull to it, so the step stops it first, and the minutes count to its last
+    beat, which it writes as a tick ends: a wait it put on record since is still going on, however long the
+    host slept in it or its clock stepped."""
+    at, step = time.time(), "run `steward inbox drain`, which logs them or says why not"
+    try:
+        if watch.running(root, "inbox"):
+            at = os.lstat(cache.monitors_dir(root) / "inbox.json").st_mtime
+            step = (
+                "stop the inbox watcher, as a drain leaves the pull to it (`kill` the pid in"
+                f" `local/monitors/inbox.json`); once it ended, {step}; then arm it again, as the `watchers`"
+                " line says"
+            )
+    except log.ERRORS:  # it starts, so no tick ended yet, or its lock cannot be read, as `watchers` says
+        return None
+    minutes = OrcaBackend(root, environ).stuck(run, at)
+    return minutes and f"; no pull of it ended for {minutes} min, so messages may wait there: {step}"
 
 
 def root_agent(root: Path, agent: str) -> tuple[dict | None, str]:

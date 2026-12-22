@@ -1712,15 +1712,18 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`request_mismatch`) before it reads anything; its take marked the batch read in the transaction that kept
   its answer, so the pull takes the Run's history (`check --all`, its 100 newest, read or not), oldest
   first, as the batch it took: it holds the Run, logs what no event records yet or holds the id on record as
-  for any batch, then forgets the id and takes under a new one (#639). So it does with an id whose wait
-  Orca's own death cut off (a crash, a kill): orca-ide 1.4.310 to 1.4.317 refuse that one at every retry
-  (`operation_unknown`), as they keep its receipt `pending` for good, while a retry of a wait still in
-  flight joins it, and an orderly stop settles it as cut off. It took nothing, as Orca commits a take with
-  its receipt; asked again for ever, it left the Run without a waiter for hours, each message nudged for and
-  unread (#772). Doctor's `inbox` line FAILs once the check on record of a Run it pulls is 3 min past its
-  wait, whatever keeps it there. Heartbeats are left out
+  for any batch, then forgets the id and takes under a new one (#639). Heartbeats are left out
   there: a `worker_done` marks its dispatch's heartbeats read, so the history holds ones no pull took, and
-  the next heartbeat says what a lost one would. A drain's pull, which never waits, asks a check on record that did not
+  the next heartbeat says what a lost one would. An id whose wait Orca's own death cut off (a crash, a
+  kill), orca-ide 1.4.310 to 1.4.317 refuse at every retry (`operation_unknown`), as they keep its receipt
+  `pending` for good, while a retry of a wait still in flight joins it, and an orderly stop settles it as
+  cut off. It took nothing, as Orca commits a take with its receipt, so the pull forgets it and takes under
+  a new one, which finds all of it unread, oldest first; asked again for ever, it left the Run without a
+  waiter for hours, each message nudged for and unread (#772). Doctor's `inbox` line FAILs once the check on
+  record of a Run it pulls is 3 min past its wait, whatever keeps it there: by the clock while no inbox
+  watcher runs, and by a running one's last beat, which it writes as a tick ends, so a wait put on record
+  since is never judged, however long the host slept in it. As a drain leaves the pull to a running watcher,
+  the step then stops that one before it drains. A drain's pull, which never waits, asks a check on record that did not
   wait again as any check, and one that waits (the watcher's, say) only for as long as a check that does
   not wait takes it, plus 3 s, so a slow CLI start still reaches Orca; a check it cuts off stays on record,
   held. Steward's own

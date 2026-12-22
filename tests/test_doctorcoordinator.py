@@ -40,8 +40,9 @@ def test_now_and_doctor_show_the_lane_slots_and_the_memory_limit_the_projects_on
     project, tmp_path, request
 ):
     # Only a live lane takes a slot, never a settled one, and doctor warns while `lane start` refuses (#543).
-    # The other projects' live lanes are named, and so is a project that moved away or lies in a directory
-    # steward cannot search, neither of which refuses a start (#595).
+    # One whose launch record steward cannot read keeps its slot (#788). The other projects' live lanes are
+    # named, and so is a project that moved away or lies in a directory steward cannot search, neither of
+    # which refuses a start (#595).
     for name in ("busy", "gone", "shut/unread"):
         register(tmp_path / name, os.environ)
     (tmp_path / "busy" / "local").mkdir(parents=True)
@@ -51,23 +52,25 @@ def test_now_and_doctor_show_the_lane_slots_and_the_memory_limit_the_projects_on
     lanerecord.write_record(tmp_path / "busy", "lane_d", {"backend": "plain", "kind": "author"})
     limit_lanes(project, max=2, min_available_mb=15000)
     for lane in ("lane_a", "lane_b", "lane_c"):
+        lanerecord.write_record(project, lane, {"backend": "plain", "kind": "author"})
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root")
+    lanerecord.record_path(project, "lane_b").write_text("{")
     settled = {"outcome": "succeeded", "body": "ok"}
     lanes.append(project, "lane_c", "lane.done", settled, os.environ, by=lanes.actor("lane_c"))
     set_memory(12000)
     limit = "a lane starts with 17048 MiB of memory available: a floor of 15000 MiB ([lanes] "
     limit += "min_available_mb), 2048 for the lane"
     shown = [
-        "2 of 2 lane slots in use",
+        "2 of 2 lane slots in use on this host",
         limit,
         f"live lanes of other projects on this host: {tmp_path / 'busy'}: 1, {tmp_path / 'gone'}: not "
         f"there, {tmp_path / 'shut' / 'unread'}: lanes steward cannot read",
         "12000 MiB of memory available",
     ]
     refuses = (
-        "every lane slot is in use (2 of [lanes] max 2): wait for one to settle; the host has 12000 MiB "
+        "every lane slot on this host is in use (2 of [lanes] max 2): wait for one to settle; the host has "
     )
-    refuses += f"of memory available, and {limit}"
+    refuses += f"12000 MiB of memory available, and {limit}"
     with lanelock.locked(tmp_path / "busy", "lane_d"):  # as its start holds it
         with contextlib.closing(cache.refresh(project)) as connection:
             found = now.sections(project, connection, zoneinfo.ZoneInfo("UTC"), os.environ)

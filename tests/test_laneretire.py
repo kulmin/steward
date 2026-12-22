@@ -2,7 +2,6 @@
 agent stopped first, a tree with work or unpushed commits kept, a lane whose directory or git link is gone
 refused as with it there, the repo it started on asked, and each refusal in one line."""
 
-import json
 import os
 import shutil
 import signal
@@ -31,8 +30,7 @@ def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypat
     lab.wait_kind(lane, "lane.exited")
     record = lanerecord.owned(lab.root, lane)
     head = record["checked_out"]
-    del record["branch"]
-    lanerecord.record_path(lab.root, lane).write_text(json.dumps(record))
+    lanerecord.update_record(lab.root, lane, branch=None)
     append = lanes.append
 
     def fails(root, lane, kind, *args, **kwargs):
@@ -232,10 +230,7 @@ def test_retire_refuses_in_one_line_an_older_record_that_project_toml_gives_no_r
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")  # past its supervisor's last write of the record
-    path = lanerecord.record_path(lab.root, lane)
-    record = json.loads(path.read_text())
-    del record["slug"]
-    path.write_text(json.dumps(record))
+    lanerecord.update_record(lab.root, lane, slug=None)
     (lab.root / "project.toml").write_text(lab.skeleton if toml == "skeleton" else toml)
     kept = steward("lane", "retire", lane, cwd=lab.root)
     assert kept.returncode == 1 and "'s record names no GitHub repo" in kept.stderr, kept.stderr

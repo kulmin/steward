@@ -194,7 +194,7 @@ def test_a_directory_under_the_hash_is_refused_in_one_line_and_leaks_no_descript
         blobs.get(project, ref)
     with pytest.raises(OSError, match="another file steward did not make: remove it"):
         blobs.put(project, b"the brief")
-    assert len(os.listdir("/dev/fd")) == held
+    assert len(os.listdir("/dev/fd")) <= held  # fewer: the test process closed one of its own (#792)
 
 
 @pytest.mark.parametrize(("entry", "mode"), [("socket", 0o755), ("socket", 0), ("FIFO", 0)])

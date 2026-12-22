@@ -4,8 +4,10 @@ read. Against the fake `orca-ide` (`fakeorca.py`)."""
 import json
 import os
 import re
+import signal
 import subprocess
 import threading
+import time
 
 import pytest
 from helpers import steward
@@ -14,7 +16,7 @@ from logfixtures import logged
 from orcafixtures import DONE, fake_orca, orca_send, run_mailbox, taken
 from wording import STEP
 
-from steward import inbox, inboxcmd, inboxwatch, lanecmd, lanelock, lanerecord, lanes
+from steward import cache, inbox, inboxcmd, inboxwatch, lanecmd, lanelock, lanerecord, lanes, orcamessages
 from steward.refusals import Refusal, Written
 
 
@@ -99,7 +101,8 @@ def test_a_watcher_that_cannot_pull_the_run_of_a_live_orca_lane_says_so_once_and
     lab = orca
     lab.set_behaviour("exec sleep 60")
     lane = lab.started("--kind", "investigate")
-    watcher = watching("inbox", lab.root, env={**OTHER, **TMUX}, interval=0.2)
+    # its ticks here stay well below the `LASTS` that would say it as lasting
+    watcher = watching("inbox", lab.root, env={**OTHER, **TMUX}, interval=0.4)
     assert watcher.line() == "START inbox -"
     why = "consumer_fenced: This coordinator terminal is no longer bound to Run run_test."
     said = (
@@ -171,6 +174,103 @@ def test_a_watcher_says_a_run_it_cannot_pull_once_though_orca_once_did_not_answe
     for _ in range(3):
         inboxwatch._tick(project, dict(os.environ), 0.0)
     assert [event["subject"] for event in logged(project, "inbox.nopull")] == ["run:run_a"]
+
+
+@pytest.fixture
+def ticks(project, monkeypatch):
+    """Tick a new inbox watcher `times` times over the Run of the live lane `lane_x`, each check of it
+    refused, or answered `answer`, with `cut` only the first; returns whether each NOPULL so far
+    names the step of a lasting refusal."""
+    lanerecord.write_record(project, "lane_x", {"backend": "orca", "run": "run_a"})
+    monkeypatch.setattr(inbox.orcaworkers, "current_run", lambda *_, **__: "run_a")
+    monkeypatch.setattr(inboxwatch, "_SAID", {})
+    monkeypatch.setattr(inboxwatch, "_REFUSED", {})
+
+    def tick(times, answer=None, cut=False):
+        def check(*args, **kwargs):
+            nonlocal answer
+            if answer is None:
+                raise inbox.orca.OrcaError("orchestration check: ", said=Written("refused"))
+            given, answer = answer, None if cut else answer
+            return given
+
+        monkeypatch.setattr(orcamessages, "check", check)
+        for _ in range(times):
+            inboxwatch._tick(project, dict(os.environ), 0.01)
+        said = [event["data"]["text"] for event in logged(project, "inbox.nopull")]
+        return [f"{inboxwatch.STEP}. Orca said: refused" in text for text in said]
+
+    return tick
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["answered", "answered-then-refused-in-one-tick"])
+def test_a_refusal_that_lasts_is_said_once_though_a_passing_one_was_and_again_once_a_pull_worked(ticks, cut):
+    # #772: a restart of Orca's app used up the Run's one NOPULL, and the refusal that then came at every tick
+    # for five hours was silent. A renewal of the watcher's code keeps what was said, not the count.
+    assert ticks(inboxwatch.LASTS - 1) == [False]
+    assert ticks(1) == [False, True]
+    assert ticks(inboxwatch.LASTS + 1) == [False, True]
+    inboxwatch._REFUSED.clear()  # as after a renewal
+    assert ticks(inboxwatch.LASTS + 1) == [False, True]
+    assert ticks(1, answer=[], cut=cut) == [False, True]
+    assert ticks(inboxwatch.LASTS) == [False, True, False, True]
+
+
+def test_a_refusal_said_to_last_is_not_said_again_as_another_run_comes_and_goes(ticks, project, monkeypatch):
+    # Gate review 6453349357 on PR #784: a Run of an older terminal is pulled only while it is the lone one,
+    # so each lane of this terminal's own Run that came and went had both its lines said again.
+    monkeypatch.setattr(inbox.orcaworkers, "current_run", lambda *_, **__: "run_b")
+    assert ticks(inboxwatch.LASTS) == [False, True]
+    lanerecord.write_record(project, "lane_y", {"backend": "orca", "run": "run_b"})
+    assert ticks(1, answer=[]) == [False, True]
+    lanerecord.update_record(project, "lane_y", retired=True)
+    assert ticks(inboxwatch.LASTS) == [False, True]
+
+
+@pytest.mark.parametrize("between", ["a wait", "a lane's start", "a lane's lock", "a restart", "a sleep"])
+def test_a_healthy_watcher_says_no_refusal_as_lasting(ticks, project, monkeypatch, between):
+    # The time-based attempts on PR #778 took a sleep, a clock step, a restart and a held batch for a refusal
+    # that lasts. A pull that waited or holds its batch was answered, and time without a tick counts nothing.
+    refusals = inboxwatch.LASTS - 1
+    if between == "a sleep":
+        refusals = 2
+    assert ticks(refusals) == [False]
+    if between == "a wait":
+        ticks(1, answer=[])
+    elif between == "a restart":
+        inboxwatch._SAID.clear()
+        inboxwatch._REFUSED.clear()
+    elif between == "a sleep":
+        wall, monotonic = time.time, time.monotonic
+        monkeypatch.setattr(time, "time", lambda: wall() + 36000)
+        monkeypatch.setattr(time, "monotonic", lambda: monotonic() + 36000)
+    else:
+        if between == "a lane's lock":  # else its start, which has no dispatch on record yet
+            lanerecord.update_record(project, "lane_x", dispatch="ctx_x")
+            monkeypatch.setattr(lanelock, "LOCK_WAIT", 0.01)
+        done = orcamessages.Message("msg_x", "worker_done", "done", "", None, {"dispatchId": "ctx_x"})
+        with lanelock.locked(project, "lane_x"):
+            assert ticks(inboxwatch.LASTS + 1, answer=[done]) == [False]
+        assert not logged(project, "lane.done")
+    assert not any(ticks(refusals))
+
+
+def test_the_step_of_a_lasting_refusal_logs_what_waits_though_the_watcher_ran(orca, watching):
+    # Armed where Orca refuses it the Run, the watcher leaves a report unread, and a drain leaves the pull to
+    # that watcher, so the step stops it first (gate review 6452606242 on PR #778).
+    lab = orca
+    lab.set_behaviour("exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    orca_send(lab, lane, "worker_done", *DONE)
+    watcher = watching("inbox", lab.root, env={**OTHER, **TMUX}, interval=0.05)
+    assert watcher.line() == "START inbox -"
+    assert inboxwatch.STEP not in watcher.line()
+    assert inboxwatch.STEP in watcher.line(timeout=60)
+    assert steward("inbox", "drain", cwd=lab.root).stdout == ""
+    os.kill(json.loads((cache.monitors_dir(lab.root) / "inbox.json").read_text())["pid"], signal.SIGTERM)
+    assert watcher.process.wait(timeout=20) == 0
+    drained = steward("inbox", "drain", cwd=lab.root).stdout
+    assert re.fullmatch(rf"DELIVERY d_\w+ 1 worker_done\n  {lane} worker_done succeeded: found it\n", drained)
 
 
 def test_a_refusal_of_orca_that_no_event_can_hold_is_said_once_with_its_remedy(project, monkeypatch):
@@ -282,5 +382,5 @@ def test_a_report_the_pull_meets_before_its_lane_logged_it_is_logged_and_deliver
         data = {"outcome": "succeeded", "body": "found it", "message": message["id"]}
         lanes.append(lab.root, lane, "lane.done", data, os.environ, by=lanes.actor(lane))
     pull.join(timeout=20)
-    assert said == [({}, {}, True)] and lab.kinds(lane).count("lane.done") == 1 and taken(lab)
+    assert said == [({}, {}, set())] and lab.kinds(lane).count("lane.done") == 1 and taken(lab)
     assert [event["data"]["text"] for event in logged(lab.root, "inbox.delivery")] == ["1 worker_done"]

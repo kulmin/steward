@@ -227,7 +227,8 @@ coordinates, which Orca refused all the same, needs no drop: the next pull here 
 inbox drain` while none runs) logs what it holds once Orca gives it. For any other reason, this process is not
 your terminal: the watchers run where `steward root` or `steward adopt` armed them, so record an owner request whose step
 is to start the root again with `steward root` from your terminal (a tmux started there will do), and run
-`steward inbox drain` there meanwhile.
+`steward inbox drain` there meanwhile. A second `NOPULL` that says every pull of the Run is refused means the
+refusal has lasted for minutes: follow the step it names.
 
 Orca: `watch restart` also restarts Orca's app onto the Orca installed since it started, for the whole host,
 once every coordinator of every project here is between turns and starts or retires no lane; Orca's terminals

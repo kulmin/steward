@@ -10,7 +10,7 @@ import subprocess
 import plainfixtures
 import pytest
 from helpers import CHECKOUT, TIMEOUT, steward
-from lanefixtures import hold
+from lanefixtures import git, hold
 from leasefixtures import machine, sync
 from systemfixtures import set_memory, write_script
 
@@ -134,6 +134,37 @@ def test_a_cut_start_sent_again_is_the_same_lane_or_says_that_its_id_is_used_up(
     assert start(lab).returncode == 0 and len(sent(lab)) == 2
     assert retire(lab, lane).returncode == 0 and lab.status(lane) == "retired"
     assert [kinds(far, lane).count(each) for each in ("lane.started", "lane.retired")] == [1, 1]
+
+
+def test_a_live_author_of_a_pr_there_sent_or_synced_keeps_a_second_from_starting_here(lab, far):
+    lab.set_behaviour("steward lane ask --question 'Which?' --wait 0\n")
+    cut(lab, "before")
+    start(lab, "--pr", "7")
+    (lane,) = sent(lab)
+    for kind, status in (("author", "sent"), ("accept", "asked")):
+        refused = lab.start("--kind", kind, "--pr", "7")
+        assert lab.status(lane) == status and refused.returncode == 1 and not lanerecord.launched(lab.root)
+        assert f"`steward lane send {lane}`" in refused.stderr
+        assert f"`steward lane retire {lane}`" in refused.stderr
+        if status == "sent":  # the same command again is that lane, never a second one
+            assert start(lab, "--pr", "7").stdout == f"{lane}\n"
+            waits(lab, far, lane)
+            sync(far, lab.root)
+    lab.started("--kind", "investigate", "--pr", "7")
+    assert start(lab, "--kind", "investigate", "--pr", "7").returncode == retire(lab, lane).returncode == 0
+    lab.started("--kind", "author", "--pr", "7")  # beside the live reader there, which holds no branch
+
+
+def test_a_live_author_here_keeps_home_from_sending_a_second_for_the_pr_it_opened(lab, far):
+    lab.set_behaviour("steward lane ask --question 'Which?' --wait 0\n")
+    lane = lab.started("--kind", "author")  # started with no PR, so its branch tells
+    git("commit", "--quiet", "--allow-empty", "-m", "its work", cwd=lab.seed)
+    opened = (f"HEAD:refs/heads/steward/{lane.lower()}", "HEAD:refs/pull/9/head")
+    git("push", "--quiet", "origin", *opened, cwd=lab.seed)
+    refused = start(lab, "--pr", "9")
+    assert refused.returncode == 1 and f"`steward lane retire {lane}`" in refused.stderr
+    assert sent(lab) == [] and not (lab.tmp / "ssh").exists()
+    assert start(lab, "--kind", "investigate", "--pr", "9").returncode == 0
 
 
 def test_the_same_start_given_twice_at_once_is_one_lane(lab, far, monkeypatch):

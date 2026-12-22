@@ -8,6 +8,7 @@ order. No owner-side action takes its target from them, but from this host's lau
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import math
 import re
@@ -16,6 +17,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from steward import cache, clock, eventread, events, shapes
+from steward.config import PR_READERS
+from steward.refusals import Refused
 
 TERMINAL = ("done", "failed", "stopped", "retired", "parked")
 # Kinds only the agent itself writes: one of them after a relaunch shows it read what the relaunch delivered.
@@ -255,6 +258,26 @@ def status(root: Path, lane: str) -> str | None:
     finally:
         connection.close()
     return row and row["status"]
+
+
+def untaken(root: Path, repo: str, pr: int | None, branch: str | None, besides: str | None = None) -> None:
+    """Refuse a start on `branch` of `repo`, PR `pr`'s if any, while the log here shows a live lane on it, on
+    any machine but the host `besides`: git keeps a second one off a branch only on one machine. A lane that
+    is only `sent` names no branch yet, so its PR tells."""
+    if branch is None:
+        return
+    with contextlib.closing(cache.refresh(root)) as connection:
+        rows = connection.execute(
+            "SELECT id FROM lanes WHERE repo_id = ? AND (branch = ? OR pr = ?) AND host IS NOT ?"
+            f" AND kind NOT IN {PR_READERS} AND status NOT IN {TERMINAL}",
+            (repo, branch, pr, besides),
+        ).fetchall()
+    # Any other id is text a lane wrote, which no command may name
+    if lane := next((each for (each,) in rows if ID.fullmatch(each)), None):
+        raise Refused(
+            f"lane {lane} is live on the same branch, and two would push to it: steer that one (`steward "
+            f"lane send {lane}`), or retire it (`steward lane retire {lane}`) and start this one again"
+        )
 
 
 def mark_read(root: Path, lane: Lane, ids: list[str], via: str, environ: Mapping[str, str]) -> None:

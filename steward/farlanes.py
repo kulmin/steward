@@ -20,6 +20,7 @@ from steward import (
     config,
     events,
     expect,
+    gitfetch,
     hostedstart,
     laneaction,
     lanelock,
@@ -106,7 +107,8 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     given = ((option, getattr(args, option)) for option in OPTIONS)
     words = [f"--{option}={value}" for option, value in given if value is not None]
     scrub.check(b"\n".join([*(word.encode() for word in words), brief]))
-    refs = {"kind": args.kind, "repo": laneaction.repo(config.load(root), args.repo).name}
+    repo = laneaction.repo(config.load(root), args.repo)
+    refs = {"kind": args.kind, "repo": repo.name}
     refs |= {"pr": args.pr, "issue": args.issue, "machine": name}
     held = lease.hold(root, environ)
     if held is None:
@@ -120,7 +122,12 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         same = (each for each in sent if (record(root, each) or {}).get("request") == request)
         # Another home may have retired it by hand, and nothing would list its agent
         lane = next((each for each in same if lanes.status(root, each) != "retired"), None)
-        if lane is None:
+        if lane is None:  # one sent again passed this, and keeps the branch since
+            branch, source = args.branch, root / "src" / repo.name
+            if args.pr is not None:
+                url = gitfetch.origin_url(source, repo.slug)
+                branch = gitfetch.pr_branch(source, url, args.pr, args.kind)
+            lanes.untaken(root, repo.name, args.pr, branch)
             lane = lanes.new_id(environ)
             _update(root, lane, machine=name, request=request)
     with lanelock.locked(root, lane):

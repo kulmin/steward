@@ -149,10 +149,13 @@ def fetch(
     return tip
 
 
-def pr_branch(source: Path, url: str, pr: int) -> str:
-    """The branch on `origin` whose tip is PR #`pr`'s head: the branch a lane with `pr` works on, but
-    for `config.PR_READERS`. Read from origin, never fetched: no ref moves before the start has checked the
-    name (`resolve_target` fetches it). Refused when no branch, or more than one, has that tip."""
+def pr_branch(source: Path, url: str, pr: int | None, kind: str) -> str | None:
+    """The branch on `origin` whose tip is PR #`pr`'s head: the branch a lane of `kind` with `pr` works on, or
+    None without `pr` or for `config.PR_READERS`, which check out that head detached. Read from origin, never
+    fetched: no ref moves before the start has checked the name (`resolve_target` fetches it). Refused when no
+    branch, or more than one, has that tip."""
+    if pr is None or kind in PR_READERS:
+        return None
     pull = f"refs/pull/{pr}/head"
     # Lines split on \n alone, which no ref name holds: one may hold any other line break. Names keep their
     # bytes, so one that is not UTF-8 is never taken for another.

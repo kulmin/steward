@@ -180,7 +180,7 @@ def test_a_refusal_with_no_step_names_what_a_lane_or_origin_chose_only_after_its
         startchecks.check_names(lab.source, repo, named, origins, config.DEFAULT_BRANCH_PREFIX)
 
     calls = {
-        "several-heads": functools.partial(gitfetch.pr_branch, lab.source, url, 9),
+        "several-heads": functools.partial(gitfetch.pr_branch, lab.source, url, 9, "author"),
         "held": functools.partial(gitfetch._local, lab.source, STEP, STEP, main),
         "unpushed": functools.partial(gitfetch._local, lab.source, STEP, STEP, main),
         "resumed-branch": functools.partial(resumed, adopt=("feature", main)),

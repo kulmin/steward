@@ -148,7 +148,7 @@ def retire(
     # and repo, its supervisor's pid and its dispatch, and even a lane.retired that would skip the stop.
     launch = lanerecord.record(root, lane)
     if launch is None:
-        if laneaction.state(root, lane).status == "retired":
+        if _logged(root, lane) or laneaction.state(root, lane).status == "retired":
             return f"{lane} is already retired"
         if not by_hand:
             raise Refused(
@@ -156,18 +156,14 @@ def retire(
                 + f"; stop its agent and remove its worktree yourself, then "
                 f"`steward lane retire {lane} --by-hand`"
             )
-        lanes.append(root, lane, "lane.retired", {"by_hand": True}, environ, by="root")
-        return f"retired {lane} (by hand: nothing stopped or removed)"
+        return by_hand_alone(root, lane, environ)
     backend = laneaction.BACKENDS[launch["backend"]](root, environ)
     with restart.held_off(root), lanelock.locked(root, lane):  # never while a restart runs
         # As it is now: a start in flight, or another retire, records under this lock.
         launch = lanerecord.owned(root, lane)
         if launch.get("retired"):
-            # A retire cut off between its record and its event leaves the event to this one. Only root's
-            # receipt counts, in whatever form an older steward wrote it; one the lane wrote does not.
-            if not any(
-                row["kind"] == "lane.retired" and row["actor"] == "root" for row in lanes.history(root, lane)
-            ):
+            # A retire cut off between its record and its event leaves the event to this one
+            if not _logged(root, lane):
                 retired(root, lane, environ)
             _parked(root, lane, environ)  # and a park cut off between the two, to its event
             # What a retire before #427 left of its agent's, which `doctor` names (`lane.tmp`)
@@ -283,6 +279,18 @@ def retire(
         if why:
             print(log.shown(f"steward lane retire: Orca's Run {run}: {recordable(*why)}"), file=sys.stderr)
     return f"retired {lane}"
+
+
+def _logged(root: Path, lane: str) -> bool:
+    """Whether the log holds root's receipt of the lane's retire, in whatever form an older steward wrote it;
+    one the lane wrote does not count."""
+    return any(row["kind"] == "lane.retired" and row["actor"] == "root" for row in lanes.history(root, lane))
+
+
+def by_hand_alone(root: Path, lane: str, environ: Mapping[str, str]) -> str:
+    """Log retired a lane this host cannot stop, as its owner says it is; returns what to print."""
+    lanes.append(root, lane, "lane.retired", {"by_hand": True}, environ, by="root")
+    return f"retired {lane} (by hand: nothing stopped or removed)"
 
 
 def retired(root: Path, lane: str, environ: Mapping[str, str]) -> str | None:

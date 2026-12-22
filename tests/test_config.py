@@ -29,6 +29,9 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         # Relative, it would name a tool in the caller's directory, which a lane chooses
         ('[secrets]\nsecret_tool = "bin/secret-tool"', "secrets.secret_tool"),
         ('[secrets]\nkeepassxc_cli = "bin/keepassxc-cli"', "secrets.keepassxc_cli"),
+        # ssh would read it as an option
+        ('[[machines]]\nname = "far"\nssh = "-oProxyCommand=id"\nroot = "/r"', "machines[0].ssh"),
+        ('[[machines]]\nname = "far"\nssh = "far"\nroot = "r"', "machines[0].root"),
         (CHECK + CHECK, "checks[1].name"),
         (CHECK.replace('group = "g"', 'group = "../g"'), "checks[0].group"),
         # One lock and monitor file on a case-folding filesystem, as macOS's
@@ -61,6 +64,8 @@ CHECK = '[[checks]]\nname = "api"\ngroup = "g"\ncommand = ["./api.sh"]\n'
         "args-type",
         "secret-tool-relative",
         "keepassxc-cli-relative",
+        "machine-ssh-option",
+        "machine-root-relative",
         "check-name-twice",
         "check-group-path",
         "check-groups-fold-alike",

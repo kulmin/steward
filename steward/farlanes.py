@@ -1,7 +1,7 @@
 """A lane on another machine, from its home, the machine that holds the lease (DESIGN §6.2): `lane start
 --environment`, and `lane send`, `reply` and `retire` of such a lane, each run there over ssh (`hostedlogin`),
 or said that it may not have been. Home's own record of the lane (`record`), written before anything is sent,
-keeps the start (`request`) not answered yet and the messages (`pending`) not taken yet."""
+keeps the start (`request`) not answered yet and the messages (`pending`) not taken yet, until its retire."""
 
 from __future__ import annotations
 
@@ -23,8 +23,10 @@ from steward import (
     laneaction,
     lanelock,
     lanerecord,
+    laneretire,
     lanes,
     lease,
+    locks,
     log,
     safefiles,
     scrub,
@@ -50,22 +52,27 @@ def record(root: Path, lane: str) -> dict | None:
 
 
 def _update(root: Path, lane: str, **changes) -> None:
-    updated = json.dumps({**(record(root, lane) or {}), **changes})
-    safefiles.replace(
-        lanerecord.local_file(root, lane, lanerecord.FAR), updated, top=safefiles.local_dir(root)
-    )
+    path, kept = lanerecord.local_file(root, lane, lanerecord.FAR), record(root, lane) or {}
+    safefiles.replace(path, json.dumps({**kept, **changes}), top=safefiles.local_dir(root))
+
+
+def _kept(root: Path, lane: str) -> dict:
+    """`record`, under the lane's lock: a retire may have dropped it while the caller waited for that."""
+    if found := record(root, lane):
+        return found
+    raise Refused(f"lane {lane} was retired meanwhile, so nothing is sent")
 
 
 def _machine(root: Path, name: str) -> config.Machine:
     for machine in config.load(root).machines:
         if machine.name == name:
             return machine
-    raise Refused(f"project.toml's [[machines]] names no {name}, so nothing is sent there")
+    raise Refused(f"project.toml's [[machines]] names no {name}, so nothing is sent there until it does")
 
 
-def _ask(root: Path, name: str, *words: str, stdin: bytes = b"") -> tuple[int, str]:
-    """Run `steward lane <words>` on the machine `name`, print what it says on stderr, and return its exit
-    code, CUT when no whole answer came, and its stdout."""
+def _ask(root: Path, name: str, *words: str, stdin: bytes = b"") -> int:
+    """Run `steward lane <words>` on the machine `name`, print what it says, and return its exit code, or 1
+    when no whole answer came."""
     machine = _machine(root, name)
     command = shlex.join(["steward", "lane", "--project", machine.root, *words])
     pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
@@ -73,19 +80,16 @@ def _ask(root: Path, name: str, *words: str, stdin: bytes = b"") -> tuple[int, s
         out, err = child.communicate(stdin)
     for line in err.decode(errors="replace").splitlines():
         print(log.inert(f"{name}: {line}"), file=sys.stderr)
+    for line in out.decode(errors="replace").splitlines():
+        print(log.inert(line))
     if child.returncode == CUT:
         # A retire may be an ack's (`inboxcmd`), which names no command to run again
         retire = " ".join(word for word in words if word != "--hosted")
         again = f"`steward lane {retire}`" if words[0] == "retire" else "the same command"
         said = f"{name} gave no whole answer, so it may or may not have done this: once it can be reached, "
         laneaction.say(words[0], f"{said}run {again} again, which finishes it and never does it twice")
-    return child.returncode, out.decode(errors="replace")
-
-
-def _answered(code: int, out: str) -> int:
-    for line in out.splitlines():
-        print(log.inert(line))
-    return 1 if code == CUT else code
+        return 1
+    return child.returncode
 
 
 def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
@@ -104,81 +108,69 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     _machine(root, name)  # and the rules read, before anything is on record
     shared = hostedstart.shared(root, args.kind)
     request = hashlib.sha256(json.dumps([name, *words]).encode() + brief).hexdigest()
-    sent = lanerecord.sent(root)
-    lane = next((each for each in sent if (record(root, each) or {}).get("request") == request), None)
-    if lane is None:
-        lane = lanes.new_id(environ)
-        _update(root, lane, machine=name, request=request)
+    lock, cause = lanerecord.state_dir(root) / "sent.lock", "steward cannot take the lock of sent lanes"
+    with locks.locked(lock, top=safefiles.local_dir(root), cause=cause):  # so the same at once is one lane
+        sent = lanerecord.sent(root)
+        lane = next((each for each in sent if (record(root, each) or {}).get("request") == request), None)
+        if lane is None:
+            lane = lanes.new_id(environ)
+            _update(root, lane, machine=name, request=request)
     with lanelock.locked(root, lane):
+        _kept(root, lane)
         if not lanes.history(root, lane):  # a start cut off between the two too
             lanes.append(root, lane, "lane.sent", refs, environ, by="root")
         hosted = (lane, held.host, str(held.epoch), hashlib.sha256(brief).hexdigest(), shared)
-        code, out = _ask(root, name, "start", *words, "--spec", "-", "--hosted", *hosted, stdin=brief)
-        here = code == hostedstart.HERE
-        if here:  # its start may be logged failed though its agent runs (tmux answered too late)
-            code, shown = _ask(root, name, "show", lane, "--json")
-        if here and code == 0:
-            status = ((shapes.parsed(shown) or {}).get("lane") or {}).get("status")
-            said = f"started on {name} before; its log there says {status}"
-            if status == "failed":
-                said += (
-                    f", though its agent may run: `steward lane retire {lane}`, then run the same command "
-                )
-                laneaction.say(args.action, f"{said}again, which makes a new id", lane=lane)
-                return _answered(1, out)
-            laneaction.say(args.action, said, lane=lane)
+        code = _ask(root, name, "start", *words, "--spec", "-", "--hosted", *hosted, stdin=brief)
         if code in (0, hostedstart.USED_UP):
             _update(root, lane, request=None)
-        if code == hostedstart.USED_UP:
-            said = f"this id starts nothing on {name} any more: do what it says above, then run the same "
-            laneaction.say(args.action, f"{said}command again, which makes a new id", lane=lane)
-        elif code not in (0, CUT):
-            said = f"listed as sent to {name}: run the same command again once the cause above is put right, "
-            laneaction.say(args.action, f"{said}or `steward lane retire {lane}`", lane=lane)
-    return _answered(code, out)
+        if code:
+            new = ", which makes a new id" if code == hostedstart.USED_UP else ""
+            said = f"listed as sent to {name}: once the above is done, run the same command again{new}"
+            laneaction.say(args.action, f"{said}; `steward lane retire {lane}` drops this one", lane=lane)
+    return code
 
 
 def tell(root: Path, lane: str, args: argparse.Namespace, body: str, environ: dict[str, str]) -> int:
-    """`lane send` or `reply` there. The id a message is given is on record from before it is sent until it
-    is taken, so the same one again until then goes under the same id, and is on record there once. A reply
-    names its ask, the latest in home's log, which its coordinator saw, as the lane may have asked since."""
-    ask = getattr(args, "ask", None)
+    """`lane send` or `reply` there, on record there once however often it is sent. A reply names its ask, the
+    latest open one in home's log, which its coordinator saw, as the lane may have asked since; else the
+    latest, which that machine knows the same reply to. Its id is made of its text and that ask; a message's
+    is new, and on record from before it is sent until it is taken, so the same one again goes under it."""
     content = body.encode(errors="surrogateescape")
-    # The text's own sha256 first, by which that machine knows a whole one (`lanecmd._body`)
-    same = f"{hashlib.sha256(content).hexdigest()}-{args.action}."
+    scrub.check(content)
+    text = hashlib.sha256(content).hexdigest()  # by which that machine knows a whole one (`lanecmd._body`)
     with lanelock.locked(root, lane):
-        found = record(root, lane)
+        found, ask = _kept(root, lane), None
         pending = found.get("pending") or []
-        given = next((each for each in pending if each.startswith(f"{same}{ask}." if ask else same)), None)
-        if given:
-            ask = given.split(".")[1]
+        if args.action == "reply":
+            state = lanes.read(root, lane)
+            ask = args.ask or (state and (state.open_ask() or next(reversed(state.asks), None)))
+            if not ask:
+                raise Refused(f"lane {lane} has no ask in the log here yet; --ask names one")
+            given = f"{text}-{ask}"
         else:
-            if args.action == "reply" and not ask:
-                state = lanes.read(root, lane)
-                if not (ask := state and state.open_ask()):
-                    raise Refused(f"lane {lane} has no unanswered ask in the log here yet; --ask names one")
-            given = f"{same}{ask or ''}.{events.uuid4()}"
-            _update(root, lane, pending=[*pending, given])
+            given = next((each for each in pending if each.startswith(text)), f"{text}-{events.uuid4()}")
+            _update(root, lane, pending=sorted({*pending, given}))
         words = (args.action, lane, "--given", given, "--body", "-", *(("--ask", ask) if ask else ()))
-        code, out = _ask(root, found["machine"], *words, stdin=content)
+        code = _ask(root, found["machine"], *words, stdin=content)
         if code == 0:  # any other answer may leave it on record there, undelivered
             said = f"on record on {found['machine']}{f', to ask {ask}' if ask else ''}; the line above says "
             laneaction.say(args.action, f"{said}whether a supervisor runs the lane", lane=lane)
             _update(root, lane, pending=[each for each in pending if each != given])
-    return _answered(code, out)
+    return code
 
 
 def retire(root: Path, lane: str, environ: dict[str, str], *, agent_stopped: bool, by_hand: bool) -> int:
     """`lane retire` there, also of a lane that never started there, whose id then never does; or,
-    `--by-hand`, of one whose machine is gone, recorded here alone."""
+    `--by-hand`, of one whose machine is gone. Then home logs it itself, after all of the lane it has seen,
+    whatever that machine's clock says, and drops its record, so nothing connects for the lane again."""
     with lanelock.locked(root, lane):
-        if by_hand:
-            lanes.append(root, lane, "lane.retired", {"by_hand": True}, environ, by="root")
-            expect.close_lane(root, environ, lane)
-            code, out = 0, f"retired {lane} (by hand: nothing stopped or removed)"
-        else:
-            stopped = ("--agent-stopped",) if agent_stopped else ()
-            code, out = _ask(root, record(root, lane)["machine"], "retire", lane, "--hosted", *stopped)
+        machine, stopped = _kept(root, lane)["machine"], ("--agent-stopped",) if agent_stopped else ()
+        code = 0 if by_hand else _ask(root, machine, "retire", lane, "--hosted", *stopped)
         if code == 0:
-            _update(root, lane, request=None)
-    return _answered(code, out)
+            if by_hand:
+                print(laneretire.by_hand_alone(root, lane, environ))
+            else:
+                lanes.append(root, lane, "lane.retired", {"machine": machine}, environ, by="root")
+            expect.close_lane(root, environ, lane)
+            lanerecord.local_file(root, lane, lanerecord.FAR).unlink()
+    return code

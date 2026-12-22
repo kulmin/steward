@@ -51,9 +51,10 @@ def repo(project: config.Config, name: str | None) -> config.Repo:
 
 
 def state(root: Path, lane: str) -> lanes.Lane:
-    found = lanes.read(root, lane)
-    if found is None:
-        raise Refused(f"no lane {lane} in {root}")
+    rows = lanes.history(root, lane)
+    found = lanes.fold(rows)
+    if found is None:  # sent to another machine, say, whose log is not here yet
+        raise Refused(f"the log here holds no start of {lane} yet" if rows else f"no lane {lane} in {root}")
     return found
 
 

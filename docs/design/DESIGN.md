@@ -2991,12 +2991,13 @@ different layout, over one root synced by its synced parts alone.
     so a repeat, or one sent at once, answers "already here" and changes nothing, once that record holds the
     pid of the lane's supervisor or that one ran its agent (`ran`), whatever a relaunch left there since.
     With neither the id is used up, and says so with the step: its start ended before its agent, or while
-    tmux gave no answer, so its agent may have started. So is an id whose record cannot be read, or whose
+    tmux gave no answer, so its agent may have started. So is a lane retired or stopped since, or whose start
+    is logged failed (one that reported failed did start), and an id whose record cannot be read, or whose
     `lane.started` the log here already holds, from any machine; neither logs anything.
   - Both machines sync the root (§6.3), so home sends the brief alone and never a second copy of
     `project.toml` or a rule, which would have two writers. A root there whose own differ, as one that lags or
     is not the one home syncs, starts nothing, and the start may be sent again.
-  - Its exit code tells home what happened, never more than is true there: 0, started; 4, here already; 5, the
+  - Its exit code tells home what happened, never more than is true there: 0, started, now or before; 5, the
     id starts nothing any more, as once a start refused after its launch record was written; 1 or 2, refused,
     and may be sent again. A `lane reply` or `lane send` is taken once under the id home gives it (`--given`),
     which starts with the text's sha256, so one cut off halfway is refused. Its 0 says that the message is on
@@ -3020,9 +3021,11 @@ different layout, over one root synced by its synced parts alone.
     agent. Home first writes a record of its own (`local/lanes/<lane>.far.json`) and `lane.sent`, so a lane it
     could not reach is listed too, as `sent`, until its `lane.started` arrives by the sync. `lane send`,
     `reply` and `retire`, and the ack of its done, run there; none takes the lane's state from home's log,
-    which is some seconds late, but a reply names the ask it answers, the latest open one home has seen. ssh's
-    exit 255 says no whole answer came: the same command again finishes it, found by the record, which keeps
-    the start until it is answered and each message until it is on record there.
+    which is some seconds late, but a reply names the ask it answers, the latest open one home has seen, and
+    its id is its text's sha256 and that ask. ssh's exit 255 says no whole answer came: the same command again
+    finishes it, found by the record, which keeps the start until it is answered and each message until it is
+    on record there. Once retired there, or `--by-hand`, home logs `lane.retired` itself, after all of the
+    lane it has seen, and drops the record; the lane stays retired, whatever that machine's clock says.
   - The other machine never takes the lease for it, dispatches a lane of its own, merges, or writes the
     vault or `project.toml`: every command above still refuses there, a plain `lane start` too.
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split

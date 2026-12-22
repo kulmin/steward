@@ -312,8 +312,7 @@ restrict,command="PATH=$HOME/.local/bin:$PATH steward hosted" ssh-ed25519 <the p
 runs steward's lane commands and nothing else; but whoever holds it can start an agent there with that user's
 rights, so keep it as you keep that user's own keys.
 
-Name the machine in the project's `project.toml`, `ssh` being an
-address or a name of your ssh config, which also names the key:
+Name the machine in `project.toml`, `ssh` being an address or a name of your ssh config, with its key:
 
 ```toml
 [[machines]]
@@ -322,8 +321,8 @@ ssh = "far"
 root = "~/Projects/<project>"
 ```
 
-Then `steward lane start --environment far` starts a lane there, and `lane send`, `reply` and `retire` act on it
-there. When a connection was cut, run the same command again: it finishes the first, and never does it twice.
+Then `steward lane start --environment far` starts a lane there, and `lane send`, `reply` and `retire` act there.
+When a connection was cut, run the same command again: it finishes the first, and never does it twice.
 
 ## If the Linux host is gone
 

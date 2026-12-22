@@ -100,7 +100,7 @@ Every wake runs the same steps, in one turn:
      filed by another project's coordinator, said once. Triage it in this turn: set its milestone, then
      dispatch a lane for it in step 6 or record why it waits (`steward note --subject issue:<N>`). Issues
      already open when the watcher first polled a repo are never announced, so at your first start read
-     that repo's open issues once (`gh issue list`).
+     that repo's open issues once (`gh issue list -L 1000`).
    - `ALERT <check> <summary>` from `watch checks`: one of the project's own checks started failing, and
      the summary is the first line it printed. Act on it (an investigate lane, or the owner when it is
      theirs); it alerts once, and `CLEAR <check>` says it recovered. `steward now` lists each check failing

@@ -35,7 +35,7 @@ def codex_lacks(held: bytes | None) -> dict[str, str | None]:
     """The keys of `CODEX_ROOT` that the Codex config `held` does not hold as needed, each with the key by
     which the owner set it otherwise, None where nothing sets it: `default_permissions` sets the sandbox too,
     and Codex takes no `sandbox_mode` beside it (0.177.4). ValueError when `held` is no UTF-8 TOML."""
-    import tomllib  # here alone, as every command's start-up imports this module (#441)
+    import tomllib  # here alone, as most commands that import this module read none (#441)
 
     config, lacks = tomllib.loads((held or b"").decode()), {}
     for key, (value, _) in CODEX_ROOT.items():

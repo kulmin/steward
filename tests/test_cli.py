@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import types
@@ -297,6 +298,14 @@ def test_at_the_open_file_limit_a_refusal_gives_its_own_words(project, event, wh
     # relative path absolute after its first step, against the cwd `cli.main` read before it (#621).
     done = limited(event, where, *argv, cwd=project, env=env)
     assert (done.returncode, done.stdout, done.stderr) == (code, "", said.format(project=project) + "\n")
+
+
+def test_a_module_a_command_first_imports_at_the_open_file_limit_refuses_on_one_line(project):
+    # `log` imports what projects each event as it reads the cache (#813): steward's modules from memory, but
+    # the standard library's that they import from its files, the first of which the limit refuses
+    done = limited("call", "steward.cache.refresh", "log", cwd=project)
+    assert (done.returncode, done.stdout) == (1, "")
+    assert re.fullmatch(r"steward log: \[Errno 24\] Too many open files: '.+'\n", done.stderr), done.stderr
 
 
 @pytest.mark.parametrize(

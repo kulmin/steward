@@ -13,8 +13,8 @@ READ, WRITE, LANE = "read", "write", "lane"
 
 class Command(NamedTuple):
     """One subcommand, run by its `module` of steward: the module's function `configure` adds its arguments
-    (none when None), `run` executes it and returns the exit code. The launcher has loaded every module but
-    `view` and its pages (`viewpages`), whose web stack only its own command pays for (`bin/steward`).
+    (none when None), `run` executes it and returns the exit code. The launcher has read every module, so the
+    import is of the code the command started with, and only its own command pays for it (`bin/steward`).
 
     `access` says who runs it, one per action for a command with actions: READ anyone, since it writes
     nothing to the project (the cache it refreshes is host-local and derived); WRITE only the project's

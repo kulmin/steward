@@ -2,11 +2,13 @@
 """Launcher: runs the steward package from the checkout this file lives in, also through a symlink."""
 
 import codecs
+import contextlib
 import fcntl
-import importlib
+import gc
+import importlib.machinery
+import importlib.util
 import locale
 import os
-import pkgutil
 import sys
 import time
 
@@ -29,13 +31,47 @@ sys.path.insert(0, CHECKOUT)
 WAIT = 60  # seconds at most: the update's merge, which ends within them (`gitrun.GIT_WAIT`)
 
 
+class Kept(importlib.machinery.SourceFileLoader):
+    """Loads a module of steward, whenever it is first imported, from what its files held as this was made."""
+
+    def __init__(self, name, path):
+        super().__init__(name, path)
+        self.stats, self.held = super().path_stats(path), {path: super().get_data(path)}
+        with contextlib.suppress(OSError):  # no bytecode yet: Python compiles the source
+            cached = importlib.util.cache_from_source(path)
+            self.held[cached] = super().get_data(cached)
+
+    def path_stats(self, path):
+        return self.stats
+
+    def get_data(self, path):
+        if path not in self.held:
+            raise FileNotFoundError(path)
+        return self.held[path]
+
+    def exec_module(self, module):
+        super().exec_module(module)
+        self.held.clear()  # some 4 MB of all of them, in each process that runs for hours
+
+
+class Finder:
+    """Finds each module of `kept`, by its name."""
+
+    def __init__(self, kept):
+        self.kept = kept
+
+    def find_spec(self, name, path=None, target=None):
+        loader = self.kept.get(name)
+        return loader and importlib.util.spec_from_file_location(name, loader.path, loader=loader)
+
+
 def load():
-    """Load all of steward and return its `cli`. The tool's update (`toolupdate.update`) changes these files
-    under running processes, so each loads every module here, before its first step, and runs to its end on
-    that one version. It holds the checkout's lock, shared, meanwhile, which the update's merge takes alone:
-    none loads some modules from before it and some from after. Past WAIT, or where the lock cannot be taken,
-    it loads them all the same: whoever may read the checkout may hold its lock, and none may stop steward by
-    it."""
+    """Read all of steward and return its `cli`. The tool's update (`toolupdate.update`) changes these files
+    under running processes, so each reads every module here, before its first step, and runs to its end on
+    that one version, whenever it imports one (`Kept`). It holds the checkout's lock, shared, meanwhile, which
+    the update's merge takes alone: none reads some modules from before it and some from after. Past WAIT, or
+    where the lock cannot be taken, it reads them all the same: whoever may read the checkout may hold its
+    lock, and none may stop steward by it."""
     descriptor, deadline = os.open(CHECKOUT, os.O_RDONLY), time.monotonic() + WAIT
     try:
         while time.monotonic() < deadline:
@@ -51,18 +87,27 @@ def load():
         # (#621)
         if hasattr(sys, "set_lazy_imports_filter"):
             sys.set_lazy_imports_filter(lambda *_: False)
-        # `__main__` runs a command; the viewer's web stack and its pages (`viewpages`, which `view` imports)
-        # are no other command's to pay for
-        code, skipped = (
-            os.path.join(CHECKOUT, "steward"),
-            {"__main__", "viewpages"} | ({"view"} - {*sys.argv}),
-        )
-        for module in pkgutil.iter_modules([code]):  # one that cannot be read is absent
-            if module.name not in skipped and os.access(f"{code}/{module.name}.py", os.R_OK):
-                importlib.import_module(f"steward.{module.name}")
+        code, kept = os.path.join(CHECKOUT, "steward"), {}
+        for file in sorted(os.listdir(code)):
+            name, extension = os.path.splitext(f"steward.{file}")
+            if extension == ".py" and name not in sys.modules:  # where the tests' forks have them
+                with contextlib.suppress(OSError):  # one that cannot be read is absent
+                    kept[name] = Kept(name, os.path.join(code, file))
+        sys.meta_path.insert(0, Finder(kept))
+        # What runs for hours imports all it may need now, before the system's Python changes under it, and so
+        # does a running watcher's trial of this code (`renewal.starts`), which must find a broken module.
+        # `__main__` runs a command; the viewer's web stack and its pages are no other command's to pay for
+        if {"supervise", "view", "watch"} & {*sys.argv}:
+            for name in kept:
+                if not name.endswith(("__", ".view", ".viewpages")):
+                    importlib.import_module(name)
         return importlib.import_module("steward.cli")
     finally:
         os.close(descriptor)
 
 
-sys.exit(load().main())
+gc.disable()  # while it makes what stays, which no later collection walks either
+cli = load()
+gc.freeze()
+gc.enable()
+sys.exit(cli.main())

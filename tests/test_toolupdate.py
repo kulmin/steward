@@ -250,9 +250,20 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
 
+REPLACE = "for each in code.glob('*.py'): each.write_text('raise SystemExit(\\'the new code\\')')"
+
+
+def test_a_traceback_names_the_file_and_line_that_ran_though_the_tool_changed_since(lab, launcher):
+    code = lab.tool / "steward" / "now.py"  # which `now` imports after the change
+    broken = code.read_text() + "\n\ndef run(args):\n    raise LookupError\n"
+    code.write_text(broken)
+    argv = [sys.executable, "-c", updating(REPLACE), launcher, "now"]
+    done = subprocess.run(argv, cwd=lab.root, capture_output=True, text=True, timeout=WAIT)
+    assert f'File "{code}", line {broken.count(chr(10))}, in run\n' in done.stderr
+
+
 def test_a_steward_that_runs_as_the_tool_changes_goes_on_with_the_code_it_started_with(lab, launcher):
-    replace = "for each in code.glob('*.py'): each.write_text('raise SystemExit(\\'the new code\\')')"
-    argv = [sys.executable, "-c", updating(replace), launcher, "now"]
+    argv = [sys.executable, "-c", updating(REPLACE), launcher, "now"]
     done = subprocess.run(argv, cwd=lab.root, capture_output=True, text=True, timeout=WAIT)
     assert (done.returncode, done.stderr) == (0, "") and "Live lanes" in done.stdout
     assert "new code" in (lab.tool / "steward" / "now.py").read_text()

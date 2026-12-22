@@ -230,10 +230,13 @@ start makes it.
   and print `steward watch`'s help, with the word by which a watcher takes a hand-over. One that fails is left,
   a revert to a steward without the hand-over too (to go back there, check it out by hand and start the root
   again), and a later good one is merged over it. Whatever stops the trial from its end is no verdict.
-- **Running processes** each run to their end on the one version they started with: the launcher loads every
-  module it can read before the command's first step (the viewer's web stack for `view` alone), under a shared
-  lock on the checkout's directory, waited for 60 s at most, which the merge takes alone, with stops held back.
-  What a process starts afterwards is the new version. The viewer and a lane's supervisor stay on theirs.
+- **Running processes** each run to their end on the one version they started with: the launcher reads every
+  module it can read before the command's first step, under a shared lock on the checkout's directory, waited
+  for 60 s at most, which the merge takes alone, with stops held back. A command runs only the modules it
+  imports (#813), each from what was read, however late it imports it. A watcher, a lane's supervisor and the
+  viewer, which run for hours, import all of them at once (the viewer's web stack for `view` alone), and so
+  does the trial, which is a watcher's command line. What a process starts afterwards is the new version. The
+  viewer and a lane's supervisor stay on theirs.
 - **The watchers and the relay** go over between two ticks, once the times of the launcher and the modules
   differ from those they loaded and the checkout passes the trial, asked again as a hand may have changed it:
   each execs its own command line, the same watcher to every reader. It keeps its PID, its session, its stdout

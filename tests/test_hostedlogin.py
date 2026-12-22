@@ -55,6 +55,8 @@ def started(lab):
     result = login(lab, *argv(lab.root)[1:], stdin=BRIEF)
     assert (result.returncode, result.stdout, result.stderr) == (0, f"{LANE}\n", "")
     lab.wait_kind(LANE, "lane.exited")
+    # The start's try to update this checkout, which no project lists, so that no later event is its
+    lab.wait(lambda: "tool.stuck" in [event["kind"] for event in lab.events()], "the try to update steward")
 
 
 @pytest.mark.parametrize("agent", ["the user manager's", "none"])

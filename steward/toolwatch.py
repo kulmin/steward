@@ -1,6 +1,6 @@
 """`steward watch tool`: step 1 of `steward resume` (`toolupdate.update`) alone, again and again, while a
-root coordinates here (#585), and in the log why the tool cannot follow its branch on origin, once per
-state."""
+root coordinates here (#585), or once after each start of a lane for another machine (`hostedlogin`, #803),
+and in the log why the tool cannot follow its branch on origin, once per state."""
 
 from __future__ import annotations
 
@@ -31,14 +31,18 @@ _FAILING: dict[str, float] = renewal.KEPT.setdefault("failing", {})
 
 
 def _tick(root: Path, environ: dict[str, str], *_) -> None:
+    attempt(root, environ, LASTING)
+
+
+def attempt(root: Path, environ: dict[str, str], lasting: int = 0) -> None:
     """Update the tool (`toolupdate.update`), and say in the log why it cannot be (`tool.stuck`), once per
     state until it holds origin's commit and is installed again (`tool.updated`), whatever fails between: by
     the log, so a watcher started again says nothing twice. A state is the checkout's HEAD, when its code was
     written, if that was tried, and steward's own words, which name the commit tried on origin: never what git
     or a trial said, which may differ each time. What the next try may find gone, any error but a refusal, is
-    a line on stderr, as any failed tick's, until it has lasted LASTING: then it is said so too, whatever it
-    is. First, the vault's agent ends once it runs older code, where the OS keyring starts it anew
-    (`secretclient.renew`)."""
+    a line on stderr, as any failed tick's, until it has lasted `lasting` seconds, none for a try that no
+    other follows: then it is said so too, whatever it is. First, the vault's agent ends once it runs older
+    code, where the OS keyring starts it anew (`secretclient.renew`)."""
     try:  # an update's code reaches the vault's agent too (#664)
         secretclient.renew(root, environ)
     except Exception as error:  # which ends no watcher: doctor's `secret.agent` line says what is left
@@ -55,15 +59,16 @@ def _tick(root: Path, environ: dict[str, str], *_) -> None:
         why = Marked(parts(error))
         if isinstance(error, (Refused, config.ConfigError)) and not isinstance(error, renewal.Later):
             _FAILING.clear()  # origin answered
-        elif time.monotonic() < _FAILING.setdefault("since", time.monotonic()) + LASTING:
+        elif lasting and time.monotonic() < _FAILING.setdefault("since", time.monotonic()) + lasting:
             watch.say("tool", error, "tool")
             return
         else:
-            lasting = (
-                f"{dispatch.CHECKOUT}, the tool's own checkout, could not be updated for "
-                f"{clock.span(LASTING)}, so this host may run old code; clear what stops it",
+            span = f" for {clock.span(lasting)}" if lasting else ""
+            stays = (
+                f"{dispatch.CHECKOUT}, the tool's own checkout, could not be updated{span}, so this host may "
+                "run old code; clear what stops it",
             )
-            why = Marked(lasting).marked("The last try said", *map(Written, why))
+            why = Marked(stays).marked("The last try said", *map(Written, why))
         head = ""
         with contextlib.suppress(*watch.ERRORS):  # none where the tool has no checkout steward may ask
             shown = ("rev-parse", "HEAD", "--symbolic-full-name", "HEAD")  # its commit, and its branch

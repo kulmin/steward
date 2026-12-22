@@ -53,9 +53,17 @@ jobs:
       # at 4 workers against 723 and 777 s at 3 (#591). The CPU model says which runner ran.
       - run: |
           grep -m1 "model name" /proc/cpuinfo
-          head -1 /proc/stat  # temporary, not to be merged
-          pytest -n 4 --durations=40 || failed=$?
-          head -1 /proc/stat  # temporary, not to be merged
+          # temporary, not to be merged: the changed files as main has them and as here, on this one runner
+          git fetch --quiet --depth 1 origin main && git worktree add --quiet ../main FETCH_HEAD
+          files="$(cd ../main && ls tests/test_{bitcheck,changes,changesunseen,cli,gitdirs,gitrun,handoffpark}.py \
+            tests/test_{handoffparkcut,laneremove,laneresume,laneretire,lanestart,lanework,lazyfetch,linkcheck}.py \
+            tests/test_{linkfollowed,linkwalk,owngit,owngitsettings,resumehandoff,resumemoved,startchecks}.py \
+            tests/test_{submodulesretire,submodulework}.py)"
+          for tree in ../main . . ../main; do
+            head -1 /proc/stat
+            (cd $tree && pwd && pytest -q -n 4 $files | tail -4)
+          done
+          head -1 /proc/stat
           # The suite's time follows its rows, so only fewer or cheaper rows bring it back (#591)
           if [ $SECONDS -gt 900 ]; then
             echo "::warning title=pytest took over 15 minutes::The job is cut off at 20. Drop or merge the rows" \

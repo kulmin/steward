@@ -140,8 +140,7 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
     try:
         if state in SECOND:
             told.append(second := lab.started("--kind", "author", spec="Do the other thing."))
-            # Its supervisor on record, so no write of the start's comes after a case's
-            lab.wait(lambda: (lanerecord.record(lab.root, second).get("supervisor") or {}).get("pid"))
+            lab.wait_ran(second)  # so no write of its supervisor's comes after a case's
             path = lanerecord.record_path(lab.root, second)
             record = json.loads(path.read_text())
         if state == "unbriefed":
@@ -241,7 +240,7 @@ def test_a_park_of_a_lane_whose_record_names_no_repo_asks_the_origin_project_tom
         "steward lane done --outcome succeeded --body parked\n"
     )
     lane = lab.started("--kind", "author")
-    lab.wait(lambda: (lanerecord.record(lab.root, lane).get("supervisor") or {}).get("pid"))
+    lab.wait_ran(lane)
     path = lanerecord.record_path(lab.root, lane)  # as an older steward's names none (#125)
     path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "slug"}))
     try:

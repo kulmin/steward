@@ -39,6 +39,7 @@ def test_a_projects_branch_prefix_makes_retires_and_finds_its_lane_branches(lab)
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0 and lab.status(lane) == "retired"
     again = lab.started("--kind", "author", "--branch", branch)
     assert git("branch", "--show-current", cwd=worktree_of(lab, again)) == branch
+    lab.wait_unlocked(again, "lane.exited")  # past its supervisor's last write of the record (#786)
     made = lanerecord.records(lab.root), git("for-each-ref", cwd=lab.source)
     refused = lab.start("--kind", "author", "--branch", "steward/fix")
     rule = config.lane_branch("fix/")[1]

@@ -565,6 +565,10 @@ takes descriptors.
   running included, by steward's own liveness test, never the log (#694): never one a process works in or
   whose lane's lock is held, nor a link; a tree Orca moved aside is its lane's. A retire that keeps a tree says
   what it takes too.
+- **Left processes** (`lane.process`): the coordinator's `doctor` warns about each process of this user's whose
+  working directory is a deleted lane worktree of this project, or was below one, with its age, its memory and
+  the step that ends it (#776): never one in a tree that is there, but a retired lane's, made again since its
+  retire, which only Linux tells.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
   when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and
@@ -822,7 +826,13 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`local/worktrees`, git's `worktrees`) to read. The refusal names whatever of the two a removal leaves,
   one cause at a time, a link that keeps it first, with the remedy that clears it (its event's reason); a
   link a process the lane left swaps in during the removal is never followed either, but may go unnamed. A
-  plain `lane retire`, which the launch record lets act even on a start refused before `lane.started`,
+  retire first ends what the lane's agent left at work in the tree, detached from it (#776): each process
+  whose working directory is the tree or below it and whose environment holds what only that lane's agent and
+  what it starts have (`DispatchBackend.marker`: `STEWARD_LANE` on plain, its terminal's handle on Orca), by
+  SIGTERM and then SIGKILL to that process alone, its start time checked before each. Any other there, as the
+  owner's shell, keeps the tree once it has not ended in 7 s, and the refusal names it with its step; so does
+  every one on macOS, where steward reads no process's environment.
+  A plain `lane retire`, which the launch record lets act even on a start refused before `lane.started`,
   removes what is left once that is cleared; a retire that cannot remove it all stops the lane
   (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for dead.
   Once the tree is gone, the same removal deletes the agent's temporary directory its launch record names

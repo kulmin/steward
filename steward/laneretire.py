@@ -22,6 +22,7 @@ from steward import (
     inbox,
     laneaction,
     lanelock,
+    laneprocesses,
     lanerecord,
     laneremove,
     lanes,
@@ -184,6 +185,10 @@ def retire(
         # than at its start, is never read, as no git of steward's runs there (`lane_git`): its removal
         # refuses, naming why (`laneremove.remove`).
         followed = worktree is not None and linkcheck.followed(launch) is not None
+        # What its agent left at work there, before the checks, so none of it writes there after them (#776)
+        if not reasons and worktree and not followed:
+            left = laneprocesses.end(dispatch.resolved(launch)[0], backend.marker(lane, launch))
+            reasons += [left] if left else []
         # What of the shared store git reads and the owner cannot, after the stop above and before any git of
         # the retire's, as a resume (#104)
         if (

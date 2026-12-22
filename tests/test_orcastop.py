@@ -13,7 +13,7 @@ from pathlib import Path
 import orcafixtures
 import pytest
 from helpers import steward
-from orcafixtures import answered, commands, data_of, flag, orca_calls, raw, worker_running
+from orcafixtures import answered, commands, data_of, flag, orca_calls, owner_stops, raw, worker_running
 from systemfixtures import write_script
 
 from steward import cli, dispatch, lanelock, lanerecord, orcastart, orcaterminals, orcaworkers
@@ -281,6 +281,7 @@ def test_a_retire_refuses_while_a_retained_terminal_runs_that_it_cannot_close_as
     assert lab.status(lane) == "stopped" and "worktree rm" not in commands(lab)
     dispatches = json.loads((lab.orca / "state.json").read_text())["dispatches"].values()
     assert not any(entry.get("closed") for entry in dispatches if entry["terminal"] == terminal)
+    owner_stops(lab, lane)
     retired = steward("lane", "retire", lane, "--agent-stopped", cwd=lab.root)  # as on plain (#298)
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
     if case == "the record names another lane's":

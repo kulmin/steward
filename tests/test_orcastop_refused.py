@@ -8,7 +8,7 @@ from pathlib import Path
 import orcafixtures
 import pytest
 from helpers import steward
-from orcafixtures import KEY, KEY_WITHHELD, STAYS, commands, data_of, orca_calls, worker_running
+from orcafixtures import KEY, KEY_WITHHELD, STAYS, commands, data_of, orca_calls, owner_stops, worker_running
 from wording import STEP
 
 from steward import lanecmd, lanerecord, orca, orcaterminals, orcaworkers
@@ -104,6 +104,7 @@ def test_a_dispatch_orca_has_no_record_of_is_stopped_once_orca_shows_its_termina
         assert worktree.is_dir() and not lanerecord.owned(lab.root, lane).get("resumed_by")
         assert "worktree rm" not in commands(lab)[before:]
         assert not json.loads((lab.orca / "state.json").read_text())["terminals"][opened].get("closed")
+        owner_stops(lab, lane)
         done = go("--agent-stopped")
     else:
         done = go()

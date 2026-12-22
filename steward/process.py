@@ -57,17 +57,29 @@ def _lstart(pid: int) -> int | None:
 
 def begun(pid: int) -> float:
     """When the running process started, as `time.time` counts, at most a second late and never early: on
-    Linux by its age, which ps cuts to whole seconds (`[[days-]hours:]minutes:seconds`); elsewhere by its
-    start, which ps cuts too, where macOS's rounds the age, up as well (#614)."""
+    Linux by its age, which ps cuts to whole seconds; elsewhere by its start, which ps cuts too, where macOS's
+    rounds the age, up as well (#614)."""
     if not sys.platform.startswith("linux"):
         if (at := _lstart(pid)) is None:
             raise Unlisted(f"process {pid} has ended")
         return at + 1
-    days, _, age = _ps("-o", "etime=", "-p", str(pid)).strip().rpartition("-")
+    return time.time() - _seconds(_ps("-o", "etime=", "-p", str(pid)).strip())
+
+
+def _seconds(etime: str) -> int:
+    """An age as ps writes it, `[[days-]hours:]minutes:seconds`, in seconds."""
+    days, _, age = etime.rpartition("-")
     seconds = int(days or 0) * 86400
     for place, part in enumerate(reversed(age.split(":"))):
         seconds += int(part) * 60**place
-    return time.time() - seconds
+    return seconds
+
+
+def usage(pid: int) -> tuple[int, int, int] | None:
+    """The user process `pid` runs as, its age in seconds and the memory it holds, in MiB, or None when no
+    such process exists."""
+    row = _ps("-o", "uid=,etime=,rss=", "-p", str(pid)).split()
+    return (int(row[0]), _seconds(row[1]), int(row[2]) // 1024) if row else None
 
 
 def command(pid: int) -> str | None:
@@ -137,13 +149,14 @@ def resident(tops: Iterable[str]) -> dict[str, int]:
 
 def cwds() -> dict[int, str]:
     """Each visible process's working directory by its PID: through Linux's /proc, elsewhere through lsof, as
-    macOS has no /proc."""
+    macOS has no /proc. A deleted one by the path it had (`deleted`), which Linux shows marked so."""
     found: dict[int, str] = {}
     if sys.platform.startswith("linux"):
         for name in os.listdir("/proc"):
             if name.isdigit():
                 with contextlib.suppress(OSError):  # gone since, or another user's
-                    found[int(name)] = os.readlink(f"/proc/{name}/cwd")
+                    cwd = os.readlink(f"/proc/{name}/cwd")
+                    found[int(name)] = cwd if os.path.lexists(cwd) else cwd.removesuffix(" (deleted)")
         return found
     try:  # from `/`, as lsof lists itself too, with the working directory it inherits
         listed = subprocess.run(["lsof", "-d", "cwd", "-Fn"], capture_output=True, cwd="/")
@@ -166,6 +179,18 @@ def cwds() -> dict[int, str]:
                 )
             )
     return found
+
+
+def deleted(pid: int, cwd: str) -> bool:
+    """Whether the directory process `pid` works in, `cwd` by `cwds`, is deleted: nothing is at that path, or,
+    which only Linux tells, another directory made there since."""
+    try:
+        now = os.stat(cwd)
+        return sys.platform.startswith("linux") and not os.path.samestat(now, os.stat(f"/proc/{pid}/cwd"))
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:  # one steward cannot look up may still be there
+        return False
 
 
 def _launchers() -> list[tuple[int, str]]:
@@ -294,6 +319,13 @@ def stop_group(
     return True
 
 
+def signal_one(pid: int, started: str, number: int) -> None:
+    """Signal the one process (`pid`, `started`), never its group nor a later one under its reused PID."""
+    if alive(pid, started):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, number)
+
+
 def _signalled(pgid: int, number: int) -> bool:
     """Signal the process group: False when no live process is left in it. EPERM says that every process left
     is another user's, for which it raises: on Linux always, where ps may list none of them (`hidepid`); macOS
@@ -343,20 +375,25 @@ def _ps(*options: str, **environ: str) -> str:
 
 def _marked(pgid: int, started: str | None, marker: str) -> bool:
     """Whether a live member of the group started no earlier than `started` and holds `marker` in its
-    environment. Read through /proc, so never on another system: there steward identifies no leaderless
-    group."""
-    if not (started and marker and sys.platform.startswith("linux")):
+    environment (`holds`), so never off Linux: there steward identifies no leaderless group."""
+    if not (started and marker):
         return False
-    for member in _members(pgid):
-        try:
-            with open(f"/proc/{member}/environ", "rb") as file:
-                environ = file.read().split(b"\0")
-        except OSError:  # gone since, or another user's
-            continue
-        begun = start_time(member)
-        if begun is not None and int(begun) >= int(started) and os.fsencode(marker) in environ:
-            return True
-    return False
+    return any(
+        holds(member, marker) and (begun := start_time(member)) is not None and int(begun) >= int(started)
+        for member in _members(pgid)
+    )
+
+
+def holds(pid: int, entry: str) -> bool:
+    """Whether process `pid` started with `entry` (`NAME=value`) in its environment, as all that a process
+    given it starts does; read through /proc, so never on another system."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as file:
+            return os.fsencode(entry) in file.read().split(b"\0")
+    except OSError:  # gone since, or another user's
+        return False
 
 
 REAP_WAIT = 2.0  # seconds steward waits for a killed group's leader to be reaped

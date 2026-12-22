@@ -158,8 +158,9 @@ Every wake runs the same steps, in one turn:
    <why>`. A delivery that arrived meanwhile stays pending and is printed by the next drain. After each
    retire, remove each folder doctor's `lane.folder` line names, by that line's step, never git inside it,
    and nothing else in `local/`. A folder doctor says steward cannot tell about is never removed by you:
-   name it, with its size, to the owner in your next reply. Never delete a kept tree's work: it goes to its
-   lane's resume or push.
+   name it, with its size, to the owner in your next reply. End each process a kept tree's line or doctor's
+   `lane.process` line names, by that line's step, and no other; the owner's own, a shell or editor in the
+   tree, is the owner's to close. Never delete a kept tree's work: it goes to its lane's resume or push.
    "do not keep data for the sake of keeping data, clean up after yourself"
 6. **Dispatch** what you decided for each done, now that its ack settled the lane. A lane the ack kept for
    a paused round's unpushed commits is resumed, never replaced, nor its PR gated on a head without them:

@@ -123,6 +123,7 @@ LEGACY = (
 RECORD = {
     **dict.fromkeys(("backend", "agent", "kind", "repo", "slug", "branch", "checked_out"), str),
     "pr": int,  # the PR a gate gates, which `gate record` trusts from here alone, never from the log
+    "began": int,  # this machine's clock at the lane's start, in milliseconds (`lanes.age`), since #779
     "worktree": {str, Path},
     # `parked`: origin's tip of the lane's branch, which its park checked holds its HEAD (`laneretire.retire`)
     # `started`: the digest of its `lane.started` (`park.digested`), which a park vouches for

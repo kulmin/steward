@@ -3,6 +3,7 @@ under that machine's lease at the epoch it names, only with the whole brief, and
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 
@@ -10,11 +11,11 @@ import plainfixtures
 import pytest
 from helpers import CHECKOUT, TIMEOUT, steward
 from lanefixtures import git, hold
-from leasefixtures import OTHER, host, machine, sync
-from startfixtures import DEFAULT
+from leasefixtures import OTHER, Stopped, host, machine, sync
+from startfixtures import DEFAULT, ONE_STARTED
 from systemfixtures import set_memory, write_script
 
-from steward import cli, dispatch, gitfetch, lanerecord, lease
+from steward import cli, dispatch, gitfetch, lanerecord, lanes, lease, plainspawn, plaintmux
 
 # The fixtures of the plain lane tests: its root is the machine without the lease, but where a test says
 lab = plainfixtures.lab
@@ -30,6 +31,12 @@ def argv(home=OTHER, epoch=3, lane=LANE):
 
 def start(root, *args, brief=BRIEF, **named):
     return steward(*argv(**named), *args, cwd=root, stdin=brief)
+
+
+def start_in_process(lab, monkeypatch):
+    monkeypatch.chdir(lab.root)
+    (lab.tmp / "brief").write_text(BRIEF)
+    return cli.main([str(lab.tmp / "brief") if each == "-" else each for each in argv()])
 
 
 @pytest.fixture
@@ -152,10 +159,7 @@ def test_a_lease_that_moves_during_the_start_starts_no_agent(held, monkeypatch, 
         return resolve(*args, **options)
 
     monkeypatch.setattr(gitfetch, "resolve_target", moved)
-    monkeypatch.chdir(held.root)
-    (held.tmp / "brief").write_text(BRIEF)
-    args = [str(held.tmp / "brief") if each == "-" else each for each in argv()]
-    assert cli.main(args) == 1
+    assert start_in_process(held, monkeypatch) == 1
     assert "LEASE: held by third-0000" in capsys.readouterr().err
     assert held.kinds(LANE)[-2:] == ["lane.refused", "lane.retired"] and held.call(1) is None
     assert not (dispatch.worktrees_dir(held.root) / LANE).exists()
@@ -179,3 +183,77 @@ def test_an_id_whose_start_ended_before_its_agent_never_reads_as_here(held, monk
     again = start(held.root)
     assert again.returncode == 1 and "ended here before its agent ran" in again.stderr
     assert held.events() == before and held.call(1) is None
+
+
+@pytest.mark.parametrize(
+    ("module", "call", "said"),
+    [
+        (plainspawn, "spawn", "ended here before its agent ran"),
+        (plaintmux, "run_tmux", "ended here while tmux gave no answer, so its agent may have started"),
+    ],
+    ids=["before its supervisor", "tmux gave no answer"],
+)
+def test_a_start_cut_off_at_its_launch_never_reads_as_here_and_names_the_step_that_works(
+    held, monkeypatch, module, call, said
+):
+    # A tmux whose server is older than the start and has no session of the lane's: no agent ever ran
+    write_script(held.bin / "tmux-says", "echo 1 1 other")
+    monkeypatch.setenv("STEWARD_TMUX", "tmux-says")
+
+    def cut(*args, **options):
+        raise Stopped
+
+    with monkeypatch.context() as patch, pytest.raises(Stopped):
+        patch.setattr(module, call, cut)
+        start_in_process(held, patch)
+    again = start(held.root)
+    assert (again.returncode, again.stdout) == (1, "") and said in again.stderr
+    retired = steward(*again.stderr.split("`")[1].split()[1:], cwd=held.root)
+    assert retired.returncode == 0, retired.stderr
+    last = start(held.root)
+    assert last.returncode == 1 and "starts once: start its work under a new lane id" in last.stderr
+    assert held.kinds(LANE).count("lane.started") == 1 and held.call(1) is None
+
+
+def test_a_repeat_whose_launch_record_cannot_be_read_leaves_the_live_lane_as_it_is(held):
+    # Taken for no record, it ran the whole start, whose refusal logged the live lane failed. An empty one is
+    # also what a start killed as it wrote it leaves.
+    held.set_behaviour(f"while [ ! -e {held.tmp}/end ]; do sleep 0.05; done\n")
+    assert start(held.root).returncode == 0
+    held.wait(lambda: held.call(1), "the agent")
+    path, before = lanerecord.record_path(held.root, LANE), held.events()
+    record = path.read_text()
+    path.write_text("")
+    again = start(held.root)
+    path.write_text(record)
+    after = held.events()
+    (held.tmp / "end").touch()
+    assert again.returncode == 1 and f"its launch record ({path}) cannot be read" in again.stderr
+    assert after == before and held.call(2) is None
+    held.wait_kind(LANE, "lane.exited")
+
+
+@pytest.mark.parametrize("where", ["another machine", "here, on Orca"])
+def test_an_id_a_lane_has_already_starts_no_second_agent(held, where):
+    # A second lane.started would replace that lane at home, its open asks with it.
+    if where == "another machine":
+        other = machine(held, OTHER)
+        lanes.append(other, LANE, "lane.started", {"lane": LANE, "kind": "author"}, os.environ, by="root")
+        sync(other, held.root)
+    else:
+        lanerecord.write_record(held.root, LANE, {"backend": "orca", "kind": "author", "launched": True})
+    before = held.events()
+    refused = start(held.root)
+    assert refused.returncode == 1 and "was started before, not by a hosted start here" in refused.stderr
+    assert held.events() == before and held.call(1) is None
+
+
+def test_a_hosted_lane_keeps_its_memory_from_its_start_here_however_old_its_id_is(held):
+    held.set_behaviour(f"while [ ! -e {held.tmp}/end ]; do sleep 0.05; done\n")
+    set_memory(6000, total=16384)
+    old = lanes.new_id({"STEWARD_CLOCK": "2026-01-01T00:00:00Z"})
+    assert start(held.root, lane=old).returncode == 0
+    refused = start(held.root)
+    (held.tmp / "end").touch()
+    assert refused.returncode == 1 and ONE_STARTED in refused.stderr
+    held.wait_kind(old, "lane.exited")

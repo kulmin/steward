@@ -171,7 +171,8 @@ def start(
                     raise Refusal(full)
                 try:
                     checkout = {"branch": target.branch, "checked_out": target.sha}
-                    lanerecord.write_record(root, lane, launch | checkout)
+                    began = clock.millis(clock.now(environ))
+                    lanerecord.write_record(root, lane, launch | checkout | {"began": began})
                 except OSError as error:
                     raise Refusal(
                         "the launch record could not be written: ", *refusals.parts(error)

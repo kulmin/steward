@@ -400,7 +400,8 @@ Everything that changes over time is an event (§3).
 
 **The host's memory limit** (#595). The lanes of every project on a host share its memory, so each `lane
 start` counts them all: it refuses unless the host has available its floor, 2 GiB for the new lane, and 2 GiB
-for each live lane of any project (`lanelive.on_host`) that started there in the last 30 minutes, as no
+for each live lane of any project (`lanelive.on_host`) that started there in the last 30 minutes, by its
+launch record's time (`began`), never its id's, which another machine may have made (#779), as no
 reading shows yet what such a lane will need. An older lane counts by what it uses alone, which the reading
 shows, so one whose coordinator ended before it retired the lane keeps nothing for good.
 - The floor is the project's `[lanes] min_available_mb`, else an eighth of the host's memory, worked out on
@@ -2962,8 +2963,10 @@ different layout, over one root synced by its synced parts alone.
     agent starts, and only with the whole brief, as a cut connection ends stdin like a brief's end does. The
     read raises its epoch to home's (`log.reserved`, below) before the lane's first event, so home applies them.
   - One agent per lane id: the start holds the lane's lock from before it looks for the lane's launch record,
-    so a repeat, or one sent at once, answers "already here" and changes nothing. An id whose start ended
-    after its record and before its agent is used up, and says so.
+    so a repeat, or one sent at once, answers "already here" and changes nothing, once that record names the
+    lane's supervisor. Without one the id is used up, and says so with the step: its start ended before its
+    agent, or while tmux gave no answer, so its agent may have started. So is an id whose record cannot be
+    read, or whose `lane.started` the log here already holds, from any machine; neither logs anything.
   - The other machine never takes the lease for it, dispatches a lane of its own, merges, or writes the
     vault or `project.toml`: every command above still refuses there, a plain `lane start` too.
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split

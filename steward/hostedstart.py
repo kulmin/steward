@@ -6,9 +6,21 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 from pathlib import Path
 
-from steward import cli, events, laneaction, lanelock, lanerecord, lanes, lanestart, lease, startchecks
+from steward import (
+    cli,
+    events,
+    laneaction,
+    lanelock,
+    lanerecord,
+    lanes,
+    lanestart,
+    lease,
+    plainspawn,
+    startchecks,
+)
 from steward.refusals import Refused
 
 
@@ -36,13 +48,30 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     hosted = startchecks.Hosted(lane, (home, int(epoch)), content.decode(errors="surrogateescape"))
     with lanelock.locked(root, lane):
         record = lanerecord.record(root, lane)
+        if record is None and os.path.lexists(path := lanerecord.record_path(root, lane)):
+            raise Refused(
+                f"lane {lane} was started here before and its launch record ({path}) cannot be read, so its "
+                "agent may run and nothing is started or changed: once none of it runs here, start its work "
+                "under a new lane id"
+            )
+        # Started on another machine, whose log is here, or here on Orca, as no hosted start is
+        if (record and record["backend"] != "plain") or (record is None and lanes.read(root, lane)):
+            raise Refused(
+                f"lane {lane} was started before, not by a hosted start here, and an id starts once, so "
+                "nothing is started: start this work under a new lane id"
+            )
         if record is None:
             return lanestart.start(root, args, environ, hosted=hosted)
-    if not record.get("launched"):
-        retire = "" if record.get("retired") else f"retire it here (`steward lane retire {lane}`), then "
+    # Never by `launched`, which is set before anything starts, nor by a supervisor without a pid, which
+    # `plainspawn.resolve` leaves of one that never ran
+    if not (record.get("supervisor") or {}).get("pid") and not record.get("exited"):
+        ended, stopped = "before its agent ran", " --agent-stopped"  # which its retire may ask
+        if plainspawn.unresolved(record):
+            ended, stopped = "while tmux gave no answer, so its agent may have started", ""
+        retire = f"retire it here (`steward lane retire {lane}{stopped}`), then "
         raise Refused(
-            f"lane {lane}'s start ended here before its agent ran, and an id starts once: {retire}start its "
-            "work under a new lane id"
+            f"lane {lane}'s start ended here {ended}, and an id starts once: "
+            f"{'' if record.get('retired') else retire}start its work under a new lane id"
         )
     laneaction.say(args.action, "already here, so nothing is started or changed", lane=lane)
     print(lane)

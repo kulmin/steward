@@ -112,11 +112,10 @@ def run(args: argparse.Namespace) -> int:
                     "step": args.step,
                     "at": clock.iso(now),
                 }
-                if args.check is not None:
-                    expect.write_check(root, expect.check_path(root, ident, REQUEST_ID), args.check)
-                # Inline, so a request too long for one event is refused, not shown as a blob reference.
-                _logged(root, "owner.requested", data, environ, inline=tuple(data))
-                store(root, [*found, {**data, "state": "open"}])
+                with expect.write_check(root, expect.check_path(root, ident, REQUEST_ID), args.check):
+                    # Inline, so a request too long for one event is refused, not shown as a blob reference.
+                    _logged(root, "owner.requested", data, environ, inline=tuple(data))
+                    store(root, [*found, {**data, "state": "open"}])
                 print(ident)
                 return 0
             request = next((each for each in found if each["id"] == args.id), None)

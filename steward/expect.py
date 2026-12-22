@@ -25,7 +25,7 @@ import re
 import sqlite3
 import sys
 import zoneinfo
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from steward import (
@@ -103,28 +103,37 @@ def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     # One sent to another machine has no start here yet
     if lane is not None and lanes.read(root, lane) is None and lanes.status(root, lane) != "sent":
         raise Refused(f"no lane {args.lane} in {root}")
-    if args.check is not None:
-        write_check(root, check_path(root, ident), args.check)
     data = {"id": ident, "lane": lane, "what": args.what, "check": args.check}
     data["due_at"] = clock.iso(now + datetime.timedelta(seconds=args.due))
     subject = lanes.subject(lane) if lane else f"expect:{ident}"
     # Inline, so a label too long for one event is refused rather than shown as a blob reference.
     inline = ("id", "lane", "what", "due_at")
-    events.append(
-        root, "expect.added", actor="root", subject=subject, data=data, environ=environ, inline=inline
-    )
+    with write_check(root, check_path(root, ident), args.check):
+        events.append(
+            root, "expect.added", actor="root", subject=subject, data=data, environ=environ, inline=inline
+        )
     print(ident)
     return 0
 
 
-def write_check(root: Path, path: Path | None, command: str) -> None:
-    """This host's copy of a check command, at its `check_path`; a blank one would always pass, and a
+@contextlib.contextmanager
+def write_check(root: Path, path: Path | None, command: str | None) -> Iterator[None]:
+    """This host's copy of a check command, if one is given, at its `check_path`, made before the block that
+    records its entry and removed when that is refused (#805); a blank one would always pass, and a
     secret-shaped or non-UTF-8 one is refused before the file is made (#801)."""
+    if command is None:
+        yield
+        return
     scrub.check(cli.filled(command, "--check"))
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL  # never through a link, here or on the way
     descriptor = safefiles.regular(path, flags, 0o600, top=safefiles.local_dir(root))
-    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-        file.write(command)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(command)
+        yield
+    except Exception:  # not an interrupt, which may come once the entry is on record
+        path.unlink(missing_ok=True)
+        raise
 
 
 def close(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:

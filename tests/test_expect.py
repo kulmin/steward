@@ -56,11 +56,14 @@ def test_an_expectation_closed_while_its_check_runs_prints_nothing(project, watc
 
 
 @pytest.mark.parametrize(
-    "command", [("expect", "add", "--what", "x", "--due", "1h"), ("owner", "request", *NEED)]
+    ("command", "field"),
+    [(("expect", "add", "--what", "x", "--due", "1h"), "--what"), (("owner", "request", *NEED), "--need")],
 )
-def test_a_refused_check_leaves_no_file_of_its_command(project, command):
-    for check in ("curl -H ghp_" + "A1b2" * 9, "echo \udcff"):  # a secret, and one that is not UTF-8
-        refused = steward(*command, "--check", check, cwd=project)
+def test_a_refused_entry_leaves_no_file_of_its_check(project, command, field):
+    secret = "curl -H ghp_" + "A1b2" * 9
+    # A command that is a secret or not UTF-8, and a plain one whose entry is refused (#805)
+    for refusal in (["--check", secret], ["--check", "echo \udcff"], ["--check", "true", field, "x" * 5000]):
+        refused = steward(*command, *refusal, cwd=project)
         assert refused.returncode == 1 and refused.stderr.startswith(f"steward {command[0]} {command[1]}: ")
         assert not list((cache.monitors_dir(project) / "checks").glob("*"))
 

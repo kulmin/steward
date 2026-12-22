@@ -269,6 +269,27 @@ def test_a_request_on_record_steward_did_not_write_is_none(lab, request_on_recor
     assert (drained.returncode, drained.stderr) == (0, "") and lab.kinds(lane).count("lane.escalation") == 1
 
 
+def cut_off_wait(lab, monkeypatch):
+    """The watcher's pull, its wait cut off once Orca keeps the check under its id, before it took anything;
+    returns that check, which stays on record."""
+    run = orca._run
+
+    def kept():
+        return "receipts" in json.loads((lab.orca / "state.json").read_text())
+
+    def cut_off(command, args, environ, timeout, until=None, every=0.0):
+        return run(command, args, environ, timeout, until and kept, 0.05)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(orca, "_run", cut_off)
+        inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    return on_record(lab)
+
+
+def on_record(lab):
+    return json.loads((cache.monitors_dir(lab.root) / orcainbox.REQUEST).read_text()).get("run_test")
+
+
 @pytest.mark.parametrize("taken", ["cut off", "held"])
 def test_a_check_on_record_that_another_cli_asks_is_logged_from_the_runs_history_and_taken_anew(
     lab, monkeypatch, taken
@@ -288,24 +309,36 @@ def test_a_check_on_record_that_another_cli_asks_is_logged_from_the_runs_history
         with lanelock.locked(lab.root, lane):
             inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
     else:
-        run = orca._run
-
-        def kept():  # Orca keeps the check under its id
-            return "receipts" in json.loads((lab.orca / "state.json").read_text())
-
-        def cut_off(command, args, environ, timeout, until=None, every=0.0):
-            return run(command, args, environ, timeout, until and kept, 0.05)
-
-        with monkeypatch.context() as patched:
-            patched.setattr(orca, "_run", cut_off)
-            inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+        cut_off_wait(lab, monkeypatch)
         raw(*done, *ids)
-    record = cache.monitors_dir(lab.root) / orcainbox.REQUEST
-    asked = json.loads(record.read_text())["run_test"]
+    asked = on_record(lab)
     monkeypatch.setenv("FAKE_ORCA_CLI", "another")
     inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
     assert lab.kinds(lane).count("lane.done") == 1
-    assert json.loads(record.read_text()).get("run_test") != asked
+    assert on_record(lab) != asked
+
+
+def test_a_check_on_record_orca_died_under_is_forgotten_and_all_that_waits_is_logged_oldest_first(
+    lab, monkeypatch
+):
+    # Orca died under the watcher's wait and refuses its id for ever, so no pull waited again, and each
+    # message drew Orca's nudge and stayed unread for hours (#772). The next pull forgets that id and takes
+    # anew: all that waits is logged once, oldest first, also more than Orca's history of the Run shows.
+    lab.set_behaviour("exec sleep 60")
+    lab.started("--kind", "author")
+    asked = cut_off_wait(lab, monkeypatch)
+    raw("orchestration", "send", "--to", "run:run_test", "--type", "status", "--subject", "0")
+    state = json.loads((lab.orca / "state.json").read_text())
+    (first,) = state["messages"].values()
+    waiting = [str(n) for n in range(101)]  # one more than `check --all` answers
+    state["messages"] = {f"msg_{n}": first | {"id": f"msg_{n}", "subject": n} for n in waiting}
+    (lab.orca / "state.json").write_text(json.dumps(state))
+    monkeypatch.setenv("FAKE_ORCA_DIED", "1")
+    inbox.deliver(lab.root, dict(os.environ), actor="monitor:inbox", interval=0.1)
+    assert asked and on_record(lab) != asked
+    inbox.deliver(lab.root, dict(os.environ), actor="root")  # what the watcher's next pulls would take
+    logged = [event["data"]["subject"] for event in lab.events() if event["kind"] == "inbox.message"]
+    assert logged == waiting
 
 
 def test_a_batch_the_watcher_holds_after_one_it_logged_keeps_its_run_until_a_watcher_pull_logs_it(

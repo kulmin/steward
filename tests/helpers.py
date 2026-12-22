@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 from steward import __version__ as steward_version
+from steward.process import start_time
 
 CHECKOUT = Path(__file__).resolve().parent.parent
 
@@ -41,16 +42,19 @@ def soon(condition, what, timeout=TIMEOUT):
 
 
 def command_lines():
-    """Every process's command line, by ps, as macOS has no /proc."""
-    return subprocess.check_output([PS, "-A", "-ww", "-o", "args="], text=True)
+    """Every process's pid and command line, by ps, as macOS has no /proc."""
+    return subprocess.check_output([PS, "-A", "-ww", "-o", "pid=,args="], text=True)
 
 
 def unbound(pid):
     """Wait until no process is bound to the root `pid`, which has ended: the watchers `steward root` or
     `steward adopt` armed for it (`--parent`, `--wake`), each of which ends within a tick of its root, so none
-    is left to the leak check's grace (#653, #659)."""
-    bound = re.compile(rf" --(?:parent|wake) {pid}(?!\S)")
-    soon(lambda: not bound.search(command_lines()), f"end of {pid}'s watchers")
+    is left to the leak check's grace (#653, #659). Each found is waited for by its pid: a list of every
+    process costs too much CPU for each look."""
+    bound = re.compile(rf"(?m)^ *(\d+) .* --(?:parent|wake) {pid}(?!\S)")
+    while found := bound.findall(command_lines()):
+        for watcher in map(int, found):
+            soon(lambda watcher=watcher: start_time(watcher) is None, f"end of {pid}'s watchers")
 
 
 def steward(*args, cwd=None, env=None, stdin=None, text=True, timeout=TIMEOUT):

@@ -83,6 +83,7 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setenv("STEWARD_MEMINFO", str(tmp_path / "meminfo"))
     set_memory(60000)
     start_forks(os.environ)  # at the worker's first row, from the environment as isolated
+    before = set(os.listdir("/proc")) if Path("/proc").is_dir() else set()
     yield home
     for number, handler in handlers.items():
         if handler is not None and signal.getsignal(number) != handler:
@@ -94,7 +95,7 @@ def isolated_env(tmp_path, monkeypatch):
     # Everything the test started carries its HOME, however it was started: a supervisor, an agent, the tmux
     # server. Its fixtures stopped what they know of; whatever still runs after a short grace has leaked.
     deadline = time.monotonic() + 2
-    while (left := running_with(f"HOME={home}")) and time.monotonic() < deadline:
+    while (left := running_with(f"HOME={home}", before)) and time.monotonic() < deadline:
         time.sleep(0.05)
     leaked = dict(left)
     for _ in range(100):  # a leak that keeps forking: kill and rescan until a scan comes back empty
@@ -103,7 +104,7 @@ def isolated_env(tmp_path, monkeypatch):
         for pid in left:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
-        left = running_with(f"HOME={home}")
+        left = running_with(f"HOME={home}", before)
         leaked |= left
     assert not left, f"processes the test left outlived 100 rounds of SIGKILL: {left}"
     # Only now that nothing of the test runs: tmux falls back to the owner's server once TMUX_TMPDIR is gone.
@@ -111,11 +112,13 @@ def isolated_env(tmp_path, monkeypatch):
     assert not leaked, f"the test left processes running: {leaked}"
 
 
-def running_with(variable):
-    """The processes whose environment holds `variable` (NAME=value), with their command lines; never the
-    multiprocessing resource tracker that serves this runner until it exits."""
+def running_with(variable, before):
+    """The processes whose environment holds `variable` (NAME=value), with their command lines, but for those
+    that ran `before` the test, none of them its own; never the multiprocessing resource tracker that serves
+    this runner until it exits."""
     found, encoded = {}, variable.encode()
-    for pid in filter(str.isdigit, os.listdir("/proc")):  # after every row, so as text, not `Path`s
+    # After every row, so each as text, not a `Path`, and none that was there before it
+    for pid in filter(str.isdigit, set(os.listdir("/proc")) - before):
         try:
             with open(f"/proc/{pid}/environ", "rb") as environ:
                 if encoded in environ.read().split(b"\0"):

@@ -29,30 +29,27 @@ def bounds(lab, monkeypatch):
     """The time bound of steward's waits on a git, passed by what the git did, never by the clock, so no pause
     of the host fails a row: `lab.waiting` is there from when steward, which has looked at the git directory,
     waits, and the git's side of the row, which waits for that before each step, deletes it once the step is
-    on disk, which ends the bound. Returns each bound that passed so. The real bound still ends a wait whose
-    step never comes, and a wait without one lets each step pass."""
+    on disk, which ends the bound. The clock steward reads moves on by each. Returns each bound that passed
+    so. A step that never comes fails the row."""
     waiting = lab.waiting = lab.tmp / "waiting"
-    passed, communicate = [], children.Leader.communicate
+    passed, communicate, clock = [], children.Leader.communicate, time.monotonic
 
     def wait(child, input=None, timeout=None):
-        started = time.monotonic()
         waiting.touch()
         try:
-            while True:
+            for _ in range(3000):  # 60 s, counted in looks, which a pause of the whole host does not use up
                 try:
                     return communicate(child, input, 0.02)
                 except subprocess.TimeoutExpired:
-                    if timeout is None:
-                        waiting.touch()
-                    elif not waiting.exists():
+                    if not waiting.exists():
                         passed.append(timeout)
                         raise
-                    elif time.monotonic() - started > timeout:
-                        raise
+            pytest.fail("the git steward waits on made no step in 60 s")
         finally:
             waiting.unlink(missing_ok=True)
 
     monkeypatch.setattr(children.Leader, "communicate", wait)
+    monkeypatch.setattr(time, "monotonic", lambda: clock() + len(passed) * gitrun.GIT_STALL)
     return passed
 
 
@@ -98,7 +95,7 @@ sys.stdout.buffer.write(part)
         git("config", "--global", "uploadpack.packObjectsHook", str(hook), cwd=lab.tmp)
         resume(capsys)
         git("config", "--global", "--unset", "uploadpack.packObjectsHook", cwd=lab.tmp)
-        assert len(bounds) >= 3, bounds
+        assert len(bounds) >= 3 and set(bounds) == {gitrun.GIT_STALL}, bounds
 
     app = taker / "src" / "app"
     throttled()  # the app's clone
@@ -140,7 +137,7 @@ def test_a_resume_bounds_each_git_that_moves_a_whole_repository_by_its_progress(
     grows = {"clone": taker / "src" / ".app.clone", "tool": lab.tool / ".git"}.get(state, cwd / ".git")
     held = HELD if state in ("fetch", "submodule") else ""
     assert f" in {cwd} made no progress in {gitrun.GIT_STALL} s: {grows} did not change{held}{AGAIN}" in said
-    assert len(bounds) == 2
+    assert bounds == [gitrun.GIT_STALL] * 2
     assert {"tool": "kulmin/steward", "submodule": "git submodule update"}.get(state, "kulmin/app") in said
 
 
@@ -162,6 +159,6 @@ def test_a_resume_counts_any_change_of_a_git_directory_as_progress(lab, taker, c
     on = '*" fetch "*kulmin/app*'
     write_script(fake_bin / "git", f'case " $* " in {on}) {fake} ;; esac\nexec {shutil.which("git")} "$@"')
     resume(capsys)
-    assert len(bounds) == len(changes)
+    assert bounds == [gitrun.GIT_STALL] * len(changes)
     main = git("rev-parse", "main", cwd=lab.origin)
     assert git("rev-parse", "refs/remotes/origin/main", cwd=taker / "src" / "app") == main

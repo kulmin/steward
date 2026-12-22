@@ -167,7 +167,7 @@ def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_rem
         Path(worktree).chmod(0)
     elif at == "older":
         why = "has no git directory on record"
-        lanerecord.update_record(lab.root, lane, checked_out=None)
+        lab.write_record(lane, without=("checked_out",))
     if why:
         kept = steward("lane", "retire", lane, cwd=lab.root)
         assert kept.returncode == 1 and why in kept.stderr and kept.stderr.count("\n") == 1, kept.stderr

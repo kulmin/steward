@@ -30,7 +30,7 @@ def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypat
     lab.wait_kind(lane, "lane.exited")
     record = lanerecord.owned(lab.root, lane)
     head = record["checked_out"]
-    lanerecord.update_record(lab.root, lane, branch=None)
+    lab.write_record(lane, without=("branch",))
     append = lanes.append
 
     def fails(root, lane, kind, *args, **kwargs):
@@ -230,7 +230,7 @@ def test_retire_refuses_in_one_line_an_older_record_that_project_toml_gives_no_r
     lab.set_behaviour("steward lane done --outcome succeeded --body done")
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")  # past its supervisor's last write of the record
-    lanerecord.update_record(lab.root, lane, slug=None)
+    lab.write_record(lane, without=("slug",))
     (lab.root / "project.toml").write_text(lab.skeleton if toml == "skeleton" else toml)
     kept = steward("lane", "retire", lane, cwd=lab.root)
     assert kept.returncode == 1 and "'s record names no GitHub repo" in kept.stderr, kept.stderr

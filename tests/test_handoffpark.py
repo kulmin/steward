@@ -144,7 +144,7 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
             sha = blobs.ref(b"Do the other thing.").removeprefix(blobs.PREFIX)
             (lab.root / "state" / "blobs" / sha[:2] / sha).unlink()
         elif state == "unrecorded":
-            lanerecord.update_record(lab.root, second, slug=None, started=None)
+            lab.write_record(second, without=("slug", "started"))
         elif state == "exited":
             lanerecord.update_record(lab.root, second, exited=True, session=None)
         elif state == "unresolved":
@@ -236,7 +236,7 @@ def test_a_park_of_a_lane_whose_record_names_no_repo_asks_the_origin_project_tom
     )
     lane = lab.started("--kind", "author")
     lab.wait_ran(lane)
-    lanerecord.update_record(lab.root, lane, slug=None)  # as an older steward's names none (#125)
+    lab.write_record(lane, without=("slug",))  # as an older steward's names none (#125)
     try:
         told(lab, monkeypatch, capsys, lane)
         park(capsys)

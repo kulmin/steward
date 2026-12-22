@@ -184,11 +184,15 @@ class Lab:
         returned: a test that compares or rewrites the record while the agent runs waits first (#786)."""
         self.wait(lambda: lanerecord.owned(self.root, lane).get("ran"), what="`ran` on record", lane=lane)
 
-    def write_record(self, lane, text):
-        """Make `text`, which may be no record, the lane's whole launch record, as `lanerecord.update_record`
-        writes one: a `write_text` empties the file first, which a supervisor may read just then (#795)."""
+    def write_record(self, lane, text=None, *, without=()):
+        """Make `text`, which may be no record, the lane's whole launch record, or drop the keys `without`
+        from the one it has, as an older steward's lacks them. Written as `lanerecord.update_record` does: a
+        `write_text` empties the file first, which a supervisor may read just then (#795)."""
         path, local = lanerecord.record_path(self.root, lane), safefiles.local_dir(self.root)
         with locks.locked(path.with_name(f"{lane}.launch.lock"), top=local, cause="held"):
+            if text is None:
+                record = lanerecord.owned(self.root, lane)
+                text = json.dumps({key: record[key] for key in record if key not in without})
             safefiles.replace(path, text, top=local)
 
     def running(self, lane):

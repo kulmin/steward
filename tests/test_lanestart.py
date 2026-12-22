@@ -183,7 +183,7 @@ def test_a_start_cut_off_before_its_launch_is_named_by_now_until_lane_retire_rem
     assert (registrations / "owner").is_dir() and (registrations / lane).is_dir() == (at == "another's")
     if at == "another's":
         return
-    following = lab.started("--kind", "author", *how)
+    following = lab.worked("--kind", "author", *how)
     assert git("branch", "--show-current", cwd=worktree_of(lab, following)) == branch
 
 

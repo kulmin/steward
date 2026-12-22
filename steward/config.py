@@ -15,6 +15,7 @@ from steward import safefiles
 from steward.filesystem import folded
 
 LANE_KINDS = ("author", "gate", "accept", "investigate")
+PR_READERS = ("gate", "investigate")  # with --pr, each starts detached at the PR's head and holds no branch
 MCP_ROLES = ("coordinator", *LANE_KINDS)  # each with its own MCP servers (DESIGN §7)
 BACKENDS = ("auto", "orca", "plain")
 AGENTS = ("claude", "codex")

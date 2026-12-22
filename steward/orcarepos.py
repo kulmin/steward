@@ -150,7 +150,7 @@ def label_worktree(environ: Mapping[str, str], record: dict) -> None:
     """Have Orca's sidebar say what the new lane of the launch `record` works on (#612). Orca-ide 1.4.305
     shows a worktree on a branch, until somebody names it, by its linked issue's title, else by the title of
     its branch's PR, which Orca finds itself: so a new branch is linked to its issue and gets no name, and a
-    PR's branch gets nothing. One without a branch, a gate's, it shows by name alone. It is a nicety: what
+    PR's branch gets nothing. One on no branch, a PR reader's, it shows by name alone. It is a nicety: what
     Orca refuses, or does not answer in time, leaves the worktree as it was, unsaid."""
     if record["branch"] is None:
         label = ["--pr", str(record["pr"]), "--display-name", f"{record['kind']} PR #{record['pr']}"]

@@ -213,6 +213,7 @@ def test_the_ack_of_a_lanes_done_retires_it_on_its_machine_once_or_says_that_it_
     acked = ack()
     assert acked.returncode == 0 and "far gave no whole answer" in acked.stderr
     assert f"steward lane retire {lane}" in acked.stderr and "lane.retired" not in kinds(far, lane)
+    assert f"if far is gone for good, `steward lane retire {lane} --by-hand`" in acked.stderr
     # An ack sent again retires it too, and then nothing connects for it again
     assert ack().stdout == f"retired {lane}\n" and kinds(far, lane).count("lane.retired") == 1
     before = connections(lab)

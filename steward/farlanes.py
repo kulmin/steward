@@ -84,13 +84,15 @@ def _ask(root: Path, name: str, *words: str, stdin: bytes = b"") -> int:
     for line in out.decode(errors="replace").splitlines():
         print(log.inert(line))
     if child.returncode == CUT:
-        again = "the same command"
+        again, gone = "the same command", ""
         if words[0] == "retire":  # maybe an ack's (`inboxcmd`), which names no command to run again
             again = f"`steward lane {' '.join(word for word in words if word != '--hosted')}`"
+            # Never for one only cut off: its agent would run on there
+            gone = f"; if {name} is gone for good, `steward lane retire {words[1]} --by-hand`"
         elif words[0] == "reply":  # the lane may ask again, which the same command would then answer
             again += f" with --ask {words[-1]}"
         said = f"{name} gave no whole answer, so it may or may not have done this: once it can be reached, "
-        laneaction.say(words[0], f"{said}run {again} again, which finishes it and never does it twice")
+        laneaction.say(words[0], f"{said}run {again} again, which finishes it and never does it twice{gone}")
         return 1
     return child.returncode
 

@@ -324,6 +324,8 @@ root = "~/Projects/<project>"
 Then `steward lane start --environment far` starts a lane there, and `lane send`, `reply` and `retire` act there.
 When a connection was cut, run again the command home names: it finishes the first, and never does it twice.
 Once that machine has answered 0, the same `lane start` is a new lane and the same `lane send` a new message.
+If that machine is gone for good, `steward lane retire <lane> --by-hand` records the lane retired at home alone;
+never use it for one that is only cut off, as the lane's agent would run on there.
 
 ## If the Linux host is gone
 

@@ -150,7 +150,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
     retire.add_argument(
         "--by-hand",
         action="store_true",
-        help="for a lane with no launch record here: you stopped it and removed its worktree; only record it",
+        help="only record it: for a lane with no launch record here, once you stopped it and removed its "
+        "worktree, or one on another machine that is gone for good",
     )
     retire.add_argument(
         "--hosted",

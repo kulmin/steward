@@ -455,7 +455,8 @@ takes descriptors.
   `orca`, the one in `$ORCA_CLI_BIN_DIR`, which Orca's terminals set there, else in `/Applications/Orca.app`,
   #610; never a bare `orca`, which may be another program, on Linux the GNOME screen reader) and
   which Orca it is (`--version`, which answers without a running Orca): OK on the version steward's suite
-  proved (`orca.PROVEN`, orca-ide 1.4.310, re-recorded from a scratch serve, #630), else a WARN naming the
+  proved (`orca.PROVEN`, orca-ide 1.4.317, whose answers on a scratch serve were compared with the recorded
+  ones, #772), else a WARN naming the
   version to re-prove (#546); whether it is
   reachable (a read-only `worker-list` call that answers), and whether this process runs in an
   Orca terminal at this project: `ORCA_TERMINAL_HANDLE` and `ORCA_PANE_KEY` are set, no multiplexer serves it

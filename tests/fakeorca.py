@@ -1,8 +1,9 @@
 """A fake `orca-ide` that replays the recorded output shapes in `fixtures/orca/`: each `orchestration` command
 answers its whole record, as orca-ide 1.4.305 and 1.4.310 do with `--full`, which steward passes to every one.
-The recordings are 1.4.310's, made on a scratch `orca-ide serve` with its own HOME and data (#630), but for
-`worker-start-failed.json` (an earlier version's, in the shape 1.4.305's and 1.4.310's source still answer a
-start that fails at a stage).
+The recordings are 1.4.310's, made on a scratch `orca-ide serve` with its own HOME and data (#630), whose
+shapes 1.4.317 still answers (#772), but for `terminal-show-stale.json` (1.4.317's), `check-told.json` (not
+seen again on 1.4.317, whose source still writes that notice) and `worker-start-failed.json` (an earlier
+version's, in the shape 1.4.305's and 1.4.310's source still answer a start that fails at a stage).
 
 This file answers one call: it hands the command to the part that answers it, each in a file of its own:
 `fakeorcastate.py` (the state file and the answers every part gives), `fakeorcarepos.py` (repos and

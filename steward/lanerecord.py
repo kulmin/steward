@@ -236,15 +236,19 @@ def once() -> Iterator[None]:
         _READ = None
 
 
+def launched(root: Path) -> list[str]:
+    """The id of every lane this host has a launch record file of, by the file's name: one steward cannot read
+    too, which `records` leaves out."""
+    directory = state_dir(root)
+    paths = sorted(directory.glob("*.launch.json")) if directory.is_dir() else ()
+    return [lane for path in paths if NAME.fullmatch(lane := path.name.removesuffix(".launch.json"))]
+
+
 def records(root: Path) -> dict[str, dict]:
-    """Lane id → launch record, for every lane this host has one of."""
+    """Lane id → launch record, for every lane this host has one of that steward can read."""
     if _READ is not None and root in _READ:
         return _READ[root]
-    directory, found = state_dir(root), {}
-    for path in sorted(directory.glob("*.launch.json")) if directory.is_dir() else ():
-        lane = path.name.removesuffix(".launch.json")
-        if NAME.fullmatch(lane) and (launch := record(root, lane)) is not None:
-            found[lane] = launch
+    found = {lane: launch for lane in launched(root) if (launch := record(root, lane)) is not None}
     if _READ is not None:
         _READ[root] = found
     return found

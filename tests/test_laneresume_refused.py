@@ -14,6 +14,7 @@ import plainfixtures
 import pytest
 from helpers import TIMEOUT
 from lanefixtures import git
+from logfixtures import T0, forge
 from rootfixtures import limit_lanes
 from startfixtures import ONE_STARTED
 from systemfixtures import set_memory
@@ -38,15 +39,18 @@ from steward.project import register, registry_path
 lab = plainfixtures.lab
 
 
-FULL = "every lane slot is in use (1 of [lanes] max 1): wait for one to settle"
+FULL = "every lane slot on this host is in use (1 of [lanes] max 1): wait for one to settle"
 
 
 def test_lane_start_refuses_past_the_lane_cap_and_a_resume_takes_the_slot_of_the_lane_it_stops(lab):
     # `[lanes] max` counts the lanes live or starting (#543): a start past it is refused by name and writes no
-    # launch record, while a resume stops the lane it takes over, so it takes that lane's slot.
+    # launch record, while a resume stops the lane it takes over, so it takes that lane's slot. Another host's
+    # live lane in the log takes none here (#788).
     lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "author", "--pr", "7")
     limit_lanes(lab.root, max=1)
+    forge(lab.root, "lane.started", (T0, {"lane": "lane_1", "kind": "author", "backend": "plain"}))
+    assert lab.status("lane_1") == "starting"
+    lane = lab.started("--kind", "author", "--pr", "7")
     refused = lab.start("--kind", "author")
     assert (refused.returncode, refused.stderr) == (1, f"steward lane start: {FULL}\n")
     assert list(lanerecord.records(lab.root)) == [lane]

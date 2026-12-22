@@ -168,26 +168,27 @@ def left_processes(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...
     was below one, with its age, its memory and the step that ends it (#776): the retire of a lane not yet
     retired, else by hand, as a tree Orca moved aside to delete names no lane. None in a tree that is there,
     but a retired lane's: its folder was made again after its retire, as by that process."""
-    try:
-        at_work = process.cwds()
-    except OSError as error:
-        unlisted = Marked(("steward cannot tell whether a process works in a deleted lane worktree",))
-        return [unlisted.marked("The system said", *refusals.parts(error))]
     found: list[tuple[str, ...]] = []
     top = dispatch.worktrees_dir(root)
-    for pid, cwd in sorted(at_work.items()):
-        if not process.deleted(pid, cwd):
-            continue
-        folder = next((at for at in (Path(cwd), *Path(cwd).parents) if samefile.same(at.parent, top)), None)
-        if folder is None:
-            continue
-        launch = launches.get(folder.name, {})
-        if (os.path.lexists(folder) and not launch.get("retired")) or not (said := laneprocesses.about(pid)):
-            continue
-        step = laneprocesses.BY_HAND
-        if launch and not launch.get("retired"):
-            step = f"run `steward lane retire {folder.name}`, which ends it or says why not"
-        what = f"process {pid} still works in a lane's worktree that is deleted: "
-        named = Marked((what, step)).marked("The worktree", Written(str(folder)))
-        found.append(named.marked("The process", Written(said)))
+    try:
+        for pid, cwd in sorted(process.cwds().items()):
+            if not process.deleted(pid, cwd):
+                continue
+            ups = (Path(cwd), *Path(cwd).parents)
+            folder = next((at for at in ups if samefile.same(at.parent, top)), None)
+            if folder is None:
+                continue
+            launch = launches.get(folder.name, {})
+            retired = launch.get("retired")
+            if (os.path.lexists(folder) and not retired) or not (said := laneprocesses.about(pid)):
+                continue
+            step = laneprocesses.BY_HAND
+            if launch and not retired:
+                step = f"run `steward lane retire {folder.name}`, which ends it or says why not"
+            what = f"process {pid} still works in a lane's worktree that is deleted: "
+            named = Marked((what, step)).marked("The worktree", Written(str(folder)))
+            found.append(named.marked("The process", Written(said)))
+    except OSError as error:  # `ps` or `lsof` failed, which must not end doctor's other checks
+        untold = Marked(("steward cannot tell whether a process works in a deleted lane worktree",))
+        found.append(untold.marked("The system said", *refusals.parts(error)))
     return found

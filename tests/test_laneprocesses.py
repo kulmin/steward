@@ -155,6 +155,13 @@ def test_doctor_names_each_process_in_a_deleted_lane_worktree_of_the_project_and
             found = ["".join(said) for said in doctorlanes.left_processes(project, launches)]
             patched.setattr(os, "geteuid", lambda: os.getuid() + 1)  # each is another user's then
             assert doctorlanes.left_processes(project, launches) == []
+
+            def unlisted(pid):
+                raise process.Unlisted("ps failed")
+
+            patched.setattr(process, "usage", unlisted)  # doctor still reports all else
+            (untold,) = doctorlanes.left_processes(project, launches)
+            assert "cannot tell" in untold[0] and untold[-1] == "ps failed"
         if platform == "linux":
             report = doctor.diagnose(str(project), dict(os.environ), project)
             warned = [check for check in report["checks"] if check["name"] == "lane.process"]

@@ -63,7 +63,8 @@ def begun(pid: int) -> float:
         if (at := _lstart(pid)) is None:
             raise Unlisted(f"process {pid} has ended")
         return at + 1
-    return time.time() - _seconds(_ps("-o", "etime=", "-p", str(pid)).strip())
+    age = _seconds(_ps("-o", "etime=", "-p", str(pid)).strip())
+    return time.time() - age  # the clock after ps, which may be slow, so never early
 
 
 def _seconds(etime: str) -> int:
@@ -76,8 +77,7 @@ def _seconds(etime: str) -> int:
 
 
 def usage(pid: int) -> tuple[int, int, int] | None:
-    """The user process `pid` runs as, its age in seconds and the memory it holds, in MiB, or None when no
-    such process exists."""
+    """The user process `pid` runs as, its age in seconds and its memory in MiB; None when it has ended."""
     row = _ps("-o", "uid=,etime=,rss=", "-p", str(pid)).split()
     return (int(row[0]), _seconds(row[1]), int(row[2]) // 1024) if row else None
 

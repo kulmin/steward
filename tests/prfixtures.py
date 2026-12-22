@@ -81,15 +81,12 @@ if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
             answer["data"][alias] = None
             continue
         nodes = {f"{each['updatedAt']} {each['number']:04}": each for each in issues}
-        edges = [{"cursor": key, "node": nodes[key]} for key in sorted(nodes) if key > after]
-        page = {"hasNextPage": end == "first" and len(edges) > 100}
-        edges = edges[-100:] if end == "last" else edges[:100]
-        page["endCursor"] = edges[-1]["cursor"] if edges else None
-        for place, edge in enumerate(edges):
-            if edge["node"]["title"] is None:
-                errors.append({"path": [alias, "issues", "edges", place, "node"], "message": "no issue"})
-                edge["node"] = None
-        answer["data"][alias] = {"issues": {"pageInfo": page, "edges": edges}}
+        keys = [key for key in sorted(nodes) if key > after]
+        info = {"hasNextPage": end == "first" and len(keys) > 100}
+        keys = keys[-100:] if end == "last" else keys[:100]
+        info["endCursor"] = keys[-1] if keys else None
+        edges = [{"cursor": key, "node": nodes[key] if nodes[key]["title"] else None} for key in keys]
+        answer["data"][alias] = {"issues": {"pageInfo": info, "edges": edges}}
     print(json.dumps(answer | ({"errors": errors} if errors else {})))
     if errors:
         sys.exit("gh: GraphQL: " + errors[0]["message"])

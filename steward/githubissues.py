@@ -4,7 +4,7 @@ whole second that sorts as text, so neither a poll's own duration nor this host'
 
 from __future__ import annotations
 
-import itertools
+import contextlib
 import json
 import sqlite3
 from pathlib import Path
@@ -58,46 +58,35 @@ def announce(
 ) -> None:
     """Announce each issue on `page`, what GitHub answered `asked`, that was opened or reopened since the
     first read of `repo` and not announced yet, its title as recorded (`log.fitted`); then keep where the next
-    read goes on from. With no answer (None, or no edges), which GitHub also gives for a cursor it does not
-    take, that is the start: what is read again is not announced again."""
-    edges = page and page["edges"]
-    read = [(edge["node"], opened) for edge in edges or () if (opened := _opened(edge))]
-    if not read and (edges or (edges is None and kept is None)):  # nothing to go by: the next poll asks again
+    read goes on from: on the last page, before the issues changed in its newest second, as another may still
+    change in that second and sort among them. With no answer, which GitHub also gives for a cursor it does
+    not take, that is the start: what is read again is not announced again."""
+    edges, read = page and page["edges"], []
+    for edge in edges or ():
+        # An issue GitHub could not read, a null somewhere, is skipped: waiting for it would hold back all
+        # later ones, and its next change brings it back
+        with contextlib.suppress(TypeError):
+            issue = edge["node"]
+            reopened = [each["createdAt"] for each in issue["timelineItems"]["nodes"]]
+            read.append((edge["cursor"], issue, max([issue["createdAt"], *reopened])))
+    if not (kept or read or edges == []):  # a first read that failed: the next poll makes it
         return
-    newest = max((issue["updatedAt"] for issue, _ in read), default=EPOCH)
-    held = [issue["number"] for issue, opened in read if opened == newest]
-    now = dict(kept or {"repo": repo.name, "since": newest, "held": held})
-    for issue, opened in read:
+    newest = max((issue["updatedAt"] for _, issue, _ in read), default=EPOCH)
+    held = [issue["number"] for _, issue, opened in read if opened == newest]
+    now = dict(kept or {"repo": repo.name, "since": newest, "held": held, "cursor": None})
+    for _, issue, opened in read:
         number = issue["number"]
         news = opened > now["since"] or (opened == now["since"] and number not in (now.get("held") or ()))
         if news and (repo.name, number) not in announced:
             data = {"repo": repo.name, "issue": number, "text": log.fitted(Written(issue["title"]))}
             subject = f"issue:{repo.name}#{number}"
             events.append(root, "github.issue", actor=ACTOR, subject=subject, data=data, environ=environ)
-    now["cursor"] = None if edges is None else _ended(page, newest, now.get("cursor"))
+    if edges is None:
+        now["cursor"] = None
+    elif page["pageInfo"]["hasNextPage"]:
+        now["cursor"] = page["pageInfo"]["endCursor"]
+    elif older := [cursor for cursor, issue, _ in read if issue["updatedAt"] < newest]:
+        now["cursor"] = older[-1]
     if now != kept:
         subject = f"repo:{repo.name}"
         events.append(root, "github.issues", actor=ACTOR, subject=subject, data=now, environ=environ)
-
-
-def _ended(page: dict, newest: str, cursor: str | None) -> str | None:
-    """Where the read after `page` goes on from, `page` having begun at `cursor`: before the first issue
-    GitHub could not read; and, on the last page, before those changed in its newest second, as another may
-    still change in that second and sort among them."""
-    more = page["pageInfo"]["hasNextPage"]
-    done = itertools.takewhile(
-        lambda edge: _opened(edge) and (more or edge["node"]["updatedAt"] < newest), page["edges"]
-    )
-    # When more follow and the first cannot be read, go past the page: it would hold back all after it
-    start = page["pageInfo"]["endCursor"] if more else cursor
-    return [start, *(edge["cursor"] for edge in done)][-1]
-
-
-def _opened(edge: dict | None) -> str | None:
-    """When the issue of `edge` was last opened or reopened, or None when GitHub could not read it: it answers
-    null for the field it failed on or for what holds it."""
-    try:
-        issue = edge["node"]
-        return max([issue["createdAt"], *(each["createdAt"] for each in issue["timelineItems"]["nodes"])])
-    except TypeError:
-        return None

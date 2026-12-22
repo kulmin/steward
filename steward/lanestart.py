@@ -25,6 +25,7 @@ from steward import (
     laneretire,
     lanes,
     lanetree,
+    lease,
     linkcheck,
     log,
     mcp,
@@ -60,17 +61,21 @@ STARTED_INLINE = (
 
 
 def start(
-    root: Path, args: argparse.Namespace, environ: dict[str, str], redispatched: park.Redispatch | None = None
+    root: Path,
+    args: argparse.Namespace,
+    environ: dict[str, str],
+    redispatched: park.Redispatch | None = None,
+    hosted: startchecks.Hosted | None = None,
 ) -> int:
     """`lane start`; or, `redispatched`, the lane `lane redispatch` starts in place of a parked one, which it
-    records on that lane."""
-    checked = startchecks.checked(root, args, environ, redispatched)
+    records on that lane; or, `hosted`, one for the machine that holds the lease, which names it."""
+    checked = startchecks.checked(root, args, environ, redispatched, hosted)
     adopt = (
         None  # the branch and tip of a resumed lane, from its worktree's detach on (`laneretire.hand_over`)
     )
 
     # The lane id comes first: every event from here on, refusals included, names it.
-    lane = lanes.new_id(environ)
+    lane = hosted.lane if hosted else lanes.new_id(environ)
     branch = args.branch or checked.pr or f"{checked.project.branch_prefix}{lane.lower()}"
 
     # The copy every owner-side action reads (lanerecord.record): the log's may be a lane.started a lane
@@ -159,7 +164,8 @@ def start(
                 adopt=adopt,
                 at=redispatched.head if redispatched else None,
             )
-            locks.enter_context(lanelock.locked(root, lane))
+            if not hosted:  # which holds it already (`hostedstart.start`)
+                locks.enter_context(lanelock.locked(root, lane))
             with startchecks.room(root, checked.project, environ, checked.resumed) as full:
                 if full:
                     raise Refusal(full)
@@ -296,6 +302,8 @@ def start(
                 inline=STARTED_INLINE,  # too long even with fields in blobs: refused, nothing runs without it
                 contents=contents,
             )
+            if hosted:  # again, as its home may have handed the lease on since, not knowing of this start
+                lease.hold(root, environ, home=hosted.home)
             if redispatched:  # its vouch used up first: a start cut off after this leaves it used, so none
                 with park.vouching(root) as found:
                     found[redispatched.lane] = (redispatched.digest, lane)

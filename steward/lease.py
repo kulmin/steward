@@ -294,22 +294,32 @@ def holds(lease: Lease | None, here: str) -> bool:
     return lease is not None and not lease.released_at and lease.host == here
 
 
-def hold(root: Path, environ: dict[str, str], *, reconcile: bool = True) -> Lease | None:
+def hold(
+    root: Path, environ: dict[str, str], *, reconcile: bool = True, home: tuple[str, int] | None = None
+) -> Lease | None:
     """The lease this host holds, read from origin now (`current`), or None for a project with no arbiter;
     refused with the LEASE line (Unheld) on any other host: before each dispatch and merge check, as each
     leased watcher (`watch github`, `inbox`, `checks`) starts and then beside its ticks (`watchcmd._Lease`),
     before `secret set` reads its value, and in `doctor`, which writes nothing, so it reads origin alone (no
     `reconcile`).
     `init` writes `project.toml` only into a root that has none, so with no repo there and no lease, it needs
-    no check; a command that writes it into a root that has one must take this check."""
+    no check; a command that writes it into a root that has one must take this check.
+    With `home`, a hosted start's (`hostedstart`), the lease must be that host's at that epoch instead, and a
+    project with no arbiter refuses, as nothing says who its home is."""
     project = config.load(root)
     repo = arbiter(project)
     if repo is None:
+        if home:
+            raise Unheld("LEASE: this project has none, so no machine starts a lane here for another")
         return None
     (source, url), here = origin(root, repo), events.host_id(root, environ, create=True)
     lease = current(root, source, url, here, environ) if reconcile else read(source, url)
-    if not holds(lease, here):
-        raise refusal(lease, zoneinfo.ZoneInfo(project.timezone))
+    zone = zoneinfo.ZoneInfo(project.timezone)
+    if home and not (holds(lease, home[0]) and lease.epoch == home[1]):
+        now = lease.line(zone) if lease else "no machine holds it"
+        raise Unheld(f"LEASE: {now}, and this start is for {home[0]} at epoch {home[1]}")
+    if not home and not holds(lease, here):
+        raise refusal(lease, zone)
     return lease
 
 

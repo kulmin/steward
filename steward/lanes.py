@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import math
+import re
 import sqlite3
 from collections.abc import Mapping
 from pathlib import Path
@@ -25,6 +26,7 @@ MESSAGE_KINDS = ("lane.reply", "lane.message")
 ROOT_KINDS = ("lane.parked", "lane.redispatched")
 # A relaunch delivers an unacknowledged message again (at least once), but never more than this many times.
 MAX_DELIVERIES = 3
+ID = re.compile(f"lane_[{events.CROCKFORD}]{{26}}")  # a lane id as `new_id` makes it
 BATCH = 50  # message ids per lane.resumed or lane.read, so each event stays under 4 KB
 
 
@@ -35,9 +37,9 @@ def new_id(environ: Mapping[str, str]) -> str:
 def age(lane: str, environ: Mapping[str, str]) -> float:
     """Seconds between now and the lane's start, which its id holds (`new_id`), whichever is first, so one
     dated ahead by a clock set back since is no longer young than any other; inf for no id of steward's."""
-    stamp = lane.removeprefix("lane_")
-    if len(stamp) != 26 or not set(stamp) <= set(events.CROCKFORD):
+    if not ID.fullmatch(lane):
         return math.inf
+    stamp = lane.removeprefix("lane_")
     made = functools.reduce(lambda value, digit: value * 32 + events.CROCKFORD.index(digit), stamp[:10], 0)
     return abs(clock.millis(clock.now(environ)) - made) / 1000
 

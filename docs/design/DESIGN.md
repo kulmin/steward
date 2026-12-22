@@ -2951,6 +2951,21 @@ different layout, over one root synced by its synced parts alone.
   write), before it reads the value; release and tag commands take the check when they land. `init` is the only command that
   writes `project.toml`, and only into a root that has none, where no repo and so no lease can exist, so it
   holds by construction; a later command that writes it into a root that has one must take the check.
+- **A hosted lane runs on a machine without the lease, for the one that holds it, its home (#779).** Home
+  names the lane, its own host id, its epoch and the brief's sha256 (`steward lane start --hosted <lane>
+  <home> <epoch> <sha256>`, `hostedstart`), and the other machine starts it as its own `lane start` does, on
+  the plain backend, so it needs no Orca.
+  - Who holds what: home holds the lease, the vault and every decision (dispatch, merge, release). The other
+    machine holds the lane's worktree, launch record, lock and agent, and its events, in its own host's log;
+    its own memory decides whether the lane starts.
+  - It starts one only while origin says that home holds the lease at that epoch, read again just before the
+    agent starts, and only with the whole brief, as a cut connection ends stdin like a brief's end does. The
+    read raises its epoch to home's (`log.reserved`, below) before the lane's first event, so home applies them.
+  - One agent per lane id: the start holds the lane's lock from before it looks for the lane's launch record,
+    so a repeat, or one sent at once, answers "already here" and changes nothing. An id whose start ended
+    after its record and before its agent is used up, and says so.
+  - The other machine never takes the lease for it, dispatches a lane of its own, merges, or writes the
+    vault or `project.toml`: every command above still refuses there, a plain `lane start` too.
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split
   brain. While sync is delayed, two online machines could each believe the lease is free. The lease is
   `refs/steward/lease` on origin of the project's ops repo, or of its primary repo where it has no ops repo

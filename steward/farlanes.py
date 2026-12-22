@@ -7,6 +7,7 @@ command again is the same one; its retire drops it."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import shlex
@@ -20,6 +21,7 @@ from steward import (
     config,
     events,
     expect,
+    gitfetch,
     hostedstart,
     laneaction,
     lanelock,
@@ -33,7 +35,7 @@ from steward import (
     scrub,
     shapes,
 )
-from steward.refusals import Refused
+from steward.refusals import Refused, escaped
 
 # -a: a forwarded agent would lend home's keys to the machine; a link that is down ends the call in 45 s
 SSH = ("ssh", "-a", "-x", "-T", "-o", "ClearAllForwardings=yes", "-o", "BatchMode=yes")
@@ -106,35 +108,44 @@ def start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     given = ((option, getattr(args, option)) for option in OPTIONS)
     words = [f"--{option}={value}" for option, value in given if value is not None]
     scrub.check(b"\n".join([*(word.encode() for word in words), brief]))
-    refs = {"kind": args.kind, "repo": laneaction.repo(config.load(root), args.repo).name}
-    refs |= {"pr": args.pr, "issue": args.issue, "machine": name}
+    repo = laneaction.repo(config.load(root), args.repo)
+    refs = {"kind": args.kind, "repo": repo.name, "pr": args.pr, "issue": args.issue, "machine": name}
     held = lease.hold(root, environ)
     if held is None:
         raise lease.Unheld("LEASE: this project has none, so no other machine starts a lane for it")
     _machine(root, name)  # and the rules read, before anything is on record
     shared = hostedstart.shared(root, args.kind)
     request = hashlib.sha256(json.dumps([name, *words]).encode() + brief).hexdigest()
+    pr, branch = None if args.kind in config.PR_READERS else args.pr, None  # the PR whose branch it works on
+    if pr is not None:
+        with contextlib.suppress(*log.ERRORS):  # with no clone or access here, the PR's number tells
+            url = gitfetch.origin_url(root / "src" / repo.name, repo.slug)
+            branch = escaped(gitfetch.pr_branch(root / "src" / repo.name, url, pr))
     lock, cause = lanerecord.state_dir(root) / "sent.lock", "steward cannot take the lock of sent lanes"
     with locks.locked(lock, top=safefiles.local_dir(root), cause=cause):  # so the same at once is one lane
         sent = lanerecord.sent(root)
         same = (each for each in sent if (record(root, each) or {}).get("request") == request)
         # Another home may have retired it by hand, and nothing would list its agent
         lane = next((each for each in same if lanes.status(root, each) != "retired"), None)
+        if pr is not None:  # one sent again too: another may have taken the PR since
+            lanes.untaken(root, repo.name, pr, branch, own=lane)
         if lane is None:
             lane = lanes.new_id(environ)
             _update(root, lane, machine=name, request=request)
-    with lanelock.locked(root, lane):
-        _kept(root, lane)
         if not lanes.history(root, lane):  # a start cut off between the two too
             lanes.append(root, lane, "lane.sent", refs, environ, by="root")
+    with lanelock.locked(root, lane):
+        _kept(root, lane)
         hosted = (lane, held.host, str(held.epoch), hashlib.sha256(brief).hexdigest(), shared)
         code = _ask(root, name, "start", *words, "--spec", "-", "--hosted", *hosted, stdin=brief)
         if code in (0, hostedstart.USED_UP):
             _update(root, lane, request=None)
         if code:
-            new = ", which makes a new id" if code == hostedstart.USED_UP else ""
-            said = f"listed as sent to {name}: once the above is done, run the same command again{new}"
-            laneaction.say(args.action, f"{said}; `steward lane retire {lane}` drops this one", lane=lane)
+            steps = ["run the same command again", f"`steward lane retire {lane}` drops this one"]
+            if code == hostedstart.USED_UP:  # home's log may show it live, which refuses a new one on its PR
+                steps = [steps[1], f"then {steps[0]}, which makes a new id"]
+            said = f"listed as sent to {name}: once the above is done, {'; '.join(steps)}"
+            laneaction.say(args.action, said, lane=lane)
     return code
 
 

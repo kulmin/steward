@@ -20,6 +20,7 @@ from steward import (
     config,
     dispatch,
     environment,
+    events,
     filesystem,
     gitfetch,
     gitrun,
@@ -253,7 +254,7 @@ def checked(
     """What `lane start` checks before it makes anything, or a resumed lane is stopped: its arguments, the
     agent's input, the source and the names it starts on, a gate's breaker, the lease, the sync block it
     keeps up to date (`syncplan.keep_out`), the room for one more lane, the backend and the agent, and an
-    earlier lane for the same work whose agent may still start."""
+    earlier lane for the same work whose agent may still start, or a live one elsewhere on its PR."""
     project = config.load(root)
     if args.kind == "gate" and (args.pr is None or args.head is None):
         raise laneaction.UsageError("a gate needs both --pr and --head, so it reviews an exact head")
@@ -321,6 +322,8 @@ def checked(
     # Dispatch: re-read from origin each time, once the source's own refusals are past, before anything
     # changes or a Run is bound.
     lease.hold(root, environ, home=hosted.home if hosted else None)
+    if pr and not given:  # a hosted start's home has looked in its own log (`farlanes.start`)
+        lanes.untaken(root, repo.name, args.pr, pr, besides=events.host_id(root, environ, create=True))
     syncplan.keep_out(root, project, environ)  # so no lane's worktree syncs
     # The lane slots and the host's memory, their lock and the cache the slots are counted from, before
     # anything is made or a resumed lane is stopped, which frees what the resume takes; counted again as the

@@ -266,8 +266,7 @@ def test_a_source_whose_git_directory_is_not_utf8_starts_abandons_and_retires(la
     model = lab.start("--kind", "author", "--model", byte)
     assert model.returncode == 2 and "--model \\xff is not UTF-8" in model.stderr
     assert list(lanerecord.records(lab.root)) == [lane]
-    main = lab.started("--kind", "author")
-    lab.wait_kind(main, "lane.exited")
+    main = lab.worked("--kind", "author")
     argv = [*lanerecord.owned(lab.root, main)["argv"], "--x\0"]
     lanerecord.update_record(lab.root, main, model=byte, effort=byte, argv=argv)
     retired = steward("lane", "retire", main, cwd=lab.root)

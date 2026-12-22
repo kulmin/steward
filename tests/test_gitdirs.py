@@ -120,9 +120,7 @@ def test_retire_counts_what_the_git_directory_holds_beyond_a_clean_trees(lab, wo
     # below a directory git reads only in part, or one by a name git's walks of refs skip, as is a ref a
     # reftable holds that no git command lists, and the retire keeps the tree (#334).
     ref_format(lab, fmt)
-    lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lane = lab.worked("--kind", "author", did=work)
     gitdir = Path(lanerecord.owned(lab.root, lane)["gitdir"])
     assert git("status", "--porcelain", cwd=worktree_of(lab, lane)) == ""
     kept = steward("lane", "retire", lane, cwd=lab.root)
@@ -333,7 +331,7 @@ def test_retire_removes_a_clean_tree_whatever_git_left_in_its_git_directory(lab,
     # which outlives the lane's agent, its socket, and, in a reftable, 600 own refs made and deleted a table
     # with a ref index: none holds work, so the retire removes the clean tree, every commit pushed (#334).
     ref_format(lab, fmt)
-    lab.set_behaviour(
+    work = (
         "GIT_EDITOR=true git branch --edit-description && echo x > x && git add x && "
         "git -c core.splitIndex=true commit --quiet -m x && git fetch --quiet origin && "
         "git rebase --quiet origin/feature && git push --quiet origin HEAD:refs/heads/clean && "
@@ -363,11 +361,9 @@ def test_retire_removes_a_clean_tree_whatever_git_left_in_its_git_directory(lab,
         "seq 600 | sed 's|.*|create refs/worktree/scratch-& HEAD|' | git update-ref --stdin && "
         "seq 600 | sed 's|.*|delete refs/worktree/scratch-&|' | git update-ref --stdin && "
         '(cd "$(git rev-parse --git-dir)" && '
-        "python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind(\"fsmonitor--daemon.ipc\")')\n"
-        "steward lane done --outcome succeeded --body done"
+        "python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind(\"fsmonitor--daemon.ipc\")')"
     )
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lane = lab.worked("--kind", "author", did=work)
     tree = worktree_of(lab, lane)
     assert git("status", "--porcelain", cwd=tree) == ""
     assert git("rev-parse", "--verify", "AUTO_MERGE", cwd=tree)

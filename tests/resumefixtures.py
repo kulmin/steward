@@ -9,6 +9,7 @@ import subprocess
 
 import pytest
 from fakesyncthing import FakeSyncthing
+from handofffixtures import UNTIL_TOLD
 from helpers import CHECKOUT
 from lanefixtures import build, git
 from leasefixtures import commit, host
@@ -136,9 +137,9 @@ def installs(lab):
 # The fake agent of a lane `handoff --park` parks, its first call: once it reads the park's message, it
 # commits its work, pushes its branch, writes its report and reports done; each later call, a redispatched
 # lane's, ends
-PARKS = """
+PARKS = f"""
 case "$1" in 1)
-  until steward lane check | grep -q 'parks this lane'; do sleep 0.1; done
+{UNTIL_TOLD}
   echo wip > wip.txt && git add wip.txt && git commit --quiet -m wip && git push --quiet origin HEAD
   id=$(steward report write --kind investigation --title wip)
   echo 'what is left' | steward report append "$id"

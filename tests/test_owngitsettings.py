@@ -30,12 +30,9 @@ def test_stewards_git_sees_a_lanes_tree_as_the_lanes_own_git_does(lab, key, valu
     # at clone, for the filesystem): what the lane's own git shows as no change is none to steward's either,
     # so a resume and a retire never refuse over it.
     git("config", key, value, cwd=lab.source)
-    lab.set_behaviour(f"{change}\nsteward lane done --outcome succeeded --body done")
-    paused = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(paused, "lane.exited")
+    paused = lab.worked("--kind", "author", "--pr", "7", did=change)
     assert git("status", "--porcelain", cwd=worktree_of(lab, paused)) == ""
-    lane = lab.started("--kind", "author", "--pr", "7", "--resume", paused)
-    lab.wait_kind(lane, "lane.exited")
+    lane = lab.worked("--kind", "author", "--pr", "7", "--resume", paused)
     for each in (paused, lane):
         result = steward("lane", "retire", each, cwd=lab.root)
         assert result.returncode == 0, result.stderr

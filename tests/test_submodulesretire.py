@@ -192,10 +192,8 @@ def test_retire_and_resume_refuse_a_worktree_with_submodules_until_the_owner_rem
     git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", str(lib), path, cwd=lab.seed)
     git("commit", "--quiet", "-m", "lib", cwd=lab.seed)
     git("push", "--quiet", "origin", "feature", "feature:refs/pull/7/head", cwd=lab.seed)  # a resume's PR
-    if checkout:
-        lab.set_behaviour("git -c protocol.file.allow=always submodule update --quiet --init")
-    lane = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(lane, "lane.exited")
+    fill = "git -c protocol.file.allow=always submodule update --quiet --init" if checkout else ""
+    lane = lab.worked("--kind", "author", "--pr", "7", did=fill)
     worktree = worktree_of(lab, lane)
     (outside / "lib").mkdir(parents=True)
     (outside / "lib" / "f").write_text("not the lane's\n")

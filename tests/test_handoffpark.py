@@ -8,7 +8,7 @@ from pathlib import Path
 
 import handofffixtures
 import pytest
-from handofffixtures import drained, logged, park, refused, told, unchanged
+from handofffixtures import UNTIL_TOLD, drained, logged, park, refused, told, unchanged
 from lanefixtures import git, stop
 
 from steward import blobs, cli, filesystem, handoffpark, laneaction, lanerecord, lanes, process, refusals
@@ -36,7 +36,7 @@ def test_a_handoff_parks_each_live_lane_or_refuses_by_name_handing_nothing_off(
     lab, syncthing, monkeypatch, capsys, state
 ):
     lab.set_behaviour(
-        "until steward lane check | grep -q 'parks this lane'; do sleep 0.05; done\n"
+        f"{UNTIL_TOLD}"
         "git commit --quiet --allow-empty -m wip\n"
         f"{TOLD[state]}\n"
         "steward lane done --outcome succeeded --body parked\n"
@@ -132,7 +132,7 @@ HERE = ("unpausable", "moving", "moved")  # what only `--here` asks: whether Syn
 def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
     lab, syncthing, monkeypatch, capsys, isolated_env, state
 ):
-    lab.set_behaviour("until steward lane check | grep -q 'parks this lane'; do sleep 0.05; done\n")
+    lab.set_behaviour("exec sleep 60")
     told = [lab.started("--kind", "author")]
     monkeypatch.setattr(handoffpark, "PARK_WAIT", 1)
     environ, sleeper = dict(os.environ), None
@@ -211,7 +211,7 @@ def test_a_park_refuses_what_parking_cannot_change_before_it_tells_any_lane(
 
 def test_a_park_stops_a_live_gate_and_parks_it_as_it_is_never_telling_it(lab, syncthing, monkeypatch, capsys):
     head = git("rev-parse", "refs/pull/7/head", cwd=lab.origin)
-    lab.set_behaviour("until steward lane check | grep -q 'parks this lane'; do sleep 0.05; done\n")
+    lab.set_behaviour("exec sleep 60")
     gate = lab.started("--kind", "gate", "--pr", "7", "--head", head)
     monkeypatch.setattr(handoffpark, "PARK_WAIT", 1)
     try:
@@ -230,7 +230,7 @@ def test_a_park_of_a_lane_whose_record_names_no_repo_asks_the_origin_project_tom
     lab, syncthing, monkeypatch, capsys
 ):
     lab.set_behaviour(
-        "until steward lane check | grep -q 'parks this lane'; do sleep 0.05; done\n"
+        f"{UNTIL_TOLD}"
         "git commit --quiet --allow-empty -m wip && git push --quiet origin HEAD\n"
         "steward lane done --outcome succeeded --body parked\n"
     )
@@ -251,9 +251,7 @@ def test_a_park_refuses_a_lane_it_cannot_tell_or_whose_head_it_cannot_read(
     lab, syncthing, monkeypatch, capsys, state
 ):
     lab.set_behaviour(
-        "until steward lane check | grep -q 'parks this lane'; do sleep 0.05; done\n"
-        if state == "untellable"
-        else "steward lane done --outcome succeeded --body done\n"
+        "exec sleep 60" if state == "untellable" else "steward lane done --outcome succeeded --body done\n"
     )
     lane = lab.started("--kind", "author")
     launch = lanerecord.record(lab.root, lane)

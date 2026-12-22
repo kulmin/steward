@@ -12,6 +12,13 @@ from leasefixtures import commit
 
 from steward import cli, dispatch, handoffpark, handoffsync
 
+# A fake agent's wait, in its worktree, for root's park message, by the log's own text: no `steward`
+# started for each look
+UNTIL_TOLD = """\
+until grep -rqs '"actor":"root".*parks this lane' ../../../state/log; do sleep 0.05; done
+steward lane check > /dev/null
+"""
+
 
 @pytest.fixture
 def lab(project, tmp_path, fake_bin, monkeypatch, made):

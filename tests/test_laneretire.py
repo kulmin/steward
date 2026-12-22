@@ -26,8 +26,7 @@ lab = plainfixtures.lab
 def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypatch):
     # Neither a lane.retired the lane wrote, though it says the same, nor a record a hand edit took the
     # branch off keeps the next retire from writing the receipt (#47 F8).
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
+    lane = lab.worked("--kind", "author")
     record = lanerecord.owned(lab.root, lane)
     head = record["checked_out"]
     lab.write_record(lane, without=("branch",))
@@ -51,8 +50,7 @@ def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypat
 
 def test_a_retire_of_a_lane_receipted_in_another_form_writes_no_second_receipt(lab, monkeypatch):
     # A receipt an older steward wrote (pre-#97: no `removing` on the record) still counts (#47 F8).
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
+    lane = lab.worked("--kind", "author")
     monkeypatch.chdir(lab.root)
     assert cli.main(["lane", "retire", lane]) == 0
     lanerecord.update_record(lab.root, lane, removing=None)
@@ -130,9 +128,8 @@ def test_retire_refuses_in_one_line_a_launched_lane_with_no_git_directory_on_rec
 
 def test_retire_keeps_a_worktree_with_unpushed_commits_and_the_branch_once_they_are_pushed(lab):
     # Kept, the retire says what the tree takes on disk; once pushed, it removes the tree (#687).
-    lab.set_behaviour('git commit --quiet --allow-empty -m "not pushed"')
-    lane = lab.started("--kind", "author", "--branch", "steward/fix-it")
-    lab.wait_kind(lane, "lane.exited")
+    unpushed = 'git commit --quiet --allow-empty -m "not pushed"'
+    lane = lab.worked("--kind", "author", "--branch", "steward/fix-it", did=unpushed)
     kept = steward("lane", "retire", lane, cwd=lab.root)
     worktree = worktree_of(lab, lane)
     held = f"not retired, its worktree kept ({filesystem.disk_use(worktree)}): "
@@ -190,9 +187,7 @@ def test_retire_refuses_a_lane_whose_directory_is_gone_as_it_would_with_the_dire
     # (#112). The retire checks them through the launch record's git directory and refuses as it would with
     # the directory there; once the owner took the refusal's step, and only that, it retires the lane.
     lab, (work, refused) = either_lab, GONE[held]
-    lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lane = lab.worked("--kind", "author", did=work)
     launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     head = git("rev-parse", "HEAD", cwd=worktree)
@@ -218,9 +213,7 @@ def test_retire_refuses_a_lane_that_took_its_own_trees_git_link_where_it_may_hol
     # steward's took that link, leaves no receipt of one (`removing`): the rest of its git directory may hold
     # work, its index's staged changes, so the retire refuses rather than delete it unchecked (#275).
     lab = either_lab
-    lab.set_behaviour("echo new > new && git add new\nsteward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lane = lab.worked("--kind", "author", did="echo new > new && git add new")
     launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     shutil.rmtree(worktree)
@@ -232,9 +225,7 @@ def test_retire_refuses_a_lane_that_took_its_own_trees_git_link_where_it_may_hol
 def test_retire_checks_a_lane_against_the_repo_it_started_on_whatever_project_toml_says_now(lab):
     # The owner may drop or rename a repo in project.toml while a lane of it runs; its retire still asks the
     # repo the lane started on what it holds, and removes a tree with nothing to lose.
-    lab.set_behaviour("steward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lane = lab.worked("--kind", "author")
     (lab.root / "project.toml").write_text(lab.skeleton)
     retired = steward("lane", "retire", lane, cwd=lab.root)
     assert retired.returncode == 0 and lab.status(lane) == "retired", retired.stderr
@@ -260,11 +251,8 @@ def test_retire_refuses_in_one_line_quoting_git_after_its_step_while_it_cannot_c
     # Origin gone, or a line the lane wrote in the shared repository's `shallow`, which steward's git reads
     # too, so `git status` and `git rev-list` fail quoting it: the refusal names the work in steward's words,
     # and what git said only after steward's whole step, behind a fixed marker, however it reads (#314).
-    done = "steward lane done --outcome succeeded --body done"
     shallow = f"printf '%s\\n' '{AS_STEP}' >> \"$(git rev-parse --git-common-dir)/shallow\"\n"
-    lab.set_behaviour(f"{shallow}{done}" if broken == "shallow" else done)
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lane = lab.worked("--kind", "author", did=shallow if broken == "shallow" else "")
     if broken == "origin":
         lab.origin.rename(lab.origin.with_name("gone.git"))
     kept = steward("lane", "retire", lane, cwd=lab.root)
@@ -282,9 +270,7 @@ def test_retire_refuses_in_one_line_quoting_git_after_its_step_while_it_cannot_c
 def test_retire_refuses_in_one_line_a_file_at_the_worktree_path_once_its_git_directory_is_gone(lab):
     # Where the tree was, a file; its git directory gone too. Git cannot run there, and the retire says so in
     # one line, never a traceback (#122); the refusal's step clears it.
-    lab.set_behaviour("steward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lane = lab.worked("--kind", "author")
     launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     shutil.rmtree(worktree)

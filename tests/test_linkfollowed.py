@@ -30,9 +30,7 @@ def test_no_removal_follows_a_link_a_lane_made_on_the_way_to_its_tree_or_git_dir
     # through one, so the retire refuses, naming the link, though the tree holds work and git keeps it locked
     # there, until the owner clears it; and a person who follows the by-hand words deletes nothing there, a
     # link at the tree or its git directory deleted alone. What the link leads to is untouched, byte for byte.
-    lab.set_behaviour("steward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")  # its supervisor's last write under local/, which a row moves
+    lane = lab.worked("--kind", "author")
     launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     named = {"tree": worktree, "gitdir": gitdir, ".git": lab.source / ".git", ".git/worktrees": gitdir.parent}
@@ -85,9 +83,7 @@ def test_a_retire_trusts_the_links_and_git_directory_its_lanes_start_found(lab, 
         with contextlib.suppress(FileNotFoundError):  # local/, made at the first start
             linked.rename(owners / linked.name)
         linked.symlink_to(owners / linked.name)
-    lab.set_behaviour("steward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")  # its supervisor's last write under local/, which a row copies (#190)
+    lane = lab.worked("--kind", "author")
     tree = Path(os.path.realpath(lanerecord.owned(lab.root, lane)["worktree"]))
     if "legacy" in layout:
         lanerecord.update_record(lab.root, lane, resolved=None)
@@ -176,9 +172,7 @@ def test_a_resume_runs_no_git_through_a_link_a_lane_made_on_the_way_to_its_tree_
         with contextlib.suppress(FileNotFoundError):  # local/, made at the first start
             linked.rename(owners / linked.name)
         linked.symlink_to(owners / linked.name)
-    lab.set_behaviour("steward lane done --outcome succeeded --body done")
-    paused = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(paused, "lane.exited")  # its supervisor's last write under local/, which a row moves
+    paused = lab.worked("--kind", "author", "--pr", "7")
     resume = ("--kind", "author", "--pr", "7", "--resume", paused)
     if "owner" in place:
         lab.started(*resume)

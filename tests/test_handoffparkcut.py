@@ -6,7 +6,7 @@ from pathlib import Path
 
 import handofffixtures
 import pytest
-from handofffixtures import park
+from handofffixtures import UNTIL_TOLD, park
 from lanefixtures import WAIT, git, stop
 from leasefixtures import commit, read
 from systemfixtures import Cut, cut
@@ -32,15 +32,13 @@ syncthing = handofffixtures.syncthing
 
 # The fake agent of a lane the park cut-off rows park: it reports it runs, so a row parks it only then and no
 # park wait races its start (#654); once root's park message is in its log, never one of its own actor's, and
-# the park waits for it (`{go}`), it commits and pushes its work, writes its report and reports done
+# the park waits for it (`{go}`), it commits and pushes its work, opens its report and reports done
 PARKING = (
     "steward lane heartbeat --phase working\n"
-    "until steward lane show \"$STEWARD_LANE\" | grep -q '  root  lane.message  .*parks this lane'; do "
-    "sleep 0.05; done\n"
     "until [ -e {go} ]; do sleep 0.05; done\n"
-    "steward lane check > /dev/null\n"
+    f"{UNTIL_TOLD}"
     "git commit --quiet --allow-empty -m wip && git push --quiet origin HEAD\n"
-    'id=$(steward report write --kind investigation --title wip) && echo left | steward report append "$id"\n'
+    "steward report write --kind investigation --title wip\n"
     "steward lane done --outcome succeeded --body parked\n"
 )
 

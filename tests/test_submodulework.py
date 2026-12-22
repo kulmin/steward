@@ -133,9 +133,8 @@ def test_retire_removes_a_clean_checked_out_submodule_with_the_tree_and_keeps_on
     git("push", "--quiet", "origin", "feature", "feature:refs/pull/7/head", cwd=lab.seed)
     # Checked out as a project's setup checks out a submodule it needs, with no write to the shared config,
     # which a Codex lane cannot make
-    lab.set_behaviour("git -c protocol.file.allow=always -c submodule.active=. submodule update --quiet")
-    lane = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(lane, "lane.exited")
+    fill = "git -c protocol.file.allow=always -c submodule.active=. submodule update --quiet"
+    lane = lab.worked("--kind", "author", "--pr", "7", did=fill)
     worktree, gitdir = Path(worktree_of(lab, lane)), Path(lanerecord.record(lab.root, lane)["gitdir"])
     modules = gitdir / "modules" / "deps" / "lib"
     assert (worktree / "deps" / "lib" / ".git").is_file() and (modules / "HEAD").is_file()

@@ -103,9 +103,7 @@ def test_what_git_reads_made_unreadable_refuses_with_a_remedy_that_keeps_the_lan
             signal.signal(signal.SIGTERM, ignored)
         lab.wait(ready.exists, "the agent's SIGTERM handler", lane=paused)
     else:
-        lab.set_behaviour("steward lane done --outcome succeeded --body done")
-        paused = lab.started("--kind", "author", "--pr", "7")
-        lab.wait_kind(paused, "lane.exited")
+        paused = lab.worked("--kind", "author", "--pr", "7")
     launch = lanerecord.owned(lab.root, paused)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     common = gitdir.parent.parent

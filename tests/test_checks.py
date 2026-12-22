@@ -20,7 +20,7 @@ from helpers import CHECKOUT, soon, steward
 from systemfixtures import write_script
 from wording import ADOPT
 
-from steward import cache, checks, eventread, events, watch, watchcmd
+from steward import cache, checks, children, eventread, events, watch, watchcmd
 from steward.log import CUT, ERROR_BYTES
 
 # Each test's runner keeps nothing of another's (`checkfixtures.own_process`)
@@ -154,7 +154,7 @@ def test_a_runners_cursor_passes_another_groups_lines_so_a_tick_reads_only_new_o
 
 
 def test_a_check_that_cannot_start_is_unable_to_check_with_its_reason_and_never_ends_the_runner(
-    project, watching
+    project, watching, monkeypatch
 ):
     write_script(project / "down.sh", "echo down; exit 1")
     declare(project, ("down", "g", "down.sh", 60, 5), ("unopened", "h", "down.sh", 60, 5))
@@ -167,26 +167,26 @@ def test_a_check_that_cannot_start_is_unable_to_check_with_its_reason_and_never_
     assert runner.line() == "START checks g -"
     assert runner.line() == "ALERT down down"
     runner.stop()
-    # a runner out of file descriptors: one left, which project.toml's read takes and gives back
+    # a runner out of file descriptors as it starts the run: descriptor 0 alone is allowed then, so one the
+    # test process closes meanwhile makes no room (#792)
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    taken = [os.open(os.devnull, os.O_RDONLY)]
-    resource.setrlimit(resource.RLIMIT_NOFILE, (taken[0] + 16, hard))
+    group = children.group
+
+    def full(*args, **kwargs):
+        resource.setrlimit(resource.RLIMIT_NOFILE, (1, hard))
+        return group(*args, **kwargs)
+
+    monkeypatch.setattr(children, "group", full)
+    runs = checks.Runs(project, "h", dict(os.environ))
     try:
-        with contextlib.suppress(OSError):
-            while True:
-                taken.append(os.open(os.devnull, os.O_RDONLY))
-        os.close(taken.pop())
-        runs = checks.Runs(project, "h", dict(os.environ))
         checks._tick(project, dict(os.environ), 0.05, runs)
     finally:
-        for fd in taken:
-            os.close(fd)
         resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
     with closing(runs):
         checks._tick(project, dict(os.environ), 0.05, runs)  # which writes it
     assert transitions(project) == [
         ("check:down", "check.alert", "down"),
-        ("check:unopened", "check.unable", "cannot run: [Errno 24] Too many open files"),
+        ("check:unopened", "check.unable", "cannot run: [Errno 24] Too many open files: '/dev/null'"),
     ]
 
 

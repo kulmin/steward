@@ -49,11 +49,20 @@ jobs:
           sys.exit(found)
           '
       - run: ruff format --check
-      # More workers than CPUs fill the time rows spend waiting: on two EPYC 7763s the suite took 687 and 731 s
-      # at 4 workers against 723 and 777 s at 3 (#591). The CPU model says which runner ran.
+      # More workers than CPUs fill the time rows spend waiting: on 2 CPUs a sixth of the suite took 93 s at 4
+      # workers, 80 s at 6 and at 8, and 15 s less with its files in memory (#813). The CPU model says which
+      # runner ran.
       - run: |
           grep -m1 "model name" /proc/cpuinfo
-          pytest -n 4 --durations=40 || failed=$?
+          df -h /dev/shm; df -i /dev/shm; free -m
+          (while sleep 5; do echo $(awk '/MemAvailable|SwapFree/ {print $2}' /proc/meminfo) \
+            $(df --output=used,iused /dev/shm | tail -1); done > "$RUNNER_TEMP/room") &
+          pytest -n 6 --basetemp=/dev/shm/t --durations=40 || failed=$?
+          kill $!
+          echo "MemAvailable SwapFree kB, /dev/shm used kB, files: least memory, most kB, most files"
+          sort -n "$RUNNER_TEMP/room" | head -1
+          sort -nk3 "$RUNNER_TEMP/room" | tail -1
+          sort -nk4 "$RUNNER_TEMP/room" | tail -1
           # The suite's time follows its rows, so only fewer or cheaper rows bring it back (#591)
           if [ $SECONDS -gt 900 ]; then
             echo "::warning title=pytest took over 15 minutes::The job is cut off at 20. Drop or merge the rows" \

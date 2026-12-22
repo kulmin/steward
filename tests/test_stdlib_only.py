@@ -36,16 +36,41 @@ def test_runtime_imports_only_the_standard_library():
     assert not outside
 
 
+# Imports the standard library's modules its first line names, then each module of steward its second line
+# names in a fork of its own, and fails naming those that did not import, each one's traceback before it
+IMPORTS = """
+import importlib, os, sys
+standard, ours = (line.split() for line in sys.stdin)
+for name in standard:
+    importlib.import_module(name)
+failed = []
+for name in ours:
+    if os.fork() == 0:
+        importlib.import_module(name)
+        os._exit(0)
+    if os.wait()[1]:
+        failed.append(name)
+if failed:
+    sys.exit(f"not imported on their own: {failed}")
+"""
+
+
 def test_every_module_imports_on_its_own():
-    """Each module imported first in a fresh interpreter: a cycle that `cli`'s order hides breaks any command
-    or new module that imports in another order."""
-    names = [f"steward.{path.stem}" for path in sorted((CHECKOUT / "steward").glob("*.py"))]
-    runs = {
-        name: subprocess.Popen([sys.executable, "-c", f"import {name}"], cwd=CHECKOUT, stderr=subprocess.PIPE)
-        for name in names
-        if not name.endswith("__")  # the package itself, and __main__, which runs steward
-    }
-    errors = {
-        name: run.communicate(timeout=TIMEOUT)[1].decode().splitlines()[-1:] for name, run in runs.items()
-    }
-    assert {name: errors[name] for name, run in runs.items() if run.returncode} == {}
+    """Each module imported first, in a fork of a Python without steward: a cycle that `cli`'s order hides
+    breaks any command or new module that imports in another order."""
+    imported = {name for path in shipped_sources() for name in imported_names(path)}
+    standard = sorted(name for name in imported if name.partition(".")[0] != "steward")
+    ours = [
+        f"steward.{path.stem}"
+        for path in sorted((CHECKOUT / "steward").glob("*.py"))
+        if not path.stem.endswith("__")  # the package itself, and __main__, which runs steward
+    ]
+    run = subprocess.run(
+        [sys.executable, "-c", IMPORTS],
+        input=f"{' '.join(standard)}\n{' '.join(ours)}",
+        cwd=CHECKOUT,
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT,
+    )
+    assert run.returncode == 0, run.stderr

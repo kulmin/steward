@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import shlex
+import sys
+import threading
 
 import plainfixtures
 import pytest
@@ -14,7 +16,7 @@ from leasefixtures import OTHER
 from systemfixtures import write_script
 from test_hostedstart import BRIEF, LANE, argv
 
-from steward import hostedstart, lanerecord, lanes, plain, plaintmux
+from steward import hostedlogin, hostedstart, lanelock, lanerecord, lanes, plain, plaintmux
 from steward.refusals import Refused
 
 lab = plainfixtures.lab
@@ -114,6 +116,20 @@ def test_a_message_to_a_lane_whose_supervisor_is_gone_relaunches_it_and_says_whe
     assert held.call(2)["stdin"].count("That.") == 1 and held.call(3) is None
 
 
+def test_the_login_waits_for_the_lanes_lock_to_relaunch_it_as_no_later_tick_comes(held, monkeypatch):
+    started(held)
+    gone = {"pid": 2**22 - 1, "pid_start": "1", "via": "background"}
+    lanerecord.update_record(held.root, LANE, supervisor=gone, exited=False)
+    lanes.append(held.root, LANE, "lane.message", {"text": "That."}, os.environ, by="root")
+    with lanelock.locked(held.root, LANE):  # another command's, which ends while the login waits
+        login = threading.Thread(target=hostedlogin._relaunched, args=(held.root, LANE))
+        login.start()
+        login.join(0.5)
+    login.join()
+    held.wait_kind(LANE, "lane.exited", 2)
+    assert held.call(2)["stdin"].count("That.") == 1
+
+
 def test_a_message_whose_relaunch_tmux_did_not_answer_is_delivered_when_it_is_sent_again(held, monkeypatch):
     started(held)
     given = f"{hashlib.sha256(b'That.').hexdigest()}-a"
@@ -121,9 +137,14 @@ def test_a_message_whose_relaunch_tmux_did_not_answer_is_delivered_when_it_is_se
     def silent(*args):
         raise plaintmux.Unanswered("no answer")
 
-    # A tmux that ran no session of the lane's, and then runs what new-session is given
-    pane = 'while [ "$1" != -- ]; do shift; done; shift; "$@" >/dev/null 2>&1 & echo $!'
-    write_script(held.bin / "tmux-says", f'case "$*" in *list-panes*) echo 1 1 other ;; *) {pane} ;; esac')
+    # A tmux that ran no session of the lane's, and then runs what new-session is given, off its call's output
+    # before it answers, as a server does: steward kills the group of a call whose output is still held
+    pane = (
+        "import subprocess, sys; print(subprocess.Popen(sys.argv[sys.argv.index('--') + 1 :],"
+        " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True).pid)"
+    )
+    runs = f'exec {sys.executable} -c "{pane}" "$@"'
+    write_script(held.bin / "tmux-says", f'case "$*" in *list-panes*) echo 1 1 other ;; *) {runs} ;; esac')
     monkeypatch.setenv("STEWARD_TMUX", "tmux-says")
     with monkeypatch.context() as patch, pytest.raises(Refused, match="send it again under its id"):
         patch.setattr(plaintmux, "run_tmux", silent)

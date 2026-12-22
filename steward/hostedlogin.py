@@ -68,7 +68,8 @@ def _relaunched(root: Path, lane: str) -> None:
     here: relaunch it for what it has not read, should its supervisor be gone, as after a restart of this
     machine. Then say what only this machine knows, whether a supervisor runs it."""
     try:
-        plainrelaunch.relaunch(root, dict(os.environ), laneaction.state(root, lane))
+        # Waits for the lane's lock, as no later tick comes here
+        plainrelaunch.relaunch(root, dict(os.environ), laneaction.state(root, lane), wait=None)
         state, said = laneaction.state(root, lane), "a supervisor runs it, or may"
         if not plainspawn.running(lanerecord.owned(root, lane)):
             last, unread = state.exited or state.status, len(state.unread())

@@ -34,19 +34,19 @@ def due(record: dict, state: Lane) -> bool:
     return plainargv.resumable(record.get("session")) and bool(state.deliverable())
 
 
-def relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
+def relaunch(root: Path, environ: dict[str, str], state: Lane, *, wait: float | None = 0) -> bool:
     """Relaunch a plain lane no supervisor runs that has an unread reply or message (DESIGN §2), so a killed
     supervisor loses nothing. The agent it may have orphaned is ended first: never two writers in one tree.
     What runs, what is stopped and which session resumes are this host's launch record's, never the log's.
-    True also while another holds the lane's lock, while the first message to deliver names a blob not here
-    yet, or while a supervisor whose new-session timed out may run, until a tick finds out
-    (`plainspawn.resolve`), so the lane is left, unjudged, to a later tick. Why it cannot find out is said
-    once while it lasts."""
+    True also while another holds the lane's lock (longer than `wait`, as `lanelock.locked` takes it), while
+    the first message to deliver names a blob not here yet, or while a supervisor whose new-session timed out
+    may run, until a tick finds out (`plainspawn.resolve`), so the lane is left, unjudged, to a later tick.
+    Why it cannot find out is said once while it lasts."""
     record = lanerecord.record(root, state.id)
     if record is None or record.get("backend") != "plain":
         return False
     if plainspawn.unresolved(record):  # a timed-out new-session's supervisor may run: found out first (#231)
-        with lanelock.locked(root, state.id, wait=0) as free:
+        with lanelock.locked(root, state.id, wait=wait) as free:
             if free:
                 try:
                     plainspawn.resolve(root, state.id, environ)
@@ -62,7 +62,7 @@ def relaunch(root: Path, environ: dict[str, str], state: Lane) -> bool:
         state.id, lambda: plainspawn.running(record), True, untold.UNTOLD
     ):
         return False
-    with lanelock.locked(root, state.id, wait=0) as free:  # as `lane reply`: decided under the lock
+    with lanelock.locked(root, state.id, wait=wait) as free:  # as `lane reply`: decided under the lock
         if not free:
             return True
         state, record = lanes.read(root, state.id), lanerecord.owned(root, state.id)

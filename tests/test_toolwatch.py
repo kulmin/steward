@@ -330,7 +330,7 @@ def far(lab, launcher):
 
 def sent(far, lane, *newer):
     """What the login that starts `lane` answered, by the tool's own code."""
-    words = argv(far.root, home=host(far.home), epoch=1, lane=lane)[1:]
+    words = argv(far.home, home=host(far.home), epoch=1, lane=lane)[1:]
     asked = shlex.join(["steward", "lane", "--project", str(far.root), *words, *newer])
     environ = {**os.environ, **LOGIN, "SSH_ORIGINAL_COMMAND": asked}
     return run([far.tool / "bin" / "steward", "hosted"], far.tmp, environ, BRIEF, True, TIMEOUT, execed=True)
@@ -342,15 +342,22 @@ def tried():
     soon(lambda: not any(line.endswith(" hosted") for line in running_with(home).values()), "tries' end")
 
 
-@pytest.mark.parametrize("newer", [(), ("--newer", "x")], ids=["started", "of a newer home"])
-def test_a_start_for_another_machine_leaves_the_tool_here_at_origin_s_tip_and_never_waits_for_it(far, newer):
+@pytest.mark.parametrize(
+    "newer, code",
+    [((), 0), (("--newer", "x"), 2), ("project.toml", 1)],
+    ids=["started", "of a newer home", "of a newer project.toml"],
+)
+def test_a_start_for_another_machine_leaves_the_tool_here_at_origin_s_tip_and_never_waits(far, newer, code):
+    if newer == "project.toml":  # synced from home, whose newer code takes the value
+        far.configure(agent="newer-agent")
+        newer = ()
     go = far.tmp / "go"
     waits = f'env | grep ^SSH_ > "{far.tmp}/env"\nwhile [ ! -e "{go}" ]; do sleep 0.05; done'
     write_script(far.tool_seed / "install", f'{waits}\ngit rev-parse HEAD >> "{far.installs}"')
     head = pushed(far, {})
     for lane in LANES:  # each answered before the update of the first is done
         answered = sent(far, lane, *newer)
-        assert answered.returncode == (2 if newer else 0), answered.stderr
+        assert answered.returncode == code, answered.stderr
     assert installs(far) == []
     go.touch()
     tried()

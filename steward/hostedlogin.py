@@ -86,14 +86,15 @@ def _update(project: str) -> None:
     except OSError:  # no room for a process: the next start tries
         return
     try:
-        os.setsid()
         nowhere = os.open(os.devnull, os.O_RDWR)
         for stream in range(3):  # the login ends once nothing holds its own
             os.dup2(nowhere, stream)
         root = resolve(project, {}, working_dir()).root
         local, cause = safefiles.local_dir(root), "steward cannot take the lock of its update"
         with locks.locked(local / "hosted-update.lock", top=local, cause=cause):
-            _raise_epoch(root)
+            # Whatever stops that read, a `project.toml` only newer code takes, say, the update may clear it
+            with contextlib.suppress(*log.ERRORS, ValueError):
+                _raise_epoch(root)
             toolwatch.attempt(root, dict(os.environ))
     finally:
         os._exit(0)

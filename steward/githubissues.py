@@ -21,10 +21,10 @@ def asked(kept: dict | None) -> str:
     changed last, then the next 100 from where the last read ended (`kept`, as `recorded` read it)."""
     page = f"first: 100, after: {json.dumps(kept.get('cursor'))}" if kept else "last: 100"
     return f"""issues(states: OPEN, {page}, orderBy: {{field: UPDATED_AT, direction: ASC}}) {{
-  pageInfo {{ hasNextPage endCursor }}
-  edges {{ cursor node {{ number title createdAt updatedAt
+  pageInfo {{ endCursor }}
+  nodes {{ number title createdAt updatedAt
     timelineItems(itemTypes: [REOPENED_EVENT], last: 1) {{ nodes {{ ... on ReopenedEvent {{ createdAt }} }} }}
-  }} }}
+  }}
 }}"""
 
 
@@ -58,35 +58,29 @@ def announce(
 ) -> None:
     """Announce each issue on `page`, what GitHub answered `asked`, that was opened or reopened since the
     first read of `repo` and not announced yet, its title as recorded (`log.fitted`); then keep where the next
-    read goes on from: on the last page, before the issues changed in its newest second, as another may still
-    change in that second and sort among them. With no answer, which GitHub also gives for a cursor it does
-    not take, that is the start: what is read again is not announced again."""
-    edges, read = page and page["edges"], []
-    for edge in edges or ():
+    read goes on from: GitHub's cursor, a second and an issue's id, so one opened later in that second follows
+    it. With no answer, which GitHub also gives for a cursor it does not take, that is the start: what is read
+    again is not announced again."""
+    nodes, read = page and page["nodes"], []
+    for issue in nodes or ():
         # An issue GitHub could not read, a null somewhere, is skipped: waiting for it would hold back all
         # later ones, and its next change brings it back
         with contextlib.suppress(TypeError):
-            issue = edge["node"]
             reopened = [each["createdAt"] for each in issue["timelineItems"]["nodes"]]
-            read.append((edge["cursor"], issue, max([issue["createdAt"], *reopened])))
-    if not (kept or read or edges == []):  # a first read that failed: the next poll makes it
+            read.append((issue, max([issue["createdAt"], *reopened])))
+    if not (kept or read or nodes == []):  # a first read that failed: the next poll makes it
         return
-    newest = max((issue["updatedAt"] for _, issue, _ in read), default=EPOCH)
-    held = [issue["number"] for _, issue, opened in read if opened == newest]
+    newest = max((issue["updatedAt"] for issue, _ in read), default=EPOCH)
+    held = [issue["number"] for issue, opened in read if opened == newest]
     now = dict(kept or {"repo": repo.name, "since": newest, "held": held, "cursor": None})
-    for _, issue, opened in read:
+    for issue, opened in read:
         number = issue["number"]
         news = opened > now["since"] or (opened == now["since"] and number not in (now.get("held") or ()))
         if news and (repo.name, number) not in announced:
             data = {"repo": repo.name, "issue": number, "text": log.fitted(Written(issue["title"]))}
             subject = f"issue:{repo.name}#{number}"
             events.append(root, "github.issue", actor=ACTOR, subject=subject, data=data, environ=environ)
-    if edges is None:
-        now["cursor"] = None
-    elif page["pageInfo"]["hasNextPage"]:
-        now["cursor"] = page["pageInfo"]["endCursor"]
-    elif older := [cursor for cursor, issue, _ in read if issue["updatedAt"] < newest]:
-        now["cursor"] = older[-1]
+    now["cursor"] = None if nodes is None else page["pageInfo"]["endCursor"] or now.get("cursor")
     if now != kept:
         subject = f"repo:{repo.name}"
         events.append(root, "github.issues", actor=ACTOR, subject=subject, data=now, environ=environ)

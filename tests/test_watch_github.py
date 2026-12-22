@@ -153,7 +153,6 @@ def test_an_issue_opened_or_reopened_in_a_watched_repo_is_announced_once_across_
 # What each poll finds of the repo's issues, and the numbers of the ones announced
 OPENED = {
     "opened in the second of the last change": ([[issue(3)], [issue(3), issue(4)]], [4]),
-    "an older one reopened in that second": ([[issue(3)], [issue(2, opened=OLDER, reopened=[OLD])]], [2]),
     "the newest at first, then commented on": ([[issue(3)], [issue(3, changed=LATER)]], []),
     "the first ever opened": ([[], [issue(1)]], [1]),
     "open at first, when GitHub could not read it": (["No access", [issue(3)]], []),

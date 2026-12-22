@@ -82,11 +82,10 @@ if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
             continue
         nodes = {f"{each['updatedAt']} {each['number']:04}": each for each in issues}
         keys = [key for key in sorted(nodes) if key > after]
-        info = {"hasNextPage": end == "first" and len(keys) > 100}
         keys = keys[-100:] if end == "last" else keys[:100]
-        info["endCursor"] = keys[-1] if keys else None
-        edges = [{"cursor": key, "node": nodes[key] if nodes[key]["title"] else None} for key in keys]
-        answer["data"][alias] = {"issues": {"pageInfo": info, "edges": edges}}
+        shown = [nodes[key] if nodes[key]["title"] else None for key in keys]
+        page = {"pageInfo": {"endCursor": keys[-1] if keys else None}, "nodes": shown}
+        answer["data"][alias] = {"issues": page}
     print(json.dumps(answer | ({"errors": errors} if errors else {})))
     if errors:
         sys.exit("gh: GraphQL: " + errors[0]["message"])

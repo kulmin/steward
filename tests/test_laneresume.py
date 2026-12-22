@@ -123,9 +123,7 @@ def test_a_resume_refuses_a_lane_whose_tree_or_git_directory_is_gone_naming_that
         lab.wait(ready.exists, "the agent's SIGTERM handler", lane=paused)
         path = Path(lanerecord.owned(lab.root, paused)[what])
     else:
-        lab.set_behaviour("steward lane done --outcome succeeded --body done")
-        paused = lab.started("--kind", "author", "--pr", "7")
-        lab.wait_kind(paused, "lane.done")
+        paused = lab.worked("--kind", "author", "--pr", "7")
         path = Path(lanerecord.owned(lab.root, paused)[what])
         shutil.rmtree(path)
         if gone == "a file":

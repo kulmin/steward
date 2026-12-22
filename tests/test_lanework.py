@@ -85,9 +85,7 @@ def test_retire_counts_the_commits_only_refs_private_to_the_lanes_tree_hold(lab,
     # refs/worktree/*, refs/bisect/*, refs/rewritten/* and its reflogs, HEAD's too. A retire counts each such
     # commit that no shared ref or reflog, which the removal keeps, nor origin holds, and refuses, keeping the
     # tree; a private ref it cannot read counts as work too (#328).
-    lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lane = lab.worked("--kind", "author", did=work)
     worktree = worktree_of(lab, lane)
     head = git("rev-parse", "HEAD", cwd=worktree)
     kept = steward("lane", "retire", lane, cwd=lab.root)
@@ -131,9 +129,7 @@ def test_retire_counts_the_commits_only_an_own_ref_git_never_reads_holds(lab, wo
     # `worktrees/<tree>/…`, here as its old id. steward reads each itself, so a commit only one of them holds
     # is work, and the retire keeps the tree (#334).
     ref_format(lab, fmt)
-    lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lane = lab.worked("--kind", "author", did=work)
     kept = steward("lane", "retire", lane, cwd=lab.root)
     assert kept.returncode == 1 and f"there ({OWN}" in kept.stderr, kept.stderr
     assert lab.status(lane) == "stopped" and os.path.isdir(worktree_of(lab, lane))
@@ -161,11 +157,8 @@ def test_retire_counts_what_a_resumed_lanes_branch_reaches_through_a_symref(lab,
     # branch a symref into the stopped tree's own refs or HEAD, which go with the tree, and leave no reflog
     # line that names them: what it reaches only so is still the stopped lane's work, in HEAD's count and in
     # that of its private refs. One into a shared ref holds as that ref, which the removal keeps (#328).
-    lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body paused")
-    paused = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(paused, "lane.done")
-    lab.set_behaviour("exec sleep 60")
-    lab.started("--kind", "author", "--pr", "7", "--resume", paused)
+    paused = lab.worked("--kind", "author", "--pr", "7", did=work)
+    lab.worked("--kind", "author", "--pr", "7", "--resume", paused)
     gitdir = Path(lanerecord.owned(lab.root, paused)["gitdir"])
     (lab.source / ".git/refs/heads/feature").write_text(f"ref: {target.format(id=gitdir.name)}\n")
     kept = steward("lane", "retire", paused, cwd=lab.root)
@@ -248,9 +241,7 @@ def test_retire_never_counts_work_saved_by_refs_a_lane_writes(lab, work, refused
     # GitHub's shape is never asked; and it says so in one line, with nothing of that URL nor git's advice.
     # Origin holds a commit never fetched here, as GitHub's refs/pull/* do, which no promisor the lane
     # configured is asked for, so no command it names runs.
-    lab.set_behaviour(f"{work}\nsteward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lane = lab.worked("--kind", "author", did=work)
     unfetched = git("commit-tree", "-m", "a PR's merge", "HEAD^{tree}", cwd=lab.origin)
     git("update-ref", "refs/pull/8/merge", unfetched, cwd=lab.origin)
     kept = steward("lane", "retire", lane, cwd=lab.root)
@@ -273,9 +264,7 @@ def test_retire_counts_a_gates_head_pushed_while_origin_holds_it_only_as_the_prs
         git("update-ref", "refs/pull/9/head", head, cwd=lab.origin)
     else:
         head = git("rev-parse", "refs/pull/7/head", cwd=lab.origin)
-    lab.set_behaviour("steward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "gate", "--pr", str(pr), "--head", head)
-    lab.wait_kind(lane, "lane.done")
+    lane = lab.worked("--kind", "gate", "--pr", str(pr), "--head", head)
     if pr == 7:
         git("update-ref", "-d", "refs/heads/feature", cwd=lab.origin)
     retired = steward("lane", "retire", lane, cwd=lab.root)
@@ -288,9 +277,7 @@ def test_retire_counts_against_every_tip_origin_holds_however_many(lab):
     # lane with nothing to lose retires all the same. The retire runs with a 512 KiB stack, so an argv of the
     # programs it starts holds 128 KiB, about 2,600 tips, rather than the 2 MiB of the usual 8 MiB stack.
     # They are blobs never fetched here, one pack's worth to make, which the count leaves out.
-    lab.set_behaviour("steward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.done")
+    lane = lab.worked("--kind", "author")
     blobs = "".join(f"blob\nmark :{n}\ndata {len(str(n))}\n{n}\n" for n in range(1, 5001))
     marks = lab.tmp / "marks"
     fast_import = ["git", "fast-import", "--quiet", f"--export-marks={marks}"]

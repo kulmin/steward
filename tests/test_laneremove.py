@@ -44,9 +44,7 @@ def test_a_removal_deletes_nothing_through_a_link_swapped_in_after_its_check(
     # tree is gone. Either way the retire refuses in one line, naming the link and its remedy. What the link
     # leads to, a copy whose `.git` and `gitdir` still name each other, as git checks before it deletes, is
     # untouched, byte for byte (#214).
-    lab.set_behaviour("steward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")  # its supervisor's last write under local/, which a row moves
+    lane = lab.worked("--kind", "author")
     launch = lanerecord.owned(lab.root, lane)
     tree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     at = {"tree": tree, "local/worktrees": tree.parent, ".git/worktrees": gitdir.parent}[place]
@@ -95,20 +93,13 @@ def test_a_retire_leaves_another_tree_whose_directory_is_gone_and_the_commit_onl
         git("worktree", "add", "--quiet", "--detach", str(tree), cwd=lab.source)
         git("commit", "--quiet", "--allow-empty", "-m", "only here", cwd=tree)
     else:
-        lab.set_behaviour(
-            """
-            git checkout --quiet --detach && git commit --quiet --allow-empty -m "only here"
-            steward lane done --outcome succeeded --body held
-            """
-        )
-        other = lab.started("--kind", "author")
-        lab.wait_kind(other, "lane.done")
+        only = 'git checkout --quiet --detach && git commit --quiet --allow-empty -m "only here"'
+        other = lab.worked("--kind", "author", did=only)
         tree = Path(worktree_of(lab, other))
     gitdir = Path(git("rev-parse", "--absolute-git-dir", cwd=tree))
     commit = git("rev-parse", "HEAD", cwd=tree)
     shutil.rmtree(tree)
-    lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "author")
+    lane = lab.worked("--kind", "author")
 
     assert steward("lane", "retire", lane, cwd=lab.root).returncode == 0
     assert not os.path.exists(worktree_of(lab, lane))
@@ -132,8 +123,7 @@ def test_a_retired_tree_git_records_elsewhere_leaves_no_registration_or_is_named
     lab = either_lab
     if where == "undeletable" and os.geteuid() == 0:
         pytest.skip("root deletes a file in a mode-500 directory")
-    lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "author")
+    lane = lab.worked("--kind", "author")
     worktree, gitdir = Path(worktree_of(lab, lane)), Path(lanerecord.owned(lab.root, lane)["gitdir"])
     if where in ("moved, the copy gone", "undeletable"):
         elsewhere = lab.tmp / "moved"
@@ -211,15 +201,13 @@ def test_a_file_left_in_place_of_a_trees_directory_or_its_git_directory_goes_wit
     # In the git directory, in its own refs, where empty directories hold no work.
     build = "cache" if kept == "the tree" else '"$(git rev-parse --absolute-git-dir)"/refs/cache'
     top = " ." if kept == "both" else ""  # the tree's own top too, which keeps its `.git`
-    lab.set_behaviour(f"mkdir -p {build}/module && chmod 555 {build}{top}; exec sleep 60")
-    lane = lab.started("--kind", "author")
+    lane = lab.worked("--kind", "author", did=f"mkdir -p {build}/module && chmod 555 {build}{top}")
     launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     readonly = [
         worktree / "cache" if kept == "the tree" else gitdir / "refs" / "cache",
         *([worktree] if top else []),
     ]
-    lab.wait((readonly[0] / "module").exists, what="the lane's build", lane=lane)
     try:
         stopped = steward("lane", "retire", lane, cwd=lab.root)
         again = steward("lane", "retire", lane, cwd=lab.root)  # before the remedy, as an owner may
@@ -249,8 +237,7 @@ def test_a_retired_tree_whose_git_link_the_lane_redirected_is_no_longer_listed(e
     # once it ended it; steward then removes the tree and its own registration, so no list of git's (nor
     # Orca's, which reads it) shows a retired lane's tree.
     lab = either_lab
-    lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "author")
+    lane = lab.worked("--kind", "author")
     worktree = worktree_of(lab, lane)
     Path(worktree, ".git").write_text("gitdir: /nowhere\n")
 
@@ -268,8 +255,7 @@ def test_a_retire_removes_what_a_lane_made_that_python_311_raises_on(lab, what):
     # deletes both, under an open-file limit far below the chain's depth (#189 too, whose check reads it).
     if what == "a chain past the recursion limit":
         needs("paths past 1024 bytes")
-    lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "author")
+    lane = lab.worked("--kind", "author")
     launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     Path(worktree, ".git").write_text("gitdir: /nowhere\n")
@@ -302,8 +288,7 @@ def test_a_tree_git_keeps_locked_is_named_and_retires_once_unlocked(either_lab, 
     # Git refuses to remove a locked tree, as Orca does, and so does steward: the retire keeps all of it, the
     # lock, its git directory and HEAD, and names the lock, which once the owner lifts it, the retire removes.
     lab = either_lab
-    lab.set_behaviour("exec sleep 60")
-    lane = lab.started("--kind", "author")
+    lane = lab.worked("--kind", "author")
     launch = lanerecord.owned(lab.root, lane)
     worktree, gitdir = Path(launch["worktree"]), Path(launch["gitdir"])
     git("worktree", "lock", str(worktree), cwd=lab.source)

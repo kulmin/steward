@@ -30,9 +30,7 @@ def test_a_retire_runs_no_git_in_the_source_or_its_common_directory_through_a_la
         (lab.tmp / "owners").mkdir()
         lab.source.rename(lab.tmp / "owners" / "app")
         lab.source.symlink_to(lab.tmp / "owners" / "app")
-    lab.set_behaviour("steward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")  # its supervisor's last write under local/, which a row moves
+    lane = lab.worked("--kind", "author")
     at, other = lab.root / place.partition(",")[0], lab.tmp / "other"
     shutil.copytree(at, other, symlinks=True)
     at.unlink() if at.is_symlink() else shutil.rmtree(at)
@@ -116,9 +114,7 @@ def test_no_git_of_stewards_that_reads_every_trees_registration_follows_a_link_i
     # name is any lane's to choose: a secret-shaped one is withheld alone, never the cause or the remedy, and
     # one that reads as a step shows only after steward's whole step, behind its marker (#311).
     if by == "retire":
-        lab.set_behaviour("steward lane done --outcome succeeded --body done")
-        lane = lab.started("--kind", "author")
-        lab.wait_kind(lane, "lane.exited")
+        lane = lab.worked("--kind", "author")
     another = "ghp_" + "A1b2" * 9 if held.startswith("a secret") else "another"  # a stand-in secret
     git("worktree", "add", "--quiet", "--detach", str(lab.tmp / another), cwd=lab.source)  # another lane's
     worktrees = Path(os.path.realpath(lab.source / ".git")) / "worktrees"

@@ -180,8 +180,7 @@ def test_retire_never_runs_what_a_lane_planted_in_git(lab, plant):
     # The coordinator's git runs as the owner, outside any agent sandbox: a filter the lane set in a submodule
     # of its own never runs, nor does an fsmonitor (or a hook) set in the repo's config, nor a filter driver
     # it defines there that its tree's attributes pick.
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
+    lane = lab.worked("--kind", "author")
     worktree, marker = worktree_of(lab, lane), lab.tmp / "planted-ran"
     planted = lab.tmp / "planted.sh"
     planted.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n")

@@ -148,9 +148,7 @@ def test_what_a_lane_hides_from_git_status_counts_as_work(lab, hidden, command):
     # config. A retire counts each as work its removal deletes, and a resume as what it would not carry, so
     # neither deletes nor drops it unnamed (#121).
     plant, named = UNSHOWN[hidden]
-    lab.set_behaviour(f"{plant}\nsteward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(lane, "lane.exited")
+    lane = lab.worked("--kind", "author", "--pr", "7", did=plant)
     worktree = Path(worktree_of(lab, lane))
     if command == "retire":
         kept = steward("lane", "retire", lane, cwd=lab.root)
@@ -178,7 +176,7 @@ def test_a_retire_counts_no_file_a_tracked_gitignore_or_the_owners_excludes_file
         owned, env = Path(xdg, "git", "ignore"), {"XDG_CONFIG_HOME": f"{xdg}/"}
         owned.parent.mkdir(parents=True)
     owned.write_text("*.swp\n.venv/\n")
-    lab.set_behaviour(
+    work = (
         "printf '/build/\\n*.log\\n' > .gitignore && mkdir sub && printf 'out/\\n' > sub/.gitignore\n"
         "echo x > i.log && echo x > HEAD && git add .gitignore sub HEAD && git add -f i.log && "
         "git commit --quiet -m ignore\n"
@@ -186,11 +184,9 @@ def test_a_retire_counts_no_file_a_tracked_gitignore_or_the_owners_excludes_file
         "mkdir -p build sub/out .venv/src/x && echo out > build/out && echo out > sub/out/x\n"
         "echo x > notes.swp && echo x > '[id].log'\n"
         "echo gitdir: x > build/.git && echo gitdir: x > .venv/src/x/.git\n"
-        "printf '*\\n' > .venv/.gitignore && echo x > \"$(printf '\\377').swp\"\n"
-        "steward lane done --outcome succeeded --body done"
+        "printf '*\\n' > .venv/.gitignore && echo x > \"$(printf '\\377').swp\""
     )
-    lane = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(lane, "lane.exited")
+    lane = lab.worked("--kind", "author", "--pr", "7", did=work)
     worktree = Path(worktree_of(lab, lane))
     assert (worktree / "build" / ".git").is_file() and os.path.isfile(os.fsencode(worktree) + b"/\xff.swp")
     retired = steward("lane", "retire", lane, cwd=lab.root, env=env)
@@ -256,9 +252,7 @@ def test_a_retire_counts_claudes_lock_as_no_work_and_the_lanes_own_files_as_work
     # anything but Claude's record alone at its path, as 2.1.322 or 2.1.346 writes it (the lane's text, a
     # record with more keys, an object nested in it or over 512 bytes, a dangling link, a directory, which
     # may hold the lane's files) and the lock HEAD tracks, the repo's, count.
-    lab.set_behaviour(f"{plant}\nsteward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(lane, "lane.exited")
+    lane = lab.worked("--kind", "author", "--pr", "7", did=plant)
     worktree = Path(worktree_of(lab, lane))
     assert os.path.lexists(worktree / ".claude" / "scheduled_tasks.lock")
     retired = steward("lane", "retire", lane, cwd=lab.root)

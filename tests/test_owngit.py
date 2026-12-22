@@ -113,9 +113,7 @@ def test_a_stopped_lane_leaves_the_remedy_for_a_moved_repository_open_and_keeps_
     # `local/git/app` holds no lane's work. Followed, the next retire names the work and keeps the tree, and
     # once the owner removes the tree by hand, as that refusal says, retires the lane; a start makes
     # `local/git/app` again (#429).
-    lab.set_behaviour("echo draft > notes.txt")
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
+    lane = lab.worked("--kind", "author", did="echo draft > notes.txt")
     own, notes = lab.root / "local" / "git" / "app", Path(worktree_of(lab, lane), "notes.txt")
     (lab.source / ".git").rename(lab.tmp / "app-git")
     (lab.source / ".git").write_text(f"gitdir: {lab.tmp / 'app-git'}\n")

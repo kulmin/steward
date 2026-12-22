@@ -4,6 +4,7 @@ The bare remote has `main`, a PR branch `feature` and `refs/pull/7/head` at its 
 """
 
 import contextlib
+import io
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
 from faketools import CLAUDE_CONFIG, FAKE_AGENT, ORCA_FAKES, accept_bypass, claude_config
 from helpers import steward
 from rootfixtures import SAMPLES
@@ -21,6 +23,7 @@ from systemfixtures import write_script
 
 from steward import (
     cache,
+    cli,
     dispatch,
     lanelock,
     lanerecord,
@@ -117,6 +120,35 @@ class Lab:
         result = self.start(*args, **kwargs)
         assert result.returncode == 0, result.stderr
         return result.stdout.strip()
+
+    def worked(self, *args, did=""):
+        """A lane whose agent did `did`, a shell script, in its tree, for a row on what follows. Its start is
+        steward's own, run here. On the plain backend no supervisor or agent runs, some 0.3 s of
+        CPU: `did` runs here, and what they log and record of an agent that reported done and exited is
+        written. On Orca the agent, through the fake, does it and stays."""
+        if hasattr(self, "orca"):
+            (did_it := self.tmp / "did-it").unlink(missing_ok=True)
+            self.set_behaviour(f"{did}\ntouch {did_it}\nexec sleep 60")
+            lane = self.started(*args)
+            self.wait(did_it.exists, what="the agent's work", lane=lane)
+            return lane
+        self.behaviour.write_text(did)
+        spec = self.tmp / "ended-spec.md"
+        spec.write_text("Do the thing.")
+        with pytest.MonkeyPatch.context() as patched, contextlib.redirect_stdout(io.StringIO()) as said:
+            patched.chdir(self.root)
+            patched.setattr(plainspawn, "spawn", lambda *args, **kwargs: None)
+            assert cli.main(["lane", "start", *args, "--spec", str(spec)]) == 0
+        lane = said.getvalue().strip()
+        tree, env = lanerecord.owned(self.root, lane)["worktree"], self.agent_env(lane)
+        agent = subprocess.Popen(["sh", self.behaviour], cwd=tree, env=env, start_new_session=True)
+        ran = {"pid": agent.pid, "pid_start": process.start_time(agent.pid)}
+        agent.wait()
+        lanerecord.update_record(self.root, lane, supervisor=ran, ran=True, exited=True)
+        done, left = {"outcome": "succeeded", "body": "done"}, {"code": 0, "reason": "the lane is done"}
+        for kind, data in (("lane.done", done), ("lane.exited", left)):
+            lanes.append(self.root, lane, kind, data, os.environ, by=lanes.actor(lane))
+        return lane
 
     def events(self, lane=None):
         connection = cache.refresh(self.root)

@@ -29,9 +29,7 @@ def test_a_directory_git_cannot_read_refuses_before_any_deletion_until_git_sees_
     # back, sees the work.
     sub = shlex.quote(AS_STEP)
     hide = f"mkdir -p {sub}/d && echo precious > {sub}/d/f && chmod {mode} {sub}"
-    lab.set_behaviour(f"{hide} && steward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(lane, "lane.exited")
+    lane = lab.worked("--kind", "author", "--pr", "7", did=hide)
     worktree = Path(worktree_of(lab, lane))
     resume = ("lane", "start", "--spec", "-", "--kind", "author", "--pr", "7", "--resume", lane)
     retry = ("lane", "retire", lane) if command == "retire" else resume
@@ -79,11 +77,7 @@ def test_a_directory_git_cannot_open_whatever_the_reason_refuses_first_until_the
     # limit as low as macOS's default (#310). The retire or resume refuses before any deletion, in git's
     # words, even when a staged change would answer first, and once the owner moves the work out and deletes
     # the chain, it sees the work.
-    lab.set_behaviour(
-        "echo staged > staged && git add staged && steward lane done --outcome succeeded --body done"
-    )
-    lane = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(lane, "lane.exited")
+    lane = lab.worked("--kind", "author", "--pr", "7", did="echo staged > staged && git add staged")
     worktree = Path(worktree_of(lab, lane))
     limit = f"ulimit -n {files} && " if files else ""
     resume = ("lane", "start", "--spec", "-", "--kind", "author", "--pr", "7", "--resume", lane)
@@ -131,9 +125,7 @@ def test_a_retire_quotes_what_git_warns_of_naming_nothing_to_delete_until_that_i
     # path, a path holding a CR or a NEL, or words that read as a step. The retire refuses with a whole step
     # that names no path to delete, then git's words, and passes once what git says is cleared. A gone tree
     # hides nothing, so a warning there refuses nothing (#310).
-    lab.set_behaviour("steward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author")
-    lab.wait_kind(lane, "lane.exited")
+    lane = lab.worked("--kind", "author")
     worktree = Path(worktree_of(lab, lane))
     config = lab.tmp / "config" / "git" / "config"
     config.parent.mkdir(parents=True)

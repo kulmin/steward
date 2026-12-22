@@ -118,9 +118,7 @@ def test_a_retire_or_resume_refuses_in_one_line_a_git_directory_past_the_walks_b
     # the link check before every git of steward's there would read to its end, its memory growing with the
     # square of the depth (#197): it stops at its bound, and the retire or resume refuses in one line,
     # naming the bound, never a path of the lane's.
-    lab.set_behaviour("steward lane done --outcome succeeded --body done")
-    lane = lab.started("--kind", "author", "--pr", "7")
-    lab.wait_kind(lane, "lane.exited")
+    lane = lab.worked("--kind", "author", "--pr", "7")
     filled = Path(lanerecord.owned(lab.root, lane)["gitdir"]) / "filled"
     filled.mkdir()
     try:

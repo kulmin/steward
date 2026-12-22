@@ -15,6 +15,8 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
     toml.write_text(re.sub(r'(?m)^timezone = ".*"$', 'timezone = "Asia/Makassar"', toml.read_text()))
     at = {"STEWARD_CLOCK": "2026-10-16T12:00:00Z"}
     started = {"kind": "author", "backend": "plain", "branch": "steward/x"}
+    for lane in ("live", "asks", "waits", "fails", "kept", "done", "forged"):  # the lanes this host launched
+        lanerecord.write_record(project, f"lane_{lane}", {"backend": "plain", "kind": "author"})
     report(project, "lane_live", "lane.started", {"lane": "lane_live", **started, "pr": 12})
     report(project, "lane_live", "lane.heartbeat", {"phase": "testing"}, clock="2026-10-16T11:00:00Z")
     report(project, "lane_asks", "lane.started", {"lane": "lane_asks", **started})

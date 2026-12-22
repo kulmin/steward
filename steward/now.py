@@ -202,28 +202,23 @@ def budget(
     """The lane slots in use, then the host's memory limit (`memory`), each a line, as `steward now`, doctor
     and the view show them, the memory available, which changes on every look, last; and why `lane start`
     refuses, if it does."""
-    used, full = slots(project, connection, environ)
+    used, full = slots(project, connection)
     shown, low = memory(project, environ)
     return [used, *shown], [why for why in (full, low) if why]
 
 
 def slots(
-    project: config.Config,
-    connection: sqlite3.Connection,
-    environ: Mapping[str, str],
-    besides: str | None = None,
+    project: config.Config, connection: sqlite3.Connection, besides: str | None = None
 ) -> tuple[str, str | None]:
     """This host's lane slots in use, a line, and why `lane start` refuses one more past `[lanes] max`, if it
-    does. A slot is a live lane's that this host started, never another's in the log they share (#788), or its
-    unfinished start's (`_unfinished`), but for `besides`, the lane a resume stops, whose slot it takes: a
-    start takes its slot as it writes its launch record, under the lock it counts under
+    does. A slot is a live lane's that this host has a launch record of, never another host's in the log they
+    share (#788), or its unfinished start's (`_unfinished`), but for `besides`, the lane a resume stops, whose
+    slot it takes: a start takes its slot as it writes its launch record, under the lock it counts under
     (`startchecks.room`)."""
-    live = connection.execute(
-        f"SELECT count(*) FROM lanes WHERE status IN ({', '.join('?' * len(LIVE))}) AND id IS NOT ?"
-        " AND host = ?",
-        (*LIVE, besides, events.host_id(project.root, environ, create=True)),
-    ).fetchone()[0]
-    used, most = live + len(_unfinished(project.root, connection).keys() - {besides}), project.lanes_max
+    rows = connection.execute(f"SELECT id FROM lanes WHERE status IN ({', '.join('?' * len(LIVE))})", LIVE)
+    live = {row["id"] for row in rows} & lanerecord.records(project.root).keys()
+    used = len((live | _unfinished(project.root, connection).keys()) - {besides})
+    most = project.lanes_max
     if not most:
         return f"{used} lane slots in use on this host, no [lanes] max", None
     full = f"every lane slot on this host is in use ({used} of [lanes] max {most}): wait for one to settle"

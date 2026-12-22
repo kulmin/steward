@@ -51,6 +51,7 @@ def test_now_and_doctor_show_the_lane_slots_and_the_memory_limit_the_projects_on
     lanerecord.write_record(tmp_path / "busy", "lane_d", {"backend": "plain", "kind": "author"})
     limit_lanes(project, max=2, min_available_mb=15000)
     for lane in ("lane_a", "lane_b", "lane_c"):
+        lanerecord.write_record(project, lane, {"backend": "plain", "kind": "author"})
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root")
     settled = {"outcome": "succeeded", "body": "ok"}
     lanes.append(project, "lane_c", "lane.done", settled, os.environ, by=lanes.actor("lane_c"))

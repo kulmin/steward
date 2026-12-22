@@ -284,9 +284,9 @@ def test_a_repeat_whose_launch_record_cannot_be_read_leaves_the_live_lane_as_it_
     held.wait(lambda: held.call(1), "the agent")
     path, before = lanerecord.record_path(held.root, LANE), held.events()
     record = path.read_text()
-    path.write_text("")
+    held.write_record(LANE, "")
     again = start(held.root)
-    path.write_text(record)
+    held.write_record(LANE, record)
     after = held.events()
     (held.tmp / "end").touch()
     assert (

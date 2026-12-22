@@ -26,10 +26,10 @@ def test_a_relaunch_spawn_refuses_counts_as_one_that_died_and_is_said_once_each(
     sleeping = [sys.executable, "-c", "import time; time.sleep(60)", "lane", "supervise", lane]
     ending = subprocess.Popen(sleeping, start_new_session=True)
     try:
-        written = lanerecord.record_path(lab.root, lane)
-        found = json.loads(written.read_text())
+        found = lanerecord.owned(lab.root, lane)
         supervisor = found["supervisor"] | {"pid": ending.pid, "pid_start": process.start_time(ending.pid)}
-        written.write_text(json.dumps(found | {"argv": [*found["argv"], "--x\0"], "supervisor": supervisor}))
+        argv = [*found["argv"], "--x\0"]
+        lanerecord.update_record(lab.root, lane, argv=argv, supervisor=supervisor)
         lanes.append(lab.root, lane, "lane.message", {"text": "go on"}, at, by="root")
         capsys.readouterr()
         for _ in range(lanes.MAX_DELIVERIES):
@@ -54,9 +54,8 @@ def test_a_message_no_relaunch_delivers_any_more_is_said_once_with_its_step(plai
     lab.set_behaviour("exit 0")
     lane = lab.started("--kind", "author")
     lab.wait_unlocked(lane, "lane.exited")
-    written = lanerecord.record_path(lab.root, lane)
-    found = json.loads(written.read_text())
-    written.write_text(json.dumps(found | {"argv": [*found["argv"], "--x\0"]}))  # so every relaunch refuses
+    argv = [*lanerecord.owned(lab.root, lane)["argv"], "--x\0"]
+    lanerecord.update_record(lab.root, lane, argv=argv)  # so every relaunch refuses
     watcher = watching("lanes", lab.root)
     assert watcher.line() == "START lanes -"
     assert watcher.line().startswith(f"DEAD {lane} ")

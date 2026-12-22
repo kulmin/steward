@@ -48,7 +48,7 @@ def preamble(
     write (`plainargv.launch_args`) and how the lane clears the git state its sandbox keeps git from
     deleting."""
     if target.mode == "detached":
-        checkout = f"{target.sha} (detached: the exact head under review)"
+        checkout = f"{target.sha} (detached, on no branch: PR #{pr}'s exact head)"
     elif target.mode == "pr-branch":
         checkout = f"branch {target.branch} at {target.sha}" + ("; `git push` updates the PR" if pr else "")
         checkout += f", from origin/{target.base}" if target.base else ""

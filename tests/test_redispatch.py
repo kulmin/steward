@@ -131,7 +131,7 @@ def test_a_redispatch_starts_only_what_root_recorded_refusing_by_name_and_starti
         assert redone.returncode == 0, redone.stderr
         call = lab.wait(lambda: lab.call(1), what="the redispatched lane's agent")
         assert git("rev-parse", "HEAD", cwd=call["cwd"]) == moved
-        assert f"Your worktree is at {moved}, where it stopped." in call["stdin"]
+        assert f"Your worktree is at {moved}. Read " in call["stdin"]
         assert f"- Checkout: branch {branch} at {moved}, from origin/release\n" in call["stdin"]
         assert "what it found (no report)" in call["stdin"]
         assert "Carry on." in call["stdin"] and "Run this instead." not in call["stdin"]
@@ -210,6 +210,23 @@ def test_a_vouch_starts_one_redispatch_at_most_whatever_the_log_says_after(lab, 
             )
             assert f"lane {lane} is redispatched already, as lane {used}; {follow}\n" in said.stderr
         assert lab.call(1 if case in ("cut", "taken") else 2) is None
+    finally:
+        stop(lab)
+
+
+def test_an_audit_of_a_pr_redispatches_at_the_head_it_started_at_wherever_its_worktree_was_as_it_parked(lab):
+    lane, head = "lane_01PARKED", git("rev-parse", "refs/pull/7/head", cwd=lab.origin)
+    started = {"lane": lane, "kind": "investigate", "repo": "app", "backend": "plain", "agent": "claude"}
+    started |= {"pr": 7, "branch": None, "head": head, "spec": blobs.put(lab.root, b"Carry on.\n")}
+    lanes.append(lab.root, lane, "lane.started", started, dict(os.environ), by="root")
+    vouched(lab.root, started)
+    parked = {"head": git("rev-parse", "main", cwd=lab.origin), "report": None}
+    lanes.append(lab.root, lane, "lane.parked", parked, dict(os.environ), by="root")
+    try:
+        redone = steward("lane", "redispatch", lane, cwd=lab.root)
+        assert redone.returncode == 0, redone.stderr
+        call = lab.wait(lambda: lab.call(1), what="the redispatched lane's agent")
+        assert git("rev-parse", "HEAD", cwd=call["cwd"]) == head
     finally:
         stop(lab)
 

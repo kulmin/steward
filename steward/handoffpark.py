@@ -15,9 +15,10 @@ PARK_WAIT = 600.0  # seconds `--park` waits for the lanes it told to report done
 # What `--park` tells each live lane (`steward lane send`)
 PARK = (
     "`steward handoff --park` parks this lane, so the project can move to another machine: commit your work "
-    "in progress and push it to your branch, add what you found and what is left to your report (open one "
-    "with `steward report write` if you have none), then `steward lane done`. The next machine starts a lane "
-    "on your branch from your brief and that report."
+    "in progress and push it to your branch (on no branch, leave your worktree clean at the commit it "
+    "started at), add what you found and what is left to your report (open one with `steward report write` "
+    "if you have none), then `steward lane done`. The next machine starts a lane from your brief and that "
+    "report, on your branch or, if you have none, at your PR's head."
 )
 _say = log.say
 

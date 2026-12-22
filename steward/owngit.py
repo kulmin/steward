@@ -351,14 +351,15 @@ def lane_git(
 def unpushed(record: dict, tips: Mapping[str, str] | None = None) -> list[str]:
     """The revisions of a lane's work, for `lane_git`, less what the caller counts as a remote's: its HEAD's
     commits that are not on its branch once a lane resumed it (`resumed_by`) and holds it now, which steward
-    never deletes, nor, while no agent was launched (`launched`), in what its start checked out
-    (`checked_out`), as a resume's stopped lane's tip, so only commits made there since count. Each is one
-    revision, so they read the same on argv and on `--stdin`. Given `tips`, each ref's tip by its name, the
-    branch is its tip there, never its name, so it holds nothing where `tips` has none."""
+    never deletes, nor, on no branch or while no agent was launched (`launched`), in what its start checked
+    out (`checked_out`), as a PR's head or a resume's stopped lane's tip, so only commits made there since
+    count. Each is one revision, so they read the same on argv and on `--stdin`. Given `tips`, each ref's tip
+    by its name, the branch is its tip there, never its name, so it holds nothing where `tips` has none."""
     held = []
     if record.get("resumed_by"):
         branch = f"refs/heads/{record['branch']}"
         held.append(branch if tips is None else tips.get(branch, ""))
-    if not record.get("launched", True) and record.get("checked_out"):  # an older steward's record has none
+    # An older steward's record has no `checked_out`
+    if not (record.get("launched", True) and record.get("branch")) and record.get("checked_out"):
         held.append(record["checked_out"])
     return ["HEAD", *(f"^{revision}" for revision in held if revision)]

@@ -649,8 +649,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
 - **Checkout before the agent, on both backends; setup is the lane's.** `lane start` prepares the worktree before any
   agent runs, the same way on both backends: a gate needs both `--pr N` and `--head <sha>` (it refuses
   without them), fetches `refs/pull/N/head`, refuses when it is not `<sha>`, and checks out exactly that SHA;
-  any other lane with `--pr N` (an author's fix round, an accept, an investigate) checks out that PR's head
-  branch, so it pushes to the same PR
+  an investigate with `--pr N` starts detached the same way, at whatever head `origin` has, so it holds no
+  branch and starts beside the PR's author lane; any other lane with `--pr N` (an author's fix round, an
+  accept) checks out that PR's head branch, so it pushes to the same PR
   without forcing (a kept worktree that still holds the branch makes the start refuse, naming that
   worktree). `--resume <lane>` resumes a fix round whose author stopped with unpushed commits (a paused
   round): under that lane's lock, and from this host's launch record of it (never a local branch alone), it
@@ -731,9 +732,9 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   and add a repo once.
 - **A lane's label in Orca's sidebar** (#612). Orca names a worktree by its branch, or by its repo when it has
   none. A lane on a new branch is linked to its issue, whose title Orca then shows, also once the lane's PR is
-  open; one on a PR's branch is left alone, as Orca finds the PR and shows its title; and a gate, which has
-  no branch, is linked to its PR and named `gate PR #<N>`. The start sets it once, so a name the owner gives
-  later stays, and what Orca refuses costs the label alone. No lane is put below the coordinator: Orca lists a
+  open; one on a PR's branch is left alone, as Orca finds the PR and shows its title; and a gate or an
+  investigate on a PR, which has no branch, is linked to its PR and named `<kind> PR #<N>`. The start sets it once,
+  so a name the owner gives later stays, and what Orca refuses costs the label alone. No lane is put below the coordinator: Orca lists a
   worktree with a parent under the parent's project, so the lane would leave its repo's heading.
 - **The agent's input holds no control character.** Before it calls Orca or tmux, changes anything or stops
   a resumed lane, and before it names a lane, so nothing is recorded, `lane start` refuses in one line a
@@ -2005,7 +2006,7 @@ scripts move to the project skill and plugins.
 | Today | Becomes |
 | --- | --- |
 | worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout (above), whose `setup` the preamble has the lane run first, starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. Before it makes anything, it refuses past the host's memory limit (below), or past `[lanes] max` slots in use, a slot being that of a live lane this host started or of its unfinished start; both counted under one lock for every project on the host, and counted again under it as the lane's launch record takes its room, so two starts, of two projects too, never both take the last. A start so refused changes nothing: it stops no lane, writes no record and dispatches nothing. A resume takes the room of the lane it stops, and counts again after that stop: whatever refuses the resume once that lane's worktree is detached (the hand-over's own end, a fetch, that second count, as when a start took the freed room before the resume's record, the record's write, the checkout or the launch) is printed, then logged as `lane.refused`, each whatever the other does. It says the lane is stopped, the branch and commit its commits are at, and to run the resume again once the cause is put right, and once the new lane is retired where the refusal leaves any of it; one that cannot be logged says that the new lane's record may hold a slot until its `lane retire`. Where the launch failed but the new lane's agent may run, it may have committed too, so the refusal names that lane and `steward now` instead. What fails once the agent runs (the plain backend's `lane.supervisor`, the old lane's `resumed_by`, the expectation) refuses nothing: the start warns, naming the lane, which stays live. A resume killed there says nothing: `steward now` lists the old lane as stopped for `lane start --resume`, and the killed start, which is retired before the resume runs again, under "Unfinished starts", or as a live lane once its `lane.started` is logged. With no `max` set, no slot is refused and the cache is not read. |
-| re-dispatching after a reboot or move | `steward lane redispatch <old lane> [--head <sha>] [--model <m>] [--effort <e>]`: for a lane the lease's release vouched for, the brief its vouched `lane.started` names + one resume preamble, with that event's kind, repo, PR, agent, model and effort (§2), on the lane's pushed branch from its base, a PR's read from origin, at exactly the head its park recorded, or the one `--head` names, in a fresh worktree; a gate on the head its brief names, which `--head` cannot change; it refuses a lane that is not parked, a branch or a gate's PR whose head moved, and a lane redispatched already (its vouch used, naming the new lane, as `lane start --resume` records `resumed_by`) |
+| re-dispatching after a reboot or move | `steward lane redispatch <old lane> [--head <sha>] [--model <m>] [--effort <e>]`: for a lane the lease's release vouched for, the brief its vouched `lane.started` names + one resume preamble, with that event's kind, repo, PR, agent, model and effort (§2), on the lane's pushed branch from its base, a PR's read from origin, at exactly the head its park recorded (an investigate on a PR, on no branch, the one it started at), or the one `--head` names, in a fresh worktree; a gate on the head its brief names, which `--head` cannot change; it refuses a lane that is not parked, a branch or a PR whose head moved, and a lane redispatched already (its vouch used, naming the new lane, as `lane start --resume` records `resumed_by`) |
 | `resolve_lane.py`, `live_lanes.py`, `lane_sample.py`, `worker_status.py`, `worktree-free.sh` | `steward lane list\|show\|resolve\|free\|cpu`: one worker-list parser (the inventory found six that disagree) |
 | `retire-worker.sh`, `sweep-retired.sh` | `steward lane retire <lane>` and `steward lane sweep [--no-release]`, using the union of both scripts' safety tests |
 | `orca_inbox_monitor.py` | `steward watch inbox` (either backend) |
@@ -2334,7 +2335,8 @@ and never repeats an unchanged state:
   when its PR has merged or closed, when the mirror is empty, stale or lags the push (a rebuild empties it
   until `watch github`'s next tick, and nothing refreshes it while `watch github` does not run), when its
   repo is not watched, or when the mirrored head is one this clone does not hold. A retire asks origin
-  itself, so it counts such a push as pushed. It prints `PROMPT` when the agent of a lane not settled,
+  itself, so it counts such a push as pushed. Neither counts the PR's head a lane on no branch started at,
+  only commits made there since, wherever the PR has moved. It prints `PROMPT` when the agent of a lane not settled,
   one in `asked` too, waits on an input prompt (one bypass mode does not skip), once per wait, with what its
   terminal shows behind a fixed marker, as the agent wrote it (#332). Only Orca can tell: it reads the wait
   from the terminal's screen, title or the agent's hook (`agentWait` of `terminal show`), and stamps when it
@@ -4007,7 +4009,7 @@ anything. A check that cannot reach its truth refuses too, with a remedy:
    lane, on what the park changed: the parked lanes' own states, and the done reports they sent. Each
    live lane but a gate is recorded on its launch record as parking, then told once (`steward lane send`,
    unless the log holds root's park message to it already) to push its WIP to
-   its branch, write its report and finish; handoff waits, at most 600 s, until each lane told has settled,
+   its branch, if it has one, write its report and finish; handoff waits, at most 600 s, until each lane told has settled,
    then parks each as `lane retire` retires it: its agent stopped, its tree clean and pushed, and its HEAD
    held by origin's branch, read then by its exact ref, it is recorded `parked` (`lane.parked`), with that
    branch's tip and its report, for `steward lane redispatch` on the next machine, and its tree is removed.

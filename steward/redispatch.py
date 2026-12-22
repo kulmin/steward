@@ -31,8 +31,9 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
     (DESIGN §2): its kind, repo, PR, issue, agent, model, effort and brief, from its `lane.started`, the model
     and effort unless `--model` and `--effort` name others; after the redispatch preamble, which names the
     report its `lane.parked` records; on its branch, from its base, a PR's read from origin (`pr_branch`), at
-    exactly the head that event records, or the one `--head` names; a gate on the head its brief names, which
-    `--head` cannot change; in a fresh worktree (`lanestart.start`). Only a lane the vouch record vouches for
+    exactly the head that event records, or, on no branch, the one it started at, or the one `--head` names;
+    a gate on the head its brief names, which `--head` cannot change; in a fresh worktree
+    (`lanestart.start`). Only a lane the vouch record vouches for
     (`park.vouched`), from the start whose digest it carries, as a lane may write the log, and only once:
     the start uses the vouch up before it starts the agent, recording the new lane on it; a start cut off
     before that refuses, by the new lane's record (`redispatching`), until that lane is retired. Under its
@@ -121,21 +122,22 @@ def redispatch(root: Path, args: argparse.Namespace, environ: dict[str, str]) ->
             and gitrun.SHA.fullmatch(parked.get("head") or "")
             and (parked.get("report") is None or eventread.ID.fullmatch(parked["report"]))
         ):
-            if not gate and args.head is None:
+            if started.get("branch") and args.head is None:
                 raise Refused(
                     f"lane {old}'s park in the log is not one steward writes, so steward takes no head "
                     "from it; redispatch it with `--head <its branch's head>` once you have checked what "
                     "that holds"
                 )
             parked = {}
-        head, report = started.get("head") if gate else args.head or parked["head"], parked.get("report")
+        # On no branch, the PR's head it started at: its worktree may have been at any commit as it parked
+        head = args.head or (parked["head"] if started.get("branch") else started.get("head"))
+        report = parked.get("report")
         read = f"its report first (`steward report show {report}`)" if report else "what it found (no report)"
         resumed = (
             f"# Redispatch of lane {old}\n\nThis lane carries on with the work of lane {old}, which `steward "
-            "handoff --park` parked once it had pushed its work in progress, so the project could move to "
-            f"another machine. Your worktree is at {head}, where it stopped. Read {read} and its done report "
-            f"(`steward lane show {old}`); then go on from there with its brief, below, in a report of your "
-            "own."
+            "handoff --park` parked once origin held its commits, so the project could move to "
+            f"another machine. Your worktree is at {head}. Read {read} and its done report (`steward lane "
+            f"show {old}`); then go on from there with its brief, below, in a report of your own."
         )
         options = {"kind": kind, "repo": started.get("repo"), "issue": started.get("issue"), "pr": pr}
         options |= {"head": head if gate else None, "branch": None if gate or pr else started.get("branch")}

@@ -2,10 +2,10 @@
 goes (`worktrees_dir`, `new_tree`) and its real paths on record (`resolved`), what it checks out (`Target`),
 and what its agent runs with (`lane_env`).
 
-Both backends share the order: the lane id first, then the checkout (a gate's exact PR head, a fix round's PR
-branch, or a new branch at the fetched base: `gitfetch.resolve_target`, `lanetree.add_worktree`), and only
-then the agent, whose first step is the repo's `setup` (`lanebrief.preamble`). Every refusal after the lane
-id exists is an event of the lane."""
+Both backends share the order: the lane id first, then the checkout (a gate's or an audit's PR head, a fix
+round's PR branch, or a new branch at the fetched base: `gitfetch.resolve_target`, `lanetree.add_worktree`),
+and only then the agent, whose first step is the repo's `setup` (`lanebrief.preamble`). Every refusal after
+the lane id exists is an event of the lane."""
 
 from __future__ import annotations
 
@@ -170,12 +170,12 @@ def new_tree(root: Path, lane: str) -> Path:
 
 
 class Target(NamedTuple):
-    """What a lane's worktree checks out: `sha`, on `branch` unless detached (a gate)."""
+    """What a lane's worktree checks out: `sha`, on `branch` unless detached (`config.PR_READERS`)."""
 
     sha: str
     branch: str | None
     base: str | None  # the remote branch a new branch starts from
-    mode: str  # "detached" (gate), "pr-branch" (a fix round, or a parked lane's branch) or "new-branch"
+    mode: str  # "detached" (PR_READERS), "pr-branch" (a fix round, or a parked lane's branch) or "new-branch"
     url: str  # origin's (`gitfetch.origin_url`), whence the checkout fetches what a partial clone lacks
     local: str | None = None  # the existing branch's tip as checked, which the fast-forward must still find
 

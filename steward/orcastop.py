@@ -60,10 +60,6 @@ class OrcaStop:
             kept = _unstopped(lane, error)
         return None if agent_stopped else kept
 
-    def marker(self, lane: str, launch: dict) -> str | None:
-        """Its terminal's handle, which Orca gives each process of that terminal alone."""
-        return f"ORCA_TERMINAL_HANDLE={launch['terminal']}" if launch.get("terminal") else None
-
     def _shut(
         self, lane: str, record: dict, dispatch: str | None, terminal: str | None, answer: tuple[str, ...]
     ) -> tuple[str, ...] | None:

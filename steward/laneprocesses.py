@@ -1,62 +1,47 @@
 """The processes a lane leaves at work in its tree (#776), detached from its agent, so that the agent's stop
-does not end them: its retire ends the lane's own, or keeps the tree and names them (`end`), and doctor names
-one whose tree is gone, by the same words (`about`) and step (`BY_HAND`)."""
+does not end them. Steward ends none, as nothing proves one is the lane's: a tmux server the lane started may
+run the owner's sessions too. Its retire waits for them, then keeps the tree and names them (`left`), and
+doctor names one whose tree is gone, by the same words (`named`) and step (`STEP`)."""
 
 from __future__ import annotations
 
-import os
-import signal
 import time
+from collections.abc import Collection
 from pathlib import Path
 
-from steward import clock, process, refusals
+from steward import process, refusals
 from steward.refusals import Marked, Written
 
-GRACE = 5.0  # seconds a process has to end after its SIGTERM, or by itself, as a git of Orca's there does
-BY_HAND = (
-    "once `ps -o lstart=,command= -p <pid>` still shows it, run `kill <pid>`, then `kill -9 <pid>` if it "
-    "runs on"
+WAIT = 5.0  # seconds a process has to end by itself, as a git of Orca's there does
+STEP = (
+    "unless it is the owner's to close (a shell, an editor, a tmux server), end it: once `ps -o "
+    "lstart=,command= -p <pid>` still shows it, run `kill <pid>`, then `kill -9 <pid>` if it runs on"
 )
 
 
-def end(tree: Path, marker: str | None) -> Marked | None:
-    """End each process at work in `tree`, a lane's whose agent is stopped, that holds `marker`
-    (`DispatchBackend.marker`): SIGTERM, then SIGKILL once GRACE passed, each to that process alone, so none
-    outside the tree. Any other there, as the owner's shell, or each on macOS, which shows no process's
-    environment, is waited for and never signalled. None once none is left, else why the tree must stay, with
-    the step, and each process behind its marker."""
-    asked: set[tuple[int, str]] = set()
-    deadline = time.monotonic() + GRACE
+def left(tree: Path) -> Marked | None:
+    """Why `tree`, a lane's whose agent is stopped, must stay, with the step: each process still at work there
+    after WAIT, or that steward cannot list them. None once none is left."""
+    deadline = time.monotonic() + WAIT
     try:
-        while left := {pid: said for pid, _ in process.inside(str(tree))[0] if (said := about(pid))}:
-            late = time.monotonic() - deadline
-            if late > process.REAP_WAIT:
-                break
-            for pid in left:
-                started = process.start_time(pid)
-                if not (started and marker and process.holds(pid, marker)):
-                    continue
-                if late > 0:
-                    process.signal_one(pid, started, signal.SIGKILL)
-                elif (pid, started) not in asked:
-                    process.signal_one(pid, started, signal.SIGTERM)
-                    asked.add((pid, started))
+        while (at_work := process.inside(str(tree))[0]) and time.monotonic() < deadline:
             time.sleep(0.05)
+        found = named([pid for pid, _ in at_work])
     except OSError as error:
         why = f"steward cannot tell whether a process still works in the worktree {tree}, so it stays; make "
         said = Marked((why, "`ps` work, and on macOS `lsof`, then retire the lane"))
         return said.marked("The system said", *refusals.parts(error))
-    if not left:
+    if not found:
         return None
-    why = f"processes still work in the worktree {tree}, which steward could not end or cannot tell are "
-    said = Marked((why, f"the lane's, so it stays; end each: {BY_HAND}; then retire the lane"))
-    return said.marked("The processes", Written("; ".join(f"{pid}, {what}" for pid, what in left.items())))
+    why = f"processes still work in the worktree {tree}, so it stays; for each, {STEP}; then retire the lane"
+    listed = [part for said in found.values() for part in ("; ", *said)][1:]
+    return Marked((why,)).marked("The processes", *listed)
 
 
-def about(pid: int) -> str | None:
-    """How long process `pid` has run, the memory it holds and its command line, or None for one that has
-    ended or is another user's, which steward neither ends nor names."""
-    user, seconds, mib = process.usage(pid) or (None, 0, 0)
-    if user != os.geteuid():
-        return None
-    return f"running for {clock.span(seconds)} with {mib} MiB: {process.command(pid) or '?'}"
+def named(pids: Collection[int]) -> dict[int, tuple[str, ...]]:
+    """Each process of `pids` that still runs, as a refusal's parts name it: never by its arguments, which may
+    hold a secret of the owner's, and a refusal lands in the log. Its age is as ps writes it."""
+    return {
+        pid: (f"{pid} (", Written(program), f"), running for {age} with {mib} MiB")
+        for pid, (age, mib, program) in process.usage(pids).items()
+    }

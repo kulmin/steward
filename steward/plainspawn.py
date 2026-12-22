@@ -27,11 +27,6 @@ def supervisor(lane: str) -> tuple[str, ...]:
     return ("lane supervise", lane)
 
 
-def marker(lane: str) -> str:
-    """The environment entry a lane's supervisor, its agent and all they start have (`agent_env`)."""
-    return f"STEWARD_LANE={lane}"
-
-
 def running(record: dict) -> bool:
     """Whether the launch record's supervisor still runs the lane. One that recorded its exit runs it no
     more, though its process may not have ended yet: DEAD and the relaunch read it alike, so such a lane with
@@ -143,7 +138,9 @@ def end_supervisor(lane: str, record: dict) -> None:
     pid, step = started["pid"], f"stop the lane's agent and whatever it left yourself, {remedy}"
     group = f"lane {lane}'s supervisor's process group {pid}"
     try:
-        process.stop_group(pid, started.get("pid_start"), runs=supervisor(lane), marker=marker(lane))
+        process.stop_group(
+            pid, started.get("pid_start"), runs=supervisor(lane), marker=f"STEWARD_LANE={lane}"
+        )
     except process.Unidentified:
         why = (
             "neither that supervisor nor a process it started is found in it"

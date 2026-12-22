@@ -124,12 +124,6 @@ class DispatchBackend(abc.ABC):
         stopped the lane's agent, which this backend could not stop or nothing on record names (`lane retire
         --agent-stopped`)."""
 
-    @abc.abstractmethod
-    def marker(self, lane: str, launch: dict) -> str | None:
-        """The environment entry that the lane's agent has, and so what it starts, and no other lane's nor
-        the owner's process: what tells a process it left (`laneprocesses.end`). None when none is on
-        record."""
-
 
 def lane_env(environ: Mapping[str, str]) -> dict[str, str]:
     """What the agent runs with: `environ` scrubbed, on the owner's Codex home (`OWNER_CODEX_HOME`), with

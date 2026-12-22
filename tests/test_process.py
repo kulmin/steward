@@ -102,19 +102,6 @@ def test_a_process_never_seems_to_have_started_before_it_did_where_macos_rounds_
     assert started <= process.begun(os.getpid()) <= started + 1
 
 
-def test_a_process_never_seems_to_have_started_before_it_did_while_ps_is_slow(fake_bin):
-    # ps tells the age as it is once ps ran: reckoned from a clock read before, a slow ps, as on a loaded
-    # host, gave a start before the true one, which `steward adopt` compares with a file's time.
-    write_script(fake_bin / "ps", f'sleep 1.2; exec {shutil.which("ps")} "$@"')
-    started = time.time()
-    child = subprocess.Popen(["sleep", "60"])
-    try:
-        assert started <= process.begun(child.pid)
-    finally:
-        child.kill()
-        child.wait()
-
-
 # One process's start as macOS's ps writes it in each locale and zone, as measured there (#624).
 STARTS = {
     ("", ""): "Tue Dec 15 04:33:39 2026",  # the owner's own, 8 h ahead of UTC

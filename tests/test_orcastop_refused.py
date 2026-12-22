@@ -52,6 +52,7 @@ def test_an_orca_call_that_fails_to_stop_a_lane_stops_it_naming_orca_s_answer_wr
     assert reason.startswith(KEY_WITHHELD) and said in reason and KEY not in json.dumps(lab.events())
     assert commands(lab)[before:][-1] == failing and worktree.is_dir()
 
+    owner_stops(lab, lane)
     if command == "retire":
         done = steward("lane", "retire", lane, "--agent-stopped", cwd=lab.root)
         assert done.returncode == 0 and lab.status(lane) == "retired" and not worktree.exists(), done.stderr

@@ -171,6 +171,3 @@ class PlainBackend(DispatchBackend):
         except Refused as error:
             said = (f"its tmux session steward-{lane} may still run: ", *refusals.parts(error))
         return None if agent_stopped else said
-
-    def marker(self, lane: str, launch: dict) -> str:
-        return plainspawn.marker(lane)

@@ -206,6 +206,15 @@ def adopt(project, monkeypatch, capsys):
     session.wait()
 
 
+def test_a_session_whose_root_was_deleted_and_made_again_does_not_adopt_it(project, adopt, tmp_path):
+    needs("/proc")  # macOS's lsof does not mark a deleted directory
+    shutil.copytree(project, tmp_path / "copy", symlinks=True)
+    shutil.rmtree(project)
+    (tmp_path / "copy").rename(project)
+    code, said = adopt("claude")
+    assert code == 1 and f"it runs in {project} (deleted), not at the root" in said, said
+
+
 UNFIT_CODEX = {  # what the refusal says of each cause, as a pattern
     "elsewhere": "it runs in /, not at the root",
     "unreadable folder": "this shell cannot read which folder it runs in, as in a sandbox",

@@ -165,30 +165,25 @@ def unlive_folders(root: Path) -> list[tuple[str, ...]]:
 
 def left_processes(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     """Each process of this user's whose working directory is a deleted lane worktree of this project's, or
-    was below one, with its age, its memory and the step that ends it (#776): the retire of a lane not yet
-    retired, else by hand, as a tree Orca moved aside to delete names no lane. None in a tree that is there,
-    but a retired lane's: its folder was made again after its retire, as by that process."""
-    found: list[tuple[str, ...]] = []
-    top = dispatch.worktrees_dir(root)
+    was below one, with the step that ends it (#776). None in a tree that is there, but a retired lane's: its
+    folder was made again after its retire, as by that process, which only Linux tells."""
+    top, folders = dispatch.worktrees_dir(root), {}
     try:
-        for pid, cwd in sorted(process.cwds().items()):
-            if not process.deleted(pid, cwd):
+        for pid, cwd in process.cwds().items():
+            if os.path.lexists(cwd):
                 continue
-            ups = (Path(cwd), *Path(cwd).parents)
-            folder = next((at for at in ups if samefile.same(at.parent, top)), None)
-            if folder is None:
-                continue
-            launch = launches.get(folder.name, {})
-            retired = launch.get("retired")
-            if (os.path.lexists(folder) and not retired) or not (said := laneprocesses.about(pid)):
-                continue
-            step = laneprocesses.BY_HAND
-            if launch and not retired:
-                step = f"run `steward lane retire {folder.name}`, which ends it or says why not"
-            what = f"process {pid} still works in a lane's worktree that is deleted: "
-            named = Marked((what, step)).marked("The worktree", Written(str(folder)))
-            found.append(named.marked("The process", Written(said)))
+            gone = Path(cwd.removesuffix(" (deleted)"))  # as Linux marks it
+            for folder in (gone, *gone.parents):
+                if samefile.same(folder.parent, top) and (
+                    launches.get(folder.name, {}).get("retired") or not os.path.lexists(folder)
+                ):
+                    folders[pid] = folder
+        named = laneprocesses.named(folders)
     except OSError as error:  # `ps` or `lsof` failed, which must not end doctor's other checks
         untold = Marked(("steward cannot tell whether a process works in a deleted lane worktree",))
-        found.append(untold.marked("The system said", *refusals.parts(error)))
-    return found
+        return [untold.marked("The system said", *refusals.parts(error))]
+    what = Marked((f"a process still works in a lane's worktree that is deleted: {laneprocesses.STEP}",))
+    return [
+        what.marked("The process", *said).marked("The worktree", Written(str(folders[pid])))
+        for pid, said in sorted(named.items())
+    ]

@@ -1,10 +1,12 @@
 """`steward watch tool` (#585, `toolwatch`): step 1 again and again while a root coordinates, on the lab's
-tool checkout, and each watcher going on with the new code."""
+tool checkout, and each watcher going on with the new code; and once after each start of a lane for another
+machine (#803), over that machine's login (`hostedlogin`)."""
 
 import errno
 import json
 import os
 import select
+import shlex
 import signal
 import subprocess
 import time
@@ -12,12 +14,15 @@ from unittest.mock import Mock
 
 import pytest
 import resumefixtures
-from helpers import soon
-from lanefixtures import git
+from helpers import TIMEOUT, command_lines, run, soon, steward
+from lanefixtures import git, stop
+from leasefixtures import host, machine, sync
 from resumefixtures import Execed, installs, logged, pushed, renewing, tool_kinds
 from systemfixtures import write_script
+from test_hostedlogin import LOGIN, MANAGER
+from test_hostedstart import BRIEF, LANE, argv
 
-from steward import arming, cache, events, process, project, toolupdate, toolwatch, watch
+from steward import arming, cache, events, lease, process, project, toolupdate, toolwatch, watch
 from steward import relay as relay_module
 from steward import renewal as renewal_module
 
@@ -305,3 +310,71 @@ def test_a_watcher_that_cannot_go_over_stays_on_its_code_and_tries_again_after_a
     with pytest.raises(Execed):  # once that passed its own, at once
         renewal.go(lock, lambda: False, rests)
     os.close(lock)
+
+
+LANES = (LANE, f"{LANE[:-1]}B")
+
+
+@pytest.fixture
+def far(lab, launcher):
+    """The lab as the machine without the lease, which its `home` starts lanes on over the login (`sent`)."""
+    git("update-ref", "-d", lease.REF, cwd=lab.origin)
+    lab.home = machine(lab, "home-0000")
+    assert steward("lease", "take", cwd=lab.home).returncode == 0
+    for name in ("systemctl", "launchctl"):
+        write_script(lab.bin / name, MANAGER)
+    yield lab
+    stop(lab)
+
+
+def sent(far, lane, *newer):
+    """What the login that starts `lane` answered, by the tool's own code."""
+    words = argv(far.home, home=host(far.home), epoch=1, lane=lane)[1:]
+    asked = shlex.join(["steward", "lane", "--project", str(far.root), *words, *newer])
+    environ = {**os.environ, **LOGIN, "SSH_ORIGINAL_COMMAND": asked}
+    return run([far.tool / "bin" / "steward", "hosted"], far.tmp, environ, BRIEF, True, TIMEOUT, execed=True)
+
+
+def tried(far):
+    """Wait until the try to update after each start has ended."""
+    soon(lambda: f"{far.tool / 'bin' / 'steward'} hosted" not in command_lines(), "tries' end")
+
+
+@pytest.mark.parametrize(
+    "newer, code",
+    [((), 0), (("--newer", "x"), 2), ("project.toml", 1)],
+    ids=["started", "of a newer home", "of a newer project.toml"],
+)
+def test_a_start_for_another_machine_leaves_the_tool_here_at_origin_s_tip_and_never_waits(far, newer, code):
+    if newer == "project.toml":  # synced from home, whose newer code takes the value
+        far.configure(agent="newer-agent")
+        newer = ()
+    go = far.tmp / "go"
+    waits = f'env | grep ^SSH_ > "{far.tmp}/env"\nwhile [ ! -e "{go}" ]; do sleep 0.05; done'
+    write_script(far.tool_seed / "install", f'{waits}\ngit rev-parse HEAD >> "{far.installs}"')
+    head = pushed(far, {})
+    for lane in LANES:  # each answered before the update of the first is done
+        answered = sent(far, lane, *newer)
+        assert answered.returncode == code, answered.stderr
+    assert installs(far) == []
+    go.touch()
+    tried(far)
+    assert git("rev-parse", "HEAD", cwd=far.tool) == head and installs(far) == [head]
+    assert (far.tmp / "env").read_text() == "SSH_AUTH_SOCK=/own\n"
+
+
+@pytest.mark.parametrize("why", ["diverged", "gone"])
+def test_a_tool_that_cannot_be_updated_starts_each_lane_and_its_home_s_log_says_why_once(far, why):
+    if why == "diverged":
+        git("commit", "--quiet", "--allow-empty", "-m", "mine", cwd=far.tool)
+        pushed(far, {"more": "theirs\n"})
+    else:  # which a root says once it has lasted an hour, as it tries again
+        far.tool_origin.rename(far.tmp / "gone")
+    for lane in LANES:
+        assert sent(far, lane).returncode == 0
+        far.wait_kind(lane, "lane.exited")
+    tried(far)
+    sync(far.root, far.home)
+    (stuck,) = logged(far.home, "tool.stuck")
+    said = {"diverged": "cannot fast-forward to its branch on origin", "gone": "could not be updated, so"}
+    assert f"{far.tool}, the tool's own checkout, {said[why]}" in stuck["data"]["text"]

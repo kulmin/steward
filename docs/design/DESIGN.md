@@ -219,9 +219,12 @@ git clone git@github.com:kulmin/steward ~/Projects/kulmin/steward/src/steward &&
 root` arms as every other watcher, runs `steward resume`'s step 1 (§6.6) every 5 minutes: it asks origin for
 the tip of the branch the checkout is on, fast-forwards to it, unless HEAD holds it already, and runs
 `install`, once per commit and project (`local/installed`). So a host follows `main` while a root
-coordinates any project on it, steward's own or not; with no root running, `git pull` and `install` by hand
-update it. One lock, in the `local/` of the project that holds the checkout, admits one update at a time,
-whichever project's watcher or resume makes it.
+coordinates any project on it, steward's own or not. A machine that only runs lanes for another one (§6.2)
+makes one such try after each start its home sends, one its code cannot read too, in a process that outlives
+the login (`hostedlogin`, #803), and logs any failure at once, as no later tick would, where home's log shows
+it once synced. With neither, `git pull` and `install` by hand update it. One lock, in the `local/` of the
+project that holds the checkout, admits one update at a time, whichever project's watcher, resume or hosted
+start makes it.
 - **The trial.** Every command of the host runs from that checkout, so a commit is tried from a temporary copy
   before it is merged: told of no project, Orca or home, its launcher must load every module but the viewer
   and print `steward watch`'s help, with the word by which a watcher takes a hand-over. One that fails is left,

@@ -212,6 +212,17 @@ def test_a_refusal_that_lasts_is_said_once_though_a_passing_one_was_and_again_on
     assert ticks(inboxwatch.LASTS) == [False, True, False, True]
 
 
+def test_a_refusal_said_to_last_is_not_said_again_as_another_run_comes_and_goes(ticks, project, monkeypatch):
+    # Gate review 6453349357 on PR #784: a Run of an older terminal is pulled only while it is the lone one,
+    # so each lane of this terminal's own Run that came and went had both its lines said again.
+    monkeypatch.setattr(inbox.orcaworkers, "current_run", lambda *_, **__: "run_b")
+    assert ticks(inboxwatch.LASTS) == [False, True]
+    lanerecord.write_record(project, "lane_y", {"backend": "orca", "run": "run_b"})
+    assert ticks(1, answer=[]) == [False, True]
+    lanerecord.update_record(project, "lane_y", retired=True)
+    assert ticks(inboxwatch.LASTS) == [False, True]
+
+
 @pytest.mark.parametrize("between", ["a wait", "a lane's start", "a lane's lock", "a restart", "a sleep"])
 def test_a_healthy_watcher_says_no_refusal_as_lasting(ticks, project, monkeypatch, between):
     # The time-based attempts on PR #778 took a sleep, a clock step, a restart and a held batch for a refusal

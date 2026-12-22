@@ -50,8 +50,8 @@ def _tick(
         _REFUSED.clear()
         _REFUSED.update(ticks)
     for run, why in unpulled.items():
-        # one said to last before a renewal, which starts the count again, still lasts
-        if _REFUSED.get(run, 0) >= LASTS or (run in _REFUSED and _SAID.get(run, "").endswith(STEP)):
+        # one said to last still lasts, though a renewal or a tick that pulled another Run ended its count
+        if _REFUSED.get(run, 0) >= LASTS or _SAID.get(run, "").endswith(STEP):
             why, remedies[run] = why.then(STEP), remedies[run] + STEP
         if _SAID.get(run) != remedies[run]:
             data = {"text": log.recordable(*why)}  # which may hold what Orca said

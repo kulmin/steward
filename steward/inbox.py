@@ -135,7 +135,8 @@ def _pull(
     such Run there is nothing to pull, as a plain lane's reports are events already. Returns, by Run, why it
     is not pulled (Orca's refusal, or the Run this terminal coordinates) or, for a drain, why it holds a batch
     it read (a watcher's next pull logs that quietly), the remedy that text names (`cannot_pull`), and the
-    Runs whose pull was refused, not those another terminal coordinates, or None when Orca did not answer."""
+    Runs whose pull was refused (a lone one whoever coordinates it, of several none that Orca says another
+    terminal does), or None when Orca did not answer."""
     runs = lanerecord.orca_runs(lanerecord.records(root), kept(root))
     if not runs:
         return {}, {}, set()

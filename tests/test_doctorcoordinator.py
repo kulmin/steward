@@ -40,8 +40,9 @@ def test_now_and_doctor_show_the_lane_slots_and_the_memory_limit_the_projects_on
     project, tmp_path, request
 ):
     # Only a live lane takes a slot, never a settled one, and doctor warns while `lane start` refuses (#543).
-    # The other projects' live lanes are named, and so is a project that moved away or lies in a directory
-    # steward cannot search, neither of which refuses a start (#595).
+    # One whose launch record steward cannot read keeps its slot (#788). The other projects' live lanes are
+    # named, and so is a project that moved away or lies in a directory steward cannot search, neither of
+    # which refuses a start (#595).
     for name in ("busy", "gone", "shut/unread"):
         register(tmp_path / name, os.environ)
     (tmp_path / "busy" / "local").mkdir(parents=True)
@@ -53,6 +54,7 @@ def test_now_and_doctor_show_the_lane_slots_and_the_memory_limit_the_projects_on
     for lane in ("lane_a", "lane_b", "lane_c"):
         lanerecord.write_record(project, lane, {"backend": "plain", "kind": "author"})
         lanes.append(project, lane, "lane.started", {"lane": lane, "backend": "plain"}, os.environ, by="root")
+    lanerecord.record_path(project, "lane_b").write_text("{")
     settled = {"outcome": "succeeded", "body": "ok"}
     lanes.append(project, "lane_c", "lane.done", settled, os.environ, by=lanes.actor("lane_c"))
     set_memory(12000)

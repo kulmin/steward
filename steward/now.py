@@ -24,7 +24,7 @@ import sqlite3
 import subprocess
 import sys
 import zoneinfo
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 
 from steward import (
@@ -145,7 +145,9 @@ def sections(
                 questions.append(f"{row['id']}{waiting}  ask {ask}: {text(root, data.get('question'))}")
     unfinished = [
         f"{lane}  {record['kind']}  {record.get('worktree') or '-'}"
-        for lane, record in _unfinished(root, connection).items()
+        for lane, record in _unfinished(
+            root, {row["id"] for row in connection.execute("SELECT id FROM lanes")}
+        ).items()
     ]
     from steward import githubwatch  # which imports gate, which imports this module
 
@@ -185,14 +187,14 @@ def sections(
     return {title: [log.shown(line) for line in lines] for title, lines in found.items()}
 
 
-def _unfinished(root: Path, connection: sqlite3.Connection) -> dict[str, dict]:
-    """This host's starts with no `lane.started` in the log and not retired, by lane id: one under way, or one
-    killed before it (in its checkout, say), which logged nothing, so only its launch record names it."""
-    started = {row["id"] for row in connection.execute("SELECT id FROM lanes")}
+def _unfinished(root: Path, logged: Collection[str]) -> dict[str, dict]:
+    """This host's starts not among `logged`, the log's lanes read before this reads the records, and not
+    retired, by lane id: one under way, or one killed before its `lane.started` (in its checkout, say), which
+    logged nothing, so only its launch record names it."""
     return {
         lane: record
         for lane, record in lanerecord.records(root).items()
-        if lane not in started and not record.get("retired")
+        if lane not in logged and not record.get("retired")
     }
 
 
@@ -211,13 +213,14 @@ def slots(
     project: config.Config, connection: sqlite3.Connection, besides: str | None = None
 ) -> tuple[str, str | None]:
     """This host's lane slots in use, a line, and why `lane start` refuses one more past `[lanes] max`, if it
-    does. A slot is a live lane's that this host has a launch record of, never another host's in the log they
-    share (#788), or its unfinished start's (`_unfinished`), but for `besides`, the lane a resume stops, whose
-    slot it takes: a start takes its slot as it writes its launch record, under the lock it counts under
-    (`startchecks.room`)."""
-    rows = connection.execute(f"SELECT id FROM lanes WHERE status IN ({', '.join('?' * len(LIVE))})", LIVE)
-    live = {row["id"] for row in rows} & lanerecord.records(project.root).keys()
-    used = len((live | _unfinished(project.root, connection).keys()) - {besides})
+    does. A slot is a live lane's that this host has a launch record of, one it cannot read too, never another
+    host's in the log they share (#788), or its unfinished start's (`_unfinished`), but for `besides`, the
+    lane a resume stops, whose slot it takes: a start takes its slot as it writes its launch record, under the
+    lock it counts under (`startchecks.room`). The log's lanes are read once, before the records, so a start
+    logged meanwhile still counts."""
+    status = {row["id"]: row["status"] for row in connection.execute("SELECT id, status FROM lanes")}
+    live = {lane for lane in lanerecord.launched(project.root) if status.get(lane) in LIVE}
+    used = len((live | _unfinished(project.root, status).keys()) - {besides})
     most = project.lanes_max
     if not most:
         return f"{used} lane slots in use on this host, no [lanes] max", None

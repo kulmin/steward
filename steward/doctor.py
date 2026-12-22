@@ -177,13 +177,13 @@ def diagnose(flag: str | None, environ: dict[str, str], cwd: Path) -> dict:
         if codex:
             check("codex.owner", "WARN", *unread)
     if coordinator:  # every lane's worktree, and the Orca registrations, which only the coordinator writes
-        for missing in (lost := doctorlanes.missing_worktrees(launches)):
+        for missing in doctorlanes.missing_worktrees(launches):
             check("lane.worktree", "FAIL", missing)
         for left in doctorlanes.agent_leftovers(config.root, launches, environ):
             check("lane.tmp", "WARN", *left)
         for left in doctorlanes.unlive_folders(config.root):
             check("lane.folder", "WARN", *left)
-        for left in () if lost else doctorlanes.left_processes(config.root, launches):  # a loss comes first
+        for left in doctorlanes.left_processes(config.root, launches):
             check("lane.process", "WARN", *left)
         why = plaintmux.unlistenable(plaintmux.server(config.root))
         if why and chosen == "plain" and plaintmux.tmux(environ):  # what `plainspawn.spawn` refuses

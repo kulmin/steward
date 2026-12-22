@@ -165,10 +165,10 @@ def unlive_folders(root: Path) -> list[tuple[str, ...]]:
 
 
 def left_processes(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
-    """Each process of this user's whose working directory is a deleted lane worktree of this project's, or
-    was below one, with the step (#776): the NAMED largest by memory, then how many more there are. Never by
-    its arguments, which may hold a secret. None in a tree that is there, but a retired lane's: its folder was
-    made again after its retire, which only Linux tells. Doctor asks for none while a worktree is lost."""
+    """Each process of this user's whose working directory is a deleted folder in `local/worktrees/`, or
+    was below one (#776): the NAMED largest by memory, then how many more there are. Never by its arguments,
+    which may hold a secret, and with no step, as steward cannot tell whose it is. None in a tree that is
+    there, but a retired lane's: its folder was made again after its retire, which only Linux tells."""
     top, folders = dispatch.worktrees_dir(root), {}
     try:
         for pid, cwd in process.cwds().items():
@@ -186,12 +186,12 @@ def left_processes(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...
     found: list[tuple[str, ...]] = []
     for pid, (age, mib, program) in largest[:NAMED]:
         said = (
-            f"process {pid}, running for {age} with {mib} MiB, still works in a deleted lane worktree; look "
-            f"at it with `ps -o lstart=,command= -p {pid}`: one the owner uses (a tmux server that lists a "
-            "session of theirs, say) is theirs to close, so name it to them; end any other the lane started"
+            f"process {pid}, running for {age} with {mib} MiB, still works in a deleted folder of the lanes' "
+            "worktrees; steward cannot tell whose it is: it may be a finished lane's leftover, the work of a "
+            "lane that runs or whose worktree was lost, or the owner's (say, a tmux server with a session)"
         )
         line = Marked((said,)).marked("The program", Written(program))
-        found.append(line.marked("The worktree", Written(str(folders[pid]))))
+        found.append(line.marked("The folder", Written(str(folders[pid]))))
     if more := largest[NAMED:]:
-        found.append((f"{len(more)} more, each no larger than those, still work in deleted lane worktrees",))
+        found.append((f"{len(more)} more, each no larger than those, still work in such folders",))
     return found

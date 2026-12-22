@@ -43,10 +43,8 @@ def test_doctor_names_each_process_in_a_deleted_lane_worktree_of_the_project_and
             named[again] = again
             lanerecord.write_record(project, again.name, launches[again.name])
             lanerecord.write_record(project, "lane_01S", {"backend": "plain", "worktree": f"{top}/lane_01S"})
-            for lines in 0, len(named):  # none while a worktree is lost; all when steward's removal took it
-                checks = doctor.diagnose(str(project), dict(os.environ), project)["checks"]
-                assert [check["name"] for check in checks].count("lane.process") == lines
-                lanerecord.update_record(project, "lane_01S", removing="0" * 40)
+            checks = doctor.diagnose(str(project), dict(os.environ), project)["checks"]
+            assert [check["name"] for check in checks].count("lane.process") == len(named)  # a lost one too
         rows = "".join(f"p{child.pid}\nfcwd\nn{os.path.realpath(at)}\n" for at, child in running.items())
         write_script(fake_bin / "lsof", f"cat <<'ROWS'\n{rows}ROWS")
         monkeypatch.setattr(sys, "platform", platform)
@@ -68,7 +66,8 @@ def test_doctor_names_each_process_in_a_deleted_lane_worktree_of_the_project_and
     assert len(found) == len(named), found
     for path, folder in named.items():
         (line,) = [line for line in found if line.startswith(f"process {running[path].pid}, running for ")]
-        assert line.endswith(f". The program: sleep. The worktree: {os.path.realpath(folder)}"), line
+        assert "steward cannot tell whose it is" in line  # so it gives no step to end it
+        assert line.endswith(f". The program: sleep. The folder: {os.path.realpath(folder)}"), line
 
 
 def test_of_many_processes_doctor_names_the_largest_a_blank_name_too_and_counts_the_rest(

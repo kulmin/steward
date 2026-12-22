@@ -568,10 +568,10 @@ takes descriptors.
   whose lane's lock is held, nor a link; a tree Orca moved aside is its lane's. A retire that keeps a tree says
   what it takes too.
 - **Left processes** (`lane.process`): the coordinator's `doctor` warns about each process of this user's whose
-  working directory is a deleted lane worktree of this project, or was below one, by PID, program, age and
-  memory, never its arguments, with the step: the five largest by memory, then a count of the rest (#776).
-  None while `lane.worktree` reports a lost one, which comes first, nor in a tree that is there, but a retired
-  lane's, made again since, which only Linux tells. Steward ends none: one may run the owner's tmux sessions.
+  working directory is a deleted folder in `local/worktrees/`, or was below one, by PID, program, age and
+  memory, never its arguments: the five largest by memory, then a count of the rest (#776). None in a tree
+  that is there, but a retired lane's, made again since, which only Linux tells. Steward ends none and gives no
+  step to, as it cannot tell whose one is: a finished lane's, a lost worktree's lane's, or the owner's.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
   when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and

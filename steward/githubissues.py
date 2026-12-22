@@ -30,7 +30,7 @@ def asked(kept: dict | None) -> str:
 
 def recorded(connection: sqlite3.Connection) -> tuple[dict[str, dict], set[tuple[str, int]]]:
     """What the watcher's events hold: by repo, how its reads stand (`github.issues`), and each issue it
-    announced. How they stand: the second GitHub last changed an issue in before the first read (`since`), the
+    announced. How they stand: the last second GitHub had stamped on an issue at the first read (`since`), the
     issues opened in that very second (`held`), and where the next read goes on from (`cursor`, None for the
     start). One with no time as its `since`, as a synced line may hold any text, counts as none."""
     kept, announced = {}, set()
@@ -70,7 +70,8 @@ def announce(
             read.append((issue, max([issue["createdAt"], *reopened])))
     if not (kept or read or nodes == []):  # a first read that failed: the next poll makes it
         return
-    newest = max((issue["updatedAt"] for issue, _ in read), default=EPOCH)
+    # GitHub may stamp a reopening one second after the `updatedAt` it causes
+    newest = max((max(issue["updatedAt"], opened) for issue, opened in read), default=EPOCH)
     held = [issue["number"] for issue, opened in read if opened == newest]
     now = dict(kept or {"repo": repo.name, "since": newest, "held": held, "cursor": None})
     for issue, opened in read:

@@ -23,7 +23,7 @@ unlimited = prfixtures.unlimited
 
 FIRST, SECOND = "a" * 40, "b" * 40
 OLDER, LATER = "2025-01-01T00:00:00Z", "2026-01-02T00:00:00Z"  # than `OLD`
-LATEST = "2026-01-03T00:00:00Z"
+SOON, LATEST = "2026-01-01T00:00:01Z", "2026-01-03T00:00:00Z"
 
 
 def verdict(said, head, review_id="PRR_1"):
@@ -154,6 +154,7 @@ def test_an_issue_opened_or_reopened_in_a_watched_repo_is_announced_once_across_
 OPENED = {
     "opened in the second of the last change": ([[issue(3)], [issue(3), issue(4)]], [4]),
     "the newest at first, then commented on": ([[issue(3)], [issue(3, changed=LATER)]], []),
+    "open at first, its reopening stamped after its change": ([[issue(3, reopened=[SOON], changed=OLD)]], []),
     "the first ever opened": ([[], [issue(1)]], [1]),
     "open at first, when GitHub could not read it": (["No access", [issue(3)]], []),
 }
@@ -171,7 +172,7 @@ def test_a_watcher_behind_by_more_issues_than_a_page_catches_up_a_page_a_tick_an
     watched.tick([], {"kulmin/app": [issue(0), *(issue(number, opened=OLDER) for number in range(1, 251))]})
     # While it was stopped, 250 issues changed in one second, and one was opened before that and one after
     changed = [issue(number, opened=OLDER, changed=LATER) for number in range(1, 251)]
-    opened = [issue(251, opened="2026-01-01T00:00:01Z"), *changed, issue(252, opened=LATEST)]
+    opened = [issue(251, opened=SOON), *changed, issue(252, opened=LATEST)]
     ticks = []
     for issues in (opened, opened, opened, [*opened, issue(253, opened="2026-01-04T00:00:00Z")]):
         watched.tick([], {"kulmin/app": issues})
@@ -186,6 +187,7 @@ UNREAD = {
     "an issue it cannot read": ([OPEN[0], issue(4, None, LATER), OPEN[2]], None),
     "an error for them all, as a rate limit": ("API rate limit exceeded", None),
     "a cursor it does not take": (OPEN, {"repo": "app", "since": OLD, "held": [3], "cursor": "soon"}),
+    "a kept cursor of another type": (OPEN, {"repo": "app", "since": OLD, "held": [3], "cursor": 7}),
     "a kept time that is none": (OPEN, {"repo": "app", "since": "soon", "held": [3]}),
 }
 

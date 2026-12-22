@@ -326,6 +326,8 @@ Then `steward lane start --environment far` starts a lane there, a gate too, and
 act there.
 When a connection was cut, run again the command home names: it finishes the first, and never does it twice.
 Once that machine has answered 0, the same `lane start` is a new lane and the same `lane send` a new message.
+Each start sent there also updates steward there, once it is answered and without holding it up; what cannot be
+updated stays as it is, and `steward log --kind tool.stuck` at home says why, once per cause, with the step.
 If that machine is gone for good, `steward lane retire <lane> --by-hand` records the lane retired at home alone;
 never use it for one that is only cut off, as the lane's agent would run on there.
 

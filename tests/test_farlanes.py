@@ -77,6 +77,8 @@ def waits(lab, far, lane, exits=1):
 
 
 def test_a_lane_is_started_answered_and_retired_on_the_other_machine_from_home(lab, far):
+    for due in ("", "bogus"):  # refused at home, with nothing on record or sent
+        assert start(lab, "--due", due).returncode == 2 and not sent(lab)
     clock(lab, -60)  # so its start sorts before home's word that it sent it
     lab.set_behaviour("steward lane ask --question 'Which?' --wait 0\n")
     started = start(lab, "--issue", "12")
@@ -221,6 +223,9 @@ def test_a_reply_answers_the_latest_question_home_has_seen_once_and_the_same_wor
     assert "has no ask in the log here yet" in say("yes").stderr
     sync(far, lab.root)
     first = next(iter(lanes.read(far, lane).asks))
+    unset = steward("lane", "reply", lane, "--ask", "", "--body", "yes", cwd=lab.root)
+    assert unset.returncode == 1 and "--ask is empty" in unset.stderr
+    assert "lane.reply" not in kinds(far, lane)
     cut(lab, "after")
     assert f"run the same command with --ask {first} again" in say("yes").stderr
     waits(lab, far, lane, 2)  # it asked again, which home has not seen

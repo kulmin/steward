@@ -373,11 +373,11 @@ def query(
     the fenced ones only with `fenced`, which shows them, as no reader of current state reads one. `kind`
     also matches `<kind>.*`."""
     clauses, values = [] if fenced else [f"NOT {FENCED}"], []
-    if kind:
+    if kind is not None:
         clauses.append("(kind = ? OR substr(kind, 1, ?) = ?)")
         values += [kind, len(kind) + 1, kind + "."]
     for column, value in (("subject", subject), ("host", host), ("actor", actor)):
-        if value:
+        if value is not None:
             clauses.append(f"{column} = ?")
             values.append(value)
     if since:

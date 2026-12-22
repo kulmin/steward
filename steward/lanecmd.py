@@ -87,7 +87,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
         help="with --resume: you stopped its agent, which steward could not stop or nothing here names",
     )
     start.add_argument(
-        "--due", help="when the lane's worker_done is due, as a duration (default: the kind's)"
+        "--due",
+        type=lambda text: expect.duration(text) and text,  # checked here, and sent to a machine as given
+        help="when the lane's worker_done is due, as a duration (default: the kind's)",
     )
     start.add_argument("--agent", choices=config.AGENTS, help="default: dispatch.agent in project.toml")
     start.add_argument("--model", help="the agent's model")
@@ -104,7 +106,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         metavar=("<lane>", "<home>", "<epoch>", "<sha256>", "<shared>"),
         help="on a machine without the lease: start this lane, once, for the host that holds it at that "
         "epoch, with the brief of that sha256, on the plain backend, where project.toml and the kind's rules "
-        "have the sha256 <shared>. Exit 0: started; 4: here already; 5: this id starts nothing any more; "
+        "have the sha256 <shared>. Exit 0: started, or here already; 5: this id starts nothing any more; "
         "1 or 2: refused, and may be sent again",
     )
 
@@ -258,6 +260,8 @@ def send(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     body, lane = _body(args.body, args.given), lanerecord.resolve(root, args.lane)
+    if args.ask is not None:
+        cli.filled(args.ask, "--ask")
     if farlanes.record(root, lane):
         return farlanes.tell(root, lane, args, body, environ)
     state = laneaction.state(root, lane)
@@ -323,13 +327,13 @@ def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     lane = _own_lane(root, environ)
     backend = _backend(root, lane, environ)
     state = laneaction.state(root, lane)
-    if args.resume:
+    if args.resume is not None:
         if args.resume not in state.asks:
             raise Refused(f"lane {lane} has no ask {args.resume}")
         ask_id = args.resume
     else:
         options = [option.strip() for option in (args.options or "").split(",") if option.strip()]
-        ask_id = backend.ask(lane, args.question, options)
+        ask_id = backend.ask(lane, cli.filled(args.question, "--question"), options)
         print(log.inert(ask_id), flush=True)  # before any wait: a kill during the wait never loses the id
     # An agent this steward has no wait for, a newer steward's or a forged start's, waits for no reply here
     agent = state.started.get("agent")

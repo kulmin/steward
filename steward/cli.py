@@ -144,6 +144,8 @@ def _parsed(argv: Sequence[str] | None) -> argparse.Namespace:
         parser.error(
             f"unrecognized arguments ({len(unknown)}), which steward does not repeat: one may be a secret"
         )
+    if "" in (args.project, getattr(args, "dir", None)):  # an unset variable's: never the cwd's project
+        parser.error("the project directory given is empty, so it names no project")
     return args
 
 

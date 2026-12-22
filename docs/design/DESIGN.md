@@ -829,8 +829,8 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   retire first waits 5 s for the processes at work in the tree, as those its agent left there detached, to
   end by themselves (#776). It signals none, as nothing proves one is the lane's: a tmux server the lane was
   the first to start runs the owner's later sessions too. While one is left, or they cannot be listed, the
-  tree stays, and the refusal names each by PID, program, age and memory, with the step, never by its
-  arguments, which may hold a secret.
+  tree stays, and the refusal gives the step and names the ten largest by memory, by PID, program, age and
+  memory, never by their arguments, which may hold a secret, and counts the rest.
   A plain `lane retire`, which the launch record lets act even on a start refused before `lane.started`,
   removes what is left once that is cleared; a retire that cannot remove it all stops the lane
   (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for dead.

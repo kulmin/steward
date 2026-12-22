@@ -84,10 +84,12 @@ def command(pid: int) -> str | None:
 
 def usage(pids: Collection[int]) -> dict[int, tuple[str, int, str]]:
     """The age of each process of `pids` that still runs, as ps writes it (`[[days-]hours:]minutes:seconds`),
-    its memory in MiB and its program's name, as the system cuts it."""
+    its memory in MiB and its program's name, as the system cuts it, `?` for a blank one."""
     listed = _ps("-o", "pid=,etime=,rss=,ucomm=", "-p", ",".join(map(str, pids))) if pids else ""
     rows = (line.split(None, 3) for line in listed.splitlines())
-    return {int(pid): (age, int(kib) // 1024, program.strip()) for pid, age, kib, program in rows}
+    return {
+        int(pid): (age, int(kib) // 1024, "".join(program).strip() or "?") for pid, age, kib, *program in rows
+    }
 
 
 def locking(path: Path) -> tuple[int, str] | None:

@@ -16,10 +16,7 @@ from helpers import soon, steward
 from orcafixtures import KEY, data_of
 from systemfixtures import needs, write_script
 
-from steward import dispatch, doctor, doctorlanes, laneprocesses, lanerecord, process
-
-STEP = "unless it is the owner's to close (a shell, an editor, a tmux server), end it: once `ps -o "
-STEP += "lstart=,command= -p <pid>` still shows it, run `kill <pid>`, then `kill -9 <pid>` if it runs on"
+from steward import dispatch, doctor, doctorlanes, laneprocesses, lanerecord, log, process
 
 
 def test_the_ack_of_a_done_keeps_the_tree_a_process_of_the_lane_works_in_and_names_it(either_lab):
@@ -45,8 +42,9 @@ def test_the_ack_of_a_done_keeps_the_tree_a_process_of_the_lane_works_in_and_nam
         assert process.start_time(pid) and worktree.is_dir() and lab.status(lane) == "stopped", acked.stderr
     finally:
         os.kill(pid, signal.SIGKILL)
-    why = f"processes still work in the worktree {worktree}, so it stays; for each, {STEP}; then retire the "
-    why += f"lane. The processes: {pid} (tail), running for "
+    why = f"processes still work in the worktree {worktree}, so it stays; for each, {laneprocesses.STEP}; "
+    why += "leave the lane stopped until none is left, then retire it. The processes: "
+    why += f"{pid} (tail), running for "
     (said,) = acked.stderr.splitlines()
     assert said.startswith(f"steward lane retire: stopped {lane}, not retired, its worktree kept (")
     assert re.search(re.escape(why) + r"[\d:-]+ with \d+ MiB$", said), said
@@ -77,6 +75,24 @@ def test_a_tree_stays_where_the_processes_cannot_be_listed(tmp_path, monkeypatch
     monkeypatch.setattr(process, "cwds", unlisted)
     said = "".join(laneprocesses.left(tmp_path))
     assert "cannot tell whether a process still works in" in said and said.endswith(": lsof cannot run")
+
+
+def test_a_process_with_a_blank_name_is_named_by_its_pid_age_and_memory(fake_bin):
+    write_script(fake_bin / "ps", "echo '     12    01:02  4096  '")  # as procps prints one
+    assert ["".join(said) for said in laneprocesses.named([12]).values()] == [
+        "12 (?), running for 01:02 with 4 MiB"
+    ]
+
+
+def test_of_many_processes_the_log_keeps_the_step_and_the_largest(tmp_path, monkeypatch, fake_bin):
+    pids = range(1000001, 1000101)
+    monkeypatch.setattr(laneprocesses, "WAIT", 0)
+    monkeypatch.setattr(process, "inside", lambda top: ([(pid, "sleep 9") for pid in pids], []))
+    rows = "".join(f"{pid} 01:02 {(pid - 1000000) * 1024} sleep\n" for pid in pids)
+    write_script(fake_bin / "ps", f"cat <<'ROWS'\n{rows}ROWS")
+    said = log.fitted(*laneprocesses.left(tmp_path))
+    assert laneprocesses.STEP in said and said.endswith(" and 90 more")
+    assert re.findall(r"(\d+) \(sleep\)", said) == [str(pid) for pid in reversed(pids[-10:])]
 
 
 # Doctor's own project root, in place of conftest's
@@ -123,7 +139,7 @@ def test_doctor_names_each_process_in_a_deleted_lane_worktree_of_the_project_and
             child.wait()
     assert len(found) == len(named), found
     for path, folder in named.items():
-        what = f"a process still works in a lane's worktree that is deleted: {STEP}. The process: "
-        what += f"{running[path].pid} (sleep), running for "
+        what = f"a process still works in a lane's worktree that is deleted: {laneprocesses.STEP}. The "
+        what += f"process: {running[path].pid} (sleep), running for "
         (line,) = [line for line in found if line.startswith(what)]
         assert line.endswith(f" MiB. The worktree: {os.path.realpath(folder)}"), line

@@ -2235,6 +2235,15 @@ and never repeats an unchanged state:
   per Run and remedy, until a pull Orca answered leaves it out, when it cannot pull a Run of live Orca lanes
   or a kept Run (above): Orca's refusal names a new request each time, so a refusal alone says nothing new,
   but a Run whose last lane retires while the watcher runs is said again as kept, with its remedy (#153).
+  A refusal that lasts is said once more, though a passing one was said before it, with a step that works
+  while the watcher runs: once 30 ticks in a row (5 minutes at the default interval, past a restart of Orca's
+  app) had their pull of the Run refused, and again only after a pull of it worked, or by a watcher started
+  again, which says both lines anew. Ticks are counted and no time is compared, as time that passes with no
+  tick, in a sleep or a restart, says nothing of a refusal; a pull that waited, or holds its batch, was
+  answered and starts the count again, as does one Orca answered before it refused a later check of the same
+  tick or gave it no answer, and one Orca did not answer at all does neither. A lone Run is pulled, so
+  counted, whoever coordinates it; of several, one that Orca says another terminal coordinates is not. A
+  watcher's renewal keeps the remedy it said, that step included, and starts the count again (#783).
   An inbox entry is a lane's `lane.done`, `lane.ask` or `lane.escalation`, or an `inbox.message`; under Orca
   the watcher first pulls the coordinator's mailbox into the log (above), so both backends deliver the same
   lines. A delivery

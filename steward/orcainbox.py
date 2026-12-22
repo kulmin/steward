@@ -69,10 +69,10 @@ class OrcaInbox:
         `inbox.message` (`_request`). A message it holds, a wait cut off (`orca.Ended`) and a pull that dies
         before it logged the batch leave the id on record, and the next pull asks Orca again under it, which
         answers the same batch, and logs what no event records yet, or, when Orca refuses it as asked with
-        other arguments, logs it from the Run's history as its batch and takes anew (#639); a drain's pull,
-        which never waits, asks a check on record that waits only for as long as a check that does not wait
-        takes, plus REPLAY_WAIT, so it reaches Orca however slowly the CLI starts, and a check it cuts off
-        stays on record, held. A
+        other arguments, logs it from the Run's history as its batch and takes anew (#639), or, when Orca
+        refuses it as cut off by its own end, takes anew (#772); a drain's pull, which never waits, asks a
+        check on record that waits only for as long as a check that does not wait takes, plus REPLAY_WAIT, so
+        it reaches Orca however slowly the CLI starts, and a check it cuts off stays on record, held. A
         message of a lane whose `lane.dispatched` is not written yet holds the batch, so it is never logged
         without its lane, and so does, in the watcher's pull, one of a lane whose lock is still held after its
         wait (`_record`); a drain's refuses, naming the lane, as any command does (`lanelock.locked`). It
@@ -115,17 +115,18 @@ class OrcaInbox:
             except orca.Ended:  # its id stays on record, so the next pull asks for what it took
                 return None if interval else Marked((f"the check on record did not answer in {every:.1f} s",))
             except orca.OrcaError as error:
-                if not (replay and error.code == orca.MISMATCH):
+                if not (replay and error.code in (orca.MISMATCH, orca.UNKNOWN)):
                     raise
                 # Refused as asked with other arguments (another CLI after an upgrade, #639): Orca refuses
                 # before it reads anything, and its take marks a batch read in the transaction that keeps its
                 # answer under the id (orca-ide 1.4.310's `finalizeMailboxDelivery`), so that batch is only in
                 # the Run's history now. Log it as a batch, oldest first; the check is then forgotten, and the
                 # pull takes anew under a new id. A heartbeat is left out: a `worker_done` marks its
-                # dispatch's heartbeats read, so the history holds ones no pull took.
-                messages = [
-                    m for m in reversed(orcamessages.messages(self.environ, run)) if m.type != "heartbeat"
-                ]
+                # dispatch's heartbeats read, so the history holds ones no pull took. Refused for ever, as
+                # Orca died under it before that transaction, it took nothing, so the new take finds all of it
+                # unread, oldest first, where the history holds only the newest (#772).
+                history = orcamessages.messages(self.environ, run) if error.code == orca.MISMATCH else []
+                messages = [message for message in reversed(history) if message.type != "heartbeat"]
             if messages:
                 if spare:  # what wakes no wait as the batch is logged, nor as the next tick starts (#634)
                     spare.hold(self.environ, run, interval * WAITS)

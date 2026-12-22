@@ -88,8 +88,9 @@ class OrcaInbox:
         on the first batch that holds a message other than a heartbeat; until one comes, it waits on only
         until one interval after it started, when the watcher's next tick is due. An entry no Orca message
         brings (a plain lane's report) ends the long wait at the next interval, so it too is delivered within
-        one."""
-        due, deadline = False, time.monotonic() + interval
+        one. An error after a check Orca answered ends the watcher's pull with None, as it was answered,
+        and the next one asks again (#783)."""
+        due, answered, deadline = False, False, time.monotonic() + interval
         wait = lanelock.LOCK_WAIT if interval else None  # only the watcher's pull (`interval`) holds quietly
         while True:
             span = max(0.0, deadline - time.monotonic()) if due else interval * WAITS
@@ -115,6 +116,8 @@ class OrcaInbox:
             except orca.Ended:  # its id stays on record, so the next pull asks for what it took
                 return None if interval else Marked((f"the check on record did not answer in {every:.1f} s",))
             except orca.OrcaError as error:
+                if answered and interval:
+                    return None
                 if not (replay and error.code in (orca.MISMATCH, orca.UNKNOWN)):
                     raise
                 # Refused as asked with other arguments (another CLI after an upgrade, #639): Orca refuses
@@ -127,6 +130,9 @@ class OrcaInbox:
                 # unread, oldest first, where the history holds only the newest (#772).
                 history = orcamessages.messages(self.environ, run) if error.code == orca.MISMATCH else []
                 messages = [message for message in reversed(history) if message.type != "heartbeat"]
+                answered = error.code == orca.MISMATCH  # by the history; an UNKNOWN answers nothing
+            else:
+                answered = True
             if messages:
                 if spare:  # what wakes no wait as the batch is logged, nor as the next tick starts (#634)
                     spare.hold(self.environ, run, interval * WAITS)

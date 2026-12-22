@@ -179,17 +179,20 @@ def test_a_watcher_says_a_run_it_cannot_pull_once_though_orca_once_did_not_answe
 @pytest.fixture
 def ticks(project, monkeypatch):
     """Tick a new inbox watcher `times` times over the Run of the live lane `lane_x`, each check of it
-    refused, or answered `answer`; returns whether each NOPULL so far names the step of a lasting refusal."""
+    refused, or answered `answer`, with `cut` only the first; returns whether each NOPULL so far
+    names the step of a lasting refusal."""
     lanerecord.write_record(project, "lane_x", {"backend": "orca", "run": "run_a"})
     monkeypatch.setattr(inbox.orcaworkers, "current_run", lambda *_, **__: "run_a")
     monkeypatch.setattr(inboxwatch, "_SAID", {})
     monkeypatch.setattr(inboxwatch, "_REFUSED", {})
 
-    def tick(times, answer=None):
+    def tick(times, answer=None, cut=False):
         def check(*args, **kwargs):
+            nonlocal answer
             if answer is None:
                 raise inbox.orca.OrcaError("orchestration check: ", said=Written("refused"))
-            return answer
+            given, answer = answer, None if cut else answer
+            return given
 
         monkeypatch.setattr(orcamessages, "check", check)
         for _ in range(times):
@@ -200,7 +203,8 @@ def ticks(project, monkeypatch):
     return tick
 
 
-def test_a_refusal_that_lasts_is_said_once_though_a_passing_one_was_and_again_once_a_pull_worked(ticks):
+@pytest.mark.parametrize("cut", [False, True], ids=["answered", "answered-then-refused-in-one-tick"])
+def test_a_refusal_that_lasts_is_said_once_though_a_passing_one_was_and_again_once_a_pull_worked(ticks, cut):
     # #772: a restart of Orca's app used up the Run's one NOPULL, and the refusal that then came at every tick
     # for five hours was silent. A renewal of the watcher's code keeps what was said, not the count.
     assert ticks(inboxwatch.LASTS - 1) == [False]
@@ -208,7 +212,7 @@ def test_a_refusal_that_lasts_is_said_once_though_a_passing_one_was_and_again_on
     assert ticks(inboxwatch.LASTS + 1) == [False, True]
     inboxwatch._REFUSED.clear()  # as after a renewal
     assert ticks(inboxwatch.LASTS + 1) == [False, True]
-    assert ticks(1, answer=[]) == [False, True]
+    assert ticks(1, answer=[], cut=cut) == [False, True]
     assert ticks(inboxwatch.LASTS) == [False, True, False, True]
 
 

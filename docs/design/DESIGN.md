@@ -2240,7 +2240,8 @@ and never repeats an unchanged state:
   app) had their pull of the Run refused, and again only after a pull of it worked, or by a watcher started
   again, which says both lines anew. Ticks are counted and no time is compared, as time that passes with no
   tick, in a sleep or a restart, says nothing of a refusal; a pull that waited, or holds its batch, was
-  answered and starts the count again, and one Orca did not answer does neither. A lone Run is pulled, so
+  answered and starts the count again, as does one Orca answered before it refused a later check of the same
+  tick or gave it no answer, and one Orca did not answer at all does neither. A lone Run is pulled, so
   counted, whoever coordinates it; of several, one that Orca says another terminal coordinates is not. A
   watcher's renewal keeps the remedy it said, that step included, and starts the count again (#783).
   An inbox entry is a lane's `lane.done`, `lane.ask` or `lane.escalation`, or an `inbox.message`; under Orca

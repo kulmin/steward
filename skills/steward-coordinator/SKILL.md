@@ -96,6 +96,11 @@ Every wake runs the same steps, in one turn:
    - `HEAD`, `REVIEW`, `CI`, `MERGED` or `CLOSED` from `watch github`: a PR's new head (gate it), a review
      on its head, CI passed or failed on it, its merge or close. Dispatch what comes next as for a done, in
      step 6, so a done drained beside it is acknowledged first.
+   - `ISSUE <repo>#<N> <title>` from `watch github`: an issue opened or reopened in a watched repo, often
+     filed by another project's coordinator, said once. Triage it in this turn: set its milestone, then
+     dispatch a lane for it in step 6 or record why it waits (`steward note --subject issue:<N>`). Issues
+     already open when the watcher first polled a repo are never announced, so at your first start read
+     that repo's open issues once (`gh issue list`).
    - `ALERT <check> <summary>` from `watch checks`: one of the project's own checks started failing, and
      the summary is the first line it printed. Act on it (an investigate lane, or the owner when it is
      theirs); it alerts once, and `CLEAR <check>` says it recovered. `steward now` lists each check failing

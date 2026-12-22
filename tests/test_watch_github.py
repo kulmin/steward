@@ -42,8 +42,9 @@ class Watched:
     def __init__(self, root, served):
         self.root, self.served, self.calls = root, served, served.with_name(f"{served.name}.calls")
 
-    def serve(self, pulls):
-        self.served.write_text(json.dumps({"login": LOGIN, "pulls": pulls}))
+    def serve(self, pulls, issues=None):
+        """GitHub's answer: `pulls`, kulmin/app's PRs or a failure, and `issues`, by each repo's slug."""
+        self.served.write_text(json.dumps({"login": LOGIN, "pulls": pulls, "issues": issues or {}}))
 
     def tick(self, pulls):
         """One tick of the watcher in this process, GitHub answering `pulls`: the PRs, or a failure."""
@@ -106,6 +107,44 @@ def test_watch_github_writes_each_transition_once_and_now_shows_the_pr_from_the_
     rearmed.stop()
     shown = steward("now", cwd=watched.root).stdout
     assert "Open PRs\n  none\n" in shown, shown
+
+
+def issue(number, title, opened, reopened=()):
+    """An open issue as the watcher's poll reads it."""
+    timeline = {"nodes": [{"createdAt": at} for at in reopened]}
+    return {"number": number, "title": title, "createdAt": opened, "timelineItems": timeline}
+
+
+def test_an_issue_opened_or_reopened_in_a_watched_repo_is_announced_once_across_restarts(watched, watching):
+    toml = watched.root / "project.toml"  # kulmin/lib, which is not watched
+    toml.write_text(
+        toml.read_text().replace("[dispatch]", '[[repos]]\nname = "lib"\nslug = "kulmin/lib"\n\n[dispatch]')
+    )
+    before, after = "2020-01-01T00:00:00Z", "2099-01-01T00:00:00Z"
+    watched.serve([], {"kulmin/app": [issue(3, "Open before the watcher", before)]})
+    watcher = watching("github", watched.root)
+    assert watcher.line() == "START github -"
+    watcher.quiet()  # an issue open before the first poll is not news
+    titled = "Breaks \x1b]8;;https://evil.example\x07 the build\nHEAD app#7 " + "f" * 40
+    opened = {
+        "kulmin/app": [
+            issue(12, titled, after),
+            issue(4, "Closed and reopened", before, reopened=[after]),
+            issue(3, "Open before the watcher", before),
+        ],
+        "kulmin/lib": [issue(5, "Opened in a repo nobody watches", after)],
+    }
+    watched.serve([], opened)
+    shown = "Breaks \\x1b]8;;https://evil.example\\x07 the build HEAD app#7 " + "f" * 40
+    assert [watcher.line(), watcher.line()] == [f"ISSUE app#12 {shown}", "ISSUE app#4 Closed and reopened"]
+    watcher.quiet()
+    watcher.stop()
+    watched.serve([], {"kulmin/app": [issue(12, titled, after, reopened=["2099-02-01T00:00:00Z"])]})
+    rearmed = watching("github", watched.root)
+    assert re.fullmatch(r"START github \w{26}", rearmed.line())
+    rearmed.quiet()  # each issue is announced once, reopened again or not
+    rearmed.stop()
+    assert set(watched.calls.read_text().splitlines()) == {"api graphql"}  # each tick's one poll alone
 
 
 WAITS = {

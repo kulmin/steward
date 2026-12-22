@@ -1,7 +1,7 @@
-"""`steward watch github`: the project's one GitHub poller, one GraphQL request a tick for the open PRs of
-every repo project.toml marks `watch = true`, which writes each PR's transitions as events and fills the
-cache's `prs` mirror; and the readers of both, never GitHub: `steward pr wait <N> --head <sha>` (`wait`) and
-`steward now` (`view`)."""
+"""`steward watch github`: the project's one GitHub poller, one GraphQL request a tick for the open PRs and
+the latest issues of every repo project.toml marks `watch = true`, which writes each PR's transitions and
+each issue opened or reopened as events and fills the cache's `prs` mirror; and the readers of both, never
+GitHub: `steward pr wait <N> --head <sha>` (`wait`) and `steward now` (`view`)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from steward import cache, ci, clock, config, events, github, lanes, log, renewal, watch
+from steward import cache, ci, clock, config, events, github, githubissues, lanes, log, renewal, watch
 from steward.gate import latest_on, verdict_reviews, verdicts_of
 from steward.refusals import Marked, Refusal, Written, parts
 
@@ -63,7 +63,7 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
     if not repos:
         return
     with closing(cache.refresh(root)) as connection:
-        history = _history(connection)
+        history, announced = _history(connection), githubissues.announced(connection)
 
     def limited(error: Refusal) -> bool:
         """Whether `error` is a rate-limited answer, which it backs off from and says so."""
@@ -95,6 +95,8 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
         alias, found = f"r{index}", answer["data"][f"r{index}"]
         if found is None:  # GitHub could not answer for the repo: an error said why
             continue
+        if issues := found.pop("issues"):  # else an error said why
+            githubissues.announce(root, environ, repo, issues["nodes"], announced.get(repo.name), moment)
         listed = [
             ((alias, "pulls", "nodes", place), pull) for place, pull in enumerate(found.pop("pulls")["nodes"])
         ]
@@ -138,8 +140,9 @@ def _say(*said: str) -> None:
 
 
 def _query(repos: list[config.Repo], history: dict) -> str:
-    """One request for every repo's open PRs, the first 100, and each PR the events leave open, by number:
-    the one whose state says merged or closed. A slug is only what `config.SLUG` admits, a number an int."""
+    """One request for every repo's open PRs, the first 100, each PR the events leave open, by number: the
+    one whose state says merged or closed, and its latest issues (`githubissues.ISSUES`). A slug is only what
+    `config.SLUG` admits, a number an int."""
     queried = []
     for index, repo in enumerate(repos):
         owner, name = repo.slug.split("/")
@@ -149,7 +152,9 @@ def _query(repos: list[config.Repo], history: dict) -> str:
             if each == repo.name and not prior["ended"]
         )
         pulls = f"pulls: pullRequests(states: OPEN, first: 100) {{ nodes {{ ...pull }} }}{known}"
-        queried.append(f'r{index}: repository(owner: "{owner}", name: "{name}") {{ {pulls} }}')
+        queried.append(
+            f'r{index}: repository(owner: "{owner}", name: "{name}") {{ {pulls} {githubissues.ISSUES} }}'
+        )
     return f"query {{ viewer {{ login }} {' '.join(queried)} }}\nfragment pull on PullRequest {{ {PULL} }}"
 
 
@@ -348,14 +353,16 @@ def view(root: Path, connection: sqlite3.Connection, moment: datetime.datetime) 
 
 
 watch.WATCHERS["github"] = watch.Watcher(
-    "HEAD, REVIEW, CI, MERGED and CLOSED for the PRs of each repo project.toml marks `watch = true`, polled "
-    "in one GraphQL request a tick into the cache's prs mirror, which `steward now` and `pr wait` read",
+    "HEAD, REVIEW, CI, MERGED and CLOSED for the PRs of each repo project.toml marks `watch = true`, and "
+    "ISSUE for each issue opened or reopened there, polled in one GraphQL request a tick into the cache's "
+    "prs mirror, which `steward now` and `pr wait` read",
     {
         "github.head": "HEAD",
         "github.review": "REVIEW",
         "github.ci": "CI",
         "github.merged": "MERGED",
         "github.closed": "CLOSED",
+        "github.issue": "ISSUE",
     },
     _tick,
     interval=60.0,

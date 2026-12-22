@@ -67,6 +67,8 @@ SHAPES = {
     "lane.undelivered": {"messages": [str]},
     "github.head": {"head": str},
     "github.review": {"review": str},
+    "github.issue": {"repo": str, "issue": int},
+    "github.issues": {"repo": str, "since": str, "held": [int], "cursor": str},
     "run.started": {"run": str, "backend": str},
     "run.ended": {"run": str, "host": str, "epoch": int},
 }

@@ -112,10 +112,10 @@ FENCED_READERS = {
     ),
     "issues announced": (
         [],
-        ("github.issues", "monitor:github", {"repo": "app", "since": T0, "issues": [3]}),
+        ("github.issues", "monitor:github", {"repo": "app", "since": T0, "held": [3]}),
         [],
-        lambda root: read(root, githubissues.announced),
-        {},
+        lambda root: read(root, githubissues.recorded),
+        ({}, set()),
     ),
     "lane exited": (
         [("lane.started", {"lane": LANE, "kind": "author", "backend": "plain", "branch": "x"})],

@@ -2383,6 +2383,9 @@ and never repeats an unchanged state:
   `monitor:github` (`github.head`, `.review`, `.ci`, `.merged`, `.closed`, subject `pr:<repo>#<N>`), and the
   watcher reads what it already wrote from those events, folded in the log's order, never from the mirror,
   so a restart or a cache rebuild writes no transition twice.
+- It prints `ISSUE <repo>#<N> <title>` once for each issue opened or reopened since its first poll of the repo
+  (`github.issue`). The same request reads the open issues, the next 100 changed since the last read, whose
+  end `github.issues` keeps, so a restart reads on from there (#773).
 - Each tick also writes the cache's `prs` mirror (§3): per PR its title, state, head, every check on the head
   (paged past the first 100) and the last gate verdict line on the head by the account it polls as, among
   all the PR's reviews (paged too, when there are more than 100), with

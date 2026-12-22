@@ -1,7 +1,7 @@
-"""`steward watch github`: the project's one GitHub poller, one GraphQL request a tick for the open PRs and
-the latest issues of every repo project.toml marks `watch = true`, which writes each PR's transitions and
-each issue opened or reopened as events and fills the cache's `prs` mirror; and the readers of both, never
-GitHub: `steward pr wait <N> --head <sha>` (`wait`) and `steward now` (`view`)."""
+"""`steward watch github`: the project's one GitHub poller, one GraphQL request a tick for the open PRs of
+every repo project.toml marks `watch = true`, which writes each PR's transitions as events and fills the
+cache's `prs` mirror, and for its issues (`githubissues`); and the readers of both, never GitHub: `steward
+pr wait <N> --head <sha>` (`wait`) and `steward now` (`view`)."""
 
 from __future__ import annotations
 
@@ -53,17 +53,17 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
     """Poll the open PRs of every watched repo, and those the watcher's events leave open, in one GraphQL
     request; write each transition the events do not hold yet, and the mirror, each row fresh for two
     intervals. A rate-limited answer, to the poll or to a read of a PR's checks or reviews past the first
-    100, or of the issues past the first 100, backs off, twice as long each time in a row up to BACKOFF, said
-    in one line, and the tick reads no more, keeping the PRs it read. A part of the answer GitHub gives an
-    error for instead, a PR or a repo, is skipped and the error said once, and a PR asked for by number that
-    GitHub does not find is closed; every other PR is written as ever."""
+    100, backs off, twice as long each time in a row up to BACKOFF, said in one line, and the tick reads no
+    more, keeping the PRs it read. A part of the answer GitHub gives an error for instead, a PR or a repo, is
+    skipped and the error said once, and a PR asked for by number that GitHub does not find is closed; every
+    other PR is written as ever. The issues come last, so nothing their read meets costs a PR its events."""
     if time.monotonic() < _LIMITED["until"]:
         return
     repos = [repo for repo in config.load(root).repos if repo.watch]
     if not repos:
         return
     with closing(cache.refresh(root)) as connection:
-        history, announced = _history(connection), githubissues.announced(connection)
+        history, (kept, announced) = _history(connection), githubissues.recorded(connection)
 
     def limited(error: Refusal) -> bool:
         """Whether `error` is a rate-limited answer, which it backs off from and says so."""
@@ -77,7 +77,7 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
 
     try:
         answer = json.loads(
-            github.gh("api", "graphql", "-f", f"query={_query(repos, history)}", partial=True)
+            github.gh("api", "graphql", "-f", f"query={_query(repos, history, kept)}", partial=True)
         )
     except Refusal as error:
         if limited(error):
@@ -95,13 +95,6 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
         alias, found = f"r{index}", answer["data"][f"r{index}"]
         if found is None:  # GitHub could not answer for the repo: an error said why
             continue
-        if issues := found.pop("issues"):  # else an error said why
-            try:
-                githubissues.announce(root, environ, repo, issues, announced.get(repo.name))
-            except Refusal as error:  # the read of its issues past the first 100 failed
-                if held := limited(error):
-                    break
-                _say(f"skipped {repo.name}'s issues: ", *parts(error))
         listed = [
             ((alias, "pulls", "nodes", place), pull) for place, pull in enumerate(found.pop("pulls")["nodes"])
         ]
@@ -133,6 +126,9 @@ def _tick(root: Path, environ: dict[str, str], interval: float, *_) -> None:
         connection.executemany("INSERT OR REPLACE INTO prs VALUES (?,?,?,?,?,?,?,?,?)", rows)
         connection.executemany("DELETE FROM prs WHERE repo_id = ? AND number = ?", gone)
         connection.execute("COMMIT")
+    for index, repo in enumerate(repos):
+        page = (answer["data"][f"i{index}"] or {}).get("issues")
+        githubissues.announce(root, environ, repo, page, kept.get(repo.name), announced)
 
 
 def _say(*said: str) -> None:
@@ -144,10 +140,10 @@ def _say(*said: str) -> None:
         print(log.shown(line), file=sys.stderr, flush=True)
 
 
-def _query(repos: list[config.Repo], history: dict) -> str:
-    """One request for every repo's open PRs, the first 100, each PR the events leave open, by number: the
-    one whose state says merged or closed, and its latest issues (`githubissues.ISSUES`). A slug is only what
-    `config.SLUG` admits, a number an int."""
+def _query(repos: list[config.Repo], history: dict, kept: dict[str, dict]) -> str:
+    """One request for every repo's open PRs, the first 100, and each PR the events leave open, by number:
+    the one whose state says merged or closed. A slug is only what `config.SLUG` admits, a number an int. Its
+    issues (`githubissues.asked`) are under a name of their own, as an error on them nulls all it holds."""
     queried = []
     for index, repo in enumerate(repos):
         owner, name = repo.slug.split("/")
@@ -157,9 +153,9 @@ def _query(repos: list[config.Repo], history: dict) -> str:
             if each == repo.name and not prior["ended"]
         )
         pulls = f"pulls: pullRequests(states: OPEN, first: 100) {{ nodes {{ ...pull }} }}{known}"
-        queried.append(
-            f'r{index}: repository(owner: "{owner}", name: "{name}") {{ {pulls} {githubissues.ISSUES} }}'
-        )
+        of = f'repository(owner: "{owner}", name: "{name}")'
+        issues = githubissues.asked(kept.get(repo.name))
+        queried.append(f"r{index}: {of} {{ {pulls} }} i{index}: {of} {{ {issues} }}")
     return f"query {{ viewer {{ login }} {' '.join(queried)} }}\nfragment pull on PullRequest {{ {PULL} }}"
 
 
@@ -169,9 +165,9 @@ def _history(connection: sqlite3.Connection) -> dict[tuple[str, int], dict]:
     events, never the mirror, which a rebuild empties, so none is written twice."""
     history: dict[tuple[str, int], dict] = {}
     rows = connection.execute(
-        "SELECT kind, data FROM events WHERE actor = 'monitor:github'"
+        "SELECT kind, data FROM events WHERE actor = ?"
         f" AND kind IN ({','.join('?' * len(GITHUB))}) AND NOT {cache.FENCED} ORDER BY hlc, host, id",
-        GITHUB,
+        (githubissues.ACTOR, *GITHUB),
     )
     for row in rows:
         data = lanes.event_data(row)
@@ -284,9 +280,8 @@ def _transitions(
 def _write(root: Path, environ: dict[str, str], repo: config.Repo, number: int, kind: str, text: str, **data):
     """Write the watcher's event of `kind` on PR `number` of `repo`."""
     data = {"repo": repo.name, "pr": number, "text": text, **data}
-    events.append(
-        root, kind, actor="monitor:github", subject=f"pr:{repo.name}#{number}", data=data, environ=environ
-    )
+    actor, subject = githubissues.ACTOR, f"pr:{repo.name}#{number}"
+    events.append(root, kind, actor=actor, subject=subject, data=data, environ=environ)
 
 
 def _mirrored(

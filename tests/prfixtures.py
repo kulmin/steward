@@ -11,22 +11,24 @@ from helpers import steward
 from lanefixtures import build, git
 from systemfixtures import write_script
 
-from steward import cache, githubissues, githubwatch, locks, safefiles
+from steward import cache, githubwatch, locks, safefiles
 
 # The reads `pr ready` makes, served from $FAKE_GH: each paginated one as its pages, of which a call without
 # --paginate gets the first alone. A page that is a string fails the read with it, after the pages before it,
 # as gh fails on a later page. The watcher's poll is answered from the PRs `pulls` holds, open or not, for the
 # one repo it names, each PR it asks for by number too, the first 100 checks on each head and the last 100
-# reviews of each PR, as GitHub answers, and each repo's issues from `issues`, by its slug, paged: a number
-# `pulls` lacks is an error beside the rest, which fails gh, and a string fails it all. The checks on a head
-# and the reviews of a PR are paged too, and a check or a review that is a string fails that read with it. The
-# base's ref and each comparison are answered from the lab's origin repository, $FAKE_ORIGIN, as GitHub
-# answers them: the three-dot diff, renames detected, at most 300 files; a read of the base's ref after the
-# first is served `moved` instead, when it is set, as a base that moved meanwhile; a `pr view` after the first
-# serves the fields of `later` instead, when it is set, as a PR edited meanwhile. A repo's name is answered
-# from `renamed`, the current names by former name, in lower case otherwise, as GitHub names it, case aside.
-# `pr merge` writes its arguments to $FAKE_GH.merged as JSON, and merges nothing. Every call is logged, one
-# line each, in $FAKE_GH.calls. Any other call, such as another write, fails.
+# reviews of each PR, as GitHub answers: a number `pulls` lacks is an error beside the rest, which fails gh,
+# and a string fails it all. Each repo's issues come from `issues`, by its slug, 100 at a time in the order of
+# their last change and number, which its cursors hold, as GitHub's do: an issue whose title is null cannot be
+# read, and a cursor of another form, or a string for the issues, is an error in their place. The checks on a
+# head and the reviews of a PR are paged too, and a check or a review that is a string fails that read with
+# it. The base's ref and each comparison are answered from the lab's origin repository, $FAKE_ORIGIN, as
+# GitHub answers them: the three-dot diff, renames detected, at most 300 files; a read of the base's ref after
+# the first is served `moved` instead, when it is set, as a base that moved meanwhile; a `pr view` after the
+# first serves the fields of `later` instead, when it is set, as a PR edited meanwhile. A repo's name is
+# answered from `renamed`, the current names by former name, in lower case otherwise, as GitHub names it, case
+# aside. `pr merge` writes its arguments to $FAKE_GH.merged as JSON, and merges nothing. Every call is logged,
+# one line each, in $FAKE_GH.calls. Any other call, such as another write, fails.
 FAKE_GH = """import json, os, re, sys
 args, served = sys.argv[1:], json.load(open(os.environ["FAKE_GH"]))
 with open(os.environ["FAKE_GH"] + ".calls", "a") as calls:
@@ -54,12 +56,7 @@ def paged(nodes, connection):
         info = {"hasNextPage": at + 100 < len(nodes), "endCursor": str(at + 100)}
         page = {"pageInfo": info, "nodes": nodes[at : at + 100]}
         print(json.dumps({"data": {"node": {connection: page}}}))
-def issues(slug, at):
-    nodes = served.get("issues", {}).get(slug, [])
-    info = {"hasNextPage": at + 100 < len(nodes), "endCursor": str(at + 100)}
-    return {"pageInfo": info, "nodes": nodes[at : at + 100]}
 node = next((arg.removeprefix("id=") for arg in args if arg.startswith("id=")), None)
-given = dict(arg.split("=", 1) for arg in args if "=" in arg and not arg.startswith("query="))
 if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
     if isinstance(served["pulls"], str):
         sys.exit(served["pulls"])
@@ -73,14 +70,29 @@ if args[:2] == ["api", "graphql"] and "fragment pull " in args[-1]:
         if n not in pulls
     ]
     answer = {"data": {"viewer": {"login": served["login"]}, "r0": repo}}
-    for alias, owner, name in re.findall(r'(r\\d+): repository\\(owner: "(.+?)", name: "(.+?)"\\)', args[-1]):
-        answer["data"].setdefault(alias, {"pulls": {"nodes": []}})["issues"] = issues(f"{owner}/{name}", 0)
+    asked = r'(i\\d+): repository\\(owner: "(.+?)", name: "(.+?)"\\) { issues\\(states: OPEN, '
+    asked += r"(last|first): 100(?:, after: (.+?))?, orderBy"
+    for alias, owner, name, end, after in re.findall(asked, args[-1]):
+        issues, after = served.get("issues", {}).get(f"{owner}/{name}", []), json.loads(after or "null") or ""
+        if after and not re.fullmatch(r"\\S{20} \\d{4}", after):
+            issues = f"{after} does not appear to be a valid cursor."
+        if isinstance(issues, str):
+            errors.append({"path": [alias, "issues"], "message": issues})
+            answer["data"][alias] = None
+            continue
+        nodes = {f"{each['updatedAt']} {each['number']:04}": each for each in issues}
+        edges = [{"cursor": key, "node": nodes[key]} for key in sorted(nodes) if key > after]
+        page = {"hasNextPage": end == "first" and len(edges) > 100}
+        edges = edges[-100:] if end == "last" else edges[:100]
+        page["endCursor"] = edges[-1]["cursor"] if edges else None
+        for place, edge in enumerate(edges):
+            if edge["node"]["title"] is None:
+                errors.append({"path": [alias, "issues", "edges", place, "node"], "message": "no issue"})
+                edge["node"] = None
+        answer["data"][alias] = {"issues": {"pageInfo": page, "edges": edges}}
     print(json.dumps(answer | ({"errors": errors} if errors else {})))
     if errors:
         sys.exit("gh: GraphQL: " + errors[0]["message"])
-elif args[:2] == ["api", "graphql"] and "endCursor" in given and "owner" in given:
-    page = issues(f"{given['owner']}/{given['name']}", int(given["endCursor"]))
-    print(json.dumps({"data": {"repository": {"issues": page}}}))
 elif args[:2] == ["api", "graphql"] and any("on StatusCheckRollup" in arg for arg in args):
     rollups = [pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"] for pull in served["pulls"]]
     paged(next(rollup["contexts"]["nodes"] for rollup in rollups if rollup["id"] == node), "contexts")
@@ -229,7 +241,6 @@ def unlimited(monkeypatch):
     this row's from being said."""
     monkeypatch.setattr(githubwatch, "_LIMITED", {"times": 0, "until": 0.0}, raising=False)
     monkeypatch.setattr(githubwatch, "_SAID", set(), raising=False)
-    monkeypatch.setattr(githubissues, "_NEWEST", {}, raising=False)
 
 
 def check(name, state="success", at=OLD, workflow=1, suite=1, event="pull_request", app=15368):

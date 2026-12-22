@@ -1,26 +1,21 @@
+# TEMPORARY, for #813: each job compares one change with CI's four workers and files on disk, on one runner, on
+# the same sixth of the rows, in the order A B B A
 name: ci
 
 on:
   pull_request:
-  push:
-    branches: [main]
-
-# A new push supersedes the run for the old head; never finish a run nobody will merge.
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  check:
+  compare:
     runs-on: ubuntu-latest
-    # The suite is CPU-bound work, and the runner's 2 CPUs are the two threads of one core. Runner models differ
-    # about 2x in speed on the same suite, and the slowest seen, AMD's EPYC 7763 and 9V74, took over 14 of the
-    # 15 minutes the job had, so a run with nothing failing was cancelled (#591). 20 leaves them room, and the
-    # warning below comes before the suite fills it. A hung row still fails by name within 20 (TIMEOUT).
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        b: ["6 /tmp/t", "4 /dev/shm/t", "6 /dev/shm/t"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -29,45 +24,23 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - run: python -m pip install -r requirements-dev.txt
-      # No tracked text file (one without a NUL byte, as git judges it) holds a raw control character but a tab
-      # or a line break, LF or CRLF (log.controls, which `lane start` refuses too: a C0, a lone CR among them, a
-      # C1, a bidi control, a zero-width mark, a lone surrogate, or a line or paragraph separator), which makes a
-      # text read as other than its bytes; write its escape.
       - run: |
-          set -o pipefail
-          ruff check
-          git ls-files -z | xargs -0 python -c '
-          import sys
-          from steward.log import controls
-          found = False
-          for path in sys.argv[1:]:
-              data = open(path, "rb").read()
-              if b"\0" not in data:
-                  for number, column, char in controls(data.decode(errors="replace")):
-                      print(f"{path}:{number}:{column}: raw U+{ord(char):04X}")
-                      found = True
-          sys.exit(found)
-          '
-      - run: ruff format --check
-      # More workers than CPUs fill the time rows spend waiting: on 2 CPUs a sixth of the suite took 93 s at 4
-      # workers, 80 s at 6 and at 8, and 15 s less with its files in memory (#813). The CPU model says which
-      # runner ran.
-      - run: |
+          cat > sample.py <<'PY'
+          import zlib
+
+
+          def pytest_collection_modifyitems(items):
+              items[:] = [item for item in items if zlib.crc32(item.nodeid.encode()) % 6 == 0]
+          PY
           grep -m1 "model name" /proc/cpuinfo
-          pytest -n 6 --basetemp=/dev/shm/t --durations=40 || failed=$?
-          # The suite's time follows its rows, so only fewer or cheaper rows bring it back (#591)
-          if [ $SECONDS -gt 900 ]; then
-            echo "::warning title=pytest took over 15 minutes::The job is cut off at 20. Drop or merge the rows" \
-              "that prove what another row proves, by the test-worth rule of the steward-lane skill (#591)."
-          fi
-          exit ${failed:-0}
-      # The rows marked folding skip on the runner's ext4, which folds no case: here they run with their basetemp
-      # on a loop-mounted ext4 made with casefold, so one that breaks turns the job red.
-      - name: pytest -m folding, on a casefold ext4
-        run: |
-          truncate -s 256M "$RUNNER_TEMP/casefold.img"
-          mkfs.ext4 -q -O casefold -E root_owner="$(id -u):$(id -g)" "$RUNNER_TEMP/casefold.img"
-          mkdir "$RUNNER_TEMP/casefold"
-          sudo mount -o loop "$RUNNER_TEMP/casefold.img" "$RUNNER_TEMP/casefold"
-          mkdir "$RUNNER_TEMP/casefold/f" && chattr +F "$RUNNER_TEMP/casefold/f"
-          pytest -m folding -rs --basetemp="$RUNNER_TEMP/casefold/f/t"
+          df -hT /tmp /dev/shm
+          python -m pytest -n 0 -p sample --collect-only -q | tail -1  # warms the bytecode and the page cache
+          TIMEFORMAT="%R s, CPU %U + %S"
+          for way in "4 /tmp/t" "${{ matrix.b }}" "${{ matrix.b }}" "4 /tmp/t"; do
+            read -r workers files <<< "$way"
+            echo "RESULT $way"
+            time { python -m pytest -n "$workers" -p sample --basetemp="$files" -q > out.log 2>&1 || true; }
+            grep -E "^(FAILED|ERROR)|passed" out.log
+            sudo rm -rf "$files"
+            sync
+          done

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 import time
@@ -93,10 +94,12 @@ def configure(parser: argparse.ArgumentParser) -> None:
     start.add_argument("--spec", required=True, metavar="<file>|-", help="the brief, from a file or stdin")
     start.add_argument(
         "--hosted",
-        nargs=4,
-        metavar=("<lane>", "<home>", "<epoch>", "<sha256>"),
+        nargs=5,
+        metavar=("<lane>", "<home>", "<epoch>", "<sha256>", "<shared>"),
         help="on a machine without the lease: start this lane, once, for the host that holds it at that "
-        "epoch, with the brief of that sha256, on the plain backend",
+        "epoch, with the brief of that sha256, on the plain backend, where project.toml and the kind's rules "
+        "have the sha256 <shared>. Exit 0: started; 4: here already; 5: this id starts nothing any more; "
+        "1 or 2: refused, and may be sent again",
     )
 
     listing = action("list", "list lanes that are not retired")
@@ -108,10 +111,13 @@ def configure(parser: argparse.ArgumentParser) -> None:
     send = action("send", "send a lane a message it reads at its next check, or on relaunch (coordinator)")
     send.add_argument("lane", help=LANE_HELP)
     send.add_argument("--body", required=True, metavar="<text>|-", help="the message, or - for stdin")
+    given = "of a hosted lane: the sender's id for this message, under which it is taken once, and only whole"
+    send.add_argument("--given", metavar="<sha256 of the text>-<id>", help=given)
     reply = action("reply", "answer a lane's ask (coordinator)")
     reply.add_argument("lane", help=LANE_HELP)
     reply.add_argument("--ask", help="the ask id (default: the lane's latest unanswered ask)")
     reply.add_argument("--body", required=True, metavar="<text>|-", help="the reply, or - for stdin")
+    reply.add_argument("--given", metavar="<sha256 of the text>-<id>", help=given)
     retire = action(
         "retire",
         "stop a lane's agent, then remove its worktree unless it is dirty or unpushed (coordinator)",
@@ -139,6 +145,11 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "--by-hand",
         action="store_true",
         help="for a lane with no launch record here: you stopped it and removed its worktree; only record it",
+    )
+    retire.add_argument(
+        "--hosted",
+        action="store_true",
+        help="as its home asks: also a lane that never started here, whose id then never does",
     )
 
     redispatch = action(
@@ -196,12 +207,20 @@ def run(args: argparse.Namespace) -> int:
         return 2 if isinstance(error, laneaction.UsageError) else 1
 
 
-def _body(text: str) -> str:
+def _body(text: str, given: str | None = None) -> str:
     """The body, refused when empty or only whitespace (`cli.filled`). Read from stdin for -, as UTF-8 under
-    any locale, as the brief is (`startchecks.checked`), and a byte that is not stays a surrogate escape."""
+    any locale, as the brief is (`startchecks.checked`), and a byte that is not stays a surrogate escape. One
+    `given` an id has the sha256 the id starts with: a connection cut halfway through it ends stdin as its
+    end does, and the rest would then never be taken."""
     if text == "-":
-        return cli.stdin("give --body the text itself").decode(errors="surrogateescape")
-    return cli.filled(text, "--body")
+        body = cli.stdin("give --body the text itself").decode(errors="surrogateescape")
+    else:
+        body = cli.filled(text, "--body")
+    if given and given.partition("-")[0] != hashlib.sha256(body.encode(errors="surrogateescape")).hexdigest():
+        raise Refused(
+            "the text is not the one --given names, so it may be cut off and is not taken: send it again"
+        )
+    return body
 
 
 def _backend(root: Path, lane: str, environ: Mapping[str, str]) -> dispatch.DispatchBackend:
@@ -222,27 +241,40 @@ def _own_lane(root: Path, environ: Mapping[str, str]) -> str:
 
 def send(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     # a blank body is refused whatever the lane
-    body, lane = _body(args.body), lanerecord.resolve(root, args.lane)
-    print(log.inert(laneaction.owner_backend(root, lane, environ).send(lane, body)))  # Orca's message id
+    body, lane = _body(args.body, args.given), lanerecord.resolve(root, args.lane)
+    # Orca's message id
+    print(log.inert(laneaction.owner_backend(root, lane, environ).send(lane, body, args.given)))
     return 0
 
 
 def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    body, lane = _body(args.body), lanerecord.resolve(root, args.lane)
+    body, lane = _body(args.body, args.given), lanerecord.resolve(root, args.lane)
     state = laneaction.state(root, lane)
-    ask = args.ask or state.open_ask()
+    known = state.given(args.given)  # whose ask it answered, so none may be open
+    ask = args.ask or (state.messages[known]["data"].get("ask") if known else state.open_ask())
     if ask is None:
         raise Refused(f"lane {args.lane} has no unanswered ask")
     if ask not in state.asks:
         raise Refused(f"lane {args.lane} has no ask {ask}")
-    print(log.inert(laneaction.owner_backend(root, lane, environ).reply(lane, ask, body)))
+    print(log.inert(laneaction.owner_backend(root, lane, environ).reply(lane, ask, body, args.given)))
     return 0
 
 
-def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    lane = lanerecord.resolve(root, args.lane)
+def retire(
+    root: Path,
+    lane: str,
+    environ: dict[str, str],
+    *,
+    agent_stopped: bool = False,
+    by_hand: bool = False,
+    hosted: bool = False,
+) -> int:
+    """`lane retire` of `lane`, as its options say; the ack of its done too (`inboxcmd`)."""
+    lane = lanerecord.resolve(root, lane)
+    if hosted:
+        hostedstart.use_up(root, lane)
     try:
-        print(laneretire.retire(root, lane, args.agent_stopped, environ, by_hand=args.by_hand))
+        print(laneretire.retire(root, lane, agent_stopped, environ, by_hand=by_hand))
         code = 0
     except laneretire.Kept as kept:
         said = recordable(*refusals.parts(kept))
@@ -348,7 +380,9 @@ ACTIONS = {
     "show": laneshow.show,
     "send": send,
     "reply": reply,
-    "retire": retire,
+    "retire": lambda root, args, environ: retire(
+        root, args.lane, environ, agent_stopped=args.agent_stopped, by_hand=args.by_hand, hosted=args.hosted
+    ),
     "redispatch": redispatch.redispatch,
     "done": done,
     "heartbeat": heartbeat,

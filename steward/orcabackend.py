@@ -124,7 +124,7 @@ class OrcaBackend(OrcaTree, OrcaStart, OrcaStop, OrcaInbox, DispatchBackend):
     # coordinators never both answer an ask, and a lane that sees the message first records it only if this
     # did not.
 
-    def send(self, lane: str, text: str) -> str:
+    def send(self, lane: str, text: str, given: str | None = None) -> str:
         scrub.check(text)
         with lanelock.locked(self.root, lane):
             state = self.deliverable(lane, "lane.message")
@@ -146,7 +146,7 @@ class OrcaBackend(OrcaTree, OrcaStart, OrcaStop, OrcaInbox, DispatchBackend):
             lanes.append(self.root, lane, "lane.message", data, self.environ, by="root")
         return message
 
-    def reply(self, lane: str, ask: str, text: str) -> str:
+    def reply(self, lane: str, ask: str, text: str, given: str | None = None) -> str:
         scrub.check(text)
         with lanelock.locked(self.root, lane):
             state = self.deliverable(lane, "lane.reply")

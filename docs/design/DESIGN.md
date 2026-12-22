@@ -2005,7 +2005,7 @@ scripts move to the project skill and plugins.
 
 | Today | Becomes |
 | --- | --- |
-| worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout (above), whose `setup` the preamble has the lane run first, starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. Before it makes anything, it refuses past the host's memory limit (below), or past `[lanes] max` slots in use, a slot being a live lane's or this host's unfinished start's; both counted under one lock for every project on the host, and counted again under it as the lane's launch record takes its room, so two starts, of two projects too, never both take the last. A start so refused changes nothing: it stops no lane, writes no record and dispatches nothing. A resume takes the room of the lane it stops, and counts again after that stop: whatever refuses the resume once that lane's worktree is detached (the hand-over's own end, a fetch, that second count, as when a start took the freed room before the resume's record, the record's write, the checkout or the launch) is printed, then logged as `lane.refused`, each whatever the other does. It says the lane is stopped, the branch and commit its commits are at, and to run the resume again once the cause is put right, and once the new lane is retired where the refusal leaves any of it; one that cannot be logged says that the new lane's record may hold a slot until its `lane retire`. Where the launch failed but the new lane's agent may run, it may have committed too, so the refusal names that lane and `steward now` instead. What fails once the agent runs (the plain backend's `lane.supervisor`, the old lane's `resumed_by`, the expectation) refuses nothing: the start warns, naming the lane, which stays live. A resume killed there says nothing: `steward now` lists the old lane as stopped for `lane start --resume`, and the killed start, which is retired before the resume runs again, under "Unfinished starts", or as a live lane once its `lane.started` is logged. With no `max` set, no slot is refused and the cache is not read. |
+| worker-start by hand + `worker-specs/*.txt` + resume line 3 | `steward lane start --kind author\|gate\|accept\|investigate --pr N --issue N --spec - [--expect …]`. It stores the brief as a blob, prepends the project preamble and the lane contract, appends the project's rule snippets (§1) after the brief, prepares the checkout (above), whose `setup` the preamble has the lane run first, starts the lane through the dispatch backend (Orca `worker-start`, or the plain backend), and records the lane id, task, dispatch id (Orca), terminal, worktree, model and backend. Before it makes anything, it refuses past the host's memory limit (below), or past `[lanes] max` slots in use, a slot being that of a live lane this host started or of its unfinished start; both counted under one lock for every project on the host, and counted again under it as the lane's launch record takes its room, so two starts, of two projects too, never both take the last. A start so refused changes nothing: it stops no lane, writes no record and dispatches nothing. A resume takes the room of the lane it stops, and counts again after that stop: whatever refuses the resume once that lane's worktree is detached (the hand-over's own end, a fetch, that second count, as when a start took the freed room before the resume's record, the record's write, the checkout or the launch) is printed, then logged as `lane.refused`, each whatever the other does. It says the lane is stopped, the branch and commit its commits are at, and to run the resume again once the cause is put right, and once the new lane is retired where the refusal leaves any of it; one that cannot be logged says that the new lane's record may hold a slot until its `lane retire`. Where the launch failed but the new lane's agent may run, it may have committed too, so the refusal names that lane and `steward now` instead. What fails once the agent runs (the plain backend's `lane.supervisor`, the old lane's `resumed_by`, the expectation) refuses nothing: the start warns, naming the lane, which stays live. A resume killed there says nothing: `steward now` lists the old lane as stopped for `lane start --resume`, and the killed start, which is retired before the resume runs again, under "Unfinished starts", or as a live lane once its `lane.started` is logged. With no `max` set, no slot is refused and the cache is not read. |
 | re-dispatching after a reboot or move | `steward lane redispatch <old lane> [--head <sha>] [--model <m>] [--effort <e>]`: for a lane the lease's release vouched for, the brief its vouched `lane.started` names + one resume preamble, with that event's kind, repo, PR, agent, model and effort (§2), on the lane's pushed branch from its base, a PR's read from origin, at exactly the head its park recorded (an investigate on a PR, on no branch, the one it started at), or the one `--head` names, in a fresh worktree; a gate on the head its brief names, which `--head` cannot change; it refuses a lane that is not parked, a branch or a PR whose head moved, and a lane redispatched already (its vouch used, naming the new lane, as `lane start --resume` records `resumed_by`) |
 | `resolve_lane.py`, `live_lanes.py`, `lane_sample.py`, `worker_status.py`, `worktree-free.sh` | `steward lane list\|show\|resolve\|free\|cpu`: one worker-list parser (the inventory found six that disagree) |
 | `retire-worker.sh`, `sweep-retired.sh` | `steward lane retire <lane>` and `steward lane sweep [--no-release]`, using the union of both scripts' safety tests |
@@ -2979,9 +2979,9 @@ different layout, over one root synced by its synced parts alone.
   writes `project.toml`, and only into a root that has none, where no repo and so no lease can exist, so it
   holds by construction; a later command that writes it into a root that has one must take the check.
 - **A hosted lane runs on a machine without the lease, for the one that holds it, its home (#779).** Home
-  names the lane, its own host id, its epoch and the brief's sha256 (`steward lane start --hosted <lane>
-  <home> <epoch> <sha256>`, `hostedstart`), and the other machine starts it as its own `lane start` does, on
-  the plain backend, so it needs no Orca.
+  names the lane, its own host id, its epoch, the brief's sha256 and that of `project.toml` and the kind's
+  rules (`steward lane start --hosted <lane> <home> <epoch> <sha256> <shared>`, `hostedstart`), and the other
+  machine starts it as its own `lane start` does, on the plain backend, so it needs no Orca.
   - Who holds what: home holds the lease, the vault and every decision (dispatch, merge, release). The other
     machine holds the lane's worktree, launch record, lock and agent, and its events, in its own host's log;
     its own memory decides whether the lane starts.
@@ -2994,6 +2994,28 @@ different layout, over one root synced by its synced parts alone.
     With neither the id is used up, and says so with the step: its start ended before its agent, or while
     tmux gave no answer, so its agent may have started. So is an id whose record cannot be read, or whose
     `lane.started` the log here already holds, from any machine; neither logs anything.
+  - Both machines sync the root (§6.3), so home sends the brief alone and never a second copy of
+    `project.toml` or a rule, which would have two writers. A root there whose own differ, as one that lags or
+    is not the one home syncs, starts nothing, and the start may be sent again.
+  - Its exit code tells home what happened, never more than is true there: 0, started; 4, here already; 5, the
+    id starts nothing any more, as once a start refused after its launch record was written; 1 or 2, refused,
+    and may be sent again. A `lane reply` or `lane send` is taken once under the id home gives it (`--given`),
+    which starts with the text's sha256, so one cut off halfway is refused. Its 0 says that the message is on
+    record there, once, and no more; any other answer says why it may not be, or why its relaunch was refused.
+    As no `steward watch lanes` runs there, which would judge home's own lanes a second time, the tied login
+    then does for that one lane what a tick of it does: it relaunches the lane for what it has not read,
+    should its supervisor be gone, and says whether a supervisor runs it. Home's coordinator decides from that
+    and from the lane's exit: it retires a lane that stays without one while a message is unread. `lane retire
+    --hosted` also uses up an id that never started there, so a start still on its way when home retired the
+    lane starts nothing.
+  - Home's login key there is tied to `steward hosted` (sshd's forced command, `hostedlogin`): it takes the
+    command the login asks for without a shell, runs `lane start --hosted`, `list`, `show`, `reply`, `send`
+    and `retire`, and refuses all else. For each it drops the login's `SSH_*` variables, whose agent ends with
+    the login, and takes `SSH_AUTH_SOCK` from that user's own manager (`systemctl --user`, on a Mac
+    `launchctl`), for the lane's commits and its retire's reads of origin; and before a `reply`, `send` or
+    `retire` it reads the lease, as a start does itself, so a lease home took since reaches this machine
+    before it writes: while origin cannot say, it does nothing and answers 1. Whoever holds that key can still
+    start an agent with that user's rights.
   - The other machine never takes the lease for it, dispatches a lane of its own, merges, or writes the
     vault or `project.toml`: every command above still refuses there, a plain `lane start` too.
 - **The arbiter is a git ref with compare-and-swap,** because Syncthing events alone cannot prevent split

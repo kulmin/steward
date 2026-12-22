@@ -99,9 +99,7 @@ def run(args: argparse.Namespace) -> int:
                 if launch.get("retired") or launch.get("parking"):
                     continue
                 try:
-                    lanecmd.retire(
-                        root, argparse.Namespace(lane=lane, agent_stopped=False, by_hand=False), environ
-                    )
+                    lanecmd.retire(root, lane, environ)
                 except (*log.ERRORS, ValueError) as error:
                     print(log.inert(f"steward lane retire: {log.recordable(*parts(error))}"), file=sys.stderr)
         for orca_run in args.drop:

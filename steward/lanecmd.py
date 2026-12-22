@@ -259,12 +259,21 @@ def reply(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     return 0
 
 
-def retire(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
-    lane = lanerecord.resolve(root, args.lane)
-    if args.hosted:
+def retire(
+    root: Path,
+    lane: str,
+    environ: dict[str, str],
+    *,
+    agent_stopped: bool = False,
+    by_hand: bool = False,
+    hosted: bool = False,
+) -> int:
+    """`lane retire` of `lane`, as its options say; the ack of its done too (`inboxcmd`)."""
+    lane = lanerecord.resolve(root, lane)
+    if hosted:
         hostedstart.use_up(root, lane)
     try:
-        print(laneretire.retire(root, lane, args.agent_stopped, environ, by_hand=args.by_hand))
+        print(laneretire.retire(root, lane, agent_stopped, environ, by_hand=by_hand))
         code = 0
     except laneretire.Kept as kept:
         said = recordable(*refusals.parts(kept))
@@ -370,7 +379,9 @@ ACTIONS = {
     "show": laneshow.show,
     "send": send,
     "reply": reply,
-    "retire": retire,
+    "retire": lambda root, args, environ: retire(
+        root, args.lane, environ, agent_stopped=args.agent_stopped, by_hand=args.by_hand, hosted=args.hosted
+    ),
     "redispatch": redispatch.redispatch,
     "done": done,
     "heartbeat": heartbeat,

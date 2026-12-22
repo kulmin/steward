@@ -82,7 +82,7 @@ def room(
         full = None
         if project.lanes_max:
             with contextlib.closing(cache.refresh(root)) as connection:
-                full = now.slots(project, connection, besides)[1]
+                full = now.slots(project, connection, environ, besides)[1]
         yield full or now.memory(project, environ, besides)[1]
 
 

@@ -79,7 +79,7 @@ def test_now_is_the_same_from_a_rebuilt_cache_and_a_rearmed_watcher_resumes_its_
         "  lane_live  author  running  PR #12  2h00m  testing\n"
         "  lane_waits  author  asked  steward/x  2h00m  testing\n"
         "Lane budget\n"
-        "  4 lane slots in use, no [lanes] max\n"
+        "  3 lane slots in use on this host, no [lanes] max\n"  # lane_naive is another host's (#788)
         "  a lane starts with 10240 MiB of memory available: a floor of 8192 MiB (1/8 of this host's 65536 "
         "MiB, no [lanes] min_available_mb), 2048 for the lane\n"
         "  live lanes of other projects on this host: none\n"

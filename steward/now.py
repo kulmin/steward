@@ -202,27 +202,32 @@ def budget(
     """The lane slots in use, then the host's memory limit (`memory`), each a line, as `steward now`, doctor
     and the view show them, the memory available, which changes on every look, last; and why `lane start`
     refuses, if it does."""
-    used, full = slots(project, connection)
+    used, full = slots(project, connection, environ)
     shown, low = memory(project, environ)
     return [used, *shown], [why for why in (full, low) if why]
 
 
 def slots(
-    project: config.Config, connection: sqlite3.Connection, besides: str | None = None
+    project: config.Config,
+    connection: sqlite3.Connection,
+    environ: Mapping[str, str],
+    besides: str | None = None,
 ) -> tuple[str, str | None]:
-    """The lane slots in use, a line, and why `lane start` refuses one more past `[lanes] max`, if it does. A
-    slot is a live lane's, or this host's unfinished start's (`_unfinished`), but for `besides`, the lane a
-    resume stops, whose slot it takes: a start takes its slot as it writes its launch record, under the lock
-    it counts under (`startchecks.room`)."""
+    """This host's lane slots in use, a line, and why `lane start` refuses one more past `[lanes] max`, if it
+    does. A slot is a live lane's that this host started, never another's in the log they share (#788), or its
+    unfinished start's (`_unfinished`), but for `besides`, the lane a resume stops, whose slot it takes: a
+    start takes its slot as it writes its launch record, under the lock it counts under
+    (`startchecks.room`)."""
     live = connection.execute(
-        f"SELECT count(*) FROM lanes WHERE status IN ({', '.join('?' * len(LIVE))}) AND id IS NOT ?",
-        (*LIVE, besides),
+        f"SELECT count(*) FROM lanes WHERE status IN ({', '.join('?' * len(LIVE))}) AND id IS NOT ?"
+        " AND host = ?",
+        (*LIVE, besides, events.host_id(project.root, environ, create=True)),
     ).fetchone()[0]
     used, most = live + len(_unfinished(project.root, connection).keys() - {besides}), project.lanes_max
     if not most:
-        return f"{used} lane slots in use, no [lanes] max", None
-    full = f"every lane slot is in use ({used} of [lanes] max {most}): wait for one to settle"
-    return f"{used} of {most} lane slots in use", full if used >= most else None
+        return f"{used} lane slots in use on this host, no [lanes] max", None
+    full = f"every lane slot on this host is in use ({used} of [lanes] max {most}): wait for one to settle"
+    return f"{used} of {most} lane slots in use on this host", full if used >= most else None
 
 
 def memory(

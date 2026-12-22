@@ -58,16 +58,16 @@ def test_now_and_doctor_show_the_lane_slots_and_the_memory_limit_the_projects_on
     limit = "a lane starts with 17048 MiB of memory available: a floor of 15000 MiB ([lanes] "
     limit += "min_available_mb), 2048 for the lane"
     shown = [
-        "2 of 2 lane slots in use",
+        "2 of 2 lane slots in use on this host",
         limit,
         f"live lanes of other projects on this host: {tmp_path / 'busy'}: 1, {tmp_path / 'gone'}: not "
         f"there, {tmp_path / 'shut' / 'unread'}: lanes steward cannot read",
         "12000 MiB of memory available",
     ]
     refuses = (
-        "every lane slot is in use (2 of [lanes] max 2): wait for one to settle; the host has 12000 MiB "
+        "every lane slot on this host is in use (2 of [lanes] max 2): wait for one to settle; the host has "
     )
-    refuses += f"of memory available, and {limit}"
+    refuses += f"12000 MiB of memory available, and {limit}"
     with lanelock.locked(tmp_path / "busy", "lane_d"):  # as its start holds it
         with contextlib.closing(cache.refresh(project)) as connection:
             found = now.sections(project, connection, zoneinfo.ZoneInfo("UTC"), os.environ)

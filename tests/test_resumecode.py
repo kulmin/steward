@@ -1,6 +1,6 @@
 """Step 4 of `steward resume`, the code (`resumecode`): each repo cloned or fetched under init's lock, its
-submodules initialised and its setup run, each git bounded by its progress, and each virtualenv a moved root
-left named."""
+submodules initialised and its setup run, and each virtualenv a moved root left named. How long each git of it
+may run: `test_resumestall`."""
 
 import fcntl
 import json
@@ -14,16 +14,10 @@ import pytest
 import resumefixtures
 from handofffixtures import linked
 from lanefixtures import git
-from resumefixtures import AGAIN, HELD, moved, pushed, resume, submodule, toml
-from systemfixtures import needs, write_script
+from resumefixtures import AGAIN, HELD, moved, resume, submodule, toml
+from systemfixtures import needs
 
-from steward import dispatch, filesystem, gitrun, init, lanerecord, move, project, repositories
-
-# `gitrun.GIT_STALL`, scaled. Each row it bounds runs gits that change nothing on disk (a submodule update
-# with nothing to move), which it bounds too: 0.03-0.05 s here, unloaded, but more than 0.5 s once on CI's
-# slow runner model (AMD EPYC 7763, run 42388537801), where the CPU part of a row takes 2.3x as long. 2 s is
-# four times that and twenty times their cost there; each row's timeline is scaled to it
-STALL = 2
+from steward import dispatch, filesystem, init, lanerecord, move, project, repositories
 
 # The fixtures of resume's tests
 lab = resumefixtures.lab
@@ -297,91 +291,3 @@ def test_a_resume_walks_a_chain_of_directories_deeper_than_pythons_recursion_lim
     finally:
         for at in chains:
             filesystem.delete(at)
-
-
-@pytest.mark.parametrize("limit", [None, "1000"])
-def test_a_resume_runs_each_git_that_progresses_to_its_end_however_little_git_says(
-    lab, taker, capsys, monkeypatch, limit
-):
-    # Every pack origin sends comes at about 600 KB/s (`uploadpack.packObjectsHook`), which upload-pack passes
-    # on in bursts of about 45 KB, one each 0.075 s, so each transfer below takes about 6 s, three bounds,
-    # with git silent through the fetches but for the remote's first lines (`STALL`); and with the owner's
-    # `fetch.unpackLimit` past each pack's count, which would send it to unpack-objects
-    submodule(lab)
-    if limit:
-        git("config", "--global", "fetch.unpackLimit", limit, cwd=lab.tmp)
-    big = [(f"big{n}", os.urandom(3_600_000)) for n in range(2)]
-    (lab.seed / "big").write_bytes(big[0][1])
-    git("add", "big", cwd=lab.seed)
-    git("commit", "--quiet", "-m", "big", cwd=lab.seed)
-    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
-    throttle = lab.tmp / "throttle.py"
-    throttle.write_text(
-        "import os, time\nwhile chunk := os.read(0, 4096):\n    os.write(1, chunk)\n    time.sleep(0.0068)\n"
-    )
-    hook = write_script(lab.tmp / "throttled", f'"$@" | {sys.executable} {throttle}')
-    git("config", "--global", "uploadpack.packObjectsHook", str(hook), cwd=lab.tmp)
-    monkeypatch.setattr(gitrun, "GIT_STALL", STALL)
-    app = taker / "src" / "app"
-    resume(capsys)  # the app's clone
-    (lab.seed / "big").write_bytes(big[1][1])
-    git("commit", "--quiet", "-am", "bigger", cwd=lab.seed)
-    git("push", "--quiet", "origin", "HEAD:main", cwd=lab.seed)
-    moved(lab, big[0])
-    resume(capsys)  # the app's fetch
-    git("merge", "--quiet", "--ff-only", "origin/main", cwd=app)
-    resume(capsys)  # the submodule's
-    assert (app / "big").read_bytes() == big[1][1]
-    assert git("rev-parse", "HEAD", cwd=app / "sub") == git("rev-parse", "main", cwd=lab.tmp / "sub.git")
-
-
-@pytest.mark.parametrize("state", ["clone", "fetch", "tool", "submodule"])
-def test_a_resume_bounds_each_git_that_moves_a_whole_repository_by_its_progress(
-    lab, taker, capsys, monkeypatch, fake_bin, state
-):
-    # A git whose git directory does not grow for a bound stalls, after it grew once in the first too
-    # (`STALL`): its fake outlives two
-    monkeypatch.setattr(gitrun, "GIT_STALL", STALL)
-    if state == "submodule":  # one to update, as resume updates none where there is none
-        submodule(lab)
-    if state == "tool":  # a commit to fetch, as resume fetches none while the tool is at origin's
-        pushed(lab, {"more": "theirs\n"})
-    on = {
-        "clone": '*" clone "*kulmin/app*',
-        "fetch": '*" fetch "*kulmin/app*',
-        "tool": '*" fetch "*kulmin/steward*',
-        "submodule": '*" submodule update "*',
-    }[state]
-    grown = (
-        'for at; do :; done; [ "$at" = "${at%.clone}" ] && at=$PWD; mkdir -p "$at/.git/objects"; sleep 0.2; '
-        f'head -c 4096 /dev/zero > "$at/.git/objects/once"; exec sleep {4 * STALL}'
-    )
-    write_script(fake_bin / "git", f'case " $* " in {on}) {grown} ;; esac\nexec {shutil.which("git")} "$@"')
-    said = resume(capsys, code=1).err
-    cwd = {"clone": taker / "src", "tool": lab.tool}.get(state, taker / "src" / "app")
-    grows = {"clone": taker / "src" / ".app.clone", "tool": lab.tool / ".git"}.get(state, cwd / ".git")
-    held = HELD if state in ("fetch", "submodule") else ""
-    assert f" in {cwd} made no progress in {STALL} s: {grows} did not change{held}{AGAIN}" in said
-    assert {"tool": "kulmin/steward", "submodule": "git submodule update"}.get(state, "kulmin/app") in said
-
-
-def test_a_resume_counts_any_change_of_a_git_directory_as_progress(lab, taker, capsys, monkeypatch, fake_bin):
-    # In fifths of a bound (`STALL`): before git's own fetch, one file of a size that stays is written anew
-    # each fifth for 24, and 2 MB come at 2, which the owner's gc deletes at 8: the directory grows, shrinks,
-    # then only its mtime moves; then for 13 each only a rename moves a directory's mtime, as git's rename of
-    # a whole pack does: in the git directory itself, then in one in it
-    monkeypatch.setattr(gitrun, "GIT_STALL", STALL)
-    changes = (
-        'g="$PWD/.git"; o="$g/objects"; n=0; while [ $n -lt 52 ]; do '
-        '[ $n = 2 ] && head -c 2000000 /dev/zero > "$o/old"; [ $n = 8 ] && rm "$o/old"; '
-        'if [ $n -lt 24 ]; then head -c 4096 /dev/zero > "$o/same"; '
-        'elif [ $n = 24 ]; then mv "$o/same" "$g/same"; '
-        'elif [ $n -lt 38 ]; then mv "$g/same" "$g/moved"; mv "$g/moved" "$g/same"; '
-        'elif [ $n = 38 ]; then mv "$g/same" "$o/same"; '
-        f'else mv "$o/same" "$o/moved"; mv "$o/moved" "$o/same"; fi; sleep {STALL / 5}; n=$((n + 1)); done'
-    )
-    on = '*" fetch "*kulmin/app*'
-    write_script(fake_bin / "git", f'case " $* " in {on}) {changes} ;; esac\nexec {shutil.which("git")} "$@"')
-    resume(capsys)
-    main = git("rev-parse", "main", cwd=lab.origin)
-    assert git("rev-parse", "refs/remotes/origin/main", cwd=taker / "src" / "app") == main

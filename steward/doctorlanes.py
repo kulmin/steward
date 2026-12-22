@@ -1,6 +1,7 @@
 """Doctor's checks of the lanes' folders on this host, which only the coordinator writes: each lane's worktree
-that is gone (`lane.worktree`), each agent's temporary directory a lane lacks or left (`lane.tmp`), and each
-folder in `local/worktrees/` that no live lane holds (`lane.folder`)."""
+that is gone (`lane.worktree`), each agent's temporary directory a lane lacks or left (`lane.tmp`), each
+folder in `local/worktrees/` that no live lane holds (`lane.folder`), and each process that still works in one
+that is deleted (`lane.process`)."""
 
 from __future__ import annotations
 
@@ -22,24 +23,27 @@ from steward import (
     orcatree,
     process,
     refusals,
+    samefile,
 )
 from steward.refusals import Marked, Written
+
+NAMED = 5  # processes doctor names at most, a line each
+
+
+def _gone(worktree: Path | str) -> bool:
+    """Whether `worktree` is gone: one steward cannot look up may still be there, so it is not."""
+    try:
+        os.stat(worktree)
+    except OSError as error:
+        return isinstance(error, (FileNotFoundError, NotADirectoryError))
+    return False
 
 
 def missing_worktrees(launches: dict[str, dict]) -> list[str]:
     """Each lane this host launched and has not retired whose worktree is gone, so a loss surfaces before the
     lane escalates. The launch record names the worktree, as for every owner-side action. A start that has
     launched no agent yet (`launched`, absent from an older steward's record) records its worktree before
-    making it, and has no work there to lose, nor has one a removal of steward's took (`removing`). One
-    steward cannot look up may still be there, so it is not called missing."""
-
-    def gone(worktree: str) -> bool:
-        try:
-            os.stat(worktree)
-        except OSError as error:
-            return isinstance(error, (FileNotFoundError, NotADirectoryError))
-        return False
-
+    making it, and has no work there to lose, nor has one a removal of steward's took (`removing`)."""
     return [
         f"{lane}'s worktree {launch['worktree']} is missing, and with it any work no remote has; "
         f"once that is accounted for, run `steward lane retire {lane}`"
@@ -48,7 +52,7 @@ def missing_worktrees(launches: dict[str, dict]) -> list[str]:
         and launch.get("launched", True)
         and not launch.get("retired")
         and not launch.get("removing")
-        and gone(launch["worktree"])
+        and _gone(launch["worktree"])
     ]
 
 
@@ -157,4 +161,37 @@ def unlive_folders(root: Path) -> list[tuple[str, ...]]:
                 "and never by git inside the folder: " + lanetree.removal(["the folder named below"])
             )
             found.append(Marked((said,)).marked("The folder", Written(folder.name)))
+    return found
+
+
+def left_processes(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
+    """Each process of this user's whose working directory is a deleted folder in `local/worktrees/`, or
+    was below one (#776): the NAMED largest by memory, then how many more there are. Never by its arguments,
+    which may hold a secret, and with no step, as steward cannot tell whose it is. None in a tree that is
+    there, but a retired lane's: its folder was made again after its retire, which only Linux tells."""
+    top, folders = dispatch.worktrees_dir(root), {}
+    try:
+        for pid, cwd in process.cwds().items():
+            if _gone(cwd):
+                gone = Path(cwd.removesuffix(" (deleted)"))  # as Linux marks it
+                for folder in (gone, *gone.parents):
+                    retired = launches.get(folder.name, {}).get("retired")
+                    if samefile.same(folder.parent, top) and (retired or _gone(folder)):
+                        folders[pid] = folder
+        used = process.usage(folders)
+    except OSError as error:  # `ps` or `lsof` failed, which must not end doctor's other checks
+        untold = Marked(("steward cannot tell whether a process works in a deleted lane worktree",))
+        return [untold.marked("The system said", *refusals.parts(error))]
+    largest = sorted(used.items(), key=lambda row: -row[1][1])
+    found: list[tuple[str, ...]] = []
+    for pid, (age, mib, program) in largest[:NAMED]:
+        said = (
+            f"process {pid}, running for {age} with {mib} MiB, still works in a deleted folder of the lanes' "
+            "worktrees; steward cannot tell whose it is: it may be a finished lane's leftover, the work of a "
+            "lane that runs or whose worktree was lost, or the owner's (say, a tmux server with a session)"
+        )
+        line = Marked((said,)).marked("The program", Written(program))
+        found.append(line.marked("The folder", Written(str(folders[pid]))))
+    if more := largest[NAMED:]:
+        found.append((f"{len(more)} more, each no larger than those, still work in such folders",))
     return found

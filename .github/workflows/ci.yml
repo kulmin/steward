@@ -54,15 +54,7 @@ jobs:
       # runner ran.
       - run: |
           grep -m1 "model name" /proc/cpuinfo
-          df -h /dev/shm; df -i /dev/shm; free -m
-          (while sleep 5; do echo $(awk '/MemAvailable|SwapFree/ {print $2}' /proc/meminfo) \
-            $(df --output=used,iused /dev/shm | tail -1); done > "$RUNNER_TEMP/room") &
           pytest -n 6 --basetemp=/dev/shm/t --durations=40 || failed=$?
-          kill $!
-          echo "MemAvailable SwapFree kB, /dev/shm used kB, files: least memory, most kB, most files"
-          sort -n "$RUNNER_TEMP/room" | head -1
-          sort -nk3 "$RUNNER_TEMP/room" | tail -1
-          sort -nk4 "$RUNNER_TEMP/room" | tail -1
           # The suite's time follows its rows, so only fewer or cheaper rows bring it back (#591)
           if [ $SECONDS -gt 900 ]; then
             echo "::warning title=pytest took over 15 minutes::The job is cut off at 20. Drop or merge the rows" \

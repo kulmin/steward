@@ -260,24 +260,20 @@ def status(root: Path, lane: str) -> str | None:
     return row and row["status"]
 
 
-def untaken(root: Path, repo: str, pr: int | None, branch: str | None, besides: str | None = None) -> None:
-    """Refuse a start on `branch` of `repo`, PR `pr`'s if any, while the log here shows a live lane on it, on
-    any machine but the host `besides`: git keeps a second one off a branch only on one machine. A lane that
-    is only `sent` names no branch yet, so its PR tells."""
-    if branch is None:
-        return
+def untaken(root: Path, repo: str, pr: int, branch: str | None, besides: str | None = None) -> None:
+    """Refuse a start on PR `pr` of `repo`, on `branch` where the start knows it, while the log here shows a
+    live lane on either, no PR reader, on any host but `besides`, where git keeps a second one off."""
     with contextlib.closing(cache.refresh(root)) as connection:
-        rows = connection.execute(
-            "SELECT id FROM lanes WHERE repo_id = ? AND (branch = ? OR pr = ?) AND host IS NOT ?"
+        live = connection.execute(
+            "SELECT id FROM lanes WHERE repo_id = ? AND (pr = ? OR branch = ?) AND host IS NOT ?"
             f" AND kind NOT IN {PR_READERS} AND status NOT IN {TERMINAL}",
-            (repo, branch, pr, besides),
+            (repo, pr, branch, besides),
         ).fetchall()
-    # Any other id is text a lane wrote, which no command may name
-    if lane := next((each for (each,) in rows if ID.fullmatch(each)), None):
-        raise Refused(
-            f"lane {lane} is live on the same branch, and two would push to it: steer that one (`steward "
-            f"lane send {lane}`), or retire it (`steward lane retire {lane}`) and start this one again"
-        )
+    for (lane,) in live:
+        if ID.fullmatch(lane):  # any other is text a lane wrote, which no command may name
+            raise Refused(
+                f"lane {lane} is live on PR #{pr}: steer it, or retire it first, `steward lane retire {lane}`"
+            )
 
 
 def mark_read(root: Path, lane: Lane, ids: list[str], via: str, environ: Mapping[str, str]) -> None:

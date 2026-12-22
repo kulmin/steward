@@ -254,7 +254,7 @@ def checked(
     """What `lane start` checks before it makes anything, or a resumed lane is stopped: its arguments, the
     agent's input, the source and the names it starts on, a gate's breaker, the lease, the sync block it
     keeps up to date (`syncplan.keep_out`), the room for one more lane, the backend and the agent, and an
-    earlier lane for the same work whose agent may still start, or a live one elsewhere on its branch."""
+    earlier lane for the same work whose agent may still start, or a live one elsewhere on its PR."""
     project = config.load(root)
     if args.kind == "gate" and (args.pr is None or args.head is None):
         raise laneaction.UsageError("a gate needs both --pr and --head, so it reviews an exact head")
@@ -312,21 +312,21 @@ def checked(
         # Origin is GitHub's repo of the slug, never what the config a lane may write names (#128).
         url = gitfetch.origin_url(source, repo.slug)
         # A lane with --pr works on the PR's branch, which a resume takes over: learned here, so a refusal
-        # makes nothing.
-        pr = gitfetch.pr_branch(source, url, args.pr, args.kind)
+        # makes nothing. A PR reader checks out the PR's head detached.
+        works = args.pr is not None and args.kind not in config.PR_READERS
+        pr = gitfetch.pr_branch(source, url, args.pr) if works else None
         # A redispatch keeps the branch its parked lane started on, under whatever prefix the project had
         # then: only the rules every prefix shares bound it
         check_names(source, repo, args, pr, None if redispatched and args.branch else project.branch_prefix)
     except gitrun.Failed as error:  # steward's own refusals pass as they are
         raise Refusal(*denied(source, error)) from None
-    if not hosted:  # which its home checked before it sent it (`farlanes.start`)
-        here = events.host_id(root, environ, create=True)  # whose own lanes git judges (`gitfetch._local`)
-        lanes.untaken(root, repo.name, args.pr, pr or args.branch, besides=here)
     if args.kind == "gate":  # read from GitHub and the log, before anything changes
         breaker(root, repo, args.pr)
     # Dispatch: re-read from origin each time, once the source's own refusals are past, before anything
     # changes or a Run is bound.
     lease.hold(root, environ, home=hosted.home if hosted else None)
+    if pr and not given:  # a hosted start's home has looked in its own log (`farlanes.start`)
+        lanes.untaken(root, repo.name, args.pr, pr, besides=events.host_id(root, environ, create=True))
     syncplan.keep_out(root, project, environ)  # so no lane's worktree syncs
     # The lane slots and the host's memory, their lock and the cache the slots are counted from, before
     # anything is made or a resumed lane is stopped, which frees what the resume takes; counted again as the

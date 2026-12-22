@@ -3021,10 +3021,9 @@ different layout, over one root synced by its synced parts alone.
   - At home, `lane start --environment <name>` sends it to that machine of `project.toml`'s `[[machines]]` (a
     `name`, its `ssh` address and the project's `root` there) over ssh (`farlanes`), never with a forwarded
     agent. Home first writes a record of its own (`local/lanes/<lane>.far.json`) and `lane.sent`, so a lane it
-    could not reach is listed too, as `sent`, until its `lane.started` arrives by the sync. A start on a PR's
-    branch, here or sent there, is refused while the log here shows a live lane on it that git here cannot
-    keep it off, one only `sent` too; what the log does not show yet, such as the PR a lane there has just
-    opened, refuses nothing, so two may then push to one branch. `lane send`,
+    could not reach is listed too, as `sent`, until its `lane.started` arrives by the sync. A `lane start
+    --pr`, but of a PR reader, is refused while the log here, which may lag, shows another live lane, one only
+    `sent` too, on that PR or, where home can read it from origin, on its branch. `lane send`,
     `reply` and `retire`, and the ack of its done, run there; none takes the lane's state from home's log,
     which is some seconds late, but a reply names the ask it answers, the latest open one home has seen, and
     its id is its text's sha256 and that ask. ssh's exit 255 says no whole answer came: the same command again

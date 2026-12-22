@@ -22,7 +22,6 @@ from steward import (
     inbox,
     laneaction,
     lanelock,
-    laneprocesses,
     lanerecord,
     laneremove,
     lanes,
@@ -195,9 +194,6 @@ def retire(
         ):
             reasons.append((f"the worktree {worktree}: ", *cause.then(", then retire the lane")))
         present = not followed and worktree is not None and worktree.exists()
-        # What its agent left at work there, before the checks, so none of it writes there after them (#776)
-        if not reasons and present and (left := laneprocesses.left(worktree)):
-            reasons.append(left)
         # A tree whose directory is gone took its files with it, but its git directory (recorded only once the
         # tree is), while steward counts it as a worktree's, holds its HEAD, its index and its submodules' git
         # directories, which the removal would delete. One steward counts as no worktree's, its HEAD or

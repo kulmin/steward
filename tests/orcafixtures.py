@@ -4,20 +4,19 @@ the fake `orca-ide` logged (`orca_calls`, `commands`, `flag`) and the reads and 
 words (`KEY`, `KEY_WITHHELD`, `STAYS`), and the inbox line doctor shows while a watcher holds the pull
 (`inbox_line`, `NO_RUN`, `watcher_runs`); a lane's event data (`data_of`), the fake Orca's state
 (`fake_orca`), the run's mailbox and whether all of it was taken (`run_mailbox`, `taken`), and a message a
-lane's agent sends (`orca_send`, `DONE`), and that agent ended by its owner (`owner_stops`)."""
+lane's agent sends (`orca_send`, `DONE`)."""
 
 import contextlib
 import json
 import os
 import re
-import signal
 import subprocess
 
 import pytest
 from lanefixtures import orca_lab
 from wording import WITHHELD
 
-from steward import cache, doctor, lanerecord, locks, safefiles
+from steward import cache, doctor, locks, safefiles
 
 
 @pytest.fixture
@@ -69,11 +68,6 @@ def raw(*argv):
     result = subprocess.run(["orca-ide", *argv, "--json"], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     return json.loads(result.stdout)["result"]
-
-
-def owner_stops(lab, lane):
-    """The owner ends the lane's agent, as they do before they say so with `--agent-stopped`."""
-    os.killpg(lab.worker(lanerecord.owned(lab.root, lane))["pid"], signal.SIGKILL)
 
 
 def worker_running(lab):

@@ -8,7 +8,7 @@ from pathlib import Path
 import orcafixtures
 import pytest
 from helpers import steward
-from orcafixtures import commands, data_of, orca_calls, owner_stops, worker_running
+from orcafixtures import commands, data_of, orca_calls, worker_running
 
 from steward import cli, orcaworkers
 
@@ -72,7 +72,6 @@ def test_a_failed_start_whose_dispatch_orca_forgot_cleans_up_once_its_terminal_i
     assert "stop the worker first" not in result.stderr and "--agent-stopped" in result.stderr, result.stderr
     assert lab.status(lane) == "failed" and worktree.is_dir() and worker_running(lab)
     assert "worktree rm" not in commands(lab)
-    owner_stops(lab, lane)
     done = steward("lane", "retire", lane, "--agent-stopped", cwd=lab.root)
     assert done.returncode == 0 and lab.status(lane) == "retired" and not worktree.exists(), done.stderr
 

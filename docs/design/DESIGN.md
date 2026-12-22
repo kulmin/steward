@@ -568,8 +568,9 @@ takes descriptors.
   what it takes too.
 - **Left processes** (`lane.process`): the coordinator's `doctor` warns about each process of this user's whose
   working directory is a deleted lane worktree of this project, or was below one, by PID, program, age and
-  memory, with the step that ends it (#776): never one in a tree that is there, but a retired lane's, made
-  again since its retire, which only Linux tells.
+  memory, never its arguments, with the step: the five largest by memory, then a count of the rest (#776).
+  Never one in a tree that is there, but a retired lane's, made again since its retire, which only Linux
+  tells. Steward ends none: a tmux server the lane was the first to start runs the owner's later sessions too.
 - **Orca Run:** when the chosen backend is Orca and Orca answers, the Run bound to the coordinator's terminal
   (`run-current`): OK when one is bound, or when none is, since `lane start` then creates and binds one; FAIL
   when Orca cannot say, as `lane start` then refuses too. Binding a Run fixes none of those failures (and
@@ -827,12 +828,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (`local/worktrees`, git's `worktrees`) to read. The refusal names whatever of the two a removal leaves,
   one cause at a time, a link that keeps it first, with the remedy that clears it (its event's reason); a
   link a process the lane left swaps in during the removal is never followed either, but may go unnamed. A
-  retire first waits 5 s for the processes at work in the tree, as those its agent left there detached, to
-  end by themselves (#776). It signals none, as nothing proves one is the lane's: a tmux server the lane was
-  the first to start runs the owner's later sessions too. While one is left, or they cannot be listed, the
-  tree stays, and the refusal gives the step and names the ten largest by memory, by PID, program, age and
-  memory, never by their arguments, which may hold a secret, and counts the rest.
-  A plain `lane retire`, which the launch record lets act even on a start refused before `lane.started`,
+  plain `lane retire`, which the launch record lets act even on a start refused before `lane.started`,
   removes what is left once that is cleared; a retire that cannot remove it all stops the lane
   (`lane.stopped`, naming what is left), so `watch lanes` never takes the lane its owner stopped for dead.
   Once the tree is gone, the same removal deletes the agent's temporary directory its launch record names

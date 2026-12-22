@@ -16,7 +16,6 @@ from steward import (
     filesystem,
     lanelive,
     lanelock,
-    laneprocesses,
     lanerecord,
     lanes,
     lanetree,
@@ -27,6 +26,8 @@ from steward import (
     samefile,
 )
 from steward.refusals import Marked, Written
+
+NAMED = 5  # processes doctor names at most, a line each
 
 
 def missing_worktrees(launches: dict[str, dict]) -> list[str]:
@@ -165,8 +166,9 @@ def unlive_folders(root: Path) -> list[tuple[str, ...]]:
 
 def left_processes(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...]]:
     """Each process of this user's whose working directory is a deleted lane worktree of this project's, or
-    was below one, with the step that ends it (#776). None in a tree that is there, but a retired lane's: its
-    folder was made again after its retire, as by that process, which only Linux tells."""
+    was below one, with the step (#776): the NAMED largest by memory, then how many more there are. Never by
+    its arguments, which may hold a secret. None in a tree that is there, but a retired lane's: its folder was
+    made again after its retire, as by that process, which only Linux tells."""
     top, folders = dispatch.worktrees_dir(root), {}
     try:
         for pid, cwd in process.cwds().items():
@@ -178,12 +180,20 @@ def left_processes(root: Path, launches: dict[str, dict]) -> list[tuple[str, ...
                     launches.get(folder.name, {}).get("retired") or not os.path.lexists(folder)
                 ):
                     folders[pid] = folder
-        named = laneprocesses.named(folders)
+        used = process.usage(folders)
     except OSError as error:  # `ps` or `lsof` failed, which must not end doctor's other checks
         untold = Marked(("steward cannot tell whether a process works in a deleted lane worktree",))
         return [untold.marked("The system said", *refusals.parts(error))]
-    what = Marked((f"a process still works in a lane's worktree that is deleted: {laneprocesses.STEP}",))
-    return [
-        what.marked("The process", *said).marked("The worktree", Written(str(folders[pid])))
-        for pid, said in sorted(named.items())
-    ]
+    largest = sorted(used.items(), key=lambda row: -row[1][1])
+    found: list[tuple[str, ...]] = []
+    for pid, (age, mib, program) in largest[:NAMED]:
+        said = (
+            f"process {pid}, running for {age} with {mib} MiB, still works in a deleted lane worktree; look "
+            f"at it with `ps -o lstart=,command= -p {pid}`, end it with `kill {pid}` if the lane started it, "
+            "and name it to the owner if it is theirs (a tmux server that lists a session of theirs, say)"
+        )
+        line = Marked((said,)).marked("The program", Written(program))
+        found.append(line.marked("The worktree", Written(str(folders[pid]))))
+    if more := largest[NAMED:]:
+        found.append((f"{len(more)} more, each no larger than those, still work in deleted lane worktrees",))
+    return found

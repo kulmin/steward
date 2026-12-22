@@ -75,6 +75,9 @@ def isolated_env(tmp_path, monkeypatch):
     # name is short, as a Mac's /tmp is /private/tmp, for the 30-byte roots plainfixtures makes in it.
     tmux_tmpdir = tempfile.mkdtemp(prefix="st-", dir="/tmp")
     monkeypatch.setenv("TMUX_TMPDIR", tmux_tmpdir)
+    # The shell of its panes, never the owner's login shell: a zsh with no startup file in HOME asks a new
+    # user's questions first, which take the first key a row types (#815)
+    monkeypatch.setenv("SHELL", "/bin/sh")
     monkeypatch.setenv("NO_COLOR", "1")
     # A host with room for every lane a test starts, whatever the one the suite runs on has (#595)
     monkeypatch.setenv("STEWARD_MEMINFO", str(tmp_path / "meminfo"))

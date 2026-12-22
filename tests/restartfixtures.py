@@ -108,10 +108,10 @@ def host(tmp_path, fake_bin, monkeypatch):
         write_script(fake_bin / name, f"import json\n{body}", interpreter=sys.executable)
     for name in INSTALLERS:
         write_script(fake_bin / name, f'echo "{name} $*" >> "{directory}/installs"')
-    write_script(
+    write_script(  # `exec`: a /bin/sh that is bash keeps a shell around `a && b &`, on `open`'s output (#815)
         fake_bin / "open",
         f'echo "$@" > "{directory}/opened"\n'
-        '[ "$1" = -g ] && "$2/Contents/MacOS/Orca" </dev/null >/dev/null 2>&1 &',
+        '[ "$1" = -g ] && exec "$2/Contents/MacOS/Orca" </dev/null >/dev/null 2>&1 &',
     )
     manager = directory / "manager.env"
     session = {"HOME": os.environ["HOME"], "FAKE_HOST": str(directory), "DISPLAY": ":7", "XAUTHORITY": "/x"}
@@ -194,8 +194,8 @@ def app_in(tmp_path, host, platform, *args):
     executable.parent.mkdir(parents=True, exist_ok=True)
     write_script(executable, f"{WRITE}\n{APP}", interpreter=sys.executable)
     hosted = host.dir / "hosted"
-    hosting = (
-        f'cd "$1" && sleep 3600 &\necho $! > "{hosted}.$$" && mv "{hosted}.$$" "{hosted}"\n'
+    hosting = (  # `exec`: `$!` is the lane's sleep itself, whatever /bin/sh is (`open`)
+        f'cd "$1" && exec sleep 3600 &\necho $! > "{hosted}.$$" && mv "{hosted}.$$" "{hosted}"\n'
         f'echo $$ $! >> "{host.dir}/hosts"\nwait'
     )
     write_script(executable.parent / "orca-terminal-host", hosting)

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from faketools import CLAUDE_CONFIG, FAKE_AGENT, ORCA_FAKES, accept_bypass, claude_config
@@ -123,9 +124,9 @@ class Lab:
 
     def worked(self, *args, did=""):
         """A lane whose agent did `did`, a shell script, in its tree, for a row on what follows. Its start is
-        steward's own, run here. On the plain backend no supervisor or agent runs, some 0.3 s of
-        CPU: `did` runs here, and what they log and record of an agent that reported done and exited is
-        written. On Orca the agent, through the fake, does it and stays."""
+        steward's own, run here. On the plain backend the process it starts is no supervisor of an agent, some
+        0.3 s of CPU, but does `did` alone, and what those two log and record of an agent that reported done
+        and exited is written. On Orca the agent, through the fake, does it and stays."""
         if hasattr(self, "orca"):
             (did_it := self.tmp / "did-it").unlink(missing_ok=True)
             self.set_behaviour(f"{did}\ntouch {did_it}\nexec sleep 60")
@@ -135,16 +136,25 @@ class Lab:
         self.behaviour.write_text(did)
         spec = self.tmp / "ended-spec.md"
         spec.write_text("Do the thing.")
+        agents = []
+
+        def popen(_, **how):  # one that begins once told, so the start has recorded it as it ran
+            argv = ["sh", "-c", 'read -r go; exec >&2; . "$0"', self.behaviour]
+            agents.append(subprocess.Popen(argv, **how | {"stdin": subprocess.PIPE}))
+            return agents[0]
+
         with pytest.MonkeyPatch.context() as patched, contextlib.redirect_stdout(io.StringIO()) as said:
             patched.chdir(self.root)
-            patched.setattr(plainspawn, "spawn", lambda *args, **kwargs: None)
+            stand_in = SimpleNamespace(Popen=popen, DEVNULL=subprocess.DEVNULL)
+            patched.setattr(plainspawn, "subprocess", stand_in)
             assert cli.main(["lane", "start", *args, "--spec", str(spec)]) == 0
         lane = said.getvalue().strip()
-        tree, env = lanerecord.owned(self.root, lane)["worktree"], self.agent_env(lane)
-        agent = subprocess.Popen(["sh", self.behaviour], cwd=tree, env=env, start_new_session=True)
-        ran = {"pid": agent.pid, "pid_start": process.start_time(agent.pid)}
-        agent.wait()
-        lanerecord.update_record(self.root, lane, supervisor=ran, ran=True, exited=True)
+        try:
+            agents[0].communicate(b"\n", timeout=WAIT_CAP)
+        except subprocess.TimeoutExpired:  # the fixture's `stop` ends it
+            wrote = (dispatch.worktrees_dir(self.root) / f"{lane}.log").read_text(errors="replace")
+            pytest.fail(f"the agent's work still runs after {WAIT_CAP} s; it wrote:\n{wrote}")
+        lanerecord.update_record(self.root, lane, ran=True, exited=True)
         done, left = {"outcome": "succeeded", "body": "done"}, {"code": 0, "reason": "the lane is done"}
         for kind, data in (("lane.done", done), ("lane.exited", left)):
             lanes.append(self.root, lane, kind, data, os.environ, by=lanes.actor(lane))

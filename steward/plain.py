@@ -95,11 +95,18 @@ class PlainBackend(DispatchBackend):
                 return known
             if given:
                 plainspawn.resolve(self.root, lane, self.environ)
+            record = lanerecord.owned(self.root, lane)
+            ended = record.get("exited") or (given and not plainspawn.running(record))
+            # A relaunch gives its agent no brief, so one that never ran, or left no session, takes up nothing
+            taken = record.get("ran") and plainargv.resumable(record.get("session"))
+            if given and ended and not taken and state.status not in lanes.TERMINAL:
+                raise Refused(
+                    f"lane {lane} ended before its agent ran and had a session, so nothing can resume it: "
+                    f"retire it (`steward lane retire {lane}`), then start its work under a new lane id"
+                )
             state = self.deliverable(lane, kind)
             if not known and kind == "lane.reply" and state.reply_to(data["ask"]) is not None:
                 raise Refused(f"ask {data['ask']} of lane {lane} already has a reply")
-            record = lanerecord.owned(self.root, lane)
-            ended = record.get("exited") or (given and not plainspawn.running(record))
             if known and ended and known not in [message["id"] for message in state.deliverable()]:
                 raise Refused(f"lane {lane} was given {known} {lanes.MAX_DELIVERIES} times and never read it")
             if not known:

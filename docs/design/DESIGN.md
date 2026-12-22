@@ -2996,7 +2996,8 @@ different layout, over one root synced by its synced parts alone.
     and may be sent again. A `lane reply` or `lane send` is taken once under the id home gives it (`--given`),
     which starts with the text's sha256, so one cut off halfway is refused. As no watcher there relaunches the
     lane, it answers 0 only once the message was read or a supervisor runs to deliver it: sent again under its
-    id after any other answer, it relaunches the lane and is not recorded twice. `lane retire --hosted` also
+    id after any other answer, it relaunches the lane, unless that has ended or cannot be resumed, and is not
+    recorded twice. `lane retire --hosted` also
     uses up an id that never started there, so a start still on its way when home retired the lane starts
     nothing.
   - Home's login key there is tied to `steward hosted` (sshd's forced command, `hostedlogin`): it takes the

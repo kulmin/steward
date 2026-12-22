@@ -202,7 +202,7 @@ def test_a_lease_that_moves_during_the_start_starts_no_agent(held, monkeypatch, 
     ids=["no worktree", "no refusal", "tmux gave no answer"],
 )
 def test_a_start_refused_once_it_is_on_record_says_that_its_id_is_used_up(
-    held, monkeypatch, module, call, error
+    held, monkeypatch, capsys, module, call, error
 ):
     # Answered 1, home would send the same start again for good, and never know that an agent may run
     write_script(held.bin / "tmux-says", "")
@@ -214,6 +214,7 @@ def test_a_start_refused_once_it_is_on_record_says_that_its_id_is_used_up(
     with monkeypatch.context() as patch:
         patch.setattr(module, call, fails)
         assert start_in_process(held, patch) == hostedstart.USED_UP
+    assert "start its work under a new lane id" in capsys.readouterr().err
     assert start(held.root).returncode == hostedstart.USED_UP and held.call(1) is None
 
 

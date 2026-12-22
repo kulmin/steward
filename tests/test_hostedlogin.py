@@ -14,7 +14,8 @@ from leasefixtures import OTHER
 from systemfixtures import write_script
 from test_hostedstart import BRIEF, LANE, argv
 
-from steward import dispatch, hostedstart, lanerecord, lanes
+from steward import dispatch, hostedstart, lanerecord, lanes, plain, plaintmux
+from steward.refusals import Refused
 
 lab = plainfixtures.lab
 
@@ -109,7 +110,7 @@ def test_a_message_is_answered_as_taken_only_once_an_agent_runs_to_read_it(held,
     log.rmdir()
     assert tell(held, action, "That.").returncode == 0
     held.wait_kind(LANE, "lane.exited", 2)
-    assert "That." in held.call(2)["stdin"]
+    assert held.call(2)["stdin"].count("That.") == 1
     # Its supervisor ended without a word, as when the machine restarted; and an id is one kind's alone
     gone = {"pid": 2**22 - 1, "pid_start": "1", "via": "background"}
     lanerecord.update_record(held.root, LANE, supervisor=gone, exited=False)
@@ -119,6 +120,42 @@ def test_a_message_is_answered_as_taken_only_once_an_agent_runs_to_read_it(held,
         assert tell(held, "send", "That.").returncode == 0
         held.wait_kind(LANE, "lane.exited", 4)
         assert held.kinds(LANE).count("lane.message") == 2
+
+
+def test_a_message_whose_relaunch_tmux_did_not_answer_is_delivered_when_it_is_sent_again(held, monkeypatch):
+    started(held)
+    given = f"{hashlib.sha256(b'That.').hexdigest()}-a"
+
+    def silent(*args):
+        raise plaintmux.Unanswered("no answer")
+
+    # A tmux that ran no session of the lane's, and then runs what new-session is given
+    pane = 'while [ "$1" != -- ]; do shift; done; shift; "$@" >/dev/null 2>&1 & echo $!'
+    write_script(held.bin / "tmux-says", f'case "$*" in *list-panes*) echo 1 1 other ;; *) {pane} ;; esac')
+    monkeypatch.setenv("STEWARD_TMUX", "tmux-says")
+    with monkeypatch.context() as patch, pytest.raises(Refused, match="send it again under its id"):
+        patch.setattr(plaintmux, "run_tmux", silent)
+        plain.PlainBackend(held.root, dict(os.environ)).send(LANE, "That.", given)
+    assert tell(held, "send", "That.").returncode == 0
+    held.wait_kind(LANE, "lane.exited", 2)
+    assert held.call(2)["stdin"].count("That.") == 1 and held.kinds(LANE).count("lane.message") == 1
+
+
+@pytest.mark.parametrize("action", ["reply", "send"])
+@pytest.mark.parametrize(
+    "record",
+    [{"session": None}, {"session": None, "exited": True}, {"ran": None}, {"ran": None, "supervisor": None}],
+)
+def test_a_message_for_a_lane_no_agent_can_take_up_is_refused_and_not_recorded(held, action, record):
+    # Its supervisor was gone before its agent had a session or ran: a relaunch would have no brief
+    started(held)
+    gone = {"pid": 2**22 - 1, "pid_start": "1", "via": "background"}
+    lanerecord.update_record(held.root, LANE, **{"supervisor": gone, "exited": False, **record})
+    before = held.kinds(LANE)
+    for _ in range(2):
+        refused = tell(held, action, "That.")
+        assert refused.returncode == 1 and f"steward lane retire {LANE}" in refused.stderr
+    assert held.kinds(LANE) == before and held.call(2) is None
 
 
 def test_a_message_no_relaunch_delivers_any_more_is_never_answered_as_taken(held):

@@ -34,7 +34,7 @@ HERE = 4  # the lane is here already, whatever became of it since
 USED_UP = 5  # its id starts nothing any more
 
 
-class UsedUp(refusals.Refusal):
+class UsedUp(Refused):
     """The start's lane id starts nothing any more."""
 
 
@@ -130,9 +130,11 @@ def _start(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int
             except (*ERRORS, ValueError) as error:
                 if not os.path.lexists(lanerecord.record_path(root, lane)):
                     raise
-                raise UsedUp(*refusals.parts(error)) from None
-            # Refused once it was on record, its id is used up: its agent may even run
-            return USED_UP if code and os.path.lexists(lanerecord.record_path(root, lane)) else code
+                laneaction.say(args.action, *refusals.parts(error), lane=lane)
+                code = 1
+            if not code or not os.path.lexists(lanerecord.record_path(root, lane)):
+                return code
+            record = lanerecord.record(root, lane) or {}  # refused once on record, its id is used up: below
     # Never by `launched`, which is set before anything starts, nor by the pid alone, which a relaunch that
     # tmux did not answer takes off the record of a lane that `ran`
     if not (record.get("supervisor") or {}).get("pid") and not record.get("ran"):

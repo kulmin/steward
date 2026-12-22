@@ -47,13 +47,13 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _sent_by_a_home(command: argparse.Namespace) -> bool:
-    """Whether a home sends the parsed `command`: a hosted start, never one of this machine's own, and no
-    value read from a file here."""
+    """Whether a home sends the parsed `command`: a hosted start, never one of this machine's own, no value
+    read from a file here, and no message without the id that tells a whole one."""
     if command.action not in ACTIONS or not command.project:
         return False
     if command.action == "start":
         return bool(command.hosted) and command.spec == "-"
-    return command.action not in ("send", "reply") or command.body == "-"
+    return command.action not in ("send", "reply") or (command.body == "-" and bool(command.given))
 
 
 def _own_environment() -> None:

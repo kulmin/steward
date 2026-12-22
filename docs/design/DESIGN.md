@@ -2983,9 +2983,10 @@ different layout, over one root synced by its synced parts alone.
     `project.toml` or a rule, which would have two writers. A root there whose own differ, as one that lags or
     is not the one home syncs, starts nothing, and the start may be sent again.
   - Its exit code tells home what happened: 0, started; 4, here already; 5, the id starts nothing any more; 1
-    or 2, refused, and may be sent again. A `lane reply` or `lane send` takes the id home gives it (`--given`)
-    once, and `lane retire --hosted` also uses up an id that never started there, so a start still on its way
-    when home retired the lane starts nothing.
+    or 2, refused, and may be sent again. A `lane reply` or `lane send` is taken once under the id home
+    gives it (`--given`), which starts with the text's sha256, so one cut off halfway is refused. `lane retire
+    --hosted` also uses up an id that never started there, so a start still on its way when home retired the
+    lane starts nothing.
   - Home's login key there is tied to `steward hosted` (sshd's forced command, `hostedlogin`): it takes the
     command the login asks for without a shell, runs `lane start --hosted`, `list`, `show`, `reply`, `send`
     and `retire`, and refuses all else. For each it drops the login's `SSH_*` variables, whose agent ends with

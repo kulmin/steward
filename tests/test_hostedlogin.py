@@ -1,6 +1,7 @@
 """What the login of a machine that sends lanes here runs (`hostedlogin`, DESIGN §6.2): `steward hosted`, as
 sshd runs a forced command, the lab's root being the machine without the lease."""
 
+import hashlib
 import json
 import shlex
 
@@ -40,6 +41,12 @@ def login(lab, *words, stdin=""):
     return steward("hosted", cwd=lab.tmp, env={**LOGIN, "SSH_ORIGINAL_COMMAND": asked}, stdin=stdin)
 
 
+def tell(lab, action, text, whole=None):
+    """Send `text`, which is what came of `whole` where the connection was cut."""
+    given = f"{hashlib.sha256((whole or text).encode()).hexdigest()}-a"
+    return login(lab, action, LANE, "--given", given, "--body", "-", stdin=text)
+
+
 def started(lab):
     result = login(lab, *argv(lab.root)[1:], stdin=BRIEF)
     assert (result.returncode, result.stdout, result.stderr) == (0, f"{LANE}\n", "")
@@ -53,7 +60,7 @@ def test_a_lane_is_started_answered_and_retired_over_the_login_with_this_machine
             write_script(held.bin / name, "exit 1")
     started(held)
     text = "Take  the 'second';  $(id) \"one\"\n"
-    assert login(held, "reply", LANE, "--body", "-", stdin=text).returncode == 0
+    assert tell(held, "reply", text).returncode == 0
     held.wait_kind(LANE, "lane.exited", 2)
     assert text in held.call(2)["stdin"]
     # Its start and its relaunch: what the login's SSH_* variables name was gone with it
@@ -66,16 +73,19 @@ def test_a_lane_is_started_answered_and_retired_over_the_login_with_this_machine
 
 
 @pytest.mark.parametrize("action", ["reply", "send"])
-def test_a_message_sent_again_under_its_id_reaches_the_lane_once(held, action):
-    # Its answer was lost, so its home repeats it, when the lane it answered has no open question any more
+def test_a_message_sent_again_under_its_id_reaches_the_lane_once_and_whole(held, action):
+    # It came cut off halfway first; then its answer was lost, so its home repeats it, when the lane it
+    # answered has no open question any more
     held.set_behaviour(
         f"[ -e {held.tmp}/asked ] && exec steward lane heartbeat --phase on\n"
         f"touch {held.tmp}/asked; steward lane ask --question 'Which?' --wait 0\n"
     )
     started(held)
-    first = login(held, action, LANE, "--given", "a", "--body", "-", stdin="That.")
+    cut = tell(held, action, "Not th", whole="Not that.")
+    assert cut.returncode == 1 and "send it again" in cut.stderr
+    first = tell(held, action, "Not that.")
     held.wait_kind(LANE, "lane.exited", 2)
-    again = login(held, action, LANE, "--given", "a", "--body", "-", stdin="That.")
+    again = tell(held, action, "Not that.")
     assert (again.returncode, again.stdout) == (0, first.stdout), again.stderr
     kind = {"reply": "lane.reply", "send": "lane.message"}[action]
     assert held.kinds(LANE).count(kind) == 1 and held.call(3) is None
@@ -92,7 +102,7 @@ def test_what_a_command_writes_here_carries_the_lease_its_home_took_since(held):
     # Before the sync brings that lease: at the older epoch, home would ignore the reply
     started(held)
     hold(held.origin, OTHER, epoch=7)
-    assert login(held, "reply", LANE, "--body", "-", stdin="That.").returncode == 0
+    assert tell(held, "reply", "That.").returncode == 0
     replied = [
         json.loads(row["line"]) for row in lanes.history(held.root, LANE) if row["kind"] == "lane.reply"
     ]
@@ -110,7 +120,8 @@ def test_what_a_command_writes_here_carries_the_lease_its_home_took_since(held):
         "steward lane --project {root} done --outcome failed --body x",
         "steward lane --project {root} start --kind author --spec -",
         "steward lane --project {root} start --hosted {hosted} --kind author --spec /etc/passwd",
-        "steward lane --project {root} send x --body /etc/passwd",
+        "steward lane --project {root} send x --given a --body /etc/passwd",
+        "steward lane --project {root} send x --body -",
         "steward lane list",
         "steward lane --project {root} list; touch {root}/ran",
         "steward lane --project {root} show $(touch {root}/ran)",

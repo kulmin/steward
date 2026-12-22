@@ -144,6 +144,8 @@ def _parsed(argv: Sequence[str] | None) -> argparse.Namespace:
         parser.error(
             f"unrecognized arguments ({len(unknown)}), which steward does not repeat: one may be a secret"
         )
+    if "" in (args.project, getattr(args, "dir", None)):  # an unset variable's: never the cwd's project
+        parser.error("the project directory given is empty, so it names no project")
     return args
 
 
@@ -154,8 +156,6 @@ def _refusal(
     coordinator, so a lane, whose environment still names the project it belongs to, never writes to it; a
     LANE command writes only as a lane of the project, so a scratch demo's fake lane that inherits
     STEWARD_PROJECT never does, and never without a lane under the root's `local/`, where only a lane is."""
-    if "" in (args.project, getattr(args, "dir", None)):  # an unset variable's: never the cwd's project
-        return ("the project directory given is empty, so it names no project",)
     try:
         cwd = working_dir()
     except FileNotFoundError:

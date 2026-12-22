@@ -77,6 +77,8 @@ def waits(lab, far, lane, exits=1):
 
 
 def test_a_lane_is_started_answered_and_retired_on_the_other_machine_from_home(lab, far):
+    for due in ("", "bogus"):  # refused at home, with nothing on record or sent
+        assert start(lab, "--due", due).returncode == 2 and not sent(lab)
     clock(lab, -60)  # so its start sorts before home's word that it sent it
     lab.set_behaviour("steward lane ask --question 'Which?' --wait 0\n")
     started = start(lab, "--issue", "12")

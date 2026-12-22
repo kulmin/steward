@@ -87,7 +87,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
         help="with --resume: you stopped its agent, which steward could not stop or nothing here names",
     )
     start.add_argument(
-        "--due", help="when the lane's worker_done is due, as a duration (default: the kind's)"
+        "--due",
+        type=lambda text: expect.duration(text) and text,  # checked here, and sent to a machine as given
+        help="when the lane's worker_done is due, as a duration (default: the kind's)",
     )
     start.add_argument("--agent", choices=config.AGENTS, help="default: dispatch.agent in project.toml")
     start.add_argument("--model", help="the agent's model")
@@ -331,7 +333,7 @@ def ask(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
         ask_id = args.resume
     else:
         options = [option.strip() for option in (args.options or "").split(",") if option.strip()]
-        ask_id = backend.ask(lane, args.question, options)
+        ask_id = backend.ask(lane, cli.filled(args.question, "--question"), options)
         print(log.inert(ask_id), flush=True)  # before any wait: a kill during the wait never loses the id
     # An agent this steward has no wait for, a newer steward's or a forged start's, waits for no reply here
     agent = state.started.get("agent")

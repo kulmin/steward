@@ -66,7 +66,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     )
     add.add_argument("--what", required=True, help='what you expect, for example "#12\'s gate verdict"')
     add.add_argument(
-        "--due", required=True, type=_duration, metavar="<duration>", help="when, from now: 90m, 2h, 1d"
+        "--due", required=True, type=duration, metavar="<duration>", help="when, from now: 90m, 2h, 1d"
     )
     add.add_argument("--lane", help="the lane (or Orca dispatch) whose done meets it")
     add.add_argument(
@@ -88,7 +88,7 @@ def run(args: argparse.Namespace) -> int:
         return 1
 
 
-def _duration(text: str) -> int:
+def duration(text: str) -> int:
     try:
         return parse_duration(text)
     except ValueError as error:

@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from wording import GITHUB_TOKEN, WITHHELD
 
 from steward import __version__, cli, commands
 from steward.commands import LANE, READ, WRITE, Command
+from steward.renewal import TRIED
 
 # The fixtures of the PR tests
 lab = prfixtures.lab
@@ -301,18 +303,26 @@ def test_at_the_open_file_limit_a_refusal_gives_its_own_words(project, event, wh
     "argv",
     [
         ("note", "x", "--project", ""),
+        ("init", ""),
         ("log", "--since", ""),
         ("expect", "add", "--what", "x", "--due", "1h", "--lane", ""),
         ("expect", "add", "--what", "x", "--due", "1h", "--check", ""),
         ("owner", "request", "--need", "x", "--why", "x", "--step", "x", "--check", ""),
     ],
-    ids=["project", "since", "lane", "expect check", "owner check"],
+    ids=["project", "init", "since", "lane", "expect check", "owner check"],
 )
 def test_an_empty_option_an_unset_variables_is_refused_and_records_nothing(project, argv):
     # Never read as the option left out, which acts on something else than the caller meant (#798).
     refused = steward(*argv, cwd=project)
-    assert refused.returncode in (1, 2) and refused.stderr.count("\n") == 1, refused.stderr
+    assert refused.returncode in (1, 2), refused.stderr
+    assert refused.stderr.splitlines()[-1].startswith("steward"), refused.stderr  # no traceback
     assert steward("log", cwd=project).stdout == ""
+
+
+def test_a_watchers_trial_of_this_code_refuses_an_empty_project():
+    # As its start would, so the watcher stays on its own code
+    tried = {TRIED: json.dumps(["watch", "lanes", "--project", ""])}
+    assert steward("watch", "--help", env=tried).returncode == 2
 
 
 def from_file(*argv, flag):

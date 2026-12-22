@@ -31,6 +31,7 @@ from pathlib import Path
 from steward import (
     cache,
     cacheingest,
+    cli,
     clock,
     config,
     eventread,
@@ -97,11 +98,11 @@ def _duration(text: str) -> int:
 def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
     now = clock.now(environ)
     ident = "exp_" + events.ulid(clock.millis(now))
-    lane = lanerecord.resolve(root, args.lane, owner=False) if args.lane else None  # only for MET
+    lane = lanerecord.resolve(root, args.lane, owner=False) if args.lane is not None else None  # only for MET
     # One sent to another machine has no start here yet
-    if lane and lanes.read(root, lane) is None and lanes.status(root, lane) != "sent":
+    if lane is not None and lanes.read(root, lane) is None and lanes.status(root, lane) != "sent":
         raise Refused(f"no lane {args.lane} in {root}")
-    if args.check:
+    if args.check is not None:
         write_check(root, check_path(root, ident), args.check)
     data = {"id": ident, "lane": lane, "what": args.what, "check": args.check}
     data["due_at"] = clock.iso(now + datetime.timedelta(seconds=args.due))
@@ -116,7 +117,8 @@ def add(root: Path, args: argparse.Namespace, environ: dict[str, str]) -> int:
 
 
 def write_check(root: Path, path: Path | None, command: str) -> None:
-    """This host's copy of a check command, at its `check_path`."""
+    """This host's copy of a check command, at its `check_path`; a blank one would always pass."""
+    cli.filled(command, "--check")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL  # never through a link, here or on the way
     descriptor = safefiles.regular(path, flags, 0o600, top=safefiles.local_dir(root))
     with os.fdopen(descriptor, "w", encoding="utf-8") as file:

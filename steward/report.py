@@ -119,7 +119,8 @@ def _write(root: Path, args: argparse.Namespace) -> list[str]:
     subject = f"report:{args.id}"
     if args.action == "append":
         # a blank section means nothing, an empty attachment (a log, an output) is a result
-        section = cli.filled(_read(Path(args.file)), "the file --file names") if args.file else _read(None)
+        file = None if args.file is None else Path(args.file)
+        section = cli.filled(_read(file), "the file --file names")
         section.decode()  # a section is text, shown as text
         _append(
             root,
@@ -244,9 +245,9 @@ def listed(
     connection: sqlite3.Connection, lane: str | None = None, kind: str | None = None
 ) -> list[sqlite3.Row]:
     """The reports of `lane` and of `kind`, each when given, the latest updated first."""
-    clauses = [f"{column} = ?" for column, value in (("lane", lane), ("kind", kind)) if value]
+    clauses = [f"{column} = ?" for column, value in (("lane", lane), ("kind", kind)) if value is not None]
     filters = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    values = [value for value in (lane, kind) if value]
+    values = [value for value in (lane, kind) if value is not None]
     return connection.execute(
         f"SELECT * FROM reports {filters} ORDER BY updated_at DESC, id DESC", values
     ).fetchall()

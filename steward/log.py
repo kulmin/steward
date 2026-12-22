@@ -63,7 +63,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = resolve(args.project, os.environ, working_dir()).root
         zone = zoneinfo.ZoneInfo(config.load(root).timezone)
-        since = parse_since(args.since, clock.now(os.environ), zone) if args.since else None
+        since = parse_since(args.since, clock.now(os.environ), zone) if args.since is not None else None
         connection = cache.refresh(root)
         rows = cache.query(
             connection,

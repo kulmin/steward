@@ -187,6 +187,9 @@ def test_a_reply_answers_the_latest_question_home_has_seen_once_and_the_same_wor
     assert "has no ask in the log here yet" in say("yes").stderr
     sync(far, lab.root)
     first = next(iter(lanes.read(far, lane).asks))
+    unset = steward("lane", "reply", lane, "--ask", "", "--body", "yes", cwd=lab.root)
+    assert unset.returncode == 1 and "--ask is empty" in unset.stderr
+    assert "lane.reply" not in kinds(far, lane)
     cut(lab, "after")
     assert f"run the same command with --ask {first} again" in say("yes").stderr
     waits(lab, far, lane, 2)  # it asked again, which home has not seen

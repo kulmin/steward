@@ -297,6 +297,24 @@ def test_at_the_open_file_limit_a_refusal_gives_its_own_words(project, event, wh
     assert (done.returncode, done.stdout, done.stderr) == (code, "", said.format(project=project) + "\n")
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("note", "x", "--project", ""),
+        ("log", "--since", ""),
+        ("expect", "add", "--what", "x", "--due", "1h", "--lane", ""),
+        ("expect", "add", "--what", "x", "--due", "1h", "--check", ""),
+        ("owner", "request", "--need", "x", "--why", "x", "--step", "x", "--check", ""),
+    ],
+    ids=["project", "since", "lane", "expect check", "owner check"],
+)
+def test_an_empty_option_an_unset_variables_is_refused_and_records_nothing(project, argv):
+    # Never read as the option left out, which acts on something else than the caller meant (#798).
+    refused = steward(*argv, cwd=project)
+    assert refused.returncode in (1, 2) and refused.stderr.count("\n") == 1, refused.stderr
+    assert steward("log", cwd=project).stdout == ""
+
+
 def from_file(*argv, flag):
     """`argv` reading `flag`'s value from stdin, what its refusal says to pass instead, `argv` given a file
     (`<value>`) instead, and what its refusal names that file."""

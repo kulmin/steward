@@ -112,7 +112,7 @@ def run(args: argparse.Namespace) -> int:
                     "step": args.step,
                     "at": clock.iso(now),
                 }
-                if args.check:
+                if args.check is not None:
                     expect.write_check(root, expect.check_path(root, ident, REQUEST_ID), args.check)
                 # Inline, so a request too long for one event is refused, not shown as a blob reference.
                 _logged(root, "owner.requested", data, environ, inline=tuple(data))

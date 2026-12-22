@@ -275,7 +275,7 @@ def checked(
         if value is not None and refusals.escaped(value) != value:  # lane.started holds it, which is UTF-8
             raise laneaction.UsageError(f"{option} {refusals.escaped(value)} is not UTF-8")
     try:
-        due = parse_duration(args.due) if args.due else project.due[args.kind]
+        due = parse_duration(args.due) if args.due is not None else project.due[args.kind]
     except ValueError as error:
         raise laneaction.UsageError(f"--due: {error}") from None
     repo = laneaction.repo(project, args.repo)

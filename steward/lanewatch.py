@@ -1,5 +1,5 @@
 """`steward watch lanes`: STALL, LONG, PROMPT, UNSENT, DEAD, UNDELIVERED, UNPUSHED and LOW. Each lane's check
-first relaunches a plain lane nothing runs (`plainrelaunch`); what a lane has not pushed is saved (`keep`)."""
+first relaunches a plain lane nothing runs (`plainrelaunch`)."""
 
 from __future__ import annotations
 
@@ -55,7 +55,6 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
     # First, as the calls to Orca below may take minutes
     untold.told("memory", lambda: _memory(root, environ), None, untold.UNTOLD)
     now = clock.now(environ)
-    saves = untold.told("saving", lambda: keep.tick(root, environ, now.timestamp()), False, untold.UNTOLD)
     connection = cache.refresh(root)
     try:
         ids = [row["id"] for row in connection.execute("SELECT id FROM lanes WHERE status != 'retired'")]
@@ -77,8 +76,7 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
             name = record["backend"] if record else state.started.get("backend") or "plain"
             if name not in backends:
                 backends[name] = laneaction.BACKENDS[name](root, environ)
-            unsaved = keep.UNSAVED.get(lane) if saves else ("", None)
-            _check_lane(root, environ, now.timestamp(), backends[name], state, rows, pushed, unsaved)
+            _check_lane(root, environ, now.timestamp(), backends[name], state, rows, pushed)
         except cache.Busy:
             raise  # the cache's, not the lane's: every other lane would wait for it too
         except Exception as error:
@@ -125,7 +123,7 @@ def _largest(host: lanelive.OnHost) -> str:
 
 
 def _check_lane(
-    root, environ, now: float, backend, state: Lane, rows: list, pushed: set[tuple[str, str]], unsaved=None
+    root, environ, now: float, backend, state: Lane, rows: list, pushed: set[tuple[str, str]]
 ) -> None:
     def write(kind: str, text: str, **data) -> None:
         lanes.append(root, state.id, kind, {"text": text, **data}, environ, by="monitor:lanes")
@@ -255,11 +253,11 @@ def _check_lane(
                     "lane.unsent",
                     log.fitted(stayed, *did, " terminal ", terminal, retire, "It held: ", draft),
                 )
-    if record is not None and unsaved:
+    if record is not None:
         # A git directory git cannot read, a lane's link or one past the walk's bounds (`followed`), which
         # `lane retire` names: said once while it lasts, by the tick, which goes on to the other lanes.
         try:
-            _unpushed(root, now, record, rows, write, pushed, *unsaved)
+            _unpushed(root, now, record, rows, write, pushed)
         except Refused:
             if state.id in _UNCHECKED:
                 return
@@ -323,15 +321,12 @@ def _life(rows: list) -> tuple[int, set[str]]:
     return life, {row["kind"] for row in rows[life + 1 :]}
 
 
-def _unpushed(
-    root: Path, now: float, record: dict, rows: list, write, pushed: set[tuple[str, str]], why="", since=None
-) -> None:
+def _unpushed(root: Path, now: float, record: dict, rows: list, write, pushed: set[tuple[str, str]]) -> None:
     """UNPUSHED once per head: the lane's commits no remote has (`owngit.unpushed`), nor a head of an open
-    PR of its repo in a fresh snapshot of `watch github`'s mirror (`pushed`), nor its ref (`keep`), the oldest
-    past UNPUSHED; with `why` it is not saved (`keep.UNSAVED`), once per oldest, or for uncommitted work held
-    back `since` then. A lane that pushed by URL leaves its remote-tracking ref behind (#407). Read from those
-    refs and the mirror, never asking origin: a lane that forges a ref, or points its `commondir` at refs of
-    its own (`lane_git`), hides only this alert, never work from a retire, which asks origin, refuses a
+    PR of its repo in a fresh snapshot of `watch github`'s mirror (`pushed`), the oldest past UNPUSHED: a lane
+    that pushed by URL leaves its remote-tracking ref behind (#407). Read from those refs and the mirror,
+    which a tick can afford, never asking origin: a lane that forges a ref, or points its `commondir` at refs
+    of its own (`lane_git`), hides only this alert, never work from a retire, which asks origin, refuses a
     `commondir` that leads elsewhere and counts a ref planted in the git directory."""
     worktree = Path(record["worktree"])
     if not worktree.is_dir():
@@ -340,28 +335,27 @@ def _unpushed(
     revisions = [*owngit.unpushed(record), "--not", "--remotes", "--"]
     # The mirrored heads go on stdin, each one revision; one this clone does not hold is left out
     # (`--ignore-missing`), never fetched (`lane_git`), so its commits count as not pushed.
-    heads = [head for repo, head in pushed if repo == record["repo"]] + (record.get("saved") or [])
+    heads = [head for repo, head in pushed if repo == record["repo"]] + [keep.last(rows, "saved")]
     listing = owngit.lane_git(
         root / "src" / record["repo"],
         record,
         *("log", "--format=%H %ct", "--ignore-missing", "--stdin", *revisions),
-        stdin="\n".join(f"^{head}" for head in heads),
+        stdin="\n".join(f"^{head}" for head in heads if head),
     )
     commits = [line.split() for line in listing.splitlines()]
-    oldest, began = min(commits, key=lambda commit: int(commit[1]), default=("", now))
-    head, waited = oldest if why or not commits else commits[0][0], now - int(began)
-    text = f"{len(commits)} commits not pushed, the oldest"
-    if since and waited < UNPUSHED:
-        head, waited, text = str(since), now - since, "uncommitted work not saved"
+    if not commits:
+        return
+    head, oldest = commits[0][0], min(int(seconds) for _, seconds in commits)
     flagged = {lanes.event_data(row).get("head") for row in rows if row["kind"] == "lane.unpushed"}
-    if waited >= UNPUSHED and head not in flagged:
-        text = log.fitted(f"{text} for {clock.span(waited)}", Written(why and f": {why}"))
-        write("lane.unpushed", text, head=head)
+    if now - oldest >= UNPUSHED and head not in flagged:
+        text = f"{len(commits)} commits not pushed, the oldest for {clock.span(now - oldest)}"
+        why = Written(keep.last(rows, "text"))
+        write("lane.unpushed", log.fitted(text, why and ". ", why), head=head)
 
 
 watch.WATCHERS["lanes"] = watch.Watcher(
     "STALL, LONG, PROMPT, UNSENT, DEAD, UNDELIVERED and UNPUSHED lanes, and LOW memory on the host; "
-    "relaunches a plain lane with an unread reply that nothing runs, and saves what a lane has not pushed",
+    "relaunches a plain lane with an unread reply that nothing runs",
     {
         "lane.stall": "STALL",
         "lane.long": "LONG",

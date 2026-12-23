@@ -91,8 +91,8 @@ def work(
         listed = owngit.source_git(source, "ls-remote", url, remote=url).split("\n")
         # Its tips go on stdin, which holds as many as origin has. A tip never fetched here is left out
         # (`--ignore-missing`), and never fetched now, whatever promisor a lane configured (`lane_git`): a
-        # commit only such a tip holds counts as not pushed, so the tree is kept.
-        tips = sorted({line.partition("\t")[0] for line in listed if line})
+        # commit only such a tip, or a ref the retire deletes (`keep`), holds counts as not pushed.
+        tips = sorted({line.partition("\t")[0] for line in listed if line and "\trefs/keep/" not in line})
         head = owngit.lane_git(source, launch, "rev-parse", "HEAD")
         # What still holds a commit once the tree is gone, steward's own git in the owner's checkout reads: a
         # shared ref or the checkout's own, by its tip, and a shared reflog or the checkout's HEAD's. A symref

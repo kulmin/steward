@@ -2387,49 +2387,51 @@ and never repeats an unchanged state:
   in its record from before that release that the release does not carry (resolved on another machine
   since). A run again finds each as the first left it. A steal carries none: root records again what the
   owner still has to give. `lease take` takes over none either, as it vouches for no parked lane.
-- With `save_work = true` under `[lanes]` in project.toml, `steward watch lanes` saves what a lane has not
-  pushed to one ref on GitHub, `refs/keep/<lane>` (`keep`, #827). Without it nothing is pushed. It looks at
-  each lane this host launched every 10 minutes, one lane a tick and none in the minute after a write, so
-  while more than ten lanes change all the time a round takes a minute for each. The ref is outside
-  `refs/heads`, so no branch, pull request or workflow sees it.
-  - It is at one commit on the lane's HEAD that holds the tree's uncommitted, untracked and deleted files,
-    each file's bytes as they are. The branch's tip is its second parent while HEAD lacks it, as in a rebase.
-    A clone takes it back with
+- With `save_work = true` under `[lanes]` in project.toml, each lane saves what it has not pushed to one ref on
+  GitHub, `refs/keep/<lane>` (`keep`, #827): at a heartbeat or an escalation once its last save, or try, is 10
+  minutes old, and at each `lane done`. So a lost machine costs at most what a lane did since its last save.
+  Without the setting nothing is sent. The ref is outside `refs/heads`, so no branch, pull request or workflow
+  sees it. It holds one commit on the lane's HEAD with all that is uncommitted, and a clone takes it back with
 
-        git fetch origin refs/keep/<lane> && git switch -C <branch> FETCH_HEAD
-        git reset HEAD^
+      git fetch origin refs/keep/<lane> && git switch -C <branch> FETCH_HEAD
+      git reset HEAD^
 
-    after which HEAD is the lane's and all else uncommitted again, a path in conflict too, with the text the
-    tree has. What was staged no longer is. The same work makes the same commit, so nothing is pushed twice.
-  - The lane notices nothing: its index is copied, and what steward makes goes to a scratch store beside it
-    (`changes.scratch_common`). The repository gains only the commits that the default branch, the lane's base
-    or its branch moved on to on GitHub, in no ref: without them their history would count as the lane's.
-  - Only a repository GitHub calls `private` is pushed to, as what GitHub once had it may serve by its commit
-    id after the ref is gone. Once it is not private, or `save_work` is off again, the ref goes at the lane's
-    next look. While GitHub does not answer, nothing is pushed, and nothing deleted for being public.
-  - Untracked files are saved too, but for those the lane's own `git status` does not show, by whichever
-    ignore file or setting. Every object a push would send, by the branches and tags GitHub lists just before,
-    is read for the secrets steward recognises (`scrub.found`).
-  - What steward cannot save as git itself would store it is left out and named once by `UNPUSHED`, and never
-    stops the save of the rest: a file with a `filter` attribute (Git LFS, an encrypting filter), also one
-    only touched, as steward runs no filter of the repository's to compare it; one marked assume-unchanged or
-    skip-worktree; one that holds a secret, or whose name reads as one; one over 5 MB or unreadable; a
-    repository inside the tree; a submodule that is not staged at its commit or that holds work. Of a file in
-    Git LFS in an unpushed commit the pointer is saved and its content named. An ignored file is not named.
-  - A commit that holds a secret or a file over 5 MB cannot be sent without it, so nothing of the lane is saved
-    while its unpushed history holds one, and `UNPUSHED` says why. What GitHub holds already never counts.
-  - One look saves at most 20 MB of files, the tracked ones first, and scans no more than that, which takes
-    about 10 s; what is past it is named. Work that is as the last save has it is not scanned again.
-  - The launch record holds the commits steward may have put there (`kept`), written before each push, and what
-    the ref is known to hold (`saved`), written after it, by which no `UNPUSHED` names that work while GitHub
-    is away. Each write is a compare-and-swap (`--force-with-lease`) from a commit of `kept`: a ref at any
-    other commit is left as it is, and said.
-  - The ref goes at the look after GitHub holds the work at any other ref, with nothing left out, or after the
-    lane retired, whose tree the retire looked at. A tree lost before that (`lost`) leaves the ref as the only
-    copy, so it stays, and `UNPUSHED` says so once. A lane stopped with work keeps it.
-  - Known limits: work in the stash or on another branch than the lane's is neither saved nor named; nor is a
-    version that only the index holds (staged, then changed or deleted in the tree); and a token in a UTF-16
-    file is not recognised as a secret, so it is saved.
+  after which HEAD is the lane's and the rest is uncommitted again, what was staged too.
+  - The lane's own process saves, in its own sandbox: what its own `git add -A` takes, by its own config,
+    filters and ignore rules, on a copy of its index, with new objects in a scratch store. Its tree, index,
+    branch and stash stay as they are, no hook runs, and `status.showUntrackedFiles` off, in any spelling, saves
+    no untracked file. While HEAD lacks commits of the lane's branch, as in a rebase, the branch's tip is the
+    commit's second parent. A Codex lane in its sandbox pushes by https, as ssh does not start there.
+  - Only a repository GitHub calls `private` is sent to, asked at each save that has something to send.
+  - Nothing steward recognises as a secret (`scrub.found`) is sent. An uncommitted file that holds one, or a new
+    one whose name does, is left out. An unpushed commit that holds one, in a file or its message, stops the
+    save, and the lane is told the commit and the file, so it can amend it. What the clone's remote-tracking
+    refs hold does not count, nor does a name in a commit.
+  - No uncommitted file for which the lane's attributes name a filter, as its git reads them, in its tree or in
+    its index, goes as plain text. Each is compared with what git would store of it without the filter, and left
+    out when that is the same: so whether the rule was deleted, `attr.tree` hides it, or the filter failed or is
+    not set up in the clone.
+  - Also left out: a file over 5 MB, and what `git add` refuses. Over 20 MB of uncommitted files, or of commits
+    no save has read, stop the save. Of a repository inside the tree only its commit's id is saved, and of an
+    uncommitted file in Git LFS only its pointer.
+  - All that is not saved is told to the lane at each try, on stderr, each with why. The log has it as
+    `lane.saved`, cut to a line, with the HEAD the save was made on. `UNPUSHED` names no commit a save holds, and
+    gives the reason for others.
+  - The report is on record before its save begins, and no failure of the save is the report's: a full disk, a
+    GitHub that does not answer (a minute at most), a git or a filter that hangs (30 seconds each). A save that
+    was killed is tried again at the next report, and leaves a scratch directory of about 20 MB at most in
+    TMPDIR. One lane's saves wait for each other.
+  - `lane retire` deletes the ref once it removed the tree, which it found to hold nothing GitHub lacks, not
+    counting any saved work as pushed. A tree lost before that, or a push that fails then, leaves the ref.
+    `git ls-remote origin 'refs/keep/*'` lists them, and `git push origin --delete refs/keep/<lane>` deletes
+    one. Delete them all before the repository is made public or `save_work` is given up, though GitHub may
+    still serve a commit by its id.
+  - Not covered: a secret steward does not recognise, such as a password, or a token in a UTF-16 file. Where a
+    clone lacks the repository's encrypting filter, a file committed there is plain text in that commit, and a
+    save sends it as a push would. Neither saved nor told: work in the stash, on another branch, or only staged
+    and since changed; a file marked assume-unchanged or skip-worktree; a directory git cannot read; the content
+    of a committed file in Git LFS. The ref holds the last save alone, so files deleted before it are gone there
+    too.
 - `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life or work for
   25 minutes, `LONG` once for one that works without a word, or waits for one run of its own, for 90 minutes
   (both below), `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
@@ -2438,10 +2440,8 @@ and never repeats an unchanged state:
   or an Orca lane's agent has not read for 25 minutes, in a turn or not, unless a notice of Orca's that
   covers it (one up to its `latest`) reached the inbox (#823),
   `LOW` once per episode of low memory on the host (the host's memory limit, above),
-  and `UNPUSHED` once per head when its oldest commit that neither a remote-tracking ref nor a mirrored head
-  holds is 30 minutes old. In a project that saves lanes' work (above) it comes only for what could not be
-  saved, with why: once per file left out, once per oldest such commit, and once for uncommitted work whose
-  saves have failed for 30 minutes. A
+  and `UNPUSHED` once per head when
+  its oldest commit that neither a remote-tracking ref nor a mirrored head holds is 30 minutes old. A
   mirrored head is the head of an open PR of the lane's own repo in a fresh snapshot (`stale_at`) of `watch
   github`'s `prs` mirror (§3): a lane that pushed by URL (its sandbox cannot use the owner's ssh) moves no
   remote-tracking ref, and the mirror says GitHub has that head, all without a network call or a change to

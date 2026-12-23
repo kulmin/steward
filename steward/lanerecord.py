@@ -140,10 +140,6 @@ RECORD = {
     "identity": str,
     "server": Path,  # the socket of steward's tmux server for a plain lane (`plaintmux.server`), since #449
     "tmp": [Path],
-    # The commits steward may have put at the lane's ref on GitHub, its last push's last; and the work it is
-    # known to hold (`keep.Taken`)
-    "kept": [str],
-    "saved": [str],
     # What a plain lane's agent's temporary roots are, set or unset (`plainspawn.spawn`)
     "tmp_env": dict.fromkeys(TMP_NAMES, Path),
     # Whether the start made the agent its own temporary directory (`lanestart.start`), unrecorded before #427
@@ -152,7 +148,6 @@ RECORD = {
     # `opened`: whether steward opened the lane's terminal, an Orca lane's (`orcastart.OrcaStart._launch`)
     # `ran`: whether a supervisor of a plain lane's ever got to run its agent (`plainsupervise._supervise`)
     **dict.fromkeys(("launched", "retired", "exited", "tmp_own", "parking", "acked", "opened", "ran"), bool),
-    "lost": bool,  # whether its worktree was gone before its retire could look at it (`laneretire.retire`)
     "argv": [shapes.ARGUMENT],
     # A pid, as a C int, and whether ps could not tell its start time (`plainspawn._identified`); `sent`, the
     # epoch second before a new-session was sent, whether it relaunched, and the id of the lane's last event

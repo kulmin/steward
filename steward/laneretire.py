@@ -20,6 +20,7 @@ from steward import (
     filesystem,
     gitfetch,
     inbox,
+    keep,
     laneaction,
     lanelock,
     lanerecord,
@@ -197,8 +198,6 @@ def retire(
         ):
             reasons.append((f"the worktree {worktree}: ", *cause.then(", then retire the lane")))
         present = not followed and worktree is not None and worktree.exists()
-        if not (present or followed or launch.get("removing")):  # so its ref on GitHub stays (`keep`)
-            lanerecord.update_record(root, lane, lost=True)
         # A tree whose directory is gone took its files with it, but its git directory (recorded only once the
         # tree is), while steward counts it as a worktree's, holds its HEAD, its index and its submodules' git
         # directories, which the removal would delete. One steward counts as no worktree's, its HEAD or
@@ -276,6 +275,9 @@ def retire(
             lanerecord.update_record(root, lane, parked=tip)
         run = retired(root, lane, environ)
         _parked(root, lane, environ)
+        if present:  # a tree that was lost may have held more, so its ref stays, as one a failed push leaves
+            with contextlib.suppress(Refused):
+                keep.drop(root, launch, lane)
 
     # Once the lane's lock is free, as the pull may log its messages; the watcher, the mailbox's one
     # consumer while it runs, pulls the Run next.

@@ -23,7 +23,7 @@ from steward import cli, filesystem, lanerecord, lanes, process
 lab = plainfixtures.lab
 
 
-def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypatch):
+def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypatch, capsys):
     # Neither a lane.retired the lane wrote, though it says the same, nor a record a hand edit took the
     # branch off keeps the next retire from writing the receipt (#47 F8).
     lane = lab.worked("--kind", "author")
@@ -43,7 +43,9 @@ def test_a_retire_whose_event_failed_leaves_it_to_the_next_retire(lab, monkeypat
     monkeypatch.setattr(lanes, "append", append)
     receipt = {"worktree": record["worktree"], "head": head, "branch": None}
     lanes.append(lab.root, lane, "lane.retired", receipt, os.environ, by=f"lane:{lane}")
+    capsys.readouterr()
     assert cli.main(["lane", "retire", lane]) == 0 and cli.main(["lane", "retire", lane]) == 0
+    assert capsys.readouterr().out == f"retired {lane}\n{lane} is already retired\n"
     receipts = [event["data"] for event in lab.events(lane) if event["kind"] == "lane.retired"]
     assert receipts == [receipt, receipt] and lab.status(lane) == "retired"
 

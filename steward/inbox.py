@@ -7,7 +7,7 @@ watch --wake` delivers to a Codex coordinator on Orca (`wake`). The Orca backend
 the log (DESIGN §2), so both backends deliver the same entries. A delivery (`inbox.delivery`) groups the
 entries no earlier delivery holds, and stays pending until `inbox drain --ack <delivery>` acknowledges it
 (`inbox.acked`): the coordinator acknowledges only what it processed, so a delivery that lands meanwhile is
-drained again. An ack retires each lane whose `lane.done` it acknowledges, as `steward lane retire` does.
+drained again. An ack retires each lane whose `lane.done` it acknowledges (`inboxack`).
 Delivery is at least once; the coordinator skips a delivery id it has already handled.
 
 Here: the pull of the coordinator's Orca Runs and the grouping into deliveries (`deliver`), a watcher's line

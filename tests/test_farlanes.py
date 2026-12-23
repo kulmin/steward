@@ -16,7 +16,7 @@ from leasefixtures import machine, sync
 from prfixtures import review
 from systemfixtures import set_memory, write_script
 
-from steward import cli, dispatch, lanerecord, lanes, refusals
+from steward import cli, dispatch, inboxack, lanerecord, lanes, refusals
 
 lab = plainfixtures.lab
 
@@ -302,11 +302,30 @@ def test_the_ack_of_a_lanes_done_retires_it_on_its_machine_once_or_says_that_it_
     assert acked.returncode == 0 and "far gave no whole answer" in acked.stderr
     assert f"steward lane retire {lane}" in acked.stderr and "lane.retired" not in kinds(far, lane)
     assert f"if far is gone for good, `steward lane retire {lane} --by-hand`" in acked.stderr
-    # An ack sent again retires it too, and then nothing connects for it again
-    assert ack().stdout == f"retired {lane}\n" and kinds(far, lane).count("lane.retired") == 1
+    # The next drain retires it too (#825), and then nothing connects for it again
+    assert f"{lane}  author  done  " in (now := steward("now", cwd=lab.root).stdout) and inboxack.STEP in now
+    assert steward("inbox", "drain", cwd=lab.root).stdout == f"retired {lane}\n"
+    assert kinds(far, lane).count("lane.retired") == 1
     before = connections(lab)
     assert ack().stdout == "" and retire(lab, lane).stdout == f"{lane} is already retired\n"
     assert connections(lab) == before
+
+
+def test_a_lane_whose_machine_kept_its_tree_is_retired_by_no_later_drain(lab, far):
+    # Before that machine's log says so here too, home knows it from the ack's answer (#825)
+    lab.set_behaviour("echo draft > notes.txt; steward lane done --outcome succeeded --body Done.\n")
+    lane = start(lab).stdout.strip()
+    waits(lab, far, lane)
+    sync(far, lab.root)
+    done = steward("inbox", "drain", cwd=lab.root).stdout.split()[1]
+    acked = steward("inbox", "drain", "--ack", done, cwd=lab.root)
+    assert f"stopped {lane}, not retired, its worktree kept (" in acked.stderr and lab.status(lane) == "done"
+    before = connections(lab)
+    again = steward("inbox", "drain", cwd=lab.root)
+    assert (again.stdout, again.stderr, connections(lab)) == ("", "", before)
+    assert inboxack.STEP not in steward("now", cwd=lab.root).stdout
+    assert retire(lab, lane).returncode == 1  # the coordinator's own, which still connects, answers as here
+    assert len(connections(lab)) == len(before) + 1
 
 
 def test_a_lane_retired_unstarted_or_by_hand_stays_so_whatever_that_machines_clock_says(lab, far):

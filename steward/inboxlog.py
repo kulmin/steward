@@ -1,6 +1,6 @@
 """The inbox's entries and deliveries as the log holds them (`inbox`): the entries no delivery holds yet
-(`fresh`), each delivery with its entries, acknowledged or not (`deliveries`), and the oldest entry the
-coordinator has still to process (`unacknowledged`)."""
+(`fresh`), each delivery with its entries, acknowledged or not (`deliveries`), the entries the coordinator
+acknowledged (`acknowledged`), and the oldest it has still to process (`unacknowledged`)."""
 
 from __future__ import annotations
 
@@ -57,12 +57,19 @@ def deliveries(
     return found
 
 
+def acknowledged(root: Path, connection: sqlite3.Connection) -> set[str]:
+    """The id of each entry an acknowledged delivery holds, and no pending one."""
+    pending = {key for data, _ in deliveries(root, connection, pending=True) for key in data["entries"]}
+    return {
+        key for data, _ in deliveries(root, connection, pending=False) for key in data["entries"]
+    } - pending
+
+
 def unacknowledged(root: Path, connection: sqlite3.Connection) -> str | None:
     """When the oldest entry no acknowledged delivery holds was logged, delivered yet or not: what the
     coordinator has still to process (`alarmcheck`)."""
-    pending = {key for data, _ in deliveries(root, connection, pending=True) for key in data["entries"]}
-    acked = {key for data, _ in deliveries(root, connection, pending=False) for key in data["entries"]}
-    return min((row["ts"] for row in _entries(connection) if row["id"] not in acked - pending), default=None)
+    acked = acknowledged(root, connection)
+    return min((row["ts"] for row in _entries(connection) if row["id"] not in acked), default=None)
 
 
 def listed(root: Path, row: sqlite3.Row, key: str) -> list[str]:

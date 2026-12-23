@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from helpers import steward
-from lanefixtures import git
+from lanefixtures import UNSAVED, git
 from logfixtures import LATER, T0, logged
 
 from steward import cache, children, lanerecord, lanewatch
@@ -61,7 +61,14 @@ def test_unpushed_never_runs_what_a_live_lane_planted_in_git(plain, monkeypatch,
     written = []
     with contextlib.suppress(lanewatch.Refused):  # a commit only the fake repo has, which steward never reads
         lanewatch._unpushed(
-            lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(data), set()
+            lab.root,
+            time.time() + 3600,
+            record,
+            [],
+            lambda kind, text, **data: written.append(data),
+            set(),
+            "why",
+            None,
         )
     assert not marker.exists()
 
@@ -87,7 +94,14 @@ def test_unpushed_runs_no_git_through_a_link_in_a_live_lanes_git_directory(plain
     written = []
     with pytest.raises(lanewatch.Refused, match="holds a link"):
         lanewatch._unpushed(
-            lab.root, time.time() + 3600, record, [], lambda kind, *_, **data: written.append(kind), set()
+            lab.root,
+            time.time() + 3600,
+            record,
+            [],
+            lambda kind, *_, **data: written.append(kind),
+            set(),
+            "why",
+            None,
         )
     assert ran == [] and written == []
 
@@ -101,7 +115,14 @@ def test_unpushed_counts_the_commits_of_a_lane_whose_tree_holds_a_file_named_hea
     lab.wait_kind(lane, "lane.exited")
     record, written = lanerecord.record(lab.root, lane), []
     lanewatch._unpushed(
-        lab.root, time.time() + 3600, record, [], lambda kind, text, **data: written.append(text), set()
+        lab.root,
+        time.time() + 3600,
+        record,
+        [],
+        lambda kind, text, **data: written.append(text),
+        set(),
+        "why",
+        None,
     )
     assert len(written) == 1 and written[0].startswith("1 commits not pushed")
 
@@ -127,14 +148,14 @@ def test_an_audit_that_committed_nothing_has_nothing_unpushed_once_its_pr_moved_
 
 
 FRESH = "2026-10-16T11:02:00Z"  # a snapshot `watch github` took for LATER's tick, still fresh then
-OLD = ["2 commits not pushed, the oldest for 1h00m"]
+OLD = [f"2 commits not pushed, the oldest for 1h00m: {UNSAVED}"]
 
 
 @pytest.mark.parametrize(
     ("mirrored", "row", "fresh", "said"),
     [
         ("HEAD", {}, False, []),
-        ("HEAD~1", {}, False, ["1 commits not pushed, the oldest for 1h00m"]),
+        ("HEAD~1", {}, False, [f"1 commits not pushed, the oldest for 1h00m: {UNSAVED}"]),
         ("HEAD", {}, True, []),
         ("HEAD", {"state": "MERGED"}, False, OLD),
         ("HEAD", {"stale_at": T0}, False, OLD),

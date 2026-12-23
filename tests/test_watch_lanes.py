@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from helpers import CHECKOUT, TIMEOUT, steward
+from lanefixtures import UNSAVED
 from logfixtures import LATER, T0, forge, logged, planted, report
 from systemfixtures import set_memory, write_script
 
@@ -111,7 +112,7 @@ def test_watch_lanes_stall_dead_unpushed_and_a_waiting_lane_relaunched_once_its_
         f"STALL {hangs} no heartbeat or phase change for 1h00m (phase -)",
         f"DEAD {dies} no process runs it (running)",
         f"DEAD {fails} no process runs it (its agent exited 1: You've hit your weekly limit · resets 3am)",
-        f"UNPUSHED {commits} 1 commits not pushed, the oldest for 1h00m",
+        f"UNPUSHED {commits} 1 commits not pushed, the oldest for 1h00m: {UNSAVED}",
     }
     watcher.quiet()  # each once; the lane waiting for its reply is neither stalled nor dead
 

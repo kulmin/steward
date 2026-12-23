@@ -54,12 +54,15 @@ GIT_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
 # GitHub as a gate's start reads it (`gate.breaker`): the lanes' account, and each PR's reviews as the lab's
-# reviews.json holds them, none until a test writes it
+# reviews.json holds them, none until a test writes it; and as a look at a lane's unpushed work does (`keep`),
+# public, so nothing is saved there
 GATE_GH = """case "$*" in
 "api user --jq .login") echo steward-bot ;;
+"api repos/kulmin/app --jq .visibility") echo public ;;
 "api --paginate repos/kulmin/app/pulls/"*"/reviews?per_page=100") cat "{reviews}" 2>/dev/null || echo "[]" ;;
 *) echo "the lab's gh serves no $*" >&2; exit 1 ;;
 esac"""
+UNSAVED = "steward saves work to private repositories alone, and GitHub does not call kulmin/app one"
 RULE = """\
 # Touch it, move it
 

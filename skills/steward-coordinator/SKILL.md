@@ -92,7 +92,9 @@ Every wake runs the same steps, in one turn:
    - an ask: answer it with `steward lane reply <lane> --body "<answer>"`;
    - an escalation: act on it, or answer why not.
    - `OVERDUE`, `STALL`, `DEAD` or `UNPUSHED` from the other watchers: read the lane's last events
-     (`steward lane show <lane>`), then steer, restart or retire it.
+     (`steward lane show <lane>`), then steer, restart or retire it. `UNPUSHED` names work that is on this
+     machine alone, and why steward could not save it to `refs/keep/<lane>`: clear the cause it names, or
+     have the lane push.
    - `LONG` from `watch lanes`: a lane at work without a word for 90 minutes: leave it, unless its task should
      not take that long. One that waits for the run the line names never gets a `STALL`: check that run.
    - `HEAD`, `REVIEW`, `CI`, `MERGED` or `CLOSED` from `watch github`: a PR's new head (gate it), a review

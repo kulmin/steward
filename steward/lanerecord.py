@@ -140,6 +140,8 @@ RECORD = {
     "identity": str,
     "server": Path,  # the socket of steward's tmux server for a plain lane (`plaintmux.server`), since #449
     "tmp": [Path],
+    # The commits steward may have put at the lane's ref on GitHub, its last push's last (`keep`)
+    "kept": [str],
     # What a plain lane's agent's temporary roots are, set or unset (`plainspawn.spawn`)
     "tmp_env": dict.fromkeys(TMP_NAMES, Path),
     # Whether the start made the agent its own temporary directory (`lanestart.start`), unrecorded before #427

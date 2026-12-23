@@ -2343,6 +2343,31 @@ and never repeats an unchanged state:
   in its record from before that release that the release does not carry (resolved on another machine
   since). A run again finds each as the first left it. A steal carries none: root records again what the
   owner still has to give. `lease take` takes over none either, as it vouches for no parked lane.
+- `steward watch lanes` saves what a lane has not pushed to one ref on GitHub, `refs/keep/<lane>` (`keep`,
+  #827), looking at each lane this host launched every 10 minutes: one lane a tick, and none in the minute
+  after a write. The ref is outside `refs/heads`, so no branch, pull request or workflow sees it.
+  - It is at one commit on the lane's HEAD that holds the tree's uncommitted, untracked and deleted files,
+    each file's bytes as they are, through no filter (a small LFS file whole). The branch's tip is its second
+    parent while HEAD lacks it, as in a rebase. `git fetch origin refs/keep/<lane> && git switch -C <branch>
+    FETCH_HEAD`, then `git reset HEAD^`, take it back: HEAD is the lane's, all else uncommitted again. A
+    version that only the index holds (staged, then changed or deleted in the tree) is not saved, and what
+    was staged no longer is. The same work makes the same commit, so nothing is pushed twice.
+  - The lane notices nothing: its index is copied, and every object is made in a scratch store beside it
+    (`changes.scratch_common`). One look at a tree of 20,000 files takes 0.4 s, 0.8 s with 21 of them changed,
+    and 18.5 s with all of them changed (45 MB), most of it the scan for secrets.
+  - Only a repository GitHub calls `private` is pushed to, as what GitHub once had it may serve by its commit
+    id after the ref is gone. Once it is not private, or `[lanes] save_work = false` in project.toml, the ref
+    goes at the lane's next look. While GitHub does not answer, nothing is pushed or deleted.
+  - Untracked files are saved too, so a project whose trees hold sensitive exports ignores them or switches
+    saving off. Every object a push would send, by the branches and tags GitHub lists just before, is read for
+    the secrets steward recognises (`scrub.found`). An uncommitted file with one, over 5 MB or unreadable, a
+    repository inside the tree and work inside a submodule are left out and named by `UNPUSHED`, never an
+    ignored file. A commit with a secret or a file over 5 MB cannot be sent without it, so nothing of the lane
+    is saved while its history holds one.
+  - The launch record holds the commits steward may have put there (`kept`), written before each push, and each
+    write is a compare-and-swap (`--force-with-lease`) from one of them: a ref at any other commit is left as
+    it is, and said. The ref goes at the look after GitHub holds the work at any other ref, or after the lane
+    retired. A lane stopped with work keeps it.
 - `steward watch lanes` prints `STALL` once when a starting or running lane shows no sign of life or work for
   25 minutes, `LONG` once for one that works without a word, or waits for one run of its own, for 90 minutes
   (both below), `DEAD` when its supervisor or its Orca worker no longer runs (by a read taken after the launch
@@ -2351,8 +2376,10 @@ and never repeats an unchanged state:
   or an Orca lane's agent has not read for 25 minutes, in a turn or not, unless a notice of Orca's that
   covers it (one up to its `latest`) reached the inbox (#823),
   `LOW` once per episode of low memory on the host (the host's memory limit, above),
-  and `UNPUSHED` once per head when
-  its oldest commit that neither a remote-tracking ref nor a mirrored head holds is 30 minutes old. A
+  and `UNPUSHED` for work it could not save on GitHub (below), with why: once per file a save left out, once
+  for uncommitted work whose saves have failed for 30 minutes, and once per oldest commit when nothing of the
+  lane is saved and that commit, which neither a remote-tracking ref nor a mirrored head holds, is 30 minutes
+  old. A
   mirrored head is the head of an open PR of the lane's own repo in a fresh snapshot (`stale_at`) of `watch
   github`'s `prs` mirror (§3): a lane that pushed by URL (its sandbox cannot use the owner's ssh) moves no
   remote-tracking ref, and the mirror says GitHub has that head, all without a network call or a change to

@@ -125,6 +125,7 @@ class Config(NamedTuple):
     # The host's available memory in MiB lane starts leave free ([lanes] min_available_mb); None: a share of
     # the host's (`now.floor`)
     min_available_mb: int | None
+    save_work: bool  # whether a lane's unpushed work is saved on GitHub ([lanes] save_work, `keep`)
     branch_prefix: str  # what a new lane branch starts with ([lanes] branch_prefix, `lane_branch`)
     # The vault path every entry `steward secret` reads starts with, ending in a slash; empty refuses all.
     agent_prefix: str
@@ -384,6 +385,7 @@ def load(root: Path) -> Config:
         due=due_seconds,
         lanes_max=bounds.get("max"),
         min_available_mb=bounds.get("min_available_mb"),
+        save_work=limits.get("save_work", bool, True),
         branch_prefix=branch_prefix,
         agent_prefix=agent_prefix,
         secret_backend=secrets.choice("backend", SECRET_BACKENDS, DEFAULT_SECRET_BACKEND),

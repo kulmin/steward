@@ -161,11 +161,12 @@ Every wake runs the same steps, in one turn:
    the directive to clean after you but you seem to ignore it" A tree that holds work is kept, the lane
    stopped, and the ack prints `steward lane retire: stopped <lane>, not retired, its worktree kept (<size>):
    <why>`. An ack that was cut off (your tool's time limit, say) needs nothing but the next drain, which
-   retires what it left and prints the same lines. A delivery that arrived meanwhile stays pending and is
-   printed by the next drain. After each retire, remove each folder doctor's `lane.folder` line names, by that
-   line's step, never git inside it, and nothing else in `local/`. A folder doctor says steward cannot tell
-   about is never removed by you: name it, with its size, to the owner in your next reply. Never delete a kept
-   tree's work: it goes to its lane's resume or push.
+   retires what it left and prints the same lines; only a line cut off in the instant after its lane's end was
+   logged never comes, so then read in `steward now` which lanes are stopped, their worktree kept. A delivery
+   that arrived meanwhile stays pending and is printed by the next drain. After each retire, remove each
+   folder doctor's `lane.folder` line names, by that line's step, never git inside it, and nothing else in
+   `local/`. A folder doctor says steward cannot tell about is never removed by you: name it, with its size,
+   to the owner in your next reply. Never delete a kept tree's work: it goes to its lane's resume or push.
    "do not keep data for the sake of keeping data, clean up after yourself"
 6. **Dispatch** what you decided for each done, now that its ack settled the lane. A lane the ack kept for
    a paused round's unpushed commits is resumed, never replaced, nor its PR gated on a head without them:

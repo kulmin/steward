@@ -265,10 +265,10 @@ def retire(
             ]
         if reasons:  # stopped, so `watch lanes` never takes the lane its owner stopped for dead
             reason = laneaction.joined(reasons)
-            lanes.append(root, lane, "lane.stopped", {"reason": log.fitted(*reason)}, environ, by="root")
             refusal = Kept(*reason)
             if present and worktree.is_dir():  # never a tree that leads through a link (`followed`)
-                refusal.held = f", its worktree kept ({filesystem.disk_use(worktree)})"
+                refusal.held = f", its worktree kept ({filesystem.disk_use(worktree)})"  # slow, so first
+            lanes.append(root, lane, "lane.stopped", {"reason": log.fitted(*reason)}, environ, by="root")
             raise refusal
         if tip:  # before the retire, so one cut off after it is recorded parked again (above)
             lanerecord.update_record(root, lane, parked=tip)

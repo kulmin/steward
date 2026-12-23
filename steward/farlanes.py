@@ -2,7 +2,7 @@
 --environment`, and `lane send`, `reply` and `retire` of such a lane, each run there over ssh (`hostedlogin`),
 or said that it may not have been. Home's own record of the lane (`record`), written before anything is sent,
 keeps the start (`request`) until it is answered 0 or 5 and each message (`pending`) until 0, so that the same
-command again is the same one, and whether a retire there `kept` its worktree; its retire drops it."""
+command again is the same one, and whether its done is `acked` (`inboxack`); its retire drops it."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ from steward.refusals import Refused, escaped
 SSH = ("ssh", "-a", "-x", "-T", "-o", "ClearAllForwardings=yes", "-o", "BatchMode=yes")
 SSH += ("-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3")
 CUT = 255  # ssh's own exit: it never connected, or the connection ended before the command did
-RECORD = {"machine": str, "request": str, "pending": [str], "kept": bool}
+RECORD = {"machine": str, "request": str, "pending": [str], "acked": bool}
 # The options of `lane start` the machine is given as they are
 OPTIONS = ("kind", "repo", "issue", "pr", "head", "base", "branch", "due", "agent", "model", "effort")
 
@@ -59,6 +59,13 @@ def record(root: Path, lane: str) -> dict | None:
 def _update(root: Path, lane: str, **changes) -> None:
     path, kept = lanerecord.local_file(root, lane, lanerecord.FAR), record(root, lane) or {}
     safefiles.replace(path, json.dumps({**kept, **changes}), top=safefiles.local_dir(root))
+
+
+def mark_acked(root: Path, lane: str) -> None:
+    """Mark the lane's done acknowledged, unless a retire dropped its record meanwhile."""
+    with lanelock.locked(root, lane):
+        if record(root, lane):
+            _update(root, lane, acked=True)
 
 
 def _kept(root: Path, lane: str) -> dict:
@@ -203,6 +210,6 @@ def retire(root: Path, lane: str, environ: dict[str, str], *, agent_stopped: boo
             expect.close_lane(root, environ, lane)
             lanerecord.local_file(root, lane, lanerecord.FAR).unlink()
         elif code == hostedstart.KEPT:  # so no drain retires it again before that machine's log is here
-            _update(root, lane, kept=True)
+            _update(root, lane, acked=False)
             code = 1
     return code

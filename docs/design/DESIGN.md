@@ -2267,20 +2267,17 @@ and never repeats an unchanged state:
   retire` does, when this host launched it and neither retired it nor parks it (`parking`, whose park
   retires it): so the retire the coordinator made by hand after every done is steward's (#544), and a tree
   that holds work is kept, the lane stopped, with the retire's refusal on stderr; one lane's refusal is said
-  and the drain goes on. An ack may be ended at any point of this, by a tool's time limit, say, so every drain
-  first looks for lanes that are done or failed, their done acknowledged, and that this host launched or sent
-  to another machine and has not retired, and retires them with the ack's own lines (#825); `steward now` and
-  doctor's `lane.retire` name each until then. A drain holds a lock shared
-  (`local/monitors/inbox.ack.lock`) from before it logs `inbox.acked` until its last retire, which the kernel
-  frees however the drain ends, so while one runs none of its lanes is named or retired twice. A lane an ack
-  kept is `stopped`, so no later drain retires it. A retire refused before its stop (Orca did not answer, a
-  machine that cannot be reached) is tried again, and said again, by each drain. A lane another host launched
-  is that host's to retire, and is named and finished there. The ack is logged first, not the retire: with the
-  order turned round, an ack cut short would leave the delivery pending and need the coordinator to process
-  and acknowledge the same done again. Only the retire's lines show a kept tree, so the coordinator dispatches
-  what follows a done after its ack, and resumes a paused round (`lane start --resume`) rather than replacing
-  it. A long text is a blob, which syncs apart from its event, so a delivery naming a blob not here yet is
-  held back (named on stderr) and printed by a later drain.
+  and the drain goes on. An ack may be ended at any point of this, by a tool's time limit, say, so before it
+  logs `inbox.acked` it marks each of these lanes on this host's record of it (`acked`), and every drain, once
+  it printed what is pending, retires each marked lane still done or failed (#825), by that mark alone, never
+  the log's word (§2); `steward now` and doctor's `lane.retire` name each until then. An ack holds a lock
+  shared (`local/monitors/inbox.ack.lock`) until its last retire, which the kernel frees however it ends, so
+  none of its lanes is named or retired twice meanwhile. A lane whose tree was kept is `stopped`, so no later
+  drain retires it, nor says so when the ack was cut off just before its line: `steward now` does. A retire
+  refused before its stop (Orca did not answer, say) is tried and said again by each drain. The retire's line
+  shows a kept tree, so the coordinator dispatches what follows a done after its ack, and resumes a paused
+  round (`lane start --resume`) rather than replacing it. A long text is a blob, which syncs apart from its
+  event, so a delivery naming a blob not here yet is held back (named on stderr) and printed by a later drain.
 - `steward watch tool` keeps the tool's checkout at its branch's tip on origin (above, Updating), and prints
   `TOOL <checkout> <why>` once per state when it cannot. It needs no lease, as it changes this host alone.
 - `steward watch sync` adds to steward's block of this machine's `~/Projects/.stignore` what a project new
@@ -3050,8 +3047,7 @@ different layout, over one root synced by its synced parts alone.
     record, which keeps the start until it is answered 0 or 5 and each message until 0, also one home's log
     shows on record there: at that 0 home says it was the one sent before. Once retired there, or `--by-hand`,
     home logs `lane.retired` itself, after all of the lane it has seen, and drops the record; a retire there
-    that kept the tree answers 6, which the record keeps (`kept`), so no drain retires the lane again before
-    that machine's `lane.stopped` is here. A lane home retired stays
+    that kept the tree answers 6, which ends the mark of its ack (`acked`, §3). A lane home retired stays
     retired, whatever that machine's clock says. A machine that took the lease over has no such record, so it
     retires the lane, one still `sent` too, `--by-hand`.
   - The other machine never takes the lease for it, dispatches a lane of its own, merges, or writes the

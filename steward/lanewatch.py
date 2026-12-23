@@ -18,6 +18,7 @@ from steward import (
     lanerecord,
     lanes,
     log,
+    orcainbox,
     owngit,
     plainrelaunch,
     process,
@@ -70,6 +71,8 @@ def _tick_lanes(root: Path, environ: dict[str, str]) -> None:
             if name not in backends:
                 backends[name] = laneaction.BACKENDS[name](root, environ)
             _check_lane(root, environ, now.timestamp(), backends[name], state, rows, pushed)
+            if name == "orca" and state.status not in lanes.TERMINAL:
+                _unread(root, environ, now.timestamp(), lane)
         except cache.Busy:
             raise  # the cache's, not the lane's: every other lane would wait for it too
         except Exception as error:
@@ -252,6 +255,33 @@ def _check_lane(
             _UNCHECKED.add(state.id)
             raise
         _UNCHECKED.discard(state.id)
+
+
+def _unread(root: Path, environ: dict[str, str], now: float, lane: str) -> None:
+    """UNDELIVERED once per reply or message an Orca lane's agent has not read for STALL seconds (#823), in a
+    turn or not: the inbox drops Orca's notice of one unread in a turn (`orcainbox`), and Orca says none
+    again. Not one sent before a notice of Orca's that the inbox did log, which said it."""
+    rows = lanes.history(root, lane)
+    sent: dict[str, str] = {}  # message id → when it was sent, of those nothing said yet
+    for row in rows:
+        data = lanes.event_data(row)
+        if row["kind"] in lanes.MESSAGE_KINDS:
+            sent[lanes.message_id(row, data)] = row["ts"]
+        elif str(data.get("message")).startswith(orcainbox.UNREAD_NOTICE):
+            sent.clear()
+        elif row["kind"] == "lane.undelivered":
+            for key in data.get("messages") or []:
+                sent.pop(key, None)
+    waits = {
+        message["id"]: now - datetime.datetime.fromisoformat(sent[message["id"]]).timestamp()
+        for message in lanes.fold(rows).unread()
+        if message["id"] in sent
+    }
+    if late := [key for key, waited in waits.items() if waited >= STALL][: lanes.BATCH]:
+        text = f"its agent has not read message {', '.join(late)} for {clock.span(waits[late[0]])}, "
+        text += "as long as a stall takes: read its terminal, then steer, restart or retire the lane"
+        data = {"text": log.fitted(text), "messages": late}
+        lanes.append(root, lane, "lane.undelivered", data, environ, by="monitor:lanes")
 
 
 def _life(rows: list) -> tuple[int, set[str]]:

@@ -14,7 +14,7 @@ from lanefixtures import git
 from logfixtures import LATER, T0, logged, report
 from orcafixtures import data_of, fake_orca
 
-from steward import inbox, lanerecord, lanes, lanewatch, orcaterminals, watch
+from steward import inbox, laneaction, lanerecord, lanes, lanewatch, orcaterminals, watch
 from steward.log import fitted
 from steward.orcabackend import OrcaBackend
 from steward.refusals import Written
@@ -355,3 +355,38 @@ def test_watch_lanes_reports_a_starting_lane_dead_only_on_a_second_read_and_neve
     assert beat.returncode == 0, beat.stderr
     lanewatch._tick_lanes(lab.root, dict(os.environ))
     assert lab.status(lane) == "running" and len(logged(lab.root, "lane.dead")) == 1
+
+
+def test_a_message_an_orca_lane_leaves_unread_for_as_long_as_a_stall_is_said_once(project, monkeypatch):
+    # Orca's notice of a message unread in the lane's turn is dropped, and Orca never repeats it, so the
+    # watcher says one that stays unread (#823); not one read, nor one whose Orca notice reached the inbox.
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "orca"})
+    record = {"backend": "orca", "dispatch": "ctx_1", "worktree": str(project / "removed")}
+    lanerecord.write_record(project, "lane_1", record)
+    backend = types.SimpleNamespace(
+        name="orca", alive=lambda lane: True, prompt=lambda lane: None, unsent=lambda lane: None
+    )
+    monkeypatch.setitem(laneaction.BACKENDS, "orca", lambda root, environ: backend)
+
+    def at(minute):
+        return {**os.environ, "STEWARD_CLOCK": f"2026-10-16T10:{minute:02}:00Z"}
+
+    def send(minute, message):
+        data = {"text": "Redirect", "message": message}
+        lanes.append(project, "lane_1", "lane.message", data, at(minute), by="root")
+
+    def said(minute):
+        lanewatch._tick_lanes(project, at(minute))
+        return [event["data"]["text"] for event in logged(project, "lane.undelivered")]
+
+    send(0, "msg_read")
+    report(project, "lane_1", "lane.read", {"ids": ["msg_read"], "via": "check"})
+    send(0, "msg_held")
+    notice = {"body": "1 queued message is still unread", "message": "msg_undelivered_1"}
+    report(project, "lane_1", "lane.escalation", notice)
+    send(1, "msg_late")
+    assert said(25) == []
+    line = "its agent has not read message msg_late for 25m, as long as a stall takes: read its terminal, "
+    line += "then steer, restart or retire the lane"
+    assert said(26) == [line]
+    assert said(50) == [line]

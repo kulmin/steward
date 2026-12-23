@@ -11,7 +11,7 @@ import subprocess
 import orcafixtures
 from faketools import FIXTURES, ORCA_FAKES
 from helpers import steward
-from orcafixtures import data_of, mailbox, raw
+from orcafixtures import data_of, mailbox, orca_send, raw
 from systemfixtures import write_script
 from wording import GITHUB_TOKEN, STEP, WITHHELD
 
@@ -274,3 +274,36 @@ def test_a_report_the_log_refuses_whole_is_logged_cut_and_the_pull_goes_on(lab):
         f"{lane} escalation: short\n",
     ]
     assert lab.status(lane) == "done" and all(entry["read"] for entry in mailbox(lab, "run:run_test"))
+
+
+def test_orcas_notice_of_a_message_unread_in_the_lanes_turn_reaches_nobody_and_any_other_still_does(lab):
+    # Half of one project's lane escalations were Orca's own notice, five minutes after a `lane send`, that a
+    # lane at work had not read it yet, with the advice to stop the worker (#823). Its words and payload as
+    # orca-ide 1.4.310 and 1.4.317 write them (`bounceUnreadWorkerMail`).
+    lab.set_behaviour("steward lane heartbeat --phase working; exec sleep 60")
+    lane = lab.started("--kind", "investigate")
+    lab.wait_kind(lane, "lane.heartbeat")
+    dispatch = data_of(lab, lane, "lane.dispatched")["dispatch"]
+    sent = steward("lane", "send", lane, "--body", "Redirect", cwd=lab.root).stdout.strip()
+    by_hand = ["--to", f"dispatch:{dispatch}", "--type", "merge_ready", "--subject", "s", "--body", "by hand"]
+    unlogged = raw("orchestration", "send", *by_hand)["message"]["id"]
+    turn = (
+        f"Queued. dispatch:{dispatch}'s terminal is running a program Orca does not type into; delivery "
+        "waits until the agent is back at its prompt."
+    )
+    draft = (
+        f"Queued. dispatch:{dispatch}'s terminal has typed text that is not sent yet; delivery is held until "
+        "it is sent or cleared."
+    )
+    # In its turn; at its prompt; and in its turn, of a message steward's log does not hold, so cannot time
+    for latest, reason in ((sent, turn), (sent, draft), (unlogged, turn)):
+        payload = {"dispatchId": dispatch, "kind": "held", "reason": reason, "latestMessageId": latest}
+        body = f"1 queued message for the worker of {lane} is still unread: {reason} ({latest})"
+        orca_send(lab, lane, "escalation", "--body", body, "--subject", "s", "--payload", json.dumps(payload))
+    drained = steward("inbox", "drain", cwd=lab.root)
+    assert drained.returncode == 0, drained.stderr
+    assert [line for line in drained.stdout.splitlines() if "escalation: " in line] == [
+        f"  {lane} escalation: 1 queued message for the worker of {lane} is still unread: {reason} ({latest})"
+        for latest, reason in ((sent, draft), (unlogged, turn))
+    ]
+    assert all(entry["read"] for entry in mailbox(lab, "run:run_test"))

@@ -33,6 +33,10 @@ INBOX_KINDS = {
     "heartbeat": "lane.heartbeat",
     "escalation": "lane.escalation",
 }
+# How the id of Orca's own notice that a lane has not read a message begins, and its words for one it holds
+# back only while the agent says it is in a turn (`busy-program` in orca-ide 1.4.310's and 1.4.317's source)
+UNREAD_NOTICE = "msg_undelivered_"
+IN_TURN = "is running a program Orca does not type into"
 # Intervals the watcher's pull waits for a batch (120 s at the default, as Orca's)
 WAITS = 12
 REQUEST = "inbox.request"  # the pull's check of each Run on record (`OrcaInbox._request`)
@@ -203,6 +207,8 @@ class OrcaInbox:
                 return waits.marked("The dispatch", Written(dispatch))
             lane = self._lane_of(message)  # a start that ended since the lookup recorded its dispatch first
         if lane and kind:
+            if self._in_turn(lane, message.payload):
+                return None
             data = self._data(kind, message)
             record = functools.partial(self._record, lane, kind, by=lanes.actor(lane), wait=wait)
             if not _written(record, data):
@@ -210,6 +216,15 @@ class OrcaInbox:
             return None
         self._note(message, lane)
         return None
+
+    def _in_turn(self, lane: str, notice: dict) -> bool:
+        """Whether `notice` is the payload of Orca's notice, five minutes after a send, of a message the lane
+        has not read because its agent is in a turn: nothing is wrong, so it reaches nobody (#823). Orca says
+        it once, so only of a message the log holds, which `lanewatch` says should it stay unread."""
+        if notice.get("kind") != "held" or IN_TURN not in str(notice.get("reason")):
+            return False
+        state = lanes.read(self.root, lane)
+        return state is not None and str(notice.get("latestMessageId")) in state.messages
 
     def _note(self, message: orcamessages.Message, lane: str | None) -> None:
         """Log `message` as an `inbox.message` unless one already records it, or it is the wake of a

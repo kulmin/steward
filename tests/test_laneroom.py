@@ -123,8 +123,8 @@ def test_a_start_refuses_once_another_held_the_lock_of_the_hosts_starts_too_long
     (lab.tmp / "spec.md").write_text("Do the thing.")
     with locks.flocked(os.open(registry_path(os.environ).parent, os.O_RDONLY)):
         code = cli.main(["lane", "start", "--kind", "author", "--spec", str(lab.tmp / "spec.md")])
-    said = "steward lane start: another steward command still holds the lock of this host's lane "
-    said += "starts and heavy runs after 0.1 s, so it starts no lane: try again later"
+    said = "steward lane start: another `steward lane start` still holds the lock of this host's lane starts "
+    said += "after 0.1 s, so this one starts no lane: try again later"
     if sys.platform.startswith("linux"):
         said += f", or end process {os.getpid()}, which holds it, if it is stuck. Its command: "
     err = capsys.readouterr().err

@@ -1,7 +1,7 @@
 """What `steward lane start` checks before it makes anything, and the one form of its refusal: the checks
 themselves, which give the start what it makes the lane from (`checked`, `Checked`), the base and branch it
 starts on (`check_names`), the text the agent's input carries (`uncarried`), the room for one more lane on
-this host (`room`) and the lock it counts under (`host_lock`), and a failed start's refusal (`denied`)."""
+this host (`room`), and a failed start's refusal (`denied`)."""
 
 from __future__ import annotations
 
@@ -55,37 +55,31 @@ from steward.refusals import Marked, Refusal, Refused, Written
 
 
 @contextlib.contextmanager
-def host_lock(environ: Mapping[str, str], so: str) -> Iterator[None]:
-    """Hold the one lock of this host's lane starts (`room`) and heavy runs (`heavy`), or refuse, `so` what
-    the caller leaves undone: past `lanelock.LOCK_WAIT` by naming the process that holds it, maybe stuck,
-    where that can be told. It is on the registry's directory: nothing more outside a root (decision 24)."""
-    lock = "the lock of this host's lane starts and heavy runs"
-    home = registry_path(environ).parent
-    try:
-        descriptor = safefiles.beneath(home, home, make=True)
-    except OSError as error:
-        raise Refusal(*locks.refused(f"steward cannot take {lock}, so {so}", home, error)) from None
-    with locks.flocked(descriptor, timeout=lanelock.LOCK_WAIT) as held:
-        if not held:
-            waited = f"after {lanelock.LOCK_WAIT:g} s"
-            said = f"another steward command still holds {lock} {waited}, so {so}: try again later"
-            pid, command = process.locking(home) or (None, "")
-            if pid is None:
-                raise Refused(said)
-            refusal = Marked((f"{said}, or end process {pid}, which holds it, if it is stuck",))
-            raise Refusal(*refusal.marked("Its command", Written(command)))
-        yield
-
-
-@contextlib.contextmanager
 def room(
     root: Path, project: config.Config, environ: Mapping[str, str], besides: str | None = None
 ) -> Iterator[str | None]:
     """Under the lock every lane start on this host takes, why `lane start` refuses one more lane, if it does:
     past `[lanes] max` (`now.slots`), counted from the cache only while it is set, or past the host's memory
     (`now.memory`), `besides` the lane a resume stops. So two starts, of two projects too, never both take the
-    last slot or the same free memory, which a start takes by its launch record before it lets go."""
-    with host_lock(environ, "it starts no lane"):
+    last slot or the same free memory, which a start takes by its launch record before it lets go. The lock
+    is on the registry's directory itself, which makes nothing more outside a root (decision 24). Every
+    project's starts wait on it, so past `lanelock.LOCK_WAIT` one refuses, naming the process that holds it
+    where that can be told: it may be paused or stuck."""
+    home = registry_path(environ).parent
+    try:
+        descriptor = safefiles.beneath(home, home, make=True)
+    except OSError as error:
+        cause = "steward cannot take the lock of this host's lane starts, so it starts no lane"
+        raise Refusal(*locks.refused(cause, home, error)) from None
+    with locks.flocked(descriptor, timeout=lanelock.LOCK_WAIT) as held:
+        if not held:
+            said = "another `steward lane start` still holds the lock of this host's lane starts after "
+            said += f"{lanelock.LOCK_WAIT:g} s, so this one starts no lane: try again later"
+            pid, command = process.locking(home) or (None, "")
+            if pid is None:
+                raise Refused(said)
+            refusal = Marked((f"{said}, or end process {pid}, which holds it, if it is stuck",))
+            raise Refusal(*refusal.marked("Its command", Written(command)))
         full = None
         if project.lanes_max:
             with contextlib.closing(cache.refresh(root)) as connection:

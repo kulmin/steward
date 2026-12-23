@@ -397,7 +397,7 @@ the same.
 lane's log and MCP config (`local/worktrees/`), the lane locks and launch records (`local/lanes/`), the
 watcher state (`local/monitors/`), the cache (`local/cache/`), the lock on what steward creates in Orca
 (`local/orca.lock`) and the host id (`local/host-id`, §3). Every path derives from the root alone: `XDG_*` never moves one, and steward sets none
-for its lanes. A heavy run's ticket lies there too (`local/heavy/`), in the project it runs for, though its
+for its lanes. A heavy run's ticket lies there too (`local/cache/heavy/`), in the project it runs for, though its
 line is the whole host's (Heavy runs, below). Where dev-stack locks live is open, for the owner when they
 land: the owner's rule allows nothing of steward outside a root (decision 24; PHASE-1B, Open questions).
 Everything that changes over time is an event (§3).
@@ -432,11 +432,20 @@ shows, so one whose coordinator ended before it retired the lane keeps nothing f
 **Heavy runs** (#826). `steward heavy -- <command>` runs a build, test suite or render once it has one of the
 host's places, so all projects' lanes take turns. The command's stdin, stdout, stderr and exit code pass
 through unchanged; steward's own go to stderr, none for a run that neither waits nor is late.
-- **The line.** A run writes a ticket into its own project's `local/heavy/` and holds its lock while it lives.
-  The line is every project's tickets on the host, in the order their runs asked, read under the lock of lane
-  starts (`startchecks.host_lock`), so nothing lies outside a root. Each second the first that waits goes,
-  once fewer run than there are places and an eighth of the host's memory is available: the floor's default
-  above, never a project's, which would hold back the others. Stderr says why, at once and each minute.
+- **The line.** A run writes a ticket into its own project's `local/cache/heavy/`, where a Codex lane may
+  write already, and holds its lock while it lives. The line is every project's tickets on the host, in the
+  order their runs asked, so nothing lies outside a root. Each second the first that waits goes, once fewer
+  run than there are places and an eighth of the host's memory is available: the floor's default above, never
+  a project's, which would hold back the others. Stderr says once why a run waits.
+- **A run that stands still** (stopped, its stderr full, a look that hangs) holds up the others for seconds,
+  whatever the cause: no run waits for a lock, and a ticket counts only until the time it names, on the
+  host's monotonic clock, which stands still while a laptop sleeps. A run that waits sets that time 5 s ahead
+  after each look, so one that stands still for longer is passed over, and has its old turn again once it
+  looks. Ctrl-Z stops a waiter as it does any program. A run that works sets it to its time limit, so a
+  stopped one keeps its place no longer, though its command may then work on beside the next.
+- **Without a lock,** a run that finds its turn come writes its claim into its ticket and looks a second time;
+  it withdraws if another claimed the place too. One stopped after that look, in the instant before its
+  command starts, may make one run too many.
 - **Places and the time limit** are `[heavy]`'s in project.toml: `places`, else one for every 6 CPUs, at least
   1, worked out on each host as the floor is; and `time_limit`, else 1 hour, at most 20 days, counted from the
   command's start, so a run that hangs holds its place no longer. Where two projects set other `places`, each
@@ -444,21 +453,24 @@ through unchanged; steward's own go to stderr, none for a run that neither waits
   is 124; where steward did not run it, 125, for wrong arguments and a refusal too: no failed test's codes.
 - **Its end.** The command runs in a process group of its own, which steward ends whole at the time limit and
   on SIGTERM, SIGHUP and Ctrl-C; what a command that ends by itself leaves running works on, as from a shell,
-  beside the next run and without a place. Steward, and so each ps and vm_stat it starts, ignores a terminal's
-  stop signals (Ctrl-Z, `stty tostop`). Killed with SIGKILL it frees its place at once, and the next run first
-  ends what it left, only while that is still what the ticket names (`process.stop_group`).
+  beside the next run and without a place. While the command works, steward ignores a terminal's stop signals
+  (Ctrl-Z, `stty tostop`), which would stop the time limit and not the command. Killed with SIGKILL it frees
+  its place at once, and the next run first ends what it left, only while that is still what the ticket names
+  (`process.stop_group`).
 - A `steward heavy` within another's command runs in place, in that one's group, while that one's ticket
   (`STEWARD_HEAVY`) is held; else it asks for a place as any other.
-- `steward now` shows the line of the whole host: what runs, who waits, since when, and that the first waits
-  for memory. The viewer's Now page shows it as of its last load: the line reloads none.
+- `steward now` shows the line of the whole host: what runs, who waits, who has stopped, since when, and that
+  the first waits for memory. The viewer's Now page shows it as of its last load: the line reloads none.
 - **Not covered.** A lane that does not use the command is not held back. A container, or a child in a session
   of its own, outlives the time limit and a kill too. The command has no controlling terminal, so what asks on
   `/dev/tty` fails. What a killed run left is not ended, only said, where its leader is gone and nothing names
   the rest as its (macOS), or where the run was killed as its command started, before the ticket held that
   one's start time (before it held the pid, a moment earlier, unsaid); nor, unsaid, where a Codex lane's
   sandbox, with process numbers of its own, holds the killed run or the next one. A lane that writes a false
-  ticket can have the process it names ended (Known limits). A handoff checks the lanes (§6.6) and not the
-  line; root's run ends by its limit.
+  ticket can have the process it names ended (Known limits). A registered root on a disk that does not answer
+  stops every run's look. A stopped run whose command has ended keeps its place until its time limit. A hand
+  that deletes `local/cache` while runs work drops their tickets, and so their places. A handoff checks the
+  lanes (§6.6) and not the line; root's run ends by its limit.
 
 A lane may write `state/`, and a Claude lane any directory of the owner's, `local/` too, so steward reaches
 each file it writes there, or reads and acts on, a directory at a time from the root or from `local/`, each
@@ -1341,7 +1353,7 @@ log (below), so its deliveries and acknowledgements are steward events on both b
   (verified with a marker server on codex-cli 0.162.1, 2026-10-16). Disabling servers by name is not enough: a plugin's MCP server has no `[mcp_servers.*]` table, and on 2026-10-15
   `cloudflare` from the `cloudflare@cloudflare` plugin stayed enabled with all five named servers disabled.
   Codex's writable roots are, as the legacy sandbox's were, `/tmp`, the agent's `TMPDIR`, the worktree,
-  `<project>/state`, `<project>/local/cache`, `<project>/local/heavy` (its heavy runs' tickets, §2), the repo's `.git/objects`, `.git/refs` and `.git/logs` (what a commit and a push write), `.git/lfs` (what `git lfs pull` writes, in
+  `<project>/state`, `<project>/local/cache` (its heavy runs' tickets too, §2), the repo's `.git/objects`, `.git/refs` and `.git/logs` (what a commit and a push write), `.git/lfs` (what `git lfs pull` writes, in
   the lane's setup too), and the worktree's own git directory
   (`.git/worktrees/<lane>`), which Codex otherwise keeps read-only as the target of the cwd's `.git` pointer,
   so a commit fails (codex-cli 0.162.1, 2026-10-16). The repo's `config` and `hooks` stay read-only, so a
@@ -2783,7 +2795,7 @@ search USING fts5(kind, ref, text)   -- each text written and each query asked i
   done with its exit code and error, stopped lanes (agent stopped, worktree kept because it was dirty
   or unpushed) with the refusal reason, and starts left unfinished before `lane.started`, with their
   worktree;
-- the heavy runs of the whole host (§2), what runs and who waits, and since when;
+- the heavy runs of the whole host (§2), what runs, who waits and who has stopped, and since when;
 - open PRs grouped by release, each with its next action (gate needed, CI red, threads open, merge
   candidate);
 - release progress (receipts PASS vs pending);

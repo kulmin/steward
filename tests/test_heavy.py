@@ -10,7 +10,7 @@ import sys
 import pytest
 from helpers import CHECKOUT, PS, TIMEOUT, soon, steward
 from rootfixtures import initialised
-from systemfixtures import set_memory, write_script
+from systemfixtures import set_memory
 
 from steward import config, events, heavy, process
 
@@ -82,8 +82,8 @@ def test_two_projects_share_one_line_in_the_order_their_runs_asked(project, tmp_
         (tmp_path / name).touch()
     said = {name: (run.communicate()[1], run.returncode) for name, run in runs.items()}
     assert said["a"] == ("", 0)  # it never waited, so steward adds nothing
-    assert said["c"][1] == 0
-    assert "waits, so far 0s: 2 of 2 places for heavy runs on this host in use, 0 ahead" in said["c"][0]
+    waits = "steward heavy: waits: 2 of 2 places for heavy runs on this host in use, 0 ahead in the line\n"
+    assert said["c"] == (waits, 0)  # said once, however long it waits
     assert not list(heavy.directory(project).iterdir()) and not list(heavy.directory(other).iterdir())
 
 
@@ -95,7 +95,7 @@ def test_a_run_waits_while_the_host_has_less_memory_available_than_the_one_floor
     set_memory(8191)
     run = start("echo", "ran")
     low = "the host has 8191 MiB of memory available, below the floor of 8192 MiB for heavy runs"
-    assert run.stderr.readline() == f"steward heavy: waits, so far 0s: {low}\n"
+    assert run.stderr.readline() == f"steward heavy: waits: {low}\n"
     assert run.poll() is None and f": {low}  {project}  -: echo ran\n" in steward("now", cwd=project).stdout
     set_memory(8192)
     assert (run.communicate()[0], run.returncode) == ("ran\n", 0)
@@ -125,9 +125,7 @@ def test_a_killed_run_frees_its_place_and_what_it_left_is_ended_before_the_next_
         os.kill(leader, signal.SIGKILL)
         soon(lambda: process.start_time(leader) is None, "end of the leader")
     assert line(project) == [] and process.start_time(left)
-    # Ctrl-Z while the next run's ps works, which is in the terminal's process group too, stops neither
-    write_script(tmp_path / "ps", f'kill -TSTP 0\nexec {PS} "$@"')
-    after = start(PS, "-o", "stat=", "-p", left, PATH=f"{tmp_path}:{os.environ['PATH']}")
+    after = start(PS, "-o", "stat=", "-p", left)
     found, said = after.communicate()
     assert found.strip()[:1] in ("", "Z") and not said  # what the next command itself found of it
 
@@ -136,7 +134,7 @@ def test_a_process_that_has_a_killed_runs_number_since_is_never_signalled(projec
     # Its ticket names a process by a start time that is not the one now of that number
     with subprocess.Popen(["sleep", "300"], start_new_session=True) as bystander:
         ticket = heavy.directory(project) / f"{events.ulid(0)}.json"
-        ticket.parent.mkdir()
+        ticket.parent.mkdir(parents=True)
         ticket.write_text(json.dumps({"began": "-", "pid": bystander.pid, "started": "1"}))
         ran = steward("heavy", "--", "true", cwd=project)
         assert (ran.returncode, ticket.exists(), bystander.poll()) == (0, False, None)
@@ -160,15 +158,50 @@ def test_the_command_keeps_its_streams_and_its_exit_code_and_what_it_left_works_
     assert (ran.returncode, ran.stdout, ran.stderr) == (code, "a\nblater\n", "")
 
 
+def test_runs_that_stand_still_hold_up_the_others_no_longer_than_their_tickets_say(project, start):
+    limits(project, places=1, time_limit="2s")
+    works = start("sleep", "300")
+    soon(lambda: line(project) == [True], "command on record")
+    waits = start("true")
+    for run in (works, waits):  # the one counts to its time limit, the other for seconds after its last look
+        run.send_signal(signal.SIGSTOP)
+    assert start("true").wait(TIMEOUT) == 0
+    assert steward("now", cwd=project).stdout.count("\n  stopped  since ") == 2
+    for run in (works, waits):
+        run.send_signal(signal.SIGCONT)
+    assert (works.wait(TIMEOUT), waits.wait(TIMEOUT)) == (124, 0)
+
+
+def test_a_run_slow_to_confirm_its_claim_does_not_run_beside_the_one_that_went_meanwhile(
+    project, tmp_path, start
+):
+    limits(project, places=1)
+    memory = tmp_path / "slow"  # each look at it takes until the test writes it, as a slow vm_stat's does
+    os.mkfifo(memory)
+    counts = (tmp_path / "meminfo").read_text()
+    slow = start("true", STEWARD_MEMINFO=str(memory))
+    memory.write_text(counts)
+    soon(lambda: "began" in heavy.tickets(project, os.environ)[0].data, "claim")
+    other = start("sh", "-c", f'until [ -e "{tmp_path}/ends" ]; do sleep 0.05; done')
+    soon(lambda: line(project) == [False, True], "run of the other")
+    with open(memory, "w") as second:
+        (tmp_path / "meminfo").replace(memory)  # for its later looks, which take no time
+        second.write(counts)
+    waits = "steward heavy: waits: 1 of 1 places for heavy runs on this host in use, 0 ahead in the line\n"
+    assert slow.stderr.readline() == waits
+    set_memory(60000)
+    (tmp_path / "ends").touch()
+    assert (other.wait(TIMEOUT), slow.wait(TIMEOUT)) == (0, 0)
+
+
 def test_past_the_time_limit_the_exit_code_is_no_failed_tests_and_the_text_says_so(project, start):
     limits(project, places=1, time_limit="2s")
     late = start("sleep", "300")
     stops = [signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU]
     script = "import signal, sys; print(*(int(signal.getsignal(int(number))) for number in sys.argv[1:]))"
     waiter = start(sys.executable, "-c", script, *map(int, stops))
-    for run in (late, waiter):  # a terminal's stop signals stop neither, and the command inherits none
-        for number in stops:
-            run.send_signal(number)
+    for number in stops:  # a terminal's stop signals never stop the time limit, and the command inherits none
+        late.send_signal(number)
     said = "steward heavy: ended the command, still running after its time limit of 2s"
     assert late.communicate(timeout=TIMEOUT)[1].startswith(said) and late.returncode == 124
     usual = [str(int(signal.getsignal(number))) for number in stops]

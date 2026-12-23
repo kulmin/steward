@@ -43,7 +43,6 @@ from steward import (
     leaselog,
     log,
     owner,
-    process,
     shapes,
     watch,
 )
@@ -292,7 +291,7 @@ def host_memory(environ: Mapping[str, str]) -> tuple[int, int]:
     source = given or (VM_STAT if sys.platform == "darwin" else MEMINFO)
     try:
         if source == VM_STAT:
-            said = subprocess.run([VM_STAT], capture_output=True, timeout=process.LIST_WAIT).stdout
+            said = subprocess.run([VM_STAT], capture_output=True).stdout
             found = dict(re.findall(rb"(page size of|Pages \w+:) +(\d+)", said))
             page, *pages = (int(found[key]) for key in VM_COUNTS)
             total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
@@ -300,7 +299,7 @@ def host_memory(environ: Mapping[str, str]) -> tuple[int, int]:
         with open(source, "rb") as file:
             found = dict(re.findall(rb"(?m)^(Mem\w+): +(\d+) kB$", file.read()))
         return int(found[b"MemAvailable"]) // 1024, int(found[b"MemTotal"]) // 1024
-    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, KeyError) as error:
         why = error.strerror if isinstance(error, OSError) else "no count of available memory"
         raise Refused(
             f"the host's memory cannot be read ({source}: {why}), so the floor lane starts leave free cannot "

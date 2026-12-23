@@ -65,11 +65,8 @@ def launch_args(
         argv += ["--model", model] if model else []
         argv += ["--effort", effort] if effort else []
         return argv + list(config.claude_args)
-    from steward import heavy  # which imports this module, by the lane starts' checks
-
     model = model or config.codex_model
     writable = [":slash_tmp", ":tmpdir", config.root / "state", cache.path(config.root).parent, *git_dirs]
-    writable.append(heavy.directory(config.root))  # its tickets, for `steward heavy`
     paths = [
         *((directory, "write") for directory in writable),
         (plaintmux.server(config.root).parent, "deny"),

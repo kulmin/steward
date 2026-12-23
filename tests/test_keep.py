@@ -190,7 +190,7 @@ NESTED += "for each in 'ignore all' 'path deps'; do git config -f .gitmodules su
     [
         ("true", f"echo 'KEY={TOKEN}' > .env; git add .env", ".env (it, or its name, holds", TOKEN),
         ("true", "head -c 5242881 /dev/zero > huge", "huge (over 5 MB", None),
-        ("true", "git init -q nested; touch nested/file", "nested (", None),
+        ("true", "git init -q nested; echo '* filter=x' > nested/.gitattributes", "nested (", None),
         ("true", "echo mine > git~1", "git~1 (`git add` does not take it", "mine"),
         ("true", LFS, "a (in Git LFS: ", None),
         ("true", f"echo x > {TOKEN}", "steward withheld what it did not write", TOKEN),
@@ -226,9 +226,10 @@ RULE = "echo '*.sec filter=crypt' > "
         RULE + "$(git rev-parse --git-path info/attributes)",
         RULE + "../rules; git config core.attributesFile $PWD/../rules",
         RULE + ".gitattributes; git add .; git config attr.tree $(git write-tree); git rm -qf .gitattributes",
-        "echo '[attr]secret diff filter=lfs-crypt' > .gitattributes",
+        "touch .gitattributes; git add .; echo '[attr]secret diff filter=lfs-crypt' > .gitattributes",
         RULE + ".gitattributes; git add .; git tag rule $(git write-tree); git rm -qf .gitattributes",
-        RULE + ".gitattributes; echo .gitattributes > .gitignore; git add .; git commit -qm new",
+        f"mkdir a b; touch a/x b/x; {RULE} b/.gitattributes;"  # one tree to git, which names it `a` alone
+        " echo .gitattributes > .gitignore; git add .; git commit -qm new",
     ],
     ids=["HEAD", "index", "tree", "info", "owner", "attr.tree", "macro", "source", "commits-alone"],
 )
@@ -238,7 +239,7 @@ def test_nothing_is_saved_where_any_attributes_name_a_filter_but_lfs(lab, capsys
     (tree / "new").write_text("x\n")
     subprocess.run(["sh", "-ec", does], cwd=tree, check=True, capture_output=True)
     monkeypatch.setenv("GIT_ATTR_SOURCE", git("tag", cwd=tree))
-    assert "names a git filter other than Git LFS" in told(lab, lane, capsys) and ref(lab, lane) == ""
+    assert "a git filter other than Git LFS is named in " in told(lab, lane, capsys) and ref(lab, lane) == ""
 
 
 def test_the_lanes_config_from_its_environment_says_what_it_ignores(lab, capsys, monkeypatch):

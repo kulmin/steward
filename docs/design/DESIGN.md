@@ -2429,8 +2429,8 @@ and never repeats an unchanged state:
     branch are resolved once, so the commits read are the commits sent.
   - Nothing is saved, and the lane is told so, where the text of anything git reads attributes from names a
     filter other than `lfs`, in a macro too: a `.gitattributes` of HEAD, of the index, of an `attr.tree` or
-    the `GIT_ATTR_SOURCE` of the lane's environment, or in the tree at or above a file that is changed or in
-    an unpushed commit; `info/attributes`; the owner's and the system's attributes file, whose paths git tells
+    the `GIT_ATTR_SOURCE` of the lane's environment, or anywhere in the tree, in an ignored folder such as
+    `node_modules` too; `info/attributes`; the owner's and the system's attributes file, whose paths git tells
     from 2.41 on, so with an older git nothing is saved either. What such a filter did to a file, or did not,
     steward does not judge.
   - Left out: a file over 5 MB, and what `git add` refuses. Over 20 MB of uncommitted files, or of commits no

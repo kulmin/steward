@@ -98,6 +98,7 @@ class Lane:
         # Ids are the event's own, or under Orca the Orca message id the event names in `message`.
         self.asks: dict[str, dict] = {}  # ask id → its lane.ask data
         self.messages: dict[str, dict] = {}  # lane.reply / lane.message id → event
+        self.escalated = False  # whether it escalated, and root sent it nothing since
         self.read: set[str] = set()
         self.seen: set[str] = set()  # Orca message ids some event of the lane already records
         self.deliveries: dict[str, int] = {}  # message id → relaunches that delivered it
@@ -198,7 +199,10 @@ def fold(rows: list[sqlite3.Row]) -> Lane | None:
             lane.dispatch = data["dispatch"]  # a failed start's dispatch that may still run its agent
         elif kind == "lane.ask":
             lane.asks[key] = data
+        elif kind == "lane.escalation":
+            lane.escalated = True
         elif kind in MESSAGE_KINDS:
+            lane.escalated = False
             lane.messages[key] = {"id": key, "kind": kind, "data": data}
         # an exit's are a refused relaunch's (`plainrelaunch.relaunch`)
         if kind in ("lane.resumed", "lane.exited"):

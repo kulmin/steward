@@ -6,7 +6,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-from collections.abc import Iterable
 from pathlib import Path
 from typing import BinaryIO
 
@@ -39,29 +38,21 @@ def ended(agent: str, transcript: BinaryIO) -> bool:
 
 
 def claude_turn(home: Path, session: str) -> Turn | None:
-    """The turn a headless Claude runs in `session`, last written to its transcript or one of its subagents'
-    in the config directory `home`; None while it wrote none."""
-    found = (
-        (home / "projects").glob(f"*/{session}.jsonl"),
-        (home / "projects").glob(f"*/{session}/subagents/*.jsonl"),
-    )
-    written = _written(path for paths in found for path in paths)
-    return Turn(True, written) if written else None
+    """The turn a headless Claude runs in `session`, last written to its transcript or a subagent's in the
+    config directory `home`; None while it wrote none."""
+    names = (f"{session}.jsonl", f"{session}/subagents/*.jsonl")
+    written = [path.stat().st_mtime for name in names for path in home.glob(f"projects/*/{name}")]
+    return Turn(True, max(written)) if written else None
 
 
 def codex_turn(home: Path) -> Turn | None:
-    """The turn of the lane's Codex that runs on the home of its own, `home`, by the rollout of its newest
-    session that is no subagent's (whose `session_meta` names a `source` that is no plain name), last written
-    to that one or a subagent's; None while it wrote none."""
+    """The turn of the lane's Codex that runs on the home of its own, `home`: that of its newest interactive
+    session (`source` `cli`, never a subagent's or a `codex exec`'s), last written to any; None for none."""
     paths = sorted(home.glob("sessions/*/*/*/rollout-*.jsonl"), reverse=True)
     for path in paths:
         with os.fdopen(safefiles.regular(path, os.O_RDONLY, top=home), "rb") as rollout:
             meta = json.loads(rollout.readline() or b"null")
-            if isinstance(meta, dict) and isinstance((meta.get("payload") or {}).get("source"), str):
-                return Turn(not ended("codex", rollout), _written(paths))
+            payload = meta.get("payload") if isinstance(meta, dict) else None
+            if isinstance(payload, dict) and payload.get("source") == "cli":
+                return Turn(not ended("codex", rollout), max(each.stat().st_mtime for each in paths))
     return None
-
-
-def _written(paths: Iterable[Path]) -> float:
-    """When the last written of the files at `paths` was, 0 for none."""
-    return max((path.stat().st_mtime for path in paths), default=0.0)

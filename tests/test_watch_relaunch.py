@@ -106,7 +106,8 @@ def test_a_message_no_relaunch_delivers_is_undelivered_exactly_when_nothing_runs
         report(project, "lane_1", "lane.ask", {"question": "Which way?", "options": []})
     rows = lanes.history(project, "lane_1")
     assert lanes.fold(rows).status == case.split(",")[0]
-    backend = types.SimpleNamespace(name="plain", alive=lambda lane: runs, prompt=lambda lane: False)
+    reads = {"prompt": lambda lane: False, "turn": lambda lane: None}
+    backend = types.SimpleNamespace(name="plain", alive=lambda lane: runs, **reads)
     now = datetime.datetime.fromisoformat(LATER["STEWARD_CLOCK"]).timestamp()
     lanewatch._check_lane(project, {**os.environ, **LATER}, now, backend, lanes.fold(rows), rows, set())
     step = "fix the cause, then `steward lane send lane_1` it again, or retire the lane"

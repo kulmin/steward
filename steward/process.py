@@ -63,14 +63,11 @@ def begun(pid: int) -> float:
         if (at := _lstart(pid)) is None:
             raise Unlisted(f"process {pid} has ended")
         return at + 1
-    return time.time() - _seconds(_ps("-o", "etime=", "-p", str(pid)).strip())
-
-
-def _seconds(said: str) -> float:
-    """A time as ps writes it, `[[days-]hours:]minutes:seconds`, macOS's CPU time to the hundredth."""
-    days, _, rest = said.rpartition("-")
-    parts = enumerate(reversed(rest.split(":")))
-    return int(days or 0) * 86400 + sum(float(part) * 60**place for place, part in parts)
+    days, _, age = _ps("-o", "etime=", "-p", str(pid)).strip().rpartition("-")
+    seconds = int(days or 0) * 86400
+    for place, part in enumerate(reversed(age.split(":"))):
+        seconds += int(part) * 60**place
+    return time.time() - seconds
 
 
 def command(pid: int) -> str | None:
@@ -131,32 +128,9 @@ def resident(tops: Iterable[str]) -> dict[str, int]:
     """The memory, in MiB, resident in the processes at work in each directory of `tops` that has any: each
     whose working directory is that one or below it, and all it started, wherever those work. A page several
     share counts in each, so it is the most they hold. Unlisted when the processes cannot be listed."""
-    used: dict[str, int] = {}
-    for top, _, kib in _at_work(tops, "rss=").values():
-        used[top] = used.get(top, 0) + int(kib)
-    return {top: kib // 1024 for top, kib in used.items()}
-
-
-def started(top: str, agent: str) -> dict[int, float]:
-    """The CPU seconds used by each process `agent` started, by PID: every one at work in the directory `top`
-    (`_at_work`) but the agent itself, the one run as `agent` with none so run above it."""
-    listed = _at_work([top], "time=")
-    named = {pid for pid in listed if os.path.basename(((command(pid) or "").split() or [""])[0]) == agent}
-
-    def below(pid: int) -> bool:
-        return pid in listed and (pid in named or below(listed[pid][1]))
-
-    return {
-        pid: _seconds(cpu) for pid, (_, parent, cpu) in listed.items() if pid not in named or below(parent)
-    }
-
-
-def _at_work(tops: Iterable[str], column: str) -> dict[int, tuple[str, int, str]]:
-    """Each process at work in a directory of `tops`, whose working directory is that one or below it, and all
-    it started, wherever those work, by PID: that directory, its parent and what ps says in `column`."""
-    tops, at_work = list(tops), cwds()
-    rows = (line.split(None, 2) for line in _ps("-A", "-o", f"pid=,ppid=,{column}").splitlines())
-    listed = {int(pid): (int(parent), said) for pid, parent, said in rows}
+    tops, at_work, used = list(tops), cwds(), {}
+    rows = (map(int, line.split()) for line in _ps("-A", "-o", "pid=,ppid=,rss=").splitlines())
+    listed = {pid: (parent, kib) for pid, parent, kib in rows}
 
     @functools.cache
     def at(pid: int) -> str | None:
@@ -165,7 +139,10 @@ def _at_work(tops: Iterable[str], column: str) -> dict[int, tuple[str, int, str]
         own = (top for top in tops if pid in at_work and samefile.within(at_work[pid], top))
         return next(own, None) or at(listed[pid][0])
 
-    return {pid: (top, *each) for pid, each in listed.items() if (top := at(pid))}
+    for pid, (_, kib) in listed.items():
+        if top := at(pid):
+            used[top] = used.get(top, 0) + kib
+    return {top: kib // 1024 for top, kib in used.items()}
 
 
 def cwds() -> dict[int, str]:

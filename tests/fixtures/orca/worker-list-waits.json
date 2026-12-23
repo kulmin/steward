@@ -1,0 +1,192 @@
+{
+  "id": "76a7338f-e2f3-4e16-a813-1ee97d9c487c",
+  "ok": true,
+  "result": {
+    "workers": [
+      {
+        "dispatchId": "ctx_e465eac1b461",
+        "taskId": "task_9cc330f41ce7",
+        "runId": "run_529a6f87ea6e",
+        "workerState": "ready",
+        "dispatchStatus": "dispatched",
+        "agentTerminalHandle": "term_e9e7d712-7e39-40f4-8e43-687a387c31c2",
+        "terminalState": "retained",
+        "coordinatedFrom": null,
+        "resource": {
+          "id": "wtr_a187acb9d767",
+          "ownershipState": "external",
+          "releaseState": "not_requested",
+          "retainedReason": "external_terminal",
+          "terminalHandle": "term_e9e7d712-7e39-40f4-8e43-687a387c31c2",
+          "worktreeId": "f8832f17-bee9-4f25-b6a5-0b48d4a93e15::/Projects/project/src/app",
+          "endpointId": "855cd461-b848-4fec-af64-43f31fbd5f94",
+          "endpointIncarnation": "f8832f17-bee9-4f25-b6a5-0b48d4a93e15::/Projects/project/src/app@@1d905bf1:5431549d-55a2-4730-b905-59d6295ac305",
+          "originDispatchId": "ctx_e465eac1b461",
+          "ownerDispatchId": "ctx_e465eac1b461",
+          "priorOwnerDispatchIds": [],
+          "releaseRequestedAt": null,
+          "releaseCompletedAt": null,
+          "releaseError": null,
+          "recoveryAttemptCount": 0,
+          "lastRecoveryAt": null,
+          "autoReleaseAt": null,
+          "archive": {
+            "source": null,
+            "status": null
+          }
+        },
+        "projection": {
+          "id": "ctx_e465eac1b461",
+          "dispatchId": "ctx_e465eac1b461",
+          "taskId": "task_9cc330f41ce7",
+          "runId": "run_529a6f87ea6e",
+          "role": "worker",
+          "parent": null,
+          "provider": {
+            "id": "claude",
+            "model": "claude-sonnet-5-6"
+          },
+          "host": {
+            "kind": "local",
+            "id": "local"
+          },
+          "workspace": {
+            "id": "f8832f17-bee9-4f25-b6a5-0b48d4a93e15::/Projects/project/src/app",
+            "kind": "folder_or_worktree"
+          },
+          "stage": {
+            "worker": "ready",
+            "dispatch": "dispatched",
+            "detail": "input_accepted",
+            "activity": "working",
+            "backgroundWait": {
+              "since": 1798048510672,
+              "commands": [
+                "sleep 40; echo slept"
+              ]
+            }
+          },
+          "outcome": "in_progress",
+          "liveness": {
+            "verdict": "live",
+            "observedAt": 1798048510675,
+            "source": "agent_status"
+          },
+          "evidence": {
+            "durable": true,
+            "liveStatus": "fresh",
+            "lastObservedAt": 1798048510675
+          },
+          "resource": {
+            "state": "external"
+          },
+          "nextAction": {
+            "kind": "none",
+            "argv": []
+          },
+          "attention": {
+            "categories": [],
+            "requiresAction": false
+          }
+        }
+      },
+      {
+        "dispatchId": "ctx_835f147cfbf0",
+        "taskId": "task_dc70448acf6c",
+        "runId": "run_529a6f87ea6e",
+        "workerState": "ready",
+        "dispatchStatus": "dispatched",
+        "agentTerminalHandle": "term_4064ff38-94b7-453c-8516-fe33e944b867",
+        "terminalState": "retained",
+        "coordinatedFrom": null,
+        "resource": {
+          "id": "wtr_cadf9e9bfb79",
+          "ownershipState": "external",
+          "releaseState": "not_requested",
+          "retainedReason": "external_terminal",
+          "terminalHandle": "term_4064ff38-94b7-453c-8516-fe33e944b867",
+          "worktreeId": "f8832f17-bee9-4f25-b6a5-0b48d4a93e15::/Projects/project/src/app",
+          "endpointId": "855cd461-b848-4fec-af64-43f31fbd5f94",
+          "endpointIncarnation": "f8832f17-bee9-4f25-b6a5-0b48d4a93e15::/Projects/project/src/app@@93f889db:fa003233-49a3-4b75-84c3-f928c5fa92de",
+          "originDispatchId": "ctx_835f147cfbf0",
+          "ownerDispatchId": "ctx_835f147cfbf0",
+          "priorOwnerDispatchIds": [],
+          "releaseRequestedAt": null,
+          "releaseCompletedAt": null,
+          "releaseError": null,
+          "recoveryAttemptCount": 0,
+          "lastRecoveryAt": null,
+          "autoReleaseAt": null,
+          "archive": {
+            "source": null,
+            "status": null
+          }
+        },
+        "projection": {
+          "id": "ctx_835f147cfbf0",
+          "dispatchId": "ctx_835f147cfbf0",
+          "taskId": "task_dc70448acf6c",
+          "runId": "run_529a6f87ea6e",
+          "role": "worker",
+          "parent": null,
+          "provider": {
+            "id": "claude",
+            "model": "claude-sonnet-5-6"
+          },
+          "host": {
+            "kind": "local",
+            "id": "local"
+          },
+          "workspace": {
+            "id": "f8832f17-bee9-4f25-b6a5-0b48d4a93e15::/Projects/project/src/app",
+            "kind": "folder_or_worktree"
+          },
+          "stage": {
+            "worker": "ready",
+            "dispatch": "dispatched",
+            "detail": "input_accepted",
+            "activity": "working"
+          },
+          "outcome": "in_progress",
+          "liveness": {
+            "verdict": "live",
+            "observedAt": 1798048598115,
+            "source": "agent_status"
+          },
+          "evidence": {
+            "durable": true,
+            "liveStatus": "fresh",
+            "lastObservedAt": 1798048598115
+          },
+          "resource": {
+            "state": "external"
+          },
+          "nextAction": {
+            "kind": "none",
+            "argv": []
+          },
+          "attention": {
+            "categories": [],
+            "requiresAction": false
+          }
+        }
+      }
+    ],
+    "counts": {
+      "retained": 2
+    },
+    "page": {
+      "limit": 100,
+      "total": 2,
+      "hasMore": false,
+      "nextCursor": null
+    },
+    "scope": {
+      "run": "run_529a6f87ea6e",
+      "source": "flag"
+    }
+  },
+  "_meta": {
+    "runtimeId": "3a75bf0e-3d07-4a45-a45c-96e309bec7ba"
+  }
+}

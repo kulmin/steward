@@ -68,12 +68,14 @@ def read_workers(result: dict, verb: str = "worker-list") -> list[Worker]:
 
 def turn(worker: Worker) -> Turn | None:
     """The turn of the worker's agent as its hooks told Orca, which Claude's do and those of a Codex on a home
-    of steward's do not: its `activity`, the time of its last hook (`observedAt`), and, once it ended while a
-    background run it started goes on, `backgroundWait`. None when Orca cannot tell: it heard no hook, or none
-    for 30 minutes, after which it calls the activity `unknown`; or the agent waits on a prompt."""
-    since = orca.get(worker.projection, "stage.backgroundWait.since", (int, float), "worker-list", True)
-    if since is not None:
-        return Turn(False, since / 1000, waits=True)
+    of steward's do not: one that ended over a background shell has a `backgroundWait`, one that ended over a
+    background subagent is still `working` (recorded: `worker-list-waits.json`, orca-ide 1.4.317). None when
+    Orca cannot tell: no hook, or none for 30 minutes, or the agent waits on a prompt."""
+    wait = orca.get(worker.projection, "stage.backgroundWait", dict, "worker-list", True)
+    if wait is not None:
+        commands = orca.get(wait, "commands", list, "worker-list: backgroundWait")
+        since = orca.get(wait, "since", (int, float), "worker-list: backgroundWait")
+        return Turn(False, since / 1000, ", ".join(map(str, commands)))
     activity = orca.get(worker.projection, "stage.activity", str, "worker-list", True)
     if activity not in ("working", "done"):
         return None

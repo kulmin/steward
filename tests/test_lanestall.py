@@ -1,123 +1,192 @@
-"""`steward watch lanes` of a silent lane (`lanestall`): STALL only while nothing shows that its agent works,
-soon once its turn ended without a report, and LONG for one that works on without a word (#824)."""
+"""`steward watch lanes` of a silent lane (`lanewatch._silent`): STALL only while its agent's own records
+show no work, soon once its turn ended without a report, and LONG for one that works on in silence (#824)."""
 
 import datetime
 import json
 import os
-import subprocess
-import sys
 
 import pytest
-from helpers import TIMEOUT
+from faketools import FIXTURES
 from logfixtures import T0, report
 
-from steward import codexhome, environment, lanerecord, lanes, lanewatch, process
+from steward import codexhome, environment, lanerecord, lanes, lanewatch, orca, orcaworkers
 from steward.dispatch import worktrees_dir
 from steward.orcabackend import OrcaBackend
+from steward.plain import PlainBackend
 
-BEAT = "steward lane heartbeat --phase working; "
-IDLE = "exec sleep 60"  # what the agent started runs, and does nothing: a hung build
-WORKS = (
-    "for n in $(seq 300); do sleep 60 & sleep 0.1; done; wait"  # it starts process after process, as a build
+QUIET = "no heartbeat or phase change for {} (phase {})"
+SESSION = "7f55a6eb-4cc4-4bd2-a4d0-f0a11b74a6fc"
+# What Orca answered of a lane whose turn ended over a background shell, and of one over a background subagent
+RECORDED = json.loads((FIXTURES / "orca" / "worker-list-waits.json").read_text())
+SHELL, SUBAGENT = (row["projection"]["stage"] for row in RECORDED["result"]["workers"])
+
+
+def at(minutes):
+    return datetime.datetime.fromisoformat(T0) + datetime.timedelta(minutes=minutes)
+
+
+def started(project, monkeypatch, backend, agent="claude"):
+    """A lane at T0 whose agent runs, by its launch record."""
+    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": backend.name})
+    launch = {"dispatch": "ctx_1", "run": "run_1", "supervisor": {"pid": 1}, "session": SESSION}
+    record = {"backend": backend.name, "agent": agent, "worktree": str(project / "no"), **launch}
+    lanerecord.write_record(project, "lane_1", record)
+    monkeypatch.setattr(backend, "prompt", lambda self, lane: False)
+    monkeypatch.setattr(PlainBackend, "alive", lambda self, lane: True)
+
+
+def said(project, minutes, before=lambda minute: None):
+    """What a tick a minute said of the lane, each with its minute, `before` run ahead of each."""
+    for minute in range(1, minutes + 1):
+        before(minute)
+        lanewatch._tick_lanes(project, {**os.environ, "STEWARD_CLOCK": at(minute).isoformat()})
+    rows = [row for row in lanes.history(project, "lane_1") if row["actor"] == "monitor:lanes"]
+    minute = {at(each).timestamp(): each for each in range(minutes + 1)}
+    times = [minute[datetime.datetime.fromisoformat(row["ts"]).timestamp()] for row in rows]
+    texts = [(row["kind"].removeprefix("lane."), lanes.event_data(row)["text"]) for row in rows]
+    return [(time, *text) for time, text in zip(times, texts, strict=True)]
+
+
+def hooks(last):
+    """Orca's answer of an agent whose turn runs, a hook each minute until `last`."""
+    return lambda minute: ({"activity": "working"}, min(minute, last))
+
+
+def ended(last):
+    return lambda minute: ({"activity": "done"}, last) if minute >= last else hooks(last)(minute)
+
+
+def waits(since):
+    wait = SHELL["backgroundWait"] | {"since": at(since).timestamp() * 1000}
+    return lambda minute: (SHELL | {"backgroundWait": wait}, since)
+
+
+def until(*parts):
+    """Each answer of `parts` until its minute, that one included."""
+    return lambda minute: next(answer(minute) for last, answer in parts if minute <= last)
+
+
+def refused(minute):
+    raise orca.OrcaError("worker-list: no answer")
+
+
+def prompts(minute):
+    return {"activity": "waiting"}, minute
+
+
+BEAT = (0, "lane", "lane.heartbeat", {"phase": "working"})
+ASK = (0, "lane", "lane.ask", {"question": "Which way?", "options": []})
+ESCALATION = (0, "lane", "lane.escalation", {"body": "blocked"})
+MESSAGE = (4, "root", "lane.message", {"text": "go on", "message": "msg_1"})
+READ = (5, "lane", "lane.read", {"ids": ["msg_1"]})
+STEPS = "no heartbeat or phase change for 1h30m; its turn runs, its last step 0s ago"
+WAITS = (
+    "no heartbeat or phase change for 1h30m; its turn ended 1h28m ago, and it waits for its run: "
+    "sleep 40; echo slept"
 )
-SAYS = {"lane.stall", "lane.long", "lane.prompt", "lane.unsent", "lane.dead"}
-QUIET = "no heartbeat or phase change for {} (phase working)"
-ENDED = "its turn ended {} ago without a report, and nothing it started works"
 
 
-def judged(root, lane):
-    """What `watch lanes` said of the lane, but for its commits."""
-    rows = [row for row in lanes.history(root, lane) if row["kind"] in SAYS]
-    return [(row["kind"].removeprefix("lane."), lanes.event_data(row)["text"]) for row in rows]
-
-
-def at(start, minutes):
-    return datetime.datetime.fromisoformat(start) + datetime.timedelta(minutes=minutes)
-
-
-def tick(root, start, minutes, **env):
-    clock = {"STEWARD_CLOCK": at(start, minutes).isoformat()}
-    lanewatch._tick_lanes(root, {**os.environ, **clock, **env})
-
-
-# What Orca shows of a Claude lane's agent at each tick: the minutes after its heartbeat, its activity, the
-# minute of its last hook, and the minute from which it waits for a background run of its own.
+# The lane's events, what Orca answers of its agent at each minute, and what is said by the last
 @pytest.mark.parametrize(
-    ("behaviour", "ticks", "said"),
+    ("events", "answers", "last", "lines"),
     [
-        (BEAT + IDLE, [(30, "working", 29), (60, "working", 58)], []),
-        (BEAT + WORKS, [(m, "working", 2, 2) for m in (5, 15, 28)] + [(40, "unknown", None, 2)], []),
-        (BEAT + WORKS, [(m, "unknown", None) for m in (5, 15, 28, 40)], []),
         (
-            BEAT + IDLE,
-            [(m, "working", 2, 2) for m in (5, 15, 26, 28)],
-            [("stall", QUIET.format("28m"))],
+            [BEAT],
+            hooks(100),
+            200,
+            [(90, "long", STEPS), (125, "stall", QUIET.format("2h05m", "working"))],
         ),
-        (BEAT + IDLE, [(m, "done", 2) for m in (5, 6, 9, 10)], [("stall", ENDED.format("7m"))]),
-        (BEAT + WORKS, [(m, "done", 2) for m in (5, 8, 11, 28)], []),
-        (IDLE, [(m, "done", 0) for m in (5, 8, 11)], []),
-        (BEAT + "steward lane escalate --body blocked; " + IDLE, [(m, "done", 2) for m in (5, 8, 11)], []),
-        (BEAT + IDLE, [(5, "unknown", None), (26, "unknown", None)], [("stall", QUIET.format("26m"))]),
-        (BEAT + IDLE, [(5, "waiting", 2), (26, "waiting", 2)], [("stall", QUIET.format("26m"))]),
+        ([BEAT], hooks(2), 60, [(27, "stall", QUIET.format("27m", "working"))]),
+        ([BEAT], lambda minute: (SUBAGENT, 2), 60, [(27, "stall", QUIET.format("27m", "working"))]),
+        ([BEAT], waits(2), 200, [(90, "long", WAITS)]),
         (
-            BEAT + IDLE,
-            [(30, "done", 30), (91, "working", 90), (95, "working", 94), (120, "unknown", None)],
+            [BEAT],
+            until((40, waits(2)), (99, ended(41))),
+            60,
+            [(44, "stall", "its turn ended 3m ago without a report")],
+        ),
+        ([BEAT], ended(2), 60, [(5, "stall", "its turn ended 3m ago without a report")]),
+        ([], ended(0), 60, [(25, "stall", QUIET.format("25m", "-"))]),
+        ([ASK, BEAT], ended(2), 60, [(27, "stall", QUIET.format("27m", "working"))]),
+        ([ESCALATION, BEAT], ended(2), 60, [(27, "stall", QUIET.format("27m", "working"))]),
+        (
+            [BEAT, MESSAGE],
+            until((4, hooks(4)), (99, ended(5))),
+            60,
+            [(30, "stall", QUIET.format("30m", "working"))],
+        ),
+        (
+            [BEAT, ESCALATION, MESSAGE, READ],
+            ended(6),
+            60,
+            [(9, "stall", "its turn ended 3m ago without a report")],
+        ),
+        (
+            [BEAT],
+            until((30, prompts), (200, hooks(100))),
+            200,
             [
-                (
-                    "long",
-                    "a turn has run for 1h01m, last seen at work 1m ago, with no heartbeat or phase change "
-                    "for 1h31m",
-                ),
-                ("stall", QUIET.format("2h00m")),
+                (25, "stall", QUIET.format("25m", "working")),
+                (90, "long", STEPS),
+                (125, "stall", QUIET.format("2h05m", "working")),
             ],
         ),
+        (
+            [BEAT],
+            until((29, hooks(29)), (30, refused), (39, hooks(39)), (42, prompts), (99, hooks(50))),
+            89,
+            [(75, "stall", QUIET.format("1h15m", "working"))],
+        ),
+        ([BEAT], refused, 60, [(25, "stall", QUIET.format("25m", "working"))]),
     ],
     ids=[
-        *("its turn runs", "its background run works", "a long command works, no hook for long"),
-        *("its background run hangs", "its turn ended", "its turn ended, what it started works"),
-        *("at its prompt before its first turn", "it escalated, then ended its turn"),
-        *("Orca cannot tell", "it waits on a prompt"),
-        "it works on for very long, then hangs",
+        *("it works for very long, then hangs", "it hangs in its turn", "it waits for a subagent"),
+        *("it waits for a background shell", "its background shell ended, then its turn"),
+        *("its turn ended", "at its prompt before its first turn", "its ask is open", "it escalated"),
+        *("a message it has not read", "its escalation was answered", "a prompt, long work, then a hang"),
+        *("ticks that cannot read its turn", "Orca never answers"),
     ],
 )
-def test_an_orca_lane_is_stalled_only_while_nothing_shows_that_its_agent_works(orca, behaviour, ticks, said):
+def test_an_orca_lane_is_stalled_only_while_its_agent_shows_no_work(
+    project, monkeypatch, events, answers, last, lines
+):
     # In one project 62 of 64 STALL lines named lanes that worked through a long turn or waited for a run of
-    # their own (#824). A run that does nothing hides no lane, and what Orca cannot tell is a STALL as before.
-    lab = orca
-    lab.set_behaviour(behaviour)
-    lane = lab.started("--kind", "investigate")
-    if behaviour.startswith(BEAT):
-        lab.wait_kind(lane, "lane.escalation" if "escalate" in behaviour else "lane.heartbeat")
-    start, tree, before = lab.events(lane)[-1]["ts"], lanerecord.owned(lab.root, lane)["worktree"], set()
+    # their own (#824). What Orca cannot tell is a STALL as before.
+    started(project, monkeypatch, OrcaBackend)
+    now = 0
 
-    def running():
-        return {pid for pid, cwd in process.cwds().items() if cwd == tree}
+    def workers(environ, run):
+        stage, hook = answers(now)
+        shown = {"stage": stage, "liveness": {"observedAt": at(hook).timestamp() * 1000}}
+        row = {"dispatchId": "ctx_1", "taskId": "task_1", "dispatchStatus": "dispatched", "projection": shown}
+        return orcaworkers.read_workers({"workers": [row]})
 
-    for minutes, activity, hook, *since in ticks:
-        turn = {"stage": {"activity": activity}}
-        if hook is not None:
-            turn["observedAt"] = at(start, hook).timestamp() * 1000
-        if since:
-            turn["stage"]["backgroundWait"] = {
-                "since": at(start, since[0]).timestamp() * 1000,
-                "commands": ["make"],
-            }
-        if WORKS in behaviour:  # each look finds one more process running
-            lab.wait(lambda seen=before: len(running() - seen) > 1, what="a new process", lane=lane)
-            before = running()
-        tick(lab.root, start, minutes, FAKE_ORCA_TURN=json.dumps(turn))
-    assert judged(lab.root, lane) == said
+    def happen(minute):
+        nonlocal now
+        now = minute
+        for when, by, kind, data in events:
+            if max(when, 1) == minute:
+                clock = {**os.environ, "STEWARD_CLOCK": at(when).isoformat()}
+                lanes.append(
+                    project, "lane_1", kind, data, clock, by="root" if by == "root" else "lane:lane_1"
+                )
+
+    monkeypatch.setattr(orcaworkers, "workers", workers)
+    monkeypatch.setattr(OrcaBackend, "unsent", lambda self, lane: None)
+    assert said(project, last, happen) == lines
 
 
-def written(path, start, minutes, *rows):
-    """The rows of a transcript, last written `minutes` after `start`."""
+def written(path, minutes, *rows):
+    """The rows of a transcript, last written `minutes` after T0."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
-    os.utime(path, (at(start, minutes).timestamp(),) * 2)
+    os.utime(path, (at(minutes).timestamp(),) * 2)
 
 
-META = {"type": "session_meta", "payload": {"source": "cli"}}
-SUBAGENT = {"type": "session_meta", "payload": {"source": {"subagent": "review"}}}
+def meta(payload):
+    return {"type": "session_meta", "payload": payload}
+
+
 STARTED, COMPLETE, ABORTED = (
     {"type": "event_msg", "payload": {"type": kind}}
     for kind in ("task_started", "task_complete", "turn_aborted")
@@ -125,85 +194,43 @@ STARTED, COMPLETE, ABORTED = (
 
 
 @pytest.mark.parametrize(
-    ("rows", "said"),
+    ("rows", "line"),
     [
-        ([STARTED, COMPLETE, STARTED], []),
-        ([STARTED, COMPLETE], [("stall", ENDED.format("9m"))]),
-        ([STARTED, ABORTED], [("stall", ENDED.format("9m"))]),
+        ([STARTED, COMPLETE, STARTED], (36, "stall", QUIET.format("36m", "working"))),
+        ([STARTED, COMPLETE], (14, "stall", "its turn ended 3m ago without a report")),
+        ([STARTED, ABORTED], (14, "stall", "its turn ended 3m ago without a report")),
     ],
     ids=["its turn runs", "its turn ended", "its turn was cut"],
 )
 def test_a_codex_lane_on_orca_is_judged_by_its_own_session_which_orca_hears_nothing_of(
-    project, monkeypatch, rows, said
+    project, monkeypatch, rows, line
 ):
-    # Its home is steward's, without Orca's hooks. A subagent's session there, the newest, is not the lane's.
-    report(project, "lane_1", "lane.started", {"lane": "lane_1", "kind": "author", "backend": "orca"})
-    record = {"backend": "orca", "agent": "codex", "dispatch": "ctx_1", "worktree": str(project / "no")}
-    lanerecord.write_record(project, "lane_1", record)
+    # Its home is steward's, without Orca's hooks. Newer sessions there, of a subagent, of a `codex exec` it
+    # ran and one that names none, are not the lane's.
+    started(project, monkeypatch, OrcaBackend, "codex")
     report(project, "lane_1", "lane.heartbeat", {"phase": "working"})
     monkeypatch.setattr(OrcaBackend, "alive", lambda self, lane: True)
+    monkeypatch.setattr(OrcaBackend, "unsent", lambda self, lane: None)
     day = codexhome.codex_home(project, "lane_1") / "sessions/2026/10/16"
-    for minutes in (12, 16, 20, 34):
-        step = 11 if said else minutes - 1
-        written(day / "rollout-1-own.jsonl", T0, step, META, *rows)
-        written(day / "rollout-2-other.jsonl", T0, step, SUBAGENT, STARTED, COMPLETE)
-        tick(project, T0, minutes)
-    if said:  # ended at 11, first looked at at 12: 3 minutes on, at the tick of 16
-        said = [("stall", ENDED.format("5m"))]
-    assert judged(project, "lane_1") == said
+    written(day / "rollout-1.jsonl", 11, meta({"source": "cli"}), *rows)
+    others = ({"source": {"subagent": "review"}}, {"source": "exec"}, "none")
+    for number, payload in enumerate(others, start=2):
+        written(day / f"rollout-{number}.jsonl", 11, meta(payload), STARTED, COMPLETE)
+    assert said(project, 40) == [line]
 
 
 @pytest.mark.parametrize("shows", ["its transcript", "a subagent's", "its log", "nothing"])
-def test_a_plain_lane_whose_agent_writes_on_is_no_stall(plain, shows):
+def test_a_plain_lane_whose_agent_writes_on_is_no_stall(project, monkeypatch, shows):
     # A headless agent runs one turn, whose steps Claude writes to its transcript, Codex to the lane's log.
-    lab = plain
-    lab.set_behaviour(BEAT + IDLE)
-    lane = lab.started("--kind", "author", env={"STEWARD_CLOCK": T0})
-    lab.wait_kind(lane, "lane.heartbeat")
+    started(project, monkeypatch, PlainBackend, "codex" if shows == "its log" else "claude")
+    report(project, "lane_1", "lane.heartbeat", {"phase": "working"})
     projects = environment.claude_dir(os.environ) / "projects" / "-tree"
-    if shows == "its log":
-        lanerecord.update_record(lab.root, lane, agent="codex")
-    session = lanerecord.owned(lab.root, lane)["session"]
     paths = {
-        "its transcript": projects / f"{session}.jsonl",
-        "a subagent's": projects / session / "subagents" / "agent-1.jsonl",
-        "its log": worktrees_dir(lab.root) / f"{lane}.log",
+        "its transcript": projects / f"{SESSION}.jsonl",
+        "a subagent's": projects / SESSION / "subagents" / "agent-1.jsonl",
+        "its log": worktrees_dir(project) / "lane_1.log",
     }
-    for minutes in (30, 60):
-        if shows in paths:
-            written(paths[shows], T0, minutes - 2)
-        tick(lab.root, T0, minutes)
-    assert judged(lab.root, lane) == ([("stall", QUIET.format("30m"))] if shows == "nothing" else [])
-
-
-def test_what_an_agent_started_is_every_process_at_work_in_its_tree_but_the_agent_itself(
-    tmp_path, monkeypatch
-):
-    # The agent's own work at its prompt is no work of the lane's; another agent it runs is. ps cuts what it
-    # prints to COLUMNS, which a terminal's shell may export.
-    monkeypatch.setenv("COLUMNS", "40")
-    (tree := tmp_path / "tree").mkdir()
-    for name in ("claude", "build"):
-        (tmp_path / name).symlink_to(sys.executable)
-    busy = "import sys, time; print(flush=True)\nwhile time.process_time() < 1.2: pass\nsys.stdin.read()"
-    nested = f"import subprocess; subprocess.run([{str(tmp_path / 'build')!r}, '-c', {busy!r}], cwd='/')"
-    agent = f"import subprocess; subprocess.run([{str(tmp_path / 'claude')!r}, '-c', {nested!r}])"
-    child = subprocess.Popen(
-        [tmp_path / "claude", "-c", agent], cwd=tree, stdin=subprocess.PIPE, stdout=subprocess.PIPE
-    )
-    try:
-        child.stdout.readline()
-        below = process.below(child.pid)
-        deadline = datetime.datetime.now() + datetime.timedelta(seconds=TIMEOUT)
-        while max((used := process.started(str(tree), "claude")).values()) < 1:
-            assert datetime.datetime.now() < deadline, used
-        assert len(below) == 2 and used.keys() == set(below)
-    finally:
-        child.communicate()
-
-
-@pytest.mark.parametrize(
-    ("said", "seconds"), [("0:03.50", 3.5), ("62:01.25", 3721.25), ("1-02:00:01", 93601), ("00:01:10", 70)]
-)
-def test_a_cpu_time_reads_the_same_as_macos_and_linux_write_it(said, seconds):
-    assert process._seconds(said) == seconds
+    if shows in paths:
+        written(paths[shows], 20)
+    minute = 45 if shows in paths else 25
+    assert said(project, 60) == [(minute, "stall", QUIET.format(f"{minute}m", "working"))]

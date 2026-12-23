@@ -47,7 +47,7 @@ class Turn(NamedTuple):
 
     runs: bool
     at: float  # the epoch second of its last step, or of its end
-    waits: bool = False  # it ended while a background run of its own, which wakes its agent, still runs
+    waits: str | None = None  # it ended, and waits for this background run of its own, which wakes its agent
 
 
 class DispatchBackend(abc.ABC):
